@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
-use fusenet_config::toml_edit::{DocumentMut, Item, Table, Value, value};
+use fusenet_config::toml_edit::{DocumentMut, Item, Table, Value};
 use fusenet_config::{
     AppKind, ConfigFile, HttpUrl, Secret, SecretSource, Settings, WebSecret, parse_rate, parse_size,
 };
@@ -17,7 +17,8 @@ use fusenet_config::{
 use crate::edit::{self, Field};
 use crate::error::ImportError;
 use crate::model::{
-    AppIntent, CategoryIntent, Found, IndexerIntent, Intent, Kind, ServerIntent, Setting, What,
+    AppIntent, CategoryIntent, Found, Group, IndexerIntent, Intent, Kind, Replace, Said,
+    ServerIntent, Setting, What, field_label, listed, setting_label, shown_setting,
 };
 
 /// The password rules of the web UI, which this crate does not own.
@@ -53,14 +54,32 @@ pub enum Origin<'a> {
 /// What the person asked for.
 #[derive(Clone, Copy)]
 pub struct Options<'a> {
-    /// Use the source's values where the config holds an item with the same name or key, and
-    /// other values.
-    pub replace: bool,
+    /// Where the config holds an item with the same name or key, and other values, the groups
+    /// that take the source's values.
+    pub replace: Replace,
     pub origin: Origin<'a>,
 }
 
 /// Why a web session's import leaves a script out.
-const CONFIG_ONLY: &str = "set only in config.toml, not from the web UI";
+fn config_only() -> Said {
+    Said::new(
+        "set only in config.toml, not from the web UI",
+        "Set only in config.toml.",
+    )
+}
+
+/// What a line says when the config holds what the source says.
+fn already() -> Said {
+    Said::new("the config holds it already", "Already the same.")
+}
+
+/// What a line says of a key or the password that an environment variable or a file gives.
+fn held_elsewhere(cli: String) -> Said {
+    Said::new(
+        cli,
+        "Yours comes from an environment variable or a file. Change it there.",
+    )
+}
 
 /// `found` without what `origin` may not write, each such part a line of its own that says why.
 fn allowed(found: Vec<Found>, origin: Origin) -> Vec<Found> {
@@ -71,7 +90,7 @@ fn allowed(found: Vec<Found>, origin: Origin) -> Vec<Found> {
     for mut item in found {
         match &mut item.what {
             What::Take(Intent::Setting(Setting::ScriptsDir(_))) => {
-                item.what = What::Skip(CONFIG_ONLY.to_owned());
+                item.what = What::Skip(config_only());
                 kept.push(item);
             }
             What::Take(Intent::Category(category)) if category.script.is_some() => {
@@ -79,7 +98,7 @@ fn allowed(found: Vec<Found>, origin: Origin) -> Vec<Found> {
                 let script = Found::skip(
                     Kind::Setting,
                     format!("script of {}", category.name),
-                    CONFIG_ONLY,
+                    config_only(),
                 );
                 kept.push(item);
                 kept.push(script);
@@ -168,10 +187,34 @@ impl Verdict {
 #[derive(Debug, Clone)]
 pub struct Line {
     pub kind: Kind,
+    /// The name the source or the config gives it: `work_dir`, `*`, `api_key`.
     pub name: String,
+    /// The name the Import page gives it: `Downloads in progress`, `Default`, `API key`.
+    pub label: String,
     pub verdict: Verdict,
     /// What was kept of it, or why it was not imported.
-    pub detail: String,
+    pub detail: Said,
+    /// The group whose say-so replaces it, when the config holds it with other values: it was
+    /// replaced, or would be with that group's say-so.
+    pub group: Option<Group>,
+}
+
+/// What the Import page calls the item `name` of the kind `kind`.
+fn label(kind: Kind, name: &str) -> String {
+    let label = match kind {
+        Kind::Setting => setting_label(name),
+        Kind::Key => match name {
+            "api_key" => Some("API key"),
+            "nzb_key" => Some("NZB key"),
+            "feed_key" => Some("Feed key"),
+            "prowlarr_api_key" => Some("Prowlarr API key"),
+            _ => None,
+        },
+        Kind::Password => Some("Password"),
+        Kind::Category if name == "*" => Some("Default"),
+        _ => None,
+    };
+    label.map_or_else(|| name.to_owned(), str::to_owned)
 }
 
 /// What an import will do.
@@ -219,23 +262,29 @@ pub fn plan(
     let mut state = State::new(target, *options, passwords, &found);
     for item in found {
         let at = state.lines.len();
+        let value = match (&item.from, &item.what) {
+            (Some(from), What::Take(Intent::Setting(setting))) => Said::new(
+                format!("from {from}: {}", setting.text()),
+                format!("{}.", setting.shown()),
+            ),
+            _ => Said::default(),
+        };
         let (verdict, mut detail) = match item.what {
             What::Skip(reason) => (Verdict::Skipped, reason),
             What::Take(intent) => state.take(at, intent),
         };
-        if verdict.is_imported() && !item.notes.is_empty() {
-            let notes = item.notes.join("; ");
-            detail = if detail.is_empty() {
-                notes
-            } else {
-                format!("{notes}; {detail}")
-            };
+        if verdict.is_imported() {
+            let notes = item.notes.into_iter().fold(value, Said::and);
+            detail = notes.and(detail);
         }
+        let name = state.rename.take().unwrap_or(item.name);
         state.lines.push(Line {
             kind: item.kind,
-            name: state.rename.take().unwrap_or(item.name),
+            label: label(item.kind, &name),
+            name,
             verdict,
             detail,
+            group: state.differs.take(),
         });
     }
     let new_text = state.doc.to_string();
@@ -262,6 +311,8 @@ struct State<'a> {
     taken_ids: BTreeSet<u16>,
     /// The name an item got when its own was in use.
     rename: Option<String>,
+    /// The group of the item being planned, when the config holds it with other values.
+    differs: Option<Group>,
     /// For each indexer of the source in turn, the indexer of the config it is.
     indexer_matches: VecDeque<Option<usize>>,
     /// The apps of the config that an app of the source has been matched to.
@@ -271,7 +322,7 @@ struct State<'a> {
 /// The reason an item could not be edited in.
 type Refusal = String;
 /// What happened to an item, and what to say about it.
-type Outcome = (Verdict, String);
+type Outcome = (Verdict, Said);
 
 impl<'a> State<'a> {
     fn new(
@@ -309,9 +360,17 @@ impl<'a> State<'a> {
             reserved_ids,
             taken_ids,
             rename: None,
+            differs: None,
             indexer_matches,
             claimed_apps: BTreeSet::new(),
         }
+    }
+
+    /// Whether the config's own value of an item that differs, in `group`, is replaced. Either
+    /// way, the item's line belongs to `group`.
+    fn replaces(&mut self, group: Group) -> bool {
+        self.differs = Some(group);
+        self.options.replace.allows(group)
     }
 
     fn take(&mut self, at: usize, intent: Intent) -> Outcome {
@@ -350,7 +409,7 @@ impl<'a> State<'a> {
         array: &'static str,
         existing: Option<usize>,
         fields: Vec<Field>,
-        replace: bool,
+        group: Group,
     ) -> Result<Outcome, Refusal> {
         match existing {
             None => {
@@ -360,7 +419,7 @@ impl<'a> State<'a> {
                     edit::tables(doc, array)?.push(table);
                     Ok(())
                 })?;
-                Ok((Verdict::Imported, String::new()))
+                Ok((Verdict::Imported, Said::default()))
             }
             Some(index) => {
                 let differing = {
@@ -375,17 +434,20 @@ impl<'a> State<'a> {
                     edit::differing(table, &fields)
                 };
                 if differing.is_empty() {
-                    return Ok((
-                        Verdict::AlreadyThere,
-                        "the config holds it already".to_owned(),
-                    ));
+                    return Ok((Verdict::AlreadyThere, already()));
                 }
                 let list = differing.join(", ");
-                if !replace {
+                let labels: Vec<&str> = differing.iter().map(|key| field_label(key)).collect();
+                let labels = listed(&labels);
+                self.differs = Some(group);
+                if !self.options.replace.allows(group) {
                     return Ok((
                         Verdict::Skipped,
-                        format!(
-                            "the config has one that differs in {list}; run with --replace to use the imported values"
+                        Said::new(
+                            format!(
+                                "the config has one that differs in {list}; run with --replace to use the imported values"
+                            ),
+                            format!("Yours differs in {labels}."),
                         ),
                     ));
                 }
@@ -396,13 +458,19 @@ impl<'a> State<'a> {
                     edit::write(table, &fields);
                     Ok(())
                 })?;
-                Ok((Verdict::Replaced, format!("replaced {list}")))
+                Ok((
+                    Verdict::Replaced,
+                    Said::new(
+                        format!("replaced {list}"),
+                        format!("Takes the imported {labels}."),
+                    ),
+                ))
             }
         }
     }
 
     fn finish(result: Result<Outcome, Refusal>) -> Outcome {
-        result.unwrap_or_else(|reason| (Verdict::Skipped, reason))
+        result.unwrap_or_else(|reason| (Verdict::Skipped, reason.into()))
     }
 
     // Servers --------------------------------------------------------------------------------
@@ -433,7 +501,7 @@ impl<'a> State<'a> {
         fields.push(Field::set("connections", i64::from(server.connections)).or_default(10));
         fields.push(Field::set("priority", i64::from(server.priority)).or_default(0));
         fields.push(Field::set("enabled", server.enabled).or_default(true));
-        let mut renamed = String::new();
+        let mut renamed = Said::default();
         if existing.is_none() {
             let taken = |candidate: &str| {
                 self.settings
@@ -443,15 +511,19 @@ impl<'a> State<'a> {
             };
             let chosen = free_name(&server.name, taken);
             if chosen != server.name {
-                renamed = format!("renamed {chosen}, the name {} is in use", server.name);
+                renamed = format!("renamed {chosen}, the name {} is in use", server.name).into();
                 self.rename = Some(chosen.clone());
             }
             fields.insert(0, Field::set("name", chosen));
         }
-        let replace = self.options.replace;
-        let mut outcome = Self::finish(self.put("server", existing, fields, replace));
+        let mut outcome = Self::finish(self.put("server", existing, fields, Group::Sources));
         if let Some(have) = existing.and_then(|index| self.settings.servers.get(index)) {
-            outcome.1 = format!("{} (the config's server {})", outcome.1, have.name);
+            outcome.1 = Said::new(
+                format!("{} (the config's server {})", outcome.1, have.name),
+                Said::new("", outcome.1.web.clone())
+                    .and(Said::new("", format!("It is your server {}.", have.name)))
+                    .web,
+            );
         } else if outcome.0.is_imported() {
             outcome.1 = renamed;
         }
@@ -469,10 +541,15 @@ impl<'a> State<'a> {
         let mut fields = vec![Field::set("name", category.name.as_str())];
         if let Some(dir) = &category.dir {
             if let Origin::Web(checks) = self.options.origin
-                && writes_category_dir(&self.settings, &category.name, dir, self.options.replace)
+                && writes_category_dir(
+                    &self.settings,
+                    &category.name,
+                    dir,
+                    self.options.replace.allows(Group::Categories),
+                )
                 && let Err(reason) = checks.category_folder(dir)
             {
-                return (Verdict::Skipped, reason);
+                return (Verdict::Skipped, reason.into());
             }
             fields.push(Field::set("dir", dir.as_str()));
         }
@@ -489,8 +566,7 @@ impl<'a> State<'a> {
         if existing.is_some() {
             fields.remove(0);
         }
-        let replace = self.options.replace;
-        Self::finish(self.put("category", existing, fields, replace))
+        Self::finish(self.put("category", existing, fields, Group::Categories))
     }
 
     // Indexers -------------------------------------------------------------------------------
@@ -502,16 +578,16 @@ impl<'a> State<'a> {
             Err(error) => {
                 return (
                     Verdict::Skipped,
-                    format!("its address is not usable: {error}"),
+                    format!("its address is not usable: {error}").into(),
                 );
             }
         };
         let mut fields = Vec::new();
-        let mut note = String::new();
+        let mut note = Said::default();
         if existing.is_none() {
             let (id, said) = match self.assign_id(indexer.wanted_id) {
                 Ok(found) => found,
-                Err(reason) => return (Verdict::Skipped, reason),
+                Err(reason) => return (Verdict::Skipped, reason.into()),
             };
             fields.push(Field::set("id", i64::from(id)));
             note = said;
@@ -550,14 +626,18 @@ impl<'a> State<'a> {
         if existing.is_some() {
             fields.retain(|field| field.key != "name");
         }
-        let replace = self.options.replace;
-        let mut outcome = Self::finish(self.put("indexer", existing, fields, replace));
+        let mut outcome = Self::finish(self.put("indexer", existing, fields, Group::Sources));
         if let Some(have) = existing.and_then(|index| self.settings.indexers.get(index)) {
-            outcome.1 = format!(
-                "{} (the config's indexer {}, id {})",
-                outcome.1,
-                have.name,
-                have.id.get()
+            outcome.1 = Said::new(
+                format!(
+                    "{} (the config's indexer {}, id {})",
+                    outcome.1,
+                    have.name,
+                    have.id.get()
+                ),
+                Said::new("", outcome.1.web.clone())
+                    .and(Said::new("", format!("It is your indexer {}.", have.name)))
+                    .web,
             );
         } else if outcome.0.is_imported() {
             outcome.1 = note;
@@ -567,11 +647,11 @@ impl<'a> State<'a> {
 
     /// The id a new indexer gets: the one the source had if the config can take it, else the
     /// lowest that no indexer has ever had and no other import wants.
-    fn assign_id(&mut self, wanted: Option<u16>) -> Result<(u16, String), Refusal> {
+    fn assign_id(&mut self, wanted: Option<u16>) -> Result<(u16, Said), Refusal> {
         let reason = match wanted.filter(in_range) {
             Some(id) if !self.taken_ids.contains(&id) => {
                 self.taken_ids.insert(id);
-                return Ok((id, format!("id {id} kept")));
+                return Ok((id, Said::new(format!("id {id} kept"), "")));
             }
             Some(id)
                 if self.target.used_ids.contains(&id)
@@ -592,8 +672,13 @@ impl<'a> State<'a> {
         self.taken_ids.insert(id);
         Ok((
             id,
-            format!(
-                "id {id}, because {reason}; an app that keeps this indexer's old address needs its sync to run"
+            Said::new(
+                format!(
+                    "id {id}, because {reason}; an app that keeps this indexer's old address needs its sync to run"
+                ),
+                format!(
+                    "Number {id}, because {reason}. An app that keeps this indexer's old address needs a sync."
+                ),
             ),
         ))
     }
@@ -606,14 +691,14 @@ impl<'a> State<'a> {
             Err(error) => {
                 return (
                     Verdict::Skipped,
-                    format!("its address is not usable: {error}"),
+                    format!("its address is not usable: {error}").into(),
                 );
             }
         };
         if let Err(error) = app.fusenet_url.parse::<HttpUrl>() {
             return (
                 Verdict::Skipped,
-                format!("the address the app uses for Prowlarr is not usable: {error}"),
+                format!("the address the app uses for Prowlarr is not usable: {error}").into(),
             );
         }
         let existing = self
@@ -660,21 +745,18 @@ impl<'a> State<'a> {
             }
             fields.insert(0, Field::set("name", name));
         }
-        let replace = self.options.replace;
-        let mut outcome = Self::finish(self.put("app", existing, fields, replace));
-        if outcome.0.is_imported() && existing.is_none() {
-            let made = self.ensure_category(app.kind, &app.category);
-            if let Some(made) = made {
-                outcome.1 = format!("{}; {made}", outcome.1)
-                    .trim_start_matches("; ")
-                    .to_owned();
-            }
+        let mut outcome = Self::finish(self.put("app", existing, fields, Group::Sources));
+        if outcome.0.is_imported()
+            && existing.is_none()
+            && let Some(made) = self.ensure_category(app.kind, &app.category)
+        {
+            outcome.1 = outcome.1.and(made);
         }
         outcome
     }
 
     /// Makes the category an app's downloads go in, if the config has none of that name.
-    fn ensure_category(&mut self, kind: AppKind, name: &str) -> Option<String> {
+    fn ensure_category(&mut self, kind: AppKind, name: &str) -> Option<Said> {
         if self
             .settings
             .categories
@@ -700,7 +782,12 @@ impl<'a> State<'a> {
             Ok(())
         })
         .ok()
-        .map(|()| format!("made the category {name}, which the app's downloads go in"))
+        .map(|()| {
+            Said::new(
+                format!("made the category {name}, which the app's downloads go in"),
+                format!("Adds the category {name} for its downloads."),
+            )
+        })
     }
 
     // Keys and the password ------------------------------------------------------------------
@@ -710,26 +797,35 @@ impl<'a> State<'a> {
         match self.target.secrets.get(&which) {
             None => {
                 self.web.push((at, which, secret));
-                (Verdict::Imported, String::new())
+                (Verdict::Imported, Said::default())
             }
             Some(have) if have.expose() == secret.expose() => (
                 Verdict::AlreadyThere,
-                "the config holds the same value".to_owned(),
+                Said::new("the config holds the same value", "Already the same."),
             ),
             Some(_) if self.target.held_elsewhere.contains(&which) => (
                 Verdict::Skipped,
-                format!(
+                held_elsewhere(format!(
                     "the config takes {key} from an environment variable or a file; change it there"
-                ),
+                )),
             ),
-            Some(_) if self.options.replace => {
+            Some(_) if self.replaces(Group::Secrets) => {
                 self.web.push((at, which, secret));
-                (Verdict::Replaced, "replaced the config's key".to_owned())
+                (
+                    Verdict::Replaced,
+                    Said::new(
+                        "replaced the config's key",
+                        "Replaces the key you have, which apps may use.",
+                    ),
+                )
             }
             Some(_) => (
                 Verdict::Skipped,
-                format!(
-                    "the config has another {key}, which apps may use; run with --replace to use the imported one"
+                Said::new(
+                    format!(
+                        "the config has another {key}, which apps may use; run with --replace to use the imported one"
+                    ),
+                    "You have another key, which apps may use.",
                 ),
             ),
         }
@@ -737,33 +833,53 @@ impl<'a> State<'a> {
 
     fn password(&mut self, at: usize, secret: Secret) -> Outcome {
         if let Err(reason) = self.passwords.check(secret.expose()) {
+            let web = Said::from(reason.as_str()).web;
             return (
                 Verdict::Skipped,
-                format!("{reason}; set one with `fusenet auth set-password`"),
+                Said::new(
+                    format!("{reason}; set one with `fusenet auth set-password`"),
+                    web,
+                ),
             );
         }
         match self.target.secrets.get(&WebSecret::PasswordHash) {
             None => {
                 self.password = Some((at, secret));
-                (Verdict::Imported, "hashed with the web UI's own scheme".to_owned())
+                (
+                    Verdict::Imported,
+                    Said::new(
+                        "hashed with the web UI's own scheme",
+                        "Becomes your fusenet password.",
+                    ),
+                )
             }
             Some(stored) if self.passwords.matches(secret.expose(), stored.expose()) => (
                 Verdict::AlreadyThere,
-                "the config's password is the same".to_owned(),
+                Said::new("the config's password is the same", "Already the same."),
             ),
             Some(_) if self.target.held_elsewhere.contains(&WebSecret::PasswordHash) => (
                 Verdict::Skipped,
-                "the config takes password_hash from an environment variable or a file; change it there"
-                    .to_owned(),
+                held_elsewhere(
+                    "the config takes password_hash from an environment variable or a file; change it there"
+                        .to_owned(),
+                ),
             ),
-            Some(_) if self.options.replace => {
+            Some(_) if self.replaces(Group::Secrets) => {
                 self.password = Some((at, secret));
-                (Verdict::Replaced, "replaced the config's password".to_owned())
+                (
+                    Verdict::Replaced,
+                    Said::new(
+                        "replaced the config's password",
+                        "Replaces your fusenet password.",
+                    ),
+                )
             }
             Some(_) => (
                 Verdict::Skipped,
-                "the config has another password; run with --replace to use the imported one"
-                    .to_owned(),
+                Said::new(
+                    "the config has another password; run with --replace to use the imported one",
+                    "You have another password.",
+                ),
             ),
         }
     }
@@ -775,35 +891,42 @@ impl<'a> State<'a> {
         let wanted = setting.text();
         let existing = existing_text(&self.doc, table, key);
         match existing {
-            Some(have) if same_setting(&setting, &have) => (
-                Verdict::AlreadyThere,
-                "the config holds it already".to_owned(),
-            ),
-            Some(have) if !self.options.replace => (
+            Some(have) if same_setting(&setting, &have) => (Verdict::AlreadyThere, already()),
+            Some(have) if !self.replaces(setting.group()) => (
                 Verdict::Skipped,
-                format!("the config has {key} = {have}; run with --replace to use {wanted}"),
+                Said::new(
+                    format!("the config has {key} = {have}; run with --replace to use {wanted}"),
+                    format!(
+                        "You have {}; the file has {}.",
+                        shown_setting(key, &have),
+                        setting.shown()
+                    ),
+                ),
             ),
             have => {
                 if let Origin::Web(checks) = self.options.origin
                     && let Err(reason) = checks.setting(&setting)
                 {
-                    return (Verdict::Skipped, reason);
+                    return (Verdict::Skipped, reason.into());
                 }
                 let result = self.commit(|doc| {
-                    match table {
-                        Some(name) => {
-                            edit::table(doc, name)?.insert(key, value(wanted.as_str()));
-                        }
-                        None => {
-                            doc.insert(key, value(wanted.as_str()));
-                        }
-                    }
+                    let table = match table {
+                        Some(name) => edit::table(doc, name)?,
+                        None => doc.as_table_mut(),
+                    };
+                    edit::set(table, key, Value::from(wanted.as_str()));
                     Ok(())
                 });
-                match result {
-                    Ok(()) if have.is_some() => (Verdict::Replaced, format!("replaced {key}")),
-                    Ok(()) => (Verdict::Imported, String::new()),
-                    Err(reason) => (Verdict::Skipped, reason),
+                match (result, have) {
+                    (Ok(()), Some(have)) => (
+                        Verdict::Replaced,
+                        Said::new(
+                            format!("replaced {key}"),
+                            format!("Instead of {}.", shown_setting(key, &have)),
+                        ),
+                    ),
+                    (Ok(()), None) => (Verdict::Imported, Said::default()),
+                    (Err(reason), _) => (Verdict::Skipped, reason.into()),
                 }
             }
         }

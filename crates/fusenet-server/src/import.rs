@@ -23,9 +23,9 @@ use std::time::{Duration, SystemTime};
 
 use fusenet_config::ConfigFile;
 use fusenet_import::{
-    COPY_DIR_PREFIX, CategoryIntent, Found, ImportError, InPlace, Intent, Line, Options, Origin,
-    Passwords, Plan, Setting, Target, WebChecks, What, apply_to, plan, read_prowlarr_in,
-    read_sabnzbd_bytes, writes_category_dir,
+    COPY_DIR_PREFIX, CategoryIntent, Found, Group, ImportError, InPlace, Intent, Line, Options,
+    Origin, Passwords, Plan, Replace, Setting, Target, WebChecks, What, apply_to, plan,
+    read_prowlarr_in, read_sabnzbd_bytes, writes_category_dir,
 };
 
 use crate::admin;
@@ -194,7 +194,7 @@ impl Source {
 
 /// Reads the upload: a zip is a Prowlarr backup, and any other file is read as a `sabnzbd.ini`.
 /// Blocking. The refusal is a sentence for the page, and names the file by `shown`, never by
-/// where it is kept.
+/// where it is kept. Why a file is not a `sabnzbd.ini` is parser text, which goes to the log.
 pub fn read(
     path: &Path,
     shown: &str,
@@ -217,7 +217,10 @@ pub fn read(
         .map_err(|error| format!("The file cannot be read: {error}."))?;
     read_sabnzbd_bytes(&bytes, data_dir)
         .map(|found| (Source::Sabnzbd, found))
-        .map_err(|error| format!("{shown} is not a SABnzbd config file: {error}"))
+        .map_err(|error| {
+            tracing::debug!(%error, "an import file is not a sabnzbd.ini");
+            "This is not a sabnzbd.ini or a Prowlarr backup.".to_owned()
+        })
 }
 
 /// What the importer said of a file, with the place the server keeps it replaced by the name the
@@ -241,7 +244,7 @@ pub struct Planned {
 pub async fn preview(
     writer: &ConfigWriter,
     found: Vec<Found>,
-    replace: bool,
+    replace: Replace,
     work_dir_in_use: bool,
 ) -> Result<Planned, String> {
     let looked = look(writer, &found, replace).await?;
@@ -261,7 +264,7 @@ pub async fn preview(
 pub async fn import(
     writer: &ConfigWriter,
     found: Vec<Found>,
-    replace: bool,
+    replace: Replace,
     work_dir_in_use: bool,
 ) -> Result<InPlace, String> {
     let looked = look(writer, &found, replace).await?;
@@ -281,7 +284,7 @@ pub async fn import(
 fn planned(
     file: &ConfigFile,
     found: Vec<Found>,
-    replace: bool,
+    replace: Replace,
     work_dir_in_use: bool,
     looked: &Looked,
 ) -> Result<Plan, ImportError> {
@@ -308,7 +311,7 @@ struct Looked {
     watch: HashMap<String, Option<String>>,
 }
 
-async fn look(writer: &ConfigWriter, found: &[Found], replace: bool) -> Result<Looked, String> {
+async fn look(writer: &ConfigWriter, found: &[Found], replace: Replace) -> Result<Looked, String> {
     let mut looked = Looked::default();
     let mut absolute = Vec::new();
     for item in found {
@@ -344,6 +347,7 @@ async fn look(writer: &ConfigWriter, found: &[Found], replace: bool) -> Result<L
                 data: file.data_dir().to_owned(),
                 complete: dirs.complete,
             };
+            let replace = replace.allows(Group::Categories);
             absolute
                 .retain(|(name, dir, _)| writes_category_dir(file.settings(), name, dir, replace));
             (own, absolute)
@@ -428,7 +432,7 @@ mod tests {
         let hold = Hold::new(&folder);
         let previewing = {
             let writer = writer.clone();
-            tokio::spawn(async move { preview(&writer, found, false, false).await })
+            tokio::spawn(async move { preview(&writer, found, Replace::NONE, false).await })
         };
         tokio::time::timeout(PATIENCE, hold.reached())
             .await

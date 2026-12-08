@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 
 use fusenet_config::{AppKind, LimitsUnit, WebSecret};
 use fusenet_import::{
-    AppIntent, Found, ImportError, IndexerIntent, Intent, Kind, What, read_prowlarr,
+    AppIntent, Found, ImportError, IndexerIntent, Intent, Kind, Said, What, read_prowlarr,
     read_prowlarr_in,
 };
 use rusqlite::Connection;
@@ -87,7 +87,7 @@ fn reason<'a>(found: &'a [Found], kind: Kind, name: &str) -> &'a str {
     }
 }
 
-fn notes<'a>(found: &'a [Found], kind: Kind, name: &str) -> &'a [String] {
+fn notes<'a>(found: &'a [Found], kind: Kind, name: &str) -> &'a [Said] {
     &found
         .iter()
         .find(|item| item.kind == kind && item.name == name)
@@ -129,7 +129,7 @@ fn the_real_backup_gives_the_key_the_newznab_indexers_and_the_apps_field_by_fiel
     assert!(
         notes(&found, Kind::Indexer, "Fake Geek")
             .iter()
-            .any(|n| n == "allow_private is on, as its address is private")
+            .any(|n| n.cli == "allow_private is on, as its address is private")
     );
 
     let other = indexer(&found, "Fake Other");
@@ -206,7 +206,7 @@ fn no_secret_is_in_a_name_or_a_note() {
     for item in &found {
         let text = format!("{} {}", item.name, item.notes.join(" "));
         let reason = match &item.what {
-            What::Skip(reason) => reason.as_str(),
+            What::Skip(reason) => &reason.cli,
             What::Take(_) => "",
         };
         for secret in [

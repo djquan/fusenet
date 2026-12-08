@@ -206,4 +206,24 @@ pub enum WriteError {
     /// The existing file cannot be read back, so its state is unknown.
     #[error(transparent)]
     Read(ConfigError),
+    /// A reload found a secret whose source gives nothing, and nothing else that holds it, so
+    /// the settings that were read before stay.
+    #[error("Not reloaded: {0}")]
+    NotReloaded(Unresolved),
+}
+
+/// The source of a secret that gives nothing: what a reload names when it refuses.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum Unresolved {
+    /// An `_env` key names this variable, which is not set.
+    #[error(
+        "the environment variable {0} is not set. Set it and restart fusenet, or put the value back in config.toml."
+    )]
+    Env(String),
+    /// A `_file` key names this file, which is missing or empty.
+    #[error(
+        "{} is missing or empty. Put the value in it, or put the value back in config.toml.",
+        .0.display()
+    )]
+    File(PathBuf),
 }

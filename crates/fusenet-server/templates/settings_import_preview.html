@@ -12,9 +12,11 @@
 {%- if p.credentials %}
 <p class="alert alert--info" role="status">This changes the password or a key, so other browsers are logged out.</p>
 {%- endif %}
-<div class="fields"><div class="field field--check"><label for="import-replace"><input id="import-replace" type="checkbox" name="replace" value="on"{% if p.replace %} checked{% endif %} hx-post="{{ p.preview }}" hx-trigger="change" hx-target="#import-result" hx-swap="innerHTML"> Replace what differs</label></div></div>
+{%- if !p.boxes.is_empty() %}
+<fieldset class="group"><legend>Replace what differs</legend><div class="fields">{% for b in p.boxes %}<div class="field field--check"><label for="import-{{ b.name }}"><input id="import-{{ b.name }}" type="checkbox" name="{{ b.name }}" value="on"{% if b.ticked %} checked{% endif %} hx-post="{{ p.preview }}" hx-trigger="change" hx-target="#import-result" hx-swap="innerHTML"> {{ b.label }}</label></div>{% endfor %}</div></fieldset>
+{%- endif %}
 <p class="actions">
-{%- if p.changes %}<button class="btn btn--primary" type="submit" data-busy="Importing…" hx-post="{{ p.apply }}"{% if p.replace %} hx-confirm="Replace the settings that differ with the imported ones? The values you have now are overwritten."{% endif %}>Import</button>
+{%- if p.changes %}<button class="btn btn--primary" type="submit" data-busy="Importing…" hx-post="{{ p.apply }}"{% if let Some(confirm) = p.confirm %} hx-confirm="{{ confirm }}"{% endif %}>Import</button>
 {%- else %}<button class="btn btn--primary" type="submit" disabled>Import</button> <span class="muted">Nothing new.</span>
 {%- endif %}
 <button class="btn" type="submit" formaction="{{ p.cancel }}" hx-post="{{ p.cancel }}" hx-target="#import-result" hx-swap="innerHTML">Cancel</button></p>

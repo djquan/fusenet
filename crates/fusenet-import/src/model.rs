@@ -39,6 +39,98 @@ impl Kind {
     }
 }
 
+/// The kinds of setting an import replaces where the config differs, each on its own say-so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Group {
+    /// The web UI's password and the keys of `[web]`.
+    Secrets,
+    /// `work_dir` and the folders of `[downloads]`.
+    Folders,
+    /// The categories.
+    Categories,
+    /// The limits and the other single settings of `[downloads]`.
+    Downloads,
+    /// The servers, the indexers and the apps.
+    Sources,
+}
+
+impl Group {
+    /// Every group, in the order the Import page lists them.
+    pub const ALL: [Self; 5] = [
+        Self::Secrets,
+        Self::Folders,
+        Self::Categories,
+        Self::Downloads,
+        Self::Sources,
+    ];
+
+    /// What the Import page calls it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Secrets => "Password and keys",
+            Self::Folders => "Folders",
+            Self::Categories => "Categories",
+            Self::Downloads => "Downloads settings",
+            Self::Sources => "Servers, indexers and apps",
+        }
+    }
+}
+
+/// Which groups an import replaces where the config holds something else: `--replace` is
+/// [`Replace::ALL`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Replace {
+    pub secrets: bool,
+    pub folders: bool,
+    pub categories: bool,
+    pub downloads: bool,
+    pub sources: bool,
+}
+
+impl Replace {
+    /// Nothing: what differs is left as the config has it.
+    pub const NONE: Self = Self {
+        secrets: false,
+        folders: false,
+        categories: false,
+        downloads: false,
+        sources: false,
+    };
+
+    /// Everything that differs.
+    pub const ALL: Self = Self {
+        secrets: true,
+        folders: true,
+        categories: true,
+        downloads: true,
+        sources: true,
+    };
+
+    /// Whether what differs in `group` is replaced.
+    pub fn allows(self, group: Group) -> bool {
+        match group {
+            Group::Secrets => self.secrets,
+            Group::Folders => self.folders,
+            Group::Categories => self.categories,
+            Group::Downloads => self.downloads,
+            Group::Sources => self.sources,
+        }
+    }
+
+    /// The same, with `group` replaced or not as `on` says.
+    #[must_use]
+    pub fn with(mut self, group: Group, on: bool) -> Self {
+        *match group {
+            Group::Secrets => &mut self.secrets,
+            Group::Folders => &mut self.folders,
+            Group::Categories => &mut self.categories,
+            Group::Downloads => &mut self.downloads,
+            Group::Sources => &mut self.sources,
+        } = on;
+        self
+    }
+}
+
 /// A news server.
 #[derive(Debug, Clone)]
 pub struct ServerIntent {
@@ -156,6 +248,105 @@ impl Setting {
     }
 }
 
+impl Setting {
+    /// The group whose say-so replaces it.
+    pub fn group(&self) -> Group {
+        match self {
+            Self::WorkDir(_) | Self::CompleteDir(_) | Self::WatchDir(_) | Self::ScriptsDir(_) => {
+                Group::Folders
+            }
+            _ => Group::Downloads,
+        }
+    }
+
+    /// What the Import page calls it: the name of its field in Settings, Downloads.
+    pub fn label(&self) -> &'static str {
+        setting_label(self.key()).unwrap_or("Setting")
+    }
+
+    /// The value in the Import page's words: `Keep 500 jobs`, `50 MiB/s`, `Add it paused`.
+    pub fn shown(&self) -> String {
+        shown_setting(self.key(), &self.text())
+    }
+}
+
+/// The field of Settings, Downloads that holds the setting `key` of `config.toml`.
+pub fn setting_label(key: &str) -> Option<&'static str> {
+    Some(match key {
+        "work_dir" => "Downloads in progress",
+        "complete_dir" => "Finished downloads",
+        "watch_dir" => "Watched folder",
+        "scripts_dir" => "Scripts folder",
+        "rate_limit" => "Speed limit",
+        "bandwidth_max" => "Line speed",
+        "download_free" => "Keep disk free",
+        "permissions" => "Permissions of finished jobs",
+        "no_dupes" => "Duplicates",
+        "history_retention" => "History",
+        _ => return None,
+    })
+}
+
+/// The value `text` that `config.toml` gives the setting `key`, in the Import page's words.
+pub fn shown_setting(key: &str, text: &str) -> String {
+    match key {
+        "no_dupes" => match text {
+            "off" => "Add it",
+            "discard" => "Discard it",
+            "pause" => "Add it paused",
+            "fail" => "Add it as a failure",
+            "tag" => "Add it, labelled DUPLICATE",
+            other => other,
+        }
+        .to_owned(),
+        "history_retention" => match text.split_once(':') {
+            Some(("number", count)) => format!("Keep {count} jobs"),
+            Some(("days", count)) => format!("Keep {count} days"),
+            _ if text == "all" => "Keep every job".to_owned(),
+            _ => text.to_owned(),
+        },
+        "rate_limit" | "bandwidth_max" | "download_free" => {
+            match text.find(|c: char| !c.is_ascii_digit() && c != '.') {
+                Some(at) if at > 0 => format!("{} {}", &text[..at], text[at..].trim_start()),
+                _ => text.to_owned(),
+            }
+        }
+        _ => text.to_owned(),
+    }
+}
+
+/// What the Import page calls a key of a `[[server]]`, `[[category]]`, `[[indexer]]` or
+/// `[[app]]` table, in the middle of a sentence.
+pub fn field_label(key: &str) -> &str {
+    match key {
+        "host" | "url" => "address",
+        "tls" => "TLS",
+        "username" => "user name",
+        "enabled" => "on or off",
+        "dir" => "folder",
+        "pp" => "after downloading",
+        "newznab" => "indexer categories",
+        "api_path" => "API path",
+        "api_key" => "API key",
+        "allow_private" => "private addresses",
+        "query_limit" => "search limit",
+        "grab_limit" => "grab limit",
+        "limits_unit" => "limits per",
+        "additional_parameters" => "extra parameters",
+        "fusenet_url" => "fusenet's address",
+        other => other,
+    }
+}
+
+/// A list as a sentence says it: `a`, `a and b`, `a, b and c`.
+pub fn listed(items: &[&str]) -> String {
+    match items {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [rest @ .., last] => format!("{} and {last}", rest.join(", ")),
+    }
+}
+
 /// What the source wants in fusenet.
 #[derive(Debug, Clone)]
 pub enum Intent {
@@ -169,13 +360,105 @@ pub enum Intent {
     Setting(Setting),
 }
 
+/// Something the report says, in the words of the command line and in those of the Import page.
+///
+/// The command line names the keys of `config.toml` and its own flags, for someone who edits the
+/// file; the page names what its own fields are called and says each thing as a sentence. It reads
+/// as the command line's words wherever a `&str` is wanted.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Said {
+    /// For `fusenet import`: a clause, no full stop.
+    pub cli: String,
+    /// For the Import page: sentences, each with its full stop, and no key name or backtick.
+    pub web: String,
+}
+
+impl Said {
+    /// Words that differ between the two.
+    pub fn new(cli: impl Into<String>, web: impl Into<String>) -> Self {
+        Self {
+            cli: cli.into(),
+            web: web.into(),
+        }
+    }
+
+    /// `self`, then `more`, as one thing said: clauses joined by `; ` on the command line,
+    /// sentences on the page.
+    #[must_use]
+    pub fn and(self, more: Self) -> Self {
+        let join = |a: String, b: String, between: &str| match (a.is_empty(), b.is_empty()) {
+            (true, _) => b,
+            (_, true) => a,
+            _ => format!("{a}{between}{b}"),
+        };
+        Self {
+            cli: join(self.cli, more.cli, "; "),
+            web: join(self.web, more.web, " "),
+        }
+    }
+}
+
+/// Words that need no other form on the page than a sentence of them: no key, no backtick.
+impl From<String> for Said {
+    fn from(text: String) -> Self {
+        let web = sentence(&text);
+        Self { cli: text, web }
+    }
+}
+
+impl From<&str> for Said {
+    fn from(text: &str) -> Self {
+        Self::from(text.to_owned())
+    }
+}
+
+impl std::ops::Deref for Said {
+    type Target = str;
+
+    fn deref(&self) -> &str {
+        &self.cli
+    }
+}
+
+impl std::borrow::Borrow<str> for Said {
+    fn borrow(&self) -> &str {
+        &self.cli
+    }
+}
+
+impl std::fmt::Display for Said {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.cli)
+    }
+}
+
+/// `text` as a sentence: its first letter a capital (fusenet's name stays as it is written),
+/// and a full stop at its end.
+fn sentence(text: &str) -> String {
+    let mut chars = text.chars();
+    let Some(first) = chars.next() else {
+        return String::new();
+    };
+    let mut out: String = if text.starts_with("fusenet") {
+        text.to_owned()
+    } else {
+        first.to_uppercase().chain(chars).collect()
+    };
+    if !out.ends_with(['.', '?', '!']) {
+        out.push('.');
+    }
+    out
+}
+
 /// One thing in the source: taken, or left behind with the reason.
 #[derive(Debug, Clone)]
 pub struct Found {
     pub kind: Kind,
     pub name: String,
     /// Things to say about it in the report when it is taken: what of it was left behind.
-    pub notes: Vec<String>,
+    pub notes: Vec<Said>,
+    /// The key of the source a setting was read from, which the command line names.
+    pub from: Option<String>,
     pub what: What,
 }
 
@@ -183,7 +466,7 @@ pub struct Found {
 #[derive(Debug, Clone)]
 pub enum What {
     Take(Intent),
-    Skip(String),
+    Skip(Said),
 }
 
 impl Found {
@@ -193,28 +476,30 @@ impl Found {
             kind,
             name: name.into(),
             notes: Vec::new(),
+            from: None,
             what: What::Take(intent),
         }
     }
 
     /// An item that cannot be taken.
-    pub fn skip(kind: Kind, name: impl Into<String>, reason: impl Into<String>) -> Self {
+    pub fn skip(kind: Kind, name: impl Into<String>, reason: impl Into<Said>) -> Self {
         Self {
             kind,
             name: name.into(),
             notes: Vec::new(),
+            from: None,
             what: What::Skip(reason.into()),
         }
     }
 
     /// Adds a note.
-    pub fn note(mut self, note: impl Into<String>) -> Self {
+    pub fn note(mut self, note: impl Into<Said>) -> Self {
         self.notes.push(note.into());
         self
     }
 
     /// Adds the notes, if any.
-    pub fn notes(mut self, notes: Vec<String>) -> Self {
+    pub fn notes(mut self, notes: Vec<Said>) -> Self {
         self.notes.extend(notes);
         self
     }
@@ -240,5 +525,9 @@ pub fn is_usable_key(key: &str) -> bool {
 }
 
 /// The reason a key is not taken, for the report.
-pub const UNUSABLE_KEY: &str =
-    "it is not 8 to 128 letters, digits, `-` and `_`, which is what a key sent in a URL can be";
+pub fn unusable_key() -> Said {
+    Said::new(
+        "it is not 8 to 128 letters, digits, `-` and `_`, which is what a key sent in a URL can be",
+        "It is not 8 to 128 letters, digits, dashes and underscores, which is what a key sent in an address can be.",
+    )
+}

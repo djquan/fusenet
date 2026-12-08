@@ -14,7 +14,9 @@ use serde_json::Value as Json;
 
 use crate::backup::{self, Backup, Limits};
 use crate::error::ImportError;
-use crate::model::{AppIntent, Found, IndexerIntent, Intent, Kind, UNUSABLE_KEY, is_usable_key};
+use crate::model::{
+    AppIntent, Found, IndexerIntent, Intent, Kind, Said, is_usable_key, unusable_key,
+};
 
 /// The most indexers that are read: fusenet numbers them 1 to 999.
 const MAX_INDEXERS: usize = 1000;
@@ -141,7 +143,7 @@ fn config_xml(xml: &str, found: &mut Vec<Found>) {
     }
     match api_key {
         Some(key) if !is_usable_key(&key) => {
-            found.push(Found::skip(Kind::Key, "prowlarr_api_key", UNUSABLE_KEY));
+            found.push(Found::skip(Kind::Key, "prowlarr_api_key", unusable_key()));
         }
         Some(key) => found.push(
             Found::take(
@@ -162,7 +164,10 @@ fn config_xml(xml: &str, found: &mut Vec<Found>) {
         found.push(Found::skip(
             Kind::Other,
             format!("Prowlarr's port {port}{base}"),
-            "fusenet keeps the address in [web] listen and url_base; to keep the addresses the apps hold, make them the same",
+            Said::new(
+                "fusenet keeps the address in [web] listen and url_base; to keep the addresses the apps hold, make them the same",
+                "fusenet keeps its own address; to keep the addresses the apps hold, give fusenet the same one.",
+            ),
         ));
     }
 }
@@ -261,13 +266,11 @@ fn indexer(
         "" => "/api".to_owned(),
         path => path.to_owned(),
     };
-    let mut notes = Vec::new();
+    let mut notes: Vec<Said> = Vec::new();
     let priority = if (1..=50).contains(&priority) {
         priority as u8
     } else {
-        notes.push(format!(
-            "priority {priority} is outside fusenet's 1 to 50; it is 25"
-        ));
+        notes.push(format!("priority {priority} is outside fusenet's 1 to 50; it is 25").into());
         25
     };
     let limit = |key: &str| {
@@ -285,7 +288,10 @@ fn indexer(
     let key = string(&json, "apiKey");
     let allow_private = is_private_host(&url);
     if allow_private {
-        notes.push("allow_private is on, as its address is private".to_owned());
+        notes.push(Said::new(
+            "allow_private is on, as its address is private",
+            "Private addresses are allowed, as its address is private.",
+        ));
     }
     let wanted_id = u16::try_from(id).ok().filter(|id| (1..=999).contains(id));
     let mut item = Found::take(
@@ -308,9 +314,7 @@ fn indexer(
         }),
     );
     if wanted_id.is_none() {
-        notes.push(format!(
-            "Prowlarr's id {id} is not one of fusenet's 1 to 999"
-        ));
+        notes.push(format!("Prowlarr's id {id} is not one of fusenet's 1 to 999").into());
     }
     item.notes = notes;
     item
@@ -413,13 +417,12 @@ fn application(name: String, implementation: &str, settings_text: &str, level: i
     }
     let key = string(&json, "apiKey");
     let sync_full = level == 2;
-    let mut notes = vec![format!(
-        "the app reaches fusenet at {fusenet_url}, Prowlarr's address"
-    )];
+    let mut notes: Vec<Said> =
+        vec![format!("the app reaches fusenet at {fusenet_url}, Prowlarr's address").into()];
     match level {
         2 => {}
-        1 => notes.push("sync is off, as fusenet has no add-only level".to_owned()),
-        _ => notes.push("sync is off, as Prowlarr's was".to_owned()),
+        1 => notes.push("sync is off, as fusenet has no add-only level".into()),
+        _ => notes.push("sync is off, as Prowlarr's was".into()),
     }
     Found::take(
         Kind::App,
@@ -443,22 +446,27 @@ fn left_behind(connection: &Connection, found: &mut Vec<Found>) {
         (
             "DownloadClients",
             "download clients",
-            "fusenet's apps use fusenet's own SABnzbd API, and grabs from its search go to its own queue",
+            Said::from(
+                "fusenet's apps use fusenet's own SABnzbd API, and grabs from its search go to its own queue",
+            ),
         ),
         (
             "IndexerProxies",
             "indexer proxies",
-            "fusenet reaches indexers directly",
+            Said::from("fusenet reaches indexers directly"),
         ),
         (
             "Notifications",
             "notifications",
-            "fusenet has no notifications",
+            Said::from("fusenet has no notifications"),
         ),
         (
             "Users",
             "logins",
-            "fusenet has one login; set it with `fusenet auth set-password`",
+            Said::new(
+                "fusenet has one login; set it with `fusenet auth set-password`",
+                "fusenet has one login. Set its password in Settings, Security.",
+            ),
         ),
     ] {
         let rows: rusqlite::Result<i64> =

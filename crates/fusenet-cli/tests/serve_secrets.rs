@@ -461,3 +461,84 @@ async fn a_value_given_to_set_config_is_not_logged_refused_or_accepted() {
     assert!(!log.contains(FRESH), "a refused value is in the log");
     assert!(!log.contains("value=3"), "an accepted value is in the log");
 }
+
+#[tokio::test]
+async fn a_reload_of_a_file_that_names_a_variable_that_is_not_set_keeps_the_key_and_the_login() {
+    const UNSET: &str = "FUSENET_TEST_KEY_NEVER_SET";
+    let said = format!(
+        "Not reloaded: the environment variable {UNSET} is not set. Set it and restart fusenet, or put the value back in config.toml."
+    );
+    let serve = Serve::start(
+        "secrets-reload-unset",
+        Opts {
+            config: Some(config()),
+            password: Some(UI_PASSWORD),
+            ..Opts::default()
+        },
+    )
+    .await;
+    let origin = format!("http://{}", serve.addr);
+    let login = Req::post("/login")
+        .header("Origin", &origin)
+        .form(&[("password", UI_PASSWORD)]);
+    let session = serve.send(&login).await.session_cookie().unwrap();
+    let html = serve
+        .send(&Req::get("/settings/servers").cookie(&session))
+        .await
+        .text();
+    let at = html.find("X-CSRF-Token&#34;:&#34;").unwrap() + "X-CSRF-Token&#34;:&#34;".len();
+    let token = html[at..at + 64].to_owned();
+    let app_asks = || {
+        Req::get("/api?mode=queue&output=json")
+            .header("X-Api-Key", FULL)
+            .header("User-Agent", "Sonarr/4.0")
+    };
+    let still_running = || async {
+        let queue = serve.send(&app_asks()).await;
+        assert_eq!(queue.status, 200, "{}", queue.text());
+        assert!(queue.text().contains("\"queue\""), "{}", queue.text());
+        let page = serve.send(&Req::get("/queue").cookie(&session)).await;
+        assert_eq!(page.status, 200, "the browser is still logged in");
+    };
+
+    let ended = |log: String| log.matches("every session ended").count();
+    let ended_at_start = ended(serve.log());
+    let text = std::fs::read_to_string(&serve.config).unwrap();
+    let moved = text.replace(
+        &format!("api_key = \"{FULL}\""),
+        &format!("api_key_env = \"{UNSET}\""),
+    );
+    assert_ne!(moved, text);
+    std::fs::write(&serve.config, &moved).unwrap();
+
+    let reload = Req::post("/settings/reload/servers")
+        .cookie(&session)
+        .header("Origin", &origin)
+        .header("X-CSRF-Token", &token)
+        .header("HX-Request", "true");
+    let refused = serve.send(&reload).await;
+    assert_eq!(refused.status, 422, "{}", refused.text());
+    assert!(refused.text().contains(&said), "{}", refused.text());
+    still_running().await;
+
+    let refused = serve.reload().await;
+    assert_eq!(refused.status, 422, "{}", refused.text());
+    assert_eq!(refused.json().get("error").str(), said);
+    still_running().await;
+
+    serve.signal("HUP");
+    support::eventually("SIGHUP's refusal in the log", || {
+        serve
+            .log()
+            .lines()
+            .any(|line| line.contains("SIGHUP") && line.contains(&said))
+    })
+    .await;
+    still_running().await;
+    assert_eq!(
+        ended(serve.log()),
+        ended_at_start,
+        "no reload ended the sessions: {}",
+        serve.log()
+    );
+}

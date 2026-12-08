@@ -7,7 +7,7 @@ use fusenet_config::{NoDupes, Priority, Secret, WebSecret};
 
 use crate::configobj::{self, Section, Value};
 use crate::model::{
-    CategoryIntent, Found, Intent, Kind, ServerIntent, Setting, UNUSABLE_KEY, is_usable_key,
+    CategoryIntent, Found, Intent, Kind, Said, ServerIntent, Setting, is_usable_key, unusable_key,
 };
 
 /// The most servers and categories that are read. A real file has a dozen; the rest of a file
@@ -85,7 +85,7 @@ fn keys(misc: &Section, found: &mut Vec<Found>) {
         found.push(if is_usable_key(value) {
             Found::take(Kind::Key, key, Intent::Key(which, Secret::new(value)))
         } else {
-            Found::skip(Kind::Key, key, UNUSABLE_KEY)
+            Found::skip(Kind::Key, key, unusable_key())
         });
     }
 }
@@ -110,7 +110,10 @@ fn login(misc: &Section, found: &mut Vec<Found>) {
         found.push(Found::skip(
             Kind::Password,
             name,
-            "SABnzbd has a password and no user name, so it asked for no login; set a password with `fusenet auth set-password`",
+            Said::new(
+                "SABnzbd has a password and no user name, so it asked for no login; set a password with `fusenet auth set-password`",
+                "SABnzbd has a password and no user name, so it asked for no login. Set a password in Settings, Security.",
+            ),
         ));
         return;
     }
@@ -121,8 +124,9 @@ fn login(misc: &Section, found: &mut Vec<Found>) {
                 name,
                 Intent::Password(Secret::new(password)),
             )
-            .note(format!(
-                "fusenet asks for the password only; the user name `{user}` is not used"
+            .note(Said::new(
+                format!("fusenet asks for the password only; the user name `{user}` is not used"),
+                format!("Only the password is used; the user name {user} is not."),
             )),
         ),
         None => found.push(Found::skip(
@@ -200,8 +204,10 @@ fn from_units(text: &str) -> Option<u64> {
 
 /// A setting taken from `from`, a key of SABnzbd's `[misc]`.
 fn setting(from: &str, setting: Setting) -> Found {
-    let note = format!("from {from}: {}", setting.text());
-    Found::take(Kind::Setting, setting.key(), Intent::Setting(setting)).note(note)
+    Found {
+        from: Some(from.to_owned()),
+        ..Found::take(Kind::Setting, setting.key(), Intent::Setting(setting))
+    }
 }
 
 /// The folders, the limits and the other single settings.
@@ -232,7 +238,10 @@ fn settings(misc: &Section, ini_dir: &Path, found: &mut Vec<Found>) {
             None => found.push(Found::skip(
                 Kind::Setting,
                 key,
-                format!("`{value}` is not a size"),
+                Said::new(
+                    format!("`{value}` is not a size"),
+                    format!("{value} is not a size."),
+                ),
             )),
         }
     };
@@ -245,8 +254,10 @@ fn settings(misc: &Section, ini_dir: &Path, found: &mut Vec<Found>) {
     {
         let cap = (u128::from(max) * perc as u128 / 100) as u64;
         found.push(
-            setting("bandwidth_perc", Setting::RateLimit(cap))
-                .note(format!("{perc} percent of bandwidth_max")),
+            setting("bandwidth_perc", Setting::RateLimit(cap)).note(Said::new(
+                format!("{perc} percent of bandwidth_max"),
+                format!("{perc} percent of the line speed."),
+            )),
         );
     }
 
@@ -311,17 +322,30 @@ fn history(misc: &Section) -> Option<Found> {
         "days-archive" | "number-archive" | "all-archive" => Some(Found::skip(
             Kind::Setting,
             name,
-            format!("SABnzbd's `{option}` keeps old jobs in an archive; fusenet would delete them"),
+            Said::new(
+                format!(
+                    "SABnzbd's `{option}` keeps old jobs in an archive; fusenet would delete them"
+                ),
+                format!(
+                    "SABnzbd keeps old jobs in an archive ({option}); fusenet would delete them."
+                ),
+            ),
         )),
         "all-delete" => Some(Found::skip(
             Kind::Setting,
             name,
-            "SABnzbd's `all-delete` removes every job from history as it finishes; fusenet cannot",
+            Said::new(
+                "SABnzbd's `all-delete` removes every job from history as it finishes; fusenet cannot",
+                "SABnzbd removes every job from history as it finishes; fusenet cannot.",
+            ),
         )),
         other => Some(Found::skip(
             Kind::Setting,
             name,
-            format!("`{other}` with {count} is not a retention that fusenet has"),
+            Said::new(
+                format!("`{other}` with {count} is not a retention that fusenet has"),
+                format!("{other} with {count} is not a retention that fusenet has."),
+            ),
         )),
     }
 }
@@ -357,7 +381,10 @@ fn server(section_name: &str, section: &Section) -> Found {
                 return Found::skip(
                     Kind::Server,
                     name,
-                    format!("its port `{port}` is not a port"),
+                    Said::new(
+                        format!("its port `{port}` is not a port"),
+                        format!("Its port {port} is not a port."),
+                    ),
                 );
             }
         },
@@ -370,7 +397,10 @@ fn server(section_name: &str, section: &Section) -> Found {
                 return Found::skip(
                     Kind::Server,
                     name,
-                    format!("its connections `{count}` are not a number of 1 or more"),
+                    Said::new(
+                        format!("its connections `{count}` are not a number of 1 or more"),
+                        format!("Its connections {count} are not a number of 1 or more."),
+                    ),
                 );
             }
         },
@@ -402,32 +432,48 @@ fn server(section_name: &str, section: &Section) -> Found {
             }
         },
     };
-    let mut notes = vec![format!(
-        "{host}:{} {} with {connections} connections",
+    let address = format!(
+        "{host}:{} {}",
         port.unwrap_or(if tls { 563 } else { 119 }),
         if tls { "TLS" } else { "no TLS" },
+    );
+    let mut notes = vec![Said::new(
+        format!("{address} with {connections} connections"),
+        format!("At {address}, with {connections} connections."),
     )];
     if tls && number(text(section, "ssl_verify")).is_some_and(|level| level < 2) {
-        notes.push(format!(
-            "SABnzbd did not check the certificate fully (ssl_verify {}); fusenet always does",
-            text(section, "ssl_verify")
+        notes.push(Said::new(
+            format!(
+                "SABnzbd did not check the certificate fully (ssl_verify {}); fusenet always does",
+                text(section, "ssl_verify")
+            ),
+            "SABnzbd did not check the certificate fully; fusenet always does.",
         ));
     }
-    for key in ["optional", "required"] {
+    for (key, servers) in [("optional", "Optional"), ("required", "Required")] {
         if truthy(text(section, key)) {
-            notes.push(format!(
-                "`{key}` is not copied; fusenet has no such servers"
+            notes.push(Said::new(
+                format!("`{key}` is not copied; fusenet has no such servers"),
+                format!("{servers} servers are not copied; fusenet has none."),
             ));
         }
     }
-    for key in ["retention", "quota", "expire_date", "timeout"] {
+    for (key, shown) in [
+        ("retention", "retention"),
+        ("quota", "quota"),
+        ("expire_date", "expiry date"),
+        ("timeout", "timeout"),
+    ] {
         let value = text(section, key);
         let default = match key {
             "timeout" => "60",
             _ => "",
         };
         if !value.is_empty() && value != "0" && value != default {
-            notes.push(format!("`{key}` is not copied"));
+            notes.push(Said::new(
+                format!("`{key}` is not copied"),
+                format!("Its {shown} is not copied."),
+            ));
         }
     }
     Found::take(
@@ -450,14 +496,14 @@ fn server(section_name: &str, section: &Section) -> Found {
 
 /// One `[[category]]` of SABnzbd.
 fn category(name: &str, section: &Section) -> Found {
-    let mut notes = Vec::new();
+    let mut notes: Vec<Said> = Vec::new();
     let dir = match section.text("dir").map(str::trim) {
         None => None,
         Some("") if name == "*" => None,
         Some("") => {
             notes.push(
                 "SABnzbd put its jobs in the complete folder itself; fusenet gives the category a folder named like it"
-                    .to_owned(),
+                    .into(),
             );
             None
         }
@@ -468,8 +514,11 @@ fn category(name: &str, section: &Section) -> Found {
         pp => match pp.parse::<u8>() {
             Ok(level @ 0..=3) => Some(level),
             _ => {
-                notes.push(format!(
-                    "pp `{pp}` is not a level of fusenet; it takes the default"
+                notes.push(Said::new(
+                    format!("pp `{pp}` is not a level of fusenet; it takes the default"),
+                    format!(
+                        "Its post-processing level {pp} is not one of fusenet's; it takes the default."
+                    ),
                 ));
                 None
             }
@@ -482,8 +531,9 @@ fn category(name: &str, section: &Section) -> Found {
         "1" => Priority::High,
         "2" => Priority::Force,
         other => {
-            notes.push(format!(
-                "priority {other} has no fusenet equivalent; it stays `default`"
+            notes.push(Said::new(
+                format!("priority {other} has no fusenet equivalent; it stays `default`"),
+                format!("Priority {other} has no fusenet equivalent; it stays Default."),
             ));
             Priority::Default
         }
@@ -513,10 +563,13 @@ fn category(name: &str, section: &Section) -> Found {
         }
     }
     if !words.is_empty() {
-        notes.push(format!(
-            "the indexer categories {} are names, not numbers; fusenet matches by number",
-            words.join(", ")
-        ));
+        notes.push(
+            format!(
+                "the indexer categories {} are names, not numbers; fusenet matches by number",
+                words.join(", ")
+            )
+            .into(),
+        );
     }
     Found::take(
         Kind::Category,
@@ -535,9 +588,15 @@ fn category(name: &str, section: &Section) -> Found {
 
 /// What SABnzbd keeps that fusenet has no place for, for the settings that are in use.
 fn left_behind(root: &Section, misc: &Section, found: &mut Vec<Found>) {
-    let mut groups: Vec<(&'static str, Vec<String>)> = GROUPS
+    let mut groups: Vec<(Said, Vec<String>)> = GROUPS
         .iter()
-        .map(|(reason, _)| (*reason, Vec::new()))
+        .map(|(cli, web, _)| {
+            let said = match web {
+                Some(web) => Said::new(*cli, *web),
+                None => Said::from(*cli),
+            };
+            (said, Vec::new())
+        })
         .collect();
     let mut other = Vec::new();
     for (key, value) in misc.values() {
@@ -546,7 +605,7 @@ fn left_behind(root: &Section, misc: &Section, found: &mut Vec<Found>) {
         }
         match GROUPS
             .iter()
-            .position(|(_, keys)| keys.iter().any(|k| matches_key(k, key)))
+            .position(|(_, _, keys)| keys.iter().any(|k| matches_key(k, key)))
         {
             Some(at) => groups[at].1.push(key.to_owned()),
             None => other.push(key.to_owned()),
@@ -645,10 +704,12 @@ const MAPPED: &[&str] = &[
     "history_retention_number",
 ];
 
-/// Settings of SABnzbd that fusenet leaves out, grouped by why, for the ones that are in use.
-const GROUPS: &[(&str, &[&str])] = &[
+/// Settings of SABnzbd that fusenet leaves out, grouped by why, for the ones that are in use: the
+/// reason, the Import page's words when they differ, and the keys.
+const GROUPS: &[(&str, Option<&str>, &[&str])] = &[
     (
         "SABnzbd's own web server and interface; fusenet's are in [web], and a name a reverse proxy gives it goes in `allowed_hosts`",
+        Some("SABnzbd's own web server and interface; fusenet has its own."),
         &[
             "host",
             "port",
@@ -685,6 +746,7 @@ const GROUPS: &[(&str, &[&str])] = &[
     ),
     (
         "sorting and renaming of finished jobs; Sonarr and Radarr do it",
+        None,
         &[
             "auto_sort",
             "enable_*_sorting",
@@ -705,10 +767,12 @@ const GROUPS: &[(&str, &[&str])] = &[
     ),
     (
         "schedules, quotas and RSS; fusenet has none yet",
+        None,
         &["schedlines", "quota_*", "rss_*", "ampm"],
     ),
     (
         "notifications and e-mail; fusenet has none yet",
+        None,
         &[
             "email_*",
             "queue_complete",
@@ -719,6 +783,7 @@ const GROUPS: &[(&str, &[&str])] = &[
     ),
     (
         "post-processing choices that fusenet makes itself",
+        None,
         &[
             "sfv_check",
             "enable_recursive",
@@ -755,6 +820,7 @@ const GROUPS: &[(&str, &[&str])] = &[
     ),
     (
         "other duplicate checks; fusenet has one, `no_dupes`",
+        Some("Other duplicate checks; fusenet has one, Duplicates."),
         &[
             "no_series_dupes",
             "no_smart_dupes",
