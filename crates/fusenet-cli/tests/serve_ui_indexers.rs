@@ -9,7 +9,7 @@ use crate::support;
 
 use fusenet_testserver::{ErrorReply, IndexerConfig, IndexerFaults, IndexerServer, dated_episodes};
 use support::fleet::{Fleet, Spec};
-use support::indexers::NEWEST;
+use support::indexers::{NEWEST, World};
 use support::markup::{IndexerRow, indexers, notes, results, unescape};
 use support::serve::{Req, Resp};
 use support::stack::{Make, Stack};
@@ -1903,6 +1903,37 @@ async fn the_mask_is_no_key_at_an_address_the_key_was_not_stored_for() {
         refused.text()
     );
     assert_eq!(config(&fleet), before, "nothing was written");
+}
+
+#[tokio::test]
+async fn a_link_listed_before_an_indexer_moved_never_takes_the_new_key_to_the_old_address() {
+    let (fleet, visit) = two("ui-indexers-moved-link").await;
+    let listed = fleet.get("/1/api?t=search&q=Alpha").await;
+    assert_eq!(listed.status, 200, "{}", listed.text());
+    let feed = fusenet_newznab::read_feed(&listed.body).unwrap();
+    let link = World::local(&feed.items[0].download_url);
+
+    let new_key = "the-new-indexer-s-key-0123";
+    let moved = fleet.indexer(2).url();
+    let saved = act(
+        &fleet,
+        &visit,
+        "/settings/indexers/1/save",
+        &edit_form(&moved, new_key),
+    )
+    .await;
+    assert_eq!(saved.status, 200, "{}", saved.text());
+
+    let grabbed = fleet.stack.serve.get(&link).await;
+    assert!(
+        fleet
+            .indexer(1)
+            .requests()
+            .iter()
+            .all(|seen| seen.param("apikey").as_deref() != Some(new_key)),
+        "the new key never reached the old address"
+    );
+    assert_eq!(grabbed.status, 410, "{}", grabbed.text());
 }
 
 #[tokio::test]
