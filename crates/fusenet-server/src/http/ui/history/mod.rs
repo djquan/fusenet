@@ -115,12 +115,18 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     };
     let categories = view::category_options(&visit.snap.settings.categories, &filter.category);
     let totals = store.history_totals().await.unwrap_or_default();
-    let sizes = store
-        .server_sums(crate::domain::stats::Calendar::of(
-            crate::domain::Timestamp::now(),
-        ))
-        .await
-        .ok();
+    // The servers' sums are of all history, so a narrowed list or the archive does not show them
+    // beside its own count.
+    let sizes = if filter.narrows() || filter.archived {
+        None
+    } else {
+        store
+            .server_sums(crate::domain::stats::Calendar::of(
+                crate::domain::Timestamp::now(),
+            ))
+            .await
+            .ok()
+    };
     reply::html(
         StatusCode::OK,
         render(&view::Page {
@@ -154,7 +160,7 @@ fn unread(error: &dyn std::fmt::Display) -> Response<Body> {
     tracing::warn!(%error, "the history page could not be read");
     reply::text(
         StatusCode::INTERNAL_SERVER_ERROR,
-        "history could not be read",
+        "History could not be read. Try again.",
     )
 }
 
@@ -162,8 +168,22 @@ fn failed(error: &dyn std::fmt::Display) -> Response<Body> {
     tracing::warn!(%error, "the history page could not change history");
     reply::text(
         StatusCode::INTERNAL_SERVER_ERROR,
-        "history could not be changed",
+        "History could not be changed. Try again.",
     )
+}
+
+/// What a button on a row whose job has left history answers: the row goes, and a notice says
+/// why, so the same click is not tried again.
+fn gone(visit: &Visit) -> Response<Body> {
+    if visit.htmx {
+        with_notice(
+            reply::html(StatusCode::OK, String::new()),
+            Kind::Ok,
+            "That job is no longer in history.",
+        )
+    } else {
+        reply::redirect(&visit.at("/history"))
+    }
 }
 
 /// What a button answers when it has done its work: nothing, which takes the row away; and for a
@@ -180,6 +200,7 @@ fn left(visit: &Visit) -> Response<Body> {
 pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> Response<Body> {
     let app = &visit.app;
     let dispatcher = app.dispatcher();
+    let unarchiving = matches!(action, Action::Unarchive(_));
     let done = match action {
         Action::Retry(id) => return retry(visit, &id, field(fields, "password")).await,
         Action::Bulk(which) => return bulk(visit, which).await,
@@ -201,6 +222,7 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
         }
     };
     match done {
+        Ok(removed) if removed.is_empty() && !unarchiving => gone(visit),
         Ok(_) => left(visit),
         Err(error) => failed(&error),
     }
@@ -256,7 +278,8 @@ async fn retry(visit: &Visit, id: &NzoId, password: &str) -> Response<Body> {
     let password = (!password.is_empty()).then_some(password);
     let name = match visit.app.store().job(id).await {
         Ok(Some(row)) => row.name,
-        _ => String::new(),
+        Ok(None) => return gone(visit),
+        Err(error) => return failed(&error),
     };
     match retrier.retry(id, password).await {
         Ok(Retried::Script(_)) if visit.htmx => with_notice(
@@ -264,10 +287,11 @@ async fn retry(visit: &Visit, id: &NzoId, password: &str) -> Response<Body> {
             Kind::Ok,
             &format!("Running the script again for {name}."),
         ),
-        Ok(Retried::Download(_)) if visit.htmx => reply::html(
+        Ok(Retried::Download(new)) if visit.htmx => reply::html(
             StatusCode::OK,
             render(&view::Retrying {
                 id,
+                new: &new,
                 base: &visit.base,
                 name: &name,
             }),

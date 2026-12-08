@@ -266,6 +266,12 @@
     retryJob.close();
   });
 
+  // The row button of a job whose archive needs a password opens the same dialog.
+  body.addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-retry-password]');
+    if (button && retryJob) openRetry(button.closest('li'));
+  });
+
   // The line a Retry leaves ("Retrying X. It is in the queue.") goes by itself after a while.
   const retrying = document.getElementById('retrying');
   if (retrying) {

@@ -164,6 +164,8 @@ pub enum How {
 pub enum Redo {
     /// Retry: a new job downloads it again.
     Download,
+    /// Retry with password…: the archive needs one, so a retry without one fails the same way.
+    Password,
     /// Run script again: the files are whole in their folder, and only the script failed.
     Script,
 }
@@ -173,6 +175,7 @@ impl Redo {
     pub fn label(self) -> &'static str {
         match self {
             Self::Download => "Retry",
+            Self::Password => "Retry with password…",
             Self::Script => "Run script again",
         }
     }
@@ -181,9 +184,27 @@ impl Redo {
     pub fn name_for(self, job: &str) -> String {
         match self {
             Self::Download => format!("Retry {job}"),
+            Self::Password => format!("Retry {job} with a password"),
             Self::Script => format!("Run script again for {job}"),
         }
     }
+
+    /// Whether the button opens the password dialog rather than posting.
+    pub fn asks_password(self) -> bool {
+        self == Self::Password
+    }
+}
+
+/// What a finished job left on the disk, which decides what removing it does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Left {
+    /// A published folder: a completed job's, or the one a failed job's server step filled. It
+    /// is the user's, so a removal keeps it, and Delete with files takes it.
+    Folder(String),
+    /// What a failed download left in the engine's work folder, which a removal deletes.
+    Partial(String),
+    /// Nothing: a fetch that failed.
+    Nothing,
 }
 
 /// What went wrong with a job that failed, in a few words and by the names the person sees. The
@@ -248,8 +269,8 @@ pub struct Entry {
     pub size: u64,
     /// When it ended, in seconds after the epoch.
     pub finished: i64,
-    /// Where its files are: the finished folder, or what a failed job left.
-    pub storage: Option<String>,
+    /// What it left on the disk.
+    pub left: Left,
     /// Why it failed.
     pub message: String,
     /// Where it came from: the release, or the file or link.
@@ -278,7 +299,8 @@ impl Entry {
         let Phase::Finished(outcome) = &row.phase else {
             return None;
         };
-        let (how, finished, storage, message, report, kind) = match outcome {
+        let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+        let (how, finished, left, message, report, kind) = match outcome {
             Outcome::Completed {
                 finished,
                 storage,
@@ -287,7 +309,7 @@ impl Entry {
             } => (
                 How::Completed,
                 *finished,
-                Some(storage.as_path()),
+                Left::Folder(text(storage)),
                 String::new(),
                 Some(report),
                 None,
@@ -302,7 +324,11 @@ impl Entry {
             } => (
                 How::Failed,
                 *finished,
-                storage.as_ref().map(Storage::path),
+                match storage {
+                    Some(Storage::Published(folder)) => Left::Folder(text(folder)),
+                    Some(Storage::Work(dir)) => Left::Partial(text(dir)),
+                    None => Left::Nothing,
+                },
                 message.clone(),
                 report.as_ref(),
                 Some(*kind),
@@ -316,7 +342,7 @@ impl Entry {
             how,
             size: row.bytes_total,
             finished: finished.secs(),
-            storage: storage.map(|path| path.to_string_lossy().into_owned()),
+            left,
             message,
             source,
             took: report
@@ -349,27 +375,32 @@ impl Entry {
     }
 
     /// What the row's button does: nothing for a completed job, the script again for a job
-    /// whose files are whole, and a download again for any other failure.
+    /// whose files are whole, the password dialog for an archive that needs one, and a download
+    /// again for any other failure.
     pub fn redo(&self) -> Option<Redo> {
-        match self.how {
-            How::Completed => None,
-            How::Failed if self.script_folder.is_some() => Some(Redo::Script),
-            How::Failed => Some(Redo::Download),
+        match (self.how, self.kind) {
+            (How::Completed, _) => None,
+            _ if self.script_folder.is_some() => Some(Redo::Script),
+            (_, Some(FailKind::PasswordRequired | FailKind::WrongPassword)) => Some(Redo::Password),
+            (How::Failed, _) => Some(Redo::Download),
         }
     }
 
-    /// The folder to show under the message: not when the message already says where the files are,
-    /// as a failed job's does.
-    /// Where the job's files are, for the sentence that names the folder a delete takes.
+    /// The folder Delete with files takes, for the question that names it.
     pub fn path(&self) -> &str {
-        self.storage.as_deref().unwrap_or_default()
+        match &self.left {
+            Left::Folder(folder) => folder,
+            Left::Partial(_) | Left::Nothing => "",
+        }
     }
 
-    /// Which menu the row's More button opens: what a delete does depends on how it ended.
+    /// Which items the row's More button shows: what a removal does depends on what the job
+    /// left, not on how it ended.
     pub fn kind(&self) -> &'static str {
-        match self.how {
-            How::Completed => "completed",
-            How::Failed => "failed",
+        match self.left {
+            Left::Folder(_) => "folder",
+            Left::Partial(_) => "partial",
+            Left::Nothing => "nothing",
         }
     }
 
@@ -378,12 +409,14 @@ impl Entry {
         self.kind.map(headline)
     }
 
-    /// The folder to offer: a completed job's, and a failed job's only when the servers sent
+    /// The folder to offer: a published one, and a work folder only when the servers sent
     /// something, so that it holds files.
     pub fn folder(&self) -> Option<&str> {
-        self.storage
-            .as_deref()
-            .filter(|_| self.how == How::Completed || self.fetched > 0)
+        match &self.left {
+            Left::Folder(folder) => Some(folder),
+            Left::Partial(dir) if self.fetched > 0 => Some(dir),
+            Left::Partial(_) | Left::Nothing => None,
+        }
     }
 
     /// The folder as markup that may break after each `/`.
@@ -606,7 +639,8 @@ mod tests {
         assert_eq!(done.how, How::Completed);
         assert_eq!(done.status(), "Completed");
         assert_eq!(done.redo(), None);
-        assert!(done.storage.is_some() && done.message.is_empty());
+        assert!(matches!(done.left, Left::Folder(_)) && done.message.is_empty());
+        assert_eq!(done.kind(), "folder");
         let failed = Entry::of(&shapes::failed(2, FailKind::Incomplete)).unwrap();
         assert_eq!(failed.how, How::Failed);
         assert_eq!(failed.redo(), Some(Redo::Download));
@@ -624,11 +658,22 @@ mod tests {
         partial.fetched = 1;
         assert_eq!(partial.folder(), Some("/data/incomplete/abc"));
 
-        assert_eq!(done.folder(), done.storage.as_deref());
+        assert_eq!(done.folder(), Some(done.path()));
+        assert_eq!(failed.kind(), "partial");
+        assert_eq!(
+            failed.path(),
+            "",
+            "Delete with files is no item of a partial download"
+        );
         assert_eq!(failed.message, "15 articles are missing");
         assert_eq!(failed.look(), "failed");
         let fetch = Entry::of(&shapes::failed_fetch(4)).unwrap();
-        assert_eq!(fetch.storage, None, "a fetch that failed has no files");
+        assert_eq!(
+            fetch.left,
+            Left::Nothing,
+            "a fetch that failed has no files"
+        );
+        assert_eq!(fetch.kind(), "nothing");
         assert!(
             !fetch.source.contains("s3cret"),
             "the link is shown as the row keeps it, with no key: {}",
@@ -640,6 +685,45 @@ mod tests {
             None,
             "a job that has not finished is no entry"
         );
+    }
+
+    #[test]
+    fn each_failure_offers_the_retry_it_can_use_and_a_published_folder_its_delete() {
+        let entry = |kind: FailKind| Entry::of(&shapes::failed(1, kind)).unwrap();
+        for kind in FailKind::ALL {
+            let redo = entry(kind).redo();
+            match kind {
+                FailKind::PasswordRequired | FailKind::WrongPassword => {
+                    assert_eq!(redo, Some(Redo::Password), "{kind:?}");
+                }
+                _ => assert_eq!(redo, Some(Redo::Download), "{kind:?}"),
+            }
+        }
+        let mut script = shapes::failed(2, FailKind::Script);
+        script.script = crate::domain::ScriptName::new("post.sh");
+        if let Phase::Finished(Outcome::Failed { storage, .. }) = &mut script.phase {
+            *storage = Some(Storage::Published("/data/complete/tv/Show".into()));
+        }
+        let script = Entry::of(&script).unwrap();
+        assert_eq!(script.redo(), Some(Redo::Script));
+        assert_eq!(script.redo().map(Redo::label), Some("Run script again"));
+        assert_eq!(script.kind(), "folder");
+        assert_eq!(script.path(), "/data/complete/tv/Show");
+        assert_eq!(script.folder(), Some("/data/complete/tv/Show"));
+        let gone = Entry {
+            script_folder: None,
+            ..script
+        };
+        assert_eq!(
+            gone.redo(),
+            Some(Redo::Download),
+            "with its folder gone there is nothing to run the script on"
+        );
+        assert_eq!(
+            Redo::Password.name_for("Show"),
+            "Retry Show with a password"
+        );
+        assert!(Redo::Password.asks_password() && !Redo::Download.asks_password());
     }
 
     #[test]
