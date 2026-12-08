@@ -9,10 +9,10 @@ use std::collections::BTreeSet;
 
 use fusenet_config::{AppKind, LimitsUnit, Secret, Settings, WebSecret};
 use fusenet_import::{
-    AppIntent, Destination, Found, IndexerIntent, Intent, Kind, Line, Plan, Verdict, apply,
-    apply_to, read_sabnzbd,
+    AppIntent, Destination, Found, Group, IndexerIntent, Intent, Kind, Line, Plan, Replace,
+    Verdict, apply, apply_to, read_sabnzbd,
 };
-use support::{Scratch, ServerPasswords, config_file, make_plan, settings, target};
+use support::{Scratch, ServerPasswords, config_file, make_plan, plan_replacing, settings, target};
 
 const BASE: &str = "[web]\nlisten = \"127.0.0.1:7272\"\n";
 
@@ -1161,4 +1161,76 @@ fn replacing_keeps_every_comment_above_and_beside_what_it_replaces() {
     ] {
         assert!(written.contains(kept), "{kept:?} not in:\n{written}");
     }
+}
+
+#[test]
+fn replacing_one_group_replaces_what_differs_in_it_and_leaves_the_others_as_the_config_has_them() {
+    let scratch = Scratch::new("groups");
+    let hash =
+        fusenet_import::Passwords::hash(&ServerPasswords, "the config's own password").unwrap();
+    let file = config_file(
+        &scratch,
+        &format!(
+            "work_dir = \"/old/work\"\n\n{BASE}api_key = \"{}\"\npassword_hash = \"{hash}\"\n\n\
+             [downloads]\nno_dupes = \"off\"\n\n\
+             [[category]]\nname = \"tv\"\ndir = \"tv\"\n\n{}",
+            "a".repeat(32),
+            "[[server]]\nname = \"Alpha\"\nhost = \"a.example.com\"\nport = 563\nusername = \"ua\"\npassword = \"pa\"\nconnections = 3\n"
+        ),
+    );
+    let target = fusenet_import::Target::existing(&file).unwrap();
+    let ini = format!(
+        "{TWO_SERVERS}[misc]\napi_key = {}\nusername = me\npassword = a long enough password\n\
+         download_dir = /new/work\nno_dupes = 2\n[categories]\n[[tv]]\nname = tv\ndir = shows\n",
+        "b".repeat(32)
+    );
+    let lines = [
+        (Kind::Key, "api_key", Group::Secrets),
+        (Kind::Password, "web login", Group::Secrets),
+        (Kind::Setting, "work_dir", Group::Folders),
+        (Kind::Category, "tv", Group::Categories),
+        (Kind::Setting, "no_dupes", Group::Downloads),
+        (Kind::Server, "Alpha", Group::Sources),
+    ];
+    for group in Group::ALL {
+        let plan = plan_replacing(
+            sab(&scratch, &ini),
+            &target,
+            Replace::NONE.with(group, true),
+        );
+        for (kind, name, its) in lines {
+            let line = line(&plan, kind, name);
+            assert_eq!(line.group, Some(its), "{name}");
+            let wanted = if its == group {
+                Verdict::Replaced
+            } else {
+                Verdict::Skipped
+            };
+            assert_eq!(line.verdict, wanted, "{name} with only {group:?}");
+        }
+    }
+    let plan = plan_replacing(
+        sab(&scratch, &ini),
+        &target,
+        Replace::NONE.with(Group::Categories, true),
+    );
+    let parsed = settings(&plan);
+    assert_eq!(parsed.categories[0].dir, std::path::Path::new("shows"));
+    assert_eq!(
+        parsed.work_dir.as_deref(),
+        Some(std::path::Path::new("/old/work"))
+    );
+    let text = plan.new_text();
+    assert!(
+        text.contains(&format!("api_key = \"{}\"", "a".repeat(32))),
+        "{text}"
+    );
+    assert!(text.contains(&hash), "the password hash stays: {text}");
+    assert!(text.contains("connections = 3"), "{text}");
+    let added = line(&plan, Kind::Server, "Beta");
+    assert_eq!(
+        (added.verdict, added.group),
+        (Verdict::Imported, None),
+        "a new item belongs to no group"
+    );
 }

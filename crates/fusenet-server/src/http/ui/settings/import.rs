@@ -17,7 +17,7 @@
 use askama::Template;
 use axum::body::Body;
 use axum::http::{HeaderMap, Response, StatusCode};
-use fusenet_import::{Kind, Line, Verdict, listed};
+use fusenet_import::{Group, Kind, Line, Replace, Verdict, listed};
 
 use super::{Frame, Who};
 use crate::download_dirs::work_dir_in_use;
@@ -31,6 +31,47 @@ use crate::import::{self, Source, Staging};
 
 /// The longest file name the page shows.
 const NAME_LEN: usize = 100;
+
+/// The field of the box that replaces what differs in `group`.
+fn box_name(group: Group) -> &'static str {
+    match group {
+        Group::Secrets => "replace_secrets",
+        Group::Folders => "replace_folders",
+        Group::Categories => "replace_categories",
+        Group::Downloads => "replace_downloads",
+        Group::Sources => "replace_sources",
+    }
+}
+
+/// The groups whose boxes the form ticked.
+fn replace_of(fields: &[(String, String)]) -> Replace {
+    Group::ALL
+        .into_iter()
+        .fold(Replace::NONE, |replace, group| {
+            replace.with(group, field(fields, box_name(group)) == "on")
+        })
+}
+
+/// One box of the preview: a group the file differs from the config in.
+#[derive(Debug, Clone)]
+pub struct ReplaceBox {
+    pub name: &'static str,
+    pub label: &'static str,
+    pub ticked: bool,
+}
+
+/// A box for each group that something the file brings differs in, in the page's order.
+fn boxes(lines: &[Line], replace: Replace) -> Vec<ReplaceBox> {
+    Group::ALL
+        .into_iter()
+        .filter(|group| lines.iter().any(|line| line.group == Some(*group)))
+        .map(|group| ReplaceBox {
+            name: box_name(group),
+            label: group.label(),
+            ticked: replace.allows(group),
+        })
+        .collect()
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -103,7 +144,7 @@ pub struct Preview {
     pub token: String,
     pub file_name: String,
     pub source: &'static str,
-    pub replace: bool,
+    pub boxes: Vec<ReplaceBox>,
     /// What Import asks before it replaces what differs.
     pub confirm: Option<String>,
     pub imported: Vec<Item>,
@@ -211,14 +252,7 @@ pub async fn run(
         Action::Preview => {
             let token = field(fields, "upload");
             let name = shown(field(fields, "file_name"));
-            preview(
-                visit,
-                chrome,
-                token,
-                &name,
-                field(fields, "replace") == "on",
-            )
-            .await
+            preview(visit, chrome, token, &name, replace_of(fields)).await
         }
         Action::Apply => apply(visit, chrome, who, fields).await,
         Action::Cancel => {
@@ -272,7 +306,7 @@ async fn upload(visit: &Visit, chrome: &Chrome, incoming: Incoming) -> Response<
             "fusenet cannot keep the file.",
         );
     };
-    let response = preview(visit, chrome, &token, &name, false).await;
+    let response = preview(visit, chrome, &token, &name, Replace::NONE).await;
     if !response.status().is_success() {
         staging.discard(&token);
     }
@@ -303,7 +337,7 @@ async fn preview(
     chrome: &Chrome,
     token: &str,
     name: &str,
-    replace: bool,
+    replace: Replace,
 ) -> Response<Body> {
     let Some(path) = staging(visit).path_of(token) else {
         return gone();
@@ -328,7 +362,7 @@ async fn preview(
             token: token.to_owned(),
             file_name: name.to_owned(),
             source: source.label(),
-            replace,
+            boxes: boxes(&planned.lines, replace),
             confirm: confirm(&planned.lines, source),
             imported: items(&planned.lines, true),
             skipped: items(&planned.lines, false),
@@ -349,7 +383,7 @@ async fn apply(
     who: &Who,
     fields: &[(String, String)],
 ) -> Response<Body> {
-    let replace = field(fields, "replace") == "on";
+    let replace = replace_of(fields);
     let Some(claimed) = staging(visit).claim(field(fields, "upload")) else {
         return gone();
     };

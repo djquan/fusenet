@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fusenet_config::{ConfigFile, Env, Settings};
-use fusenet_import::{Found, Options, Origin, Passwords, Plan, Target, plan};
+use fusenet_import::{Found, Options, Origin, Passwords, Plan, Replace, Target, plan};
 use fusenet_server::admin;
 
 /// A directory that is removed when the test ends.
@@ -66,7 +66,14 @@ pub fn target(text: &str) -> Target {
     Target::fresh(text).unwrap()
 }
 
+/// The plan `fusenet import` makes, with `--replace` when `replace`.
 pub fn make_plan(found: Vec<Found>, target: &Target, replace: bool) -> Plan {
+    let replace = if replace { Replace::ALL } else { Replace::NONE };
+    plan_replacing(found, target, replace)
+}
+
+/// The plan of an import that replaces what differs in the groups `replace` names.
+pub fn plan_replacing(found: Vec<Found>, target: &Target, replace: Replace) -> Plan {
     let options = Options {
         replace,
         origin: Origin::Operator,

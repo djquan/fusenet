@@ -39,6 +39,98 @@ impl Kind {
     }
 }
 
+/// The kinds of setting an import replaces where the config differs, each on its own say-so.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Group {
+    /// The web UI's password and the keys of `[web]`.
+    Secrets,
+    /// `work_dir` and the folders of `[downloads]`.
+    Folders,
+    /// The categories.
+    Categories,
+    /// The limits and the other single settings of `[downloads]`.
+    Downloads,
+    /// The servers, the indexers and the apps.
+    Sources,
+}
+
+impl Group {
+    /// Every group, in the order the Import page lists them.
+    pub const ALL: [Self; 5] = [
+        Self::Secrets,
+        Self::Folders,
+        Self::Categories,
+        Self::Downloads,
+        Self::Sources,
+    ];
+
+    /// What the Import page calls it.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Secrets => "Password and keys",
+            Self::Folders => "Folders",
+            Self::Categories => "Categories",
+            Self::Downloads => "Downloads settings",
+            Self::Sources => "Servers, indexers and apps",
+        }
+    }
+}
+
+/// Which groups an import replaces where the config holds something else: `--replace` is
+/// [`Replace::ALL`].
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Replace {
+    pub secrets: bool,
+    pub folders: bool,
+    pub categories: bool,
+    pub downloads: bool,
+    pub sources: bool,
+}
+
+impl Replace {
+    /// Nothing: what differs is left as the config has it.
+    pub const NONE: Self = Self {
+        secrets: false,
+        folders: false,
+        categories: false,
+        downloads: false,
+        sources: false,
+    };
+
+    /// Everything that differs.
+    pub const ALL: Self = Self {
+        secrets: true,
+        folders: true,
+        categories: true,
+        downloads: true,
+        sources: true,
+    };
+
+    /// Whether what differs in `group` is replaced.
+    pub fn allows(self, group: Group) -> bool {
+        match group {
+            Group::Secrets => self.secrets,
+            Group::Folders => self.folders,
+            Group::Categories => self.categories,
+            Group::Downloads => self.downloads,
+            Group::Sources => self.sources,
+        }
+    }
+
+    /// The same, with `group` replaced or not as `on` says.
+    #[must_use]
+    pub fn with(mut self, group: Group, on: bool) -> Self {
+        *match group {
+            Group::Secrets => &mut self.secrets,
+            Group::Folders => &mut self.folders,
+            Group::Categories => &mut self.categories,
+            Group::Downloads => &mut self.downloads,
+            Group::Sources => &mut self.sources,
+        } = on;
+        self
+    }
+}
+
 /// A news server.
 #[derive(Debug, Clone)]
 pub struct ServerIntent {
@@ -157,6 +249,16 @@ impl Setting {
 }
 
 impl Setting {
+    /// The group whose say-so replaces it.
+    pub fn group(&self) -> Group {
+        match self {
+            Self::WorkDir(_) | Self::CompleteDir(_) | Self::WatchDir(_) | Self::ScriptsDir(_) => {
+                Group::Folders
+            }
+            _ => Group::Downloads,
+        }
+    }
+
     /// What the Import page calls it: the name of its field in Settings, Downloads.
     pub fn label(&self) -> &'static str {
         setting_label(self.key()).unwrap_or("Setting")

@@ -17,8 +17,8 @@ use fusenet_config::{
 use crate::edit::{self, Field};
 use crate::error::ImportError;
 use crate::model::{
-    AppIntent, CategoryIntent, Found, IndexerIntent, Intent, Kind, Said, ServerIntent, Setting,
-    What, field_label, listed, setting_label, shown_setting,
+    AppIntent, CategoryIntent, Found, Group, IndexerIntent, Intent, Kind, Replace, Said,
+    ServerIntent, Setting, What, field_label, listed, setting_label, shown_setting,
 };
 
 /// The password rules of the web UI, which this crate does not own.
@@ -54,9 +54,9 @@ pub enum Origin<'a> {
 /// What the person asked for.
 #[derive(Clone, Copy)]
 pub struct Options<'a> {
-    /// Use the source's values where the config holds an item with the same name or key, and
-    /// other values.
-    pub replace: bool,
+    /// Where the config holds an item with the same name or key, and other values, the groups
+    /// that take the source's values.
+    pub replace: Replace,
     pub origin: Origin<'a>,
 }
 
@@ -194,6 +194,9 @@ pub struct Line {
     pub verdict: Verdict,
     /// What was kept of it, or why it was not imported.
     pub detail: Said,
+    /// The group whose say-so replaces it, when the config holds it with other values: it was
+    /// replaced, or would be with that group's say-so.
+    pub group: Option<Group>,
 }
 
 /// What the Import page calls the item `name` of the kind `kind`.
@@ -281,6 +284,7 @@ pub fn plan(
             name,
             verdict,
             detail,
+            group: state.differs.take(),
         });
     }
     let new_text = state.doc.to_string();
@@ -307,6 +311,8 @@ struct State<'a> {
     taken_ids: BTreeSet<u16>,
     /// The name an item got when its own was in use.
     rename: Option<String>,
+    /// The group of the item being planned, when the config holds it with other values.
+    differs: Option<Group>,
     /// For each indexer of the source in turn, the indexer of the config it is.
     indexer_matches: VecDeque<Option<usize>>,
     /// The apps of the config that an app of the source has been matched to.
@@ -354,9 +360,17 @@ impl<'a> State<'a> {
             reserved_ids,
             taken_ids,
             rename: None,
+            differs: None,
             indexer_matches,
             claimed_apps: BTreeSet::new(),
         }
+    }
+
+    /// Whether the config's own value of an item that differs, in `group`, is replaced. Either
+    /// way, the item's line belongs to `group`.
+    fn replaces(&mut self, group: Group) -> bool {
+        self.differs = Some(group);
+        self.options.replace.allows(group)
     }
 
     fn take(&mut self, at: usize, intent: Intent) -> Outcome {
@@ -395,7 +409,7 @@ impl<'a> State<'a> {
         array: &'static str,
         existing: Option<usize>,
         fields: Vec<Field>,
-        replace: bool,
+        group: Group,
     ) -> Result<Outcome, Refusal> {
         match existing {
             None => {
@@ -425,7 +439,8 @@ impl<'a> State<'a> {
                 let list = differing.join(", ");
                 let labels: Vec<&str> = differing.iter().map(|key| field_label(key)).collect();
                 let labels = listed(&labels);
-                if !replace {
+                self.differs = Some(group);
+                if !self.options.replace.allows(group) {
                     return Ok((
                         Verdict::Skipped,
                         Said::new(
@@ -501,8 +516,7 @@ impl<'a> State<'a> {
             }
             fields.insert(0, Field::set("name", chosen));
         }
-        let replace = self.options.replace;
-        let mut outcome = Self::finish(self.put("server", existing, fields, replace));
+        let mut outcome = Self::finish(self.put("server", existing, fields, Group::Sources));
         if let Some(have) = existing.and_then(|index| self.settings.servers.get(index)) {
             outcome.1 = Said::new(
                 format!("{} (the config's server {})", outcome.1, have.name),
@@ -527,7 +541,12 @@ impl<'a> State<'a> {
         let mut fields = vec![Field::set("name", category.name.as_str())];
         if let Some(dir) = &category.dir {
             if let Origin::Web(checks) = self.options.origin
-                && writes_category_dir(&self.settings, &category.name, dir, self.options.replace)
+                && writes_category_dir(
+                    &self.settings,
+                    &category.name,
+                    dir,
+                    self.options.replace.allows(Group::Categories),
+                )
                 && let Err(reason) = checks.category_folder(dir)
             {
                 return (Verdict::Skipped, reason.into());
@@ -547,8 +566,7 @@ impl<'a> State<'a> {
         if existing.is_some() {
             fields.remove(0);
         }
-        let replace = self.options.replace;
-        Self::finish(self.put("category", existing, fields, replace))
+        Self::finish(self.put("category", existing, fields, Group::Categories))
     }
 
     // Indexers -------------------------------------------------------------------------------
@@ -608,8 +626,7 @@ impl<'a> State<'a> {
         if existing.is_some() {
             fields.retain(|field| field.key != "name");
         }
-        let replace = self.options.replace;
-        let mut outcome = Self::finish(self.put("indexer", existing, fields, replace));
+        let mut outcome = Self::finish(self.put("indexer", existing, fields, Group::Sources));
         if let Some(have) = existing.and_then(|index| self.settings.indexers.get(index)) {
             outcome.1 = Said::new(
                 format!(
@@ -728,8 +745,7 @@ impl<'a> State<'a> {
             }
             fields.insert(0, Field::set("name", name));
         }
-        let replace = self.options.replace;
-        let mut outcome = Self::finish(self.put("app", existing, fields, replace));
+        let mut outcome = Self::finish(self.put("app", existing, fields, Group::Sources));
         if outcome.0.is_imported()
             && existing.is_none()
             && let Some(made) = self.ensure_category(app.kind, &app.category)
@@ -793,7 +809,7 @@ impl<'a> State<'a> {
                     "the config takes {key} from an environment variable or a file; change it there"
                 )),
             ),
-            Some(_) if self.options.replace => {
+            Some(_) if self.replaces(Group::Secrets) => {
                 self.web.push((at, which, secret));
                 (
                     Verdict::Replaced,
@@ -848,7 +864,7 @@ impl<'a> State<'a> {
                         .to_owned(),
                 ),
             ),
-            Some(_) if self.options.replace => {
+            Some(_) if self.replaces(Group::Secrets) => {
                 self.password = Some((at, secret));
                 (
                     Verdict::Replaced,
@@ -876,7 +892,7 @@ impl<'a> State<'a> {
         let existing = existing_text(&self.doc, table, key);
         match existing {
             Some(have) if same_setting(&setting, &have) => (Verdict::AlreadyThere, already()),
-            Some(have) if !self.options.replace => (
+            Some(have) if !self.replaces(setting.group()) => (
                 Verdict::Skipped,
                 Said::new(
                     format!("the config has {key} = {have}; run with --replace to use {wanted}"),

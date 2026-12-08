@@ -23,9 +23,9 @@ use std::time::{Duration, SystemTime};
 
 use fusenet_config::ConfigFile;
 use fusenet_import::{
-    COPY_DIR_PREFIX, CategoryIntent, Found, ImportError, InPlace, Intent, Line, Options, Origin,
-    Passwords, Plan, Setting, Target, WebChecks, What, apply_to, plan, read_prowlarr_in,
-    read_sabnzbd_bytes, writes_category_dir,
+    COPY_DIR_PREFIX, CategoryIntent, Found, Group, ImportError, InPlace, Intent, Line, Options,
+    Origin, Passwords, Plan, Replace, Setting, Target, WebChecks, What, apply_to, plan,
+    read_prowlarr_in, read_sabnzbd_bytes, writes_category_dir,
 };
 
 use crate::admin;
@@ -244,7 +244,7 @@ pub struct Planned {
 pub async fn preview(
     writer: &ConfigWriter,
     found: Vec<Found>,
-    replace: bool,
+    replace: Replace,
     work_dir_in_use: bool,
 ) -> Result<Planned, String> {
     let looked = look(writer, &found, replace).await?;
@@ -264,7 +264,7 @@ pub async fn preview(
 pub async fn import(
     writer: &ConfigWriter,
     found: Vec<Found>,
-    replace: bool,
+    replace: Replace,
     work_dir_in_use: bool,
 ) -> Result<InPlace, String> {
     let looked = look(writer, &found, replace).await?;
@@ -284,7 +284,7 @@ pub async fn import(
 fn planned(
     file: &ConfigFile,
     found: Vec<Found>,
-    replace: bool,
+    replace: Replace,
     work_dir_in_use: bool,
     looked: &Looked,
 ) -> Result<Plan, ImportError> {
@@ -311,7 +311,7 @@ struct Looked {
     watch: HashMap<String, Option<String>>,
 }
 
-async fn look(writer: &ConfigWriter, found: &[Found], replace: bool) -> Result<Looked, String> {
+async fn look(writer: &ConfigWriter, found: &[Found], replace: Replace) -> Result<Looked, String> {
     let mut looked = Looked::default();
     let mut absolute = Vec::new();
     for item in found {
@@ -347,6 +347,7 @@ async fn look(writer: &ConfigWriter, found: &[Found], replace: bool) -> Result<L
                 data: file.data_dir().to_owned(),
                 complete: dirs.complete,
             };
+            let replace = replace.allows(Group::Categories);
             absolute
                 .retain(|(name, dir, _)| writes_category_dir(file.settings(), name, dir, replace));
             (own, absolute)
@@ -431,7 +432,7 @@ mod tests {
         let hold = Hold::new(&folder);
         let previewing = {
             let writer = writer.clone();
-            tokio::spawn(async move { preview(&writer, found, false, false).await })
+            tokio::spawn(async move { preview(&writer, found, Replace::NONE, false).await })
         };
         tokio::time::timeout(PATIENCE, hold.reached())
             .await

@@ -9,8 +9,8 @@ use std::process::ExitCode;
 use clap::{Args, Subcommand};
 use fusenet_config::{ConfigFile, Env, SecretHome, WebSecret};
 use fusenet_import::{
-    Applied, Destination, Found, ImportError, Options, Origin, Target, apply, plan, read_prowlarr,
-    read_sabnzbd, render,
+    Applied, Destination, Found, ImportError, Options, Origin, Replace, Target, apply, plan,
+    read_prowlarr, read_sabnzbd, render,
 };
 use fusenet_server::admin::{self, Changed};
 use fusenet_server::import::ServerPasswords;
@@ -121,7 +121,11 @@ fn import(args: &ImportArgs, source: Source) -> Result<(), Failure> {
     }
     .map_err(fail)?;
     let options = Options {
-        replace: args.replace,
+        replace: if args.replace {
+            Replace::ALL
+        } else {
+            Replace::NONE
+        },
         origin: Origin::Operator,
     };
     let plan = plan(found, &target, &options, &ServerPasswords);
