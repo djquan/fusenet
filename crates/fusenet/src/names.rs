@@ -160,26 +160,30 @@ pub(crate) fn numbered(name: &str, number: u32) -> String {
     truncated(&numbered, MAX_NAME_BYTES).to_owned()
 }
 
+/// How many of an NZB's `password` metas a job tries. A post names one password; each one tried
+/// costs a key derivation of up to seconds and a run of the whole unpack.
+const NZB_PASSWORDS: usize = 8;
+
 /// The passwords a job tries on an encrypted archive, best first: the caller's in their order,
-/// the NZB's `password` metas in the order they appear, and a `{{password}}` in the NZB's file
-/// name. A password that two of them share is tried once.
+/// the first [`NZB_PASSWORDS`] of the NZB's `password` metas in the order they appear, and a
+/// `{{password}}` in the NZB's file name. A password that two of them share is tried once.
 pub(crate) fn candidate_passwords(
     given: &[String],
     metas: &[String],
     source_name: Option<&str>,
 ) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut fresh = |word: &String| !word.is_empty() && seen.insert(word.clone());
+    let mut found: Vec<String> = given.iter().filter(|word| fresh(word)).cloned().collect();
+    found.extend(
+        metas
+            .iter()
+            .filter(|word| fresh(word))
+            .take(NZB_PASSWORDS)
+            .cloned(),
+    );
     let from_name = source_name.and_then(|name| split_filename_password(name).password);
-    let mut found: Vec<String> = Vec::new();
-    for word in given
-        .iter()
-        .cloned()
-        .chain(metas.iter().cloned())
-        .chain(from_name)
-    {
-        if !word.is_empty() && !found.contains(&word) {
-            found.push(word);
-        }
-    }
+    found.extend(from_name.filter(|word| fresh(word)));
     found
 }
 

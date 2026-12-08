@@ -32,8 +32,8 @@ pub struct JobOptions {
     pub name: Option<String>,
     /// The NZB's file name, if it has one. It supplies the job name and a `{{password}}`.
     pub source_name: Option<String>,
-    /// Archive passwords, tried in order before the NZB's `password` metas, which come in
-    /// their order, and last a `{{password}}` in the file name.
+    /// Archive passwords, tried in order before the NZB's first eight `password` metas, which
+    /// come in their order, and last a `{{password}}` in the file name.
     pub passwords: Vec<String>,
     /// How far to take the job.
     pub post_process: PostProcess,
