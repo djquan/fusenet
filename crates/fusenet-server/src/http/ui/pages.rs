@@ -41,7 +41,7 @@ pub struct Stub {
     pub what: &'static str,
 }
 
-pub(super) const SETTINGS: [(&str, &str); 7] = [
+pub(super) const SETTINGS: [(&str, &str); 6] = [
     (
         "servers",
         "The news servers, their logins and connection counts.",
@@ -63,7 +63,6 @@ pub(super) const SETTINGS: [(&str, &str); 7] = [
         "import",
         "Bringing settings over from SABnzbd, NZBGet and Prowlarr.",
     ),
-    ("advanced", "Every other setting."),
 ];
 
 pub(super) const SYSTEM: [(&str, &str); 3] = [
