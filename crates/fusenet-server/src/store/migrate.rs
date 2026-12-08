@@ -16,6 +16,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/003_script_log.sql"),
     include_str!("migrations/004_app_remote_key.sql"),
     include_str!("migrations/005_indexer_hold_kind.sql"),
+    include_str!("migrations/010_failed_storage_kind.sql"),
 ];
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
@@ -293,6 +294,59 @@ mod tests {
             )
             .is_err(),
             "the column holds the two keys and nothing else"
+        );
+    }
+
+    #[test]
+    fn a_failed_jobs_storage_kept_before_its_kind_was_is_its_published_folder_or_the_engines() {
+        let dir = TempDir::new("migrate-storage-kind");
+        let backups = dir.path().join("backups");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        migrate(&mut conn, &MIGRATIONS[..5], &backups).unwrap();
+        let hash = "x'00000000000000000000000000000000000000000000000000000000000000ff'";
+        let failed = |id: &str, output_dir: &str, storage: &str| {
+            job_row(
+                "phase, outcome, content, output_dir, folder, storage",
+                &format!("'finished', 'failed', {hash}, '{output_dir}', 'Show', {storage}"),
+            )
+            .replace("aaaaaaaa", id)
+        };
+        for sql in [
+            failed("aaaaaaa1", "/data/complete/tv", "'/data/complete/tv/Show'"),
+            failed("aaaaaaa2", "/data/complete/tv/", "'/data/complete/tv/Show'"),
+            failed("aaaaaaa3", "/data/complete/tv", "'/data/incomplete/00ff'"),
+            failed("aaaaaaa4", "/data/complete/tv", "NULL"),
+            job_row(
+                "phase, outcome, content, output_dir, folder, storage",
+                &format!("'finished', 'completed', {hash}, '/o', 'Show', '/o/Show'"),
+            )
+            .replace("aaaaaaaa", "aaaaaaa5"),
+        ] {
+            conn.execute(&sql, []).unwrap();
+        }
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+        let kinds: Vec<Option<String>> = conn
+            .prepare("SELECT storage_kind FROM job ORDER BY nzo_id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let kind = |text: &str| Some(text.to_owned());
+        assert_eq!(
+            kinds,
+            [
+                kind("published"),
+                kind("published"),
+                kind("work"),
+                None,
+                None
+            ]
+        );
+        assert!(
+            conn.execute("UPDATE job SET storage_kind = 'mine'", [])
+                .is_err(),
+            "the column holds the two kinds and nothing else"
         );
     }
 

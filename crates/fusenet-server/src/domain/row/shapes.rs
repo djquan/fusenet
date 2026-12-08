@@ -7,6 +7,7 @@ use std::path::PathBuf;
 use fusenet::JobId;
 
 use super::{JobColumns, JobRow};
+use crate::domain::Storage;
 use crate::domain::{
     CategoryName, Credential, FailKind, FetchUrl, Fetched, GrabOrigin, Hold, NzoId, Outcome, Phase,
     PostInput, PostStep, Pp, Priority, QueueState, ReleaseLink, Rename, Report, ScriptName,
@@ -220,7 +221,7 @@ pub(crate) fn failed(n: u32, kind: FailKind) -> JobRow {
             fetch_url: None,
             kind,
             message: "15 articles are missing".into(),
-            storage: Some(PathBuf::from("/data/incomplete/abc")),
+            storage: Some(Storage::Work(PathBuf::from("/data/incomplete/abc"))),
             journal_untrusted: false,
             finished: at(300),
             report: Some(report()),
@@ -420,6 +421,24 @@ pub(crate) fn forbidden_by_the_table() -> Vec<Shape> {
         }),
         shape("a completed job with no storage", completed(1), |c| {
             c.storage = None;
+        }),
+        shape(
+            "a failed job's storage with no kind",
+            failed(1, FailKind::Damaged),
+            |c| c.storage_kind = None,
+        ),
+        shape(
+            "a failed job's storage of a kind nobody wrote",
+            failed(1, FailKind::Damaged),
+            |c| c.storage_kind = text("mine"),
+        ),
+        shape(
+            "a storage kind with no storage",
+            failed(1, FailKind::Damaged),
+            |c| c.storage = None,
+        ),
+        shape("a storage kind on a completed job", completed(1), |c| {
+            c.storage_kind = text("published");
         }),
         shape("a completed job with no content", completed(1), |c| {
             c.content = None;

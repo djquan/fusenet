@@ -13,6 +13,7 @@ use std::time::Duration;
 use dispatch_kit::*;
 use fusenet::Tuning;
 use fusenet_server::dispatch::Files;
+use fusenet_server::domain::Storage;
 use fusenet_server::domain::{FailKind, LiveStage, Outcome, Phase, Priority, Timestamp};
 use fusenet_server::store::Removal;
 use fusenet_testserver::Faults;
@@ -426,7 +427,7 @@ async fn a_failed_job_keeps_its_work_dir_and_a_history_delete_with_files_removes
     let work = rig.work_dir_of(&id).await;
     assert_eq!(
         storage.as_ref(),
-        Some(&work),
+        Some(&Storage::Work(work.clone())),
         "history points at where the files are"
     );
     assert!(work.is_dir(), "a failed job keeps its files");

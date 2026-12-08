@@ -8,6 +8,7 @@ use fusenet::{Config, Engine, ServerConfig, TlsMode, Tuning};
 use fusenet_testserver::{ArticleSource, Faults, ServerConfig as NewsConfig, TestServer};
 
 use super::{Dispatcher, DownloadRules, Inputs, PostCancel, Rules, ScriptRules, Timing, begin_run};
+use crate::domain::Storage;
 use crate::domain::{
     CategoryName, FailKind, LiveStage, NzoId, Outcome, Phase, PhaseKind, Pp, Priority, Source,
     Target, Timestamp,
@@ -340,8 +341,8 @@ async fn a_cancel_of_post_processing_stops_the_job_fails_it_cancelled_and_a_retr
         "what the directory holds is to be trusted"
     );
     assert_eq!(
-        storage.as_deref(),
-        Some(work.as_path()),
+        storage.as_ref(),
+        Some(&Storage::Work(work.clone())),
         "history says where the files are"
     );
     assert!(work.is_dir(), "the work directory is kept for a retry");

@@ -211,7 +211,7 @@ fn slot(row: &JobRow, status: Status, work_dir: &Path, now: Timestamp) -> Slot {
             // would have had.
             storage
                 .as_ref()
-                .map(|storage| storage.to_string_lossy().into_owned())
+                .map(|storage| storage.path().to_string_lossy().into_owned())
                 .or_else(|| {
                     nzb.map(|nzb| {
                         work_dir

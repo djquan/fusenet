@@ -24,7 +24,7 @@ use fusenet::{JobError, JobId, SubmitError};
 
 use super::{
     FailKind, Hold, JobRow, NzoId, Outcome, PauseState, Phase, Priority, Progress, QueueState,
-    Timestamp,
+    Storage, Timestamp,
 };
 
 /// How many ends in a row with no new bytes a job gets before it is failed (HP20).
@@ -569,9 +569,9 @@ pub enum Files {
     Keep,
     /// Delete them.
     Delete,
-    /// Delete what the engine left for a failed job, and leave the folder of a completed one: what
-    /// history keeping fewer jobs asks for. The folder is the user's, and the engine's work
-    /// directory is not.
+    /// Delete what the engine left for a failed job, and leave every published folder, a
+    /// completed job's or a failed one's: what history keeping fewer jobs asks for. The folder is
+    /// the user's, and the engine's work directory is not.
     Leftovers,
 }
 
@@ -625,11 +625,13 @@ pub fn inside(root: &Path, path: &Path) -> bool {
 }
 
 /// What to remove from the disk for a job that was removed from its list (HP4's `del_files` row
-/// and HP1's rows for deleting a live job). A finished job's folder goes only when it is inside
-/// one of `roots` (`complete_dir` and the full path of each category) and no other row names it;
-/// a failed job's work directory goes unless another job
-/// that is not finished has its NZB. A job the engine finished while it was removed is
-/// acknowledged whatever `files` says, so the engine's record does not outlive the row.
+/// and HP1's rows for deleting a live job). A published folder, a completed job's or the one a
+/// failed job's server step filled, goes only with [`Files::Delete`], when it is inside one of
+/// `roots` (`complete_dir` and the full path of each category) and no other row names it. A
+/// failed job's work directory is the engine's to discard, never a folder removed by path, and
+/// is kept while another job that is not finished has its NZB. A job the engine finished while
+/// it was removed is acknowledged whatever `files` says, so the engine's record does not outlive
+/// the row.
 pub fn cleanup(row: &JobRow, gone: Gone, shared: Shared, files: Files, roots: &[&Path]) -> Cleanup {
     let Some(nzb) = row.nzb() else {
         return Cleanup::default();
@@ -653,7 +655,10 @@ pub fn cleanup(row: &JobRow, gone: Gone, shared: Shared, files: Files, roots: &[
         }
         (Gone::History, Phase::Finished(Outcome::Failed { storage, .. })) => {
             out.discard = (!shared.content).then_some(nzb.content);
-            storage.clone()
+            match storage {
+                Some(Storage::Published(folder)) if files == Files::Delete => Some(folder.clone()),
+                Some(Storage::Published(_) | Storage::Work(_)) | None => None,
+            }
         }
         (Gone::History, _) => None,
     };

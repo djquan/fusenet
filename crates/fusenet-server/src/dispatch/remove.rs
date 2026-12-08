@@ -8,7 +8,7 @@
 //!                          finished anyway ─▶ row ─▶ acknowledge, and the folder with del_files
 //!                          already Completed ─▶ a row in history ─▶ as a history delete
 //!   waiting, held ─▶ row ─▶ the work dir with del_files
-//!   history row ─▶ row ─▶ the folder of a completed job, the work dir of a failed one
+//!   history row ─▶ row ─▶ the published folder with del_files, a failed one's work dir
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -99,7 +99,7 @@ impl Actor {
     }
 
     /// `mark_as_completed`: a failed row that history lists is archived with its leftovers
-    /// discarded. A completed row would promise files in its folder that a failed one does not
+    /// discarded, and a folder its server step published to kept. A completed row would promise files in its folder that a failed one does not
     /// have, so it is the archive, as a history delete makes it, that takes the failure off the
     /// list.
     pub(super) async fn mark_completed(
@@ -113,7 +113,7 @@ impl Actor {
             };
             if matches!(row.phase, Phase::Finished(Outcome::Failed { .. })) && !row.archived {
                 gone.extend(
-                    self.remove_finished(&row, Removal::Archive, Files::Delete)
+                    self.remove_finished(&row, Removal::Archive, Files::Leftovers)
                         .await?,
                 );
             }

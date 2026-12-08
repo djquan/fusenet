@@ -26,7 +26,7 @@ pub use nzo_id::NzoId;
 pub use pause::{PauseError, PauseReason, PauseState};
 pub use phase::{
     Credential, FetchUrl, Fetched, Hold, HoldKind, LiveStage, Outcome, Phase, PostInput, PostStep,
-    QueueState, ReleaseLink, Rename, Report, StageEntry,
+    QueueState, ReleaseLink, Rename, Report, StageEntry, Storage,
 };
 #[cfg(test)]
 pub(crate) use row::shapes;

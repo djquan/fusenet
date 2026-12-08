@@ -27,7 +27,7 @@ use std::path::PathBuf;
 
 use super::{
     CategoryName, FailKind, Fetched, Hold, JobRow, NzoId, Outcome, Phase, PhaseKind, PostInput,
-    PostStep, Pp, Priority, QueueState, Report, ScriptName, Target, Timestamp,
+    PostStep, Pp, Priority, QueueState, Report, ScriptName, Storage, Target, Timestamp,
 };
 
 /// A move the job's stage does not allow. The job is as it was.
@@ -80,8 +80,8 @@ pub struct Failure {
     pub kind: FailKind,
     /// What history shows as the fail message.
     pub message: String,
-    /// Where the files are: the engine's work directory. `None` when the job never ran.
-    pub storage: Option<PathBuf>,
+    /// Where the files are. `None` when the job never ran.
+    pub storage: Option<Storage>,
     /// When the outcome is committed.
     pub finished: Timestamp,
     /// How it went, if the job ran.

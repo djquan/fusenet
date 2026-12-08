@@ -44,7 +44,6 @@ mod tests;
 mod timing;
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -72,7 +71,7 @@ use crate::domain::dispatch::{
 };
 use crate::domain::{
     FailKind, Failure, Hold, HoldKind, JobRow, NzoId, PauseState, Phase, PhaseKind, PostInput,
-    PostStep, Progress, QueueState, Report, ScriptName, ScriptOutput, StageEntry, Target,
+    PostStep, Progress, QueueState, Report, ScriptName, ScriptOutput, StageEntry, Storage, Target,
     Timestamp,
 };
 use crate::follow::{Follow, Followed, follow};
@@ -141,6 +140,12 @@ impl Run {
 enum Done {
     Followed(Result<Followed, JoinError>),
     Finished(Result<Result<(), PostError>, JoinError>),
+}
+
+/// Where a job that failed in its server step has its files: the folder the step publishes to.
+fn published(row: &JobRow) -> Option<Storage> {
+    row.nzb()
+        .map(|nzb| Storage::Published(nzb.target.output_dir.join(&nzb.target.folder)))
 }
 
 /// The first of `runs` to end, with its place in the list. Never, when there are none.
@@ -863,13 +868,7 @@ impl Actor {
                     kind: FailKind::Io,
                     message: format!("the finished files could not be put in place: {error}"),
                 };
-                self.fail_in(
-                    &row,
-                    failing,
-                    row.nzb()
-                        .map(|nzb| nzb.target.output_dir.join(&nzb.target.folder)),
-                )
-                .await
+                self.fail_in(&row, failing, published(&row)).await
             }
             Followed::Ended { error, bytes_done } => {
                 let Some(row) = self.store.job(&nzo).await? else {
@@ -925,10 +924,7 @@ impl Actor {
             kind: FailKind::Io,
             message: format!("the finished files could not be put in place: {error}"),
         };
-        let storage = row
-            .nzb()
-            .map(|nzb| nzb.target.output_dir.join(&nzb.target.folder));
-        self.fail_in(&row, failing, storage).await
+        self.fail_in(&row, failing, published(&row)).await
     }
 
     /// Keeps what a job fetched, with its strikes as they were.
@@ -979,7 +975,7 @@ impl Actor {
     /// crashed while it ran. Whatever the script did is outside what the server can redo or undo,
     /// so it is not run a second time, and history says why the job failed.
     async fn script_cut_short(&self, row: &JobRow) -> Result<(), StoreError> {
-        let Some(nzb) = row.nzb() else {
+        let Some(storage) = published(row) else {
             return Ok(());
         };
         let script = row.script.as_ref().map_or("", ScriptName::as_str);
@@ -991,7 +987,7 @@ impl Actor {
                 &row.nzo_id,
                 Failure {
                     kind: FailKind::Script,
-                    storage: Some(nzb.target.output_dir.join(&nzb.target.folder)),
+                    storage: Some(storage),
                     finished: Timestamp::now(),
                     report: Some(Report {
                         stage_log: vec![StageEntry {
@@ -1021,7 +1017,7 @@ impl Actor {
                 tokio::fs::try_exists(&dir)
                     .await
                     .unwrap_or(false)
-                    .then_some(dir)
+                    .then_some(Storage::Work(dir))
             }
             _ => None,
         };
@@ -1032,7 +1028,7 @@ impl Actor {
         &self,
         row: &JobRow,
         failing: Failing,
-        storage: Option<PathBuf>,
+        storage: Option<Storage>,
     ) -> Result<(), StoreError> {
         let result = self
             .store

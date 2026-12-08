@@ -17,6 +17,7 @@ use fusenet_config::HistoryRetention;
 use fusenet_server::dispatch::Files;
 use fusenet_server::domain::{
     FailKind, JobRow, LiveStage, NzoId, Outcome, Phase, PostStep, QueueState, Report, ScriptName,
+    Storage,
 };
 use fusenet_server::post::script;
 use fusenet_server::store::Removal;
@@ -115,7 +116,7 @@ async fn an_exit_code_that_is_not_0_fails_the_job_with_the_scripts_last_line() {
     };
     assert_eq!(*kind, FailKind::Script);
     assert_eq!(message, "Exit(3): no such show");
-    assert_eq!(storage.as_deref(), Some(rig.folder(1).as_path()));
+    assert_eq!(storage.as_ref(), Some(&Storage::Published(rig.folder(1))));
     rig.assert_delivered(1, 0);
     let output = report_of(&row).script.clone().unwrap();
     assert_eq!(output.line, "Exit(3): no such show");

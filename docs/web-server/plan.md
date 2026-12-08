@@ -483,6 +483,7 @@ CREATE TABLE job (
   fail_kind      TEXT,
   fail_message   TEXT,
   storage        TEXT,
+  storage_kind   TEXT CHECK (storage_kind IN ('work','published')), -- a failed job's storage: the engine's, or the folder its server step published to
   finished       INTEGER,
   download_secs  INTEGER,
   postproc_secs  INTEGER,
@@ -1079,7 +1080,7 @@ Formatters, one module, each with its own unit tests: `mb2` (`"%.2f"` of MiB), `
 | Numbering | A folder is taken if it exists on disk, or if any row in any phase (archived history included) has the same `output_dir` and `folder`, compared case-insensitively as `NameRegistry` does (`names.rs:112-137`). A taken name gets `.1`, `.2` and so on. The base is cut so that base plus suffix fits `fusenet::MAX_FOLDER_BYTES`, so the engine never cuts the suffix off ([E-F12](reviews/engine-state.md)). |
 | Check | After `submit`, the server asserts `handle.name() == folder`. A mismatch fails the job with an internal error in release builds and panics the test in debug builds. |
 | History `name` | The folder name, so the arr's ancestor match always finds it. |
-| `storage` | Absolute path of the folder for `Completed`. For `Failed`, the engine's work dir `<work_dir>/<content hex>`, where the files are; SABnzbd also reports an incomplete path for failures. `null` for a failed fetch. |
+| `storage` | Absolute path of the folder for `Completed`. For `Failed`, the engine's work dir `<work_dir>/<content hex>`, where the files are, or the final folder when the job failed in its server step (its script, or putting the files in place); SABnzbd also reports an incomplete path for failures. `null` for a failed fetch. |
 | Category changed after first submit | The category label changes at once. The folder moves in the `Moving` step: a rename to the new category's `dir` when both are on one filesystem, else it stays and the stage log says so. `storage` follows the final place. |
 | `misc.complete_dir` | Always absolute, so the arrs never need the `fullstatus` fallback. `fullstatus.completedir` exists anyway. |
 | Category `dir` | Never null, never ending in `*` (a null crashes the arrs' `.TrimEnd`). From an API, only one or more normal relative components. A full path only in `config.toml` or from a signed-in session in Settings, Categories, which checks that it exists, is a folder, is writable and is not the work folder or the data directory ([S-B15](reviews/build-security.md)). |

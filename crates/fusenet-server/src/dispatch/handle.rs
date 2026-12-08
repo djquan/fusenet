@@ -306,8 +306,9 @@ impl Dispatcher {
     }
 
     /// History delete: deletes or archives finished jobs, and with [`Files::Delete`] removes the
-    /// folder of a completed one (when it is inside `complete_dir` and no other row names it) or
-    /// the work directory of a failed one (unless another job has the same NZB). A job still in
+    /// folder a job published to, completed or failed in its server step (when it is inside
+    /// `complete_dir` and no other row names it), and the engine discards the work directory of
+    /// a failed one (unless another job has the same NZB). A job still in
     /// its server step is waited for first; one the engine is verifying, repairing or unpacking is
     /// cancelled.
     pub async fn delete_history(
@@ -327,7 +328,7 @@ impl Dispatcher {
 
     /// `mark_as_completed`: each failed job that history lists leaves the list as an archived
     /// row, and its work directory is discarded as a history delete with files discards it (not
-    /// while another job has the same NZB). A job that is not failed, or has left the list
+    /// while another job has the same NZB). A folder its server step published to stays. A job that is not failed, or has left the list
     /// already, is not touched. Gives back the rows it archived.
     pub async fn mark_completed(&self, ids: Vec<NzoId>) -> Result<Vec<Removed>, DispatchError> {
         self.ask(|reply| Command::MarkCompleted { ids, reply })

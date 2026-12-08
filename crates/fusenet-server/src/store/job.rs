@@ -253,6 +253,7 @@ job_columns!(
     fail_kind,
     fail_message,
     storage,
+    storage_kind,
     finished,
     download_secs,
     postproc_secs,
