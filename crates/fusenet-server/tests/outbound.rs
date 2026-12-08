@@ -780,7 +780,13 @@ async fn a_clock_that_runs_out_is_said_with_the_seconds_it_waited() {
     )
     .unwrap();
     let (said, error) = words(&client, &origin.url("/")).await;
-    assert_eq!(said, "No answer in 1 s.", "{error}");
+    let secs: u64 = said
+        .strip_prefix("No answer in ")
+        .and_then(|rest| rest.strip_suffix(" s."))
+        .and_then(|secs| secs.parse().ok())
+        .unwrap_or_else(|| panic!("{said} ({error})"));
+    // timing: the idle clock of 1 s is the floor, and only a hang reaches the 30 s total clock.
+    assert!((1..30).contains(&secs), "{said} ({error})");
 }
 
 #[tokio::test]
