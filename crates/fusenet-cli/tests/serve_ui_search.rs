@@ -572,20 +572,72 @@ async fn a_release_that_cannot_be_had_says_why_adds_no_job_and_keeps_its_button(
     assert_eq!(fleet.jobs(), 0);
 }
 
+/// Each migration after the fifth, newest first, by its file in the server's migrations directory,
+/// with what undoes it.
+const UNDO_AFTER_VERSION_5: &[(&str, &str)] = &[
+    (
+        "010_failed_storage_kind.sql",
+        "ALTER TABLE job DROP COLUMN storage_kind;",
+    ),
+    (
+        "009_grab_pruned.sql",
+        "DROP INDEX grab_at; DROP TABLE grab_pruned;",
+    ),
+    (
+        "008_job_read_indexes.sql",
+        "DROP INDEX job_name; DROP INDEX job_release; DROP INDEX job_finished;",
+    ),
+    (
+        "007_session_credentials.sql",
+        "ALTER TABLE session DROP COLUMN credentials;",
+    ),
+    (
+        "006_release_indexer_url.sql",
+        "ALTER TABLE release DROP COLUMN indexer_url;",
+    ),
+];
+
+/// The migrations after the fifth, newest first, as the server's migrations directory has them.
+fn migrations_after_version_5() -> Vec<String> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fusenet-server/src/store/migrations");
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".sql"))
+        .collect();
+    names.sort();
+    names.split_off(5).into_iter().rev().collect()
+}
+
 /// Stops the server, leaves its database as version 5 kept it (before a release kept its
 /// indexer's url and a session the credentials it was made under) and starts it again, which
 /// migrates it as an upgrade does.
 async fn upgraded_from_version_5(fleet: &mut Fleet) {
+    let undone: Vec<&str> = UNDO_AFTER_VERSION_5.iter().map(|(name, _)| *name).collect();
+    assert_eq!(
+        migrations_after_version_5(),
+        undone,
+        "a new migration needs its undo step in UNDO_AFTER_VERSION_5"
+    );
     assert!(fleet.stack.serve.stop().await.success());
-    let db = rusqlite::Connection::open(fleet.stack.serve.data_dir().join("fusenet.db")).unwrap();
-    db.execute_batch(
-        "ALTER TABLE release DROP COLUMN indexer_url;\n\
-         ALTER TABLE session DROP COLUMN credentials;\n\
-         PRAGMA user_version = 5;",
-    )
-    .unwrap();
+    let path = fleet.stack.serve.data_dir().join("fusenet.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    for (_, undo) in UNDO_AFTER_VERSION_5 {
+        db.execute_batch(undo).unwrap();
+    }
+    db.pragma_update(None, "user_version", 5).unwrap();
     drop(db);
     fleet.stack.serve.restart().await;
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let version: u32 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        version as usize,
+        5 + UNDO_AFTER_VERSION_5.len(),
+        "the upgrade migrated"
+    );
 }
 
 #[tokio::test]
