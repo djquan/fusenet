@@ -2391,6 +2391,16 @@ input:disabled {
   }
 }
 
+/* Security: a key and its Copy button on one line. */
+
+.key-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: 100%;
+}
+
 /* Apps: what the last run did to each entry, one line each. */
 
 .standing {

@@ -354,6 +354,12 @@ async fn the_buttons_of_the_settings_pages_work_with_htmx_its_confirmations_and_
     browser.wait_for("location.pathname === '/login'", 15).await;
 }
 
+/// A dialog that was just answered has its `close` event still to come, and a second dialog opened
+/// in that instant would take it for its own answer. A person is never that quick.
+async fn settled() {
+    tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+}
+
 /// Says yes to a dialog whose answer takes the browser off the page: the page may be gone before
 /// the dialog is seen shut, which `confirm` waits for.
 async fn say_yes_and_leave(browser: &Browser) {
@@ -923,6 +929,7 @@ async fn log_out_everywhere_asks_and_a_new_key_says_what_it_does_to_apps() {
         "/settings/security",
         "No leaves everything as it was"
     );
+    settled().await;
 
     let key = stack.serve.key("api_key");
     browser
@@ -935,6 +942,7 @@ async fn log_out_everywhere_asks_and_a_new_key_says_what_it_does_to_apps() {
     browser.decline().await;
     stack.serve.forget_keys();
     assert_eq!(stack.serve.key("api_key"), key, "the key is the same");
+    settled().await;
 
     browser.click(logout).await;
     say_yes_and_leave(&browser).await;

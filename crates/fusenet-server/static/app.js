@@ -476,7 +476,8 @@
 })();
 
 // Settings. A choice that has a number beside it turns the number off when its choice has none
-// (data-enables names the number, data-off the choice without one).
+// (data-enables names the number, data-off the choice without one), and a Copy button puts the
+// text of the key beside it on the clipboard.
 (() => {
   'use strict';
 
@@ -485,5 +486,31 @@
     if (!choice.matches?.('select[data-enables]')) return;
     const number = document.getElementById(choice.dataset.enables);
     if (number) number.disabled = choice.value === choice.dataset.off;
+  });
+
+  // The clipboard API needs a secure page, and fusenet is often opened as http://192.168.x.x:
+  // there the text is selected and copied the old way.
+  const copy = async (source) => {
+    const text = source.textContent.trim();
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(source);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return document.execCommand('copy');
+    }
+  };
+  const resting = new WeakMap();
+  document.addEventListener('click', async (event) => {
+    const button = event.target.closest?.('button[data-copy]');
+    const source = button?.closest('dd')?.querySelector('.key-value');
+    if (!source) return;
+    if (!resting.has(button)) resting.set(button, button.textContent);
+    button.textContent = await copy(source) ? 'Copied' : 'Select it and press Ctrl+C';
+    setTimeout(() => { button.textContent = resting.get(button); }, 2500);
   });
 })();
