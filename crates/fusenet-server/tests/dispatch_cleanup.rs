@@ -181,6 +181,11 @@ fn a_job_the_engine_finished_while_it_was_deleted_is_acknowledged_and_its_folder
         acknowledged
     );
     assert_eq!(
+        clean(&row, Gone::Completed, ALONE, Files::Leftovers),
+        acknowledged,
+        "a delete that keeps published folders keeps the one the engine filled"
+    );
+    assert_eq!(
         clean(&row, Gone::Completed, ALONE, Files::Delete),
         Cleanup {
             folder: Some(folder_of(1)),
