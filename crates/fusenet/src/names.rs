@@ -443,4 +443,24 @@ mod tests {
         );
         assert!(candidate_passwords(&[String::new()], &[], Some("Post.nzb")).is_empty());
     }
+
+    #[test]
+    fn an_nzb_adds_a_few_passwords_however_many_it_lists_and_every_given_one_counts() {
+        let given: Vec<String> = (0..50).map(|i| format!("given-{i}")).collect();
+        let metas: Vec<String> = (0..100_000).map(|i| format!("meta-{i}")).collect();
+        let found = candidate_passwords(&given, &metas, Some("Post{{from-name}}.nzb"));
+        assert_eq!(found[..50], given[..]);
+        assert_eq!(found[50], "meta-0");
+        assert_eq!(found.last().map(String::as_str), Some("from-name"));
+        assert!(found.len() <= 50 + 8 + 1, "{} candidates", found.len());
+
+        let repeated: Vec<String> = std::iter::repeat_n("same".to_owned(), 100_000)
+            .chain(["other".to_owned()])
+            .collect();
+        assert_eq!(
+            candidate_passwords(&[], &repeated, None),
+            ["same", "other"],
+            "a repeated meta is one password"
+        );
+    }
 }
