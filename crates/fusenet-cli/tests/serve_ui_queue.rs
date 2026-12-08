@@ -1175,3 +1175,89 @@ async fn deleting_a_job_from_the_queue_page_takes_what_it_downloaded_so_far() {
     assert_eq!(gone.status, 404, "the page has one delete, and no other path");
     assert_eq!(work_dirs(&stack), 1);
 }
+
+fn rate_limit_in(stack: &Stack) -> Option<String> {
+    std::fs::read_to_string(&stack.serve.config)
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("rate_limit = "))
+        .map(|value| value.trim_matches('"').to_owned())
+}
+
+#[tokio::test]
+async fn the_speed_menu_sets_the_limit_with_a_human_value_in_the_file_and_the_page_says_it() {
+    let stack = stack("queue-speed-menu", true, "bandwidth_max = \"10MB/s\"\n").await;
+    let visit = Visit::of(&stack).await;
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    assert!(page.contains("Speed: Unlimited"), "{page}");
+    for value in ["0", "50%", "25%", "10M", "5M", "1M"] {
+        assert!(
+            page.contains(&format!("name=\"value\" value=\"{value}\"")),
+            "a preset {value}: {page}"
+        );
+    }
+    assert!(page.contains("name=\"mb\""), "a custom speed: {page}");
+
+    let post = async |fields: &[(&str, &str)]| {
+        stack
+            .serve
+            .send(&visit.htmx(&stack, "/queue/speed").form(fields))
+            .await
+    };
+    let limit = async || stack.call("mode=queue").await.get("queue").get("speedlimit_abs").str().to_owned();
+
+    let answer = post(&[("value", "2M")]).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert!(
+        answer.text().contains("id=\"queue-controls\"") && answer.text().contains("Speed: 2.0 MB/s"),
+        "the answer is the controls as they are now: {}",
+        answer.text()
+    );
+    assert_eq!(rate_limit_in(&stack).as_deref(), Some("2MiB/s"));
+    assert_eq!(limit().await, "2097152", "the API agrees");
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    assert!(page.contains("of 2.0 MB/s limit"), "the speed readout says it: {page}");
+
+    let answer = post(&[("mb", "2.5")]).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(rate_limit_in(&stack).as_deref(), Some("2560KiB/s"));
+    assert_eq!(limit().await, "2621440");
+
+    let answer = post(&[("value", "50%")]).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(
+        rate_limit_in(&stack).as_deref(),
+        Some("5MB/s"),
+        "half of bandwidth_max"
+    );
+
+    for bad in [("mb", "fast"), ("mb", "0"), ("mb", "-3"), ("mb", "")] {
+        let refused = post(&[bad]).await;
+        assert_eq!(refused.status, 400, "{bad:?}: {}", refused.text());
+        assert!(
+            refused.text().contains("MB"),
+            "a sentence that says what to enter: {}",
+            refused.text()
+        );
+    }
+    assert_eq!(rate_limit_in(&stack).as_deref(), Some("5MB/s"), "nothing changed");
+
+    let answer = post(&[("value", "0")]).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(rate_limit_in(&stack), None, "Unlimited takes the key out");
+    assert!(answer.text().contains("Speed: Unlimited"), "{}", answer.text());
+    assert_eq!(
+        stack.serve.send(&visit.get("/queue/speed")).await.status,
+        404,
+        "a GET never acts"
+    );
+}
+
+#[tokio::test]
+async fn the_speed_menu_offers_a_percent_only_when_there_is_a_line_speed_to_take_it_of() {
+    let stack = stack("queue-speed-no-max", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    assert!(page.contains("value=\"10M\""), "{page}");
+    assert!(!page.contains("value=\"50%\""), "{page}");
+}
