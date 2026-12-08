@@ -104,6 +104,10 @@ fn pinned_certificate(file: &ConfigFile) -> Result<Option<CertificateDer<'static
     })
 }
 
+/// Why a server that holds the data directory is not asked to reload: it recorded no address.
+pub const NOT_RECORDED: &str =
+    "it holds the data directory but has not recorded where it listens, so nothing was sent to it";
+
 /// Asks the server that runs on `file`'s settings, if there is one, to read them again. `key` is
 /// the full key that server knows now, which may not be the one `file` holds. A server runs when
 /// it holds the data directory's lock, and is asked only at the address it recorded there: the
@@ -120,7 +124,7 @@ pub fn reload_running(file: &ConfigFile, key: &str) -> Result<Reloaded, String> 
         Holder::Nobody => return Ok(Reloaded::NotRunning),
         Holder::Listening(listen) => listen,
         Holder::Starting => {
-            return Err("it is starting and has not said where it listens yet".to_owned());
+            return Err(NOT_RECORDED.to_owned());
         }
     };
     let pin = pinned_certificate(file)?;

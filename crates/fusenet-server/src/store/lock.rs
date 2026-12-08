@@ -136,7 +136,8 @@ pub enum Holder {
     Nobody,
     /// The server that holds it listens here.
     Listening(SocketAddr),
-    /// A process holds it and has not said where it listens yet.
+    /// A process holds it and has not recorded where it listens: one that is starting, one
+    /// whose record failed, or one built before servers recorded it.
     Starting,
 }
 

@@ -902,6 +902,11 @@ exit 7 reload_failed
 fusenet: the new password is saved, but the running server could not be asked to reload: connection timed out
   restart the server, or send SIGHUP to it, so that it uses the new value
 
+## the running server recorded no address
+exit 7 reload_failed
+fusenet: the new password is saved, but the running server could not be asked to reload: it holds the data directory but has not recorded where it listens, so nothing was sent to it
+  restart the server, or send SIGHUP to it, so that it uses the new value
+
 ## the password is too short
 exit 2 config
 fusenet: the password must have at least 8 characters

@@ -892,6 +892,10 @@ fn serve_cases(list: &mut List) {
             "the running server cannot be reached",
             Err("connection timed out".to_owned()),
         ),
+        (
+            "the running server recorded no address",
+            Err(admin::NOT_RECORDED.to_owned()),
+        ),
     ] {
         let failure = crate::auth::report(&changed(reloaded), "the new password")
             .err()

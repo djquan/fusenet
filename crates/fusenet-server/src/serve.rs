@@ -225,7 +225,7 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
         })?;
     let bound = listener.local_addr().unwrap_or(listen);
     if let Err(error) = record_listen(&data_dir, bound) {
-        tracing::warn!(%error, "could not write where the server listens; fusenet auth asks the address in the config file");
+        tracing::warn!(%error, "could not write where the server listens; fusenet auth cannot ask this server to reload until it restarts");
     }
     let begun = dispatch::begin_run(&store, dispatch::current_boot_id().as_deref()).await?;
     if begun.power_loss {
