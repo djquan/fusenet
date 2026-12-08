@@ -182,6 +182,8 @@ pub(crate) async fn follow(job: Follow) -> Followed {
         Err(error) => return Followed::Ended { error, bytes_done },
     };
     crash_point!("after_wait_ok");
+    #[cfg(test)]
+    board.at_finished().await;
     if removing.load(Ordering::SeqCst) {
         return Followed::Finished;
     }
