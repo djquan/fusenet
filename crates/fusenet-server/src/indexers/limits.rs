@@ -80,11 +80,19 @@ impl Counter {
 
     /// How many requests are inside the window that ends at `now`.
     pub fn count(&mut self, now: i64, unit: LimitsUnit) -> usize {
-        let start = now.saturating_sub(window(unit));
-        while self.stamps.front().is_some_and(|stamp| *stamp <= start) {
+        self.stamps.len() - self.first_inside(now, unit)
+    }
+
+    /// Where the requests inside the window that ends at `now` start. A request older than a
+    /// day, the longest window a limit counts over, is forgotten: one counted by the hour today
+    /// may be counted by the day once the settings change.
+    fn first_inside(&mut self, now: i64, unit: LimitsUnit) -> usize {
+        let day = now.saturating_sub(window(LimitsUnit::Day));
+        while self.stamps.front().is_some_and(|stamp| *stamp <= day) {
             self.stamps.pop_front();
         }
-        self.stamps.len()
+        let start = now.saturating_sub(window(unit));
+        self.stamps.partition_point(|stamp| *stamp <= start)
     }
 
     /// Notes what the indexer says its count is. It holds until the oldest counted request ages
@@ -105,8 +113,8 @@ impl Counter {
     }
 
     /// Whether one more request may be made at `now`, or why not. `limit` is the configured
-    /// count per window; the indexer's own report can close the door as well. What left the
-    /// window is forgotten, with a limit or without one.
+    /// count per window; the indexer's own report can close the door as well. What is older than a
+    /// day is forgotten, with a limit or without one.
     pub fn check(&mut self, limit: Option<u32>, now: i64, unit: LimitsUnit) -> Result<(), Full> {
         let wait = |until: i64| u64::try_from(until - now).unwrap_or(1).max(1);
         if let Some(reported) = self.reported {
@@ -120,14 +128,15 @@ impl Counter {
                 });
             }
         }
-        let used = self.count(now, unit);
+        let first = self.first_inside(now, unit);
+        let used = self.stamps.len() - first;
         let Some(limit) = limit else {
             return Ok(());
         };
         if used < limit as usize {
             return Ok(());
         }
-        let oldest = self.stamps.front().copied().unwrap_or(now);
+        let oldest = self.stamps.get(first).copied().unwrap_or(now);
         Err(Full::Own {
             used: u32::try_from(used).unwrap_or(u32::MAX),
             limit,
