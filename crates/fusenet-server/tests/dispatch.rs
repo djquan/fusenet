@@ -450,6 +450,36 @@ async fn a_failed_job_keeps_its_work_dir_and_a_history_delete_with_files_removes
 }
 
 #[tokio::test]
+async fn a_failed_jobs_work_dir_inside_complete_dir_is_kept_while_another_job_has_its_nzb() {
+    let probe = source(&[("a.bin", 200_000)], 50_000);
+    let rig = Rig::with(Setup {
+        faults: Faults {
+            missing: [all_ids(&probe)[2].clone()].into(),
+            ..Faults::default()
+        },
+        ..Setup::new(&[("a.bin", 200_000)])
+    })
+    .await;
+    rig.rules.lock().unwrap().complete_dir = rig.places.path().to_owned();
+    assert!(rig.work.starts_with(rig.places.path()));
+    let failed = rig.add(1, 0).await;
+    rig.failed(&failed).await;
+    let work = rig.work_dir_of(&failed).await;
+    rig.dispatcher.pause_all(None).await.unwrap();
+    rig.add_nzb(2, nzb_of(&rig.source, 0), |job| job.paused = true)
+        .await;
+    rig.dispatcher
+        .delete_history(vec![failed.clone()], Removal::Delete, Files::Delete)
+        .await
+        .unwrap();
+    assert!(rig.store.job(&failed).await.unwrap().is_none());
+    assert!(
+        work.join("journal").is_file(),
+        "the other job has this NZB, and its work directory is the same directory"
+    );
+}
+
+#[tokio::test]
 async fn a_history_delete_of_a_completed_job_removes_its_folder_with_files_and_archive_keeps_the_row()
  {
     let rig = Rig::start(&[("a.bin", 60_000), ("b.bin", 60_000)]).await;
