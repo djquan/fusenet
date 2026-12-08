@@ -3,7 +3,7 @@
 //! file they cannot read.
 
 use std::ffi::OsString;
-use std::fs::{self, File, Permissions};
+use std::fs::{self, Permissions};
 use std::io;
 use std::os::unix::fs::PermissionsExt;
 use std::path::{Path, PathBuf};
@@ -11,7 +11,7 @@ use std::rc::Rc;
 
 use fusenet_config::FileMode;
 
-use crate::add::local;
+use crate::add::local::Named;
 
 /// What setting the permissions could not do. A refusal does not fail the job: a share that does
 /// not take `chmod` is no reason to lose a download, so the count and the first path are for a
@@ -37,9 +37,9 @@ impl Refused {
 /// and so is anything that is neither a file nor a folder. Running it again changes nothing.
 ///
 /// The folder may be writable by others while it is walked, and an entry may be swapped for a
-/// link at any moment. So each entry is opened once, with `O_PATH | O_NOFOLLOW`, through the
-/// descriptor of the folder it was listed in, judged by that descriptor, and changed or listed
-/// through it (`/proc/self/fd/<n>`), never again by its path:
+/// link at any moment. So each entry is opened once as a [`Named`], through the one of the folder
+/// it was listed in, judged by it, and changed or listed through it, never again by its path
+/// (where [`Named`] is a descriptor; elsewhere it is the path):
 ///
 /// ```text
 ///   folder fd ──► open "<fd>/name", no link ──► fstat: file? chmod "<fd'>"
@@ -58,10 +58,11 @@ pub fn apply(folder: &Path, mode: FileMode) -> Refused {
     }];
     while let Some(entry) = entries.pop() {
         let opened = match &entry.listed_in {
-            Some((parent, name)) => local::open_unfollowed_path(&local::through(parent).join(name)),
-            None => local::open_unfollowed_path(&entry.shown),
+            Some((parent, name)) => parent.child(name),
+            None => Named::open(&entry.shown),
         };
-        let (kind, file) = match opened.and_then(|file| Ok((file.metadata()?.file_type(), file))) {
+        let (kind, file) = match opened.and_then(|named| Ok((named.metadata()?.file_type(), named)))
+        {
             Ok(judged) => judged,
             Err(error) => {
                 refused.note(&entry.shown, &error);
@@ -73,7 +74,7 @@ pub fn apply(folder: &Path, mode: FileMode) -> Refused {
         } else if kind.is_dir() {
             set(&file, &entry.shown, mode.bits(), &mut refused);
             let folder = Rc::new(file);
-            match fs::read_dir(local::through(&folder)) {
+            match fs::read_dir(folder.path()) {
                 Ok(listing) => {
                     for listed in listing {
                         match listed {
@@ -96,11 +97,11 @@ pub fn apply(folder: &Path, mode: FileMode) -> Refused {
 /// in with its name there. The first has no folder: it is the job's own, opened by its path.
 struct Entry {
     shown: PathBuf,
-    listed_in: Option<(Rc<File>, OsString)>,
+    listed_in: Option<(Rc<Named>, OsString)>,
 }
 
-fn set(file: &File, shown: &Path, bits: u32, refused: &mut Refused) {
-    if let Err(error) = fs::set_permissions(local::through(file), Permissions::from_mode(bits)) {
+fn set(named: &Named, shown: &Path, bits: u32, refused: &mut Refused) {
+    if let Err(error) = fs::set_permissions(named.path(), Permissions::from_mode(bits)) {
         refused.note(shown, &error);
     }
 }

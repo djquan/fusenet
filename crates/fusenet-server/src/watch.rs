@@ -38,8 +38,9 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::add::local::Named;
 use crate::add::name::without_nzb_extension;
-use crate::add::{AddError, Adder, local};
+use crate::add::{AddError, Adder};
 use tokio::sync::Notify;
 
 use crate::domain::Timestamp;
@@ -210,8 +211,8 @@ pub fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
 }
 
 /// Moves `path` into `dir/added/`, which it makes, under a name nothing has there. `added/` must
-/// be a folder and not a link to one, and the move goes through its descriptor, so a link put in
-/// its place after the check is not followed either.
+/// be a folder and not a link to one, and the move goes through its [`Named`], so a link put in
+/// its place after the check is not followed either where that is a descriptor.
 fn shelve(dir: &Path, path: &Path, name: &str) -> std::io::Result<PathBuf> {
     let added = dir.join(ADDED);
     match std::fs::create_dir(&added) {
@@ -219,14 +220,14 @@ fn shelve(dir: &Path, path: &Path, name: &str) -> std::io::Result<PathBuf> {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error),
     }
-    let folder = local::open_unfollowed(&added)?;
+    let folder = Named::open(&added)?;
     if !folder.metadata()?.is_dir() {
         return Err(std::io::Error::new(
             std::io::ErrorKind::NotADirectory,
             "it is not a folder",
         ));
     }
-    let inside = local::through(&folder);
+    let inside = folder.path();
     let free = free_name(name, |candidate| {
         inside.join(candidate).symlink_metadata().is_ok()
     });
