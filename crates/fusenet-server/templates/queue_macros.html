@@ -10,9 +10,10 @@
     Its More button opens the one menu of the page (`#row-menu` in queue.html), which app.js
     puts beside it, so no row carries the menu's dozen elements. -#}
 {%- macro job(row, base, oob) -%}
-<li class="job job--{{ row.look() }}{% if row.fixed.next %} job--next{% endif %}" id="job-{{ row.id }}"{% if oob %} hx-swap-oob="true"{% endif %}>
-{%- if row.fixed.next -%}<p class="job-next">Next in line</p>{%- endif -%}
+<li class="job job--{{ row.look() }}" id="job-{{ row.id }}" data-cat="{{ row.fixed.category }}"{% if oob %} hx-swap-oob="true"{% endif %}>
+<input class="pick" type="checkbox" aria-label="Select {{ row.fixed.name }}" data-pick>
 <div class="job-id">
+{%- if row.fixed.next -%}<span class="job-next">Next in line</span>{%- endif -%}
 <span class="job-name" title="{{ row.fixed.name }}" data-f="name">{{ row.fixed.name }}</span>
 <span class="job-meta"><span class="chip" data-f="status">{{ row.status_label() }}</span><span data-f="category">{{ row.category_label() }}</span><span data-f="priority">{{ row.priority_name() }}</span><span class="job-note" data-f="note">{{ row.note() }}</span></span>
 </div>

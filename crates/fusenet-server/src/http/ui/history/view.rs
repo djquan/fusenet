@@ -28,9 +28,28 @@ pub struct Page<'a> {
     pub previous: Option<String>,
     pub next: Option<String>,
     pub categories: Vec<CategoryOption>,
+    /// How many failed and how many completed jobs history holds in all, whatever the filters.
+    pub failed_total: u64,
+    pub completed_total: u64,
 }
 
 impl Page<'_> {
+    /// The question before every failed job is deleted.
+    pub fn failed_question(&self) -> String {
+        match self.failed_total {
+            1 => "Delete the failed job and what it left in the work folder?".to_owned(),
+            n => format!("Delete all {n} failed jobs and what they left in the work folder?"),
+        }
+    }
+
+    /// The question before every completed job leaves the list.
+    pub fn completed_question(&self) -> String {
+        match self.completed_total {
+            1 => "Remove the completed job from history? Its files stay.".to_owned(),
+            n => format!("Remove all {n} completed jobs from history? Their files stay."),
+        }
+    }
+
     /// How many jobs the list has in all.
     pub fn count_text(&self) -> String {
         self.listing.count_text(self.filter.archived)
@@ -121,6 +140,8 @@ mod tests {
             listing: &listing,
             counter: 7,
             categories: category_options(&[], &filter.category),
+            failed_total: 1,
+            completed_total: 2,
         };
         crate::http::pages::render(&page)
     }
@@ -201,6 +222,8 @@ mod tests {
             listing: &listing,
             counter: 1,
             categories: Vec::new(),
+            failed_total: 0,
+            completed_total: 0,
         };
         let html = crate::http::pages::render(&page);
         html.split("<li class=\"entry")

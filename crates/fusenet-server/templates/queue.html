@@ -41,6 +41,30 @@
 <div class="readout"><dt>Free space</dt><dd data-f="free">{{ state.header.free }}</dd></div>
 </dl>
 {% call q::controls(state.controls, chrome.base, false) %}{% endcall %}
+<div id="queue-bar" class="listbar">
+<input id="pick-all" class="pick" type="checkbox" aria-label="Select all the jobs shown" data-pick-all>
+<span id="queue-count" class="count" aria-live="polite">{{ state.rows.len() }} job{% if state.rows.len() != 1 %}s{% endif %}, {{ state.header.size_left_text() }}</span>
+<input id="queue-search" type="search" placeholder="Find a job" aria-label="Find a job in the queue" autocomplete="off">
+<select id="queue-cat" aria-label="Show one category"><option value="">All categories</option><option value="*">Default</option>{% for name in categories %}<option value="{{ name }}">{{ name }}</option>{% endfor %}</select>
+</div>
+<div id="bulk" class="bulkbar" role="region" aria-label="Selected jobs" hidden>
+<span id="bulk-count" class="bulk-count">0 selected</span>
+<button class="btn btn--quiet" type="button" data-bulk="pause">Pause</button>
+<button class="btn btn--quiet" type="button" data-bulk="resume">Resume</button>
+<details class="menu"><summary class="btn btn--quiet">Priority</summary><div class="menu-items">
+<button class="btn btn--quiet" type="button" data-bulk="priority" data-value="2">Force</button>
+<button class="btn btn--quiet" type="button" data-bulk="priority" data-value="1">High</button>
+<button class="btn btn--quiet" type="button" data-bulk="priority" data-value="0">Normal</button>
+<button class="btn btn--quiet" type="button" data-bulk="priority" data-value="-1">Low</button>
+</div></details>
+<details class="menu"><summary class="btn btn--quiet">Category</summary><div class="menu-items">
+<button class="btn btn--quiet" type="button" data-bulk="category" data-value="*">Default</button>
+{%- for name in categories %}
+<button class="btn btn--quiet" type="button" data-bulk="category" data-value="{{ name }}">{{ name }}</button>
+{%- endfor %}
+</div></details>
+<button class="btn btn--quiet btn--danger" type="button" data-bulk="delete">Delete…</button>
+</div>
 <ol id="queue" class="jobs">{% for row in state.rows %}{% call q::job(row, chrome.base, false) %}{% endcall %}{% endfor %}</ol>
 <p class="empty">The queue is empty. Add an NZB above, or let Sonarr, Radarr or Lidarr add jobs through the SABnzbd API.</p>
 <div id="row-menu" class="menu-items row-menu" role="menu" data-area="queue" hidden>
@@ -51,6 +75,8 @@
 <button class="btn btn--quiet" type="button" role="menuitemradio" data-move data-act="priority/-1" data-group="priority" data-value="-1">Low</button>
 <p class="menu-title" data-move>Place</p>
 <button class="btn btn--quiet" type="button" role="menuitem" data-move data-act="move/first">Move to the top</button>
+<button class="btn btn--quiet" type="button" role="menuitem" data-move data-act="move/up">Move up</button>
+<button class="btn btn--quiet" type="button" role="menuitem" data-move data-act="move/down">Move down</button>
 <button class="btn btn--quiet" type="button" role="menuitem" data-move data-act="move/last">Move to the bottom</button>
 <p class="menu-title" data-move>Edit</p>
 <details class="submenu submenu--category" data-move>

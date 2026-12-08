@@ -25,11 +25,13 @@ use axum::http::{Response, StatusCode};
 
 use super::{Chrome, Visit};
 use crate::dispatch::Files;
+use crate::dispatch::{HistoryBulk, Which, delete_history_bulk};
+use super::notice::{Kind, with_notice};
 use crate::domain::NzoId;
 use crate::http::pages::render;
 use crate::http::reply;
 use crate::retry::{Retrier, RetryError};
-use crate::store::{Removal, Store, StoreError};
+use crate::store::{HistoryQuery, Removal, Store, StoreError};
 use model::{Filter, Listing, pages_of};
 
 /// What a button of the page asks.
@@ -39,6 +41,8 @@ pub enum Action {
     Retry(NzoId),
     /// Take the job out of the list and keep it in the archive.
     Archive(NzoId),
+    /// Take every failed or every completed job out of history.
+    Bulk(Which),
     /// Take the job out of history. `Files::Leftovers` removes what a failed job left in the
     /// work folder and keeps a completed job's folder; `Files::Delete` takes that folder too.
     Delete(NzoId, Files),
@@ -48,6 +52,11 @@ pub enum Action {
 pub fn parse(path: &str) -> Option<Action> {
     let rest = path.strip_prefix("/history/")?;
     let parts: Vec<&str> = rest.split('/').collect();
+    match parts.as_slice() {
+        ["bulk", "failed"] => return Some(Action::Bulk(Which::Failed)),
+        ["bulk", "completed"] => return Some(Action::Bulk(Which::Completed)),
+        _ => {}
+    }
     let [id, rest @ ..] = parts.as_slice() else {
         return None;
     };
@@ -93,6 +102,18 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         Err(error) => return unread(&error),
     };
     let categories = view::category_options(&visit.snap.settings.categories, &filter.category);
+    let totals = |failed_only: bool| async move {
+        store
+            .history(HistoryQuery {
+                limit: 0,
+                failed_only,
+                completed_only: !failed_only,
+                ..HistoryQuery::default()
+            })
+            .await
+            .map_or(0, |page| page.total)
+    };
+    let (failed_total, completed_total) = (totals(true).await, totals(false).await);
     reply::html(
         StatusCode::OK,
         render(&view::Page {
@@ -108,6 +129,8 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
             listing: &listing,
             counter: read_at,
             categories,
+            failed_total,
+            completed_total,
         }),
     )
 }
@@ -144,6 +167,7 @@ pub async fn run(visit: &Visit, action: Action) -> Response<Body> {
     let dispatcher = app.dispatcher();
     let done = match action {
         Action::Retry(id) => return retry(visit, &id).await,
+        Action::Bulk(which) => return bulk(visit, which).await,
         Action::Archive(id) => {
             dispatcher
                 .delete_history(vec![id], Removal::Archive, Files::Keep)
@@ -157,6 +181,36 @@ pub async fn run(visit: &Visit, action: Action) -> Response<Body> {
     };
     match done {
         Ok(_) => left(visit),
+        Err(error) => failed(&error),
+    }
+}
+
+/// Every failed job, with what it left in the work folder, or every completed one, with its
+/// files kept: gone from history, as `history` `delete` with `failed` or `completed` makes it.
+async fn bulk(visit: &Visit, which: Which) -> Response<Body> {
+    let failed_ones = which == Which::Failed;
+    let bulk = HistoryBulk {
+        which,
+        search: None,
+        archive: false,
+        del_files: failed_ones,
+    };
+    match delete_history_bulk(visit.app.store(), visit.app.dispatcher(), &bulk).await {
+        Ok(taken) => {
+            let text = if failed_ones {
+                format!("Deleted {taken} failed job{}.", if taken == 1 { "" } else { "s" })
+            } else {
+                format!(
+                    "Removed {taken} completed job{} from history.",
+                    if taken == 1 { "" } else { "s" }
+                )
+            };
+            if visit.htmx {
+                with_notice(reply::html(StatusCode::OK, String::new()), Kind::Ok, &text)
+            } else {
+                reply::redirect(&visit.at("/history"))
+            }
+        }
         Err(error) => failed(&error),
     }
 }

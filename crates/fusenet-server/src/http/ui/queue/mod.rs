@@ -26,7 +26,8 @@ use super::notice::{Kind, with_notice};
 use super::{Chrome, Visit};
 use crate::add::{AddError, IntakeError, Wanted};
 use crate::dispatch::{DispatchError, Files};
-use crate::domain::{Credential, NzoId, Pp, Priority, Timestamp};
+use crate::domain::order::{self, SwitchTo};
+use crate::domain::{Credential, JobRow, NzoId, Pp, Priority, Timestamp};
 use crate::http::api::Call;
 use crate::http::edit as edits;
 use crate::http::body::{Refusal, UPLOAD_CAP, stage_body};
@@ -49,11 +50,32 @@ pub enum Action {
     PauseFor(u64),
     /// Hold the speed to the limit the form names, or lift it.
     Speed,
+    /// Do this to each job of the form's `ids`.
+    Bulk(Bulk),
     /// Add the link in the form.
     Add,
     /// Add the file the request's body is.
     Upload,
     Job(NzoId, JobAction),
+}
+
+/// What the bar over a selection of jobs does to each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bulk {
+    Pause,
+    Resume,
+    /// To the priority the form's `value` names.
+    Priority,
+    /// To the category the form's `value` names.
+    Category,
+    Delete,
+}
+
+/// A step of one place in the queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Up,
+    Down,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +84,8 @@ pub enum JobAction {
     Resume,
     Priority(Priority),
     Move(Place),
+    /// One place up or down.
+    Step(Step),
     /// Takes the job and what it downloaded so far: the page has one delete.
     Delete,
     /// The category the form's `value` names, `*` for the default.
@@ -88,6 +112,14 @@ pub fn parse(path: &str) -> Option<Action> {
         ["pause"] => Some(Action::PauseAll),
         ["resume"] => Some(Action::ResumeAll),
         ["speed"] => Some(Action::Speed),
+        ["bulk", what] => Some(Action::Bulk(match *what {
+            "pause" => Bulk::Pause,
+            "resume" => Bulk::Resume,
+            "priority" => Bulk::Priority,
+            "category" => Bulk::Category,
+            "delete" => Bulk::Delete,
+            _ => return None,
+        })),
         ["add"] => Some(Action::Add),
         ["upload"] => Some(Action::Upload),
         ["pause", minutes] => {
@@ -104,6 +136,8 @@ pub fn parse(path: &str) -> Option<Action> {
                 ["priority", n] => JobAction::Priority(Priority::from_number(number(n)?)?),
                 ["move", "first"] => JobAction::Move(Place::First),
                 ["move", "last"] => JobAction::Move(Place::Last),
+                ["move", "up"] => JobAction::Step(Step::Up),
+                ["move", "down"] => JobAction::Step(Step::Down),
                 ["delete"] => JobAction::Delete,
                 ["category"] => JobAction::Category,
                 ["pp"] => JobAction::Pp,
@@ -223,6 +257,7 @@ pub async fn run(
             }
         }
         Action::Speed => speed(visit, fields).await,
+        Action::Bulk(what) => bulk(visit, what, fields).await,
         Action::Add => add(visit, fields).await,
         Action::Upload => upload(visit, incoming).await,
         Action::Job(id, job) => {
@@ -243,6 +278,7 @@ pub async fn run(
                     .await
                     .map(|()| dispatcher.wake())
                     .map_err(DispatchError::from),
+                JobAction::Step(step) => step_job(visit, &id, step).await,
                 JobAction::Delete => dispatcher
                     .delete_queued(vec![id.clone()], Files::Delete)
                     .await
@@ -261,6 +297,140 @@ pub async fn run(
     }
 }
 
+/// Whether `name` is the default category or one of the settings'.
+fn known_category(visit: &Visit, name: &str) -> bool {
+    name == "*"
+        || visit
+            .snap
+            .settings
+            .categories
+            .iter()
+            .any(|category| category.name == name)
+}
+
+/// Counts a job that was changed, and lets one that is gone pass.
+fn tally(done: &mut usize, result: Result<(), DispatchError>) -> Result<(), DispatchError> {
+    match result {
+        Ok(()) => {
+            *done += 1;
+            Ok(())
+        }
+        Err(error) if is_gone(&error) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// `1 job`, `3 jobs`.
+fn jobs(count: usize) -> String {
+    format!("{count} job{}", if count == 1 { "" } else { "s" })
+}
+
+/// One place up or down in the order the queue runs in. At the top or the bottom it is nothing
+/// to do, and no error.
+async fn step_job(visit: &Visit, id: &NzoId, step: Step) -> Result<(), DispatchError> {
+    let moved = id.clone();
+    let place = move |rows: &[JobRow]| {
+        let at = rows.iter().position(|row| row.nzo_id == moved)?;
+        let to = match step {
+            Step::Up => at.checked_sub(1)?,
+            Step::Down => at + 1,
+        };
+        let done = order::switch(rows, &moved, &SwitchTo::Index(i64::try_from(to).ok()?))?;
+        Some((done.order, ()))
+    };
+    visit.app.store().reorder(place).await?;
+    visit.app.dispatcher().wake();
+    Ok(())
+}
+
+/// What the bar over a selection does: the same change the row's own button makes, to each job
+/// of `ids`. A job that is gone is skipped. The answer is a notice that says how many.
+async fn bulk(visit: &Visit, what: Bulk, fields: &[(String, String)]) -> Response<Body> {
+    let mut ids: Vec<NzoId> = Vec::new();
+    for id in field(fields, "ids").split(',').filter_map(NzoId::parse) {
+        if !ids.contains(&id) && ids.len() < BULK_MOST {
+            ids.push(id);
+        }
+    }
+    if ids.is_empty() {
+        return reply::text(StatusCode::BAD_REQUEST, "Select a job first.");
+    }
+    let value = field(fields, "value");
+    let dispatcher = visit.app.dispatcher();
+    let mut done = 0usize;
+    let outcome: Result<&str, DispatchError> = async {
+        match what {
+            Bulk::Pause => {
+                for id in &ids {
+                    tally(&mut done, dispatcher.pause_job(id).await)?;
+                }
+                Ok("Paused")
+            }
+            Bulk::Resume => {
+                for id in &ids {
+                    tally(&mut done, dispatcher.resume_job(id).await)?;
+                }
+                Ok("Resumed")
+            }
+            Bulk::Priority => {
+                let Some(priority) = value.parse().ok().and_then(Priority::from_number) else {
+                    return Ok("");
+                };
+                for id in &ids {
+                    tally(
+                        &mut done,
+                        visit
+                            .app
+                            .store()
+                            .set_priority(id, priority)
+                            .await
+                            .map(|_| ())
+                            .map_err(DispatchError::from),
+                    )?;
+                }
+                dispatcher.wake();
+                Ok("Set the priority of")
+            }
+            Bulk::Category => {
+                if !known_category(visit, value) {
+                    return Ok("");
+                }
+                let call = Call::inside(&visit.app, &visit.snap);
+                let names: Vec<String> = ids.iter().map(|id| id.as_str().to_owned()).collect();
+                edits::change_category(&call, &names, value).await?;
+                done = ids.len();
+                Ok("Moved")
+            }
+            Bulk::Delete => {
+                done = dispatcher
+                    .delete_queued(ids.clone(), Files::Delete)
+                    .await?
+                    .len();
+                Ok("Deleted")
+            }
+        }
+    }
+    .await;
+    match outcome {
+        Ok("") => reply::text(
+            StatusCode::BAD_REQUEST,
+            match what {
+                Bulk::Priority => "The priority is Force, High, Normal or Low.",
+                _ => "That category is not in the settings.",
+            },
+        ),
+        Ok(verb) => with_notice(
+            reply::html(StatusCode::OK, String::new()),
+            Kind::Ok,
+            &format!("{verb} {}.", jobs(done)),
+        ),
+        Err(error) => failed(&error),
+    }
+}
+
+/// The most jobs one bulk action takes: a queue of hundreds, and no more.
+const BULK_MOST: usize = 1000;
+
 /// What the row menu's edits ask: a category, a post-processing level, or a name with a password.
 /// Each is the change the SABnzbd API's `change_cat`, `change_opts` and `rename` make, through the
 /// same helpers, and the answer is the row as it is now.
@@ -275,14 +445,7 @@ async fn edit(
     let value = field(fields, "value");
     let done = match job {
         JobAction::Category => {
-            let known = value == "*"
-                || visit
-                    .snap
-                    .settings
-                    .categories
-                    .iter()
-                    .any(|category| category.name == value);
-            if !known {
+            if !known_category(visit, value) {
                 return reply::text(StatusCode::BAD_REQUEST, "That category is not in the settings.");
             }
             edits::change_category(&call, &ids, value).await
@@ -533,6 +696,14 @@ mod tests {
         assert_eq!(parse("/queue/resume"), Some(Action::ResumeAll));
         assert_eq!(parse("/queue/add"), Some(Action::Add));
         assert_eq!(parse("/queue/speed"), Some(Action::Speed));
+        assert_eq!(
+            parse("/queue/bulk/delete"),
+            Some(Action::Bulk(Bulk::Delete))
+        );
+        assert_eq!(
+            parse(&format!("/queue/{ID}/move/up")),
+            Some(Action::Job(id(), JobAction::Step(Step::Up)))
+        );
         assert_eq!(parse("/queue/upload"), Some(Action::Upload));
         assert_eq!(parse("/queue/pause/15"), Some(Action::PauseFor(15)));
         let job = |action| Some(Action::Job(id(), action));
@@ -575,6 +746,10 @@ mod tests {
             "/queue/add/x",
             "/queue/speed/",
             "/queue/speed/50",
+            "/queue/bulk",
+            "/queue/bulk/",
+            "/queue/bulk/explode",
+            "/queue/bulk/pause/now",
             "/queue/upload/",
             "/queue/upload/x",
             "/queue/nonsense",
@@ -588,7 +763,7 @@ mod tests {
             "/queue/SABnzbd_nzo_abcd1234/priority/-2",
             "/queue/SABnzbd_nzo_abcd1234/priority/+1",
             "/queue/SABnzbd_nzo_abcd1234/priority/high",
-            "/queue/SABnzbd_nzo_abcd1234/move/up",
+            "/queue/SABnzbd_nzo_abcd1234/move/sideways",
             "/queue/SABnzbd_nzo_abcd1234/delete/everything",
             "/queue/SABnzbd_nzo_abcd1234/delete/files",
             "/history/SABnzbd_nzo_abcd1234/pause",
