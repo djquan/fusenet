@@ -464,7 +464,7 @@ async fn retrying_a_failed_script_from_history_runs_it_again_on_the_folder_and_d
         0o755,
     );
     let id = stack.add("Show.S01E05").await;
-    stack.failed(&id).await;
+    let first = stack.failed(&id).await;
     let folder = stack.folder("Show.S01E05");
     let bodies = stack.news.stats().bodies_read;
     assert!(bodies > 0);
@@ -523,16 +523,18 @@ async fn retrying_a_failed_script_from_history_runs_it_again_on_the_folder_and_d
     assert_eq!(slot.get("status").str(), "Completed", "{slot:?}");
     assert_eq!(slot.get("script_line").str(), "told the app");
     assert_eq!(slot.get("storage").str(), folder.to_str().unwrap());
+    assert_kept_what_it_downloaded(&first, &slot);
     let stages = slot.get("stage_log").arr().to_vec();
-    assert_eq!(
-        stages
-            .iter()
-            .map(|stage| stage.get("name").str().to_owned())
-            .collect::<Vec<_>>(),
-        ["Moving", "Script"],
-        "{stages:?}"
-    );
-    let moving = stages[0].get("actions").arr()[0].str().to_owned();
+    let moving = stages
+        .iter()
+        .find(|stage| stage.get("name").str() == "Moving")
+        .unwrap()
+        .get("actions")
+        .arr()
+        .last()
+        .unwrap()
+        .str()
+        .to_owned();
     assert!(
         moving.starts_with("Finished in ") && !moving.contains("restart"),
         "a rerun is no restart: {moving}"
@@ -554,6 +556,38 @@ async fn retrying_a_failed_script_from_history_runs_it_again_on_the_folder_and_d
     );
 }
 
+/// The names of a history slot's stages.
+fn stage_names(slot: &Json) -> Vec<String> {
+    slot.get("stage_log")
+        .arr()
+        .iter()
+        .map(|stage| stage.get("name").str().to_owned())
+        .collect()
+}
+
+/// A job whose script ran again keeps what history said of its download: the time, the bytes and
+/// the stages before Moving, with the rerun's Moving and Script after them.
+fn assert_kept_what_it_downloaded(failed: &Json, rerun: &Json) {
+    assert!(failed.get("downloaded").uint() > 0, "{failed:?}");
+    for key in ["download_time", "downloaded"] {
+        assert_eq!(
+            rerun.get(key).uint(),
+            failed.get(key).uint(),
+            "{key}: {rerun:?}"
+        );
+    }
+    let mut kept: Vec<String> = stage_names(failed)
+        .into_iter()
+        .filter(|name| !matches!(name.as_str(), "Moving" | "Script"))
+        .collect();
+    assert!(
+        kept.iter().any(|name| name == "Source") && kept.iter().any(|name| name == "Download"),
+        "{kept:?}"
+    );
+    kept.extend(["Moving".to_owned(), "Script".to_owned()]);
+    assert_eq!(stage_names(rerun), kept, "{rerun:?}");
+}
+
 #[tokio::test]
 async fn mode_retry_of_a_failed_script_runs_it_again_and_answers_the_jobs_own_id() {
     let (stack, dir) = stack("scripts-again-api", "1m").await;
@@ -566,7 +600,7 @@ async fn mode_retry_of_a_failed_script_runs_it_again_and_answers_the_jobs_own_id
         0o755,
     );
     let id = stack.add("Show.S01E06").await;
-    stack.failed(&id).await;
+    let first = stack.failed(&id).await;
     let bodies = stack.news.stats().bodies_read;
 
     write_script(&script, &recording_script(&out, "told the app", 0), 0o755);
@@ -580,6 +614,7 @@ async fn mode_retry_of_a_failed_script_runs_it_again_and_answers_the_jobs_own_id
     );
     assert_eq!(tv_folders(&stack), ["Show.S01E06"], "no second copy");
     assert_eq!(slot.get("status").str(), "Completed", "{slot:?}");
+    assert_kept_what_it_downloaded(&first, &slot);
     assert_eq!(
         answer.get("nzo_id").str(),
         id,
