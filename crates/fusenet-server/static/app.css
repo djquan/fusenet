@@ -1026,7 +1026,7 @@ textarea:focus-visible {
   }
 
   .releases > tbody > tr > .col-lands {
-    flex: 1 1 0;
+    flex: 1 1 6rem;
   }
 
   .releases > tbody > tr > .col-state {
