@@ -443,11 +443,13 @@ async fn a_file_that_cannot_be_moved_is_added_once_and_said() {
 }
 
 /// An operator may keep `added/` elsewhere with a link of their own. A link that whoever owns the
-/// watched folder made is followed; the test runs as one user, so it owns both, and the rule for a
-/// link another user planted is held by the unit test of `may_follow` in `src/watch.rs`.
+/// watched folder made, in a folder no one else may write, is followed; the test runs as one
+/// user, so it owns both, and the rule for a link another user planted is held by the unit test
+/// of `may_follow` in `src/watch.rs`.
 #[tokio::test]
 async fn an_added_folder_linked_by_the_watched_folders_owner_is_followed() {
     let rig = Rig::new("");
+    std::fs::set_permissions(rig.watch(), std::fs::Permissions::from_mode(0o755)).unwrap();
     let elsewhere = rig.dir.path().join("elsewhere");
     std::fs::create_dir(&elsewhere).unwrap();
     std::os::unix::fs::symlink(&elsewhere, rig.watch().join("added")).unwrap();
@@ -468,6 +470,33 @@ async fn an_added_folder_linked_by_the_watched_folders_owner_is_followed() {
             .is_symlink(),
         "the link is left as it is"
     );
+}
+
+/// In a watched folder that others may write, and without the sticky bit, another user can swap
+/// the owner's link at `added/` for one of their own between the check of its owner and the open
+/// that follows it. So no link there is followed, whoever made it.
+#[tokio::test]
+async fn an_added_folder_linked_in_a_watched_folder_others_may_write_is_not_followed() {
+    let rig = Rig::new("");
+    let elsewhere = rig.dir.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, rig.watch().join("added")).unwrap();
+    std::fs::set_permissions(rig.watch(), std::fs::Permissions::from_mode(0o777)).unwrap();
+    std::fs::write(rig.watch().join("Linked.nzb"), nzb("linked")).unwrap();
+    let watcher = rig.watcher().spawn();
+    rig.until("the file is added, then moved or said", async |rig| {
+        !rig.watch().join("Linked.nzb").exists() || !rig.warnings().await.is_empty()
+    })
+    .await;
+    watcher.abort();
+    std::fs::set_permissions(rig.watch(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        names(&elsewhere),
+        Vec::<String>::new(),
+        "the link was followed"
+    );
+    assert!(rig.warnings().await[0].1.contains("could not be moved"));
+    assert!(rig.watch().join("Linked.nzb").exists());
 }
 
 #[tokio::test]
