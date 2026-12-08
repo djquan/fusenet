@@ -386,6 +386,34 @@ impl SpaceReservations {
     }
 }
 
+impl SpaceReservations {
+    /// Promises `job` `work` bytes on the filesystem of `work_dir` without measuring it, as if
+    /// it had been measured when that disk was emptier.
+    #[cfg(test)]
+    pub(crate) fn promise(self: &Arc<Self>, job: JobId, work_dir: &Path, work: u64) -> Reservation {
+        let written = Arc::new(Writes::default());
+        self.promises
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(
+                job,
+                Promise {
+                    demand: Demand { work, output: 0 },
+                    disks: Disks {
+                        work: Device::of(work_dir),
+                        copy: None,
+                    },
+                    written: Arc::clone(&written),
+                },
+            );
+        Reservation {
+            reservations: Arc::clone(self),
+            job,
+            written,
+        }
+    }
+}
+
 /// A job's promise of room, which lasts until it is dropped with the job.
 pub(crate) struct Reservation {
     reservations: Arc<SpaceReservations>,

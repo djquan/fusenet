@@ -75,6 +75,36 @@ fn unpacking_that_is_told_to_stop_ends_with_an_error_and_removes_only_its_own_di
 }
 
 #[test]
+fn unpacking_the_disk_cannot_hold_beside_what_other_jobs_are_promised_fails_before_it_writes() {
+    let mut rig = Rig::new("no-room");
+    rig.add_case(STORED);
+    let before = rig.listing();
+    rig.promise_to_another_job(u64::MAX / 2);
+    let (outcome, recorder) = rig.run(PostProcess::Unpack);
+    let error = failure(outcome);
+    assert!(matches!(error, JobError::DiskFull { .. }), "{error:?}");
+    assert_eq!(rig.written.unpacked_bytes(), 0);
+    assert!(
+        recorder
+            .fractions()
+            .iter()
+            .filter(|(stage, _)| *stage == Stage::Extract)
+            .all(|(_, fractions)| fractions.iter().all(|&fraction| fraction == 0.0)),
+        "nothing was unpacked before the refusal"
+    );
+    assert_untouched(&rig, &before);
+}
+
+#[test]
+fn the_room_promised_to_the_job_itself_is_room_its_unpacking_may_take() {
+    let mut rig = Rig::new("own-room");
+    rig.add_case(STORED);
+    rig.promise_to_this_job(u64::MAX / 2);
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    assert_eq!(hashes(&done.results), expected(STORED));
+}
+
+#[test]
 fn a_stored_multivolume_set_unpacks_and_its_volumes_and_par2_files_are_deleted() {
     let mut rig = Rig::new("stored");
     rig.add_case(STORED);
