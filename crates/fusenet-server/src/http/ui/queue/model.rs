@@ -474,8 +474,15 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
             Listed::Queue(status) | Listed::History(status) => status,
         };
         // The job the engine holds in place because the queue is paused is not paused itself:
-        // the page calls it queued, and says why, where the API says Paused.
-        let held_by_queue = status == Status::Paused && !job.paused && user_paused;
+        // the page calls it queued, and says why, where the API says Paused. So is the job the
+        // engine has not paused yet, the moment after Pause: it fetches nothing more.
+        let held_by_queue = user_paused
+            && !job.paused
+            && job.priority != Priority::Force
+            && matches!(
+                status,
+                Status::Paused | Status::Downloading | Status::Fetching
+            );
         let holds_the_engine = inputs.view.job(&job.nzo_id).is_some_and(|job_live| {
             !matches!(job_live.stage, LiveStage::Submitted | LiveStage::Waiting)
         });
@@ -576,7 +583,12 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
             next.fixed.next = true;
         }
     }
-    let speed = inputs.view.speed;
+    // The engine's speed while a job fetches, and nothing at once when none does: a pause, a
+    // hold, a job past its download.
+    let fetching = rows.iter().any(|row| {
+        matches!(row.fixed.status, Status::Downloading | Status::Fetching)
+    });
+    let speed = if fetching { inputs.view.speed } else { 0 };
     let minutes_left = inputs.pause.until().filter(|_| user_paused).map(|until| {
         u64::try_from(until.secs() - inputs.now.secs())
             .unwrap_or(0)
@@ -841,6 +853,7 @@ mod tests {
                 bytes_done: done,
                 bytes_total: 10_000,
                 bytes_per_sec: speed,
+                connections: 4,
                 stage_fraction: None,
                 segments_missing: 0,
             }],
@@ -924,6 +937,7 @@ mod tests {
                 bytes_done: 10_000,
                 bytes_total: 10_000,
                 bytes_per_sec: 0,
+                connections: 0,
                 stage_fraction: fraction,
                 segments_missing: 0,
             }],
@@ -979,6 +993,37 @@ mod tests {
         assert_eq!(own.fixed.status, Status::Paused);
         assert_eq!(own.look(), "paused");
         assert_eq!(own.note(), "");
+    }
+
+    #[test]
+    fn the_moment_after_pause_the_running_job_is_held_by_the_queue_and_nothing_has_a_speed() {
+        let mut pause = PauseState::running();
+        pause.pause_user(None);
+        let rows = [active(1, 10_000), waiting(2, 1000)];
+        let view = running(1, 2_500, 500);
+        let queue = build(&Inputs {
+            rows: &rows,
+            pause: &pause,
+            now: Timestamp::from_secs(1_000),
+            view: &view,
+            engine: true,
+            free: 1,
+            limit: None,
+            line: None,
+            grabs: &HashMap::new(),
+            history: 0,
+        });
+        let held = &queue.rows[0];
+        assert_eq!(
+            (held.fixed.status, held.note().as_str()),
+            (Status::Queued, "queue paused"),
+            "the engine has not paused it yet, and it fetches nothing more"
+        );
+        assert_eq!((held.live.speed, held.eta_text().as_str()), (0, ""));
+        assert_eq!(
+            (queue.header.speed, queue.header.left_text().as_str()),
+            (0, "-")
+        );
     }
 
     #[test]
