@@ -961,7 +961,7 @@
 
   // The first-run page: the two passwords are checked against each other before anything is
   // posted, so a typo costs no round trip.
-  const confirmField = document.getElementById('confirm');
+  const confirmField = document.getElementById('password-again');
   const firstPassword = document.getElementById('password');
   if (confirmField && firstPassword) {
     const same = () => confirmField.setCustomValidity(

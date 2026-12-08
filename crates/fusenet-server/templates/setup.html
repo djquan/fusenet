@@ -26,8 +26,8 @@
 <p class="field"><label for="password">Password for fusenet</label>
 <input id="password" type="password" name="password" value="" autocomplete="new-password" minlength="{{ min_password }}" required{% call bad(errors, "password") %}{% endcall %}>
 {% call note(errors, "password", password_hint) %}{% endcall %}</p>
-<p class="field"><label for="confirm">Password again</label>
-<input id="confirm" type="password" name="confirm" value="" autocomplete="new-password" required{% call bad(errors, "confirm") %}{% endcall %}>
+<p class="field"><label for="password-again">Password again</label>
+<input id="password-again" type="password" name="confirm" value="" autocomplete="new-password" required{% call bad(errors, "confirm") %}{% endcall %}>
 {% call note(errors, "confirm", "") %}{% endcall %}</p>
 </fieldset>
 <fieldset class="group">
