@@ -28,7 +28,7 @@ use flate2::Compression;
 use flate2::write::GzEncoder;
 use fusenet::JobId;
 use fusenet_config::{ConfigFile, Env};
-use fusenet_server::add::local::{LocalNzb, Refused, check, is_under, open};
+use fusenet_server::add::local::{LocalNzb, Refused, is_under, open};
 use fusenet_server::add::{
     AddError, Adder, IntakeError, LocalError, NZB_CAP, RetryPolicy, Wake, Wanted,
 };
@@ -424,53 +424,6 @@ mod opening {
     }
 }
 
-mod descriptor {
-    use super::*;
-
-    #[test]
-    fn a_file_whose_real_path_is_under_a_root_passes() {
-        let tree = Tree::new("local-check-in");
-        let path = tree.put("nzb/sub/a.nzb", b"x");
-        let file = check(File::open(path).unwrap(), &tree.roots()).unwrap();
-        assert_eq!(file.metadata().unwrap().len(), 1);
-    }
-
-    #[test]
-    fn a_file_whose_real_path_is_not_under_a_root_is_refused_however_it_was_reached() {
-        let tree = Tree::new("local-check-out");
-        let secret = tree.put("outside/secret.nzb", b"secret");
-        let sibling = tree.put("nzb2/a.nzb", b"sibling");
-        let link = tree.link("nzb/leave.nzb", &secret);
-        for path in [secret, sibling, link] {
-            let file = File::open(&path).unwrap();
-            assert_eq!(check(file, &tree.roots()).unwrap_err(), Refused, "{path:?}");
-        }
-    }
-
-    /// The open file moves with its directory: it was under the root when it was opened, and it
-    /// is not when it is checked, which is what losing the race to a swapped directory looks like.
-    #[test]
-    fn a_file_opened_under_a_root_whose_directory_then_moves_out_is_refused() {
-        let tree = Tree::new("local-check-moved");
-        let path = tree.put("nzb/sub/b.nzb", b"inside");
-        let file = File::open(&path).unwrap();
-        std::fs::rename(tree.base.join("nzb/sub"), tree.base.join("outside/moved")).unwrap();
-        assert_eq!(check(file, &tree.roots()).unwrap_err(), Refused);
-    }
-
-    #[test]
-    fn a_directory_and_a_device_are_not_regular_files_whatever_their_path() {
-        let tree = Tree::new("local-check-kinds");
-        let directory = File::open(tree.root()).unwrap();
-        assert_eq!(check(directory, &tree.roots()).unwrap_err(), Refused);
-        let device = File::open("/dev/null").unwrap();
-        assert_eq!(
-            check(device, &[PathBuf::from("/dev")]).unwrap_err(),
-            Refused
-        );
-    }
-}
-
 /// Swaps a name between a real thing and a link that leaves the roots, with real renames, until
 /// it is dropped.
 struct Swapper {
@@ -544,8 +497,9 @@ mod races {
     use super::*;
 
     /// The directory the request names is a real one, then a link to the outside, then gone, then
-    /// a real one again, while it is opened. Canonicalizing says it is inside; the open may then
-    /// walk a different directory, and the real path of the open file is what catches that.
+    /// a real one again, while it is opened. Canonicalizing says it is inside; the walk from the
+    /// root, which opens each directory in the one before it and never through a link, is what
+    /// catches the swap.
     #[test]
     fn a_directory_swapped_for_a_link_while_it_is_opened_never_gives_the_outside_file() {
         let tree = Tree::new("local-race-dir");

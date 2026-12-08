@@ -829,6 +829,7 @@ dependencies = [
  "quick-xml",
  "reqwest",
  "rusqlite",
+ "rustix",
  "rustls",
  "serde",
  "serde_json",

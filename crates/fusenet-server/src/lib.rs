@@ -36,6 +36,7 @@ pub mod settings;
 pub mod stop;
 pub mod store;
 pub mod tls;
+mod unfollowed;
 pub mod watch;
 
 pub use serve::{Kind, ServeError, ServeOptions, run};

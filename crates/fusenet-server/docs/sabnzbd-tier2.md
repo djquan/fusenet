@@ -184,7 +184,7 @@ Decisions the plan left open:
 
 ## `addlocalfile`
 
-`mode=addlocalfile&name=<path>` adds an NZB that is a file on the server's disk, as an upload does, and leaves the file where it is. It is the full key's, where 4.5.4 gives it level 1, because it reads a path the caller chose (plan S-B15), and it reads only under `[downloads] local_roots`, which is empty until the file lists a root. `http/sab/request.rs` reads the request, `http/sab/add.rs` writes the answers, `Adder::local` adds, and `add/local.rs` (`open`, `check`, `is_under`, `Refused`) says which paths may be read.
+`mode=addlocalfile&name=<path>` adds an NZB that is a file on the server's disk, as an upload does, and leaves the file where it is. It is the full key's, where 4.5.4 gives it level 1, because it reads a path the caller chose (plan S-B15), and it reads only under `[downloads] local_roots`, which is empty until the file lists a root. `http/sab/request.rs` reads the request, `http/sab/add.rs` writes the answers, `Adder::local` adds, and `add/local.rs` (`open`, `is_under`, `Refused`) says which paths may be read.
 
 ```mermaid
 flowchart TB
@@ -194,11 +194,11 @@ flowchart TB
   roots -->|"no"| ref["file does not exist"]
   roots -->|"yes"| real["canonicalize the path"]
   real -->|"fails, or not under a root"| ref
-  real --> open["open the real path: O_NOFOLLOW, O_NONBLOCK"]
-  open -->|"fails"| ref
-  open --> again["read /proc/self/fd/n, under a root again? a regular file?"]
-  again -->|"no"| ref
-  again -->|"yes"| add["Adder::local: gunzip, parse, add the job"]
+  real --> walk["open the root, then each folder on the way in the one before it: O_NOFOLLOW"]
+  walk -->|"fails"| ref
+  walk --> open["open the last name in its folder: O_NOFOLLOW, O_NONBLOCK"]
+  open -->|"fails, or not a regular file"| ref
+  open -->|"a regular file"| add["Adder::local: gunzip, parse, add the job"]
 ```
 
 | Request | Answer |
@@ -212,7 +212,7 @@ flowchart TB
 Decisions the plan left open:
 
 - **The canonical path decides.** The full key, a non-empty `[downloads] local_roots`, and a path that is absolute and canonicalizes under a root; so a link that ends under a root is as good as its target, and one that ends outside is refused.
-- **The descriptor is judged again.** The file is opened on its real path with `O_NOFOLLOW | O_NONBLOCK` (the numbers are Linux's per architecture, because the workspace has no `libc` and a new crate needs sign-off), the real path of the open descriptor is read through `/proc/self/fd` and judged again, and the descriptor must be a regular file. That second look is what a directory swapped between the first two steps cannot get past: the race tests in `tests/add_local.rs` read the outside file within a few hundred tries when it is removed. Without `/proc` every path is refused.
+- **The file is reached from its root.** The real path is not opened as a path: the root is opened, then each folder on the way in the one before it, and the file in the last, all with `O_NOFOLLOW` (through `rustix`), and the descriptor must be a regular file. A folder swapped for a link after the path was judged is not walked through, which the race tests in `tests/add_local.rs` hold with real renames. A folder on the way that fusenet may search but not list is refused.
 - **One refusal, whatever the reason.** `{"status":false,"error":"file does not exist"}` is 4.5.4's text for a path that is not there. It comes with one `auth` warning row for the source address a minute and no path in it or in the log.
 - **The extension is not looked at.** A file that is no NZB is `{"status":false,"nzo_ids":[]}`, as an upload is.
 - **Naming.** The job is named by `nzbname`, else by the name that was asked for (a link's own name, not its target's), else by the title, and its source is the real path.
@@ -221,7 +221,7 @@ Decisions the plan left open:
 
 | File | What it proves |
 | --- | --- |
-| `tests/add_local.rs` | `addlocalfile`'s rules against real trees: the table of paths against roots, links that leave and stay, a root that is a link or a file, a FIFO, a socket, a directory, devices and files of `/proc`, the descriptor check on a file whose directory moved out after it was opened, the add (source, name, options, gzip, the cap, no NZB), and two race tests that swap a directory and a file for a link to an outside file with real renames while the files are opened. The unit test in `src/add/local.rs` holds the two flags to their names |
+| `tests/add_local.rs` | `addlocalfile`'s rules against real trees: the table of paths against roots, links that leave and stay, a root that is a link or a file, a FIFO, a socket, a directory, devices and files of `/proc`, the add (source, name, options, gzip, the cap, no NZB), and two race tests that swap a directory and a file for a link to an outside file with real renames while the files are opened. The unit test in `src/unfollowed.rs` holds the flags to their names |
 | `tests/sab_add_local.rs` | The mapping of the mode: the full key only, the path as given, the answers |
 | `fusenet-cli`: `serve_addlocalfile.rs` | The binary: a local NZB downloads and stays untouched, the options of an upload apply, only the full key adds, twelve kinds of refused path answer the same bytes and none is named by the answer, the log or a warning row, and a folder swapped for a link under 300 requests never adds the outside file |
 
