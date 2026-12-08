@@ -556,53 +556,111 @@ textarea:focus-visible {
   font-size: 0.8125rem;
 }
 
-.results {
-  margin: 0;
-  padding: 0;
-  list-style: none;
-  border-top: 1px solid var(--rule);
+.result-note {
+  margin: 0 0 0.5rem;
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
 }
 
-.result {
-  display: grid;
-  grid-template-columns: minmax(0, 1fr) 6.5rem 11rem;
-  gap: 0.25rem 1.25rem;
-  align-items: center;
-  padding: 0.65rem 0;
+/* The results: one table that takes the page's width. The title is the column that gives, the
+   rest are as wide as what they hold. A release's other sources open under its title. */
+
+.page:has(.releases) {
+  max-width: 100rem;
+}
+
+.releases {
+  width: 100%;
+  border-collapse: collapse;
+}
+
+.releases > thead th {
+  padding: 0.35rem 1rem 0.35rem 0;
+  border-bottom: 1px solid var(--ink-soft);
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+  font-weight: 500;
+  text-align: left;
+  white-space: nowrap;
+}
+
+.releases > thead th a {
+  color: inherit;
+  text-decoration: none;
+}
+
+.releases > thead th a:hover,
+.releases > thead th[aria-sort] a {
+  color: var(--ink);
+}
+
+.releases > thead th[aria-sort] a::after {
+  margin-left: 0.3rem;
+  font-size: 0.7em;
+}
+
+.releases > thead th[aria-sort="ascending"] a::after {
+  content: "\25B2";
+}
+
+.releases > thead th[aria-sort="descending"] a::after {
+  content: "\25BC";
+}
+
+.releases > tbody > tr > td {
+  padding: 0.6rem 1rem 0.6rem 0;
   border-bottom: 1px solid var(--rule);
+  vertical-align: top;
 }
 
-.result-id {
-  min-width: 0;
+.releases > thead .col-title,
+.releases > tbody > tr > .col-title {
+  width: 100%;
+  min-width: 14rem;
+}
+
+.releases .col-age,
+.releases .col-size,
+.releases .col-grabs {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+  white-space: nowrap;
+}
+
+.releases .col-indexer,
+.releases .col-category,
+.releases .col-lands {
+  max-width: 11rem;
+  overflow-wrap: anywhere;
+}
+
+.releases > tbody > tr > .col-indexer,
+.releases > tbody > tr > .col-age,
+.releases > tbody > tr > .col-size,
+.releases > tbody > tr > .col-grabs,
+.releases > tbody > tr > .col-category {
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+}
+
+.releases > thead .col-state,
+.releases > tbody > tr > .col-state {
+  padding-right: 0;
+  text-align: right;
+}
+
+.releases .col-lands b {
+  font-weight: 500;
 }
 
 .result-title {
-  display: block;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 
-.result-meta {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0 0.9rem;
-  color: var(--ink-soft);
+.result-info {
+  margin-left: 0.6rem;
   font-size: 0.8125rem;
-}
-
-.result-meta > :first-child {
-  color: var(--ink);
-}
-
-.result-lands {
-  color: var(--ink-soft);
-  font-size: 0.8125rem;
-}
-
-.result-lands b {
-  display: block;
-  color: var(--ink);
-  font-size: 0.9375rem;
 }
 
 .result-state {
@@ -628,7 +686,6 @@ textarea:focus-visible {
    one thing that is lit is the count; the copy a grab tries first has the signal's rule. */
 
 .result-sources {
-  grid-column: 1 / -1;
   min-width: 0;
 }
 
@@ -735,7 +792,7 @@ textarea:focus-visible {
 
 /* A copy offers its Grab while the row does: once a swap has taken the row's Grab away, a job has
    the release, and a copy's Grab goes with it. */
-.result:not(:has(.result-state [data-grab])) [data-copy-grab] {
+.release:not(:has(.result-state [data-grab])) [data-copy-grab] {
   display: none;
 }
 
@@ -897,28 +954,88 @@ textarea:focus-visible {
     margin-top: 0;
   }
 
-  .result {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas:
-      "id id"
-      "lands state";
-    gap: 0.4rem 0.75rem;
+  .releases,
+  .releases > thead,
+  .releases > tbody {
+    display: block;
   }
 
-  .result-id {
-    grid-area: id;
+  .releases > thead tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.25rem 1rem;
+    padding-bottom: 0.45rem;
+    border-bottom: 1px solid var(--ink-soft);
   }
 
-  .result-lands {
-    grid-area: lands;
+  .releases > thead tr::before {
+    content: "Sort by";
+    color: var(--ink-soft);
+    font-size: 0.8125rem;
   }
 
-  .result-lands b {
-    display: inline;
+  .releases > thead th {
+    padding: 0;
+    border: 0;
+  }
+
+  .releases > thead .col-title {
+    width: auto;
+    min-width: 0;
+  }
+
+  .releases > thead .col-lands,
+  .releases > thead .col-state {
+    display: none;
+  }
+
+  .releases > tbody > tr {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.2rem 1rem;
+    align-items: baseline;
+    padding: 0.65rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .releases > tbody > tr > td {
+    display: block;
+    min-width: 0;
+    max-width: 100%;
+    padding: 0;
+    border: 0;
+    text-align: left;
+  }
+
+  .releases > tbody > tr > td:has(> [data-f]:empty) {
+    display: none;
+  }
+
+  .releases > tbody > tr > .col-title {
+    flex: 1 1 100%;
+    width: auto;
+    min-width: 0;
+    font-size: 1rem;
+  }
+
+  .releases > tbody > tr > .col-age::before,
+  .releases > tbody > tr > .col-size::before,
+  .releases > tbody > tr > .col-grabs::before,
+  .releases > tbody > tr > .col-lands::before {
+    content: attr(data-label) " ";
+  }
+
+  .releases > tbody > tr > .col-lands {
+    flex: 1 1 6rem;
+  }
+
+  .releases > tbody > tr > .col-state {
+    flex: 0 0 auto;
+    margin-left: auto;
   }
 
   .result-state {
-    grid-area: state;
+    justify-content: flex-start;
   }
 
   .indexer {

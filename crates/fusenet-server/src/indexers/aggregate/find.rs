@@ -60,6 +60,9 @@ pub struct Found {
     pub offset: u32,
     /// How many releases can be served in all, as far as the indexers have been read.
     pub total: u32,
+    /// Whether the indexers have been read to their end, so that `total` is every release they
+    /// list for the search (as far as the bounds on a search allow).
+    pub complete: bool,
 }
 
 impl Found {
@@ -87,6 +90,7 @@ fn found(merged: &Merged, offset: usize, limit: usize) -> Found {
         posts: merged.slice(offset, limit).to_vec(),
         offset: u32::try_from(offset).unwrap_or(u32::MAX),
         total: u32::try_from(merged.len()).unwrap_or(u32::MAX),
+        complete: merged.complete(),
     }
 }
 
@@ -127,7 +131,6 @@ impl Indexers {
 
     /// [`find`](Self::find), and which indexer failed with what.
     pub async fn search(&self, search: Search<'_>) -> Searched {
-        self.remember_ids().await;
         let request = search.request;
         let offset = usize::try_from(request.offset.unwrap_or(0)).unwrap_or(usize::MAX);
         let limit = usize::try_from(
@@ -137,6 +140,21 @@ impl Indexers {
                 .map_or(PAGE, |limit| limit.min(PAGE)),
         )
         .unwrap_or(100);
+        self.search_slice(search, offset, limit).await
+    }
+
+    /// The newest `count` releases of the search, in one answer and not in pages of
+    /// [`PAGE`]: what a page that sorts its own way sorts. The request's `offset` and `limit`
+    /// are not read. The merged order is final (see [`Merged`]), so the first `count` releases
+    /// are the same ones whatever else was read before or is read after, which makes the set a
+    /// sort covers the same on every page of it. A search with fewer releases gives them all,
+    /// and [`Found::complete`] says so.
+    pub async fn search_newest(&self, search: Search<'_>, count: usize) -> Searched {
+        self.search_slice(search, 0, count).await
+    }
+
+    async fn search_slice(&self, search: Search<'_>, offset: usize, limit: usize) -> Searched {
+        self.remember_ids().await;
         let wanted = offset.saturating_add(limit);
         let candidates = Self::candidates(search.snap, search.scope);
         let key = request_key(&search, &candidates);

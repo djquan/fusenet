@@ -90,7 +90,7 @@ const DOM: &str = "JSON.stringify({
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload') || e.hasAttribute('onmouseover')).length,
   jslinks: Array.from(document.querySelectorAll('a')).filter((a) => a.href.toLowerCase().startsWith('javascript:')).length,
-  foreign: Array.from(document.querySelectorAll('#results *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'B', 'A', 'BUTTON', 'P', 'DETAILS', 'SUMMARY', 'TABLE', 'CAPTION', 'THEAD', 'TBODY', 'TR', 'TH', 'TD'].includes(t)),
+  foreign: Array.from(document.querySelectorAll('#results *')).map((e) => e.tagName).filter((t) => !['DIV', 'SPAN', 'B', 'A', 'BUTTON', 'P', 'DETAILS', 'SUMMARY', 'TABLE', 'CAPTION', 'THEAD', 'TBODY', 'TR', 'TH', 'TD'].includes(t)),
   wide: document.documentElement.scrollWidth > innerWidth,
   xss: window.__xss ?? null,
 })";
@@ -106,7 +106,7 @@ async fn open_search(browser: &Browser, fleet: &Fleet, visit: &Visit) {
     browser.goto(&format!("{url}/search?type=search&q=")).await;
     browser
         .wait_for(
-            "document.querySelectorAll('#results li.result').length === 8",
+            "document.querySelectorAll('#results tr.release').length === 8",
             30,
         )
         .await;
@@ -155,7 +155,7 @@ async fn a_release_with_several_sources_loads_clean_and_is_photographed_open_and
                 "{what}: the disclosure starts closed"
             );
             browser
-                .eval("document.querySelector('#results details').closest('li').scrollIntoView(); true")
+                .eval("document.querySelector('#results details').closest('tr').scrollIntoView(); true")
                 .await;
             browser
                 .call(json!({"cmd": "screenshot", "path": evidence.join(format!("closed-{device}-{scheme}.png"))}))
@@ -184,7 +184,7 @@ async fn a_release_with_several_sources_loads_clean_and_is_photographed_open_and
                 "{what}: the table of copies fits the window"
             );
             browser
-                .eval("document.querySelector('#results details').closest('li').scrollIntoView(); true")
+                .eval("document.querySelector('#results details').closest('tr').scrollIntoView(); true")
                 .await;
             browser
                 .call(json!({"cmd": "screenshot", "path": evidence.join(format!("open-{device}-{scheme}.png"))}))
@@ -205,7 +205,7 @@ async fn the_disclosure_opens_a_copy_grabs_alone_and_the_row_follows_it_with_no_
     open_search(&browser, &fleet, &visit).await;
     let title = fleet.spec(1).title(2);
     let row = format!(
-        "Array.from(document.querySelectorAll('#results li.result')).find((li) => li.querySelector('.result-title').textContent === {})",
+        "Array.from(document.querySelectorAll('#results tr.release')).find((li) => li.querySelector('.result-title').textContent === {})",
         serde_json::to_string(&title).unwrap()
     );
     assert_eq!(
@@ -267,7 +267,7 @@ async fn the_disclosure_opens_a_copy_grabs_alone_and_the_row_follows_it_with_no_
     // The one-click Grab of another episode, with the best copy taken down.
     let second = fleet.spec(1).title(3);
     let row = format!(
-        "Array.from(document.querySelectorAll('#results li.result')).find((li) => li.querySelector('.result-title').textContent === {})",
+        "Array.from(document.querySelectorAll('#results tr.release')).find((li) => li.querySelector('.result-title').textContent === {})",
         serde_json::to_string(&second).unwrap()
     );
     fleet.indexer(2).set_faults(IndexerFaults {
@@ -304,7 +304,7 @@ async fn the_disclosure_opens_a_copy_grabs_alone_and_the_row_follows_it_with_no_
         });
     }
     let fourth = format!(
-        "Array.from(document.querySelectorAll('#results li.result')).find((li) => li.querySelector('.result-title').textContent === {})",
+        "Array.from(document.querySelectorAll('#results tr.release')).find((li) => li.querySelector('.result-title').textContent === {})",
         serde_json::to_string(&fleet.spec(1).title(4)).unwrap()
     );
     browser
@@ -375,7 +375,7 @@ async fn what_indexers_send_is_text_in_the_badge_the_copies_and_the_buttons() {
     browser.goto(&format!("{url}/search?type=search&q=")).await;
     browser
         .wait_for(
-            "document.querySelectorAll('#results li.result').length >= 8",
+            "document.querySelectorAll('#results tr.release').length >= 8",
             30,
         )
         .await;

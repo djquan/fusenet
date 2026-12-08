@@ -9,6 +9,8 @@
 <input id="search-q" type="search" name="q" value="{{ form.text }}" placeholder="A title, a show or an artist" autocomplete="off">
 <button class="btn btn--primary" type="submit">Search</button>
 </div>
+{% if !form.sort.is_empty() %}<input type="hidden" name="sort" value="{{ form.sort }}"><input type="hidden" name="order" value="{{ form.order }}">
+{% endif %}
 <div class="search-options">
 <div class="field"><label for="search-type">Type</label>
 <select id="search-type" name="type">{% for kind in form.kinds %}<option value="{{ kind.value }}"{% if kind.selected %} selected{% endif %}>{{ kind.label }}</option>{% endfor %}</select></div>
@@ -37,18 +39,25 @@
 {% endfor %}</div>
 {% if found.rows.is_empty() %}<p class="empty">{{ found.empty }}</p>
 {% else %}<p class="result-count" data-f="count">{{ found.count }}</p>
-<ol id="results" class="results">
-{% for row in found.rows %}<li class="result" id="release-{{ row.id }}">
-<div class="result-id">
-<span class="result-title" data-f="title">{{ row.title }}</span>
-<span class="result-meta"><span data-f="indexer">{{ row.indexer }}</span><span data-f="size">{{ row.size }}</span><span data-f="age">{{ row.age }}</span><span data-f="category">{{ row.category }}</span>{% if let Some(url) = row.info %}<a class="result-info" href="{{ url }}" rel="noreferrer noopener" target="_blank">Page</a>{% endif %}</span>
-</div>
-<div class="result-lands">Goes in <b data-f="lands">{{ row.lands }}</b></div>
-{% call s::state(chrome.base, row.id, row.others, row.mark) %}{% endcall %}
-{% if !row.copies.is_empty() %}{% call s::sources(chrome.base, row) %}{% endcall %}
-{% endif %}</li>
-{% endfor %}</ol>
-<nav class="pages" aria-label="Pages of results">{% if let Some(prev) = found.prev %}<a class="page-prev" href="{{ chrome.base }}/search?{{ prev }}">Newer</a>{% endif %}{% if let Some(next) = found.next %}<a class="page-next" href="{{ chrome.base }}/search?{{ next }}">Older</a>{% endif %}</nav>
+{% if !found.sort_note.is_empty() %}<p class="result-note" data-f="sort-note">{{ found.sort_note }}</p>
+{% endif %}<table id="results" class="releases">
+<thead><tr>{% for head in found.heads %}<th scope="col" class="col-{{ head.key }}"{% if !head.aria.is_empty() %} aria-sort="{{ head.aria }}"{% endif %}>{% if let Some(link) = head.link %}<a href="{{ chrome.base }}/search?{{ link }}" data-sort="{{ head.key }}">{{ head.label }}</a>{% else %}{{ head.label }}{% endif %}</th>{% endfor %}</tr></thead>
+<tbody>
+{% for row in found.rows %}<tr class="release" id="release-{{ row.id }}">
+<td class="col-title"><span class="result-title" data-f="title">{{ row.title }}</span>{% if let Some(url) = row.info %}<a class="result-info" href="{{ url }}" rel="noreferrer noopener" target="_blank">Page</a>{% endif %}
+{% if !row.copies.is_empty() %}{% call s::sources(chrome.base, row) %}{% endcall %}{% endif %}</td>
+<td class="col-indexer" data-label="Indexer"><span data-f="indexer">{{ row.indexer }}</span></td>
+<td class="col-age" data-label="Age"><span data-f="age">{{ row.age }}</span></td>
+<td class="col-size" data-label="Size"><span data-f="size">{{ row.size }}</span></td>
+<td class="col-grabs" data-label="Grabs"><span data-f="grabs">{{ row.grabs }}</span></td>
+<td class="col-category" data-label="Category"><span data-f="category">{{ row.category }}</span></td>
+<td class="col-lands" data-label="Goes in"><b data-f="lands">{{ row.lands }}</b></td>
+<td class="col-state">{% call s::state(chrome.base, row.id, row.others, row.mark) %}{% endcall %}</td>
+</tr>
+{% endfor %}</tbody>
+</table>
+{% if !found.grabs_note.is_empty() %}<p class="result-note" data-f="grabs-note">{{ found.grabs_note }}</p>
+{% endif %}<nav class="pages" aria-label="Pages of results">{% if let Some(prev) = found.prev %}<a class="page-prev" href="{{ chrome.base }}/search?{{ prev }}">Newer</a>{% endif %}{% if let Some(next) = found.next %}<a class="page-next" href="{{ chrome.base }}/search?{{ next }}">Older</a>{% endif %}</nav>
 {% endif %}
 {% endmatch %}
 {% endblock %}
