@@ -15,7 +15,7 @@
 #     the row says Queued while the queue is paused, Downloading with a percent once it runs, and
 #     Completed when it is done (a release with two sources says which one the job came from),
 #     and a search afterwards marks the release as Completed;
-#   - the Indexers page lists the three with their health (the held one says until when and why),
+#   - the Indexers page (Settings, Indexers; /indexers answers 308 there) lists the three with their health (the held one says until when and why),
 #     and its Test lifts the hold;
 #   - both pages in desktop and phone width, light and dark, are saved as PNGs;
 #   - no CSP violation or script error on either page.
@@ -233,12 +233,14 @@ expect "a later search lists Show again, and the release is marked Completed wit
 expect "every other release of Show still offers its Grab" \
   test "$(b_eval "Array.from(document.querySelectorAll('#results tr.release')).filter((li) => li.querySelector('button[data-grab]') !== null).length")" = 7
 
-# --- the Indexers page
+# --- the Indexers page, a tab of Settings
+expect "the old address /indexers answers 308 to /settings/indexers, with its query" \
+  test "$(curl -s -m 20 -o /dev/null -w '%{http_code} %{redirect_url}' "$WEB_URL/indexers?x=1")" = "308 $WEB_URL/settings/indexers?x=1"
 echo '--rate-limit 30' > "$RUN/indexer-4.faults"
 all_synced
 b_goto "$WEB_URL/search?type=search&q=S01E03" > /dev/null
 b_wait "document.querySelectorAll('#search-notes li').length === 1" 30 > /dev/null
-b_goto "$WEB_URL/indexers" > /dev/null
+b_goto "$WEB_URL/settings/indexers" > /dev/null
 expect "each indexer says what it was asked as a label over a number, and has Edit first of its buttons" \
   test "$(b_eval "Array.from(document.querySelectorAll('#indexer-3 .indexer-stats dt')).map((e) => e.textContent).join('|') + '|' + document.querySelector('#indexer-3 .indexer-actions button').textContent")" = 'Searches, last 24 h|Grabs, last 24 h|Edit'
 expect "the Indexers page lists the three indexers in the order of the file" \
@@ -261,7 +263,7 @@ indexer_list_shots() {
   mkdir -p "$dir"
   for state in closed open; do
     b_viewport 1280 800 false > /dev/null
-    b_goto "$WEB_URL/indexers" > /dev/null
+    b_goto "$WEB_URL/settings/indexers" > /dev/null
     if [ "$state" = open ]; then
       b_click "#indexer-3 button[data-act=edit]" > /dev/null
       b_click "#indexer-new > summary" > /dev/null
@@ -297,7 +299,7 @@ b_goto "$WEB_URL/search?type=search&q=S01E04" > /dev/null
 b_wait "document.querySelectorAll('#search-notes li').length === 1" 30 > /dev/null
 expect "the note says Other is paused and gives what it said, not a request limit" \
   test "$(b_eval "document.querySelector('#search-notes li[data-indexer=\"4\"]')?.firstChild.textContent.trim() ?? ''")" = 'Other is paused for 5 minutes. The indexer answered with an error: Internal error, the database is down.'
-b_goto "$WEB_URL/indexers" > /dev/null
+b_goto "$WEB_URL/settings/indexers" > /dev/null
 expect "on Indexers, Other is Paused with the same words and when it is asked again" \
   test "$(b_eval "document.querySelector('#indexer-4 [data-f=status]').textContent + '|' + document.querySelector('#indexer-4 [data-f=error]').textContent")" = 'Paused|The indexer answered with an error: Internal error, the database is down. fusenet asks it again in 5 minutes.'
 expect "no page shows the HTTP library's text or an OS error" \

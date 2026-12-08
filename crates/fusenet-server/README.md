@@ -646,7 +646,7 @@ Times are `<time datetime data-ts>` with the server's UTC text, which `app.js` w
 
 ### Settings and System
 
-Settings has six pages (`/settings/servers`, `categories`, `downloads`, `apps`, `security`, `import`), and the Indexers page owns `[[indexer]]` (Settings only links to it). The Apps page is [its own section](#connecting-apps-m10). System has three: `/system/status` (health, warnings and about are sections of it), `/system/log` and `/system/orphans`. A tab is a page that exists: there is no stub.
+Settings has seven pages (`/settings/servers`, `indexers`, `categories`, `downloads`, `apps`, `security`, `import`); the Indexers page owns `[[indexer]]` and is [below](#the-search-and-indexers-pages). `/indexers`, where it was, answers 308 to `/settings/indexers` with the query, for any visitor, before the session is checked. The Apps page is [its own section](#connecting-apps-m10). System has three: `/system/status` (health, warnings and about are sections of it), `/system/log` and `/system/orphans`. A tab is a page that exists: there is no stub.
 
 #### Import, Log and Orphans
 
@@ -694,7 +694,7 @@ The Settings and System pages print every value through askama; no `|safe`.
 
 1. A template that `{% extends "app.html" %}` with a `chrome: &Chrome` field on its struct. Put it in `templates/`, and its struct beside the page's module in `http/ui/<page>/`.
 2. In `ui/pages.rs`: a `Page` variant and the arm of `of` that sends the path to it. In `ui/mod.rs::page`: the arm that renders it. The page takes `&Visit` and a `Chrome`, not the `Ctx`: a page that waits cannot hold the request.
-3. Buttons: each posts under the page's path (the router already sends every `POST` under `/history/*`, `/search/*`, `/indexers/*`, `/settings/*` and `/system/*` to `ui::handle`). Add a variant to `ui::Button`, the arm of `ui::button` that parses your paths into it, and the arm of `ui::post` that runs it, as `queue::Action` and `queue::run` are. `guarded_post` has done the origin and token checks by then, and gives you the form's fields.
+3. Buttons: each posts under the page's path (the router already sends every `POST` under `/history/*`, `/search/*`, `/settings/*` and `/system/*` to `ui::handle`). Add a variant to `ui::Button`, the arm of `ui::button` that parses your paths into it, and the arm of `ui::post` that runs it, as `queue::Action` and `queue::run` are. `guarded_post` has done the origin and token checks by then, and gives you the form's fields.
 4. A button that should change one part of the page answers with that part (`hx-target`, `hx-swap="outerHTML"`), and a part a stream replaces carries an `id` and `hx-swap-oob="true"` when sent that way. A list of more than a few dozen rows uses `data-post` and one shared menu, as the Queue does.
 5. The tests: the pages' headers and navigation are in `tests/serve_ui.rs` (add the page to `PAGES`), and what a real browser makes of it goes in `tests/serve_ui_browser.rs` (a page that loads with a CSP violation or a script error fails there).
 
@@ -750,7 +750,7 @@ flowchart LR
   hub["Hub: that job's state"] --> rows
   rows -->|"Grab: POST /search/grab/N?others=15,19"| grab["release::grab_first, origin ui: the best copy, else the next"]
   grab --> cell["state cell: asks again every 2 s until the job is done, and says which source it came from"]
-  ix["POST /indexers/..."] --> change["indexer_edit::Change"] --> writer["ConfigWriter: file replaced, settings live"]
+  ix["POST /settings/indexers/..."] --> change["indexer_edit::Change"] --> writer["ConfigWriter: file replaced, settings live"]
 ```
 
 | Where | Owns |
@@ -762,7 +762,7 @@ flowchart LR
 | `Indexers::search` (`indexers/aggregate/find.rs`) | `find`, and which indexer failed with what, for the notes |
 | `store/marks.rs` | `Store::release_marks`: for each release of a page, the job that has it |
 | `indexer_edit.rs` | `Change` (add, update, switch, delete an `[[indexer]]`) and `apply` to the document; `Fields::from_form`, the one place a form's text becomes a value |
-| `http/ui/indexers/` | The page, its row and its list, and the buttons |
+| `http/ui/indexers/` | Settings, Indexers (`Which::Indexers`, at `/settings/indexers`, with the Settings frame): the page, its row and its list, and the buttons under `/settings/indexers/` |
 
 Decisions the plan left open:
 
