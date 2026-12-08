@@ -562,7 +562,7 @@ async fn the_categories_page_is_a_list_first_with_the_add_form_behind_its_button
     assert!(location(&saved).ends_with("?saved=1#category-0"));
 
     let html = page(&stack, &visit, "/settings/categories?saved=1").await;
-    assert!(html.contains("<ul class=\"items\" id=\"categories\">"));
+    assert!(html.contains("<ul class=\"items items--table\" id=\"categories\">"));
     assert_eq!(name_of(&html, "category-0"), "tv");
     let item = section(&html, "category-0");
     assert!(
@@ -1419,14 +1419,6 @@ async fn the_default_category_is_called_default_and_a_level_has_words_and_no_num
         "Default (High)"
     );
     assert_eq!(chosen(&html, "c3-pp"), "1");
-    let job = stack.add("Plain.Job").await;
-    let slot = stack.until(&job, "queued", |_, _| true).await;
-    assert_eq!(
-        slot.get("unpackopts").str(),
-        "1",
-        "a job with no category is repaired and nothing more: the default category's level"
-    );
-
     let saved = post(
         &stack,
         &visit,
@@ -1442,6 +1434,14 @@ async fn the_default_category_is_called_default_and_a_level_has_words_and_no_num
     assert!(
         !config(&stack).contains("default_pp"),
         "the Downloads form no longer writes the level"
+    );
+
+    let job = stack.add("Plain.Job").await;
+    let slot = stack.until(&job, "queued", |_, _| true).await;
+    assert_eq!(
+        slot.get("unpackopts").str(),
+        "1",
+        "a job with no category is repaired and nothing more: the default category's level"
     );
 }
 
@@ -1496,6 +1496,11 @@ async fn the_categories_are_a_table_on_a_wide_page_with_the_default_first_and_th
     );
     assert_eq!(
         fact(section(&html, "category-0"), "Indexer categories"),
+        "5000 TV",
+        "a category the first start made covers TV"
+    );
+    assert_eq!(
+        fact(section(&html, "category-default"), "Indexer categories"),
         "None"
     );
 
@@ -1537,7 +1542,7 @@ async fn the_categories_are_a_table_on_a_wide_page_with_the_default_first_and_th
     assert_eq!(table(&stack)["category"][0]["name"].as_str(), Some("tv"));
 
     assert!(
-        html.contains("<p class=\"lede\">A category sets where a job&#39;s files go, what happens after the download, and its priority. Changes apply to jobs that have not started.</p>"),
+        html.contains("<p class=\"lede\">A category sets where a job's files go, what happens after the download, and its priority. Changes apply to jobs that have not started.</p>"),
         "{html}"
     );
     let add = section(&html, "category-new");

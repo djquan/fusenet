@@ -329,7 +329,7 @@ fn fields(values: &Values, errors: &Errors, visit: &Visit) -> Fields {
     Fields {
         folders: all(vec![
             Field::text(p, "work_dir", "Downloads in progress", &values.work_dir).hint(&format!(
-                "{} Takes effect after a restart, and only while no job is waiting or running.",
+                "{} A change needs a restart, and no job waiting or running.",
                 empty_is(&dirs.work)
             )),
             Field::text(

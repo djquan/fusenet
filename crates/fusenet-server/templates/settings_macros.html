@@ -64,7 +64,7 @@
 {#- A list row's facts: what the page knows of an item, which a visitor reads without opening
     its form. -#}
 {%- macro facts(card) -%}
-<dl class="item-facts">{% for fact in card.facts %}<div><dt>{{ fact.label }}</dt><dd>{% if fact.code %}<code>{{ fact.value }}</code>{% else %}{{ fact.value }}{% endif %}</dd></div>{% endfor %}</dl>
+<dl class="item-facts">{% for fact in card.facts %}<div><dt>{{ fact.label }}</dt><dd>{{ fact.value }}</dd></div>{% endfor %}</dl>
 {%- endmacro -%}
 
 {#- A server's form, which is behind its row's Edit and behind the button that adds one. -#}
@@ -112,19 +112,23 @@
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}">
 {%- if !card.fixed_name.is_empty() %}<input type="hidden" name="name" value="{{ card.fixed_name }}">{% endif %}
 <div class="fields">{% for f in card.fields %}{% call field(f) %}{% endcall %}{% endfor %}</div>
-<p class="actions"><button class="btn btn--primary" type="submit">{% if card.is_new %}Add category{% else %}Save{% endif %}</button>
+<p class="actions"><button class="btn btn--primary" type="submit"{% if card.is_new %} data-busy="Adding…">Add{% else %} data-busy="Saving…">Save{% endif %}</button>
 {%- if card.can_delete %}
 <button class="btn btn--quiet btn--danger" type="submit" formaction="{{ card.delete }}" hx-post="{{ card.delete }}" hx-confirm="Delete the category {{ card.title }}? Jobs already in the queue keep its name.">Delete</button>
 {%- endif %}</p>
 </form>
 {%- endmacro -%}
 
+{#- A category's row: its name, where its files land, what is done after the download, its
+    priority and the indexer categories it covers, which a wide page draws as the cells of a table
+    under the header of the list, with the form behind Edit. -#}
 {%- macro category_item(card, csrf, reload_action) -%}
-<li class="item" id="{{ card.anchor }}">
-<div class="item-id"><div class="item-title"><span class="item-name">{{ card.title }}</span></div></div>
-{% call facts(card) %}{% endcall %}
+<li class="item item--row" id="{{ card.anchor }}">
+<div class="item-id"><div class="item-title"><span class="item-name">{{ card.title }}</span></div>
+{%- if card.is_default %}<span class="item-sub">For jobs with no category (<code>*</code> in config.toml)</span>{% endif %}</div>
+<dl class="item-facts"><div><dt>Folder</dt><dd><code>{{ card.lands_view() }}</code></dd></div>{% for fact in card.facts %}<div><dt>{{ fact.label }}</dt><dd>{{ fact.value }}</dd></div>{% endfor %}</dl>
 <details class="item-edit-box"{% if card.open %} open{% endif %}>
-<summary class="btn btn--quiet">Edit<span class="sr-only"> {{ card.title }}</span></summary>
+<summary class="btn btn--quiet"><span class="edit-word">Edit</span><span class="sr-only"> {{ card.title }}</span></summary>
 {% call category_form(card, csrf, reload_action) %}{% endcall %}
 </details>
 </li>

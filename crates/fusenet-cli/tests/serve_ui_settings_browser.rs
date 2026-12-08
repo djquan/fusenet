@@ -167,11 +167,13 @@ async fn hostile_names_are_text_on_every_page_that_prints_them_and_in_the_forms_
 
     browser.goto(&format!("{url}/settings/categories")).await;
     let titles = texts(&browser, "#categories .item-name").await;
-    assert_eq!(titles[0], "* (the default category)");
+    assert_eq!(titles[0], "Default");
+    let mut by_name = NAMES.to_vec();
+    by_name.sort_by_key(|name| name.to_lowercase());
     assert_eq!(
-        &titles[titles.len() - 4..],
-        NAMES,
-        "a category's name is the heading's text"
+        titles[1..5],
+        by_name,
+        "a category's name is the heading's text, and the list is by name"
     );
     assert_text_only(&browser, "categories").await;
     browser.assert_clean("categories").await;
@@ -348,8 +350,15 @@ async fn the_buttons_of_the_settings_pages_work_with_htmx_its_confirmations_and_
     browser
         .click("#sessions form[action$='/logout/everywhere'] button")
         .await;
-    browser.confirm().await;
+    say_yes_and_leave(&browser).await;
     browser.wait_for("location.pathname === '/login'", 15).await;
+}
+
+/// Says yes to a dialog whose answer takes the browser off the page: the page may be gone before
+/// the dialog is seen shut, which `confirm` waits for.
+async fn say_yes_and_leave(browser: &Browser) {
+    browser.question().await;
+    browser.click("#confirm button[value=yes]").await;
 }
 
 /// Whether the element is drawn: false for a field inside a disclosure that is shut.
@@ -482,7 +491,7 @@ async fn the_add_form_of_a_server_and_of_a_category_waits_for_its_button_and_edi
     browser.goto(&format!("{url}/settings/categories")).await;
     assert_eq!(
         texts(&browser, "#categories .item-name").await[0],
-        "* (the default category)"
+        "Default"
     );
     for field in ["#cnew-name", "#c0-dir", "#c1-dir", "#cdef-dir"] {
         assert_eq!(browser.eval(&shown(field)).await, false, "{field}");
@@ -754,6 +763,13 @@ async fn the_categories_are_a_table_on_a_wide_screen_and_stacked_on_a_phone() {
     );
     // Edit opens the form below the row, across the table.
     browser.click("#category-0 .item-edit-box > summary").await;
+    assert_eq!(
+        browser
+            .eval("getComputedStyle(document.querySelector('#category-0 .edit-word'), '::after').content")
+            .await,
+        "\"Close\"",
+        "an open Edit reads Close"
+    );
     let form = boxes(&browser, "#category-0 .item-edit-box form").await;
     let row = boxes(&browser, "#category-0 .item-name").await;
     assert!(
@@ -822,7 +838,7 @@ async fn the_downloads_folders_have_the_pages_width_and_the_history_number_waits
     assert_eq!(browser.eval(&format!("{number}.disabled")).await, true);
     browser
         .eval(
-            "const s = document.getElementById('d-retention'); s.value = 'days'; s.dispatchEvent(new Event('change', { bubbles: true })); true",
+            "(() => { const s = document.getElementById('d-retention'); s.value = 'days'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()",
         )
         .await;
     assert_eq!(
@@ -832,7 +848,7 @@ async fn the_downloads_folders_have_the_pages_width_and_the_history_number_waits
     );
     browser
         .eval(
-            "const s = document.getElementById('d-retention'); s.value = 'all'; s.dispatchEvent(new Event('change', { bubbles: true })); true",
+            "(() => { const s = document.getElementById('d-retention'); s.value = 'all'; s.dispatchEvent(new Event('change', { bubbles: true })); return true; })()",
         )
         .await;
     assert_eq!(browser.eval(&format!("{number}.disabled")).await, true);
@@ -921,7 +937,57 @@ async fn log_out_everywhere_asks_and_a_new_key_says_what_it_does_to_apps() {
     assert_eq!(stack.serve.key("api_key"), key, "the key is the same");
 
     browser.click(logout).await;
-    browser.confirm().await;
+    say_yes_and_leave(&browser).await;
     browser.wait_for("location.pathname === '/login'", 15).await;
     browser.assert_clean("log out everywhere").await;
+}
+
+/// Where the photographs go: `target/verify-evidence/ux-l4b-c/`, beside the journeys'.
+fn evidence() -> std::path::PathBuf {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/verify-evidence/ux-l4b-c");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn downloads_categories_and_security_are_photographed_wide_and_on_a_phone_in_both_schemes() {
+    for (scheme, width, height, mobile) in [
+        ("light", 1280, 1700, false),
+        ("dark", 1280, 1700, false),
+        ("light", 390, 2600, true),
+        ("dark", 390, 2600, true),
+    ] {
+        let Some(browser) = Browser::start(width, height, scheme).await else {
+            return;
+        };
+        let stack = stack(&format!("settings-photos-{scheme}-{width}"), true, "").await;
+        let mut text = std::fs::read_to_string(&stack.serve.config).unwrap();
+        text.push_str(
+            "\n[[category]]\nname = \"*\"\npp = 2\npriority = \"high\"\n\n[[category]]\nname = \"books\"\ndir = \"/srv/media/library/audiobooks-and-ebooks\"\nnewznab = [7000, 7020]\n\n[[category]]\nname = \"Anime\"\npp = 0\nnewznab = [5070, 100005]\npriority = \"force\"\n",
+        );
+        std::fs::write(&stack.serve.config, text).unwrap();
+        stack.serve.reload().await;
+        let visit = Visit::of(&stack).await;
+        let url = base(&stack);
+        browser.sign_in(&url, &visit.session).await;
+        if mobile {
+            browser
+                .call(json!({"cmd": "viewport", "width": width, "height": height, "mobile": true}))
+                .await;
+        }
+        for page in ["downloads", "categories", "security"] {
+            browser.goto(&format!("{url}/settings/{page}")).await;
+            if page == "categories" {
+                browser
+                    .eval("document.querySelector('#category-3 .item-edit-box > summary').click(); true")
+                    .await;
+            }
+            let shot = evidence().join(format!("{page}-{width}-{scheme}.png"));
+            browser
+                .call(json!({"cmd": "screenshot", "path": shot}))
+                .await;
+            browser.assert_clean(page).await;
+        }
+    }
 }

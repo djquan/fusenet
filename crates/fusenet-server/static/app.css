@@ -2323,6 +2323,74 @@ input:disabled {
   width: 6rem;
 }
 
+/* Categories: a table on a wide page, whose header names the columns and whose rows are the list
+   items of the other pages. Below 47.5rem the rows are the stacked items again, and each fact
+   names itself. An open Edit reads Close, and its form takes the row below. */
+
+.items--table > .items-head {
+  display: none;
+}
+
+.item--row .item-name,
+.item--row .item-facts dd {
+  overflow-wrap: break-word;
+}
+
+.item-edit-box[open] > summary .edit-word {
+  font-size: 0;
+}
+
+.item-edit-box[open] > summary .edit-word::after {
+  content: "Close";
+  font-size: 1rem;
+}
+
+@media (min-width: 47.51rem) {
+  .items--table {
+    --columns: minmax(7rem, 12rem) minmax(0, 1.7fr) minmax(0, 1.1fr) minmax(0, 0.8fr)
+      minmax(0, 1.2fr) 5rem;
+  }
+
+  .items--table > .items-head,
+  .items--table > .item--row {
+    display: grid;
+    grid-template-columns: var(--columns);
+    gap: 0.3rem 1.25rem;
+    align-items: start;
+  }
+
+  .items--table > .items-head {
+    padding: 0.5rem 0;
+    border-bottom: 1px solid var(--rule);
+    color: var(--ink-soft);
+    font-size: 0.8125rem;
+    font-weight: 600;
+  }
+
+  .item--row > .item-facts {
+    display: contents;
+  }
+
+  .item--row .item-facts dt {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .item--row > .item-edit-box {
+    grid-column: 6;
+    grid-row: 1;
+  }
+
+  .item--row > .item-edit-box[open] {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}
+
 /* Apps: what the last run did to each entry, one line each. */
 
 .standing {
