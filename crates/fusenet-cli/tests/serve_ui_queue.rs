@@ -33,7 +33,9 @@ struct Row {
 /// The text of the element with `data-f="key"` in `html`, as the page escaped it.
 fn field(html: &str, key: &str) -> String {
     let marker = format!("data-f=\"{key}\">");
-    html.split(&marker)
+    // A name may break after its dots (`<wbr>`), which is no part of its text.
+    html.replace("<wbr>", "")
+        .split(&marker)
         .nth(1)
         .map(|rest| rest.split('<').next().unwrap().to_owned())
         .unwrap_or_default()
@@ -1261,8 +1263,7 @@ async fn the_speed_menu_sets_the_limit_with_a_human_value_in_the_file_and_the_pa
     let answer = post(&[("value", "2M")]).await;
     assert_eq!(answer.status, 200, "{}", answer.text());
     assert!(
-        answer.text().contains("id=\"queue-controls\"")
-            && answer.text().contains("Speed: 2.00 MB/s"),
+        answer.text().contains("id=\"queue-controls\"") && answer.text().contains("Speed: 2 MB/s"),
         "the answer is the controls as they are now: {}",
         answer.text()
     );
@@ -1270,7 +1271,7 @@ async fn the_speed_menu_sets_the_limit_with_a_human_value_in_the_file_and_the_pa
     assert_eq!(limit().await, "2097152", "the API agrees");
     let page = stack.serve.send(&visit.get("/queue")).await.text();
     assert!(
-        page.contains("of 2.00 MB/s limit"),
+        page.contains("of 2 MB/s limit"),
         "the speed readout says it: {page}"
     );
 
@@ -1420,7 +1421,12 @@ async fn the_row_menu_edits_a_job_as_the_api_does_and_names_each_choice_with_wha
         &[("value", "movies")],
     )
     .await;
-    assert_eq!(gone.status, 404);
+    assert_eq!((gone.status, gone.text().as_str()), (200, ""));
+    assert!(
+        gone.header("hx-trigger")
+            .unwrap_or_default()
+            .contains("That job has already left the queue.")
+    );
     assert_eq!(
         api_slot(&stack, &id).await.unwrap().get("filename").str(),
         HOSTILE,
@@ -1583,7 +1589,8 @@ async fn move_up_and_move_down_step_a_job_one_place_and_the_page_has_a_toolbar_a
     let page = stack.serve.send(&visit.get("/queue")).await.text();
     for part in [
         "id=\"queue-count\"",
-        "3 jobs, ",
+        ">3 jobs<",
+        ">Find</label>",
         "id=\"queue-search\"",
         "id=\"queue-cat\"",
         "id=\"pick-all\"",
@@ -1818,7 +1825,11 @@ async fn move_to_the_top_under_a_higher_priority_says_where_the_job_landed() {
         .serve
         .send(&visit.htmx(&stack, &format!("/queue/{high}/move/first")))
         .await;
-    assert_eq!(top.header("hx-trigger"), None, "it is on top: nothing to say");
+    assert_eq!(
+        top.header("hx-trigger"),
+        None,
+        "it is on top: nothing to say"
+    );
 }
 
 #[tokio::test]

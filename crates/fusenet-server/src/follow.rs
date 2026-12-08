@@ -4,10 +4,15 @@
 //! ([`post`](crate::post)). What an error means for the queue is the dispatcher's to say, so the
 //! follower hands it back.
 //!
+//! A server the engine leaves alone or gives up on is failing in [`ServerStatus`], in the words a
+//! probe would use, until it delivers articles again (D13 of the second UX sprint): the Queue,
+//! the Servers rows, System and `servererror` read it there.
+//!
 //! ```text
 //!   JobHandle ──events()──▶ ┌────────────────────────────┐
 //!             ──progress()─▶│ follower: select, wait()   │──▶ Board (stage, bytes, speed)
 //!             ──wait()─────▶└─────────────┬──────────────┘──▶ warning rows (a server in trouble)
+//!                                         │               ──▶ ServerStatus (failing, working)
 //!                                         ▼
 //!                  Ok ─▶ post::Step ─▶ Completed        Err ─▶ Followed::Ended ─▶ dispatcher
 //! ```
@@ -19,7 +24,7 @@ use std::time::Duration;
 
 use fusenet::{
     Engine, JobError, JobEvent, JobHandle, JobState, JobWarning, Progress, ServerArticles,
-    ServerConfig, ServerId,
+    ServerConfig, ServerFailure, ServerId, TlsMode, Tuning,
 };
 use tokio::sync::Notify;
 use tokio::time::{Instant, MissedTickBehavior};
@@ -29,6 +34,7 @@ use crate::domain::stats::{Calendar, DayCount};
 use crate::domain::{JobRow, Target, Timestamp};
 use crate::live::Board;
 use crate::post::{PostError, Step};
+use crate::server_status::{self, ServerStatus};
 use crate::store::Store;
 
 /// Everything a follower needs.
@@ -51,6 +57,8 @@ pub(crate) struct Follow {
     /// Wakes the dispatcher, whose rule reads whether the job is in its first download and
     /// whether it waits for the post gate.
     pub wake: Arc<Notify>,
+    /// Where a server the engine gives up on is noted as failing, and as working once it delivers.
+    pub status: ServerStatus,
 }
 
 /// How the job ended, as far as the follower can tell.
@@ -114,6 +122,90 @@ impl Notes {
     }
 }
 
+/// What the job's servers show of their health in this run: the failure of the last connection
+/// each lost, and how many articles each had delivered when the job last reported.
+struct Health {
+    status: ServerStatus,
+    /// Each of the job's servers by its place: the name the settings give it, and its address for
+    /// the words of a problem. `None` for a server the settings no longer name.
+    servers: Vec<Option<(String, server_status::Target)>>,
+    lost: Vec<Option<ServerFailure>>,
+    delivered: Vec<u32>,
+}
+
+impl Health {
+    fn new(
+        status: ServerStatus,
+        servers: &[ServerConfig],
+        names: &[String],
+        labels: &[ServerLabel],
+    ) -> Self {
+        let servers: Vec<Option<(String, server_status::Target)>> = servers
+            .iter()
+            .zip(names)
+            .map(|(server, name)| {
+                labels.iter().any(|label| &label.name == name).then(|| {
+                    let target = server_status::Target {
+                        host: server.host.clone(),
+                        port: server.port,
+                        tls: !matches!(server.tls, TlsMode::None),
+                        login: None,
+                    };
+                    (name.clone(), target)
+                })
+            })
+            .collect();
+        Self {
+            status,
+            lost: vec![None; servers.len()],
+            delivered: vec![0; servers.len()],
+            servers,
+        }
+    }
+
+    /// A connection lost is remembered; a server the engine leaves alone for a while or gives up
+    /// on is failing, for the reason it gave or the last connection it lost.
+    fn see(&mut self, event: &JobEvent) {
+        let (server, failure) = match event {
+            JobEvent::Warning(JobWarning::ConnectionLost { server, failure }) => {
+                if let Some(lost) = self.lost.get_mut(server.get() as usize) {
+                    *lost = Some(failure.clone());
+                }
+                return;
+            }
+            JobEvent::Warning(JobWarning::ServerPenalised { server, .. }) => (
+                server,
+                self.lost.get(server.get() as usize).cloned().flatten(),
+            ),
+            JobEvent::ServerUnavailable { server, reason } => (server, Some(reason.clone())),
+            _ => return,
+        };
+        let Some(Some((name, target))) = self.servers.get(server.get() as usize) else {
+            return;
+        };
+        let failure =
+            failure.unwrap_or_else(|| ServerFailure::Unreachable("nothing arrived".to_owned()));
+        let problem =
+            server_status::problem_of(&failure, target, Tuning::default().connect_timeout);
+        self.status.note_failure(name, problem);
+    }
+
+    /// A server that delivered an article since the last report works.
+    fn progress(&mut self, latest: &Progress) {
+        for (place, articles) in latest.server_articles.iter().enumerate() {
+            let Some(delivered) = self.delivered.get_mut(place) else {
+                continue;
+            };
+            if articles.fetched > *delivered {
+                *delivered = articles.fetched;
+                if let Some(Some((name, _))) = self.servers.get(place) {
+                    self.status.note_working(name);
+                }
+            }
+        }
+    }
+}
+
 /// Follows the job to its end.
 pub(crate) async fn follow(job: Follow) -> Followed {
     let Follow {
@@ -128,9 +220,12 @@ pub(crate) async fn follow(job: Follow) -> Followed {
         rules,
         stats_flush,
         wake,
+        status,
     } = job;
     let nzo = row.nzo_id.clone();
-    let server_names = names_of(handle.servers(), &rules().servers);
+    let labels = rules().servers;
+    let server_names = names_of(handle.servers(), &labels);
+    let mut health = Health::new(status, handle.servers(), &server_names, &labels);
     let mut counting = Counting::new(server_names.clone());
     let mut flush_clock = tokio::time::interval_at(Instant::now() + stats_flush, stats_flush);
     flush_clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -146,6 +241,7 @@ pub(crate) async fn follow(job: Follow) -> Followed {
             result = &mut wait => break result,
             event = events.recv(), if listening => match event {
                 Some(event) => {
+                    health.see(&event);
                     if let Some((kind, text)) = notes.see(&event)
                         && let Err(error) = store.add_warning(Timestamp::now(), kind, &text).await
                     {
@@ -163,6 +259,7 @@ pub(crate) async fn follow(job: Follow) -> Followed {
                     let latest = progress.borrow_and_update().clone();
                     verified |= latest.state == JobState::Verifying;
                     board.progress(&nzo, &latest, verified);
+                    health.progress(&latest);
                     let now = (latest.first_pass, latest.waiting_to_post);
                     if std::mem::replace(&mut stage, now) != now {
                         wake.notify_one();
@@ -177,6 +274,7 @@ pub(crate) async fn follow(job: Follow) -> Followed {
         (latest.bytes_done, latest)
     };
     counting.flush(&store, &latest).await;
+    health.progress(&latest);
     let report = match result {
         Ok(report) => report,
         Err(error) => return Followed::Ended { error, bytes_done },
@@ -335,6 +433,45 @@ mod tests {
             port,
             name: name.to_owned(),
         }
+    }
+
+    #[test]
+    fn a_server_the_engine_leaves_alone_fails_for_the_connection_it_lost_and_one_unnamed_is_not_noted()
+     {
+        let status = ServerStatus::default();
+        let servers = [
+            engine_server("a.example", 563),
+            engine_server("gone.example", 119),
+        ];
+        let labels = [label("a.example", 563, "primary")];
+        let names = names_of(&servers, &labels);
+        let mut health = Health::new(status.clone(), &servers, &names, &labels);
+        health.see(&JobEvent::Warning(JobWarning::ConnectionLost {
+            server: ServerId::new(0),
+            failure: ServerFailure::Unreachable("connection refused".into()),
+        }));
+        assert!(
+            status.failing().is_empty(),
+            "one connection lost is no failure yet"
+        );
+        health.see(&JobEvent::Warning(JobWarning::ServerPenalised {
+            server: ServerId::new(0),
+            duration: Duration::from_secs(60),
+        }));
+        let failing = status.failing();
+        assert_eq!(failing.len(), 1);
+        assert_eq!(failing[0].0, "primary");
+        assert_eq!(failing[0].1.text, "Nothing answers at a.example:563.");
+
+        health.see(&JobEvent::ServerUnavailable {
+            server: ServerId::new(1),
+            reason: ServerFailure::AuthFailed("481".into()),
+        });
+        assert_eq!(
+            status.failing().len(),
+            1,
+            "a server the settings no longer name is not one the pages list"
+        );
     }
 
     #[test]

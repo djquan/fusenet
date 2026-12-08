@@ -3,7 +3,7 @@
 //! ```text
 //!   Test (Setup, Servers) ──► probe ──┬─► the answer the page shows
 //!   start, a server saved ──► probe ──┤
-//!   engine events (follow.rs) ────────┴─► ServerStatus ──► Servers row, System, `servererror`
+//!   engine events (follow.rs) ────────┴─► ServerStatus ──► Servers row, System, Queue, `servererror`
 //! ```
 //!
 //! One [`probe`] connects and logs in as a job's connections do, and every page that tests a
@@ -265,6 +265,19 @@ impl ServerStatus {
         );
     }
 
+    /// Notes that the server `name` delivered articles while the engine ran a job: a failure it
+    /// had is over. A server with no failure is left as its probe found it.
+    pub fn note_working(&self, name: &str) {
+        if let Some(entry) = self.entries().get_mut(name)
+            && matches!(entry.checked.probe, Probe::Failed(_))
+        {
+            entry.checked = Checked {
+                at: Timestamp::now(),
+                probe: Probe::Ok { ms: 0 },
+            };
+        }
+    }
+
     /// Every server whose last outcome is a failure, with it.
     pub fn failing(&self) -> Vec<(String, Problem, Timestamp)> {
         self.entries()
@@ -492,6 +505,28 @@ mod tests {
         assert_eq!(failing.len(), 1);
         assert_eq!(failing[0].0, "b");
         assert!(status.get("c").is_none());
+    }
+
+    #[test]
+    fn a_failure_the_engine_noted_is_over_once_the_server_delivers_and_keeps_what_was_probed() {
+        let status = ServerStatus::default();
+        status.record("a", [7; 32], Probe::Ok { ms: 5 });
+        let lost = problem_of(
+            &ServerFailure::Unreachable("connection refused".into()),
+            &target("a", 119, false),
+            Duration::ZERO,
+        );
+        status.note_failure("a", lost.clone());
+        assert_eq!(
+            status.failing(),
+            [("a".to_owned(), lost, status.get("a").unwrap().at)]
+        );
+        status.note_working("a");
+        assert!(status.failing().is_empty());
+        assert!(matches!(status.get("a").unwrap().probe, Probe::Ok { .. }));
+        assert_eq!(status.entries().get("a").unwrap().made_from, [7; 32]);
+        status.note_working("never-probed");
+        assert!(status.get("never-probed").is_none());
     }
 
     #[test]

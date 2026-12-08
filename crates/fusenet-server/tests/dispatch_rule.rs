@@ -103,6 +103,7 @@ fn pick(rows: &[JobRow], pause: &PauseState, engine: bool, owned: &[JobId]) -> N
         owned,
         running: &[],
         preemption: Preemption::default(),
+        servers_changed: false,
     })
 }
 
@@ -156,6 +157,7 @@ fn with_jobs(rows: &[JobRow], pause: &PauseState, running: &[(NzoId, Running)]) 
         owned: &owned,
         running,
         preemption: Preemption::default(),
+        servers_changed: false,
     })
 }
 
@@ -620,6 +622,7 @@ fn the_timing_is_the_one_the_world_names() {
         owned: &owned,
         running: &jobs,
         preemption,
+        servers_changed: false,
     };
     assert_eq!(next(world(quick)), Next::Suspend(Suspend::Preempted));
     let strict = Preemption {
@@ -898,6 +901,7 @@ fn of_two_jobs_in_their_first_pass_the_one_with_the_slot_is_the_one_that_downloa
         owned: &owned,
         running: &jobs,
         preemption: Preemption::default(),
+        servers_changed: false,
     };
     assert_eq!(
         downloading_row(&world).map(|(row, _)| row.nzo_id.clone()),
@@ -955,6 +959,7 @@ fn of_two_active_jobs_the_one_that_downloads_is_the_one_its_users_pause_suspends
         owned: &owned,
         running: &jobs,
         preemption: Preemption::default(),
+        servers_changed: false,
     };
     assert_eq!(
         downloading_row(&world).map(|(row, _)| row.nzo_id.clone()),
@@ -1504,4 +1509,46 @@ fn the_probe_of_equal_files_is_the_first() {
         ("two &quot;b.bin&quot; yEnc (1/1)", &[(1, 500, "b1@x")]),
     ]);
     assert_eq!(probe_article(&parsed).as_deref(), Some("a1@x"));
+}
+
+#[test]
+fn a_server_change_suspends_the_job_in_its_first_download_and_nothing_else() {
+    let rows = [
+        prioritised(1, Priority::Normal),
+        row(2, Priority::Normal, 1, QueueState::Waiting),
+    ];
+    let owned: Vec<JobId> = rows[..1]
+        .iter()
+        .filter_map(|row| row.nzb().map(|nzb| nzb.content))
+        .collect();
+    let running = [(rows[0].nzo_id.clone(), downloading())];
+    let world = |changed, running: &[(NzoId, Running)]| {
+        next(World {
+            rows: &rows,
+            pause: &PauseState::running(),
+            engine: true,
+            owned: &owned,
+            running,
+            preemption: Preemption::default(),
+            servers_changed: changed,
+        })
+    };
+    assert_eq!(
+        world(true, &running),
+        Next::Suspend(Suspend::ServersChanged),
+        "submitted again, with the servers the settings name now"
+    );
+    assert_eq!(world(false, &running), Next::Wait(Wait::Active));
+    let past = [(
+        rows[0].nzo_id.clone(),
+        Running {
+            first_pass: false,
+            ..downloading()
+        },
+    )];
+    assert_eq!(
+        world(true, &past),
+        Next::Submit(rows[1].nzo_id.clone()),
+        "past its first download it keeps the slice hashes it made, and the next job starts"
+    );
 }

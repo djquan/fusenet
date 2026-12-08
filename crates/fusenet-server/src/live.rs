@@ -193,7 +193,9 @@ impl Throughput {
 
     /// Job `id`'s own speed at `now`.
     fn job_rate(&mut self, id: &NzoId, now: Instant) -> u64 {
-        self.jobs.get_mut(id).map_or(0, |meter| meter.window.rate(now))
+        self.jobs
+            .get_mut(id)
+            .map_or(0, |meter| meter.window.rate(now))
     }
 }
 
@@ -535,7 +537,13 @@ mod tests {
         let mut now = from;
         for tick in 0..=seconds * 5 {
             now = from + Duration::from_millis(200 * tick);
-            meter.heard(job, start_bytes + rate * tick / 5, LiveStage::Downloading, true, now);
+            meter.heard(
+                job,
+                start_bytes + rate * tick / 5,
+                LiveStage::Downloading,
+                true,
+                now,
+            );
         }
         now
     }
@@ -609,7 +617,13 @@ mod tests {
         assert_eq!(meter.rate(idle), 0, "nothing fetched in the last 10 s");
 
         // A job with no connection open reports and is not fetching: it adds nothing.
-        meter.heard(&id(1), 5 * MB, LiveStage::Downloading, false, idle + Duration::from_secs(1));
+        meter.heard(
+            &id(1),
+            5 * MB,
+            LiveStage::Downloading,
+            false,
+            idle + Duration::from_secs(1),
+        );
         assert_eq!(meter.rate(idle + Duration::from_secs(1)), 0);
 
         // Resumed: nothing until two seconds of the new download, then what came over them, not
@@ -630,7 +644,11 @@ mod tests {
         assert!(within(meter.rate(end), MB, 1));
         for later in [0, 700, 1_900, 2_001] {
             let now = end + Duration::from_millis(later);
-            assert_eq!(meter.job_rate(&id(1), now), meter.rate(now), "{later} ms on");
+            assert_eq!(
+                meter.job_rate(&id(1), now),
+                meter.rate(now),
+                "{later} ms on"
+            );
         }
     }
 
@@ -648,7 +666,10 @@ mod tests {
         let end = stream(&mut meter, &id(1), resumed, 5 * MB, MB, 1);
         assert_eq!(meter.rate(end), 0, "one second in");
         let end = stream(&mut meter, &id(1), end, 6 * MB, MB, 1);
-        assert!(within(meter.rate(end), MB, 1), "not stretched over the pause");
+        assert!(
+            within(meter.rate(end), MB, 1),
+            "not stretched over the pause"
+        );
         assert_eq!(meter.job_rate(&id(1), end), meter.rate(end));
     }
 
@@ -659,7 +680,10 @@ mod tests {
         let end = stream(&mut meter, &id(1), start, 0, MB, 5);
         meter.heard(&id(1), 5 * MB, LiveStage::Verifying, false, end);
         assert_eq!(meter.job_rate(&id(1), end), 0);
-        assert!(meter.rate(end) > 0, "the next job may start within the window");
+        assert!(
+            meter.rate(end) > 0,
+            "the next job may start within the window"
+        );
     }
 
     #[test]

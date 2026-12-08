@@ -51,7 +51,7 @@ const QUEUE_DOM: &str = "JSON.stringify({
   svgs: document.querySelectorAll('svg').length,
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload')).length,
-  foreign: Array.from(document.querySelectorAll('#queue *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'PROGRESS', 'B', 'DETAILS', 'SUMMARY', 'BUTTON', 'P', 'INPUT'].includes(t)),
+  foreign: Array.from(document.querySelectorAll('#queue *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'PROGRESS', 'B', 'DETAILS', 'SUMMARY', 'BUTTON', 'P', 'INPUT', 'WBR'].includes(t)),
   xss: window.__xss ?? null,
 })";
 
@@ -1196,7 +1196,7 @@ async fn the_buttons_of_the_page_act_with_the_token_htmx_sends() {
         .await;
     browser
         .wait_for(
-            "document.getElementById('notice-text').textContent.startsWith('Link added')",
+            "document.getElementById('notice-text').textContent.startsWith('Fetching the NZB from ')",
             10,
         )
         .await;
@@ -1526,7 +1526,7 @@ async fn files_chosen_in_the_picker_or_dropped_on_the_page_are_added_and_each_an
         .await;
     browser
         .wait_for(
-            "document.getElementById('notice-text').textContent.startsWith('Link added')",
+            "document.getElementById('notice-text').textContent.startsWith('Fetching the NZB from ')",
             10,
         )
         .await;
@@ -2329,7 +2329,7 @@ async fn a_link_and_a_file_take_the_options_beside_them_and_the_link_says_so_in_
         .await;
     browser
         .wait_for(
-            "document.getElementById('notice').hidden === false && document.getElementById('notice-text').textContent.startsWith('Link added')",
+            "document.getElementById('notice').hidden === false && document.getElementById('notice-text').textContent.startsWith('Fetching the NZB from ')",
             10,
         )
         .await;

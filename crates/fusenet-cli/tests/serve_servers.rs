@@ -149,7 +149,10 @@ async fn a_server_that_stops_answering_while_a_job_downloads_is_named_by_the_sta
     let started = Instant::now();
     let error = loop {
         let errors = server_errors(&stack).await;
-        if let Some((_, error)) = errors.iter().find(|(name, error)| name == "news" && !error.is_empty()) {
+        if let Some((_, error)) = errors
+            .iter()
+            .find(|(name, error)| name == "news" && !error.is_empty())
+        {
             break error.clone();
         }
         assert!(
@@ -164,7 +167,10 @@ async fn a_server_that_stops_answering_while_a_job_downloads_is_named_by_the_sta
         page.contains(&format!("No news server answers. news: {error}")),
         "{page}"
     );
-    assert!(page.contains("href=\"/settings/servers#server-0\""), "{page}");
+    assert!(
+        page.contains("href=\"/settings/servers#server-0\""),
+        "{page}"
+    );
 
     // The server answers again: the job goes on, and once it has its articles the server is
     // working again in the status and on the page.
@@ -227,12 +233,22 @@ async fn a_server_saved_while_a_job_downloads_takes_the_job_over_with_no_restart
     assert_eq!(reloaded.status, 200, "{}", reloaded.text());
 
     let slot = stack.completed(&id).await;
-    assert_eq!(slot.get("nzo_id").str(), id, "the same job, with no restart");
+    assert_eq!(
+        slot.get("nzo_id").str(),
+        id,
+        "the same job, with no restart"
+    );
     assert!(
         better.stats().total_bodies() > 0,
         "its articles came from the server the settings name now"
     );
     assert!(
-        !stack.serve.status().await.get("engine").get("restart_pending").bool()
+        !stack
+            .serve
+            .status()
+            .await
+            .get("engine")
+            .get("restart_pending")
+            .bool()
     );
 }

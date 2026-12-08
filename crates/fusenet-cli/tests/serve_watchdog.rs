@@ -158,11 +158,15 @@ async fn a_disk_hold_while_a_job_downloads_names_the_setting_and_the_folder_and_
     }
 
     let page = stack.serve.send(&visit.get("/queue")).await.text();
-    let folders = [stack.complete.display().to_string(), stack.work.display().to_string()];
+    let folders = [
+        stack.complete.display().to_string(),
+        stack.work.display().to_string(),
+    ];
     assert!(
         folders
             .iter()
-            .any(|folder| page.contains(&format!("free on {folder}, below Keep disk free (8.0 PB)."))),
+            .any(|folder| page
+                .contains(&format!("free on {folder}, below Keep disk free (8.0 PB)."))),
         "the alert names the folder it judged and the setting: {page}"
     );
     assert!(
