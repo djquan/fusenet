@@ -105,7 +105,8 @@ impl Counter {
     }
 
     /// Whether one more request may be made at `now`, or why not. `limit` is the configured
-    /// count per window; the indexer's own report can close the door as well.
+    /// count per window; the indexer's own report can close the door as well. What left the
+    /// window is forgotten, with a limit or without one.
     pub fn check(&mut self, limit: Option<u32>, now: i64, unit: LimitsUnit) -> Result<(), Full> {
         let wait = |until: i64| u64::try_from(until - now).unwrap_or(1).max(1);
         if let Some(reported) = self.reported {
@@ -119,10 +120,10 @@ impl Counter {
                 });
             }
         }
+        let used = self.count(now, unit);
         let Some(limit) = limit else {
             return Ok(());
         };
-        let used = self.count(now, unit);
         if used < limit as usize {
             return Ok(());
         }
