@@ -155,10 +155,13 @@ pub(super) fn totals(conn: &Connection) -> Result<HistoryTotals, StoreError> {
 /// How many jobs outside the archive failed at `since` or later.
 pub(super) fn failed_since(conn: &Connection, since: Timestamp) -> Result<Failed, StoreError> {
     let seen = failed_seen(conn)?;
-    let failed = failed_ids(conn, since)?;
+    let failed = failures(conn, since)?;
     Ok(Failed {
         total: failed.len() as u64,
-        unseen: failed.iter().filter(|id| !seen.contains(*id)).count() as u64,
+        unseen: failed
+            .iter()
+            .filter(|failure| !seen.contains(*failure))
+            .count() as u64,
     })
 }
 
@@ -170,27 +173,33 @@ pub struct Failed {
     pub unseen: u64,
 }
 
-/// The row ids of the jobs outside the archive that failed at `since` or later, from
-/// `job_finished` alone. A row id is never given twice (`AUTOINCREMENT`), and a retry makes a new
-/// row, so a job that fails again is a new id.
-fn failed_ids(conn: &Connection, since: Timestamp) -> Result<Vec<i64>, StoreError> {
+/// Each failure of a job outside the archive at `since` or later, from `job_finished` alone, as
+/// `id:finished`: its row id and when it failed. A retry makes a new row and Run script again
+/// keeps the row with a new finish time, so a job that fails again is a new failure either way.
+fn failures(conn: &Connection, since: Timestamp) -> Result<Vec<String>, StoreError> {
     let mut statement = conn.prepare(
-        "SELECT id FROM job WHERE phase = 'finished' AND archived = 0 \
+        "SELECT id, finished FROM job WHERE phase = 'finished' AND archived = 0 \
          AND outcome = 'failed' AND finished >= ?1",
     )?;
-    let ids = statement
-        .query_map([since.secs()], |row| row.get(0))?
-        .collect::<Result<Vec<i64>, _>>()?;
-    Ok(ids)
+    let failures = statement
+        .query_map([since.secs()], |row| {
+            Ok(format!(
+                "{}:{}",
+                row.get::<_, i64>(0)?,
+                row.get::<_, i64>(1)?
+            ))
+        })?
+        .collect::<Result<Vec<String>, _>>()?;
+    Ok(failures)
 }
 
-/// The failed jobs History has shown, by row id.
-fn failed_seen(conn: &Connection) -> Result<std::collections::HashSet<i64>, StoreError> {
+/// The failures History has shown, as [`failures`] writes them.
+fn failed_seen(conn: &Connection) -> Result<std::collections::HashSet<String>, StoreError> {
     Ok(meta::get(conn, MetaKey::FailedSeen)?
         .map(|bytes| {
             String::from_utf8_lossy(&bytes)
                 .lines()
-                .filter_map(|line| line.parse().ok())
+                .map(str::to_owned)
                 .collect()
         })
         .unwrap_or_default())
@@ -201,14 +210,13 @@ fn failed_seen(conn: &Connection) -> Result<std::collections::HashSet<i64>, Stor
 /// marked before. Writes nothing when the mark holds them already, which is every visit with no
 /// new failure.
 pub(super) fn see_failed(conn: &Connection, since: Timestamp) -> Result<bool, StoreError> {
-    let failed = failed_ids(conn, since)?;
+    let failed = failures(conn, since)?;
     let seen = failed_seen(conn)?;
-    if failed.len() == seen.len() && failed.iter().all(|id| seen.contains(id)) {
+    if failed.len() == seen.len() && failed.iter().all(|failure| seen.contains(failure)) {
         return Ok(false);
     }
-    let mark: Vec<String> = failed.iter().map(i64::to_string).collect();
-    meta::set(conn, MetaKey::FailedSeen, mark.join("\n").as_bytes())?;
-    Ok(failed.iter().any(|id| !seen.contains(id)))
+    meta::set(conn, MetaKey::FailedSeen, failed.join("\n").as_bytes())?;
+    Ok(failed.iter().any(|failure| !seen.contains(failure)))
 }
 
 /// SABnzbd's `last_history_update`: how many times history changed. A client that holds the
