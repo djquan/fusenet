@@ -26,7 +26,7 @@ use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
 use crate::http::ui::{Chrome, Visit, fmt};
-use crate::masked::{Address, Stored};
+use crate::masked::{Address, Kept, Stored};
 use crate::server_status::{self, Checked, Probe, Problem, Target as Asked};
 use askama::Template;
 
@@ -861,7 +861,9 @@ async fn enable(
 }
 
 /// Connects to the server the form describes and logs in, as a job's connections do, and says
-/// what happened. A password the form leaves as the mask is the stored one.
+/// what happened. A password the form leaves as the mask is the stored one, at the address it was
+/// stored for; at another nothing is connected to, and the page asks for the password as a save
+/// does.
 async fn test(
     visit: &Visit,
     chrome: &Chrome,
@@ -869,22 +871,27 @@ async fn test(
     fields: &[(String, String)],
 ) -> Response<Body> {
     let values = Values::from_form(fields);
-    let found = match check(&values, had_password(visit, target)) {
-        Err(errors) => Probe::Failed(Problem {
-            text: format!("Fix the form first. {}", errors.all_messages().join(" ")),
+    let ready = check(&values, had_password(visit, target))
+        .map_err(|errors| format!("Fix the form first. {}", errors.all_messages().join(" ")))
+        .and_then(|change| {
+            let kept = match target {
+                Target::Index(i) => visit.snap.kept(Stored::Server(i), &sent_to(&change)),
+                Target::New => Kept::Here(None),
+            };
+            if change.password == PasswordChange::Keep {
+                kept.saved("password")?;
+            }
+            let stored = kept.secret().map(|secret| secret.expose().to_owned());
+            Ok((change, stored))
+        });
+    let found = match ready {
+        Err(text) => Probe::Failed(Problem {
+            text,
             next: String::new(),
             detail: String::new(),
             login: false,
         }),
-        Ok(change) => {
-            let stored = match target {
-                Target::Index(i) => visit
-                    .snap
-                    .kept(Stored::Server(i), &sent_to(&change))
-                    .secret()
-                    .map(|secret| secret.expose().to_owned()),
-                Target::New => None,
-            };
+        Ok((change, stored)) => {
             let (asked, found) = probe(&change, stored).await;
             if let Target::Index(index) = target {
                 visit

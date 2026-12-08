@@ -1925,7 +1925,7 @@ async fn the_mask_is_no_key_at_an_address_the_key_was_not_stored_for() {
             .any(|seen| seen.param("apikey").as_deref() == Some(stored_key.as_str()))
     };
 
-    act(
+    let checked = act(
         &fleet,
         &visit,
         "/settings/indexers/1/check",
@@ -1940,6 +1940,11 @@ async fn the_mask_is_no_key_at_an_address_the_key_was_not_stored_for() {
     assert!(
         !leaked(&fleet),
         "a check at another address is not sent the stored key"
+    );
+    assert!(
+        unescape(&checked.text()).contains("Type the API key again for the new address."),
+        "{}",
+        checked.text()
     );
 
     let before = config(&fleet);

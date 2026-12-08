@@ -689,13 +689,16 @@ async fn check(
                 return said(false, "The address is not one fusenet can use.".to_owned());
             };
             let key = match typed_key(fields) {
-                Ok(typed) => typed.or_else(|| {
-                    visit
+                Ok(Some(typed)) => Some(typed),
+                Ok(None) => {
+                    let kept = visit
                         .snap
-                        .kept(Stored::Indexer(id.get()), &Address::of_url(&cfg.url))
-                        .secret()
-                        .map(|key| key.expose().to_owned())
-                }),
+                        .kept(Stored::Indexer(id.get()), &Address::of_url(&cfg.url));
+                    if let Err(text) = kept.saved("API key") {
+                        return said(false, text);
+                    }
+                    kept.secret().map(|key| key.expose().to_owned())
+                }
                 Err(text) => return said(false, text),
             };
             let Some(key) = key else {

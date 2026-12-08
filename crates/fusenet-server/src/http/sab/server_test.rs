@@ -157,6 +157,7 @@ impl ServerTest {
             Outcome::Busy => {
                 "Two server tests are running already, try again in a moment.".to_owned()
             }
+            Outcome::Masked => MASKED.to_owned(),
         };
         tested(accepted, &message)
     }
@@ -191,6 +192,9 @@ pub enum Outcome {
     NotPublic,
     /// Two tests are running already.
     Busy,
+    /// The password is the mask, at an address the server's password was not stored for, so
+    /// nothing was connected to.
+    Masked,
 }
 
 impl Outcome {
