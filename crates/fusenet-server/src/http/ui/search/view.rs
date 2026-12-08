@@ -220,6 +220,9 @@ pub struct Found {
     /// The query strings of the neighbouring pages, when there are any.
     pub prev: Option<String>,
     pub next: Option<String>,
+    /// `Previous 50` and `Next 10`: how many releases the link goes to.
+    pub prev_label: String,
+    pub next_label: String,
 }
 
 /// What the page shows below its form.

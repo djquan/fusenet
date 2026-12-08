@@ -33,10 +33,10 @@
 <details class="result-sources">
 <summary><span class="sources-badge" data-f="sources">{{ row.sources }}</span><span class="sources-names" data-f="source-names">{{ row.source_names }}</span></summary>
 <table class="copies">
-<caption>The Grab of the row tries these in this order and takes the first that can be had.</caption>
+<caption>Grab tries these in order, top first.</caption>
 <thead><tr><th scope="col">Source</th><th scope="col">Age</th><th scope="col">Size</th><th scope="col">Grabs</th><th scope="col"><span class="sr-only">Grab this copy</span></th></tr></thead>
 <tbody>
-{% for copy in row.copies %}<tr class="copy" data-copy="{{ copy.id }}"><td data-f="copy-indexer">{{ copy.indexer }}</td><td data-f="copy-age">{{ copy.age }}</td><td data-f="copy-size">{{ copy.size }}</td><td data-f="copy-grabs">{{ copy.grabs }}</td><td class="copy-act">{% if row.mark.offer %}<button class="btn btn--quiet" type="button" data-copy-grab hx-post="{{ base }}/search/grab/{{ row.id }}?others={{ row.others }}&#38;only={{ copy.id }}" hx-include="#grab-into" hx-target="#state-{{ row.id }}" hx-swap="outerHTML">Grab</button>{% endif %}</td></tr>
+{% for copy in row.copies %}<tr class="copy" data-copy="{{ copy.id }}"><td data-f="copy-indexer">{{ copy.indexer }}</td><td data-f="copy-age">{{ copy.age }}</td><td data-f="copy-size">{{ copy.size }}</td><td data-f="copy-grabs">{{ copy.grabs }}</td><td class="copy-act">{% if row.mark.offer %}<button class="btn" type="button" data-copy-grab hx-post="{{ base }}/search/grab/{{ row.id }}?others={{ row.others }}&#38;only={{ copy.id }}" hx-include="#grab-into" hx-target="#state-{{ row.id }}" hx-swap="outerHTML">Grab</button>{% endif %}</td></tr>
 {% endfor %}</tbody>
 </table>
 </details>

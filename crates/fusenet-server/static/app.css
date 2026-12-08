@@ -984,8 +984,31 @@ a.chip:hover {
 
 .pages {
   display: flex;
-  gap: 1rem;
+  flex-wrap: wrap;
+  gap: 0.4rem 1rem;
+  align-items: baseline;
   margin: 1rem 0;
+}
+
+.pages--top {
+  margin: 0;
+}
+
+.pages .result-count {
+  margin: 0;
+}
+
+.release[hidden] {
+  display: none;
+}
+
+.result-filter {
+  max-width: 24rem;
+  margin: 0 0 0.6rem;
+}
+
+.copies .copy-act .btn {
+  font-size: 0.75rem;
 }
 
 .indexers-panel .alert--info {

@@ -380,6 +380,8 @@ async fn search(visit: &Visit, asked: &Asked) -> Found {
         empty: empty_text(settings, asked, broken.len(), asked_of),
         prev: (from > 0).then(|| asked.query(from.saturating_sub(PAGE_SIZE))),
         next: (shown == PAGE_SIZE && next_at < total).then(|| asked.query(next_at)),
+        prev_label: format!("Previous {}", from.min(PAGE_SIZE)),
+        next_label: format!("Next {}", total.saturating_sub(next_at).min(PAGE_SIZE)),
         heads: heads(asked),
         sort_note,
         grabs_note,

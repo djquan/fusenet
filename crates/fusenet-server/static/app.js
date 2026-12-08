@@ -424,6 +424,23 @@
     });
   }
 
+  // Filter these results: the rows whose titles do not have every word typed are put away.
+  const filterBox = document.getElementById('results-filter');
+  if (filterBox) {
+    const counted = document.getElementById('results-filter-count');
+    filterBox.addEventListener('input', () => {
+      const words = filterBox.value.toLowerCase().split(/\s+/).filter(Boolean);
+      const rows = document.querySelectorAll('#results tr.release');
+      let shown = 0;
+      for (const row of rows) {
+        const title = row.querySelector('.result-title')?.textContent.toLowerCase() ?? '';
+        row.hidden = !words.every((word) => title.includes(word));
+        if (!row.hidden) shown += 1;
+      }
+      counted.textContent = words.length ? `${shown} of ${rows.length} shown` : '';
+    });
+  }
+
   // The category a grab goes in: when one is picked, every row's Goes in says it, and Automatic
   // puts back what each release's own category says.
   const grabInto = document.getElementById('grab-into');
