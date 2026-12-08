@@ -344,10 +344,11 @@ async fn the_buttons_of_the_settings_pages_work_with_htmx_its_confirmations_and_
         .await;
     browser.assert_clean("the buttons").await;
 
-    // Log out everywhere, from the page this time.
+    // Log out everywhere, from the page this time, after the dialog.
     browser
         .click("#sessions form[action$='/logout/everywhere'] button")
         .await;
+    browser.confirm().await;
     browser.wait_for("location.pathname === '/login'", 15).await;
 }
 
@@ -695,4 +696,232 @@ async fn the_forms_that_add_an_indexer_wait_for_their_button_and_a_refusal_keeps
     browser
         .assert_clean_but("the add forms", &["status of 422", "Error Code 422"])
         .await;
+}
+
+/// The numbers of what is drawn: the left edge and the top of each element that matches.
+async fn boxes(browser: &Browser, selector: &str) -> Vec<(f64, f64, f64)> {
+    let found = browser
+        .eval(&format!(
+            "JSON.stringify(Array.from(document.querySelectorAll({selector:?})).map((e) => {{ const r = e.getBoundingClientRect(); return [r.left, r.top, r.width]; }}))"
+        ))
+        .await;
+    serde_json::from_str(found.as_str().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn the_categories_are_a_table_on_a_wide_screen_and_stacked_on_a_phone() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("settings-browser-category-table", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/settings/categories")).await;
+
+    // Wide: one header, and each row's cells sit under it on one line.
+    assert_eq!(
+        texts(&browser, "#categories-head > span").await,
+        [
+            "Name",
+            "Folder",
+            "After downloading",
+            "Priority",
+            "Indexer categories"
+        ]
+    );
+    let head = boxes(&browser, "#categories-head > span").await;
+    assert!(head.iter().all(|(_, _, width)| *width > 0.0), "{head:?}");
+    for id in ["category-default", "category-0"] {
+        let cells = boxes(&browser, &format!("#{id} .item-name, #{id} .item-facts dd")).await;
+        assert_eq!(cells.len(), 5, "{id}: {cells:?}");
+        assert!(
+            cells
+                .iter()
+                .all(|(_, top, _)| (top - cells[0].1).abs() < 3.0),
+            "{id}: the cells are on one line: {cells:?}"
+        );
+        for (cell, column) in cells.iter().zip(&head) {
+            assert!(
+                (cell.0 - column.0).abs() < 3.0,
+                "{id}: a cell starts under its column: {cell:?} {column:?}"
+            );
+        }
+    }
+    assert!(
+        boxes(&browser, "#category-0 .item-facts dt").await[0].2 <= 1.0,
+        "the header names the columns, so the facts do not name themselves again"
+    );
+    // Edit opens the form below the row, across the table.
+    browser.click("#category-0 .item-edit-box > summary").await;
+    let form = boxes(&browser, "#category-0 .item-edit-box form").await;
+    let row = boxes(&browser, "#category-0 .item-name").await;
+    assert!(
+        form[0].1 > row[0].1,
+        "the form is below the row: {form:?} {row:?}"
+    );
+    assert!(form[0].0 < 400.0 && form[0].2 > 400.0, "{form:?}");
+    browser.assert_clean("categories wide").await;
+
+    // A phone: no header, and the facts stack under the name.
+    browser
+        .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
+        .await;
+    browser.goto(&format!("{url}/settings/categories")).await;
+    assert_eq!(
+        browser
+            .eval("getComputedStyle(document.getElementById('categories-head')).display")
+            .await,
+        "none",
+        "the header is for the table"
+    );
+    let cells = boxes(&browser, "#category-0 .item-facts > div").await;
+    assert_eq!(cells.len(), 4);
+    assert!(
+        cells[3].1 > cells[0].1 + 5.0,
+        "the facts are not in one line: {cells:?}"
+    );
+    assert_eq!(
+        browser
+            .eval("document.documentElement.scrollWidth <= window.innerWidth + 1")
+            .await,
+        true
+    );
+    let labels = texts(&browser, "#category-0 .item-facts dt").await;
+    assert_eq!(
+        labels,
+        [
+            "Folder",
+            "After downloading",
+            "Priority",
+            "Indexer categories"
+        ]
+    );
+    assert!(
+        boxes(&browser, "#category-0 .item-facts dt").await[0].2 > 10.0,
+        "a phone names each fact"
+    );
+    browser.assert_clean("categories phone").await;
+}
+
+#[tokio::test]
+async fn the_downloads_folders_have_the_pages_width_and_the_history_number_waits_for_its_choice() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let stack = stack("settings-browser-downloads", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/settings/downloads")).await;
+    for id in ["d-work_dir", "d-complete_dir", "d-watch_dir"] {
+        let width = boxes(&browser, &format!("#{id}")).await[0].2;
+        assert!(width > 500.0, "{id}: a path has room: {width}");
+    }
+    let number = "document.getElementById('d-retention_count')";
+    assert_eq!(browser.eval(&format!("{number}.disabled")).await, true);
+    browser
+        .eval(
+            "const s = document.getElementById('d-retention'); s.value = 'days'; s.dispatchEvent(new Event('change', { bubbles: true })); true",
+        )
+        .await;
+    assert_eq!(
+        browser.eval(&format!("{number}.disabled")).await,
+        false,
+        "a number of days has a number"
+    );
+    browser
+        .eval(
+            "const s = document.getElementById('d-retention'); s.value = 'all'; s.dispatchEvent(new Event('change', { bubbles: true })); true",
+        )
+        .await;
+    assert_eq!(browser.eval(&format!("{number}.disabled")).await, true);
+    browser.assert_clean("downloads").await;
+}
+
+#[tokio::test]
+async fn a_key_is_copied_to_the_clipboard() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("settings-browser-copy", false, "").await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser
+        .call(json!({
+            "cmd": "permit",
+            "origin": url,
+            "permissions": ["clipboardReadWrite", "clipboardSanitizedWrite"],
+        }))
+        .await;
+    browser.goto(&format!("{url}/settings/security")).await;
+    for (at, name) in [(1, "api_key"), (2, "nzb_key"), (3, "feed_key")] {
+        let key = stack.serve.key(name);
+        browser
+            .click(&format!("#keys .key:nth-child({at}) [data-copy]"))
+            .await;
+        browser
+            .wait_for(
+                &format!(
+                    "document.querySelector('#keys .key:nth-child({at}) [data-copy]').textContent === 'Copied'"
+                ),
+                10,
+            )
+            .await;
+        assert_eq!(
+            browser.eval("navigator.clipboard.readText()").await,
+            key.as_str(),
+            "{name} is on the clipboard"
+        );
+    }
+    browser.assert_clean("copy").await;
+}
+
+#[tokio::test]
+async fn log_out_everywhere_asks_and_a_new_key_says_what_it_does_to_apps() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("settings-browser-logout", false, "").await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/settings/security")).await;
+
+    let logout = "#sessions form[action$='/logout/everywhere'] button";
+    browser.click(logout).await;
+    assert_eq!(
+        browser.question().await,
+        "Log out every browser, this one too?"
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('confirm-yes').textContent")
+            .await,
+        "Log out everywhere"
+    );
+    browser.decline().await;
+    assert_eq!(
+        browser.eval("location.pathname").await,
+        "/settings/security",
+        "No leaves everything as it was"
+    );
+
+    let key = stack.serve.key("api_key");
+    browser
+        .click("#keys form[action$='/rotate/api'] button")
+        .await;
+    assert_eq!(
+        browser.question().await,
+        "Make a new API key? Apps on the Apps page get it by themselves; any other app stops working until you paste the new key. Other browsers are logged out; this one stays in."
+    );
+    browser.decline().await;
+    stack.serve.forget_keys();
+    assert_eq!(stack.serve.key("api_key"), key, "the key is the same");
+
+    browser.click(logout).await;
+    browser.confirm().await;
+    browser.wait_for("location.pathname === '/login'", 15).await;
+    browser.assert_clean("log out everywhere").await;
 }

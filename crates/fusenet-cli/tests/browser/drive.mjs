@@ -17,6 +17,8 @@
 //   drag phase paths [x y]        a real drag of these files over the page: phase is dragEnter,
 //                                 dragOver or drop (Chrome sends no dragleave for dragCancel)
 //   cookie name value url         sets a cookie
+//   permit origin permissions     lets the page of this origin use these browser permissions, such
+//                                 as clipboardReadWrite and clipboardSanitizedWrite
 //   viewport width height [mobile]
 //   scheme light|dark             prefers-color-scheme
 //   throttle rate                 CPU throttling, 1 for none
@@ -118,6 +120,7 @@ const commands = {
     await send('Input.dispatchDragEvent', { type: phase, x, y, data: { items: [], files: paths, dragOperationsMask: 1 } });
     return true;
   },
+  permit: ({ origin, permissions }) => send('Browser.grantPermissions', { origin, permissions }).then(() => true),
   cookie: ({ name, value, url }) => send('Network.setCookie', { name, value, url }).then(() => true),
   viewport: ({ width, height, mobile }) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: Boolean(mobile) }).then(() => true),
   scheme: ({ value }) => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] }).then(() => true),

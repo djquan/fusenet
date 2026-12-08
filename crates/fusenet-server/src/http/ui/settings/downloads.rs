@@ -463,6 +463,27 @@ mod tests {
     }
 
     #[test]
+    fn a_size_that_binary_units_hold_exactly_is_written_in_them_and_reads_back() {
+        for (bytes, text) in [
+            (52_428_800, "50MiB"),
+            (1_073_741_824, "1GiB"),
+            (3 * 1_073_741_824, "3GiB"),
+            (2_048, "2KiB"),
+            (1_572_864, "1536KiB"),
+            (128_000, "128KB"),
+            (1_000_000, "1MB"),
+        ] {
+            assert_eq!(size_text(bytes), text);
+            assert_eq!(parse_size(text).unwrap().bytes(), bytes, "{text}");
+            assert_eq!(
+                parse_rate(&format!("{text}/s")).unwrap().bytes_per_second(),
+                bytes,
+                "{text}/s"
+            );
+        }
+    }
+
+    #[test]
     fn the_values_of_the_settings_read_back_to_the_same_settings() {
         let text = "work_dir = \"/w\"\nrate_limit = \"50MB/s\"\n[downloads]\ncomplete_dir = \"done\"\nwatch_dir = \"/watch\"\ndownload_free = \"10GB\"\nbandwidth_max = \"100MB/s\"\ndefault_pp = 2\npermissions = \"0775\"\nno_dupes = \"pause\"\nhistory_retention = \"days:30\"\n";
         let values = Values::of(&settings(text));
