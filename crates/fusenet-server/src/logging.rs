@@ -288,4 +288,34 @@ mod tests {
             ROTATE_AT
         );
     }
+
+    #[test]
+    fn a_log_that_grows_to_its_size_while_the_server_runs_is_moved_aside_before_the_next_line() {
+        let dir = TempDir::new("logs-grow");
+        let logs = Logs::new(Redactor::new());
+        let path = logs.attach_file(dir.path()).unwrap();
+        logs.make_writer().write_all(b"first\n").unwrap();
+        OpenOptions::new()
+            .write(true)
+            .open(&path)
+            .unwrap()
+            .set_len(ROTATE_AT)
+            .unwrap();
+        logs.make_writer().write_all(b"next\n").unwrap();
+        logs.announce("then");
+        let text = fs::read(&path).unwrap();
+        assert!(
+            text == b"next\nthen\n",
+            "the file holds {} bytes, from {:?}",
+            text.len(),
+            String::from_utf8_lossy(&text[..text.len().min(16)])
+        );
+        let aside = dir.path().join("logs").join("fusenet.log.1");
+        assert_eq!(fs::metadata(&aside).unwrap().len(), ROTATE_AT);
+        assert!(fs::read(&aside).unwrap().starts_with(b"first\n"));
+        assert_eq!(
+            fs::metadata(&path).unwrap().permissions().mode() & 0o777,
+            0o600
+        );
+    }
 }
