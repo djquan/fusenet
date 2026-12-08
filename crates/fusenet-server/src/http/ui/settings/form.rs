@@ -196,12 +196,11 @@ impl Field {
 }
 
 /// One thing a list row says of its item: a term and its value, which the row shows with no form
-/// open. A `code` value is a path or a name that is set in monospace.
+/// open.
 #[derive(Debug, Clone)]
 pub struct Fact {
     pub label: &'static str,
     pub value: String,
-    pub code: bool,
 }
 
 impl Fact {
@@ -209,14 +208,6 @@ impl Fact {
         Self {
             label,
             value: value.into(),
-            code: false,
-        }
-    }
-
-    pub fn code(label: &'static str, value: impl Into<String>) -> Self {
-        Self {
-            code: true,
-            ..Self::text(label, value)
         }
     }
 }
@@ -233,22 +224,6 @@ impl Stamp {
         Self {
             iso: iso8601(at.secs()),
             secs: at.secs(),
-        }
-    }
-}
-
-/// A titled run of fields.
-#[derive(Debug, Clone)]
-pub struct Group {
-    pub title: &'static str,
-    pub fields: Vec<Field>,
-}
-
-impl Group {
-    pub fn new(title: &'static str, fields: Vec<Field>, errors: &Errors) -> Self {
-        Self {
-            title,
-            fields: fields.into_iter().map(|f| f.with_error(errors)).collect(),
         }
     }
 }
@@ -296,6 +271,22 @@ impl Errors {
         let mut errors = Self::default();
         errors.general(message);
         errors
+    }
+
+    /// The same errors in words: a message that the settings file wrote for itself has its
+    /// `quotes` taken off, which a person reads as code.
+    #[must_use]
+    pub fn in_words(&self) -> Self {
+        let plain = |message: &String| message.replace('`', "");
+        Self {
+            fields: self
+                .fields
+                .iter()
+                .map(|(field, message)| (field.clone(), plain(message)))
+                .collect(),
+            general: self.general.iter().map(plain).collect(),
+            changed: self.changed,
+        }
     }
 
     /// The same errors with each field message also in the general list, for a page that lists

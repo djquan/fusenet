@@ -111,8 +111,8 @@ expect "the form that was refused comes back open, with the cursor on the port" 
 
 # --- Categories
 expect "the categories page loads" b_goto "$WEB_URL/settings/categories"
-expect "the default category is first, and has no Delete" \
-  test "$(b_eval "document.querySelector('#categories .item .item-name').textContent + ' ' + document.querySelectorAll('#category-default button[hx-post]').length")" = '* (the default category) 0'
+expect "the default category is first, is called Default, and has no Delete" \
+  test "$(b_eval "document.querySelector('#categories .item .item-name').textContent + ' ' + document.querySelectorAll('#category-default button[hx-post]').length")" = 'Default 0'
 b_eval "document.querySelector('#c0-pp').value = '2'; document.querySelector('#c0-priority').value = 'high'; document.querySelector('#c0-newznab').value = '5000, 5040'; document.querySelector('#category-0 form[action\$=\"/save\"]').requestSubmit(); true" > /dev/null
 expect "the first category is saved" b_wait "location.search === '?saved=1'" 15
 expect "its pp, priority and Newznab categories are in config.toml" \
@@ -179,7 +179,8 @@ expect "its name is the heading's text and no element" \
   test "$(b_eval "Array.from(document.querySelectorAll('#categories .item-name')).map((e) => e.textContent).includes($(jq -nc --arg n "$HOSTILE" '$n')) && document.querySelectorAll('img').length === 0 && window.__xss === undefined")" = true
 last=$(python3 -I -c 'import sys, tomllib; print(len(tomllib.load(open(sys.argv[1], "rb"))["category"]) - 1)' "$config")
 b_click "#category-$last button[hx-post\$='/delete']" > /dev/null
-expect "Delete (the browser says yes) takes it away" \
+b_click "#confirm button[value=yes]" > /dev/null
+expect "Delete (the dialog says yes) takes it away" \
   b_wait "document.querySelectorAll('#categories .item').length === $((last + 1))" 15
 
 # --- Downloads
@@ -190,9 +191,14 @@ expect "rate_limit and download_free are in config.toml" \
   test "$(grep -c -E '^(rate_limit = "50MB/s"|download_free = "10GB")' "$config")" = 2
 expect "the SABnzbd API reads the speed limit the page wrote" \
   test "$(sab mode=queue | jq -r '.queue.speedlimit_abs')" = 50000000
+before_untouched=$(cat "$config")
+b_goto "$WEB_URL/settings/downloads" > /dev/null
+b_eval "document.querySelector('form[action\$=\"/downloads/save\"]').requestSubmit(); true" > /dev/null
+expect "a save of the form nobody touched is saved" b_wait "location.search === '?saved=1'" 15
+expect "and leaves config.toml byte for byte as it was" test "$(cat "$config")" = "$before_untouched"
 b_eval "document.querySelector('#d-download_free').value = 'lots'; document.querySelector('form[action\$=\"/downloads/save\"]').requestSubmit(); true" > /dev/null
-expect "a size that is none is refused on its field with the file's words" \
-  b_wait "document.querySelector('#d-download_free-note.field-error') !== null && document.querySelector('#d-download_free-note').textContent.includes('lots')" 15
+expect "a size that is none is refused on its field in words, with no backtick" \
+  b_wait "document.querySelector('#d-download_free-note.field-error') !== null && document.querySelector('#d-download_free-note').textContent.includes('lots') && !document.querySelector('#d-download_free-note').textContent.includes('\`')" 15
 expect "and config.toml still says 10GB" grep -q '^download_free = "10GB"' "$config"
 b_goto "$WEB_URL/settings/downloads" > /dev/null
 b_eval "document.querySelector('#d-rate_limit').value = ''; document.querySelector('#d-download_free').value = ''; document.querySelector('form[action\$=\"/downloads/save\"]').requestSubmit(); true" > /dev/null
@@ -206,7 +212,8 @@ expect "the page shows the feed key" test "$(b_eval "document.querySelector('#ke
 expect "no other page shows a key, the password or its hash" \
   test "$(for p in /settings/servers /settings/categories /settings/downloads /system/status; do page "$session" "$p"; done | grep -c -E "$feed|$key|verify-pw|$password|pbkdf2-sha256")" = 0
 b_click "#keys form[action\$='/rotate/feed'] button" > /dev/null
-expect "a new feed key (the browser says yes) is shown, and the browser is still signed in" \
+b_click "#confirm button[value=yes]" > /dev/null
+expect "a new feed key (the dialog says yes) is shown, and the browser is still signed in" \
   b_wait "!document.querySelector('#keys').textContent.includes('$feed') && location.pathname === '/settings/security'" 15
 expect "config.toml has another feed key" test "$(web_value feed_key)" != "$feed"
 expect "the old session of curl ended with it" test "$(curl -s -m 20 -o /dev/null -w '%{http_code}' -b "fusenet_session=$session" "$WEB_URL/queue")" = 303
