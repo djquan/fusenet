@@ -1354,3 +1354,102 @@ async fn the_row_menu_edits_a_job_as_the_api_does_and_names_each_choice_with_wha
         "a refusal changed nothing"
     );
 }
+
+#[tokio::test]
+async fn a_bulk_action_changes_each_selected_job_the_way_the_api_does_and_says_how_many() {
+    let stack = stack("queue-bulk", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let mut ids = Vec::new();
+    for name in ["Bulk.One", "Bulk.Two", "Bulk.Three", "Bulk.Four"] {
+        ids.push(add(&stack, name, name).await);
+    }
+    let post = async |what: &str, fields: Vec<(&str, String)>| {
+        let fields: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        stack
+            .serve
+            .send(&visit.htmx(&stack, &format!("/queue/bulk/{what}")).form(&fields))
+            .await
+    };
+    let three = ids[..3].join(",");
+    let notice = |answer: &support::serve::Resp| answer.header("hx-trigger").unwrap_or_default().to_owned();
+
+    let answer = post("pause", vec![("ids", three.clone())]).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert!(notice(&answer).contains("Paused 3 jobs."), "{}", notice(&answer));
+    for id in &ids[..3] {
+        assert_eq!(api_slot(&stack, id).await.unwrap().get("status").str(), "Paused");
+    }
+    assert_eq!(api_slot(&stack, &ids[3]).await.unwrap().get("status").str(), "Queued");
+
+    let answer = post("resume", vec![("ids", three.clone())]).await;
+    assert!(notice(&answer).contains("Resumed 3 jobs."), "{}", notice(&answer));
+    assert_eq!(api_slot(&stack, &ids[0]).await.unwrap().get("status").str(), "Queued");
+
+    let answer = post("priority", vec![("ids", three.clone()), ("value", "1".into())]).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    for id in &ids[..3] {
+        assert_eq!(api_slot(&stack, id).await.unwrap().get("priority").str(), "High");
+    }
+
+    let answer = post("category", vec![("ids", three.clone()), ("value", "movies".into())]).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    for id in &ids[..3] {
+        assert_eq!(api_slot(&stack, id).await.unwrap().get("cat").str(), "movies");
+    }
+
+    for refused in [
+        post("priority", vec![("ids", three.clone()), ("value", "9".into())]).await,
+        post("category", vec![("ids", three.clone()), ("value", "nope".into())]).await,
+        post("pause", vec![("ids", String::new())]).await,
+        post("pause", vec![("ids", "not-an-id".into())]).await,
+        post("explode", vec![("ids", three.clone())]).await,
+    ] {
+        assert!((400..=404).contains(&refused.status), "{}", refused.text());
+    }
+
+    let answer = post("delete", vec![("ids", three.clone())]).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert!(notice(&answer).contains("Deleted 3 jobs."), "{}", notice(&answer));
+    assert_eq!(api_order(&stack).await, [ids[3].clone()], "the job that was not selected stays");
+    let answer = post("delete", vec![("ids", ids[3].clone())]).await;
+    assert!(notice(&answer).contains("Deleted 1 job."), "{}", notice(&answer));
+}
+
+#[tokio::test]
+async fn move_up_and_move_down_step_a_job_one_place_and_the_page_has_a_toolbar_and_a_bar_for_a_selection() {
+    let stack = stack("queue-step", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let mut ids = Vec::new();
+    for name in ["Step.One", "Step.Two", "Step.Three"] {
+        ids.push(add(&stack, name, name).await);
+    }
+    let post = async |path: String| stack.serve.send(&visit.htmx(&stack, &path)).await;
+    assert_eq!(post(format!("/queue/{}/move/down", ids[0])).await.status, 200);
+    assert_eq!(api_order(&stack).await, [ids[1].clone(), ids[0].clone(), ids[2].clone()]);
+    assert_eq!(post(format!("/queue/{}/move/up", ids[2])).await.status, 200);
+    assert_eq!(api_order(&stack).await, [ids[1].clone(), ids[2].clone(), ids[0].clone()]);
+    assert_eq!(post(format!("/queue/{}/move/up", ids[1])).await.status, 200, "the top stays the top");
+    assert_eq!(api_order(&stack).await[0], ids[1]);
+    assert_eq!(post(format!("/queue/{}/move/down", ids[0])).await.status, 200, "and so does the bottom");
+    assert_eq!(api_order(&stack).await[2], ids[0]);
+
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    for part in [
+        "id=\"queue-count\"",
+        "3 jobs, ",
+        "id=\"queue-search\"",
+        "id=\"queue-cat\"",
+        "id=\"pick-all\"",
+        "id=\"bulk\"",
+        "data-bulk=\"pause\"",
+        "data-bulk=\"resume\"",
+        "data-bulk=\"delete\"",
+        "data-bulk=\"priority\"",
+        "data-bulk=\"category\"",
+        "data-act=\"move/up\"",
+        "data-act=\"move/down\"",
+        "aria-label=\"Select Step.One\"",
+    ] {
+        assert!(page.contains(part), "{part}: {page}");
+    }
+}

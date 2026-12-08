@@ -827,3 +827,60 @@ async fn a_history_stream_ends_with_its_session() {
     assert_eq!(out.status, 303);
     assert!(sse.ends_within(Duration::from_secs(12)).await);
 }
+
+#[tokio::test]
+async fn delete_all_failed_and_clear_completed_take_one_kind_with_a_count_in_the_page() {
+    let stack = history_stack("history-bulk").await;
+    let visit = Visit::of(&stack).await;
+    let page_text = |html: &str| html.to_owned();
+    let empty = stack.serve.send(&visit.get("/history")).await.text();
+    assert!(
+        !page_text(&empty).contains("data-bulk"),
+        "with nothing in history there is nothing to clear: {empty}"
+    );
+
+    let ok_one = completed_in(&stack, "Whole.One", "tv").await;
+    let ok_two = completed_in(&stack, "Whole.Two", "tv").await;
+    let bad_one = failed_in(&stack, "Broken.One", "bone", "tv").await;
+    let bad_two = failed_in(&stack, "Broken.Two", "btwo", "tv").await;
+    let storage = |slot: &Json| std::path::PathBuf::from(slot.get("storage").str());
+    let ok_folder = storage(&api_slots(&stack, &format!("nzo_ids={ok_one}")).await[0]);
+    let bad_work = storage(&api_slots(&stack, &format!("nzo_ids={bad_one}")).await[0]);
+
+    let page = stack.serve.send(&visit.get("/history")).await.text();
+    assert!(page.contains("data-bulk=\"failed\""), "{page}");
+    assert!(page.contains("Delete all failed (2)…"), "{page}");
+    assert!(page.contains("Clear completed (2)…"), "{page}");
+    assert!(page.contains("Delete all 2 failed jobs and what they left in the work folder?"));
+    assert!(page.contains("Remove all 2 completed jobs from history? Their files stay."));
+
+    let post = async |what: &str| {
+        stack
+            .serve
+            .send(&visit.htmx(&stack, &format!("/history/bulk/{what}")))
+            .await
+    };
+    let answer = post("failed").await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert!(
+        answer.header("hx-trigger").unwrap_or_default().contains("Deleted 2 failed jobs."),
+        "{:?}",
+        answer.headers
+    );
+    assert_eq!(where_is(&stack, &bad_one).await, None);
+    assert_eq!(where_is(&stack, &bad_two).await, None);
+    assert!(!bad_work.exists(), "what a failed job left is gone");
+    assert!(where_is(&stack, &ok_one).await.is_some(), "a completed row stays");
+
+    let answer = post("completed").await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(where_is(&stack, &ok_one).await, None);
+    assert_eq!(where_is(&stack, &ok_two).await, None);
+    assert!(ok_folder.is_dir(), "a completed job's folder is the user's");
+    assert_eq!(post("everything").await.status, 404);
+    assert_eq!(
+        stack.serve.send(&visit.get("/history/bulk/failed")).await.status,
+        404,
+        "a GET never acts"
+    );
+}

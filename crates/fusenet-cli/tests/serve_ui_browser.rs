@@ -2407,3 +2407,136 @@ async fn a_job_is_recategorised_renamed_and_given_a_password_from_its_row_menu()
     );
     browser.assert_clean("the row edits").await;
 }
+
+#[tokio::test]
+async fn the_queue_counts_its_jobs_filters_them_and_acts_on_a_selection() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("browser-queue-select", true, "").await;
+    let mut ids = Vec::new();
+    for name in ["Alpha.S01E01", "Bravo.S01E02", "Charlie.S01E03", "Delta.S01E04"] {
+        ids.push(stack.add_nzb(name, &nzb(name, None), "").await);
+    }
+    stack
+        .call(&format!(
+            "mode=change_cat&value={}&value2=movies",
+            ids[1]
+        ))
+        .await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 4", 15)
+        .await;
+    let count = || "document.getElementById('queue-count').textContent";
+    let visible = "Array.from(document.querySelectorAll('#queue > li')).filter((li) => !li.hidden).map((li) => li.querySelector('[data-f=name]').textContent).join(',')";
+    assert!(
+        browser.eval(count()).await.as_str().unwrap().starts_with("4 jobs, "),
+        "the count and what is left to download"
+    );
+    assert_eq!(
+        browser.eval("document.getElementById('bulk').hidden").await,
+        true,
+        "no selection, no bar"
+    );
+
+    // Search: as you type, on the name.
+    browser
+        .eval("(() => { const box = document.getElementById('queue-search'); box.value = 'rav'; box.dispatchEvent(new Event('input', { bubbles: true })); return true; })()")
+        .await;
+    assert_eq!(browser.eval(visible).await, "Bravo.S01E02");
+    assert_eq!(browser.eval(count()).await, "1 of 4 jobs");
+    browser
+        .eval("(() => { const box = document.getElementById('queue-search'); box.value = ''; box.dispatchEvent(new Event('input', { bubbles: true })); return true; })()")
+        .await;
+    // The category filter.
+    browser
+        .eval("(() => { const pick = document.getElementById('queue-cat'); pick.value = 'tv'; pick.dispatchEvent(new Event('change', { bubbles: true })); return true; })()")
+        .await;
+    assert_eq!(
+        browser.eval(visible).await,
+        "Alpha.S01E01,Charlie.S01E03,Delta.S01E04"
+    );
+    assert_eq!(browser.eval(count()).await, "3 of 4 jobs");
+
+    // Select all picks what is shown, and the bar says how many.
+    browser.click("#pick-all").await;
+    browser
+        .wait_for("document.getElementById('bulk').hidden === false", 5)
+        .await;
+    assert_eq!(
+        browser.eval("document.getElementById('bulk-count').textContent").await,
+        "3 selected"
+    );
+    assert_eq!(
+        browser
+            .eval(&format!("document.querySelector('#job-{} .pick').checked", ids[1]))
+            .await,
+        false,
+        "a job the filter hides is not selected"
+    );
+    // One off: two selected. Pause them.
+    browser
+        .click(&format!("#job-{} .pick", ids[0]))
+        .await;
+    assert_eq!(
+        browser.eval("document.getElementById('bulk-count').textContent").await,
+        "2 selected"
+    );
+    browser.click("#bulk [data-bulk=pause]").await;
+    browser
+        .wait_for(
+            "document.getElementById('notice-text').textContent === 'Paused 2 jobs.'",
+            10,
+        )
+        .await;
+    for (id, status) in [(&ids[0], "Queued"), (&ids[2], "Paused"), (&ids[3], "Paused")] {
+        assert_eq!(
+            stack.find(id).await.unwrap().1.get("status").str(),
+            status,
+            "{id}"
+        );
+    }
+    // The selection survives the rows being swapped for the paused ones.
+    browser
+        .wait_for(
+            &format!("document.querySelector('#job-{} [data-f=status]').textContent === 'Paused'", ids[2]),
+            10,
+        )
+        .await;
+    assert_eq!(
+        browser.eval("document.getElementById('bulk-count').textContent").await,
+        "2 selected"
+    );
+    browser.click("#bulk [data-bulk=resume]").await;
+    browser
+        .wait_for(
+            "document.getElementById('notice-text').textContent === 'Resumed 2 jobs.'",
+            10,
+        )
+        .await;
+
+    // Delete asks first, with the number, and No keeps them.
+    browser.click("#bulk [data-bulk=delete]").await;
+    assert_eq!(
+        browser.question().await,
+        "Delete 2 jobs? What they downloaded so far is deleted too."
+    );
+    browser.decline().await;
+    assert!(stack.find(&ids[2]).await.is_some());
+    browser.click("#bulk [data-bulk=delete]").await;
+    browser.confirm().await;
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 2", 10)
+        .await;
+    assert!(stack.find(&ids[2]).await.is_none() && stack.find(&ids[3]).await.is_none());
+    assert_eq!(
+        browser.eval("document.getElementById('bulk').hidden").await,
+        true,
+        "what was selected is gone, so the bar is"
+    );
+    browser.assert_clean("selecting in the queue").await;
+}
