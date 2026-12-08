@@ -160,6 +160,30 @@ async fn a_server_that_sends_the_article_too_slowly_fails_at_the_article_deadlin
     );
 }
 
+/// The server sends every reply a byte at a time, 20 ms apart, so its greeting and login take
+/// 1.6 s, each byte far inside the read-idle timeout. The article deadline of 1 s is for the
+/// whole check, logging in included, so the check never gets as far as asking for the body.
+#[tokio::test]
+async fn the_article_deadline_covers_logging_in_too() {
+    let source = source();
+    let id = source.message_id(0, 1);
+    let mut tuning = steady();
+    tuning.article_deadline_floor = Duration::from_secs(1);
+    let trickling = Faults {
+        slow_bytes_per_sec: Some(1),
+        ..Faults::default()
+    };
+    let farm = Farm::start(source, vec![trickling], 2, tuning).await;
+
+    let checks = farm.engine.check_article(&id).await;
+    assert_eq!(farm.servers[0].stats().bodies_read, 0, "{checks:?}");
+    assert!(
+        matches!(failing(&checks[0]), ServerFailure::Unreachable(_)),
+        "{:?}",
+        checks[0]
+    );
+}
+
 /// The job's two connections are each kept on an article the server holds, so the check can only
 /// get its answer on a connection of its own. `Rig` keeps the default tuning, under which a held
 /// article is not taken for a dead connection.
