@@ -155,8 +155,10 @@ pub struct Frame {
 pub struct Notices {
     /// A save just went through.
     pub saved: bool,
-    /// The file says something the running process has not taken up.
-    pub restart_pending: bool,
+    /// Why the file says something the running process has not taken up: one sentence each.
+    pub restart: Vec<String>,
+    /// Where **Restart now** posts.
+    pub restart_action: String,
     /// Why the engine cannot use what the file says, if that is why.
     pub engine_error: String,
     /// `config.toml` was changed by someone else since fusenet read it.
@@ -168,7 +170,8 @@ impl Notices {
         let live = visit.app.live();
         Self {
             saved: visit.params.has("saved"),
-            restart_pending: live.restart_pending(),
+            restart: live.restart_causes(),
+            restart_action: visit.at("/system/restart"),
             engine_error: live.engine_error().unwrap_or_default(),
             file_changed: visit.app.writer().changed_on_disk().await,
         }

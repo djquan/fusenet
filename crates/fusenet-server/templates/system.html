@@ -8,7 +8,7 @@
 <section class="panel" id="health">
 <header class="panel-head"><h2>Needs attention</h2></header>
 {% if notices.is_empty() %}<p class="muted">Nothing. The server has no news about itself that you need to act on.</p>
-{% else %}<ul class="notices">{% for notice in notices %}<li class="alert"><p>{{ notice.text }}</p>{% if !notice.link.is_empty() %}<a class="btn" href="{{ notice.link }}">{{ notice.link_text }}</a>{% endif %}{% if notice.reload %}{% call m::reload(reload, chrome.csrf) %}{% endcall %}{% endif %}</li>
+{% else %}<ul class="notices">{% for notice in notices %}<li class="alert"><p>{{ notice.text }}</p>{% if !notice.link.is_empty() %}<a class="btn" href="{{ notice.link }}">{{ notice.link_text }}</a>{% endif %}{% if notice.reload %}{% call m::reload(reload, chrome.csrf) %}{% endcall %}{% endif %}{% if notice.restart %}{% call m::restart_button(restart, chrome.csrf) %}{% endcall %}{% endif %}</li>
 {% endfor %}</ul>
 {% endif %}</section>
 <section class="panel" id="status">
@@ -25,6 +25,7 @@
 <div><dt>Listening on</dt><dd><code>{{ listen }}</code></dd></div>
 </dl>
 <p class="hint">fusenet {{ version }}, process {{ pid }}.</p>
+<div class="actions">{% call m::restart_button(restart, chrome.csrf) %}{% endcall %}</div>
 <h3>Disk space</h3>
 <ul class="disks">{% for disk in disks %}<li><span class="disk-name">{{ disk.label }}</span> <code>{{ disk.path }}</code><span class="disk-numbers">{{ disk.free }} free of {{ disk.total }}</span><progress max="100" value="{{ disk.used }}" aria-label="{{ disk.label }} used"></progress></li>
 {% endfor %}</ul>

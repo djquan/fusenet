@@ -489,4 +489,39 @@
     tick();
     setInterval(tick, 1000);
   }
+
+  // After Restart now: wait for fusenet to go down and come back, then go to the page it named.
+  // When nothing starts it again, say so, because a fusenet that was started by hand stays down.
+  const restarting = document.getElementById('restarting');
+  if (restarting) {
+    const text = document.getElementById('restarting-text');
+    const began = Date.now();
+    let wentDown = false;
+    const alive = async () => {
+      try {
+        const answer = await fetch(`${base}/ping`, { cache: 'no-store' });
+        return answer.ok;
+      } catch {
+        return false;
+      }
+    };
+    const look = async () => {
+      if (await alive()) {
+        if (wentDown) {
+          location.assign(restarting.dataset.next);
+          return;
+        }
+      } else {
+        wentDown = true;
+      }
+      if (Date.now() - began > 90000) {
+        text.textContent = wentDown
+          ? 'fusenet stopped and has not come back. If you started it by hand, start it again, then open this page.'
+          : 'fusenet did not stop. Reload this page to see where it stands.';
+        return;
+      }
+      setTimeout(look, 1000);
+    };
+    setTimeout(look, 500);
+  }
 })();

@@ -24,6 +24,7 @@ use crate::http::measure;
 use crate::http::pages::render;
 use crate::http::reply;
 use crate::http::sab::DiskSpace;
+use crate::stop::Stopped;
 
 /// How many warnings the page lists, the newest first.
 const WARNINGS: u32 = 100;
@@ -32,6 +33,7 @@ const WARNINGS: u32 = 100;
 pub enum Action {
     ClearWarnings,
     Reload,
+    Restart,
 }
 
 /// The action a path under `/system/` names, if it names one.
@@ -39,6 +41,7 @@ pub fn parse(path: &str) -> Option<Action> {
     match path.strip_prefix("/system/")? {
         "warnings/clear" => Some(Action::ClearWarnings),
         "reload" => Some(Action::Reload),
+        "restart" => Some(Action::Restart),
         _ => None,
     }
 }
@@ -120,6 +123,14 @@ struct Page<'a> {
     warnings: Vec<WarningRow>,
     clear: String,
     reload: String,
+    restart: String,
+}
+
+#[derive(Template)]
+#[template(path = "system_restarting.html")]
+struct Restarting<'a> {
+    chrome: &'a Chrome,
+    next: String,
 }
 
 pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
@@ -230,12 +241,24 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
             warnings,
             clear: format!("{}/system/warnings/clear", visit.base),
             reload: format!("{}/system/reload", visit.base),
+            restart: format!("{}/system/restart", visit.base),
         }),
     )
 }
 
-pub async fn run(visit: &Visit, action: Action) -> Response<Body> {
+pub async fn run(visit: &Visit, chrome: &Chrome, action: Action) -> Response<Body> {
     match action {
+        Action::Restart => {
+            tracing::info!("a restart was asked for from the System page");
+            visit.app.startup().stop.ask(Stopped::Restart);
+            reply::html(
+                StatusCode::OK,
+                render(&Restarting {
+                    chrome,
+                    next: visit.at("/system/status"),
+                }),
+            )
+        }
         Action::ClearWarnings => match visit.app.store().clear_warnings().await {
             Ok(count) => {
                 tracing::info!(count, "the warnings were cleared from the System page");
@@ -282,6 +305,7 @@ mod tests {
     fn each_button_of_the_page_names_one_action() {
         assert_eq!(parse("/system/warnings/clear"), Some(Action::ClearWarnings));
         assert_eq!(parse("/system/reload"), Some(Action::Reload));
+        assert_eq!(parse("/system/restart"), Some(Action::Restart));
         for path in [
             "/system/",
             "/system/status",

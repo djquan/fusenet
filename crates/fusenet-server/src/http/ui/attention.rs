@@ -25,6 +25,8 @@ pub struct Notice {
     pub link_text: &'static str,
     /// Whether the notice is **Reload config**.
     pub reload: bool,
+    /// Whether the notice has **Restart now**.
+    pub restart: bool,
 }
 
 impl Notice {
@@ -34,6 +36,7 @@ impl Notice {
             link: String::new(),
             link_text: "",
             reload: false,
+            restart: false,
         }
     }
 
@@ -96,10 +99,12 @@ pub async fn notices(visit: &Visit) -> Vec<Notice> {
             "Edit server",
         ));
     }
-    if live.restart_pending() {
-        notices.push(Notice::plain(
-            "The settings file says something that needs a restart: the folder for downloads in progress, or servers the downloader refused. Restart fusenet to take it up.",
-        ));
+    let causes = live.restart_causes();
+    if !causes.is_empty() {
+        notices.push(Notice {
+            restart: true,
+            ..Notice::plain(causes.join(" "))
+        });
     }
     let overviews = app.indexers().overview(snap).await;
     let now = app.indexers().clock().now().secs();
