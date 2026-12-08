@@ -202,7 +202,7 @@ fn row_of(cfg: &Indexer, overview: Option<&Overview>, tested: Option<Tested>, no
         status: standing.chip.to_owned(),
         look: standing.look,
         error: standing.error,
-        limits: standing.limits,
+        stats: standing.stats,
         enabled: cfg.enabled,
         priority: cfg.priority.to_string(),
         query_limit: cfg.query_limit.map(|n| n.to_string()).unwrap_or_default(),

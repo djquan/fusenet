@@ -2,11 +2,11 @@
 //! why it is not being asked, if it is not. Read from what the client holds, never from the
 //! indexer: a dashboard's poll must not cost the indexer a request.
 
-use fusenet_config::Indexer;
+use fusenet_config::{Indexer, LimitsUnit};
 use fusenet_newznab::Caps;
 
 use super::Indexers;
-use super::classify::{Limited, per};
+use super::classify::Limited;
 use super::health::Hold;
 use super::limits::Full;
 use super::run::View;
@@ -50,9 +50,21 @@ pub struct Standing {
     pub look: &'static str,
     /// What went wrong and what fusenet does about it, or nothing.
     pub error: String,
-    /// `Searches 3 of 100 a day. Grabs 0 a day, no limit.`, with `: none for 53 minutes` after a
-    /// limit that is used up.
-    pub limits: String,
+    /// What it was asked in the window of its limits: its searches, then its grabs.
+    pub stats: [Stat; 2],
+}
+
+/// One count of an indexer's row, shown as a label over a number.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stat {
+    /// What is counted and over what: `Searches, last 24 h`. The window rolls: a request leaves
+    /// the count a day (or an hour) after it was made.
+    pub label: String,
+    /// `5`, or `5 of 100` when the indexer has a limit.
+    pub value: String,
+    /// What a limit that is used up says, in the warning colour: `resets in 53 minutes`. Empty
+    /// when more may be asked.
+    pub warn: String,
 }
 
 impl Overview {
@@ -78,20 +90,19 @@ impl Overview {
             (true, None) if !error.is_empty() => ("Test failed", "bad", error),
             (true, None) => ("Not tested yet", "wait", error),
         };
-        let unit = per(cfg.limits_unit);
-        let limits = [
-            limit_line(
+        let stats = [
+            stat(
                 Limited::Searches,
                 self.queries_used,
+                cfg,
                 cfg.query_limit,
-                unit,
                 self.queries_full,
             ),
-            limit_line(
+            stat(
                 Limited::Grabs,
                 self.grabs_used,
+                cfg,
                 cfg.grab_limit,
-                unit,
                 self.grabs_full,
             ),
         ];
@@ -99,35 +110,34 @@ impl Overview {
             chip,
             look,
             error,
-            limits: format!("{}.", limits.join(". ")),
+            stats,
         }
     }
 }
 
-/// One of the two parts of the limits line: `Searches 3 of 100 a day`, `Grabs 0 a day, no
-/// limit`, with why none may go now when that is so.
-fn limit_line(
-    what: Limited,
-    used: u32,
-    limit: Option<u32>,
-    unit: &str,
-    full: Option<Full>,
-) -> String {
+/// One of the two counts: `Searches, last 24 h` over `5` or `5 of 100`, and when it is used up
+/// when more may be asked.
+fn stat(what: Limited, used: u32, cfg: &Indexer, limit: Option<u32>, full: Option<Full>) -> Stat {
     let noun = match what {
         Limited::Searches => "Searches",
         Limited::Grabs => "Grabs",
     };
-    let counted = match limit {
-        Some(limit) => format!("{noun} {used} of {limit} {unit}"),
-        None => format!("{noun} {used} {unit}, no limit"),
+    let window = match cfg.limits_unit {
+        LimitsUnit::Hour => "last hour",
+        LimitsUnit::Day => "last 24 h",
     };
-    match full {
-        None => counted,
-        Some(Full::Own { wait, .. }) => format!("{counted}: none for {}", plain::wait(wait)),
+    let warn = match full {
+        None => String::new(),
+        Some(Full::Own { wait, .. }) => format!("resets in {}", plain::wait(wait)),
         Some(Full::Reported { current, max, wait }) => format!(
-            "{counted}; the indexer counts {current} of {max}: none for {}",
+            "the indexer counts {current} of {max}, resets in {}",
             plain::wait(wait)
         ),
+    };
+    Stat {
+        label: format!("{noun}, {window}"),
+        value: limit.map_or_else(|| used.to_string(), |limit| format!("{used} of {limit}")),
+        warn,
     }
 }
 

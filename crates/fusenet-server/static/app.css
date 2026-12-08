@@ -1100,8 +1100,31 @@ a.chip:hover {
   overflow-wrap: anywhere;
 }
 
-.indexer-limits {
+.indexer-stats {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 1.5rem;
+  min-width: 0;
+  margin: 0;
+}
+
+.indexer-stats div {
+  min-width: 0;
+}
+
+.indexer-stats dt {
   color: var(--ink-soft);
+  font-size: 0.75rem;
+}
+
+.indexer-stats dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
+
+.stat-warn {
+  display: block;
+  color: var(--amber);
   font-size: 0.8125rem;
 }
 
@@ -1144,13 +1167,6 @@ a.chip:hover {
 .indexer-edit .check,
 .indexer-edit .actions {
   grid-column: 1 / -1;
-}
-
-.indexer-warning {
-  max-width: 56ch;
-  margin: 0.35rem 0 0;
-  padding-left: 0.6rem;
-  border-left: 3px solid var(--amber);
 }
 
 .indexer-add {
@@ -1319,7 +1335,7 @@ a.chip:hover {
     display: block;
   }
 
-  .indexer-limits {
+  .indexer-stats {
     grid-area: limits;
   }
 

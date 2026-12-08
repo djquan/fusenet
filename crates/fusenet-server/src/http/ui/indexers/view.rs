@@ -5,6 +5,7 @@
 use askama::Template;
 
 use crate::http::ui::Chrome;
+use crate::indexers::Stat;
 
 /// What a test of an indexer found.
 #[derive(Debug, Clone)]
@@ -43,9 +44,8 @@ pub struct Row {
     pub look: &'static str,
     /// What went wrong at the last request that did.
     pub error: String,
-    /// `Searches 3 of 100 a day. Grabs 0 a day, no limit.` What was asked of it in the window of its
-    /// limits, with the limit when there is one.
-    pub limits: String,
+    /// What was asked of it in the window of its limits: its searches, then its grabs.
+    pub stats: [Stat; 2],
     pub enabled: bool,
     pub priority: String,
     pub query_limit: String,
@@ -168,7 +168,18 @@ mod tests {
             status: "Working".to_owned(),
             look: "done",
             error: HOSTILE.to_owned(),
-            limits: "Searches 0 a day, no limit. Grabs 0 a day, no limit.".to_owned(),
+            stats: [
+                Stat {
+                    label: "Searches, last 24 h".to_owned(),
+                    value: "0".to_owned(),
+                    warn: String::new(),
+                },
+                Stat {
+                    label: "Grabs, last 24 h".to_owned(),
+                    value: "2 of 2".to_owned(),
+                    warn: "resets in 5 minutes".to_owned(),
+                },
+            ],
             enabled: true,
             priority: "25".to_owned(),
             query_limit: String::new(),

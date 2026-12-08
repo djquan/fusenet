@@ -4,7 +4,7 @@
     an answer, where the request's header carries it. Every value goes through askama's escaping,
     and no template prints a key: a field that has one holds the mask. -#}
 {%- macro warning() -%}
-<p class="hint indexer-warning">Lets this indexer, and every link it sends, reach addresses on your own network: this machine, your LAN and your tailnet. Tick it only for an indexer you run yourself, such as NZBHydra2. A public indexer that has it ticked can make fusenet send requests to devices on your network.</p>
+<span class="hint">Only for an indexer on your own network, such as NZBHydra2.</span>
 {%- endmacro -%}
 
 {%- macro indexer_row(base, csrf, r) -%}
@@ -18,7 +18,7 @@
 <span class="chip chip--{{ r.look }}" data-f="status">{{ r.status }}</span>
 {%- if !r.error.is_empty() -%}<span class="indexer-error" data-f="error">{{ r.error }}</span>{%- endif -%}
 </div>
-<div class="indexer-limits" data-f="limits">{{ r.limits }}</div>
+<dl class="indexer-stats" data-f="limits">{% for stat in r.stats %}<div data-stat="{{ loop.index }}"><dt data-f="stat-label">{{ stat.label }}</dt><dd><span data-f="stat-value">{{ stat.value }}</span>{% if !stat.warn.is_empty() %}<span class="stat-warn" data-f="stat-warn">{{ stat.warn }}</span>{% endif %}</dd></div>{% endfor %}</dl>
 <div class="indexer-actions">
 <button class="btn btn--quiet" type="button" data-act="edit" data-name="{{ r.name }}" aria-label="{% if r.open %}Close{% else %}Edit{% endif %} {{ r.name }}" aria-expanded="{{ r.open }}" aria-controls="edit-{{ r.id }}">{% if r.open %}Close{% else %}Edit{% endif %}</button>
 <button class="btn btn--quiet" type="button" data-act="test" aria-label="Test {{ r.name }}" data-busy="Testing…" hx-post="{{ base }}/indexers/{{ r.id }}/test" hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML">Test</button>
@@ -40,13 +40,13 @@
 <div class="field"><label for="key-{{ r.id }}">API key</label>
 {%- if r.key_note.is_empty() -%}
 <input id="key-{{ r.id }}" type="password" name="api_key" value="{{ r.key_value }}" autocomplete="off"{% if r.is_bad("api_key") %} aria-invalid="true" aria-describedby="why-api_key-{{ r.id }}"{% endif %}>
-{% if r.is_bad("api_key") %}<span class="field-error" id="why-api_key-{{ r.id }}">{{ r.why("api_key") }}</span>{% else %}<span class="hint">Leave it as it is to keep the key.</span>{% endif %}
+{% if r.is_bad("api_key") %}<span class="field-error" id="why-api_key-{{ r.id }}">{{ r.why("api_key") }}</span>{% endif %}
 {%- else -%}
 <input id="key-{{ r.id }}" type="password" name="api_key" value="{{ r.key_value }}" disabled>
 <span class="hint">{{ r.key_note }}</span>
 {%- endif -%}
 </div>
-<div class="field field--short"><label for="priority-{{ r.id }}">Priority</label><input id="priority-{{ r.id }}" type="text" inputmode="numeric" name="priority" value="{{ r.priority }}"{% if r.is_bad("priority") %} aria-invalid="true" aria-describedby="why-priority-{{ r.id }}"{% endif %}>{% if r.is_bad("priority") %}<span class="field-error" id="why-priority-{{ r.id }}">{{ r.why("priority") }}</span>{% else %}<span class="hint">1 to 50. A lower number is asked first.</span>{% endif %}</div>
+<div class="field field--short"><label for="priority-{{ r.id }}">Priority</label><input id="priority-{{ r.id }}" type="text" inputmode="numeric" name="priority" value="{{ r.priority }}"{% if r.is_bad("priority") %} aria-invalid="true" aria-describedby="why-priority-{{ r.id }}"{% endif %}>{% if r.is_bad("priority") %}<span class="field-error" id="why-priority-{{ r.id }}">{{ r.why("priority") }}</span>{% endif %}</div>
 <div class="field field--short"><label for="searches-{{ r.id }}">Search limit</label><input id="searches-{{ r.id }}" type="text" inputmode="numeric" name="query_limit" value="{{ r.query_limit }}" placeholder="None"{% if r.is_bad("query_limit") %} aria-invalid="true" aria-describedby="why-query_limit-{{ r.id }}"{% endif %}>{% if r.is_bad("query_limit") %}<span class="field-error" id="why-query_limit-{{ r.id }}">{{ r.why("query_limit") }}</span>{% endif %}</div>
 <div class="field field--short"><label for="grabs-{{ r.id }}">Grab limit</label><input id="grabs-{{ r.id }}" type="text" inputmode="numeric" name="grab_limit" value="{{ r.grab_limit }}" placeholder="None"{% if r.is_bad("grab_limit") %} aria-invalid="true" aria-describedby="why-grab_limit-{{ r.id }}"{% endif %}>{% if r.is_bad("grab_limit") %}<span class="field-error" id="why-grab_limit-{{ r.id }}">{{ r.why("grab_limit") }}</span>{% endif %}</div>
 <div class="field field--short"><label for="unit-{{ r.id }}">Limits count per</label><select id="unit-{{ r.id }}" name="limits_unit"><option value="day"{% if !r.hourly %} selected{% endif %}>Day</option><option value="hour"{% if r.hourly %} selected{% endif %}>Hour</option></select></div>
@@ -73,7 +73,7 @@
 <h3>From the list</h3>
 <div class="field"><label for="preset">Indexer</label><select id="preset" name="preset"><option value="" selected>Choose an indexer…</option>{% for name in p.presets %}<option value="{{ name }}">{{ name }}</option>{% endfor %}</select></div>
 <div class="field"><label for="preset-key">API key</label><input id="preset-key" type="password" name="api_key" autocomplete="off" placeholder="From the indexer's account page"></div>
-<div class="field field--short"><label for="add-preset-priority">Priority</label><input id="add-preset-priority" type="text" inputmode="numeric" name="priority" placeholder="25"><span class="hint">1 to 50. A lower number is asked first.</span></div>
+<div class="field field--short"><label for="add-preset-priority">Priority</label><input id="add-preset-priority" type="text" inputmode="numeric" name="priority" placeholder="25"></div>
 <div class="field field--short"><label for="add-preset-searches">Search limit</label><input id="add-preset-searches" type="text" inputmode="numeric" name="query_limit" placeholder="None"></div>
 <div class="field field--short"><label for="add-preset-grabs">Grab limit</label><input id="add-preset-grabs" type="text" inputmode="numeric" name="grab_limit" placeholder="None"></div>
 <div class="field field--short"><label for="add-preset-unit">Limits reset every</label><select id="add-preset-unit" name="limits_unit"><option value="day" selected>Day</option><option value="hour">Hour</option></select></div>
@@ -90,7 +90,7 @@
 <div class="field"><label for="add-key">API key</label><input id="add-key" type="password" name="api_key" autocomplete="off"></div>
 <div class="field check"><label><input type="checkbox" name="allow_private" value="on"> Allow private address</label>
 {% call warning() %}{% endcall %}</div>
-<div class="field field--short"><label for="add-url-priority">Priority</label><input id="add-url-priority" type="text" inputmode="numeric" name="priority" placeholder="25"><span class="hint">1 to 50. A lower number is asked first.</span></div>
+<div class="field field--short"><label for="add-url-priority">Priority</label><input id="add-url-priority" type="text" inputmode="numeric" name="priority" placeholder="25"></div>
 <div class="field field--short"><label for="add-url-searches">Search limit</label><input id="add-url-searches" type="text" inputmode="numeric" name="query_limit" placeholder="None"></div>
 <div class="field field--short"><label for="add-url-grabs">Grab limit</label><input id="add-url-grabs" type="text" inputmode="numeric" name="grab_limit" placeholder="None"></div>
 <div class="field field--short"><label for="add-url-unit">Limits reset every</label><select id="add-url-unit" name="limits_unit"><option value="day" selected>Day</option><option value="hour">Hour</option></select></div>
@@ -105,7 +105,7 @@
 {%- endif -%}
 </div>
 {%- if p.rows.is_empty() -%}
-<p class="empty">No indexer yet. Add one above, and fusenet reads what it can search for.</p>
+<p class="empty">No indexer yet. Add one above.</p>
 {%- else -%}
 <ul id="indexers" class="indexers">
 {%- for r in p.rows -%}{% call indexer_row(base, csrf, r) %}{% endcall %}{%- endfor -%}
