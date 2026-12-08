@@ -484,7 +484,7 @@ mod words {
                 failures: 1,
                 error: "No answer in 15 s.".into()
             }),
-            "altHUB is paused for 5 minutes. No answer in 15 s."
+            "altHUB is failing: No answer in 15 s. fusenet tries again in 5 minutes."
         );
         assert_eq!(
             said(Why::IndexerLimit { wait: 600 }),
@@ -523,8 +523,7 @@ mod words {
             said(Why::KeyRefused {
                 error: "The API key was refused: Account suspended.".into()
             }),
-            "altHUB: The API key was refused: Account suspended. Change the key on the Indexers \
-             page."
+            "altHUB refused the API key: Account suspended."
         );
         assert_eq!(said(Why::Off), "altHUB is turned off.");
         assert_eq!(
