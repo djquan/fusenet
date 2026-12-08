@@ -1069,9 +1069,10 @@ async fn test_server_logs_in_with_what_the_form_holds_and_with_the_stored_passwo
     assert_eq!(answer.status, 200);
     let html = answer.text();
     assert!(
-        html.contains("accepted the connection and the login"),
-        "{html}"
+        html.contains("<p class=\"alert alert--ok\" role=\"status\">Connected and logged in ("),
+        "a pass is green: {html}"
     );
+    assert!(html.contains(" ms)."), "{html}");
     assert!(!html.contains(NEWS_PASSWORD));
     assert!(!html.contains("<html"), "htmx gets the piece, not a page");
 
@@ -1080,17 +1081,18 @@ async fn test_server_logs_in_with_what_the_form_holds_and_with_the_stored_passwo
     let html = press(&stack, &visit, "/settings/servers/new/test", &wrong)
         .await
         .text();
-    assert!(html.contains("did not work"), "{html}");
+    assert!(
+        html.contains("<p class=\"alert\" role=\"alert\">Wrong user name or password."),
+        "a failure is red and says it in plain words: {html}"
+    );
+    assert!(!html.contains("alert--info"), "{html}");
 
     let mut masked = base.to_vec();
     masked.push(("password", MASK));
     let html = press(&stack, &visit, "/settings/servers/0/test", &masked)
         .await
         .text();
-    assert!(
-        html.contains("accepted the connection and the login"),
-        "{html}"
-    );
+    assert!(html.contains("Connected and logged in ("), "{html}");
     assert_eq!(
         logins(&stack),
         before + 2,
@@ -1105,7 +1107,41 @@ async fn test_server_logs_in_with_what_the_form_holds_and_with_the_stored_passwo
         .await
         .text();
     assert!(
-        html.contains("did not work") || html.contains("did not answer"),
+        html.contains("Nothing answers at 127.0.0.1:1.")
+            && html.contains("Check the port (563 with TLS, 119 without)."),
+        "{html}"
+    );
+    assert!(
+        html.contains("<small>"),
+        "the raw detail is muted under the words: {html}"
+    );
+
+    let lost = press(
+        &stack,
+        &visit,
+        "/settings/servers/new/test",
+        &[
+            ("host", "nothing.invalid"),
+            ("port", "119"),
+            ("username", USER),
+            ("password", "x"),
+        ],
+    )
+    .await
+    .text();
+    assert!(
+        lost.contains("The name nothing.invalid does not resolve."),
+        "{lost}"
+    );
+
+    let mut tls = base.to_vec();
+    tls.push(("password", NEWS_PASSWORD));
+    tls.push(("tls", "on"));
+    let html = press(&stack, &visit, "/settings/servers/new/test", &tls)
+        .await
+        .text();
+    assert!(
+        html.contains(&format!("127.0.0.1:{port} does not speak TLS.")),
         "{html}"
     );
 
@@ -1123,7 +1159,7 @@ async fn test_server_logs_in_with_what_the_form_holds_and_with_the_stored_passwo
     assert_eq!(plain.status, 200);
     let html = plain.text();
     assert!(
-        html.contains("<html") && html.contains("accepted the connection"),
+        html.contains("<html") && html.contains("Connected and logged in ("),
         "a form with no script gets the page"
     );
     assert_eq!(

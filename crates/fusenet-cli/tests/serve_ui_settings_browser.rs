@@ -256,7 +256,7 @@ async fn the_buttons_of_the_settings_pages_work_with_htmx_its_confirmations_and_
     browser.click("#server-0 button[hx-post$='/test']").await;
     browser
         .wait_for(
-            "document.querySelector('#test-s0').textContent.includes('accepted the connection')",
+            "document.querySelector('#test-s0').textContent.includes('Connected and logged in')",
             20,
         )
         .await;

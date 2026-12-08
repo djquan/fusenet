@@ -270,13 +270,41 @@ async fn testing_the_news_server_on_the_first_run_page_keeps_everything_that_was
     };
     let first = FirstRun::start("browser-setup-test-keeps").await;
     first.type_into(&browser).await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('button[value=test]').dataset.busy")
+            .await,
+        "Testing\u{2026}"
+    );
+    assert_eq!(
+        browser
+            .eval("!!(document.querySelector('.actions').compareDocumentPosition(document.querySelector('#setup-result')) & Node.DOCUMENT_POSITION_FOLLOWING)")
+            .await,
+        true,
+        "the result sits under the buttons, where the eye is after pressing Test"
+    );
+    assert!(
+        browser
+            .eval("document.querySelector('.actions').textContent")
+            .await
+            .as_str()
+            .unwrap()
+            .contains("Needs the setup token above.")
+    );
     browser.click("button[value=test]").await;
     browser
         .wait_for(
-            "document.body.innerText.includes('accepted the connection and the login')",
+            "document.body.innerText.includes('Connected and logged in (')",
             15,
         )
         .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#setup-result .alert--ok') !== null")
+            .await,
+        true,
+        "a pass is green"
+    );
     first
         .typed_still(
             &browser,
@@ -318,7 +346,10 @@ async fn a_test_that_fails_on_the_first_run_page_says_why_and_keeps_everything_t
         .await;
     browser.click("button[value=test]").await;
     browser
-        .wait_for("document.body.innerText.includes('did not work')", 15)
+        .wait_for(
+            "document.body.innerText.includes('Wrong user name or password.')",
+            15,
+        )
         .await;
     browser
         .eval(&format!(

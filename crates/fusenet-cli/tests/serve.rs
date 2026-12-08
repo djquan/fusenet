@@ -150,9 +150,7 @@ async fn a_first_run_with_no_config_and_no_server_ends_with_the_engine_running_a
         .await;
     assert_eq!(tested.status, 200, "{}", tested.text());
     assert!(
-        tested
-            .text()
-            .contains("accepted the connection and the login"),
+        tested.text().contains("Connected and logged in ("),
         "{}",
         tested.text()
     );
