@@ -247,11 +247,15 @@ mod a_configured_server {
         )
         .await;
         let masked = format!("username={USER}&password=****&server=news");
-        test(&serve, &at(&elsewhere, &masked)).await;
         assert_eq!(
-            elsewhere.stats().auth_attempts,
+            test(&serve, &at(&elsewhere, &masked)).await,
+            (false, MASKED.to_owned()),
+            "at another address the mask is a password to type again"
+        );
+        assert_eq!(
+            elsewhere.stats().connections_opened,
             0,
-            "the password stored for news never reached another address"
+            "nothing connects to another address with no password and calls it a success"
         );
         assert_eq!(
             test(&serve, &at(&stored, &masked)).await,

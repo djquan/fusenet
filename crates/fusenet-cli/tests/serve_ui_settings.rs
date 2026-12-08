@@ -1286,11 +1286,18 @@ async fn the_mask_is_no_password_at_an_address_the_password_was_not_stored_for()
         ("enabled", "on"),
     ];
 
-    press(&stack, &visit, "/settings/servers/0/test", &form).await;
+    let tested = press(&stack, &visit, "/settings/servers/0/test", &form).await;
+    assert!(
+        tested
+            .text()
+            .contains("Type the password again for the new address."),
+        "{}",
+        tested.text()
+    );
     assert_eq!(
-        elsewhere.stats().auth_attempts,
+        elsewhere.stats().connections_opened,
         0,
-        "a test at another address does not log in with the stored password"
+        "a test at another address neither logs in with the stored password nor connects without it"
     );
 
     let before = config(&stack);
