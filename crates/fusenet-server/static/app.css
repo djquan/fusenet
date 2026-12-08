@@ -1856,13 +1856,12 @@ textarea:focus-visible {
 .entry {
   --wire: var(--signal);
   display: grid;
-  grid-template-columns: minmax(0, 1.1fr) 6.5rem 9.5rem minmax(0, 1.3fr) 7rem;
+  grid-template-columns: minmax(0, 1fr) auto;
   gap: 0.25rem 1.25rem;
   align-items: start;
-  padding: 0.7rem 0;
+  padding: 0.7rem 0 0.7rem 0.75rem;
   border-bottom: 1px solid var(--rule);
   border-left: 2px solid var(--wire);
-  padding-left: 0.75rem;
   content-visibility: auto;
   contain-intrinsic-size: auto 4rem;
 }
@@ -1882,9 +1881,77 @@ textarea:focus-visible {
 .entry-meta {
   display: flex;
   flex-wrap: wrap;
+  align-items: baseline;
   gap: 0.15rem 0.75rem;
   color: var(--ink-soft);
   font-size: 0.8125rem;
+}
+
+.entry-headline {
+  color: var(--red);
+  font-weight: 600;
+}
+
+.entry-panel {
+  grid-column: 1 / -1;
+}
+
+.entry-panel > summary {
+  display: inline-block;
+  color: var(--ink-soft);
+  cursor: pointer;
+  font-size: 0.8125rem;
+}
+
+.entry-detail {
+  display: grid;
+  gap: 0.6rem;
+  max-width: 70rem;
+  margin-top: 0.4rem;
+  padding: 0.6rem 0.75rem;
+  border-left: 2px solid var(--rule);
+  background: var(--panel);
+  font-size: 0.875rem;
+}
+
+.facts {
+  display: grid;
+  gap: 0.3rem;
+  margin: 0;
+}
+
+.facts > div {
+  display: grid;
+  grid-template-columns: 8rem minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+.facts dt {
+  color: var(--ink-soft);
+}
+
+.facts dd {
+  margin: 0;
+  overflow-wrap: break-word;
+}
+
+.stages {
+  display: grid;
+  gap: 0.2rem;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+
+.stages li {
+  display: grid;
+  grid-template-columns: 8rem minmax(0, 1fr);
+  gap: 0.75rem;
+}
+
+.stages span {
+  display: block;
+  color: var(--ink-soft);
 }
 
 .entry-source {
@@ -1894,28 +1961,12 @@ textarea:focus-visible {
   white-space: nowrap;
 }
 
-.entry-num {
-  display: flex;
-  flex-direction: column;
-  font-size: 0.875rem;
-}
 
-.entry-when {
-  color: var(--ink-soft);
-  font-size: 0.875rem;
-}
 
-.entry-where {
-  display: flex;
-  flex-direction: column;
-  gap: 0.2rem;
-  min-width: 0;
-  font-size: 0.8125rem;
-}
 
 .entry-message {
   color: var(--red);
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .entry-storage {
@@ -1966,40 +2017,18 @@ textarea:focus-visible {
   }
 
   .entry {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas:
-      "id actions"
-      "num when"
-      "where where";
     gap: 0.4rem 0.75rem;
   }
 
-  .entry-id {
-    grid-area: id;
-  }
-
-  .entry-actions {
-    grid-area: actions;
-  }
-
-  .entry-num {
-    flex-direction: row;
-    gap: 0.5rem;
-    grid-area: num;
-  }
-
-  .entry-when {
-    grid-area: when;
-    text-align: right;
-  }
-
-  .entry-where {
-    grid-area: where;
+  .facts > div,
+  .stages li {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0.1rem;
   }
 
   .entry-name {
     white-space: normal;
-    overflow-wrap: anywhere;
+    overflow-wrap: break-word;
   }
 }
 

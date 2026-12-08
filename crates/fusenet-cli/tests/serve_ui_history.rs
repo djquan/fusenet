@@ -36,6 +36,7 @@ struct Row {
 /// The text of the element with `data-f="key"` in `html`, as the page escaped it.
 fn field(html: &str, key: &str) -> String {
     let marker = format!("data-f=\"{key}\"");
+    let html = html.replace("<wbr>", "");
     html.split(&marker)
         .nth(1)
         .and_then(|rest| rest.split_once('>'))
@@ -896,7 +897,7 @@ async fn a_row_opens_to_the_stage_log_with_the_servers_name_and_what_the_job_ran
         .split("<li class=\"entry")
         .find(|chunk| chunk.contains(&id))
         .unwrap()
-        .split("</li>")
+        .split("</details>\n</li>")
         .next()
         .unwrap()
         .to_owned();
@@ -954,7 +955,7 @@ async fn a_failed_row_says_what_went_wrong_in_a_few_words_and_keeps_the_long_mes
         .split("<li class=\"entry")
         .find(|chunk| chunk.contains(&id))
         .unwrap()
-        .split("</li>")
+        .split("</details>\n</li>")
         .next()
         .unwrap()
         .to_owned();

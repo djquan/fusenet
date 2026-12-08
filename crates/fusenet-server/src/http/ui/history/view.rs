@@ -167,6 +167,7 @@ mod tests {
                 .split(place)
                 .nth(1)
                 .unwrap_or_else(|| panic!("{place}"));
+            let after = after.strip_prefix("Uploaded: ").unwrap_or(after);
             assert!(after.starts_with(HOSTILE_ESCAPED), "{place}: {after:.80}");
         }
     }
@@ -251,7 +252,7 @@ mod tests {
         ]);
         assert_eq!(rows.len(), 3);
 
-        let shown = rows[0].split("<details").nth(1).expect("details");
+        let shown = rows[0].split("<details").nth(2).expect("details");
         assert!(shown.contains("data-f=\"script\""), "{shown:.200}");
         assert!(
             shown.contains(&format!("<summary>Script: {HOSTILE_ESCAPED}</summary>")),
@@ -274,14 +275,17 @@ mod tests {
             "closed until its summary is clicked"
         );
 
-        assert!(!rows[1].contains("<details") && !rows[1].contains("data-f=\"script"));
+        assert!(
+            rows[1].matches("<details").count() == 1 && !rows[1].contains("data-f=\"script"),
+            "only the row's own panel"
+        );
 
         assert!(
-            !rows[2].contains("<details") && !rows[2].contains("<pre"),
+            rows[2].matches("<details").count() == 1 && !rows[2].contains("<pre"),
             "a script that wrote nothing has nothing to open: {:.300}",
             rows[2]
         );
-        assert!(rows[2].contains("data-f=\"script\">Script: stopped by a restart</span>"));
+        assert!(rows[2].contains("data-f=\"script\">Script: stopped by a restart</p>"));
     }
 
     #[test]

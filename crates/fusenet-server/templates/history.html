@@ -17,12 +17,23 @@
 <ol id="history" class="entries">{% for entry in listing.entries %}<li class="entry entry--{{ entry.look() }}" id="job-{{ entry.id }}" data-path="{{ entry.path() }}">
 <div class="entry-id">
 <span class="entry-name" title="{{ entry.name }}" data-f="name">{{ entry.name }}</span>
-<span class="entry-meta"><span class="chip" data-f="status">{{ entry.status() }}</span><span data-f="category">{{ entry.category }}</span><span class="entry-source" data-f="source">{{ entry.source }}</span></span>
+<span class="entry-meta"><span class="chip" data-f="status">{{ entry.status() }}</span><span data-f="category">{{ entry.category_label() }}</span><span data-f="size">{{ entry.size_text() }}</span>{% if !entry.took_text().is_empty() %}<span class="of" data-f="took">{{ entry.took_text() }}</span>{% endif %}<time data-f="finished" datetime="{{ entry.iso() }}" data-ts="{{ entry.finished }}">{{ entry.when_text() }}</time>{% if let Some(words) = entry.headline() %}<span class="entry-headline" data-f="headline">{{ words }}</span>{% endif %}</span>
 </div>
-<div class="entry-num"><span data-f="size">{{ entry.size_text() }}</span><span class="of" data-f="took">{{ entry.took_text() }}</span></div>
-<div class="entry-when"><time data-f="finished" datetime="{{ entry.iso() }}" data-ts="{{ entry.finished }}">{{ entry.when_text() }}</time></div>
-<div class="entry-where">{% if !entry.message.is_empty() %}<span class="entry-message" data-f="message">{{ entry.message }}</span>{% endif %}{% if let Some(storage) = entry.storage_line() %}<code class="entry-storage" data-f="storage">{{ storage }}</code>{% endif %}{% if let Some(script) = entry.script.as_ref() %}{% if script.log.is_empty() %}<span class="entry-script" data-f="script">Script: {{ script.line }}</span>{% else %}<details class="entry-script" data-f="script"><summary>Script: {{ script.line }}</summary><pre class="script-log" data-f="script-log">{{ script.log }}</pre></details>{% endif %}{% endif %}</div>
-<div class="entry-actions">{% if entry.can_retry() %}<button class="btn btn--quiet" type="button" data-post="{{ chrome.base }}/history/{{ entry.id }}/retry">Retry</button>{% endif %}<button class="btn btn--quiet" type="button" data-menu data-kind="{{ entry.kind() }}" aria-haspopup="menu" aria-expanded="false">More</button></div>
+<div class="entry-actions">{% if entry.can_retry() %}<button class="btn btn--quiet" type="button" data-post="{{ chrome.base }}/history/{{ entry.id }}/retry" aria-label="Retry {{ entry.name }}">Retry</button>{% endif %}<button class="btn btn--quiet" type="button" data-menu data-kind="{{ entry.kind() }}" aria-label="More actions for {{ entry.name }}" aria-haspopup="menu" aria-expanded="false">More</button></div>
+<details class="entry-panel"><summary>Details</summary>
+<div class="entry-detail">
+<dl class="facts">
+<div><dt>Name</dt><dd>{{ entry.name }}</dd></div>
+<div><dt>Category</dt><dd>{{ entry.category_label() }}</dd></div>
+<div><dt>Priority</dt><dd>{{ entry.priority }}</dd></div>
+<div><dt>Source</dt><dd class="entry-source" data-f="source">{{ entry.source }}</dd></div>
+{% if !entry.message.is_empty() %}<div><dt>Why it failed</dt><dd class="entry-message" data-f="message">{{ entry.message }}</dd></div>{% endif %}
+{% if let Some(folder) = entry.folder() %}<div><dt>Folder</dt><dd><code class="entry-storage" data-f="storage">{{ entry.folder_breaks() }}</code> <button class="btn btn--quiet" type="button" data-copy-path="{{ folder }}">Copy</button></dd></div>{% endif %}
+</dl>
+{% if let Some(script) = entry.script.as_ref() %}{% if script.log.is_empty() %}<p class="entry-script" data-f="script">Script: {{ script.line }}</p>{% else %}<details class="entry-script" data-f="script"><summary>Script: {{ script.line }}</summary><pre class="script-log" data-f="script-log">{{ script.log }}</pre></details>{% endif %}{% endif %}
+{% if !entry.stages.is_empty() %}<ol class="stages">{% for stage in entry.stages %}<li><b>{{ stage.name }}</b>{% for action in stage.actions %}<span>{{ action }}</span>{% endfor %}</li>{% endfor %}</ol>{% endif %}
+</div>
+</details>
 </li>{% endfor %}</ol>
 {% endif %}
 {% if listing.pages > 1 %}<nav class="pager" aria-label="Pages">{% if let Some(href) = previous %}<a href="{{ href }}" rel="prev">Newer</a>{% endif %}<span data-f="page">Page {{ listing.page }} of {{ listing.pages }}</span>{% if let Some(href) = next %}<a href="{{ href }}" rel="next">Older</a>{% endif %}</nav>{% endif %}

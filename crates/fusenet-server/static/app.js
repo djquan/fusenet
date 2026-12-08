@@ -546,6 +546,18 @@
     refresh();
   }
 
+  // The Copy button of a History row's folder.
+  body.addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-copy-path]');
+    if (!button) return;
+    try {
+      await navigator.clipboard.writeText(button.dataset.copyPath);
+      say('Folder copied.', 'ok');
+    } catch {
+      say('This browser did not allow the copy.');
+    }
+  });
+
   // A time is written in UTC by the server, and in the visitor's own time here, for each <time>
   // the page has and each one that is swapped in. A time under a day old is said as how long ago
   // it was, and the full time is its title.

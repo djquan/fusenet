@@ -7,7 +7,10 @@
 //!   the rows of the page, how many match in all ───────────────► Listing { entries, page, pages }
 //! ```
 
-use crate::domain::{CategoryName, JobRow, NzoId, Outcome, Phase, ScriptOutput};
+use crate::domain::{
+    CategoryName, FailKind, JobRow, NzoId, Outcome, Phase, ScriptOutput, Source, StageEntry,
+};
+use crate::http::sab::slot::priority_name;
 use crate::http::body::Params;
 use crate::http::date::iso8601;
 use crate::http::ui::fmt;
@@ -120,6 +123,58 @@ pub enum How {
     Failed,
 }
 
+/// What went wrong with a job that failed, in a few words and by the names the person sees. The
+/// engine's own message, which says how many articles were missing and where the partial files
+/// are, is what the row's panel holds.
+pub fn headline(kind: FailKind) -> &'static str {
+    match kind {
+        FailKind::Incomplete => "Missing articles",
+        FailKind::Damaged => "Damaged and not repaired",
+        FailKind::Unrepairable => "Not enough repair data",
+        FailKind::RepairFailed => "Repair failed",
+        FailKind::ExtractFailed => "Could not unpack",
+        FailKind::PasswordRequired => "Needs a password",
+        FailKind::WrongPassword => "Wrong password",
+        FailKind::UnsupportedArchive => "Archive type not supported",
+        FailKind::ServerFailure => "News servers did not deliver",
+        FailKind::DiskFull => "Disk full",
+        FailKind::Io => "File error on the disk",
+        FailKind::Cancelled => "Cancelled",
+        FailKind::Internal => "Internal error",
+        FailKind::InvalidNzb => "Not a usable NZB",
+        FailKind::NothingToDownload => "Nothing to download",
+        FailKind::OutputExists => "Folder already exists",
+        FailKind::WorkDirMismatch => "Work folder belongs to another job",
+        FailKind::FetchFailed => "Could not fetch the NZB",
+        FailKind::AddressRefused => "Link not allowed",
+        FailKind::NzbLost => "NZB file lost",
+        FailKind::Duplicate => "Duplicate of another job",
+        FailKind::Script => "Script failed",
+    }
+}
+
+/// Where a job came from, as a phrase.
+fn source_phrase(row: &JobRow) -> String {
+    if let Some(release) = &row.release {
+        return format!("From {}: {}", release.indexer, release.title);
+    }
+    match &row.source {
+        Source::Upload { file_name } => format!("Uploaded: {file_name}"),
+        Source::Url { url } => {
+            let host = url
+                .split_once("://")
+                .map_or(url.as_str(), |(_, rest)| rest)
+                .split(['/', '?'])
+                .next()
+                .unwrap_or_default();
+            format!("From a link to {host}")
+        }
+        Source::Local { path } => format!("From a file on the server: {}", path.display()),
+        Source::Watched { file_name } => format!("From the watched folder: {file_name}"),
+        Source::Grab { .. } => "Grabbed from an indexer".to_owned(),
+    }
+}
+
 /// One finished job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
@@ -141,6 +196,14 @@ pub struct Entry {
     /// What the job's post-processing script left: the line history shows and the end of its
     /// output. Text from a script, which the page prints escaped.
     pub script: Option<ScriptOutput>,
+    /// Why it failed, for a failed job.
+    pub kind: Option<FailKind>,
+    /// What each stage did, in order.
+    pub stages: Vec<StageEntry>,
+    /// The priority the job ran with.
+    pub priority: &'static str,
+    /// The bytes the servers sent for it.
+    pub fetched: u64,
 }
 
 impl Entry {
@@ -149,7 +212,7 @@ impl Entry {
         let Phase::Finished(outcome) = &row.phase else {
             return None;
         };
-        let (how, finished, storage, message, report) = match outcome {
+        let (how, finished, storage, message, report, kind) = match outcome {
             Outcome::Completed {
                 finished,
                 storage,
@@ -161,12 +224,14 @@ impl Entry {
                 Some(storage),
                 String::new(),
                 Some(report),
+                None,
             ),
             Outcome::Failed {
                 finished,
                 storage,
                 message,
                 report,
+                kind,
                 ..
             } => (
                 How::Failed,
@@ -174,12 +239,10 @@ impl Entry {
                 storage.as_ref(),
                 message.clone(),
                 report.as_ref(),
+                Some(*kind),
             ),
         };
-        let source = match &row.release {
-            Some(release) => format!("{}: {}", release.indexer, release.title),
-            None => row.source.line(),
-        };
+        let source = source_phrase(row);
         Some(Self {
             id: row.nzo_id.clone(),
             name: row.name.clone(),
@@ -194,6 +257,10 @@ impl Entry {
                 .map(|report| report.download_secs.saturating_add(report.postproc_secs))
                 .filter(|secs| *secs > 0),
             script: report.and_then(|report| report.script.clone()),
+            kind,
+            stages: report.map_or_else(Vec::new, |report| report.stage_log.clone()),
+            priority: priority_name(row.priority),
+            fetched: report.map_or(0, |report| report.bytes_fetched),
         })
     }
 
@@ -232,10 +299,26 @@ impl Entry {
         }
     }
 
-    pub fn storage_line(&self) -> Option<&str> {
+    /// What went wrong, in a few words, for a failed job.
+    pub fn headline(&self) -> Option<&'static str> {
+        self.kind.map(headline)
+    }
+
+    /// The folder to offer: a completed job's, and a failed job's only when the servers sent
+    /// something, so that it holds files.
+    pub fn folder(&self) -> Option<&str> {
         self.storage
             .as_deref()
-            .filter(|storage| !self.message.contains(storage))
+            .filter(|_| self.how == How::Completed || self.fetched > 0)
+    }
+
+    /// The folder as markup that may break after each `/`.
+    pub fn folder_breaks(&self) -> fmt::PathBreaks<'_> {
+        fmt::path_breaks(self.folder().unwrap_or_default())
+    }
+
+    pub fn category_label(&self) -> &str {
+        fmt::category_label(&self.category)
     }
 
     pub fn size_text(&self) -> String {
@@ -448,19 +531,20 @@ mod tests {
         assert_eq!(failed.how, How::Failed);
         assert!(failed.can_retry());
         assert!(!failed.message.is_empty());
+        assert_eq!(failed.headline(), Some("Missing articles"));
+        assert_eq!(done.headline(), None);
+        let mut nothing = failed.clone();
+        nothing.fetched = 0;
         assert_eq!(
-            failed.storage_line(),
-            Some("/data/incomplete/abc"),
-            "a message that does not say where the files are is followed by where they are"
-        );
-        let mut told = failed.clone();
-        told.message = "cannot be repaired; the partial files are in /data/incomplete/abc".into();
-        assert_eq!(
-            told.storage_line(),
+            nothing.folder(),
             None,
-            "and one that does is not repeated"
+            "a failed job that fetched nothing has no files to offer"
         );
-        assert_eq!(done.storage_line(), done.storage.as_deref());
+        let mut partial = failed.clone();
+        partial.fetched = 1;
+        assert_eq!(partial.folder(), Some("/data/incomplete/abc"));
+
+        assert_eq!(done.folder(), done.storage.as_deref());
         assert_eq!(failed.message, "15 articles are missing");
         assert_eq!(failed.look(), "failed");
         let fetch = Entry::of(&shapes::failed_fetch(4)).unwrap();

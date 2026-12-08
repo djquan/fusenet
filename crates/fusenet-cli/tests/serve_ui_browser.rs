@@ -511,7 +511,7 @@ const HISTORY_DOM: &str = "JSON.stringify({
   svgs: document.querySelectorAll('svg').length,
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload')).length,
-  foreign: Array.from(document.querySelectorAll('#history *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'CODE', 'TIME', 'BUTTON', 'P', 'B', 'DETAILS', 'SUMMARY', 'PRE'].includes(t)),
+  foreign: Array.from(document.querySelectorAll('#history *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'CODE', 'TIME', 'BUTTON', 'P', 'B', 'DETAILS', 'SUMMARY', 'PRE', 'DL', 'DT', 'DD', 'OL', 'WBR'].includes(t)),
   xss: window.__xss ?? null,
   marker: window.__marker ?? null,
 })";
@@ -766,7 +766,7 @@ async fn a_finished_jobs_script_output_is_text_in_a_row_of_the_history_page() {
 
     let facts = |id: &str| {
         format!(
-            "JSON.stringify((() => {{ const d = document.querySelector('#job-{id} details'); \
+            "JSON.stringify((() => {{ const d = document.querySelector('#job-{id} details.entry-script'); \
              return d && {{ open: d.open, summary: d.querySelector('summary').textContent, \
              log: d.querySelector('pre[data-f=script-log]').textContent, \
              shown: d.querySelector('pre').checkVisibility() }}; }})())"
@@ -808,16 +808,21 @@ async fn a_finished_jobs_script_output_is_text_in_a_row_of_the_history_page() {
 
     assert_eq!(
         browser
-            .eval(&format!("{}.querySelector('details')", row_of(&silent)))
+            .eval(&format!("{}.querySelector('details.entry-script')", row_of(&silent)))
             .await,
         Value::Null,
         "a job that ran no script has no output to show"
     );
 
-    browser.click(&format!("#job-{ran} details summary")).await;
+    browser
+        .click(&format!("#job-{ran} details.entry-panel > summary"))
+        .await;
+    browser
+        .click(&format!("#job-{ran} details.entry-script > summary"))
+        .await;
     browser
         .wait_for(
-            &format!("{}.querySelector('details').open", row_of(&ran)),
+            &format!("{}.querySelector('details.entry-script').open", row_of(&ran)),
             5,
         )
         .await;
