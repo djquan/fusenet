@@ -37,14 +37,16 @@ async fn news(faults: Faults, tls: bool) -> TestServer {
     .unwrap()
 }
 
-/// The `[[server]]` tables of a settings file for these servers, named by their position.
+/// The `[[server]]` tables of a settings file for these servers, named by their position. They
+/// are turned off: a test of one is still the operator's own, and fusenet's own probe of its
+/// servers at start leaves them alone, so what connects to them is the test's.
 fn tables(servers: &[(&str, &TestServer)]) -> String {
     servers
         .iter()
         .map(|(name, server)| {
             format!(
                 "\n[[server]]\nname = \"{name}\"\nhost = \"127.0.0.1\"\nport = {}\ntls = false\n\
-                 username = \"{USER}\"\npassword = \"{PASSWORD}\"\n",
+                 enabled = false\nusername = \"{USER}\"\npassword = \"{PASSWORD}\"\n",
                 server.addr().port()
             )
         })

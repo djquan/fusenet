@@ -372,7 +372,7 @@ async fn every_refusal_is_the_same_answer_and_neither_the_answer_nor_the_log_nam
     assert_eq!(raw_nul.text(), REFUSED, "a real NUL byte in the name");
     assert_eq!(jobs(&serve), 0, "no refusal added a job");
 
-    let good = folders.put("in/zz-canary-good.nzb", &valid);
+    let good = folders.put("in/zz-accepted.nzb", &valid);
     added(&add(&serve, &good, "").await.json());
 
     let started = Instant::now();
