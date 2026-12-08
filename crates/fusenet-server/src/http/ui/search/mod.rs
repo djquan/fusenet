@@ -30,12 +30,12 @@ mod order;
 mod sources;
 mod view;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
 use fusenet_config::Settings;
-use fusenet_newznab::category_name;
+use fusenet_newznab::{STANDARD_CATEGORIES, category_name};
 
 use super::queue::model::QueueState;
 use super::{Chrome, Visit, fmt};
@@ -48,12 +48,12 @@ use crate::indexers::classify::Why;
 use crate::indexers::health::Hold;
 use crate::release::{self, GrabError};
 use crate::store::{ReleaseMark, ReleaseRow, Standing};
-use form::{Asked, Kind, PAGE_SIZE, Typed};
+use form::{Asked, PAGE_SIZE, Typed};
 use order::{Column, WINDOW};
 use sources::{MAX_COPIES, Sources};
 use view::{
-    Choice, CopyRow, Failed, FormView, Found, Head, Mark, Note, Outcome, ResultRow, Sentence,
-    Watching,
+    CategoryGroup, CategoryOption, Choice, CopyRow, Failed, FormView, Found, Head, Into, Mark,
+    Note, Outcome, ResultRow, Sentence,
 };
 
 /// What the Search page's buttons and fragments ask.
@@ -122,28 +122,27 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
                     category: asked.category,
                     indexer: asked.indexer.map(|id| id.to_string()).unwrap_or_default(),
                     order: asked.order,
+                    read: asked.read,
                 },
                 found,
             )
         }
     };
-    let holds = holds(visit).await;
+    let known = known(visit).await;
+    let into = into_choices(settings);
     let form = form_view(
         settings,
         typed,
         matches!(outcome, Outcome::Blank) && closed.is_none(),
-        &holds,
+        &known,
         closed,
     );
-    let grab_into = grab_into(settings);
-    let watching = watching(settings);
     reply::html(
         StatusCode::OK,
         crate::http::pages::render(&view::Page {
             chrome,
             form: &form,
-            grab_into: &grab_into,
-            watching: &watching,
+            into: &into,
             outcome: &outcome,
         }),
     )
@@ -164,15 +163,98 @@ fn closed(settings: &Settings) -> Option<Sentence> {
     }
 }
 
-/// Which indexers are held now, and why, for the labels of the indexer filter.
-async fn holds(visit: &Visit) -> HashMap<u16, Hold> {
-    visit
-        .app
-        .indexers()
-        .overview(&visit.snap)
-        .await
-        .into_iter()
-        .filter_map(|overview| overview.hold.map(|hold| (overview.id, hold)))
+/// What the indexers are known to be: which are held and why, and the categories their caps list.
+struct Known {
+    holds: HashMap<u16, Hold>,
+    /// Every category some indexer lists, by number: the name, where it is not a standard one.
+    categories: BTreeMap<u32, String>,
+}
+
+async fn known(visit: &Visit) -> Known {
+    let mut known = Known {
+        holds: HashMap::new(),
+        categories: BTreeMap::new(),
+    };
+    for overview in visit.app.indexers().overview(&visit.snap).await {
+        if let Some(hold) = overview.hold {
+            known.holds.insert(overview.id, hold);
+        }
+        let Some(caps) = &overview.caps else {
+            continue;
+        };
+        for category in &caps.categories {
+            known
+                .categories
+                .entry(category.id)
+                .or_insert_with(|| category.name.clone());
+            for sub in &category.subcategories {
+                known
+                    .categories
+                    .entry(sub.id)
+                    .or_insert_with(|| sub.name.clone());
+            }
+        }
+    }
+    known
+}
+
+/// The groups of the category list, in the order a person looks for them. What a group offers
+/// is what the indexers' caps list when they are known, else the standard tree.
+fn category_groups(chosen: &str, known: &Known) -> Vec<CategoryGroup> {
+    const GROUPS: [(&str, &[u32]); 6] = [
+        ("TV", &[5000]),
+        ("Movies", &[2000]),
+        ("Music", &[3000]),
+        ("Books", &[7000]),
+        ("XXX", &[6000]),
+        ("Other", &[8000, 1000, 4000, 0]),
+    ];
+    let name = |id: u32| -> String {
+        let text = category_name(id).map_or_else(
+            || {
+                known
+                    .categories
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| id.to_string())
+            },
+            str::to_owned,
+        );
+        match text.strip_prefix("Audio") {
+            Some(rest) => format!("Music{rest}"),
+            None => text,
+        }
+    };
+    GROUPS
+        .iter()
+        .map(|(label, parents)| {
+            let mut options = Vec::new();
+            for parent in *parents {
+                let subs: Vec<u32> = STANDARD_CATEGORIES
+                    .iter()
+                    .find(|top| top.id == *parent)
+                    .map(|top| top.subcategories.iter().map(|sub| sub.id).collect())
+                    .unwrap_or_default();
+                let listed =
+                    |id: &u32| known.categories.is_empty() || known.categories.contains_key(id);
+                if *parent != 0 {
+                    options.push(*parent);
+                }
+                options.extend(subs.into_iter().filter(listed));
+            }
+            CategoryGroup {
+                label,
+                options: options
+                    .into_iter()
+                    .map(|id| CategoryOption {
+                        value: id.to_string(),
+                        label: name(id),
+                        selected: id.to_string() == chosen,
+                        tv: id / 1000 == 5,
+                    })
+                    .collect(),
+            }
+        })
         .collect()
 }
 
@@ -181,8 +263,6 @@ fn choice(value: &str, label: &str, selected: bool) -> Choice {
         value: value.to_owned(),
         label: label.to_owned(),
         selected,
-        hidden: false,
-        types: String::new(),
     }
 }
 
@@ -190,29 +270,26 @@ fn form_view(
     settings: &Settings,
     typed: Typed,
     autofocus: bool,
-    holds: &HashMap<u16, Hold>,
+    known: &Known,
     closed: Option<Sentence>,
 ) -> FormView {
-    let kind = typed.kind.unwrap_or(Kind::Any);
-    let mut categories = vec![choice("", "Any category", typed.category.is_empty())];
-    categories.extend(
-        settings
-            .categories
+    let typed_category_empty = typed.category.is_empty();
+    let groups = category_groups(&typed.category, known);
+    let named = (!typed.category.is_empty()
+        && form::number(&typed.category).is_none()
+        && !groups
             .iter()
-            .filter(|category| !category.newznab.is_empty())
-            .map(|category| {
-                let selected = category.name == typed.category;
-                Choice {
-                    hidden: !selected && !kind.covers(category),
-                    types: Kind::named_for(category),
-                    ..choice(&category.name, &category.name, selected)
-                }
-            }),
-    );
+            .any(|group| group.options.iter().any(|option| option.selected)))
+    .then(|| CategoryOption {
+        value: typed.category.clone(),
+        label: typed.category.clone(),
+        selected: true,
+        tv: false,
+    });
     let mut indexers = vec![choice("", "Every indexer", typed.indexer.is_empty())];
     indexers.extend(settings.indexers.iter().map(|indexer| {
         let id = indexer.id.get().to_string();
-        let label = match (indexer.enabled, holds.get(&indexer.id.get())) {
+        let label = match (indexer.enabled, known.holds.get(&indexer.id.get())) {
             (false, _) => format!("{} (off)", indexer.name),
             (true, Some(Hold::Auth)) => format!("{} (key refused)", indexer.name),
             (true, Some(_)) => format!("{} (paused)", indexer.name),
@@ -229,44 +306,41 @@ fn form_view(
             typed.order.dir.value().to_owned(),
         )
     };
-    let set = filters_set(&typed, kind, settings);
+    let set = filters_set(&typed, &groups, settings);
     FormView {
         set,
+        read: typed.read,
         text: typed.text,
         sort,
         order,
         season: typed.season,
         episode: typed.episode,
-        kinds: Kind::ALL
-            .iter()
-            .map(|one| choice(one.value(), one.label(), *one == kind))
-            .collect(),
-        categories,
+        anything: typed_category_empty,
+        groups,
+        named,
         indexers,
-        tv: kind == Kind::Tv,
         closed,
         autofocus,
-        asks: settings
-            .indexers
-            .iter()
-            .filter(|indexer| indexer.enabled)
-            .count(),
+        asks: enabled(settings),
     }
 }
 
-/// What is picked besides the words, as the summary of the filters says it: `TV · S1E3 · tv`.
-fn filters_set(typed: &Typed, kind: Kind, settings: &Settings) -> String {
+/// What is picked besides the words, as the summary of the filters says it: `TV · S1E3`.
+fn filters_set(typed: &Typed, groups: &[CategoryGroup], settings: &Settings) -> String {
     let mut parts: Vec<String> = Vec::new();
-    if kind != Kind::Any {
-        parts.push(kind.label().to_owned());
+    if let Some(chosen) = groups
+        .iter()
+        .flat_map(|group| &group.options)
+        .find(|option| option.selected)
+    {
+        parts.push(chosen.label.clone());
+    } else if !typed.category.is_empty() {
+        parts.push(typed.category.clone());
     }
     match (typed.season.is_empty(), typed.episode.is_empty()) {
         (false, false) => parts.push(format!("S{}E{}", typed.season, typed.episode)),
         (false, true) => parts.push(format!("S{}", typed.season)),
         _ => {}
-    }
-    if !typed.category.is_empty() {
-        parts.push(typed.category.clone());
     }
     if let Some(indexer) = settings
         .indexers
@@ -278,34 +352,21 @@ fn filters_set(typed: &Typed, kind: Kind, settings: &Settings) -> String {
     parts.join(" · ")
 }
 
-/// The choices of the category a grab goes in: the release's own pick, which is the default,
-/// then each category, `*` last as the default category.
-fn grab_into(settings: &Settings) -> Vec<Choice> {
-    let mut choices = vec![choice("", "Automatic (from the release)", true)];
-    choices.extend(
-        settings
-            .categories
-            .iter()
-            .filter(|category| category.name != "*")
-            .map(|category| choice(&category.name, &category.name, false)),
-    );
-    choices.push(choice("*", fmt::category_label("*"), false));
-    choices
-}
-
-/// What each connected app does with a grab into the category it watches.
-fn watching(settings: &Settings) -> Vec<Watching> {
+/// Where a row's menu offers to put a grab: each category, and the default last.
+fn into_choices(settings: &Settings) -> Vec<Into> {
+    let query = |name: &str| serde_urlencoded::to_string([("category", name)]).unwrap_or_default();
     settings
-        .apps
+        .categories
         .iter()
-        .map(|app| Watching {
-            app: app.name.clone(),
-            text: format!(
-                "{name} watches {category}: a grab into {category} shows up in {name}.",
-                name = app.name,
-                category = fmt::category_label(&app.category)
-            ),
+        .filter(|category| category.name != "*")
+        .map(|category| Into {
+            label: category.name.clone(),
+            query: query(&category.name),
         })
+        .chain(std::iter::once(Into {
+            label: fmt::category_label("*").to_owned(),
+            query: query("*"),
+        }))
         .collect()
 }
 
@@ -370,11 +431,6 @@ async fn search(visit: &Visit, asked: &Asked) -> Found {
     let rows = rows_of(visit, page, now).await;
     let shown = u32::try_from(rows.len()).unwrap_or(u32::MAX);
     let next_at = from.saturating_add(shown);
-    let grabs_note = if rows.iter().any(|row| !row.sources.is_empty()) {
-        "Grabs is what each indexer reports. A release that several indexers list shows the sum of its sources.".to_owned()
-    } else {
-        String::new()
-    };
     Found {
         count: count_text(from, shown, total),
         empty: empty_text(settings, asked, broken.len(), asked_of),
@@ -384,7 +440,6 @@ async fn search(visit: &Visit, asked: &Asked) -> Found {
         next_label: format!("Next {}", total.saturating_sub(next_at).min(PAGE_SIZE)),
         heads: heads(asked),
         sort_note,
-        grabs_note,
         rows,
         failed,
     }
@@ -763,8 +818,10 @@ async fn state_of(visit: &Visit, sources: &Sources) -> Result<String, Response<B
     Ok(view::state(
         &visit.base,
         row.id,
+        &row.title,
         &sources.others_text(),
         &mark,
+        &into_choices(&visit.snap.settings),
     ))
 }
 
@@ -794,6 +851,11 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
         Err(text) => return refuse(StatusCode::BAD_REQUEST, text),
     };
     let chosen = crate::http::ctx::field(fields, "category").trim();
+    let chosen = if chosen.is_empty() {
+        visit.params.get("category").map_or("", str::trim)
+    } else {
+        chosen
+    };
     let settings = &visit.snap.settings;
     let category = (!chosen.is_empty()).then_some(chosen);
     if let Some(name) = category

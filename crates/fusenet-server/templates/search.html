@@ -5,36 +5,34 @@
 <h1>Search</h1>
 <form id="search-form" class="search" method="get" action="{{ chrome.base }}/search" data-indexers="{{ form.asks }}">
 <fieldset class="search-set"{% if form.closed.is_some() %} disabled{% endif %}>
-<div class="search-main">
+{% if !form.sort.is_empty() %}<input type="hidden" name="sort" value="{{ form.sort }}"><input type="hidden" name="order" value="{{ form.order }}">
+{% endif %}<div class="search-row">
 <label class="sr-only" for="search-q">What to look for</label>
 <input id="search-q" type="search" name="q" value="{{ form.text }}" placeholder="A title, a show or an artist" autocomplete="off"{% if form.autofocus %} autofocus{% endif %}>
-<button class="btn btn--primary" type="submit" data-busy="Searching…">Search</button>
-</div>
-{% if !form.sort.is_empty() %}<input type="hidden" name="sort" value="{{ form.sort }}"><input type="hidden" name="order" value="{{ form.order }}">
-{% endif %}
 <details class="search-filters" open>
 <summary>Filters{% if !form.set.is_empty() %}: {{ form.set }}{% endif %}</summary>
 <div class="search-options">
-<div class="field"><label for="search-type">Type</label>
-<select id="search-type" name="type">{% for kind in form.kinds %}<option value="{{ kind.value }}"{% if kind.selected %} selected{% endif %}>{{ kind.label }}</option>{% endfor %}</select></div>
-<div class="field field--short" id="search-season-field" data-tv-only{% if !form.tv %} hidden{% endif %}><label for="search-season">Season</label>
-<input id="search-season" type="text" name="season" value="{{ form.season }}" inputmode="numeric"></div>
-<div class="field field--short" id="search-ep-field" data-tv-only{% if !form.tv %} hidden{% endif %}><label for="search-ep">Episode</label>
-<input id="search-ep" type="text" name="ep" value="{{ form.episode }}" inputmode="numeric"></div>
 <div class="field"><label for="search-cat">Category</label>
-<select id="search-cat" name="cat">{% for choice in form.categories %}<option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}{% if choice.hidden %} hidden disabled{% endif %}{% if !choice.types.is_empty() %} data-types="{{ choice.types }}"{% endif %}>{{ choice.label }}</option>{% endfor %}</select></div>
+<select id="search-cat" name="cat"><option value=""{% if form.anything %} selected{% endif %}>Anything</option>{% for group in form.groups %}<optgroup label="{{ group.label }}">{% for option in group.options %}<option value="{{ option.value }}"{% if option.selected %} selected{% endif %}{% if option.tv %} data-tv{% endif %}>{{ option.label }}</option>{% endfor %}</optgroup>{% endfor %}{% if let Some(named) = form.named %}<option value="{{ named.value }}" selected>{{ named.label }}</option>{% endif %}</select></div>
+<div class="field field--short tv-only"><label for="search-season">Season</label>
+<input id="search-season" type="text" name="season" value="{{ form.season }}" inputmode="numeric"></div>
+<div class="field field--short tv-only"><label for="search-ep">Episode</label>
+<input id="search-ep" type="text" name="ep" value="{{ form.episode }}" inputmode="numeric"></div>
 <div class="field"><label for="search-indexer">Indexer</label>
 <select id="search-indexer" name="indexer">{% for choice in form.indexers %}<option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}</select></div>
 </div>
 </details>
+<button class="btn btn--primary" type="submit" data-busy="Searching…">Search</button>
+</div>
 </fieldset>
 </form>
-{% if let Some(closed) = form.closed %}<p class="empty" data-f="closed">{{ closed.before }}<a href="{{ chrome.base }}/indexers">{{ closed.link }}</a>{{ closed.after }}</p>
+{% if let Some(read) = form.read %}<p class="search-read" data-f="read">{{ read }}</p>
+{% endif %}{% if let Some(closed) = form.closed %}<p class="empty" data-f="closed">{{ closed.before }}<a href="{{ chrome.base }}/indexers">{{ closed.link }}</a>{{ closed.after }}</p>
 {% endif %}<p id="search-status" class="search-status" role="status" hidden></p>
 <div id="search-results">
 {% match outcome %}
 {% when Outcome::Blank %}
-{% if form.closed.is_none() %}<p class="empty">Search every indexer at once. Leave the text empty to list the newest releases.</p>{% endif %}
+{% if form.closed.is_none() %}<p class="empty">Search all your indexers. Leave the box empty for the newest releases.</p>{% endif %}
 {% when Outcome::Problem with (problem) %}
 <p class="alert" role="alert" data-f="problem">{{ problem }}</p>
 {% when Outcome::Found with (found) %}
@@ -46,11 +44,8 @@
 {% endif %}{% if found.rows.is_empty() %}<p class="empty" data-f="empty">{{ found.empty.before }}{% if !found.empty.link.is_empty() %}<a href="{{ chrome.base }}/indexers">{{ found.empty.link }}</a>{{ found.empty.after }}{% endif %}</p>
 {% else %}<div class="result-bar">
 <nav class="pages pages--top" aria-label="Pages of results">{% if let Some(prev) = found.prev %}<a class="page-prev" href="{{ chrome.base }}/search?{{ prev }}">{{ found.prev_label }}</a>{% endif %}<span class="result-count" data-f="count">{{ found.count }}</span>{% if let Some(next) = found.next %}<a class="page-next" href="{{ chrome.base }}/search?{{ next }}">{{ found.next_label }}</a>{% endif %}</nav>
-<div class="grab-into field"><label for="grab-into">Grab into</label>
-<select id="grab-into" name="category">{% for choice in grab_into %}<option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}</select></div>
 </div>
-{% if !watching.is_empty() %}<ul class="category-note hint">{% for app in watching %}<li data-app="{{ app.app }}">{{ app.text }}</li>{% endfor %}</ul>
-{% endif %}{% if !found.sort_note.is_empty() %}<p class="result-note" data-f="sort-note">{{ found.sort_note }}</p>
+{% if !found.sort_note.is_empty() %}<p class="result-note" data-f="sort-note">{{ found.sort_note }}</p>
 {% endif %}<div class="result-filter field"><label for="results-filter">Filter these results</label><input id="results-filter" type="search" autocomplete="off" placeholder="Words of the title"><span id="results-filter-count" class="hint" role="status"></span></div>
 <table id="results" class="releases">
 <thead><tr>{% for head in found.heads %}<th scope="col" class="col-{{ head.key }}"{% if !head.aria.is_empty() %} aria-sort="{{ head.aria }}"{% endif %}>{% if let Some(link) = head.link %}<a href="{{ chrome.base }}/search?{{ link }}" data-sort="{{ head.key }}">{{ head.label }}</a>{% else %}{{ head.label }}{% endif %}</th>{% endfor %}</tr></thead>
@@ -61,15 +56,14 @@
 <td class="col-indexer" data-label="Indexer" title="{{ row.indexer }}"><span data-f="indexer">{{ row.indexer }}</span></td>
 <td class="col-age" data-label="Age"><span data-f="age">{{ row.age }}</span></td>
 <td class="col-size" data-label="Size"><span data-f="size">{{ row.size }}</span></td>
-<td class="col-grabs" data-label="Grabs"><span data-f="grabs">{{ row.grabs }}</span></td>
+<td class="col-grabs" data-label="Grabs"{% if !row.sources.is_empty() %} title="The sum of what each source reports"{% endif %}><span data-f="grabs">{{ row.grabs }}</span></td>
 <td class="col-category" data-label="Category" title="{{ row.category }}"><span data-f="category">{{ row.category }}</span></td>
-<td class="col-lands" data-label="Goes in" title="{{ row.lands }}"><b data-f="lands">{{ row.lands }}</b></td>
-<td class="col-state">{% call s::state(chrome.base, row.id, row.others, row.mark) %}{% endcall %}</td>
+<td class="col-lands" data-label="Goes in"><b id="lands-{{ row.id }}" data-f="lands">{{ row.lands }}</b></td>
+<td class="col-state">{% call s::state(chrome.base, row.id, row.title, row.others, row.mark, into) %}{% endcall %}</td>
 </tr>
 {% endfor %}</tbody>
 </table>
-{% if !found.grabs_note.is_empty() %}<p class="result-note" data-f="grabs-note">{{ found.grabs_note }}</p>
-{% endif %}<nav class="pages" aria-label="Pages of results">{% if let Some(prev) = found.prev %}<a class="page-prev" href="{{ chrome.base }}/search?{{ prev }}">{{ found.prev_label }}</a>{% endif %}<span class="result-count">{{ found.count }}</span>{% if let Some(next) = found.next %}<a class="page-next" href="{{ chrome.base }}/search?{{ next }}">{{ found.next_label }}</a>{% endif %}</nav>
+<nav class="pages" aria-label="Pages of results">{% if let Some(prev) = found.prev %}<a class="page-prev" href="{{ chrome.base }}/search?{{ prev }}">{{ found.prev_label }}</a>{% endif %}<span class="result-count">{{ found.count }}</span>{% if let Some(next) = found.next %}<a class="page-next" href="{{ chrome.base }}/search?{{ next }}">{{ found.next_label }}</a>{% endif %}</nav>
 {% endif %}
 {% endmatch %}
 </div>

@@ -5,7 +5,7 @@
     is the rows of the release's other copies (`15,19`), in the order a grab tries them: the
     links of a release that has several sources name them, because a request cannot ask the
     search again. -#}
-{%- macro state(base, id, others, mark) -%}
+{%- macro state(base, id, title, others, mark, into) -%}
 <div class="result-state" id="state-{{ id }}"{% if mark.poll %} hx-get="{{ base }}/search/state/{{ id }}{% if !others.is_empty() %}?others={{ others }}{% endif %}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
 {%- if !mark.label.is_empty() -%}
 <span class="result-job">
@@ -17,10 +17,18 @@
 {%- endif -%}
 {%- if !mark.via.is_empty() -%}<span class="result-via" data-f="via">{{ mark.via }}</span>{%- endif -%}
 {%- if mark.offer -%}
-<button class="btn{% if mark.label.is_empty() %} btn--primary{% endif %}" type="button" data-grab hx-post="{{ base }}/search/grab/{{ id }}{% if !others.is_empty() %}?others={{ others }}{% endif %}" hx-include="#grab-into" hx-target="closest .result-state" hx-swap="outerHTML">{% if mark.label.is_empty() %}Grab{% else %}Grab again{% endif %}</button>
+<span class="grab-split"><button class="btn{% if mark.label.is_empty() %} btn--primary{% endif %}" type="button" data-grab aria-label="{% if mark.label.is_empty() %}Grab{% else %}Grab again{% endif %} {{ title }}" hx-post="{{ base }}/search/grab/{{ id }}{% if !others.is_empty() %}?others={{ others }}{% endif %}" hx-target="closest .result-state" hx-swap="outerHTML">{% if mark.label.is_empty() %}Grab{% else %}Grab again{% endif %}</button>
+{%- if !into.is_empty() -%}
+<details class="menu grab-menu"><summary class="btn" aria-label="Grab {{ title }} into another category">▾</summary>
+<div class="menu-items" role="group" aria-label="Grab into"><p class="menu-title">Grab into</p>
+{%- for choice in into -%}
+<button class="btn btn--quiet" type="button" data-grab-into hx-post="{{ base }}/search/grab/{{ id }}?{% if !others.is_empty() %}others={{ others }}&#38;{% endif %}{{ choice.query }}" hx-target="closest .result-state" hx-swap="outerHTML">{{ choice.label }}</button>
+{%- endfor -%}
+</div></details>
+{%- endif -%}</span>
 {%- endif -%}
 {%- if mark.again -%}
-<button class="btn btn--quiet" type="button" data-regrab hx-post="{{ base }}/search/grab/{{ id }}{% if !others.is_empty() %}?others={{ others }}{% endif %}" hx-include="#grab-into" hx-target="closest .result-state" hx-swap="outerHTML">Grab again</button>
+<button class="btn btn--quiet" type="button" data-regrab aria-label="Grab {{ title }} again" hx-post="{{ base }}/search/grab/{{ id }}{% if !others.is_empty() %}?others={{ others }}{% endif %}" hx-target="closest .result-state" hx-swap="outerHTML">Grab again</button>
 {%- endif -%}
 </div>
 {%- endmacro -%}
@@ -33,10 +41,10 @@
 <details class="result-sources">
 <summary><span class="sources-badge" data-f="sources">{{ row.sources }}</span><span class="sources-names" data-f="source-names">{{ row.source_names }}</span></summary>
 <table class="copies">
-<caption>Grab tries these in order, top first.</caption>
+<caption class="sr-only">Sources, in the order a grab tries them</caption>
 <thead><tr><th scope="col">Source</th><th scope="col">Age</th><th scope="col">Size</th><th scope="col">Grabs</th><th scope="col"><span class="sr-only">Grab this copy</span></th></tr></thead>
 <tbody>
-{% for copy in row.copies %}<tr class="copy" data-copy="{{ copy.id }}"><td data-f="copy-indexer">{{ copy.indexer }}</td><td data-f="copy-age">{{ copy.age }}</td><td data-f="copy-size">{{ copy.size }}</td><td data-f="copy-grabs">{{ copy.grabs }}</td><td class="copy-act">{% if row.mark.offer %}<button class="btn" type="button" data-copy-grab hx-post="{{ base }}/search/grab/{{ row.id }}?others={{ row.others }}&#38;only={{ copy.id }}" hx-include="#grab-into" hx-target="#state-{{ row.id }}" hx-swap="outerHTML">Grab</button>{% endif %}</td></tr>
+{% for copy in row.copies %}<tr class="copy" data-copy="{{ copy.id }}"><td data-f="copy-indexer">{{ copy.indexer }}</td><td data-f="copy-age">{{ copy.age }}</td><td data-f="copy-size">{{ copy.size }}</td><td data-f="copy-grabs">{{ copy.grabs }}</td><td class="copy-act">{% if row.mark.offer %}<button class="btn" type="button" data-copy-grab aria-label="Grab {{ row.title }} from {{ copy.indexer }}" hx-post="{{ base }}/search/grab/{{ row.id }}?others={{ row.others }}&#38;only={{ copy.id }}" hx-target="#state-{{ row.id }}" hx-swap="outerHTML">Grab</button>{% endif %}</td></tr>
 {% endfor %}</tbody>
 </table>
 </details>

@@ -427,42 +427,30 @@
     }, 30000);
   }
 
-  // The Search form. The type picks what the form offers: Season and Episode are for a TV search,
-  // and the categories are those of the type. A search that waits for its indexers says so.
+  // The Search form. On a phone the filters are behind a disclosure; on a desktop they are all
+  // there. A Season and Episode that the category hides are not sent, and a search that waits for
+  // its indexers says so.
   const searchForm = document.getElementById('search-form');
   if (searchForm) {
-    const type = document.getElementById('search-type');
-    const category = document.getElementById('search-cat');
     const indexer = document.getElementById('search-indexer');
     const status = document.getElementById('search-status');
-    const followType = (changed) => {
-      const kind = type.value;
-      const kept = changed ? null : category.selectedOptions[0];
-      for (const field of searchForm.querySelectorAll('[data-tv-only]')) {
-        field.hidden = kind !== 'tv';
-        for (const input of field.querySelectorAll('input')) input.disabled = kind !== 'tv';
-      }
-      for (const option of category.options) {
-        const fits = kind === 'search' || option.value === '' || option === kept || option.dataset.types.split(' ').includes(kind);
-        option.hidden = !fits;
-        option.disabled = !fits;
-      }
-      if (category.selectedOptions[0]?.disabled) category.value = '';
-    };
-    type.addEventListener('change', () => followType(true));
-    followType(false);
-    // On a phone the filters are behind a disclosure; on a desktop they are all there.
     const filters = searchForm.querySelector('details.search-filters');
     const phone = matchMedia('(max-width: 47.5rem)');
     const fit = () => { filters.open = !phone.matches; };
     phone.addEventListener('change', fit);
     fit();
     searchForm.addEventListener('submit', () => {
+      for (const field of searchForm.querySelectorAll('.tv-only input')) {
+        if (!field.checkVisibility()) field.disabled = true;
+      }
       const one = indexer.value ? indexer.selectedOptions[0].textContent.replace(/ \([^)]*\)$/, '') : '';
       const count = Number(searchForm.dataset.indexers);
       status.textContent = `Searching ${one || `${count} ${count === 1 ? 'indexer' : 'indexers'}`}…`;
       status.hidden = false;
       document.getElementById('search-results')?.setAttribute('aria-busy', 'true');
+    });
+    window.addEventListener('pageshow', () => {
+      for (const field of searchForm.querySelectorAll('.tv-only input')) field.disabled = false;
     });
   }
 
@@ -480,19 +468,6 @@
         if (!row.hidden) shown += 1;
       }
       counted.textContent = words.length ? `${shown} of ${rows.length} shown` : '';
-    });
-  }
-
-  // The category a grab goes in: when one is picked, every row's Goes in says it, and Automatic
-  // puts back what each release's own category says.
-  const grabInto = document.getElementById('grab-into');
-  if (grabInto) {
-    grabInto.addEventListener('change', () => {
-      const picked = grabInto.value;
-      for (const cell of document.querySelectorAll('#results [data-f="lands"]')) {
-        cell.dataset.own ??= cell.textContent;
-        cell.textContent = picked === '' ? cell.dataset.own : (picked === '*' ? 'Default' : picked);
-      }
     });
   }
 

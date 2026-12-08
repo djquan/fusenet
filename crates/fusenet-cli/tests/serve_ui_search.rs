@@ -766,7 +766,7 @@ async fn hostile_titles_and_comments_are_text_and_no_link_carries_an_indexer_key
     assert!(
         rows.iter()
             .filter(|row| row.indexer == "Fake 2")
-            .all(|row| !row.html.contains("details")),
+            .all(|row| !row.html.contains("result-info")),
         "a comments link that carried the key is dropped, not shown with the key hidden"
     );
 }
@@ -1364,7 +1364,9 @@ async fn season_and_episode_are_read_from_the_text_when_the_fields_are_empty_and
     // Fields that are filled win, and a category that is not TV reads nothing.
     let html = page(&fleet, &visit, "q=Alpha+S01E02&season=1&ep=4").await;
     assert!(!html.contains("data-f=\"read\""), "{html}");
-    assert!(results(&html)[0].title.contains("S01E04"));
+    let seen = fleet.searches(1).last().cloned().unwrap();
+    assert_eq!(seen.param("q").as_deref(), Some("Alpha S01E02"));
+    assert_eq!(seen.param("ep").as_deref(), Some("4"));
     let html = page(&fleet, &visit, "q=Alpha+S01E02&cat=2000").await;
     assert!(!html.contains("data-f=\"read\""), "{html}");
     let seen = fleet.searches(1).last().cloned().unwrap();

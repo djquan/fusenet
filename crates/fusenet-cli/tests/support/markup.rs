@@ -115,7 +115,9 @@ pub fn results(page: &str) -> Vec<Result> {
                 .unwrap()
                 .parse()
                 .unwrap();
-            let (before, sources) = html.split_once("<details").unwrap_or((&html, ""));
+            let (before, sources) = html
+                .split_once("<details class=\"result-sources\"")
+                .unwrap_or((&html, ""));
             let after = sources
                 .split_once("</details>")
                 .map_or("", |(_, after)| after);

@@ -636,39 +636,82 @@ textarea:focus-visible {
   padding-left: 1.2rem;
 }
 
-.search-filters > summary {
-  display: none;
-}
-
-.search-main {
+.search-row {
   display: flex;
+  flex-wrap: wrap;
   gap: 0.5rem;
-  max-width: 44rem;
+  align-items: flex-end;
 }
 
-.search-main input {
-  flex: 1 1 auto;
+.search-row > input[type="search"] {
+  flex: 1 1 18rem;
   min-width: 0;
   padding-block: 0.6rem;
   font-size: 1.0625rem;
 }
 
+.search-row > .btn {
+  padding-block: 0.6rem;
+}
+
+.search-filters {
+  flex: 0 0 auto;
+}
+
 .search-options {
   display: flex;
-  flex-wrap: wrap;
-  gap: 0.6rem 1rem;
-  margin: 0.85rem 0 0;
+  gap: 0.5rem;
 }
 
 .search-options .field {
-  flex: 0 1 11rem;
+  flex: 0 1 12rem;
 }
 
 .search-options .field--short {
   flex-basis: 5.5rem;
 }
 
-.search-options [hidden] {
+.search-row:not(:has(#search-cat option[data-tv]:checked)) .tv-only {
+  display: none;
+}
+
+.search-read {
+  margin: 0.5rem 0 0;
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+}
+
+.result-bar {
+  margin: 1rem 0 0.4rem;
+}
+
+.grab-split {
+  display: inline-flex;
+  align-items: stretch;
+}
+
+.grab-split > .btn {
+  border-top-right-radius: 0;
+  border-bottom-right-radius: 0;
+}
+
+.grab-menu > summary {
+  display: flex;
+  align-items: center;
+  height: 100%;
+  padding-inline: 0.5rem;
+  border-top-left-radius: 0;
+  border-bottom-left-radius: 0;
+  border-left: 0;
+}
+
+.grab-menu .menu-items {
+  right: 0;
+  min-width: 10rem;
+  text-align: left;
+}
+
+.search-filters > summary {
   display: none;
 }
 
@@ -679,36 +722,6 @@ textarea:focus-visible {
 
 #search-results[aria-busy="true"] {
   opacity: 0.45;
-}
-
-.result-bar {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.4rem 1.5rem;
-  align-items: center;
-  justify-content: space-between;
-  margin: 1rem 0 0.4rem;
-}
-
-.result-bar .result-count {
-  margin: 0;
-}
-
-.grab-into {
-  flex-direction: row;
-  align-items: center;
-  gap: 0.6rem;
-  max-width: none;
-}
-
-.grab-into label {
-  white-space: nowrap;
-}
-
-.category-note {
-  margin: 0 0 0.6rem;
-  padding: 0;
-  list-style: none;
 }
 
 .result-count {
@@ -1186,10 +1199,6 @@ a.chip:hover {
 }
 
 @media (max-width: 47.5rem) {
-  .search-main input {
-    font-size: 1rem;
-  }
-
   .search-filters {
     margin-top: 0.6rem;
   }
@@ -1220,8 +1229,17 @@ a.chip:hover {
     display: none;
   }
 
-  .search-options .field {
-    flex: 1 1 9rem;
+  .search-row > input[type="search"] {
+    font-size: 1rem;
+  }
+
+  .search-filters {
+    order: 3;
+    flex: 1 1 100%;
+  }
+
+  .search-options {
+    flex-wrap: wrap;
   }
 
   .releases,

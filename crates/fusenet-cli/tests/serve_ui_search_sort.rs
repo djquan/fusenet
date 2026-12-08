@@ -334,7 +334,6 @@ async fn each_header_links_to_its_sort_the_one_in_use_links_to_the_reverse_and_s
     );
     let mark = |column: &str, sort: &str, order: &str| {
         pairs(&[
-            ("type", "search"),
             ("q", ""),
             ("cat", ""),
             ("indexer", "2"),
@@ -391,7 +390,7 @@ async fn a_header_link_starts_again_at_the_first_page_and_keeps_the_whole_search
     .await;
     let query = head(&html, "title").query;
     assert_eq!(query.get("q").map(String::as_str), Some("Alpha"));
-    assert_eq!(query.get("type").map(String::as_str), Some("tv"));
+    assert_eq!(query.get("cat").map(String::as_str), Some("5000"));
     assert_eq!(query.get("season").map(String::as_str), Some("1"));
     assert_eq!(query.get("indexer").map(String::as_str), Some("1"));
     assert_eq!(query.get("sort").map(String::as_str), Some("title"));
@@ -694,11 +693,11 @@ async fn a_release_several_indexers_list_shows_the_grabs_of_all_its_sources_adde
         shown[0].indexer, "Fake 2",
         "the row is still the best copy's"
     );
-    let note = field(&html, "grabs-note");
     assert!(
-        note.contains("adds up") || note.contains("sum"),
-        "the page says which grabs it shows: {note:?}"
+        html.contains("title=\"The sum of what each source reports\""),
+        "the cell of a release with sources says what it adds up"
     );
+    assert!(!html.contains("grabs-note"), "no paragraph about it");
     let copies: Vec<String> = html
         .split("data-f=\"copy-grabs\">")
         .skip(1)

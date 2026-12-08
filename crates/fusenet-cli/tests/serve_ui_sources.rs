@@ -194,7 +194,9 @@ mod page {
         }
         for row in rows.iter().filter(|row| row.title.starts_with("Beta")) {
             assert_eq!(row.sources, "", "a release with one source has no badge");
-            assert!(row.copies.is_empty() && !row.html.contains("<details"));
+            assert!(
+                row.copies.is_empty() && !row.html.contains("<details class=\"result-sources\"")
+            );
             assert_eq!(row.indexer, "Fake 4");
         }
     }

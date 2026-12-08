@@ -592,10 +592,12 @@ async fn no_indexer_or_category_cell_is_more_than_one_line_at_1280_and_2000_pixe
                 cell["wrap"], "nowrap",
                 "{width}: a name is cut with an ellipsis, never broken: {cell}"
             );
-            assert_eq!(
-                cell["title"], cell["text"],
-                "{width}: the cell holds its whole text in its title: {cell}"
-            );
+            if cell["f"] != "lands" {
+                assert_eq!(
+                    cell["title"], cell["text"],
+                    "{width}: the cell holds its whole text in its title: {cell}"
+                );
+            }
         }
         browser.assert_clean(&format!("{width}: one line")).await;
     }
@@ -613,9 +615,7 @@ async fn on_a_phone_the_filters_are_behind_a_disclosure_that_says_what_is_set() 
         .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
         .await;
     browser
-        .goto(&format!(
-            "{url}/search?type=tv&q=Expanse&season=1&ep=3&cat=tv"
-        ))
+        .goto(&format!("{url}/search?cat=5000&q=Expanse&season=1&ep=3"))
         .await;
     browser
         .wait_for("document.querySelector('#results') !== null", 30)
@@ -662,7 +662,7 @@ async fn on_a_phone_the_filters_are_behind_a_disclosure_that_says_what_is_set() 
         .call(json!({"cmd": "viewport", "width": 1280, "height": 900, "mobile": false}))
         .await;
     browser
-        .goto(&format!("{url}/search?type=tv&q=Expanse"))
+        .goto(&format!("{url}/search?cat=5000&q=Expanse"))
         .await;
     assert_eq!(
         browser

@@ -134,17 +134,33 @@ pub struct Choice {
     pub value: String,
     pub label: String,
     pub selected: bool,
-    /// Left out of the list: a category that is not of the type picked.
-    pub hidden: bool,
-    /// The kinds a category belongs to (`tv movie`), for the script that follows the type.
-    pub types: String,
 }
 
-/// What an app that watches a category says to a grab into it.
+/// One entry of the category list.
 #[derive(Debug, Clone)]
-pub struct Watching {
-    pub app: String,
-    pub text: String,
+pub struct CategoryOption {
+    /// The Newznab number, or the name of one of the settings' categories for an old link.
+    pub value: String,
+    pub label: String,
+    pub selected: bool,
+    /// Whether picking it makes the search a TV search, which has a season and an episode.
+    pub tv: bool,
+}
+
+/// The categories of one kind of release, under its name.
+#[derive(Debug, Clone)]
+pub struct CategoryGroup {
+    pub label: &'static str,
+    pub options: Vec<CategoryOption>,
+}
+
+/// A category a grab can go into, in the menu of a row.
+#[derive(Debug, Clone)]
+pub struct Into {
+    /// What the menu says: `movies`, `Default`.
+    pub label: String,
+    /// The `category` of the request, as the query string writes it: `category=movies`.
+    pub query: String,
 }
 
 /// A sentence that has a link to the Indexers page in it.
@@ -209,8 +225,6 @@ pub struct Found {
     pub heads: Vec<Head>,
     /// What a sort left out, when it did not cover the whole search, else empty.
     pub sort_note: String,
-    /// Which grabs the column shows, when a release has several sources, else empty.
-    pub grabs_note: String,
     pub rows: Vec<ResultRow>,
     pub failed: Option<Failed>,
     /// `10 releases`, or `1 to 50 of 60 releases`.
@@ -246,11 +260,12 @@ pub struct FormView {
     pub order: String,
     pub season: String,
     pub episode: String,
-    pub kinds: Vec<Choice>,
-    pub categories: Vec<Choice>,
+    /// The categories, in groups, and the one an old link named, which is in no group.
+    pub groups: Vec<CategoryGroup>,
+    pub named: Option<CategoryOption>,
+    /// Whether no category is picked: Anything.
+    pub anything: bool,
     pub indexers: Vec<Choice>,
-    /// Whether Season and Episode are shown: only for a TV search.
-    pub tv: bool,
     /// Whether the cursor starts in the box: there is no search yet.
     pub autofocus: bool,
     /// How many indexers a search asks, for the line it shows while it waits.
@@ -259,6 +274,8 @@ pub struct FormView {
     pub closed: Option<Sentence>,
     /// What is set besides the text, for the summary of the filters on a phone: `TV · S1E3 · tv`.
     pub set: String,
+    /// What was read from the text: `Read S01E02 from the text: searching TV, ...`.
+    pub read: Option<String>,
 }
 
 #[derive(Template)]
@@ -266,10 +283,8 @@ pub struct FormView {
 pub struct Page<'a> {
     pub chrome: &'a Chrome,
     pub form: &'a FormView,
-    /// The choices of the category a grab goes in: the release's own, then each category.
-    pub grab_into: &'a [Choice],
-    /// One line for each connected app, saying which category it watches.
-    pub watching: &'a [Watching],
+    /// Where a row's grab-into menu offers to put a job.
+    pub into: &'a [Into],
     pub outcome: &'a Outcome,
 }
 
@@ -278,18 +293,22 @@ pub struct Page<'a> {
 struct State<'a> {
     base: &'a str,
     id: i64,
+    title: &'a str,
     others: &'a str,
     mark: &'a Mark,
+    into: &'a [Into],
 }
 
 /// The state cell of the row of release `id`, whose other copies are `others` (`15,19`, or
 /// empty), with no whitespace around it, to swap in as it is.
-pub fn state(base: &str, id: i64, others: &str, mark: &Mark) -> String {
+pub fn state(base: &str, id: i64, title: &str, others: &str, mark: &Mark, into: &[Into]) -> String {
     crate::http::pages::render(&State {
         base,
         id,
+        title,
         others,
         mark,
+        into,
     })
     .trim()
     .to_owned()
@@ -354,39 +373,40 @@ mod tests {
             order: String::new(),
             season: HOSTILE.to_owned(),
             episode: HOSTILE.to_owned(),
-            kinds: vec![Choice {
-                value: HOSTILE.to_owned(),
-                label: HOSTILE.to_owned(),
-                selected: true,
-                hidden: false,
-                types: String::new(),
+            groups: vec![CategoryGroup {
+                label: "TV",
+                options: vec![CategoryOption {
+                    value: HOSTILE.to_owned(),
+                    label: HOSTILE.to_owned(),
+                    selected: true,
+                    tv: true,
+                }],
             }],
-            categories: Vec::new(),
+            named: None,
+            anything: false,
             indexers: Vec::new(),
-            tv: true,
             autofocus: false,
             asks: 2,
             closed: None,
             set: String::new(),
+            read: None,
         };
         crate::http::pages::render(&Page {
             chrome: &chrome(),
             form: &form,
-            grab_into: &[],
-            watching: &[],
+            into: &[],
             outcome: &outcome,
         })
     }
 
     #[test]
     fn a_release_nobody_has_offers_a_grab_that_posts_under_the_base_and_never_asks_again() {
-        let cell = state("/fusenet", 7, "", &Mark::none());
+        let cell = state("/fusenet", 7, "A.Title", "", &Mark::none(), &[]);
         assert!(cell.contains("data-grab"), "{cell}");
         assert!(
             cell.contains("hx-post=\"/fusenet/search/grab/7\""),
             "{cell}"
         );
-        assert!(cell.contains("hx-include=\"#grab-into\""), "{cell}");
         assert!(!cell.contains("hx-trigger"), "{cell}");
         assert!(
             cell.starts_with("<div class=\"result-state\" id=\"state-7\">"),
@@ -399,8 +419,10 @@ mod tests {
         let open = state(
             "",
             7,
+            "A.Title",
             "",
             &Mark::open("Downloading", "run", "43.2%".to_owned()),
+            &[],
         );
         assert!(
             open.contains(">Downloading</span>") && open.contains("43.2%"),
@@ -411,13 +433,13 @@ mod tests {
             "{open}"
         );
         assert!(!open.contains("data-grab"), "{open}");
-        let done = state("", 7, "", &Mark::completed());
+        let done = state("", 7, "A.Title", "", &Mark::completed(), &[]);
         assert!(done.contains(">Completed</span>"), "{done}");
         assert!(
             !done.contains("hx-trigger") && !done.contains("data-grab"),
             "{done}"
         );
-        let failed = state("", 7, "", &Mark::failed());
+        let failed = state("", 7, "A.Title", "", &Mark::failed(), &[]);
         assert!(
             failed.contains(">Failed</span>") && failed.contains("Grab again"),
             "{failed}"
@@ -522,18 +544,32 @@ mod tests {
 
     #[test]
     fn a_job_says_the_source_it_came_from_and_a_release_with_one_source_says_nothing() {
-        let said = state("", 7, "15,19", &Mark::completed().via(HOSTILE));
+        let said = state(
+            "",
+            7,
+            "A.Title",
+            "15,19",
+            &Mark::completed().via(HOSTILE),
+            &[],
+        );
         assert!(
             said.contains("data-f=\"via\">from &#60;img src=x onerror=&#34;window.x=1&#34;&#62;&#34;&#39;&#38;</span>"),
             "{said}"
         );
         assert!(!said.contains("<img"), "{said}");
-        let open = state("", 7, "15,19", &Mark::open("Queued", "wait", String::new()));
+        let open = state(
+            "",
+            7,
+            "A.Title",
+            "15,19",
+            &Mark::open("Queued", "wait", String::new()),
+            &[],
+        );
         assert!(
             open.contains("hx-get=\"/search/state/7?others=15,19\""),
             "the poll names the copies too: {open}"
         );
-        assert!(!state("", 7, "", &Mark::completed()).contains("data-f=\"via\""));
+        assert!(!state("", 7, "A.Title", "", &Mark::completed(), &[]).contains("data-f=\"via\""));
     }
 
     #[test]
