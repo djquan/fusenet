@@ -247,8 +247,7 @@ pub enum JobWarning {
         /// The file.
         file: FileIndex,
     },
-    /// The articles of one file disagreed about its name or size, and the minority was
-    /// rejected.
+    /// The articles of one file disagreed about its size, and the minority was rejected.
     DisputedFileLayout {
         /// The file.
         file: FileIndex,
@@ -344,7 +343,7 @@ pub enum MissingReason {
     ArticleNotFound,
     /// The article arrived but is damaged or cannot be placed.
     Corrupt(CorruptReason),
-    /// The article contradicted the name or size the other articles of its file agreed on.
+    /// The article contradicted the size the other articles of its file agreed on.
     Outlier,
     /// Every server that was asked failed in ways that may pass (timeouts, resets, replies that
     /// are not answers) more often than the engine retries.

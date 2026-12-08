@@ -345,10 +345,14 @@ cells! {
         faults: |id: &str| Faults { wrong_name: [(id.to_owned(), "other.bin".to_owned())].into(), ..Faults::default() },
         tuning: steady(),
         single: |cell: &Cell| {
-            cell.assert_one_article_lost(MissingReason::Outlier, false);
+            cell.assert_whole();
             assert_eq!(cell.asked(0), 1);
+            assert!(!warnings(cell.events()).iter().any(|w| matches!(w, JobWarning::DisputedFileLayout { .. })));
         },
-        backup: |cell: &Cell| cell.assert_the_backup_covered_it(1),
+        backup: |cell: &Cell| {
+            cell.assert_whole();
+            assert_eq!(cell.farm.servers[1].stats().total_bodies(), 0, "a name says nothing against an article");
+        },
     }
     pad_body {
         faults: |id: &str| Faults { pad_body: [(id.to_owned(), 2_000_000)].into(), ..Faults::default() },

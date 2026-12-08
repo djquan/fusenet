@@ -585,8 +585,72 @@ async fn a_lie_about_the_size_below_the_articles_own_range_is_a_corrupt_header()
     );
 }
 
+/// Posters hide a file by giving each of its articles a random name of its own, as the two
+/// posts that showed this did (`=ybegin ... name=<random>` in every article, the size and
+/// `=ypart` ranges right). A name says nothing about where an article's bytes go, so none of
+/// them is rejected, and the file is named by its first article.
 #[tokio::test]
-async fn the_majority_decides_the_name_too() {
+async fn articles_that_each_carry_a_random_name_are_all_kept_and_the_first_names_the_file() {
+    const PARTS: u32 = 40;
+    let source = files_source(&[("posted.mp4", PARTS as usize * 10_000 - 1_234)], 10_000);
+    let random = |part: u32| {
+        format!(
+            "{:032x}",
+            (part as u128).wrapping_mul(0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c834)
+        )
+    };
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            wrong_name: (1..=PARTS)
+                .map(|part| (source.message_id(0, part), random(part)))
+                .collect(),
+            ..Faults::default()
+        },
+        false,
+        4,
+    )
+    .await;
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
+        .await
+        .unwrap();
+    let progress = handle.progress();
+    let events = handle.events();
+    let report = patiently(handle.wait()).await.unwrap();
+    let events = drain(events).await;
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
+    assert!(
+        !warnings(&events)
+            .iter()
+            .any(|w| matches!(w, JobWarning::DisputedFileLayout { .. })),
+        "{:?}",
+        warnings(&events)
+    );
+    assert_eq!(
+        report.files[0].path.file_name().unwrap(),
+        random(1).as_str()
+    );
+    assert_eq!(sha256_file(&report.files[0].path), expected(&rig, 0));
+    let last = progress.borrow().clone();
+    assert_eq!(
+        (
+            last.segments_done,
+            last.segments_missing,
+            last.segments_total
+        ),
+        (PARTS, 0, PARTS),
+        "progress counts every article"
+    );
+    assert_eq!(
+        last.bytes_done, report.files[0].size,
+        "and every byte, which the speed is measured on"
+    );
+}
+
+#[tokio::test]
+async fn articles_that_name_the_file_differently_are_kept_and_the_first_names_it() {
     let source = files_source(&[("true-name.bin", 450_000)], 100_000);
     let rig = Rig::start(
         source.clone(),
@@ -604,34 +668,8 @@ async fn the_majority_decides_the_name_too() {
     .await;
     let report = rig.run(PostProcess::DownloadOnly).await.unwrap();
     assert_eq!(report.files[0].path.file_name().unwrap(), "true-name.bin");
-    let rejected: Vec<_> = report.missing.iter().map(|m| m.segment.get()).collect();
-    assert_eq!(rejected, [1, 2]);
-    assert!(
-        report
-            .missing
-            .iter()
-            .all(|m| m.reason == MissingReason::Outlier)
-    );
-}
-
-#[tokio::test]
-async fn a_post_whose_articles_all_disagree_keeps_the_claim_of_its_first_segment() {
-    let source = files_source(&[("a.bin", 300_000)], 100_000);
-    let rig = Rig::start(
-        source.clone(),
-        Faults {
-            wrong_name: (1..=3)
-                .map(|part| (source.message_id(0, part), format!("claim-{part}.bin")))
-                .collect(),
-            ..Faults::default()
-        },
-        false,
-        1,
-    )
-    .await;
-    let report = rig.run(PostProcess::DownloadOnly).await.unwrap();
-    assert_eq!(report.files[0].path.file_name().unwrap(), "claim-1.bin");
-    assert_eq!(report.missing.len(), 2);
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
+    assert_eq!(sha256_file(&report.files[0].path), expected(&rig, 0));
 }
 
 #[tokio::test]

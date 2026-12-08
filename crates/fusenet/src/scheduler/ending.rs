@@ -430,15 +430,15 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
-    /// a.bin's part 3 is b.bin's part 3 (same offsets, another name), and the run stops before
-    /// a.bin is finalized, with every segment of a.bin in the journal. The rerun has nothing to
+    /// a.bin's part 3 is b.bin's part 3 (same offsets, a file one byte longer), and the run
+    /// stops before a.bin is finalized, with every segment of a.bin in the journal. The rerun has nothing to
     /// fetch when it is submitted; finalizing a.bin as it settles what the first run left rejects
     /// part 3 and asks for it again, so the rerun asks for the slot then and fetches it.
     #[tokio::test]
     async fn a_rerun_that_asks_for_an_article_again_as_it_settles_fetches_it() {
         const PART: u64 = 70_000;
         let a_bin = noise(11, 3 * PART);
-        let b_bin = noise(12, 3 * PART);
+        let b_bin = noise(12, 3 * PART + 1);
         let source = ArticleSource::Files {
             files: vec![
                 ("a.bin".into(), a_bin.clone()),

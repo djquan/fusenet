@@ -14,7 +14,7 @@ pub(crate) struct Placed {
     pub(crate) segment: SegmentIndex,
     pub(crate) offset: u64,
     pub(crate) len: u32,
-    /// The claim about the file's name and size that the article voted for.
+    /// The claim about the file's size that the article voted for.
     pub(crate) claim: FactsId,
     /// Some of its bytes were another article's when it committed, so they are not in the file.
     pub(crate) crowded: bool,

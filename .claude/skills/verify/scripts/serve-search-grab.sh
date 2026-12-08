@@ -6,6 +6,9 @@
 #   - a search over three indexers lists the releases the aggregate API lists, in its order, once
 #     each (one post that two indexers list is one row, the better priority's copy, with a badge
 #     that names its two sources and a disclosure of both), each with where a grab would put it;
+#   - the headers of the results table sort it: a click on Title orders the rows by title and puts
+#     the sort in the address, a second click reverses it, Age is the default again with nothing in
+#     the address, a reload keeps the sort and a sort that is no column is a sentence;
 #   - an indexer that is rate limited is named above the results with its error, and the others
 #     are still listed;
 #   - one click on Grab adds the job (with the release linked, in the category its number picks),
@@ -86,7 +89,7 @@ all_synced() {
 }
 searches() { all_synced; grep -c '^search ' "${1:-$INDEXER_REQUESTS}"; }
 row_of() { # SELECTOR-OF-TITLE: the row whose title contains the text, as an expression
-  echo "Array.from(document.querySelectorAll('#results li.result')).find((li) => li.querySelector('[data-f=title]').textContent.includes('$1'))"
+  echo "Array.from(document.querySelectorAll('#results tr.release')).find((li) => li.querySelector('[data-f=title]').textContent.includes('$1'))"
 }
 mark_of() { b_eval "$(row_of "$1")?.querySelector('[data-f=mark]')?.textContent ?? ''"; }
 dom_titles() { b_eval "Array.from(document.querySelectorAll('#results [data-f=title]')).map((e) => e.textContent).join('\n')"; }
@@ -102,33 +105,70 @@ expect "it has the form, and its title is Search - fusenet" test "$(b_eval "docu
 expect "it says that a grab into tv shows in Sonarr's queue" \
   test "$(b_eval "document.querySelector('.category-note').textContent.includes(\"Sonarr's queue\")")" = true
 expect "it has no result, and no indexer was asked anything" \
-  test "$(b_eval "document.querySelectorAll('#results li.result').length")|$(searches)|$(searches "$(requests_of 4)")|$(searches "$(requests_of 5)")" = '0|0|0|0'
+  test "$(b_eval "document.querySelectorAll('#results tr.release').length")|$(searches)|$(searches "$(requests_of 4)")|$(searches "$(requests_of 5)")" = '0|0|0|0'
 
 # --- a search over three indexers
 b_eval "document.querySelector('#search-form [name=q]').value = ''; document.querySelector('#search-form').requestSubmit(); true" > /dev/null
 expect "the newest releases of three indexers are listed: 8 of Show (3 of them folded) and 6 of Other" \
-  b_wait "document.querySelectorAll('#results li.result').length === 14" 30
+  b_wait "document.querySelectorAll('#results tr.release').length === 14" 30
 curl -s -m 30 -H "X-Api-Key: $full" "$WEB_URL/api/v1/search?type=search" | jq -r '.[].title' > "$d/api-titles.txt"
 dom_titles > "$d/page-titles.txt"
 expect "they are the releases of the API's search, in its order, each once" cmp -s "$d/api-titles.txt" "$d/page-titles.txt"
 expect "the 3 posts that two indexers list are the copies of Dup, the better priority" \
-  test "$(b_eval "Array.from(document.querySelectorAll('#results li.result')).filter((li) => li.querySelector('[data-f=indexer]').textContent === 'Dup').length")" = 3
+  test "$(b_eval "Array.from(document.querySelectorAll('#results tr.release')).filter((li) => li.querySelector('[data-f=indexer]').textContent === 'Dup').length")" = 3
 expect "those 3 rows have a badge that names their two sources and a closed disclosure of two copies" \
-  test "$(b_eval "Array.from(document.querySelectorAll('#results li.result')).filter((li) => li.querySelector('[data-f=sources]')?.textContent === '2 sources' && li.querySelector('[data-f=source-names]').textContent === 'Dup, Fake' && li.querySelectorAll('tr.copy').length === 2 && !li.querySelector('details').open).length")" = 3
+  test "$(b_eval "Array.from(document.querySelectorAll('#results tr.release')).filter((li) => li.querySelector('[data-f=sources]')?.textContent === '2 sources' && li.querySelector('[data-f=source-names]').textContent === 'Dup, Fake' && li.querySelectorAll('tr.copy').length === 2 && !li.querySelector('details').open).length")" = 3
 expect "no other row has a badge" \
   test "$(b_eval "document.querySelectorAll('#results [data-f=sources]').length")" = 3
 expect "each row says where a grab would put it: tv" \
   test "$(b_eval "Array.from(document.querySelectorAll('#results [data-f=lands]')).every((e) => e.textContent === 'tv')")" = true
 expect "each has a size, an age and a Grab button, and no mark" \
-  test "$(b_eval "Array.from(document.querySelectorAll('#results li.result')).every((li) => li.querySelector('[data-f=size]').textContent.endsWith('B') && li.querySelector('[data-f=age]').textContent !== '' && li.querySelector('button[data-grab]') !== null && li.querySelector('[data-f=mark]') === null)")" = true
+  test "$(b_eval "Array.from(document.querySelectorAll('#results tr.release')).every((li) => li.querySelector('[data-f=size]').textContent.endsWith('B') && li.querySelector('[data-f=age]').textContent !== '' && li.querySelector('button[data-grab]') !== null && li.querySelector('[data-f=mark]') === null)")" = true
 expect "no link of the page carries an indexer key" \
   test "$(b_eval "Array.from(document.querySelectorAll('a')).filter((a) => a.href.includes('verify-')).length")" = 0
+
+# --- the headers sort the table, and the address holds the sort
+jq -r 'sort_by(.title | ascii_downcase | gsub("[^a-z0-9]"; "")) | .[].title' \
+  <(curl -s -m 30 -H "X-Api-Key: $full" "$WEB_URL/api/v1/search?type=search") > "$d/api-titles-by-title.txt"
+sorted_to() { # SORT ORDER: waits until the address and the header say so
+  b_wait "new URL(location.href).searchParams.get('sort') === '$1' && new URL(location.href).searchParams.get('order') === '$2' && document.querySelector('#results th[aria-sort]').textContent.trim().toLowerCase() === '$1' && document.querySelectorAll('#results tr.release').length === 14" 15
+}
+expect "the Title header is a link, and Age, the newest first, is the column in use" \
+  test "$(b_eval "document.querySelector('#results th a[data-sort=title]') !== null && document.querySelector('#results th[aria-sort=ascending]').textContent.trim()")" = Age
+b_click "#results th a[data-sort=title]" > /dev/null
+expect "a click on Title puts sort=title&order=asc in the address and marks the header" sorted_to title asc
+dom_titles > "$d/page-titles-by-title.txt"
+expect "the rows are the API's releases by title, as letters and digits in lower case" cmp -s "$d/api-titles-by-title.txt" "$d/page-titles-by-title.txt"
+expect "the form carries the sort to the next search" \
+  test "$(b_eval "document.querySelector('#search-form [name=sort]').value + ' ' + document.querySelector('#search-form [name=order]').value")" = 'title asc'
+b_click "#results th a[data-sort=title]" > /dev/null
+expect "a second click on Title reverses it" sorted_to title desc
+dom_titles > "$d/page-titles-by-title-desc.txt"
+expect "and the rows are the same list the other way" \
+  test "$(tac "$d/api-titles-by-title.txt" | cmp - "$d/page-titles-by-title-desc.txt" && echo same)" = same
+b_eval "location.reload(); true" > /dev/null
+expect "a reload keeps the sort" sorted_to title desc
+expect "a sort of the whole search of 14 releases says nothing of what it left out" \
+  test "$(b_eval "document.querySelector('[data-f=count]').textContent + '|' + (document.querySelector('[data-f=sort-note]') === null)")" = '14 releases|true'
+b_click "#results th a[data-sort=age]" > /dev/null
+expect "Age is the default again: nothing in the address, the API's order" \
+  b_wait "!new URL(location.href).searchParams.has('sort') && document.querySelectorAll('#results tr.release').length === 14" 15
+dom_titles > "$d/page-titles-again.txt"
+expect "and the rows are the API's" cmp -s "$d/api-titles.txt" "$d/page-titles-again.txt"
+b_goto "$WEB_URL/search?type=search&q=&sort=grabs&order=asc" > /dev/null
+expect "a link with a sort in it opens sorted: the Grabs header says ascending" \
+  b_wait "document.querySelector('#results th[aria-sort=ascending]')?.textContent.trim() === 'Grabs'" 15
+b_goto "$WEB_URL/search?type=search&q=&sort=bogus" > /dev/null
+expect "a sort that is no column is a sentence and no row" \
+  b_wait "(document.querySelector('[data-f=problem]')?.textContent ?? '').startsWith('Sort by') && document.querySelectorAll('#results tr.release').length === 0" 15
+b_goto "$WEB_URL/search?type=search&q=" > /dev/null
+b_wait "document.querySelectorAll('#results tr.release').length === 14" 30 > /dev/null
 
 # --- an indexer that is rate limited is named, and the others are still listed
 echo '--rate-limit 30' > "$RUN/indexer-4.faults"
 all_synced
 b_goto "$WEB_URL/search?type=search&q=S01E02" > /dev/null
-expect "with Other rate limited the page lists the Show release of episode 2" b_wait "document.querySelectorAll('#results li.result').length === 1" 30
+expect "with Other rate limited the page lists the Show release of episode 2" b_wait "document.querySelectorAll('#results tr.release').length === 1" 30
 expect "and a note names Other and its error" \
   test "$(b_eval "(document.querySelector('#search-notes p[data-indexer=\"4\"]')?.textContent ?? '').startsWith('Other:') && document.querySelector('#search-notes p[data-indexer=\"4\"]').textContent.toLowerCase().includes('limit')")" = true
 
@@ -160,6 +200,15 @@ shoot() { # PAGE: the page's four screenshots
 }
 shoot search
 expect "the four screenshots of the Search page were written" test "$(ls "$shots"/search-*.png | wc -l)" = 4
+b_viewport 2000 900 > /dev/null
+b_scheme light > /dev/null
+b_shot "$shots/wide-search-light.png" > /dev/null
+b_scheme dark > /dev/null
+b_shot "$shots/wide-search-dark.png" > /dev/null
+b_scheme light > /dev/null
+b_viewport 1280 800 > /dev/null
+expect "the Search results span the page's width at 2000 px" \
+  test "$(b_eval "(() => { const l = document.getElementById('results'); return l.getBoundingClientRect().width > 1000; })()")" = true
 
 sab 'mode=resume' > /dev/null
 expect "the row says Downloading once the queue runs" b_wait "$(row_of 'Show.S01E02')?.querySelector('[data-f=mark]')?.textContent === 'Downloading'" 30
@@ -177,7 +226,7 @@ b_goto "$WEB_URL/search?type=search&q=Show" > /dev/null
 expect "a later search lists Show again, and the release is marked Completed with no Grab button" \
   b_wait "$(row_of 'Show.S01E02')?.querySelector('[data-f=mark]')?.textContent === 'Completed' && $(row_of 'Show.S01E02').querySelector('button[data-grab]') === null" 30
 expect "every other release of Show still offers its Grab" \
-  test "$(b_eval "Array.from(document.querySelectorAll('#results li.result')).filter((li) => li.querySelector('button[data-grab]') !== null).length")" = 7
+  test "$(b_eval "Array.from(document.querySelectorAll('#results tr.release')).filter((li) => li.querySelector('button[data-grab]') !== null).length")" = 7
 
 # --- the Indexers page
 echo '--rate-limit 30' > "$RUN/indexer-4.faults"

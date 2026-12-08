@@ -1,0 +1,397 @@
+//! The Search page's table in a real browser: headless Chrome against the real `fusenet serve`.
+//! The table spans the page's width on a wide window, a click on a header reorders the rows and
+//! writes the sort in the address, a click again reverses it, a reload keeps it, the sort links
+//! are still there on a phone, and the page has no CSP violation or script error. It is
+//! photographed at 2000 and 1280 pixels and on a phone, light and dark, into
+//! `target/verify-evidence/search-sort/`.
+//!
+//! A machine with no Chrome or no Node 22 skips them with a message, and `FUSENET_REQUIRE_BROWSER`
+//! turns that into a failure (CI sets it).
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use crate::support;
+
+use std::path::PathBuf;
+
+use fusenet_testserver::dated_episodes;
+use serde_json::{Value, json};
+use support::browser::Browser;
+use support::fleet::{Fleet, Spec};
+use support::ui::{Visit, set_password};
+
+fn evidence() -> PathBuf {
+    let dir =
+        PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/verify-evidence/search-sort");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+fn now() -> i64 {
+    i64::try_from(
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap()
+            .as_secs(),
+    )
+    .unwrap()
+}
+
+/// Alpha is listed by Fake 1, 2 and 3 (sizes 596, 600 and 602 MiB, grabs 12, 0 and 7, so the
+/// row adds up to 19 and its best copy says 0), Aardvark by Fake 4 alone with 30, 3, 25 and 8
+/// grabs. The newest first is Aardvark 1, Alpha 1, Aardvark 2, Alpha 2, and so on.
+async fn fleet(name: &str) -> (Fleet, Visit) {
+    let at = now();
+    let fleet = Fleet::start(
+        name,
+        vec![
+            Spec::new(1, "Alpha", 1001).dates(4, at - 4 * 3600, 86_400),
+            Spec::new(2, "Alpha", 1001)
+                .priority(10)
+                .dates(4, at - 3 * 3600, 86_400),
+            Spec::new(3, "Alpha", 1001)
+                .priority(20)
+                .dates(4, at - 2 * 3600 - 600, 86_400),
+            Spec::new(4, "Aardvark", 1002).dates(4, at - 3600, 86_400),
+        ],
+    )
+    .await;
+    for (id, mebibytes, grabs) in [
+        (1, 596, [12; 4]),
+        (2, 600, [0; 4]),
+        (3, 602, [7; 4]),
+        (4, 50, [30, 3, 25, 8]),
+    ] {
+        let spec = fleet.spec(id);
+        let mut releases = dated_episodes(
+            spec.show,
+            spec.tvdb,
+            spec.count,
+            spec.newest,
+            spec.step,
+            fleet.stack.nzb.as_bytes(),
+        );
+        for (release, grabs) in releases.iter_mut().zip(grabs) {
+            release.item.size = Some(mebibytes * 1_048_576);
+            release.item.grabs = Some(grabs);
+        }
+        fleet.indexer(id).set_releases(releases);
+    }
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    (fleet, visit)
+}
+
+fn base(fleet: &Fleet) -> String {
+    format!("http://{}", fleet.stack.serve.addr)
+}
+
+/// The titles of the rows, as the browser shows them, in order.
+const TITLES: &str = "JSON.stringify(Array.from(document.querySelectorAll('#results tr.release .result-title')).map((e) => e.textContent))";
+
+async fn titles(browser: &Browser) -> Vec<String> {
+    let text = browser.eval(TITLES).await;
+    serde_json::from_str(text.as_str().unwrap()).unwrap()
+}
+
+fn expected(fleet: &Fleet, codes: &[(usize, usize)]) -> Vec<String> {
+    codes
+        .iter()
+        .map(|(indexer, number)| fleet.spec(*indexer as u16).title(*number))
+        .collect()
+}
+
+/// Alpha's episode `n` (`a(n)`) and Aardvark's.
+const fn a(n: usize) -> (usize, usize) {
+    (1, n)
+}
+const fn r(n: usize) -> (usize, usize) {
+    (4, n)
+}
+
+async fn open(browser: &Browser, fleet: &Fleet, visit: &Visit, query: &str) {
+    let url = base(fleet);
+    browser.sign_in(&url, &visit.session).await;
+    browser
+        .goto(&format!("{url}/search?type=search&q={query}"))
+        .await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#results tr.release').length === 8",
+            30,
+        )
+        .await;
+}
+
+async fn sorted_by(browser: &Browser, sort: &str, order: &str) {
+    browser
+        .wait_for(
+            &format!(
+                "new URL(location.href).searchParams.get('sort') === {} && \
+                 new URL(location.href).searchParams.get('order') === {} && \
+                 document.querySelectorAll('#results tr.release').length === 8",
+                serde_json::to_string(sort).unwrap(),
+                serde_json::to_string(order).unwrap()
+            ),
+            30,
+        )
+        .await;
+}
+
+/// How the table sits in the page, for what the browser made of it.
+async fn layout(browser: &Browser) -> Value {
+    let text = browser
+        .eval(
+            "(() => { const table = document.querySelector('#results'); \
+             const page = document.querySelector('main.page'); \
+             const style = getComputedStyle(page); \
+             const inner = page.clientWidth - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight); \
+             const title = table.querySelector('tr.release td:first-child').getBoundingClientRect().width; \
+             return JSON.stringify({ table: table.getBoundingClientRect().width, inner, title, \
+               wide: document.documentElement.scrollWidth > innerWidth, \
+               tag: table.tagName }); })()",
+        )
+        .await;
+    serde_json::from_str(text.as_str().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn the_table_spans_the_pages_width_and_a_click_on_a_header_sorts_and_again_reverses() {
+    let Some(browser) = Browser::start(2000, 1000, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("sort-browser-click").await;
+    open(&browser, &fleet, &visit, "").await;
+
+    let page = layout(&browser).await;
+    assert_eq!(page["tag"], "TABLE", "{page}");
+    let (table, inner) = (
+        page["table"].as_f64().unwrap(),
+        page["inner"].as_f64().unwrap(),
+    );
+    assert!(
+        (table - inner).abs() <= 1.0,
+        "the table is as wide as the page's content, which is {inner}: {page}"
+    );
+    assert!(
+        table > 1000.0,
+        "on a 2000 pixel window the table is no 44 rem column: {page}"
+    );
+    assert_eq!(page["wide"], false, "{page}");
+
+    let newest = expected(&fleet, &[r(1), a(1), r(2), a(2), r(3), a(3), r(4), a(4)]);
+    assert_eq!(titles(&browser).await, newest);
+    assert_eq!(
+        browser
+            .eval("document.querySelector('th[aria-sort]').textContent.trim()")
+            .await,
+        "Age"
+    );
+
+    // Grabs: a click gives the most first, and a release several indexers list is the sum of
+    // them (12 + 0 + 7), not its best copy's 0.
+    browser.click("th a[data-sort=grabs]").await;
+    sorted_by(&browser, "grabs", "desc").await;
+    assert_eq!(
+        titles(&browser).await,
+        expected(&fleet, &[r(1), r(3), a(1), a(2), a(3), a(4), r(4), r(2)])
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('th[aria-sort]').textContent.trim()")
+            .await,
+        "Grabs"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('th[aria-sort]').getAttribute('aria-sort')")
+            .await,
+        "descending"
+    );
+    assert_eq!(
+        browser
+            .eval("Array.from(document.querySelectorAll('#results tr.release [data-f=grabs]')).map((e) => e.textContent).join(',')")
+            .await,
+        "30,25,19,19,19,19,8,3"
+    );
+    browser.assert_clean("sorted by grabs").await;
+
+    // Again: the other way.
+    browser.click("th a[data-sort=grabs]").await;
+    sorted_by(&browser, "grabs", "asc").await;
+    assert_eq!(
+        titles(&browser).await,
+        expected(&fleet, &[r(2), r(4), a(1), a(2), a(3), a(4), r(3), r(1)])
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('th[aria-sort]').getAttribute('aria-sort')")
+            .await,
+        "ascending"
+    );
+
+    // A reload is the same page.
+    browser.eval("location.reload(); true").await;
+    sorted_by(&browser, "grabs", "asc").await;
+    assert_eq!(
+        titles(&browser).await,
+        expected(&fleet, &[r(2), r(4), a(1), a(2), a(3), a(4), r(3), r(1)]),
+        "a reload keeps the sort"
+    );
+
+    // Another column, then Age, which is the default and has nothing in its address.
+    browser.click("th a[data-sort=size]").await;
+    sorted_by(&browser, "size", "desc").await;
+    let by_size = titles(&browser).await;
+    assert!(
+        by_size[..4].iter().all(|title| title.starts_with("Alpha")),
+        "the 600 MB posts come before the 50 MB ones: {by_size:?}"
+    );
+    browser.click("th a[data-sort=title]").await;
+    sorted_by(&browser, "title", "asc").await;
+    assert_eq!(
+        titles(&browser).await,
+        expected(&fleet, &[r(1), r(2), r(3), r(4), a(1), a(2), a(3), a(4)])
+    );
+    browser.click("th a[data-sort=age]").await;
+    browser
+        .wait_for(
+            "!new URL(location.href).searchParams.has('sort') && \
+             document.querySelectorAll('#results tr.release').length === 8",
+            30,
+        )
+        .await;
+    assert_eq!(titles(&browser).await, newest);
+    browser.assert_clean("every sort of the table").await;
+
+    browser
+        .call(json!({"cmd": "screenshot", "path": evidence().join("wide-2000-click-light.png")}))
+        .await;
+}
+
+#[tokio::test]
+async fn a_grab_in_a_sorted_table_leaves_the_rows_where_they_are() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("sort-browser-grab").await;
+    open(&browser, &fleet, &visit, "&sort=grabs&order=desc").await;
+    sorted_by(&browser, "grabs", "desc").await;
+    let order = titles(&browser).await;
+    browser
+        .eval("document.querySelector('#results tr.release [data-grab]').click(); true")
+        .await;
+    browser
+        .wait_for(
+            "document.querySelector('#results tr.release [data-f=mark]')?.textContent === 'Completed'",
+            60,
+        )
+        .await;
+    assert_eq!(titles(&browser).await, order, "a grab does not move a row");
+    assert_eq!(fleet.jobs(), 1);
+    browser.assert_clean("a grab in a sorted table").await;
+}
+
+#[tokio::test]
+async fn the_table_fits_a_laptop_with_its_title_wide_and_every_sort_link_works_on_a_phone() {
+    let (fleet, visit) = fleet("sort-browser-sizes").await;
+    for (device, width, height, mobile) in [
+        ("wide-2000", 2000, 1000, false),
+        ("laptop-1280", 1280, 900, false),
+        ("phone", 390, 844, true),
+    ] {
+        for scheme in ["light", "dark"] {
+            let Some(browser) = Browser::start(width, height, scheme).await else {
+                return;
+            };
+            if mobile {
+                browser
+                    .call(json!({"cmd": "viewport", "width": width, "height": height, "mobile": true}))
+                    .await;
+            }
+            let what = format!("{device}, {scheme}");
+            open(&browser, &fleet, &visit, "").await;
+            let page = layout(&browser).await;
+            assert_eq!(page["wide"], false, "{what}: no sideways scrolling: {page}");
+            let (table, inner) = (
+                page["table"].as_f64().unwrap(),
+                page["inner"].as_f64().unwrap(),
+            );
+            assert!(
+                (table - inner).abs() <= 1.0,
+                "{what}: the table is the page's width: {page}"
+            );
+            if !mobile {
+                assert!(
+                    page["title"].as_f64().unwrap() >= 300.0,
+                    "{what}: the title column is wide enough to read: {page}"
+                );
+            }
+            // Every sort link can be seen and reached, and a row shows what the columns say.
+            let seen = browser
+                .eval(
+                    "JSON.stringify(Array.from(document.querySelectorAll('#results th a[data-sort]')).map((a) => { \
+                       const r = a.getBoundingClientRect(); \
+                       return { column: a.dataset.sort, shown: r.width > 0 && r.height > 0 && r.right <= innerWidth + 1 }; }))",
+                )
+                .await;
+            let seen: Value = serde_json::from_str(seen.as_str().unwrap()).unwrap();
+            let columns: Vec<&str> = seen
+                .as_array()
+                .unwrap()
+                .iter()
+                .map(|link| link["column"].as_str().unwrap())
+                .collect();
+            assert_eq!(
+                columns,
+                ["title", "indexer", "age", "size", "grabs", "category"],
+                "{what}"
+            );
+            assert!(
+                seen.as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|link| link["shown"] == true),
+                "{what}: every sort link is on screen: {seen}"
+            );
+            let cells = browser
+                .eval(
+                    "JSON.stringify(['title', 'indexer', 'age', 'size', 'grabs'].map((f) => { \
+                       const e = document.querySelector('#results tr.release [data-f=' + f + ']'); \
+                       const r = e.getBoundingClientRect(); \
+                       return [f, r.width > 0 && r.height > 0 && r.right <= innerWidth + 1]; }))",
+                )
+                .await;
+            let cells: Value = serde_json::from_str(cells.as_str().unwrap()).unwrap();
+            assert!(
+                cells.as_array().unwrap().iter().all(|cell| cell[1] == true),
+                "{what}: title, indexer, age, size and grabs are all on screen: {cells}"
+            );
+            browser.assert_clean(&format!("{what}: the table")).await;
+            browser
+                .eval("document.querySelector('.result-count').scrollIntoView(); true")
+                .await;
+            browser
+                .call(json!({"cmd": "screenshot", "path": evidence().join(format!("{device}-{scheme}.png"))}))
+                .await;
+
+            browser.click("th a[data-sort=size]").await;
+            sorted_by(&browser, "size", "desc").await;
+            assert_eq!(
+                titles(&browser).await[..4]
+                    .iter()
+                    .filter(|t| t.starts_with("Alpha"))
+                    .count(),
+                4,
+                "{what}: a click on Size sorts"
+            );
+            browser
+                .eval("document.querySelector('.result-count').scrollIntoView(); true")
+                .await;
+            browser
+                .call(json!({"cmd": "screenshot", "path": evidence().join(format!("{device}-sorted-{scheme}.png"))}))
+                .await;
+            browser.assert_clean(&format!("{what}: sorted")).await;
+        }
+    }
+}

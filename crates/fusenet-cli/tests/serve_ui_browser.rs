@@ -1282,7 +1282,7 @@ async fn the_page_fits_a_phone_and_keeps_the_navigation_in_reach_of_a_thumb() {
 /// What the Add NZB control shows: each result line as text and its look, and whether the drop
 /// state is up.
 const UPLOAD_DOM: &str = "JSON.stringify({
-  results: Array.from(document.querySelectorAll('#upload-results li')).map((e) => [e.textContent, e.className]),
+  results: Array.from(document.querySelectorAll('#upload-answers li')).map((e) => [e.textContent, e.className]),
   dropping: !document.getElementById('drop-hint').hidden,
   linkShown: document.querySelector('.add-link').open && document.getElementById('add-url').checkVisibility(),
   picked: document.getElementById('add-file').files.length,
@@ -1353,7 +1353,7 @@ async fn files_chosen_in_the_picker_or_dropped_on_the_page_are_added_and_each_an
         .await;
     browser
         .wait_for(
-            "document.querySelectorAll('#upload-results li').length === 4 && !document.querySelector('#upload-results li[aria-busy]')",
+            "document.querySelectorAll('#upload-answers li').length === 4 && !document.querySelector('#upload-answers li[aria-busy]')",
             20,
         )
         .await;
@@ -1374,8 +1374,18 @@ async fn files_chosen_in_the_picker_or_dropped_on_the_page_are_added_and_each_an
         .map(|line| line[1].as_str().unwrap())
         .collect();
     assert!(
-        classes[0].contains("result--ok") && classes[2].contains("result--bad"),
+        classes[0].contains("upload-answer--ok") && classes[2].contains("upload-answer--bad"),
         "{classes:?}"
+    );
+    let look = browser
+        .eval(
+            "JSON.stringify(Array.from(document.querySelectorAll('#upload-answers li')).map((e) => getComputedStyle(e).borderLeftWidth + ' ' + getComputedStyle(e).borderLeftColor))",
+        )
+        .await;
+    let look: Vec<String> = serde_json::from_str(look.as_str().unwrap()).unwrap();
+    assert!(
+        look.iter().all(|edge| edge.starts_with("3px ")) && look[0] != look[2],
+        "each answer keeps its edge, and a refusal is not the colour of an addition: {look:?}"
     );
     assert_eq!(after["images"], 0);
     assert_eq!(after["handlers"], 0);
@@ -1441,7 +1451,7 @@ async fn files_chosen_in_the_picker_or_dropped_on_the_page_are_added_and_each_an
         .await;
     browser
         .wait_for(
-            "document.querySelectorAll('#upload-results li').length === 1 && document.querySelector('#upload-results li').textContent === 'Dropped.nzb: Added'",
+            "document.querySelectorAll('#upload-answers li').length === 1 && document.querySelector('#upload-answers li').textContent === 'Dropped.nzb: Added'",
             20,
         )
         .await;
@@ -1463,7 +1473,7 @@ async fn files_chosen_in_the_picker_or_dropped_on_the_page_are_added_and_each_an
         .await;
     browser
         .wait_for(
-            "document.querySelectorAll('#upload-results li').length === 1 && document.querySelector('#upload-results li').textContent.startsWith('Too.Big.nzb: ')",
+            "document.querySelectorAll('#upload-answers li').length === 1 && document.querySelector('#upload-answers li').textContent.startsWith('Too.Big.nzb: ')",
             10,
         )
         .await;
@@ -1513,13 +1523,13 @@ async fn files_chosen_in_the_picker_or_dropped_on_the_page_are_added_and_each_an
 /// the markup the template writes.
 const SEARCH_DOM: &str = "JSON.stringify({
   titles: Array.from(document.querySelectorAll('#results .result-title')).map((e) => e.textContent),
-  rows: document.querySelectorAll('#results li.result').length,
+  rows: document.querySelectorAll('#results tr.release').length,
   images: document.querySelectorAll('img').length,
   svgs: document.querySelectorAll('svg').length,
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload') || e.hasAttribute('onmouseover')).length,
   jslinks: Array.from(document.querySelectorAll('a')).filter((a) => a.href.toLowerCase().startsWith('javascript:')).length,
-  foreign: Array.from(document.querySelectorAll('#results *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'B', 'A', 'BUTTON', 'P'].includes(t)),
+  foreign: Array.from(document.querySelectorAll('#results *')).map((e) => e.tagName).filter((t) => !['DIV', 'SPAN', 'B', 'A', 'BUTTON', 'P', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD'].includes(t)),
   xss: window.__xss ?? null,
 })";
 
@@ -1562,9 +1572,67 @@ async fn wait_ready(browser: &Browser, selector: &str) {
 /// The row of the Search page titled `title`, as an expression.
 fn result_of(title: &str) -> String {
     format!(
-        "Array.from(document.querySelectorAll('#results li.result')).find((li) => li.querySelector('.result-title').textContent === {})",
+        "Array.from(document.querySelectorAll('#results tr.release')).find((li) => li.querySelector('.result-title').textContent === {})",
         serde_json::to_string(title).unwrap()
     )
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn on_a_wide_screen_the_search_results_use_the_pages_width_and_carry_no_upload_look() {
+    let Some(browser) = Browser::start(2000, 900, "light").await else {
+        return;
+    };
+    let fleet = Fleet::start("browser-search-wide", vec![Spec::new(1, "Alpha", 1001)]).await;
+    set_password(&fleet.stack);
+    let stack = &fleet.stack;
+    let releases: Vec<Release> = (0..4)
+        .map(|n| {
+            Release::new(
+                &format!("Wide.Show.S01E0{n}"),
+                &format!("wide-{n}"),
+                NEWEST - n,
+                3000,
+                stack.nzb.as_bytes(),
+            )
+        })
+        .collect();
+    fleet.indexers[0].set_releases(releases);
+    let visit = Visit::of(stack).await;
+    let url = base(stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/search")).await;
+    browser
+        .eval("document.querySelector('#search-form [name=q]').value = ''; document.querySelector('#search-form').requestSubmit(); true")
+        .await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#results tr.release').length >= 4",
+            20,
+        )
+        .await;
+    let layout = browser
+        .eval(
+            "(() => { const list = document.getElementById('results'); const parent = getComputedStyle(list.parentElement); \
+             const room = list.parentElement.clientWidth - parseFloat(parent.paddingLeft) - parseFloat(parent.paddingRight); \
+             const row = getComputedStyle(list.querySelector('tr.release')); \
+             return JSON.stringify({ list: list.getBoundingClientRect().width, room, edge: row.borderLeftWidth, tint: row.backgroundColor }); })()",
+        )
+        .await;
+    let layout: Value = serde_json::from_str(layout.as_str().unwrap()).unwrap();
+    let list = layout["list"].as_f64().unwrap();
+    let room = layout["room"].as_f64().unwrap();
+    assert!(
+        room > 1000.0 && (room - list).abs() < 1.0,
+        "the results span the page's content width, not a narrow column: {layout}"
+    );
+    assert_eq!(layout["edge"], "0px", "a row has no upload edge: {layout}");
+    assert_eq!(
+        layout["tint"], "rgba(0, 0, 0, 0)",
+        "a row has no upload tint: {layout}"
+    );
+    browser
+        .assert_clean("the search page on a wide screen")
+        .await;
 }
 
 #[tokio::test]
@@ -1618,7 +1686,7 @@ async fn hostile_titles_and_comments_an_indexer_sends_are_text_on_the_search_pag
         .await;
     browser
         .wait_for(
-            "document.querySelectorAll('#results li.result').length >= 10",
+            "document.querySelectorAll('#results tr.release').length >= 10",
             20,
         )
         .await;

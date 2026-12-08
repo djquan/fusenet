@@ -94,6 +94,9 @@ pub struct ResultRow {
     pub indexer: String,
     pub size: String,
     pub age: String,
+    /// How often it was downloaded: the sum of what each indexer that lists it reports, or empty
+    /// when none says.
+    pub grabs: String,
     pub category: String,
     /// The category a grab would put the job in.
     pub lands: String,
@@ -123,9 +126,27 @@ pub struct Note {
     pub text: String,
 }
 
+/// A header of the results table.
+#[derive(Debug, Clone)]
+pub struct Head {
+    /// The column: its `sort` value when it can be sorted, else what it holds.
+    pub key: &'static str,
+    pub label: &'static str,
+    /// The query string of the search in the order a click on the header asks for, or none for a
+    /// column that cannot be sorted.
+    pub link: Option<String>,
+    /// `ascending` or `descending` for the column in use, else empty.
+    pub aria: &'static str,
+}
+
 /// A search that was made.
 #[derive(Debug, Clone, Default)]
 pub struct Found {
+    pub heads: Vec<Head>,
+    /// What a sort left out, when it did not cover the whole search, else empty.
+    pub sort_note: String,
+    /// Which grabs the column shows, when a release has several sources, else empty.
+    pub grabs_note: String,
     pub rows: Vec<ResultRow>,
     pub notes: Vec<Note>,
     /// `10 releases`, or `1 to 50 of 60 releases`.
@@ -153,6 +174,9 @@ pub enum Outcome {
 #[derive(Debug, Clone, Default)]
 pub struct FormView {
     pub text: String,
+    /// The table's order, for the form to carry to the next search: empty for the default.
+    pub sort: String,
+    pub order: String,
     pub season: String,
     pub episode: String,
     pub kinds: Vec<Choice>,
@@ -220,6 +244,7 @@ mod tests {
             indexer: title.to_owned(),
             size: "1.4 GB".to_owned(),
             age: "3d".to_owned(),
+            grabs: "12".to_owned(),
             category: title.to_owned(),
             lands: title.to_owned(),
             info: Some("https://indexer.example/details/7?a=1&b=2".to_owned()),
@@ -242,6 +267,8 @@ mod tests {
         });
         let form = FormView {
             text: HOSTILE.to_owned(),
+            sort: String::new(),
+            order: String::new(),
             season: HOSTILE.to_owned(),
             episode: HOSTILE.to_owned(),
             kinds: vec![Choice {

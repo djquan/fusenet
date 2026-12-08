@@ -572,3 +572,58 @@ async fn a_download_cut_short_and_run_again_verifies_as_one_run_would() {
         assert_eq!(sha256_file(&rig.output(name)), dod2_sha256(name), "{name}");
     }
 }
+
+/// A post shaped like the one that lost its articles: one payload under an obfuscated name, each
+/// of its articles under a random name of its own, and a PAR2 set with no index, only volumes
+/// named after the release, the smallest of which holds no recovery block. Every article is
+/// kept, PAR2 names the file, and it is published whole.
+#[tokio::test]
+async fn an_obfuscated_post_whose_articles_each_have_a_random_name_and_no_par2_index_is_published_whole()
+ {
+    let payload = noise(5, 255_000);
+    let set = support::post::Par2Set::new(4_000, &[("tq05LozKLab.mp4", &payload)]);
+    let source = ArticleSource::Files {
+        files: vec![
+            ("release.vol-01.par2".to_owned(), set.volume(0..0)),
+            ("tq05LozKLab.mp4".to_owned(), payload.clone()),
+            ("release.vol-02.par2".to_owned(), set.volume(0..2)),
+            ("release.vol-03.par2".to_owned(), set.volume(2..6)),
+        ],
+        part_size: 10_000,
+    };
+    let random = |part: u32| {
+        format!(
+            "{:056x}",
+            (part as u128).wrapping_mul(0x2545_f491_4f6c_dd1d_9e37_79b9_7f4a_7c15)
+        )
+    };
+    let faults = Faults {
+        wrong_name: ids(&source, "tq05LozKLab.mp4")
+            .into_iter()
+            .enumerate()
+            .map(|(at, id)| (id, random(at as u32 + 1)))
+            .collect(),
+        ..Faults::default()
+    };
+    let rig = Rig::start(source, faults, false, 4).await;
+    let (result, _) = rig.run_observed(PostProcess::Unpack).await;
+    let report = result.unwrap();
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
+    assert_eq!(report.damaged_files, 0);
+    assert!(report.repair.is_none());
+    let names: Vec<_> = report
+        .files
+        .iter()
+        .map(|file| file.path.file_name().unwrap().to_owned())
+        .collect();
+    assert_eq!(names, ["tq05LozKLab.mp4"]);
+    assert_eq!(
+        sha256_file(&rig.output("tq05LozKLab.mp4")),
+        sha256(&payload)
+    );
+    let published: Vec<_> = std::fs::read_dir(rig.scratch.out().join("job"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(published, ["tq05LozKLab.mp4"]);
+}
