@@ -397,11 +397,11 @@ async fn the_login_form_signs_in_and_log_out_everywhere_ends_this_browsers_sessi
     );
     browser.assert_clean("after the login").await;
 
-    // The account menu logs this browser out and nothing else. Log out everywhere is on Security.
-    browser.click(".account summary").await;
+    // The rail's one Log out button logs this browser out and nothing else. Log out everywhere is
+    // on Security.
     assert_eq!(
         browser
-            .eval("document.querySelectorAll('.account-menu form').length")
+            .eval("document.querySelectorAll('.rail form[action$=\"/logout\"]').length")
             .await,
         1
     );
