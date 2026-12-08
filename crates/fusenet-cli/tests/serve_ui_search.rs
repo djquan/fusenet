@@ -572,6 +572,41 @@ async fn a_release_that_cannot_be_had_says_why_adds_no_job_and_keeps_its_button(
     assert_eq!(fleet.jobs(), 0);
 }
 
+/// Stops the server, leaves its database as version 5 kept it (before a release kept its
+/// indexer's url and a session the credentials it was made under) and starts it again, which
+/// migrates it as an upgrade does.
+async fn upgraded_from_version_5(fleet: &mut Fleet) {
+    assert!(fleet.stack.serve.stop().await.success());
+    let db = rusqlite::Connection::open(fleet.stack.serve.data_dir().join("fusenet.db")).unwrap();
+    db.execute_batch(
+        "ALTER TABLE release DROP COLUMN indexer_url;\n\
+         ALTER TABLE session DROP COLUMN credentials;\n\
+         PRAGMA user_version = 5;",
+    )
+    .unwrap();
+    drop(db);
+    fleet.stack.serve.restart().await;
+}
+
+#[tokio::test]
+async fn a_release_listed_before_the_upgrade_is_not_grabbed_and_not_said_to_have_moved() {
+    let (mut fleet, visit) = start("ui-search-before-upgrade").await;
+    let html = page(&fleet, &visit, "type=search&q=Beta").await;
+    let id = results(&html)[0].id;
+    upgraded_from_version_5(&mut fleet).await;
+
+    let visit = Visit::of(&fleet.stack).await;
+    let response = grab(&fleet, &visit, id, &[]).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(
+        unescape(&field(&response.text(), "refused")),
+        "Not grabbed: Fake 3: This release was listed before fusenet kept its indexer's address. Search again.",
+        "{}",
+        response.text()
+    );
+    assert_eq!(fleet.jobs(), 0);
+}
+
 #[tokio::test]
 async fn an_indexer_that_fails_is_named_with_its_error_and_the_others_are_listed() {
     let fleet = Fleet::start(
