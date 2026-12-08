@@ -65,6 +65,9 @@ pub struct ConfigFile {
     secrets_path: PathBuf,
     secrets_disk: Option<Disk>,
     secrets: BTreeMap<WebSecret, Secret>,
+    /// The secret sources that gave nothing when the files were last read or written: what the
+    /// running settings never had, so a reload may keep lacking them.
+    gave_nothing: Vec<Unresolved>,
     warnings: Vec<String>,
 }
 
@@ -106,9 +109,11 @@ impl ConfigFile {
             secrets_path,
             secrets_disk,
             secrets,
+            gave_nothing: Vec::new(),
             warnings: Vec::new(),
         };
         file.warnings = file.warn_about_modes();
+        file.note_unresolved();
         Ok(file)
     }
 
@@ -122,47 +127,64 @@ impl ConfigFile {
         Self::open(path, env).map_err(WriteError::Read)
     }
 
-    /// Reads both files again, and takes them only when every secret they name a source for
-    /// resolves: a reload never trades a key that opens the API for none. Until it succeeds the
-    /// old state stays, and writes stay refused if the file changed.
+    /// Reads both files again, and takes them unless a secret source gives nothing in them, for a
+    /// `[web]` key or an entry that is turned on: a reload never trades a key that opens the API
+    /// for none. A source that gave nothing in the running settings too, or one of a turned-off
+    /// server or indexer, does not stop it. Until it succeeds the old state stays, and writes stay
+    /// refused if the file changed.
     pub fn reload(&mut self) -> Result<(), WriteError> {
         let next = Self::open(self.path.clone(), self.env.clone()).map_err(WriteError::Read)?;
-        if let Some(missing) = next.unresolved().map_err(WriteError::Read)? {
+        let lost = next
+            .unresolved()
+            .map_err(WriteError::Read)?
+            .into_iter()
+            .find(|(missing, on)| *on && !self.gave_nothing.contains(missing));
+        if let Some((missing, _)) = lost {
             return Err(WriteError::NotReloaded(missing));
         }
         *self = next;
         Ok(())
     }
 
-    /// The first `_env` or `_file` source that gives nothing where nothing else gives the secret:
-    /// a `[web]` key that `secrets.toml` does not hold either, or the secret of a server, an
-    /// indexer or an app.
-    fn unresolved(&self) -> Result<Option<Unresolved>, ConfigError> {
+    /// Remembers which sources give nothing now. When one cannot be read none is remembered, so a
+    /// reload asks about each again.
+    fn note_unresolved(&mut self) {
+        self.gave_nothing = self
+            .unresolved()
+            .map(|all| all.into_iter().map(|(missing, _)| missing).collect())
+            .unwrap_or_default();
+    }
+
+    /// Each `_env` or `_file` source that gives nothing where nothing else gives the secret, and
+    /// whether its entry is turned on: a `[web]` key that `secrets.toml` does not hold either, or
+    /// the secret of a server, an indexer or an app.
+    fn unresolved(&self) -> Result<Vec<(Unresolved, bool)>, ConfigError> {
+        let mut found = Vec::new();
         for which in WebSecret::ALL {
             if self.web_secret(which)?.is_none()
                 && let Some(missing) = self.settings.web.secret(which).and_then(|s| self.named(s))
             {
-                return Ok(Some(missing));
+                found.push((missing, true));
             }
         }
         let settings = &self.settings;
         let named = settings
             .servers
             .iter()
-            .map(|s| ("[[server]]", "password", &s.password))
+            .map(|s| ("[[server]]", "password", &s.password, s.enabled))
             .chain(
                 settings
                     .indexers
                     .iter()
-                    .map(|i| ("[[indexer]]", "api_key", &i.api_key)),
+                    .map(|i| ("[[indexer]]", "api_key", &i.api_key, i.enabled)),
             )
             .chain(
                 settings
                     .apps
                     .iter()
-                    .map(|a| ("[[app]]", "api_key", &a.api_key)),
+                    .map(|a| ("[[app]]", "api_key", &a.api_key, true)),
             );
-        for (at, key, source) in named {
+        for (at, key, source, on) in named {
             let Some(source) = source else { continue };
             let gives = match source {
                 SecretSource::Inline(_) => true,
@@ -172,11 +194,11 @@ impl ConfigFile {
                     .map_err(|reason| self.invalid(at, reason))?
                     .is_some(),
             };
-            if !gives {
-                return Ok(self.named(source));
+            if !gives && let Some(missing) = self.named(source) {
+                found.push((missing, on));
             }
         }
-        Ok(None)
+        Ok(found)
     }
 
     /// The variable or the file `source` names.
@@ -412,6 +434,7 @@ impl ConfigFile {
         let stamp = write::replace(&self.path, text.as_bytes(), Some(&self.config.stamp))?;
         self.config = Disk { text, stamp };
         self.settings = settings;
+        self.note_unresolved();
         Ok(())
     }
 
@@ -541,6 +564,7 @@ impl ConfigFile {
         )?;
         self.secrets_disk = Some(Disk { text, stamp });
         self.secrets = secrets;
+        self.note_unresolved();
         Ok(())
     }
 

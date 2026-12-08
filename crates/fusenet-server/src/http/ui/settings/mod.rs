@@ -30,6 +30,7 @@ use axum::http::{HeaderValue, Response, StatusCode, header};
 use super::fmt::{self, PathBreaks};
 use super::pages::SETTINGS;
 use super::{Chrome, Visit};
+use crate::config_writer::ConfigWriterError;
 use crate::http::body::Params;
 use crate::http::ctx::{Ctx, Entry, field};
 use crate::http::reply;
@@ -230,10 +231,7 @@ pub async fn run(
         && let Err(error) = visit.app.writer().reload().await
     {
         tracing::warn!(%error, "the settings could not be reloaded; the old ones stay");
-        return plain(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!("The settings file could not be read, so nothing was saved: {error}"),
-        );
+        return not_reloaded(&error, "nothing was saved");
     }
     match action {
         Action::Servers(action) => servers::run(visit, chrome, who, action, fields).await,
@@ -254,14 +252,20 @@ async fn reload(visit: &Visit, back: &str) -> Response<Body> {
         }
         Err(error) => {
             tracing::warn!(%error, "the settings could not be reloaded; the old ones stay");
-            let said = if error.is_not_reloaded() {
-                error.to_string()
-            } else {
-                format!("The settings file could not be read, so the old settings stay: {error}")
-            };
-            plain(StatusCode::UNPROCESSABLE_ENTITY, said)
+            not_reloaded(&error, "the old settings stay")
         }
     }
+}
+
+/// Why a reload was refused: D29's sentence on its own, or the file's error after what `so`
+/// says of it.
+fn not_reloaded(error: &ConfigWriterError, so: &str) -> Response<Body> {
+    let said = if error.is_not_reloaded() {
+        error.to_string()
+    } else {
+        format!("The settings file could not be read, so {so}: {error}")
+    };
+    plain(StatusCode::UNPROCESSABLE_ENTITY, said)
 }
 
 /// Where a button goes on after it worked. A request htmx sent is told to go there, because a
