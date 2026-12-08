@@ -13,10 +13,10 @@
 <li class="job job--{{ row.look() }}" id="job-{{ row.id }}"{% if oob %} hx-swap-oob="true"{% endif %}>
 <div class="job-id">
 <span class="job-name" title="{{ row.fixed.name }}" data-f="name">{{ row.fixed.name }}</span>
-<span class="job-meta"><span class="chip" data-f="status">{{ row.fixed.status.as_str() }}</span><span data-f="category">{{ row.fixed.category }}</span><span data-f="priority">{{ row.priority_name() }}</span><span class="job-note" data-f="note">{{ row.note() }}</span></span>
+<span class="job-meta"><span class="chip" data-f="status">{{ row.status_label() }}</span><span data-f="category">{{ row.fixed.category }}</span><span data-f="priority">{{ row.priority_name() }}</span><span class="job-note" data-f="note">{{ row.note() }}</span></span>
 </div>
-<div class="job-wire"><progress max="1000" value="{{ row.permille() }}" data-f="bar"></progress><b data-f="pct">{{ row.percent() }}</b></div>
-<div class="job-num job-num--size"><span data-f="done">{{ row.done_text() }}</span><span class="of"> of <span data-f="size">{{ row.size_text() }}</span></span></div>
+<div class="job-wire"><progress max="1000"{% if let Some(bar) = row.bar() %} value="{{ bar }}"{% endif %} data-f="bar"></progress><b data-f="pct">{{ row.percent() }}</b></div>
+<div class="job-num job-num--size"><span data-f="done">{{ row.done_text() }}</span><span class="of"><span class="of-sep"> of </span><span data-f="size">{{ row.size_text() }}</span></span></div>
 <div class="job-num job-num--rate"><span data-f="speed">{{ row.speed_text() }}</span><span class="of" data-f="eta">{{ row.eta_text() }}</span></div>
 <div class="job-actions">
 {%- if !row.is_post() -%}

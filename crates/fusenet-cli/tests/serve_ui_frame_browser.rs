@@ -108,22 +108,22 @@ async fn a_button_that_deletes_asks_in_the_pages_own_dialog_and_no_keeps_what_it
         .click(&format!("#job-{job} button[data-menu]"))
         .await;
     let label = browser
-        .eval("document.querySelector('#row-menu button[data-act=\"delete/files\"]').textContent.trim()")
+        .eval("document.querySelector('#row-menu button[data-act=\"delete\"]').textContent.trim()")
         .await;
     browser
-        .click("#row-menu button[data-act='delete/files']")
+        .click("#row-menu button[data-act='delete']")
         .await;
     let question = browser.question().await;
     assert!(!question.trim().is_empty(), "the dialog asks something");
-    assert!(
-        question.contains(
-            browser
-                .eval("document.querySelector('#row-menu button[data-act=\"delete/files\"]').dataset.confirm")
-                .await
-                .as_str()
-                .unwrap()
-        ),
-        "it asks what the button says: {question}"
+    assert_eq!(
+        question,
+        browser
+            .eval("document.querySelector('#row-menu button[data-act=\"delete\"]').dataset.confirm")
+            .await
+            .as_str()
+            .unwrap()
+            .replace("{name}", "Keep.Me.S01E01"),
+        "it asks what the button says, with the job's name in it"
     );
     let yes = browser
         .eval("JSON.stringify({ text: document.getElementById('confirm-yes').textContent, bg: getComputedStyle(document.getElementById('confirm-yes')).backgroundColor, modal: document.getElementById('confirm').matches(':modal') })")
@@ -167,7 +167,7 @@ async fn a_button_that_deletes_asks_in_the_pages_own_dialog_and_no_keeps_what_it
         .click(&format!("#job-{job} button[data-menu]"))
         .await;
     browser
-        .click("#row-menu button[data-act='delete/files']")
+        .click("#row-menu button[data-act='delete']")
         .await;
     browser.confirm().await;
     browser

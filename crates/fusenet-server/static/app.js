@@ -474,7 +474,8 @@
       const row = document.getElementById(`job-${id}`);
       if (!row) continue;
       const bar = row.querySelector('[data-f="bar"]');
-      if (bar) bar.value = permille;
+      if (bar && permille === null) bar.removeAttribute('value');
+      else if (bar) bar.value = permille;
       write(row, 'pct', percent);
       write(row, 'done', done);
       write(row, 'speed', speed);

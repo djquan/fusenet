@@ -52,6 +52,9 @@ pub struct Live {
     pub done: u64,
     /// Bytes a second, 0 unless the job is downloading.
     pub speed: u64,
+    /// How far the engine's step has come, in tenths of a percent, for a job that verifies,
+    /// repairs or unpacks, when the engine knows.
+    pub stage: Option<u16>,
 }
 
 /// One job of the queue.
@@ -87,12 +90,50 @@ impl Row {
         fmt::permille(self.live.done, self.fixed.size)
     }
 
+    /// Whether the job has fetched anything or is fetching now: a job that waits has no progress
+    /// to show.
+    fn begun(&self) -> bool {
+        self.live.done > 0 || matches!(self.fixed.status, Status::Downloading | Status::Fetching)
+    }
+
+    /// Where the bar stands, in tenths of a percent. A job in the server's steps shows how far
+    /// the step has come, and nothing (a bar with no end) when the engine does not say.
+    pub fn bar(&self) -> Option<u16> {
+        if self.is_post() {
+            self.live.stage
+        } else {
+            Some(self.permille())
+        }
+    }
+
+    /// The figure beside the bar: empty for a job that has not begun and for a step with no end.
     pub fn percent(&self) -> String {
-        fmt::percent(self.permille())
+        if self.is_post() {
+            return self.live.stage.map(fmt::percent).unwrap_or_default();
+        }
+        if self.begun() {
+            fmt::percent(self.permille())
+        } else {
+            String::new()
+        }
     }
 
     pub fn done_text(&self) -> String {
-        fmt::bytes(self.live.done.min(self.fixed.size))
+        if self.begun() {
+            fmt::bytes(self.live.done.min(self.fixed.size))
+        } else {
+            String::new()
+        }
+    }
+
+    /// What the chip says. The words of the SABnzbd API stay as they are; the page is a little
+    /// clearer about two of them.
+    pub fn status_label(&self) -> &'static str {
+        match self.fixed.status {
+            Status::Running => "Running script",
+            Status::Fetching => "Fetching repair data",
+            status => status.as_str(),
+        }
     }
 
     pub fn size_text(&self) -> String {
@@ -165,7 +206,8 @@ impl Row {
 pub struct Header {
     /// What the engine fetches, in bytes a second.
     pub speed: u64,
-    /// What the jobs that run have left, as long as something is downloading.
+    /// What the whole queue has left at the speed it has now, as long as something is
+    /// downloading: the time that goes with `size_left`.
     pub left_secs: Option<u64>,
     /// What is left to download in the jobs that are not paused.
     pub size_left: u64,
@@ -356,12 +398,15 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
     let user_paused = inputs.pause.has(PauseReason::User) && !pause_over(inputs.pause, inputs.now);
     let mut rows = Vec::with_capacity(inputs.rows.len());
     let mut size_left = 0u64;
-    let mut downloading_left = 0u64;
     let mut holds: Vec<(HoldKind, usize)> = Vec::new();
     for job in inputs.rows {
         let status = match slot::classify(job, &live, user_paused) {
             Listed::Queue(status) | Listed::History(status) => status,
         };
+        // The job the engine holds in place because the queue is paused is not paused itself:
+        // the page calls it queued, and says why, where the API says Paused.
+        let held_by_queue = status == Status::Paused && !job.paused && user_paused;
+        let status = if held_by_queue { Status::Queued } else { status };
         let running = inputs.view.job(&job.nzo_id);
         let done = running.map_or(job.bytes_done, |job_live| {
             job_live.bytes_done.max(job.bytes_done)
@@ -371,11 +416,7 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
             _ => 0,
         };
         if !job.paused || job.priority == Priority::Force {
-            let left = job.bytes_total.saturating_sub(done);
-            size_left = size_left.saturating_add(left);
-            if matches!(status, Status::Downloading | Status::Fetching) {
-                downloading_left = downloading_left.saturating_add(left);
-            }
+            size_left = size_left.saturating_add(job.bytes_total.saturating_sub(done));
         }
         if let Phase::Queued {
             state: Stage::Held(hold),
@@ -399,11 +440,23 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
                 category: job.category.as_str().to_owned(),
                 priority: job.priority,
                 status,
-                notes: notes_of(job, status, inputs.engine),
+                notes: {
+                    let mut notes = notes_of(job, status, inputs.engine);
+                    if held_by_queue {
+                        notes.push("queue paused".to_owned());
+                    }
+                    notes
+                },
                 paused: job.paused,
                 size: job.bytes_total,
             },
-            live: Live { done, speed },
+            live: Live {
+                done,
+                speed,
+                stage: running
+                    .and_then(|job_live| job_live.stage_fraction)
+                    .map(|fraction| (fraction.clamp(0.0, 1.0) * 1000.0).round() as u16),
+            },
         });
     }
     let speed = inputs.view.speed;
@@ -415,7 +468,7 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
     QueueState {
         header: Header {
             speed,
-            left_secs: downloading_left.checked_div(speed).filter(|_| speed > 0),
+            left_secs: size_left.checked_div(speed).filter(|_| speed > 0),
             size_left,
             free: fmt::bytes(inputs.free),
         },
@@ -697,7 +750,8 @@ mod tests {
             first.live,
             Live {
                 done: 2_500,
-                speed: 500
+                speed: 500,
+                stage: None
             }
         );
         assert_eq!((first.permille(), first.percent().as_str()), (250, "25.0%"));
@@ -705,7 +759,14 @@ mod tests {
         assert_eq!(first.speed_text(), "500 B/s");
         assert_eq!(first.look(), "run");
         let second = &queue.rows[1];
-        assert_eq!(second.live, Live { done: 0, speed: 0 });
+        assert_eq!(
+            second.live,
+            Live {
+                done: 0,
+                speed: 0,
+                stage: None
+            }
+        );
         assert_eq!(
             (second.eta_text().as_str(), second.speed_text().as_str()),
             ("", "")
@@ -713,8 +774,8 @@ mod tests {
         assert_eq!(queue.header.speed, 500);
         assert_eq!(
             queue.header.left_secs,
-            Some(15),
-            "what the running job has left"
+            Some(35),
+            "what the whole queue has left: 17,500 at 500 a second"
         );
         assert_eq!(queue.header.size_left, 17_500, "what every job has left");
     }

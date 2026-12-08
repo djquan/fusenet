@@ -100,7 +100,7 @@ fn numbers(state: &QueueState, rows: &[usize]) -> Bytes {
         .map(|row| {
             json!([
                 row.id.as_str(),
-                row.permille(),
+                row.bar(),
                 row.percent(),
                 row.done_text(),
                 row.speed_text(),

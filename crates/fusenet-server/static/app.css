@@ -1325,6 +1325,10 @@ textarea:focus-visible {
   overflow-wrap: break-word;
 }
 
+[data-f="done"]:empty + .of .of-sep {
+  display: none;
+}
+
 .job--new {
   animation: job-new 2s ease-out;
 }
