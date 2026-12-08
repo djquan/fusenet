@@ -184,7 +184,7 @@ fn hashed(text: &str) -> String {
 }
 
 /// `text` with `word` replaced by `with` wherever it is a word of its own: not part of a longer
-/// name, as `dan` is of `abundance`. 4.5.4 replaces it anywhere.
+/// name, as `alice` is of `malice`. 4.5.4 replaces it anywhere.
 fn replace_word(text: &str, word: &str, with: &str) -> String {
     let in_a_word = |c: char| c.is_alphanumeric() || c == '_';
     let mut out = String::with_capacity(text.len());
