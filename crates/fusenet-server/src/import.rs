@@ -22,11 +22,12 @@ use std::time::{Duration, SystemTime};
 
 use fusenet_config::ConfigFile;
 use fusenet_import::{
-    Found, ImportError, InPlace, Line, Options, Passwords, Target, apply_to, plan,
-    read_prowlarr_in, read_sabnzbd_bytes,
+    CategoryFolders, Found, ImportError, InPlace, Line, Options, Origin, Passwords, Plan, Target,
+    apply_to, plan, read_prowlarr_in, read_sabnzbd_bytes,
 };
 
 use crate::admin;
+use crate::category_dir::{CategoryDir, OwnFolders};
 use crate::config_writer::{ConfigWriter, ConfigWriterError};
 
 /// How long an upload waits for the person to press Import.
@@ -216,12 +217,9 @@ pub async fn preview(
 ) -> Result<Planned, String> {
     let planned = writer
         .inspect(move |file| {
-            Target::existing(file).map(|target| {
-                let plan = plan(found, &target, &Options { replace }, &ServerPasswords);
-                Planned {
-                    changes: plan.changes_anything(),
-                    lines: plan.lines,
-                }
+            planned(file, found, replace).map(|plan| Planned {
+                changes: plan.changes_anything(),
+                lines: plan.lines,
             })
         })
         .await
@@ -247,9 +245,40 @@ fn import_into(
     found: Vec<Found>,
     replace: bool,
 ) -> Result<InPlace, ImportError> {
-    let target = Target::existing(file)?;
-    let plan = plan(found, &target, &Options { replace }, &ServerPasswords);
+    let plan = planned(file, found, replace)?;
     apply_to(plan, file, &ServerPasswords)
+}
+
+/// The plan of a web session's import: what `config.toml` alone may set is left out, and a
+/// category's folder is checked as Settings, Categories checks it.
+fn planned(file: &ConfigFile, found: Vec<Found>, replace: bool) -> Result<Plan, ImportError> {
+    let target = Target::existing(file)?;
+    let dirs = crate::settings::Dirs::read(file);
+    let folders = SessionFolders(OwnFolders {
+        work: dirs.work,
+        data: file.data_dir().to_owned(),
+        complete: dirs.complete,
+    });
+    let options = Options {
+        replace,
+        origin: Origin::Web(&folders),
+    };
+    Ok(plan(found, &target, &options, &ServerPasswords))
+}
+
+/// The folder checks of Settings, Categories. They look at the disk, so they run on the writer's
+/// thread, as the plan does.
+struct SessionFolders(OwnFolders);
+
+impl CategoryFolders for SessionFolders {
+    fn check(&self, dir: &str) -> Result<(), String> {
+        match CategoryDir::parse(dir) {
+            Ok(CategoryDir::Relative(_)) => Ok(()),
+            Ok(CategoryDir::Absolute(dir)) => dir.probe(&self.0),
+            Err(refusal) => Err(refusal),
+        }
+        .map_err(|refusal| refusal.to_string())
+    }
 }
 
 fn writer_said(error: ConfigWriterError) -> String {

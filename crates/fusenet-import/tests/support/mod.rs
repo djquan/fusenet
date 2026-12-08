@@ -7,7 +7,7 @@ use std::fs;
 use std::path::{Path, PathBuf};
 
 use fusenet_config::{ConfigFile, Env, Settings};
-use fusenet_import::{Found, Options, Passwords, Plan, Target, plan};
+use fusenet_import::{Found, Options, Origin, Passwords, Plan, Target, plan};
 use fusenet_server::admin;
 
 /// A directory that is removed when the test ends.
@@ -67,7 +67,11 @@ pub fn target(text: &str) -> Target {
 }
 
 pub fn make_plan(found: Vec<Found>, target: &Target, replace: bool) -> Plan {
-    plan(found, target, &Options { replace }, &ServerPasswords)
+    let options = Options {
+        replace,
+        origin: Origin::Operator,
+    };
+    plan(found, target, &options, &ServerPasswords)
 }
 
 pub fn settings(plan: &Plan) -> Settings {

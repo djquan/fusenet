@@ -147,7 +147,7 @@ pub struct Dirs {
 impl Dirs {
     /// What `file` says. A folder it leaves out, or one that cannot be worked out, is the
     /// setup page's default under the data directory, so the API always has a path to name.
-    fn read(file: &ConfigFile) -> Self {
+    pub(crate) fn read(file: &ConfigFile) -> Self {
         let (default_work, default_complete) = default_folders(file.data_dir());
         let work = file.work_dir().unwrap_or(default_work);
         let complete = file

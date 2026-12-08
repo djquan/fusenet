@@ -28,7 +28,7 @@ pub use error::ImportError;
 pub use model::{
     AppIntent, CategoryIntent, Found, IndexerIntent, Intent, Kind, ServerIntent, Setting, What,
 };
-pub use plan::{Line, Options, Passwords, Plan, Target, Verdict, plan};
+pub use plan::{CategoryFolders, Line, Options, Origin, Passwords, Plan, Target, Verdict, plan};
 pub use report::render;
 pub use sabnzbd::decode_password;
 

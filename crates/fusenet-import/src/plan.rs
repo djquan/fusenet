@@ -30,12 +30,61 @@ pub trait Passwords {
     fn matches(&self, plain: &str, stored: &str) -> bool;
 }
 
+/// The checks of Settings, Categories, which the server owns.
+pub trait CategoryFolders {
+    /// Why a category may not have the folder `dir`, if it may not.
+    fn check(&self, dir: &str) -> Result<(), String>;
+}
+
+/// Who imports, which decides what the import may write.
+#[derive(Clone, Copy)]
+pub enum Origin<'a> {
+    /// The operator, with `fusenet import` on their own file: everything the source has.
+    Operator,
+    /// A session of the web UI. `scripts_dir` and a category's `script` are set only in
+    /// `config.toml`, so they are not imported, and a category's folder passes the checks of
+    /// Settings, Categories.
+    Web(&'a dyn CategoryFolders),
+}
+
 /// What the person asked for.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Options {
+#[derive(Clone, Copy)]
+pub struct Options<'a> {
     /// Use the source's values where the config holds an item with the same name or key, and
     /// other values.
     pub replace: bool,
+    pub origin: Origin<'a>,
+}
+
+/// Why a web session's import leaves a script out.
+const CONFIG_ONLY: &str = "set only in config.toml, not from the web UI";
+
+/// `found` without what `origin` may not write, each such part a line of its own that says why.
+fn allowed(found: Vec<Found>, origin: Origin) -> Vec<Found> {
+    if matches!(origin, Origin::Operator) {
+        return found;
+    }
+    let mut kept = Vec::with_capacity(found.len());
+    for mut item in found {
+        match &mut item.what {
+            What::Take(Intent::Setting(Setting::ScriptsDir(_))) => {
+                item.what = What::Skip(CONFIG_ONLY.to_owned());
+                kept.push(item);
+            }
+            What::Take(Intent::Category(category)) if category.script.is_some() => {
+                category.script = None;
+                let script = Found::skip(
+                    Kind::Setting,
+                    format!("script of {}", category.name),
+                    CONFIG_ONLY,
+                );
+                kept.push(item);
+                kept.push(script);
+            }
+            _ => kept.push(item),
+        }
+    }
+    kept
 }
 
 /// The config an import goes into, as it is now.
@@ -163,7 +212,8 @@ pub fn plan(
     options: &Options,
     passwords: &dyn Passwords,
 ) -> Plan {
-    let mut state = State::new(target, options, passwords, &found);
+    let found = allowed(found, options.origin);
+    let mut state = State::new(target, *options, passwords, &found);
     for item in found {
         let at = state.lines.len();
         let (verdict, mut detail) = match item.what {
@@ -197,7 +247,7 @@ pub fn plan(
 
 struct State<'a> {
     target: &'a Target,
-    options: &'a Options,
+    options: Options<'a>,
     passwords: &'a dyn Passwords,
     doc: DocumentMut,
     settings: Settings,
@@ -223,7 +273,7 @@ type Outcome = (Verdict, String);
 impl<'a> State<'a> {
     fn new(
         target: &'a Target,
-        options: &'a Options,
+        options: Options<'a>,
         passwords: &'a dyn Passwords,
         found: &[Found],
     ) -> Self {
@@ -415,6 +465,15 @@ impl<'a> State<'a> {
             .position(|have| have.name.eq_ignore_ascii_case(&category.name));
         let mut fields = vec![Field::set("name", category.name.as_str())];
         if let Some(dir) = &category.dir {
+            let kept = existing
+                .and_then(|index| self.settings.categories.get(index))
+                .is_some_and(|have| have.dir == Path::new(dir));
+            if let Origin::Web(folders) = self.options.origin
+                && !kept
+                && let Err(reason) = folders.check(dir)
+            {
+                return (Verdict::Skipped, reason);
+            }
             fields.push(Field::set("dir", dir.as_str()));
         }
         if let Some(pp) = category.pp {

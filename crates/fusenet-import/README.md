@@ -11,6 +11,7 @@ What `fusenet import sabnzbd` and `fusenet import prowlarr` do, for someone who 
 | `Found`, `Intent`, `What` | One thing in the source: taken as an `Intent` (a server, a category, an indexer, an app, a key, the password, a setting) with notes on what of it was left behind, or skipped with the reason |
 | `Target::existing(&ConfigFile)`, `Target::fresh(text)` | The config an import goes into: the file as it is, or a file that is not there yet |
 | `plan(found, &target, &Options, &dyn Passwords) -> Plan` | Decides what each item becomes: added, replaced (only with `Options::replace`), already there, or left alone. Writes nothing, so it is also the dry run |
+| `Origin` | Who imports, in `Options::origin`. `Operator` (`fusenet import`) takes everything. `Web` (the Import page) leaves `scripts_dir` and a category's `script` out, as lines that say they are set only in `config.toml`, and refuses a category whose folder fails the `CategoryFolders` check the server passes in, the check of Settings, Categories |
 | `Plan::lines`, `render(lines, dry_run)` | One `Line` for each item, and the report as text. No secret is ever in it |
 | `apply(plan, Destination, &dyn Passwords) -> Applied` | Writes the plan: the config file in one atomic replacement, then each key, then the web password hashed. A key that cannot be kept where it must go is said so, and the others still go |
 | `apply_to(plan, &mut ConfigFile, &dyn Passwords) -> InPlace` | The same write into a file the caller keeps hold of: the running server's config writer does that for the Import page |

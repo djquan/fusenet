@@ -3506,6 +3506,25 @@ fn sorted(mut lines: Vec<(String, String)>) -> Vec<(String, String)> {
     lines
 }
 
+/// What the CLI imports from the fixture `sabnzbd.ini` and the page does not: `scripts_dir` and a
+/// category's script are set only in `config.toml`, and the category `software` names a folder
+/// that is not there.
+const CLI_ONLY: [(&str, &str); 2] = [("setting", "scripts_dir"), ("category", "software")];
+
+/// The CLI's two lists as the page shows them.
+fn as_the_page(
+    would: Vec<(String, String)>,
+    mut not: Vec<(String, String)>,
+) -> [Vec<(String, String)>; 2] {
+    let cli_only = |line: &(String, String)| CLI_ONLY.contains(&(line.0.as_str(), line.1.as_str()));
+    not.extend(would.iter().filter(|line| cli_only(line)).cloned());
+    for category in ["audio", "movies"] {
+        not.push(("setting".to_owned(), format!("script of {category}")));
+    }
+    let would = would.into_iter().filter(|line| !cli_only(line)).collect();
+    [sorted(would), sorted(not)]
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_import_page_has_the_upload_form_and_its_tab_and_no_stub() {
     let (stack, visit) = signed_in("import-page", false, "").await;
@@ -3528,12 +3547,13 @@ async fn a_sabnzbd_ini_shows_the_lists_the_cli_dry_run_prints_and_writes_nothing
     let before = config(&stack);
     let DryRun { would, not, .. } = cli_dry_run(&stack, "sabnzbd", INI, false);
     assert!(!would.is_empty() && !not.is_empty());
+    let [would, not] = as_the_page(would, not);
 
     let answer = upload(&stack, &visit, "sabnzbd.ini", &fixture(INI)).await;
     assert_eq!(answer.status, 200, "{}", answer.text());
     let html = answer.text();
-    assert_eq!(sorted(listed(&html, "Would import")), sorted(would));
-    assert_eq!(sorted(listed(&html, "Not imported")), sorted(not));
+    assert_eq!(sorted(listed(&html, "Would import")), would);
+    assert_eq!(sorted(listed(&html, "Not imported")), not);
     assert!(html.contains(&format!(
         "<h3>Would import {}",
         listed(&html, "Would import").len()
@@ -3609,10 +3629,21 @@ async fn import_writes_the_config_the_cli_writes_and_removes_the_upload_and_a_se
         }
         table
     };
+    let mut theirs = strip(theirs);
+    theirs["downloads"]
+        .as_table_mut()
+        .unwrap()
+        .remove("scripts_dir")
+        .expect("the CLI imports scripts_dir");
+    let categories = theirs["category"].as_array_mut().unwrap();
+    categories.retain(|category| category["name"].as_str() != Some("software"));
+    for category in categories.iter_mut() {
+        category.as_table_mut().unwrap().remove("script");
+    }
     assert_eq!(
         strip(ours),
-        strip(theirs),
-        "the page and the CLI make the same file"
+        theirs,
+        "the page and the CLI make the same file, but for what the CLI alone imports"
     );
     let servers = page(&stack, &visit, "/settings/servers").await;
     assert!(servers.contains("Primary"), "the imported server is live");
