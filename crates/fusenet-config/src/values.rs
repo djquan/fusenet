@@ -220,16 +220,30 @@ impl HttpUrl {
     }
 }
 
+/// `text` as a refusal may quote it: without a user part, which may hold a password, and without
+/// a query or a fragment, which may hold a key.
+fn without_secrets(text: &str) -> String {
+    let text = text.split(['?', '#']).next().unwrap_or_default();
+    let (scheme, rest) = match text.find("://") {
+        Some(at) => text.split_at(at + "://".len()),
+        None => ("", text),
+    };
+    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
+    let host = authority.rsplit('@').next().unwrap_or_default();
+    format!("{scheme}{host}{path}")
+}
+
 impl FromStr for HttpUrl {
     type Err = ValueError;
 
     fn from_str(text: &str) -> Result<Self, ValueError> {
+        let text = text.trim();
+        let shown = without_secrets(text);
         let bad = || {
             ValueError::new(format!(
-                "`{text}` is not an http or https URL like http://sonarr:8989"
+                "`{shown}` is not an http or https URL like http://sonarr:8989"
             ))
         };
-        let text = text.trim();
         if text.chars().any(|c| c.is_control() || c.is_whitespace()) {
             return Err(bad());
         }
@@ -243,13 +257,13 @@ impl FromStr for HttpUrl {
         };
         if rest.contains(['?', '#']) {
             return Err(ValueError::new(format!(
-                "`{text}` has a query or a fragment; give the address without one"
+                "`{shown}` has a query or a fragment; give the address without one"
             )));
         }
         let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
         if authority.contains('@') {
             return Err(ValueError::new(format!(
-                "`{text}` holds a user name or password; put the key in the key setting instead"
+                "`{shown}` holds a user name or password; put the key in the key setting instead"
             )));
         }
         let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {

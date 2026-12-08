@@ -502,7 +502,7 @@ impl<'a> State<'a> {
             Err(error) => {
                 return (
                     Verdict::Skipped,
-                    format!("its address `{}` is not usable: {error}", indexer.url),
+                    format!("its address is not usable: {error}"),
                 );
             }
         };
@@ -606,17 +606,14 @@ impl<'a> State<'a> {
             Err(error) => {
                 return (
                     Verdict::Skipped,
-                    format!("its address `{}` is not usable: {error}", app.url),
+                    format!("its address is not usable: {error}"),
                 );
             }
         };
-        if app.fusenet_url.parse::<HttpUrl>().is_err() {
+        if let Err(error) = app.fusenet_url.parse::<HttpUrl>() {
             return (
                 Verdict::Skipped,
-                format!(
-                    "the address the app uses for Prowlarr, `{}`, is not usable",
-                    app.fusenet_url
-                ),
+                format!("the address the app uses for Prowlarr is not usable: {error}"),
             );
         }
         let existing = self
