@@ -841,6 +841,22 @@ textarea:focus-visible {
   font-size: 0.8125rem;
 }
 
+.result-refused {
+  color: var(--red);
+  font-size: 0.8125rem;
+  text-align: right;
+}
+
+.result-refused-lines {
+  flex: 1 1 100%;
+  margin: 0;
+  padding: 0;
+  color: var(--red);
+  font-size: 0.8125rem;
+  list-style: none;
+  text-align: right;
+}
+
 .result-job {
   display: inline-flex;
   gap: 0.5rem;

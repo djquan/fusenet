@@ -46,7 +46,7 @@ use crate::indexers::Who;
 use crate::indexers::aggregate::{Entry, Post, Scope, Search};
 use crate::indexers::classify::Why;
 use crate::indexers::health::Hold;
-use crate::release::{self, GrabError};
+use crate::release::{self, GrabError, Refused, Source};
 use crate::store::{ReleaseMark, ReleaseRow, Standing};
 use form::{Asked, PAGE_SIZE, Typed};
 use order::{Column, WINDOW};
@@ -898,6 +898,20 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
         },
         Ok(_) => reply::redirect(&visit.at("/queue")),
         Err(GrabError::Unknown) => unknown(),
+        Err(GrabError::Failed(refused)) if visit.htmx => {
+            let mark = refusal_mark(&refused);
+            reply::html(
+                StatusCode::OK,
+                view::state(
+                    &visit.base,
+                    sources.best,
+                    copies.first().map_or("", |row| row.title.as_str()),
+                    &sources.others_text(),
+                    &mark,
+                    &into_choices(settings),
+                ),
+            )
+        }
         Err(GrabError::Failed(refused)) => refuse(StatusCode::CONFLICT, refused.to_string()),
         Err(GrabError::Store(error)) => {
             tracing::warn!(%error, "a grab from the Search page could not be stored");
@@ -906,6 +920,35 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
                 "fusenet could not keep the job.".to_owned(),
             )
         }
+    }
+}
+
+/// What a source that could not be had says, in a line: `Fake 3 has removed this release.` An
+/// indexer's own words begin with "The indexer", which here is its name.
+fn refusal_line(source: &Source) -> String {
+    match &source.failure.why {
+        Why::Failed(text) => match text.strip_prefix("The indexer ") {
+            Some(rest) => format!("{} {rest}", source.indexer),
+            None => source.failure.why.sentence(&source.indexer),
+        },
+        why => why.sentence(&source.indexer),
+    }
+}
+
+/// The row after a grab that was refused: what each source said, with a Grab again.
+fn refusal_mark(refused: &Refused) -> Mark {
+    match refused {
+        Refused::NotAdded(text) => Mark::refused(format!("Not grabbed: {text}"), Vec::new()),
+        Refused::Sources(sources) => match sources.as_slice() {
+            [one] => Mark::refused(format!("Not grabbed: {}", refusal_line(one)), Vec::new()),
+            many => Mark::refused(
+                format!(
+                    "Not grabbed. None of its {} sources could be had:",
+                    many.len()
+                ),
+                many.iter().map(refusal_line).collect(),
+            ),
+        },
     }
 }
 

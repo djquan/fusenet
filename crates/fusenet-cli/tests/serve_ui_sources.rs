@@ -649,12 +649,13 @@ mod grab {
             cell.contains("data-grab") && cell.contains(">Grab again<"),
             "{cell}"
         );
+        assert_eq!(fleet.jobs(), 0);
+        assert_eq!(downloads(&fleet), [1, 1, 1, 0]);
         // The APIs keep their own words, one line for each source.
         let plain = plain_click(&fleet, &visit, row.grab.as_deref().unwrap()).await;
         assert_eq!(plain.status, 409, "{}", plain.text());
         assert_eq!(plain.text().lines().count(), 4, "{}", plain.text());
-        assert_eq!(fleet.jobs(), 0);
-        assert_eq!(downloads(&fleet), [1, 1, 1, 0]);
+
         let cell = state(&fleet, &visit, &state_url(row)).await.text();
         assert!(
             cell.contains("data-grab"),
@@ -801,7 +802,7 @@ mod grab {
         assert_eq!(response.status, 200, "{}", response.text());
         assert_eq!(
             field(&response.text(), "refused"),
-            "Not grabbed: Fake 1 has removed this release.",
+            "Not grabbed: Fake 3 has removed this release.",
             "one copy was asked for, so one reason is given: {}",
             response.text()
         );

@@ -24,6 +24,8 @@ pub struct Mark {
     /// Where the job's NZB came from (`from Fake 2`), for a release with several sources, or
     /// empty.
     pub via: String,
+    /// Why a grab of the release was refused, for a row whose Grab did not take.
+    pub refused: Option<Refusal>,
     /// Where the job is, in a person's words (`movies-4k`, `Default`), or empty when not known.
     pub category: String,
     /// The job, for the chip's link.
@@ -50,6 +52,7 @@ impl Mark {
             offer: false,
             again: false,
             via: String::new(),
+            refused: None,
             category: String::new(),
             job: String::new(),
         }
@@ -60,6 +63,15 @@ impl Mark {
         self.job = id.to_owned();
         self.category = crate::http::ui::fmt::category_label(category).to_owned();
         self
+    }
+
+    /// No job, because the grab was refused: `head`, and a line for each source when several
+    /// were tried.
+    pub fn refused(head: String, lines: Vec<String>) -> Self {
+        Self {
+            refused: Some(Refusal { head, lines }),
+            ..Self::none()
+        }
     }
 
     /// The same, said to have come from the indexer `name`.
@@ -85,6 +97,15 @@ impl Mark {
             ..Self::default()
         }
     }
+}
+
+/// Why a grab was refused, in the words of the row.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Refusal {
+    /// `Not grabbed: Fake 3 has removed this release.`
+    pub head: String,
+    /// One for each source that was tried, when there was more than one.
+    pub lines: Vec<String>,
 }
 
 /// One copy of a release, in the disclosure of its row.
