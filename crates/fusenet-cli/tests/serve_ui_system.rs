@@ -10,9 +10,10 @@ use crate::support;
 use std::time::{Duration, Instant};
 
 use crate::serve_orphans::{dirs, orphan, orphan_of, stack as orphan_stack};
-use support::serve::{Req, Resp};
+use support::serve::{Opts, Req, Resp, Serve, config_text, fusenet};
 use support::stack::Stack;
-use support::ui::{HOSTILE, HOSTILE_ESCAPED, Visit, set_password, stack};
+use support::ui::{HOSTILE, HOSTILE_ESCAPED, PASSWORD as UI_PASSWORD, Visit, set_password, stack};
+use support::{PASSWORD as NEWS_PASSWORD, USER};
 
 async fn system(stack: &Stack, visit: &Visit) -> String {
     let response = stack.serve.send(&visit.get("/system/status")).await;
@@ -572,4 +573,325 @@ async fn with_no_news_server_the_page_says_it_cannot_tell() {
     let list = section(&html, "orphans");
     assert!(list.contains("not running"), "{list}");
     assert!(list.contains("href=\"/settings/servers\""), "{list}");
+}
+
+async fn log_page(serve: &Serve, session: &str) -> Resp {
+    serve.send(&Req::get("/system/log").cookie(session)).await
+}
+
+async fn sign_in(serve: &Serve) -> String {
+    let attempt = Req::post("/login")
+        .header("Origin", &format!("http://{}", serve.addr))
+        .form(&[("password", UI_PASSWORD)]);
+    serve
+        .send(&attempt)
+        .await
+        .session_cookie()
+        .expect("the login gives a session")
+}
+
+fn log_file(serve: &Serve) -> std::path::PathBuf {
+    serve.data_dir().join("logs").join("fusenet.log")
+}
+
+fn append_to_log(serve: &Serve, text: &str) {
+    use std::io::Write;
+    let mut file = std::fs::OpenOptions::new()
+        .append(true)
+        .open(log_file(serve))
+        .unwrap();
+    file.write_all(text.as_bytes()).unwrap();
+}
+
+/// The `<li>` lines of the page's log, in the order the page has them.
+fn log_lines(html: &str) -> Vec<String> {
+    let list = html.split("id=\"log-lines\"").nth(1).unwrap();
+    let list = list.split("</ol>").next().unwrap();
+    list.split("<li")
+        .skip(1)
+        .map(|line| line.split("</li>").next().unwrap().to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn the_log_page_shows_the_newest_lines_first_with_the_level_of_each() {
+    let serve = Serve::start(
+        "ui-log-lines",
+        Opts {
+            config: Some(config_text("")),
+            password: Some(UI_PASSWORD),
+            ..Opts::default()
+        },
+    )
+    .await;
+    let session = sign_in(&serve).await;
+    let started = log_page(&serve, &session).await;
+    assert_eq!(started.status, 200);
+    let html = started.text();
+    assert!(
+        html.contains("href=\"/system/log\" aria-current=\"page\""),
+        "its tab is the current one"
+    );
+    assert!(!html.contains("not built yet"));
+    assert!(
+        log_lines(&html)
+            .iter()
+            .any(|line| line.contains("listening")),
+        "a line the server wrote itself: {html}"
+    );
+
+    append_to_log(
+        &serve,
+        "2026-12-07T10:00:00.000000Z  INFO test: first line\n\
+         2026-12-07T10:00:01.000000Z  WARN test: second line\n\
+         a continuation of the second\n\
+         2026-12-07T10:00:02.000000Z ERROR test: third line\n\
+         2026-12-07T10:00:03.000000Z DEBUG test: fourth <img src=x onerror=alert(1)>\n",
+    );
+    let html = log_page(&serve, &session).await.text();
+    let lines = log_lines(&html);
+    let at = |needle: &str| {
+        lines
+            .iter()
+            .position(|line| line.contains(needle))
+            .unwrap_or_else(|| panic!("no line with {needle}: {lines:?}"))
+    };
+    assert!(at("fourth") < at("third") && at("third") < at("second") && at("second") < at("first"));
+    assert!(
+        lines[at("first")].contains("data-level=\"info\""),
+        "{lines:?}"
+    );
+    assert!(lines[at("second")].contains("data-level=\"warn\""));
+    assert!(lines[at("third")].contains("data-level=\"error\""));
+    assert!(lines[at("fourth")].contains("data-level=\"debug\""));
+    assert!(
+        lines[at("continuation")].contains("data-level=\"warn\""),
+        "a line with no level of its own has its parent's: {lines:?}"
+    );
+    assert!(!html.contains("<img"), "a log line is text");
+    assert!(html.contains(HOSTILE_ESCAPED));
+    assert!(
+        html.contains(
+            &log_file(&serve)
+                .display()
+                .to_string()
+                .replace('/', "/<wbr>")
+        ),
+        "the page says where the file is"
+    );
+}
+
+#[tokio::test]
+async fn the_page_holds_the_last_500_lines_and_says_so() {
+    let serve = Serve::start(
+        "ui-log-tail",
+        Opts {
+            config: Some(config_text("")),
+            password: Some(UI_PASSWORD),
+            ..Opts::default()
+        },
+    )
+    .await;
+    let session = sign_in(&serve).await;
+    let mut text = String::new();
+    for n in 1..=1200 {
+        text.push_str(&format!(
+            "2026-12-07T10:00:00.000000Z  INFO test: seeded line number {n}\n"
+        ));
+    }
+    append_to_log(&serve, &text);
+    let html = log_page(&serve, &session).await.text();
+    let lines = log_lines(&html);
+    assert_eq!(lines.len(), 500, "{}", lines.len());
+    assert!(lines[0].contains("seeded line number 1200"));
+    assert!(
+        lines[499].contains("seeded line number 701 "),
+        "{}",
+        lines[499]
+    );
+    assert!(!html.contains("seeded line number 700 "));
+    assert!(html.contains("The newest 500 lines"), "{html}");
+}
+
+#[tokio::test]
+async fn a_server_with_no_log_file_says_so() {
+    let serve = Serve::start(
+        "ui-log-none",
+        Opts {
+            config: Some(config_text("")),
+            password: Some(UI_PASSWORD),
+            ..Opts::default()
+        },
+    )
+    .await;
+    let session = sign_in(&serve).await;
+    std::fs::remove_file(log_file(&serve)).unwrap();
+    let html = log_page(&serve, &session).await.text();
+    assert!(html.contains("There is no log file"), "{html}");
+    assert!(log_lines(&html).is_empty());
+}
+
+const FULL: &str = "a1b2c3d4e5f60718293a4b5c6d7e8f90";
+const NZB: &str = "0f1e2d3c4b5a69788796a5b4c3d2e1f0";
+const INDEXER_KEY: &str = "indexer-key-aaaa1111bbbb2222";
+const APP_KEY: &str = "app-key-cccc3333dddd4444";
+
+#[tokio::test]
+async fn nothing_secret_is_on_the_log_page_or_in_its_download_though_the_log_holds_every_secret() {
+    let config = config_text(&format!(
+        "api_key = \"{FULL}\"\nnzb_key = \"{NZB}\"\n\n\
+         [[server]]\nhost = \"127.0.0.1\"\nport = 9\ntls = false\nusername = \"{USER}\"\npassword = \"{NEWS_PASSWORD}\"\n\n\
+         [[indexer]]\nid = 3\nname = \"Test indexer\"\nurl = \"https://indexer.example\"\napi_key = \"{INDEXER_KEY}\"\n\n\
+         [[app]]\nname = \"sonarr\"\nkind = \"sonarr\"\nurl = \"http://sonarr:8989\"\napi_key = \"{APP_KEY}\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\n"
+    ));
+    let mut serve = Serve::start(
+        "ui-log-secrets",
+        Opts {
+            config: Some(config),
+            password: Some(UI_PASSWORD),
+            ..Opts::default()
+        },
+    )
+    .await;
+    let hash = serve.key("password_hash");
+    let secrets = [
+        ("the full key", FULL.to_owned()),
+        ("the NZB key", NZB.to_owned()),
+        ("the password hash", hash),
+        ("the news server's password", NEWS_PASSWORD.to_owned()),
+        ("the indexer's key", INDEXER_KEY.to_owned()),
+        ("the app's key", APP_KEY.to_owned()),
+    ];
+    assert!(serve.stop().await.success());
+    for (_, secret) in &secrets {
+        append_to_log(
+            &serve,
+            &format!(
+                "WARN seeded bare {secret} end\nWARN seeded GET /api?apikey={secret}&mode=queue\nWARN seeded field password=\"{secret}\" end\n"
+            ),
+        );
+    }
+    serve.restart().await;
+    let seeded = serve.log();
+    for (name, secret) in &secrets {
+        assert!(
+            seeded.contains(secret.as_str()),
+            "the control failed: {name} is not in the log the page is made of"
+        );
+    }
+    let session = sign_in(&serve).await;
+    let page = log_page(&serve, &session).await;
+    assert_eq!(page.status, 200);
+    let download = serve
+        .send(&Req::get("/system/log/download").cookie(&session))
+        .await;
+    assert_eq!(download.status, 200);
+    for (what, answer) in [
+        ("the page", page.everything()),
+        ("the download", download.everything()),
+    ] {
+        for (name, secret) in &secrets {
+            assert!(
+                !answer.contains(secret.as_str()),
+                "{name} is in {what}:\n{answer}"
+            );
+        }
+        assert!(
+            answer.contains("seeded"),
+            "{what} still shows the line around it"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_setup_token_is_in_the_log_file_and_not_on_the_page_or_in_the_download() {
+    let serve = Serve::start(
+        "ui-log-token",
+        Opts {
+            config: Some(config_text("")),
+            ..Opts::default()
+        },
+    )
+    .await;
+    let token = serve.token().await;
+    assert!(
+        serve
+            .log()
+            .contains(&format!("fusenet: setup token: {token}")),
+        "the control failed: the log does not show the token"
+    );
+    let set = fusenet(
+        &[
+            "auth",
+            "set-password",
+            "--config",
+            serve.config.to_str().unwrap(),
+        ],
+        Some(&format!("{UI_PASSWORD}\n")),
+        &serve.scratch.root,
+    );
+    assert!(set.status.success());
+    let session = sign_in(&serve).await;
+    let page = log_page(&serve, &session).await;
+    let download = serve
+        .send(&Req::get("/system/log/download").cookie(&session))
+        .await;
+    for (what, answer) in [
+        ("the page", page.everything()),
+        ("the download", download.everything()),
+    ] {
+        assert!(!answer.contains(&token), "the token is in {what}");
+        assert!(!answer.contains("setup token"), "{what}");
+        assert!(
+            answer.contains("fusenet: first run."),
+            "{what} keeps the line before it"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_download_is_the_redacted_log_as_an_attachment_and_only_for_a_visitor() {
+    let serve = Serve::start(
+        "ui-log-download",
+        Opts {
+            config: Some(config_text("")),
+            password: Some(UI_PASSWORD),
+            ..Opts::default()
+        },
+    )
+    .await;
+    let session = sign_in(&serve).await;
+    append_to_log(
+        &serve,
+        "2026-12-07T10:00:00.000000Z  INFO test: a marker line\n",
+    );
+    let download = serve
+        .send(&Req::get("/system/log/download").cookie(&session))
+        .await;
+    assert_eq!(download.status, 200);
+    assert_eq!(
+        download.header("content-disposition"),
+        Some("attachment; filename=\"fusenet.log\"")
+    );
+    assert!(
+        download
+            .header("content-type")
+            .unwrap()
+            .starts_with("text/plain"),
+        "{:?}",
+        download.header("content-type")
+    );
+    assert!(download.text().contains("a marker line"));
+    assert!(
+        download.text().contains("config.toml (usernames"),
+        "the same text as showlog"
+    );
+    let nobody = serve.send(&Req::get("/system/log/download")).await;
+    assert_eq!(
+        nobody.status, 303,
+        "a visitor with no session is sent to the login"
+    );
+    assert!(!nobody.text().contains("marker"));
+    let nobody = serve.send(&Req::get("/system/log")).await;
+    assert_eq!(nobody.status, 303);
 }
