@@ -296,7 +296,7 @@ async fn a_sabnzbd_ini_shows_the_lists_the_cli_dry_run_prints_and_writes_nothing
         listed(&html, "Would import").len()
     )));
     assert!(
-        html.contains("name=\"replace\""),
+        html.contains("name=\"replace_categories\""),
         "the box that replaces what differs"
     );
     assert!(html.contains("Replace what differs"));
@@ -487,7 +487,7 @@ async fn without_replace_a_category_folder_that_would_not_be_written_is_not_chec
         &stack,
         &visit,
         "/settings/import/preview",
-        &[("upload", token.as_str()), ("replace", "on")],
+        &[("upload", token.as_str()), ("replace_categories", "on")],
     )
     .await;
     for (preview, why, not) in [
@@ -612,7 +612,7 @@ async fn the_page_checks_the_work_and_watched_folders_as_settings_downloads_does
     assert_eq!(uploaded.status, 200, "{}", uploaded.text());
     let token = token_of(&uploaded.text());
     // Replace what differs: the config has a work_dir of its own.
-    let replacing = [("upload", token.as_str()), ("replace", "on")];
+    let replacing = [("upload", token.as_str()), ("replace_folders", "on")];
     let preview = press(&stack, &visit, "/settings/import/preview", &replacing).await;
     assert_eq!(preview.status, 200, "{}", preview.text());
     let html = preview.text();
@@ -714,7 +714,11 @@ async fn replace_what_differs_lists_the_replaced_and_changing_the_password_keeps
         &stack,
         &visit,
         "/settings/import/preview",
-        &[("upload", &token), ("replace", "on")],
+        &[
+            ("upload", &token),
+            ("replace_secrets", "on"),
+            ("replace_sources", "on"),
+        ],
     )
     .await;
     assert_eq!(with.status, 200, "{}", with.text());
@@ -742,7 +746,11 @@ async fn replace_what_differs_lists_the_replaced_and_changing_the_password_keeps
         &stack,
         &visit,
         "/settings/import/apply",
-        &[("upload", &token), ("replace", "on")],
+        &[
+            ("upload", &token),
+            ("replace_secrets", "on"),
+            ("replace_sources", "on"),
+        ],
     )
     .await;
     assert_eq!(done.status, 200, "{}", done.text());
@@ -1035,7 +1043,7 @@ async fn what_the_config_holds_already_is_said_so_and_what_differs_is_named_as_t
         &stack,
         &visit,
         "/settings/import/preview",
-        &[("upload", &token_of(&again)), ("replace", "on")],
+        &[("upload", &token_of(&again)), ("replace_sources", "on")],
     )
     .await
     .text();
@@ -1052,14 +1060,14 @@ async fn with_replace_ticked_the_question_names_the_password_and_the_key_it_chan
         .await
         .text();
     assert!(
-        !html.contains("hx-confirm"),
-        "nothing to replace, nothing to ask: {html}"
+        !unescaped(&html).contains("your fusenet password"),
+        "Password and keys starts unticked: {html}"
     );
     let with = press(
         &stack,
         &visit,
         "/settings/import/preview",
-        &[("upload", &token_of(&html)), ("replace", "on")],
+        &[("upload", &token_of(&html)), ("replace_secrets", "on")],
     )
     .await
     .text();
@@ -1088,5 +1096,92 @@ async fn with_replace_ticked_the_question_names_the_password_and_the_key_it_chan
     assert!(
         preview.contains("Replaces the key you have, which apps may use."),
         "{preview}"
+    );
+}
+
+/// Whether the box `name` is on the page, and ticked.
+fn ticked(html: &str, name: &str) -> Option<bool> {
+    let at = html.find(&format!("name=\"{name}\""))?;
+    let start = html[..at].rfind('<')?;
+    let tag = &html[start..start + html[start..].find('>')?];
+    Some(tag.contains(" checked"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_kind_of_setting_has_its_own_replace_box_and_every_box_starts_unticked() {
+    let (stack, visit) = signed_in("import-groups", false, "").await;
+    let html = upload(&stack, &visit, "sabnzbd.ini", &fixture(INI))
+        .await
+        .text();
+    let form = section(&html, "import-preview");
+    for (name, label, state) in [
+        ("replace_secrets", "Password and keys", Some(false)),
+        ("replace_folders", "Folders", Some(false)),
+        ("replace_categories", "Categories", Some(false)),
+        ("replace_sources", "Servers, indexers and apps", None),
+    ] {
+        assert_eq!(ticked(form, name), state, "{name}: {form}");
+        assert_eq!(
+            form.contains(&format!("> {label}</label>")),
+            state.is_some(),
+            "{label}"
+        );
+    }
+    assert!(form.contains("Replace what differs"), "{form}");
+
+    let before = table(&stack);
+    let token = token_of(&html);
+    let only_categories = [("upload", token.as_str()), ("replace_categories", "on")];
+    let preview = press(&stack, &visit, "/settings/import/preview", &only_categories)
+        .await
+        .text();
+    assert_eq!(ticked(&preview, "replace_categories"), Some(true));
+    assert_eq!(ticked(&preview, "replace_folders"), Some(false));
+    assert_eq!(ticked(&preview, "replace_secrets"), Some(false));
+    let question = unescaped(&preview);
+    assert!(
+        question.contains("This changes the category movies and the category tv."),
+        "{question}"
+    );
+    let done = press(&stack, &visit, "/settings/import/apply", &only_categories).await;
+    assert_eq!(done.status, 200, "{}", done.text());
+    let after = table(&stack);
+    for (table_name, key) in [
+        ("web", "password_hash"),
+        ("web", "api_key"),
+        ("web", "nzb_key"),
+    ] {
+        assert_eq!(
+            after[table_name].get(key),
+            before[table_name].get(key),
+            "{key} stays"
+        );
+    }
+    assert_eq!(
+        after.get("work_dir"),
+        before.get("work_dir"),
+        "the folders stay"
+    );
+    let dir_of = |table: &toml::Table, name: &str| {
+        table["category"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["name"].as_str() == Some(name))
+            .map(|c| c["dir"].as_str().unwrap_or_default().to_owned())
+    };
+    assert_ne!(
+        dir_of(&after, "movies"),
+        dir_of(&before, "movies"),
+        "the categories are SABnzbd's"
+    );
+    assert!(
+        stack
+            .serve
+            .send(&visit.get("/settings/import"))
+            .await
+            .status
+            == 200,
+        "no password or key changed, so this browser is still in"
     );
 }
