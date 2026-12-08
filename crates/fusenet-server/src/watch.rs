@@ -260,11 +260,10 @@ const WATCHED: OFlags = OFlags::RDONLY
     .union(OFlags::CLOEXEC);
 
 /// `added/` of the watched folder `watched`: a folder, or the folder a link there names when
-/// [`only_owners_replace`] says the link's owner may choose it and no one else may replace it.
-///
-/// The link is read between two looks at it through `watched` that must find the same link, by
-/// its device and inode, and what is opened is the target that was read, so the link whose owner
-/// was judged is the one that is followed.
+/// [`only_owners_replace`] says the link is the watched folder's owner's or root's and no one else
+/// may replace an entry of the folder. Only they could then swap the link between that look and
+/// the open that follows it, and they could do worse. The link's text is resolved, following
+/// links, when the folder is opened.
 fn open_added(watched: &OwnedFd) -> std::io::Result<OwnedFd> {
     let entry = rustix::fs::statat(watched, ADDED, AtFlags::SYMLINK_NOFOLLOW)?;
     if FileType::from_raw_mode(entry.st_mode) != FileType::Symlink {
@@ -276,16 +275,7 @@ fn open_added(watched: &OwnedFd) -> std::io::Result<OwnedFd> {
             "it is a link that someone other than the watched folder's owner made or may replace",
         ));
     }
-    owner_judged();
-    let target = rustix::fs::readlinkat(watched, ADDED, Vec::new())?;
-    let again = rustix::fs::statat(watched, ADDED, AtFlags::SYMLINK_NOFOLLOW)?;
-    if (again.st_dev, again.st_ino) != (entry.st_dev, entry.st_ino) {
-        return Err(std::io::Error::new(
-            std::io::ErrorKind::PermissionDenied,
-            "the link was replaced while it was read",
-        ));
-    }
-    rustix::fs::openat(watched, target.as_c_str(), WATCHED, Mode::empty()).map_err(not_a_folder)
+    rustix::fs::openat(watched, ADDED, WATCHED, Mode::empty()).map_err(not_a_folder)
 }
 
 fn not_a_folder(error: Errno) -> std::io::Error {
@@ -296,19 +286,6 @@ fn not_a_folder(error: Errno) -> std::io::Error {
         other => other.into(),
     }
 }
-
-/// Where a test swaps the link at `added/` once its owner is judged.
-#[cfg(test)]
-fn owner_judged() {
-    tests::SWAP.with(|swap| {
-        if let Some(swap) = swap.take() {
-            swap();
-        }
-    });
-}
-
-#[cfg(not(test))]
-fn owner_judged() {}
 
 /// How often the process polls: the plan's 5 s, and 200 ms in a build with `crash-points` that
 /// asks for `FUSENET_TEST_TUNING=quick`, as the dispatcher's clocks do.
@@ -599,46 +576,6 @@ fn shown(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    thread_local! {
-        pub(super) static SWAP: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
-            const { std::cell::Cell::new(None) };
-    }
-
-    /// The owner's link at `added/` is swapped for another, to a folder of the same owner, once
-    /// its owner is judged and before it is followed: what is followed is not what was judged, so
-    /// nothing is moved through it.
-    #[test]
-    fn a_link_at_added_swapped_once_its_owner_is_judged_is_not_followed() {
-        use std::os::unix::fs::{PermissionsExt, symlink};
-        let dir = crate::store::testing::TempDir::new("watch-added-swap");
-        let watched = dir.path().join("watch");
-        let (judged, swapped) = (dir.path().join("judged"), dir.path().join("swapped"));
-        for folder in [&watched, &judged, &swapped] {
-            std::fs::create_dir(folder).unwrap();
-            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
-        }
-        let added = watched.join(ADDED);
-        symlink(&judged, &added).unwrap();
-        let file = watched.join("Some.nzb");
-        std::fs::write(&file, b"<nzb/>").unwrap();
-        SWAP.with(|swap| {
-            swap.set(Some(Box::new(move || {
-                std::fs::remove_file(&added).unwrap();
-                symlink(&swapped, &added).unwrap();
-            })));
-        });
-        let moved = shelve(&watched, &file, "Some.nzb");
-        assert!(
-            SWAP.with(|swap| swap.take()).is_none(),
-            "the swap was never made"
-        );
-        let landed = |folder: &Path| std::fs::read_dir(folder).unwrap().count();
-        assert_eq!(landed(&dir.path().join("swapped")), 0, "{moved:?}");
-        assert_eq!(landed(&dir.path().join("judged")), 0, "{moved:?}");
-        assert!(moved.is_err());
-        assert!(file.exists(), "the file stays where it was");
-    }
 
     /// A tracker looked at every `WINDOW`, as the poll looks at it: what the old rule called two
     /// polls in a row.
