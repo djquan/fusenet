@@ -646,7 +646,11 @@ async fn an_indexer_added_from_a_preset_takes_its_address_and_is_not_allowed_pri
         &fleet,
         &visit,
         "/settings/indexers/add",
-        &[("preset", "NZBgeek"), ("api_key", "k-1234567890abcdef")],
+        &[
+            ("preset", "NZBgeek"),
+            ("api_key", "k-1234567890abcdef"),
+            ("anyway", "1"),
+        ],
     )
     .await;
     assert_eq!(response.status, 200, "{}", response.text());
@@ -663,7 +667,7 @@ async fn an_indexer_added_from_a_preset_takes_its_address_and_is_not_allowed_pri
         &fleet,
         &visit,
         "/settings/indexers/add",
-        &[("preset", "Tabula Rasa"), ("api_key", "k-2")],
+        &[("preset", "Tabula Rasa"), ("api_key", "k-2"), ("anyway", "1")],
     )
     .await;
     assert_eq!(response.status, 200);

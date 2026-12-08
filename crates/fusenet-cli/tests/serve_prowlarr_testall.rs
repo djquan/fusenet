@@ -224,7 +224,8 @@ async fn a_hold_is_lifted_only_for_the_indexer_that_passes() {
 }
 
 #[tokio::test]
-async fn a_test_counts_against_no_limit_and_is_an_auth_query_in_the_history() {
+async fn a_tests_one_search_counts_against_the_limit_and_the_test_is_an_auth_query_in_the_history()
+ {
     let fleet = Fleet::start(
         "prowlarr-testall-limits",
         vec![
@@ -242,8 +243,13 @@ async fn a_test_counts_against_no_limit_and_is_an_auth_query_in_the_history() {
             .search("query=&type=tvsearch&categories=5000")
             .await
             .len(),
-        10,
-        "the query limit of 1 is still whole after three tests"
+        5,
+        "the first test's search took the query limit of 1, so Alpha is not asked"
+    );
+    assert_eq!(
+        fleet.searches(1).len(),
+        1,
+        "the two tests after the first sent no search the limit does not allow"
     );
     let auth = read(serve, "/api/v1/history?eventType=4&pageSize=100").await;
     assert_eq!(
