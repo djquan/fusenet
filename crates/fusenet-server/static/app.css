@@ -20,7 +20,7 @@
   --on-signal: #ffffff;
   --amber: #93590a;
   --red: #b42318;
-  --green: #1a7f37;
+  --green: #177233;
   --on-red: #ffffff;
   --violet: #5b4fc7;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -195,31 +195,8 @@ code {
   text-align: center;
 }
 
-.account {
-  position: relative;
-  margin-top: auto;
-}
-
-.account summary {
-  padding: 0.4rem 0.5rem;
-  color: var(--ink-soft);
-  cursor: pointer;
-}
-
-.account-menu {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.25rem;
-  padding: 0.25rem 0.5rem;
-}
-
-.account-menu form {
-  margin: 0;
-}
-
-.account-menu .btn {
-  text-align: left;
+.logout {
+  margin: auto 0 0;
 }
 
 .page {
@@ -579,20 +556,8 @@ body:has(.offline:not([hidden])) .page {
     border-top-color: var(--signal);
   }
 
-  .account {
+  .logout {
     margin-top: 0;
-  }
-
-  .account-menu {
-    position: absolute;
-    top: 100%;
-    right: 0;
-    z-index: 6;
-    width: 14rem;
-    padding: 0.5rem;
-    border: 1px solid var(--rule);
-    border-radius: 4px;
-    background: var(--panel);
   }
 
   .page {

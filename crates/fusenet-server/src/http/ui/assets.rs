@@ -4,11 +4,18 @@
 //! A file is served under a name that holds a hash of its content, so a page that links it never
 //! sees a stale copy and the browser may keep it for a year. `Assets::get` is how a template
 //! learns the name: it is not written down anywhere else.
+//!
+//! Each file is gzipped once, when the table is first read, and sent gzipped to a browser that
+//! takes gzip. Pages are never compressed: each carries its CSRF token beside text a visitor's
+//! address can put there, and a compressed page would let another site guess the token (BREACH).
 
+use std::io::Write;
 use std::sync::LazyLock;
 
 use axum::body::Body;
 use axum::http::{HeaderValue, Method, Response, StatusCode, header};
+use flate2::Compression;
+use flate2::write::GzEncoder;
 use sha2::{Digest, Sha256};
 
 use crate::http::auth::password::hex;
@@ -84,6 +91,8 @@ pub struct Asset {
     bytes: &'static [u8],
     /// The quoted SHA-256 of the content.
     etag: String,
+    /// The same file gzipped, with an entity tag of its own, or `None` if it could not be.
+    gzip: Option<(Vec<u8>, String)>,
 }
 
 /// Every file, with the name it is served under.
@@ -108,10 +117,17 @@ static ASSETS: LazyLock<Assets> = LazyLock::new(|| Assets {
                 kind: source.kind,
                 bytes: source.bytes,
                 etag: format!("\"{digest}\""),
+                gzip: gzipped(source.bytes).map(|bytes| (bytes, format!("\"{digest}-gzip\""))),
             }
         })
         .collect(),
 });
+
+fn gzipped(bytes: &[u8]) -> Option<Vec<u8>> {
+    let mut encoder = GzEncoder::new(Vec::new(), Compression::best());
+    encoder.write_all(bytes).ok()?;
+    encoder.finish().ok()
+}
 
 impl Assets {
     /// The files of this build.
@@ -132,6 +148,26 @@ impl Assets {
     }
 }
 
+/// Whether an `Accept-Encoding` value takes gzip: named with a weight above 0, or not named and
+/// `*` is (RFC 9110, 12.5.3). `x-gzip` is gzip.
+fn takes_gzip(accepted: &str) -> bool {
+    let mut star = false;
+    for entry in accepted.split(',') {
+        let mut parts = entry.split(';');
+        let coding = parts.next().unwrap_or("").trim().to_ascii_lowercase();
+        let weight = parts
+            .filter_map(|parameter| parameter.trim().strip_prefix("q="))
+            .find_map(|q| q.trim().parse::<f32>().ok())
+            .unwrap_or(1.0);
+        match coding.as_str() {
+            "gzip" | "x-gzip" => return weight > 0.0,
+            "*" => star = weight > 0.0,
+            _ => {}
+        }
+    }
+    star
+}
+
 /// Whether an `If-None-Match` value holds `etag`, as a list of entity tags or `*`.
 fn matches(offered: &str, etag: &str) -> bool {
     offered.split(',').map(str::trim).any(|candidate| {
@@ -146,22 +182,32 @@ pub fn serve(ctx: &Ctx) -> Response<Body> {
     let Some(asset) = Assets::all().named(name) else {
         return reply::text(StatusCode::NOT_FOUND, "not found");
     };
+    let gzip = asset
+        .gzip
+        .as_ref()
+        .filter(|_| ctx.header("accept-encoding").is_some_and(takes_gzip));
+    let (bytes, etag) = gzip.map_or((asset.bytes, &asset.etag), |(bytes, etag)| {
+        (bytes.as_slice(), etag)
+    });
     let not_modified = ctx
         .header("if-none-match")
-        .is_some_and(|offered| matches(offered, &asset.etag));
+        .is_some_and(|offered| matches(offered, etag));
     let mut response = if not_modified {
         reply::empty(StatusCode::NOT_MODIFIED)
     } else {
-        let mut response = Response::new(Body::from(asset.bytes));
-        response
-            .headers_mut()
-            .insert(header::CONTENT_TYPE, HeaderValue::from_static(asset.kind));
+        let mut response = Response::new(Body::from(bytes));
+        let headers = response.headers_mut();
+        headers.insert(header::CONTENT_TYPE, HeaderValue::from_static(asset.kind));
+        if gzip.is_some() {
+            headers.insert(header::CONTENT_ENCODING, HeaderValue::from_static("gzip"));
+        }
         response
     };
     let headers = response.headers_mut();
-    if let Ok(etag) = HeaderValue::from_str(&asset.etag) {
+    if let Ok(etag) = HeaderValue::from_str(etag) {
         headers.insert(header::ETAG, etag);
     }
+    headers.insert(header::VARY, HeaderValue::from_static("Accept-Encoding"));
     headers.insert(
         header::CACHE_CONTROL,
         HeaderValue::from_static("public, max-age=31536000, immutable"),
@@ -282,6 +328,50 @@ mod tests {
             "the bare name is not served"
         );
         assert!(assets.named("").is_none());
+    }
+
+    #[test]
+    fn each_files_gzip_inflates_to_the_file_and_is_smaller() {
+        use std::io::Read;
+        for asset in &Assets::all().all {
+            let (bytes, etag) = asset.gzip.as_ref().unwrap();
+            let mut inflated = Vec::new();
+            flate2::read::GzDecoder::new(bytes.as_slice())
+                .read_to_end(&mut inflated)
+                .unwrap();
+            assert_eq!(inflated, asset.bytes, "{}", asset.name);
+            assert_ne!(etag, &asset.etag, "{}", asset.name);
+            if asset.file != File::Icon {
+                assert!(bytes.len() * 2 < asset.bytes.len(), "{}", asset.name);
+            }
+        }
+    }
+
+    #[test]
+    fn gzip_is_taken_when_it_or_a_star_has_a_weight_above_zero() {
+        for taken in [
+            "gzip",
+            "gzip, deflate, br",
+            "br;q=1.0, GZIP;q=0.5",
+            "x-gzip",
+            "*",
+            "deflate, *;q=0.1",
+            "gzip; q=0.001",
+        ] {
+            assert!(takes_gzip(taken), "{taken}");
+        }
+        for refused in [
+            "",
+            "identity",
+            "deflate, br",
+            "gzip;q=0",
+            "gzip; q=0.000",
+            "gzip;q=0, *",
+            "*;q=0",
+            "gzip;q=0.000, *;q=0.5",
+        ] {
+            assert!(!takes_gzip(refused), "{refused}");
+        }
     }
 
     #[test]

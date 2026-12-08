@@ -1,10 +1,9 @@
 # Every sentence the UI shows a reader, page by page: `<page> <kind>: <text>`, where the kind is
 # the element's class, its tag, `placeholder` or `title`. Digits are N and the data folder <dir>.
 # Written by serve_ui_prose.rs with FUSENET_BLESS=1. Review the diff: each line is on screen.
-(a request for another host name) p: If elsewhere.example.com is a name you use for this server, add it to allowed_hosts under [web] in <dir>/conf/config.toml, then reload the config. Otherwise use the server's address or its short name.
+(a request for another host name) p: Open fusenet by its address, then add elsewhere.example.com in Settings, Security, Names fusenet answers to.
 (a request for another host name) p: fusenet does not answer requests addressed to the host name elsewhere.example.com here, because a web page on another site could be using that name to reach this server (DNS rebinding).
 (every page) p: Drop NZB files to add them
-(every page) title: N to look at
 /history empty: Nothing has finished yet.
 /history p: N job · Today N.N KB · This week N.N KB · This month N.N KB
 /history p: Remove

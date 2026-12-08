@@ -207,6 +207,99 @@ async fn the_pages_link_hashed_assets_that_are_served_immutable_with_an_etag() {
 }
 
 #[tokio::test]
+async fn an_asset_is_sent_gzipped_to_a_browser_that_takes_gzip_and_a_page_never_is() {
+    use std::io::Read;
+
+    let serve = Serve::start("ui-assets-gzip", with_password("")).await;
+    let session = sign_in(&serve).await;
+    let page = serve
+        .send(
+            &Req::get("/queue")
+                .cookie(&session)
+                .header("Accept-Encoding", "gzip, deflate, br"),
+        )
+        .await;
+    assert_eq!(
+        page.header("content-encoding"),
+        None,
+        "a page carries its CSRF token and is never compressed"
+    );
+    let links = static_links(&page.text());
+    assert!(links.len() >= 5, "{links:?}");
+    for link in &links {
+        let plain = serve.send(&Req::get(link)).await;
+        assert_eq!(plain.header("content-encoding"), None, "{link}");
+        assert_eq!(plain.header("vary"), Some("Accept-Encoding"), "{link}");
+        let plain_etag = plain.header("etag").unwrap().to_owned();
+
+        for accepted in ["gzip, deflate, br", "br;q=1.0, GZIP;q=0.5", "*"] {
+            let zipped = serve
+                .send(&Req::get(link).header("Accept-Encoding", accepted))
+                .await;
+            assert_eq!(zipped.status, 200, "{link} {accepted}");
+            assert_eq!(
+                zipped.header("content-encoding"),
+                Some("gzip"),
+                "{link} {accepted}"
+            );
+            assert_eq!(zipped.header("vary"), Some("Accept-Encoding"), "{link}");
+            assert_eq!(
+                zipped.header("content-type"),
+                plain.header("content-type"),
+                "{link}"
+            );
+            let mut inflated = Vec::new();
+            flate2::read::GzDecoder::new(zipped.body.as_slice())
+                .read_to_end(&mut inflated)
+                .unwrap();
+            assert_eq!(inflated, plain.body, "{link}: the gzip is the same file");
+            let zipped_etag = zipped.header("etag").unwrap();
+            assert_ne!(zipped_etag, plain_etag, "{link}: each encoding has its tag");
+
+            let again = serve
+                .send(
+                    &Req::get(link)
+                        .header("Accept-Encoding", accepted)
+                        .header("If-None-Match", zipped_etag),
+                )
+                .await;
+            assert_eq!(again.status, 304, "{link}: the gzip's own tag");
+            assert_eq!(again.header("etag"), Some(zipped_etag));
+            assert_eq!(again.header("vary"), Some("Accept-Encoding"));
+            let other = serve
+                .send(
+                    &Req::get(link)
+                        .header("Accept-Encoding", accepted)
+                        .header("If-None-Match", &plain_etag),
+                )
+                .await;
+            assert_eq!(
+                other.status, 200,
+                "{link}: the plain file's tag does not stand for the gzip"
+            );
+        }
+
+        for refused in [
+            "gzip;q=0",
+            "identity",
+            "deflate, br",
+            "gzip;q=0.000, *;q=0.5",
+        ] {
+            let response = serve
+                .send(&Req::get(link).header("Accept-Encoding", refused))
+                .await;
+            assert_eq!(
+                response.header("content-encoding"),
+                None,
+                "{link}: {refused}"
+            );
+            assert_eq!(response.body, plain.body, "{link}: {refused}");
+            assert_eq!(response.header("etag"), Some(plain_etag.as_str()));
+        }
+    }
+}
+
+#[tokio::test]
 async fn an_asset_needs_no_session_and_no_host_and_a_name_that_is_not_in_the_table_is_a_404() {
     let serve = Serve::start("ui-assets-open", with_password("")).await;
     let session = sign_in(&serve).await;

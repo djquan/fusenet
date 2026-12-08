@@ -71,16 +71,21 @@
   // The question on screen is the one that waits for an answer. A question that another replaces
   // is answered no. The close event of an answered question can still be queued when the next one
   // opens: the dialog is open again by then, and that event answers nothing.
+  // When it closes, the focus goes back to what asked (`back`), so a keyboard is where it was.
   let waiting = null;
+  let back = null;
   const answer = (said) => {
     const resolve = waiting;
     waiting = null;
     resolve?.(said);
   };
   dialog?.addEventListener('close', () => {
-    if (!dialog.open) answer(dialog.returnValue === 'yes');
+    if (dialog.open) return;
+    answer(dialog.returnValue === 'yes');
+    if (back?.isConnected) back.focus();
+    back = null;
   });
-  const ask = (question, trigger) => new Promise((resolve) => {
+  const ask = (question, trigger, from = trigger) => new Promise((resolve) => {
     if (!dialog?.showModal) {
       resolve(false);
       return;
@@ -91,6 +96,7 @@
     yes.textContent = verbOf(trigger);
     dialog.returnValue = '';
     waiting = resolve;
+    back = from;
     dialog.showModal();
   });
   dialog?.addEventListener('click', (event) => {
@@ -168,10 +174,18 @@
   const worded = (question, row) => question
     .replaceAll('{name}', row.querySelector('[data-f="name"]')?.textContent ?? '')
     .replaceAll('{path}', row.dataset.path ?? '');
+  // An item of the row menu is hidden by the time it asks, so the dialog gives the focus to the
+  // row's More. A row that the answer replaces or takes away gives it to its new self, or to the
+  // row that took its place.
   const act = async (url, confirmation, row, trigger, values) => {
-    if (confirmation && !(await ask(worded(confirmation, row), trigger))) return;
+    const from = trigger?.closest('#row-menu') ? row.querySelector('[data-menu]') : trigger;
+    if (confirmation && !(await ask(worded(confirmation, row), trigger, from))) return;
     const target = document.getElementById(row.id) || row;
-    htmx.ajax('POST', url, { source: target, target, swap: 'outerHTML', values });
+    const next = target.nextElementSibling ?? target.previousElementSibling;
+    await htmx.ajax('POST', url, { source: target, target, swap: 'outerHTML', values });
+    if (!target.isConnected && document.activeElement === body) {
+      (document.getElementById(row.id) ?? next)?.querySelector('[data-menu]')?.focus();
+    }
   };
 
   // One menu serves every row: the More button of a row puts it beside itself, and its items
@@ -309,16 +323,17 @@
     if (menu && !menu.hidden && !target.closest('#row-menu summary')) closeMenu();
   });
 
-  // The menus of a page that open with a click (Pause for, Add by link, Account) close when you
-  // press anywhere else, and with Escape, which puts the focus back on what opened them.
-  const openDetails = () => document.querySelectorAll('details.menu[open], details.account[open]');
+  // The menus of a page that open with a click (Pause for, Add by link) close when you press
+  // anywhere else, and with Escape, which puts the focus back on what opened them. Escape closes
+  // the edit form of a list's row the same way. A dialog that is open takes the Escape itself.
+  const openDetails = () => document.querySelectorAll('details.menu[open]');
   document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape') return;
+    if (event.key !== 'Escape' || document.querySelector('dialog[open]')) return;
     if (menu && !menu.hidden) {
       closeMenu(true);
       return;
     }
-    for (const details of openDetails()) {
+    for (const details of document.querySelectorAll('details.menu[open], details.item-edit-box[open]')) {
       details.open = false;
       details.querySelector('summary')?.focus();
     }
@@ -362,11 +377,13 @@
   const live = '#queue-readouts [data-f], #queue [data-f="pct"], #queue [data-f="done"], #queue [data-f="speed"], #queue [data-f="eta"]';
   let leaving = false;
   let probe = 0;
+  let title = '';
   window.addEventListener('pagehide', () => { leaving = true; });
   window.addEventListener('pageshow', () => { leaving = false; });
   const heardAgain = () => {
     if (!offline || offline.hidden) return;
     offline.hidden = true;
+    document.title = title;
     clearInterval(probe);
     for (const readout of document.querySelectorAll('.stale')) {
       readout.textContent = readout.dataset.live;
@@ -378,6 +395,8 @@
   const lostContact = () => {
     if (!offline || !offline.hidden || leaving) return;
     offline.hidden = false;
+    title = document.title;
+    document.title = 'Offline - fusenet';
     for (const readout of document.querySelectorAll(live)) {
       readout.dataset.live = readout.textContent;
       readout.textContent = '–';
@@ -897,14 +916,15 @@
 
   // The stream closes for good on an answer that is not 200, and the browser does not say why.
   // htmx reconnects on its own, and when it cannot, one authenticated request tells a session
-  // that ended from a server that is down: only the first sends you to the login.
+  // that ended from a server that is down: only the first sends you to the login, which comes
+  // back to this page.
   let asking = false;
   body.addEventListener('htmx:sseError', async () => {
     if (asking) return;
     asking = true;
     try {
       const answer = await fetch(`${base}/native/v1/status`, { credentials: 'same-origin', cache: 'no-store' });
-      if (answer.status === 401) location.assign(`${base}/login`);
+      if (answer.status === 401) location.assign(`${base}/login?next=${encodeURIComponent(location.pathname)}`);
       else heardAgain();
     } catch {
       lostContact();
