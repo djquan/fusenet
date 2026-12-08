@@ -16,7 +16,7 @@ use std::path::{Path, PathBuf};
 use support::PASSWORD;
 use support::job_edit::{STRANGER, add, assert_nzb_key_is_refused, assert_refused, assert_status};
 use support::json::Json;
-use support::sab::{api, slot};
+use support::sab::{added, api, slot, upload};
 use support::serve::{Opts, Serve};
 use support::stack::{Make, Stack};
 
@@ -329,6 +329,46 @@ async fn a_categorys_script_runs_on_the_finished_job_and_sees_no_secret() {
             "a secret reached the script"
         );
     }
+}
+
+#[tokio::test]
+async fn an_archive_password_in_an_uploads_file_name_reaches_neither_the_script_nor_history() {
+    let (stack, dir) = stack("scripts-file-password", "1m").await;
+    let out = dir.parent().unwrap().join("probe-out");
+    fs::create_dir_all(&out).unwrap();
+    write_script(
+        &dir.join("probe.sh"),
+        &format!(
+            "#!/bin/sh\n\
+             for arg in \"$0\" \"$@\"; do printf '%s\\n' \"$arg\"; done > '{out}/args'\n\
+             /usr/bin/env -0 > '{out}/env'\n",
+            out = out.display()
+        ),
+        0o755,
+    );
+    let id = added(
+        &upload(
+            &stack.serve,
+            "mode=addfile&cat=tv",
+            &stack.key(),
+            &[(
+                "name",
+                "Show.S01E01{{archive-secret}}.nzb",
+                stack.nzb.as_bytes(),
+            )],
+        )
+        .await,
+    );
+    let slot = stack.completed(&id).await;
+    assert_eq!(slot.get("nzb_name").str(), "Show.S01E01.nzb");
+    let args = fs::read_to_string(out.join("args")).unwrap();
+    assert_eq!(args.lines().nth(2), Some("Show.S01E01.nzb"), "{args}");
+    let env = env_of(&fs::read_to_string(out.join("env")).unwrap());
+    assert_eq!(env["SAB_FILENAME"], "Show.S01E01.nzb");
+    assert!(
+        !format!("{args}{env:?}").contains("archive-secret"),
+        "the archive password reached the script"
+    );
 }
 
 #[tokio::test]
