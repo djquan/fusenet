@@ -264,8 +264,13 @@ async fn an_indexer_that_is_held_says_so_with_its_last_error_and_a_test_lifts_it
     let html = page(&fleet, &visit).await;
     assert_eq!(row(&html, 1).status, "Working");
     let held = row(&html, 2);
-    assert!(held.status.starts_with("Held"), "{}", held.status);
-    assert!(!held.error.is_empty(), "the last error says why");
+    assert_eq!(held.status, "Limit reached", "{}", held.html);
+    assert!(held.html.contains("chip--wait"), "{}", held.html);
+    assert_eq!(
+        unescape(&held.error),
+        "The indexer says its request limit is reached. fusenet asks it again in 10 minutes.",
+        "the indexer's own limit is told apart from a failure"
+    );
 
     let response = act(&fleet, &visit, "/indexers/2/test", &[]).await;
     assert_eq!(response.status, 200, "{}", response.text());
@@ -317,6 +322,176 @@ async fn an_indexer_whose_key_is_refused_says_so_until_it_is_tested_again() {
     );
     let response = act(&fleet, &visit, "/indexers/1/test", &[]).await;
     assert_eq!(row(&response.text(), 1).status, "Working");
+}
+
+/// A port on this machine that nothing listens on.
+fn closed_port() -> u16 {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+/// What a page shows that is library text, an OS error or a config key, which no person should
+/// have to read.
+fn assert_no_raw_error(text: &str) {
+    for raw in [
+        "error sending request",
+        "os error",
+        "tcp connect error",
+        "client error",
+    ] {
+        assert!(!text.contains(raw), "{raw:?} is shown: {text}");
+    }
+}
+
+#[tokio::test]
+async fn an_indexer_that_answers_with_a_server_error_shows_its_own_words_and_is_paused() {
+    let (fleet, visit) = start(
+        "ui-indexers-500",
+        vec![
+            Spec::new(1, "Alpha", 1001),
+            Spec::new(2, "Beta", 1002).faults(IndexerFaults {
+                error: Some(ErrorReply {
+                    status: 500,
+                    code: 900,
+                    description: "Internal error, the database is down".to_owned(),
+                }),
+                ..IndexerFaults::default()
+            }),
+        ],
+    )
+    .await;
+    fleet
+        .stack
+        .serve
+        .send(&visit.get("/search?type=search&q="))
+        .await;
+    let html = page(&fleet, &visit).await;
+    let held = row(&html, 2);
+    assert_eq!(held.status, "Paused", "{}", held.html);
+    assert!(held.html.contains("chip--bad"), "{}", held.html);
+    assert_eq!(
+        unescape(&held.error),
+        "The indexer answered with an error: Internal error, the database is down. \
+         fusenet asks it again in 5 minutes."
+    );
+    assert_no_raw_error(&html);
+
+    let response = act(&fleet, &visit, "/indexers/2/test", &[]).await;
+    let tested = row(&response.text(), 2);
+    assert!(
+        unescape(&tested.html).contains(
+            "Test failed: The indexer answered with an error: Internal error, the database is down."
+        ),
+        "the test says what the indexer said, not that it did not answer: {}",
+        tested.html
+    );
+}
+
+#[tokio::test]
+async fn an_indexer_that_nothing_answers_at_says_so_in_plain_words_on_every_page() {
+    let port = closed_port();
+    let fleet = Fleet::start_with(
+        "ui-indexers-refused",
+        vec![Spec::new(1, "Alpha", 1001)],
+        Make {
+            downloads: format!(
+                "\n[[indexer]]\nid = 9\nname = \"Dead\"\nurl = \"http://127.0.0.1:{port}\"\n\
+                 api_key = \"dead-key-0123456789abcdef\"\nallow_private = true\n"
+            ),
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let nothing = format!("Nothing answers at 127.0.0.1:{port}.");
+
+    let response = act(&fleet, &visit, "/indexers/9/test", &[]).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let tested = row(&response.text(), 9);
+    assert!(
+        unescape(&tested.html).contains(&format!("Test failed: {nothing}")),
+        "{}",
+        tested.html
+    );
+    assert_eq!(tested.status, "Paused", "{}", tested.html);
+    assert_no_raw_error(&response.text());
+
+    let html = page(&fleet, &visit).await;
+    assert_eq!(
+        unescape(&row(&html, 9).error),
+        format!("{nothing} fusenet asks it again in 5 minutes.")
+    );
+    assert_no_raw_error(&html);
+
+    let found = fleet
+        .stack
+        .serve
+        .send(&visit.get("/search?type=search&q="))
+        .await
+        .text();
+    let notes = notes(&found);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    assert_eq!(
+        unescape(&notes[0].1),
+        format!("Dead is paused for 5 minutes. {nothing}"),
+        "a failure is not called a request limit"
+    );
+    assert_no_raw_error(&found);
+}
+
+#[tokio::test]
+async fn an_indexer_whose_own_search_limit_is_used_up_says_limit_reached_and_when_the_next_may_go()
+{
+    let (fleet, visit) = start(
+        "ui-indexers-own-limit",
+        vec![Spec::new(1, "Alpha", 1001).config("query_limit = 2\nlimits_unit = \"hour\"")],
+    )
+    .await;
+    for query in ["a", "b", "c"] {
+        fleet
+            .stack
+            .serve
+            .send(&visit.get(&format!("/search?type=search&q={query}")))
+            .await;
+    }
+    assert_eq!(fleet.searches(1).len(), 2, "the third was not asked");
+    let html = page(&fleet, &visit).await;
+    let full = row(&html, 1);
+    assert_eq!(full.status, "Limit reached", "{}", full.html);
+    assert!(full.html.contains("chip--wait"), "{}", full.html);
+    assert!(
+        full.limits
+            .starts_with("Searches 2 of 2 an hour: none for ")
+            && full.limits.ends_with(". Grabs 0 an hour, no limit."),
+        "{}",
+        full.limits
+    );
+}
+
+#[tokio::test]
+async fn a_test_that_finds_no_api_at_the_path_leaves_test_failed_and_no_hold() {
+    let (fleet, visit) = start(
+        "ui-indexers-404",
+        vec![Spec::new(1, "Alpha", 1001).config("api_path = \"/nope\"")],
+    )
+    .await;
+    let response = act(&fleet, &visit, "/indexers/1/test", &[]).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let tested = row(&response.text(), 1);
+    assert_eq!(tested.status, "Test failed", "{}", tested.html);
+    assert!(tested.html.contains("chip--bad"), "{}", tested.html);
+    assert!(
+        unescape(&tested.error).contains("Check the API path"),
+        "{}",
+        tested.html
+    );
+    let html = page(&fleet, &visit).await;
+    assert_eq!(
+        row(&html, 1).status,
+        "Test failed",
+        "it stays until a test passes"
+    );
 }
 
 #[tokio::test]
