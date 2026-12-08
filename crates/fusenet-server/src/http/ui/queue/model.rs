@@ -421,33 +421,6 @@ fn wait_text(secs: i64) -> String {
     }
 }
 
-/// A grabbing job's name: the file its link names or the id it asks for, and where from, in place
-/// of the link's text.
-fn grab_title(name: &str) -> String {
-    let Some((_, rest)) = name.split_once("://") else {
-        return name.to_owned();
-    };
-    let (location, tail) = rest
-        .split_once(['/', '?'])
-        .map_or((rest, ""), |(host, tail)| (host, tail));
-    let path = tail.split(['?', '#']).next().unwrap_or_default();
-    let query = tail.split_once('?').map_or("", |(_, query)| query);
-    let file = path
-        .rsplit('/')
-        .next()
-        .map(|last| last.split('.').next().unwrap_or(last))
-        .filter(|last| !last.is_empty() && !matches!(*last, "api" | "get"))
-        .or_else(|| {
-            query
-                .split('&')
-                .find_map(|pair| pair.strip_prefix("id=").filter(|id| !id.is_empty()))
-        });
-    match file {
-        Some(file) => format!("{file} from {location}"),
-        None => format!("Link to {location}"),
-    }
-}
-
 fn notes_of(
     row: &JobRow,
     status: Status,
@@ -554,7 +527,7 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
             id: job.nzo_id.clone(),
             fixed: Fixed {
                 name: if let Phase::Grabbing { url, .. } = &job.phase {
-                    grab_title(&crate::add::name::blank_url_keys(url.expose()))
+                    fmt::grab_title(&crate::add::name::blank_url_keys(url.expose()))
                 } else {
                     job.name.clone()
                 },

@@ -1,5 +1,5 @@
-//! How the UI writes a size, a speed, a time, a category and a path. Pure functions, so the page,
-//! the stream and the tests all say the same thing.
+//! How the UI writes a size, a speed, a time, a category, a path and a name. Pure functions, so
+//! the page, the stream and the tests all say the same thing.
 
 use std::fmt;
 
@@ -103,27 +103,77 @@ pub fn path_breaks(path: &str) -> PathBreaks<'_> {
 
 impl fmt::Display for PathBreaks<'_> {
     fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
-        for (at, part) in self.0.split('/').enumerate() {
-            if at > 0 {
-                out.write_str("/<wbr>")?;
-            }
-            for c in part.chars() {
-                match c {
-                    '&' => out.write_str("&#38;")?,
-                    '<' => out.write_str("&#60;")?,
-                    '>' => out.write_str("&#62;")?,
-                    '"' => out.write_str("&#34;")?,
-                    '\'' => out.write_str("&#39;")?,
-                    c => fmt::Write::write_char(out, c)?,
-                }
-            }
-        }
-        Ok(())
+        write_breaking_after(out, self.0, &['/'])
     }
 }
 
 /// Escaped here, and nothing else is markup, so a template may print it without escaping again.
 impl HtmlSafe for PathBreaks<'_> {}
+
+/// A job's or a release's name that may break after each `.`, `_` and `-` and nowhere else, as
+/// markup, the way `path_breaks` breaks a path: `Show.S01E01.1080p-GRP` wraps between its parts
+/// on a phone, not between two letters. A `title`, an `aria-label` or a question keeps the plain
+/// name.
+#[derive(Debug, Clone, Copy)]
+pub struct NameBreaks<'a>(&'a str);
+
+pub fn name_breaks(name: &str) -> NameBreaks<'_> {
+    NameBreaks(name)
+}
+
+impl fmt::Display for NameBreaks<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write_breaking_after(out, self.0, &['.', '_', '-'])
+    }
+}
+
+/// Escaped here, and nothing else is markup, so a template may print it without escaping again.
+impl HtmlSafe for NameBreaks<'_> {}
+
+/// `text` escaped, with a `<wbr>` after each of `breaks`.
+fn write_breaking_after(out: &mut fmt::Formatter<'_>, text: &str, breaks: &[char]) -> fmt::Result {
+    for c in text.chars() {
+        match c {
+            '&' => out.write_str("&#38;")?,
+            '<' => out.write_str("&#60;")?,
+            '>' => out.write_str("&#62;")?,
+            '"' => out.write_str("&#34;")?,
+            '\'' => out.write_str("&#39;")?,
+            c => fmt::Write::write_char(out, c)?,
+        }
+        if breaks.contains(&c) {
+            out.write_str("<wbr>")?;
+        }
+    }
+    Ok(())
+}
+
+/// The name of a job that has no NZB yet, from the link it is fetched by (its keys blanked): the
+/// file the link names or the id it asks for, and where from, in place of the link's text.
+pub fn grab_title(link: &str) -> String {
+    let Some((_, rest)) = link.split_once("://") else {
+        return link.to_owned();
+    };
+    let (location, tail) = rest
+        .split_once(['/', '?'])
+        .map_or((rest, ""), |(host, tail)| (host, tail));
+    let path = tail.split(['?', '#']).next().unwrap_or_default();
+    let query = tail.split_once('?').map_or("", |(_, query)| query);
+    let file = path
+        .rsplit('/')
+        .next()
+        .map(|last| last.split('.').next().unwrap_or(last))
+        .filter(|last| !last.is_empty() && !matches!(*last, "api" | "get"))
+        .or_else(|| {
+            query
+                .split('&')
+                .find_map(|pair| pair.strip_prefix("id=").filter(|id| !id.is_empty()))
+        });
+    match file {
+        Some(file) => format!("{file} from {location}"),
+        None => format!("Link to {location}"),
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -230,5 +280,63 @@ mod tests {
             "/<wbr>x/<wbr>&#60;img src=x onerror=&#34;1&#34;&#62;&#38;&#39;"
         );
         assert_eq!(shown.matches('<').count(), shown.matches("<wbr>").count());
+    }
+
+    #[test]
+    fn a_name_breaks_after_a_dot_an_underscore_and_a_dash_and_never_inside_a_word() {
+        assert_eq!(
+            name_breaks("Show.S01E02.1080p.WEB-DL_GRP").to_string(),
+            "Show.<wbr>S01E02.<wbr>1080p.<wbr>WEB-<wbr>DL_<wbr>GRP"
+        );
+        assert_eq!(name_breaks("plain").to_string(), "plain");
+        assert_eq!(name_breaks("").to_string(), "");
+        assert_eq!(
+            name_breaks("a/b c").to_string(),
+            "a/b c",
+            "a slash and a space are not where a name breaks"
+        );
+        assert_eq!(name_breaks("..").to_string(), ".<wbr>.<wbr>");
+    }
+
+    #[test]
+    fn what_a_name_holds_is_text_and_the_only_markup_is_the_break() {
+        let hostile = "Show.<img src=x onerror=\"1\">&'-x";
+        let shown = name_breaks(hostile).to_string();
+        assert_eq!(
+            shown,
+            "Show.<wbr>&#60;img src=x onerror=&#34;1&#34;&#62;&#38;&#39;-<wbr>x"
+        );
+        assert_eq!(shown.matches('<').count(), shown.matches("<wbr>").count());
+    }
+
+    #[test]
+    fn a_job_with_no_nzb_is_named_by_what_its_link_asks_for_and_where_from() {
+        assert_eq!(
+            grab_title("http://127.0.0.1:9/get/abc.nzb"),
+            "abc from 127.0.0.1:9"
+        );
+        assert_eq!(
+            grab_title("https://indexer.example/api?t=get&id=tvdb81189s1e7&apikey="),
+            "tvdb81189s1e7 from indexer.example",
+            "an indexer's link asks for an id"
+        );
+        assert_eq!(
+            grab_title("https://indexer.example/getnzb?apikey="),
+            "getnzb from indexer.example"
+        );
+        assert_eq!(
+            grab_title("https://indexer.example/api?t=get&apikey="),
+            "Link to indexer.example",
+            "nothing in it names the release"
+        );
+        assert_eq!(
+            grab_title("https://indexer.example/"),
+            "Link to indexer.example"
+        );
+        assert_eq!(
+            grab_title("https://indexer.example"),
+            "Link to indexer.example"
+        );
+        assert_eq!(grab_title("not a link"), "not a link");
     }
 }
