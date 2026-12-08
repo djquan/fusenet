@@ -266,6 +266,61 @@ mod tests {
     }
 
     #[test]
+    fn a_target_that_links_to_an_empty_directory_is_refused_and_nothing_lands_there() {
+        let base = scratch("linked");
+        let (work, sources) = job(&base, &[("a", b"1")]);
+        let elsewhere = base.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::create_dir_all(base.join("out")).unwrap();
+        let target = base.join("out/release");
+        std::os::unix::fs::symlink(&elsewhere, &target).unwrap();
+        let Err(PublishError::Failed(failure)) = publish(&work, &target, &sources, &|| false)
+        else {
+            panic!("the link was followed");
+        };
+        assert_eq!(failure.path, target);
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+        assert!(sources[0].exists());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A subdirectory of the results is swapped for a link once the first file is placed.
+    #[test]
+    fn a_subdirectory_that_turns_into_a_link_is_refused_and_nothing_lands_there() {
+        let base = scratch("linked-sub");
+        let (work, sources) = job(&base, &[("a", b"1"), ("b", b"2")]);
+        let elsewhere = base.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let target = base.join("out/release");
+        let results = [
+            ResultFile {
+                file: None,
+                path: sources[0].clone(),
+                relative: PathBuf::from("a"),
+            },
+            ResultFile {
+                file: None,
+                path: sources[1].clone(),
+                relative: PathBuf::from("sub/deeper/b"),
+            },
+        ];
+        let plant = || {
+            if target.join("a").exists() && !target.join("sub").exists() {
+                std::os::unix::fs::symlink(&elsewhere, target.join("sub")).unwrap();
+            }
+            false
+        };
+        let Err(PublishError::Failed(failure)) =
+            publish_results(&work, &target, &results, true, &plant)
+        else {
+            panic!("the link was followed");
+        };
+        assert_eq!(failure.path, target.join("sub"));
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
     fn an_empty_existing_target_is_filled() {
         let base = scratch("empty");
         let (work, sources) = job(&base, &[("a", b"1")]);
