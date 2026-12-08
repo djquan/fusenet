@@ -1090,3 +1090,200 @@ async fn the_chip_of_a_grabbed_release_says_where_the_job_is_and_stays_so_when_i
     assert_eq!(done.mark.as_deref(), Some("Completed"));
     assert!(done.html.contains("in movies"), "{}", done.html);
 }
+
+/// The text of the element with `data-f="key"`, with its tags taken out and its entities undone.
+fn said(html: &str, key: &str) -> String {
+    let marker = format!("data-f=\"{key}\">");
+    let rest = html
+        .split(&marker)
+        .nth(1)
+        .unwrap_or_else(|| panic!("no {key} on the page: {html}"));
+    let inner = rest.split("</p>").next().unwrap();
+    let mut text = String::new();
+    let mut tag = false;
+    for c in inner.chars() {
+        match c {
+            '<' => tag = true,
+            '>' => tag = false,
+            c if !tag => text.push(c),
+            _ => {}
+        }
+    }
+    unescape(&text)
+}
+
+fn refused_key() -> IndexerFaults {
+    IndexerFaults {
+        error: Some(ErrorReply {
+            status: 200,
+            code: 100,
+            description: "Incorrect user credentials".to_owned(),
+        }),
+        ..IndexerFaults::default()
+    }
+}
+
+fn server_down() -> IndexerFaults {
+    IndexerFaults {
+        error: Some(ErrorReply {
+            status: 500,
+            code: 900,
+            description: "Internal error, the database is down".to_owned(),
+        }),
+        ..IndexerFaults::default()
+    }
+}
+
+#[tokio::test]
+async fn a_search_with_no_match_does_not_blame_the_indexers_that_failed_unless_all_did() {
+    let fleet = Fleet::start(
+        "ui-search-blame",
+        vec![
+            Spec::new(1, "Alpha", 1001),
+            Spec::new(2, "Beta", 1002),
+            Spec::new(3, "Gamma", 1003),
+            Spec::new(4, "Delta", 1004).faults(server_down()),
+            Spec::new(5, "Epsilon", 1005).faults(refused_key()),
+        ],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let html = page(&fleet, &visit, "type=search&q=zzzznotfound").await;
+    assert!(results(&html).is_empty());
+    let empty = said(&html, "empty");
+    assert!(
+        empty.starts_with("No releases found. Try other words, another type or another category."),
+        "three answered with nothing, so there is just nothing: {empty}"
+    );
+    assert!(
+        empty.contains("2 indexers could not be searched."),
+        "{empty}"
+    );
+    assert!(!empty.contains("did not answer"), "{empty}");
+    let head = said(&html, "failed-head");
+    assert_eq!(head, "2 of 5 indexers could not be searched:", "{html}");
+    let lines = notes(&html);
+    assert_eq!(
+        lines.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+        ["4", "5"],
+        "{lines:?}"
+    );
+    assert!(
+        html.contains("href=\"/indexers#indexer-5\""),
+        "each line links to its indexer on the Indexers page: {html}"
+    );
+    assert_eq!(
+        html.matches("class=\"alert").count(),
+        1,
+        "one alert, not one a line"
+    );
+
+    let all = Fleet::start(
+        "ui-search-blame-all",
+        vec![
+            Spec::new(1, "Alpha", 1001).faults(refused_key()),
+            Spec::new(2, "Beta", 1002).faults(server_down()),
+        ],
+    )
+    .await;
+    set_password(&all.stack);
+    let visit = Visit::of(&all.stack).await;
+    let html = page(&all, &visit, "type=search&q=zzzznotfound").await;
+    assert!(
+        said(&html, "empty").contains("did not answer"),
+        "when every indexer failed the failures are the reason"
+    );
+    assert_eq!(
+        said(&html, "failed-head"),
+        "2 of 2 indexers could not be searched:"
+    );
+}
+
+#[tokio::test]
+async fn the_indexer_filter_says_which_indexers_are_off_paused_or_refused_and_a_search_of_one_that_is_off_says_so()
+ {
+    let fleet = Fleet::start(
+        "ui-search-filter-labels",
+        vec![
+            Spec::new(1, "Alpha", 1001),
+            Spec::new(2, "Beta", 1002).config("enabled = false"),
+            Spec::new(3, "Gamma", 1003).faults(server_down()),
+            Spec::new(4, "Delta", 1004).faults(refused_key()),
+        ],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    page(&fleet, &visit, "type=search&q=").await;
+    let html = page(&fleet, &visit, "").await;
+    let from = html.find("id=\"search-indexer\"").unwrap();
+    let select = &html[from..html[from..].find("</select>").unwrap() + from];
+    for (id, label) in [
+        (1, "Fake 1"),
+        (2, "Fake 2 (off)"),
+        (3, "Fake 3 (paused)"),
+        (4, "Fake 4 (key refused)"),
+    ] {
+        assert!(
+            select.contains(&format!("<option value=\"{id}\">{label}</option>")),
+            "{label}: {select}"
+        );
+    }
+
+    let html = page(&fleet, &visit, "type=search&q=Beta&indexer=2").await;
+    assert_eq!(
+        said(&html, "empty"),
+        "Fake 2 is turned off. Turn it on on the Indexers page."
+    );
+    assert!(html.contains("href=\"/indexers\""), "{html}");
+    assert_eq!(
+        fleet.searches(2).len(),
+        0,
+        "an indexer that is off was not asked"
+    );
+}
+
+#[tokio::test]
+async fn with_no_indexer_turned_on_the_page_says_so_and_the_form_is_off() {
+    let none = Fleet::start("ui-search-none", vec![]).await;
+    set_password(&none.stack);
+    let visit = Visit::of(&none.stack).await;
+    for query in ["", "type=search&q=Alpha"] {
+        let html = page(&none, &visit, query).await;
+        assert_eq!(
+            said(&html, "closed"),
+            "No indexer yet. Add an indexer",
+            "{html}"
+        );
+        assert!(html.contains("href=\"/indexers\""), "{html}");
+        assert!(
+            has_word(tag_with(&html, "class=\"search-set\""), "disabled"),
+            "the form cannot be used: {html}"
+        );
+        assert!(results(&html).is_empty());
+        assert!(!html.contains("Search every indexer at once"), "{html}");
+    }
+
+    let off = Fleet::start(
+        "ui-search-all-off",
+        vec![Spec::new(1, "Alpha", 1001).config("enabled = false")],
+    )
+    .await;
+    set_password(&off.stack);
+    let visit = Visit::of(&off.stack).await;
+    let html = page(&off, &visit, "type=search&q=Alpha").await;
+    assert_eq!(
+        said(&html, "closed"),
+        "Every indexer is turned off. Turn one on"
+    );
+    assert!(off.searches(1).is_empty());
+
+    let (fleet, visit) = start("ui-search-some").await;
+    let html = page(&fleet, &visit, "").await;
+    assert!(!html.contains("data-f=\"closed\""));
+    assert!(!has_word(
+        tag_with(&html, "class=\"search-set\""),
+        "disabled"
+    ));
+}

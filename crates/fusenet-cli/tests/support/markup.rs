@@ -172,7 +172,7 @@ fn copies(disclosure: &str) -> Vec<Copy> {
 
 /// The notes above the results: the `data-indexer` of each, and its text.
 pub fn notes(page: &str) -> Vec<(String, String)> {
-    page.split("<p class=\"alert\" data-indexer=\"")
+    page.split("<li data-indexer=\"")
         .skip(1)
         .map(|chunk| {
             let (id, rest) = chunk.split_once('"').unwrap();
@@ -180,10 +180,13 @@ pub fn notes(page: &str) -> Vec<(String, String)> {
                 .split_once('>')
                 .unwrap()
                 .1
-                .split("</p>")
+                .split("<a ")
+                .next()
+                .unwrap()
+                .split("</li>")
                 .next()
                 .unwrap();
-            (id.to_owned(), text.to_owned())
+            (id.to_owned(), text.trim().to_owned())
         })
         .collect()
 }
