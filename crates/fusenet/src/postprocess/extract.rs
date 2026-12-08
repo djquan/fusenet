@@ -62,7 +62,8 @@ impl Archives {
     }
 }
 
-/// Finds the archives among the job's files by reading their first bytes, never their names.
+/// Finds the archives among the job's files by their first bytes, and by their names only where
+/// [`Signature`] says a name decides.
 ///
 /// # Errors
 ///

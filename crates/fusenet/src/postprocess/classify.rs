@@ -16,6 +16,10 @@ const RAR5: &[u8] = b"Rar!\x1a\x07\x01\x00";
 const SEVEN_ZIP: &[u8] = b"7z\xbc\xaf\x27\x1c";
 const ZIP: &[u8] = b"PK\x03\x04";
 
+/// Extensions of formats that are RAR archives read whole by the programs that open them, such
+/// as a comic book reader.
+const BUILT_ON_RAR: &[&str] = &[".cbr"];
+
 /// What a file's first bytes, and for the formats that need it its name, say it is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) enum Signature {
@@ -47,11 +51,17 @@ impl Signature {
 
     /// A PAR2 file whose first packet was damaged has no magic, but its later packets still
     /// count, so a `.par2` name is enough. A zip signature alone would also claim documents and
-    /// packages that are zip containers, so a zip needs its extension as well.
+    /// packages that are zip containers, so a zip needs its extension as well. A RAR archive is
+    /// unpacked under any name but that of a format built on RAR.
     fn sniff(prefix: &[u8], name: &str) -> Self {
         let lower = name.to_ascii_lowercase();
         if looks_like_par2(prefix) || lower.ends_with(".par2") {
             Self::Par2
+        } else if BUILT_ON_RAR
+            .iter()
+            .any(|extension| lower.ends_with(extension))
+        {
+            Self::Other
         } else if prefix.starts_with(RAR4) || prefix.starts_with(RAR5) {
             Self::Rar
         } else if prefix.starts_with(SEVEN_ZIP) {
