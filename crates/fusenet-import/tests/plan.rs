@@ -1126,3 +1126,39 @@ fn a_key_that_cannot_be_kept_where_it_must_go_is_said_and_the_others_still_go_wh
             .contains(&"3".repeat(32))
     );
 }
+
+#[test]
+fn replacing_keeps_every_comment_above_and_beside_what_it_replaces() {
+    let scratch = Scratch::new("comments");
+    let text = format!(
+        "# fusenet's settings, kept\n\n# where jobs download\nwork_dir = \"/old/work\" # mine\n\n\
+         [web]\nlisten = \"127.0.0.1:7272\"\n# the key apps hold\napi_key = \"{}\" # rotate it\n\n\
+         # my news\n[[server]]\nname = \"Alpha\"\nhost = \"a.example.com\"\nport = 563\n\
+         # a comment on connections\nconnections = 3 # few\nusername = \"ua\"\npassword = \"pa\"\n",
+        "a".repeat(32)
+    );
+    let mut file = config_file(&scratch, &text);
+    let target = fusenet_import::Target::existing(&file).unwrap();
+    let ini = format!(
+        "{TWO_SERVERS}[misc]\napi_key = {}\ndownload_dir = /new/work\n",
+        "b".repeat(32)
+    );
+    let plan = make_plan(sab(&scratch, &ini), &target, true);
+    for (kind, name) in [
+        (Kind::Setting, "work_dir"),
+        (Kind::Key, "api_key"),
+        (Kind::Server, "Alpha"),
+    ] {
+        assert_eq!(line(&plan, kind, name).verdict, Verdict::Replaced, "{name}");
+    }
+    apply_to(plan, &mut file, &ServerPasswords).unwrap();
+    let written = std::fs::read_to_string(file.path()).unwrap();
+    for kept in [
+        "# fusenet's settings, kept\n\n# where jobs download\nwork_dir = \"/new/work\" # mine\n",
+        "# the key apps hold\napi_key = \"bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb\" # rotate it\n",
+        "# my news\n[[server]]\n",
+        "# a comment on connections\nconnections = 20 # few\n",
+    ] {
+        assert!(written.contains(kept), "{kept:?} not in:\n{written}");
+    }
+}
