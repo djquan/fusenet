@@ -3645,9 +3645,13 @@ fn sorted(mut lines: Vec<(String, String)>) -> Vec<(String, String)> {
 }
 
 /// What the CLI imports from the fixture `sabnzbd.ini` and the page does not: `scripts_dir` and a
-/// category's script are set only in `config.toml`, and the category `software` names a folder
-/// that is not there.
-const CLI_ONLY: [(&str, &str); 2] = [("setting", "scripts_dir"), ("category", "software")];
+/// category's script are set only in `config.toml`, and `watch_dir` and the category `software`
+/// name a folder that is not there.
+const CLI_ONLY: [(&str, &str); 3] = [
+    ("setting", "scripts_dir"),
+    ("setting", "watch_dir"),
+    ("category", "software"),
+];
 
 /// The CLI's two lists as the page shows them.
 fn as_the_page(
@@ -3768,11 +3772,13 @@ async fn import_writes_the_config_the_cli_writes_and_removes_the_upload_and_a_se
         table
     };
     let mut theirs = strip(theirs);
-    theirs["downloads"]
-        .as_table_mut()
-        .unwrap()
-        .remove("scripts_dir")
-        .expect("the CLI imports scripts_dir");
+    for key in ["scripts_dir", "watch_dir"] {
+        theirs["downloads"]
+            .as_table_mut()
+            .unwrap()
+            .remove(key)
+            .unwrap_or_else(|| panic!("the CLI imports {key}"));
+    }
     let categories = theirs["category"].as_array_mut().unwrap();
     categories.retain(|category| category["name"].as_str() != Some("software"));
     for category in categories.iter_mut() {

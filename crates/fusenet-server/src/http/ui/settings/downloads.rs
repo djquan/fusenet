@@ -29,7 +29,7 @@ use fusenet_config::{
 use super::form::{Errors, Field, NO_ERRORS, Saved, Unchanged, remember, settle};
 use super::{Done, Frame, done_at};
 use crate::config_edit::put;
-use crate::domain::PhaseKind;
+use crate::download_dirs::{WORK_DIR_IN_USE, watch_dir_problem, work_dir_in_use};
 use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
@@ -477,40 +477,17 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     view(visit, chrome, StatusCode::OK, None).await
 }
 
-/// Whether a queued, held or running job has its files where the engine works now.
-async fn work_dir_in_use(visit: &Visit) -> bool {
+/// Looks at the disk for a watched folder the form names, on the config writer's thread.
+async fn watch_problem(visit: &Visit, text: &str) -> Option<String> {
+    let text = text.to_owned();
     visit
         .app
-        .store()
-        .jobs_in(&[PhaseKind::Waiting, PhaseKind::Held, PhaseKind::Active])
-        .await
-        .map_or(true, |rows| !rows.is_empty())
-}
-
-/// Looks at the disk for a watched folder the form names, away from the thread that serves the
-/// page: a relative one is below the file's own folder, as the engine reads it.
-async fn watch_problem(visit: &Visit, text: &str) -> Option<String> {
-    let asked = PathBuf::from(text);
-    let resolved = visit
-        .app
         .writer()
-        .inspect(move |file| file.path_in_file(&asked))
-        .await;
-    let path = match resolved {
-        Ok(Ok(path)) => path,
-        Ok(Err(reason)) => return Some(format!("{text} cannot be used: {reason}")),
-        Err(_) => {
-            return Some("The settings could not be looked at just now. Try again.".to_owned());
-        }
-    };
-    match tokio::fs::metadata(&path).await {
-        Ok(found) if found.is_dir() => None,
-        Ok(_) => Some(format!("{text} is not a folder.")),
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(format!(
-            "There is no folder at {text}. Make it first. If fusenet runs in Docker, mount it into the container too."
-        )),
-        Err(_) => Some(format!("fusenet cannot look at the folder {text}.")),
-    }
+        .inspect(move |file| watch_dir_problem(file, &text))
+        .await
+        .unwrap_or_else(|_| {
+            Some("The settings could not be looked at just now. Try again.".to_owned())
+        })
 }
 
 pub async fn run(visit: &Visit, chrome: &Chrome, fields: &[(String, String)]) -> Response<Body> {
@@ -544,12 +521,9 @@ pub async fn run(visit: &Visit, chrome: &Chrome, fields: &[(String, String)]) ->
     let now = Values::of(&visit.snap.settings);
     if values.work_dir != now.work_dir
         && !unchanged.all(&["work_dir"])
-        && work_dir_in_use(visit).await
+        && work_dir_in_use(visit.app.store()).await
     {
-        errors.field(
-            "work_dir",
-            "Jobs are waiting or running, and their files are in the folder the engine works in now. Let them finish or delete them, then change the folder.",
-        );
+        errors.field("work_dir", WORK_DIR_IN_USE);
     }
     if values.watch_dir != now.watch_dir
         && !unchanged.all(&["watch_dir"])

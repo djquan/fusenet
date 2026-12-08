@@ -22,13 +22,14 @@ use std::time::{Duration, SystemTime};
 
 use fusenet_config::ConfigFile;
 use fusenet_import::{
-    COPY_DIR_PREFIX, CategoryFolders, Found, ImportError, InPlace, Line, Options, Origin,
-    Passwords, Plan, Target, apply_to, plan, read_prowlarr_in, read_sabnzbd_bytes,
+    COPY_DIR_PREFIX, Found, ImportError, InPlace, Line, Options, Origin, Passwords, Plan, Setting,
+    Target, WebChecks, apply_to, plan, read_prowlarr_in, read_sabnzbd_bytes,
 };
 
 use crate::admin;
 use crate::category_dir::{CategoryDir, OwnFolders};
 use crate::config_writer::{ConfigWriter, ConfigWriterError};
+use crate::download_dirs::{WORK_DIR_IN_USE, watch_dir_problem};
 
 /// How long an upload waits for the person to press Import.
 const STALE: Duration = Duration::from_secs(3600);
@@ -233,14 +234,17 @@ pub struct Planned {
     pub changes: bool,
 }
 
+/// Plans `found` against the file as the writer holds it. `work_dir_in_use` says that jobs have
+/// their files in the work folder, so a new one is refused as Settings, Downloads refuses it.
 pub async fn preview(
     writer: &ConfigWriter,
     found: Vec<Found>,
     replace: bool,
+    work_dir_in_use: bool,
 ) -> Result<Planned, String> {
     let planned = writer
         .inspect(move |file| {
-            planned(file, found, replace).map(|plan| Planned {
+            planned(file, found, replace, work_dir_in_use).map(|plan| Planned {
                 changes: plan.changes_anything(),
                 lines: plan.lines,
             })
@@ -255,9 +259,10 @@ pub async fn import(
     writer: &ConfigWriter,
     found: Vec<Found>,
     replace: bool,
+    work_dir_in_use: bool,
 ) -> Result<InPlace, String> {
     let done = writer
-        .run(move |file| Ok(import_into(file, found, replace)))
+        .run(move |file| Ok(import_into(file, found, replace, work_dir_in_use)))
         .await
         .map_err(writer_said)?;
     done.map_err(|error| error.to_string())
@@ -267,40 +272,63 @@ fn import_into(
     file: &mut ConfigFile,
     found: Vec<Found>,
     replace: bool,
+    work_dir_in_use: bool,
 ) -> Result<InPlace, ImportError> {
-    let plan = planned(file, found, replace)?;
+    let plan = planned(file, found, replace, work_dir_in_use)?;
     apply_to(plan, file, &ServerPasswords)
 }
 
-/// The plan of a web session's import: what `config.toml` alone may set is left out, and a
-/// category's folder is checked as Settings, Categories checks it.
-fn planned(file: &ConfigFile, found: Vec<Found>, replace: bool) -> Result<Plan, ImportError> {
+/// The plan of a web session's import: what `config.toml` alone may set is left out, a
+/// category's folder is checked as Settings, Categories checks it, and the work and watched
+/// folders as Settings, Downloads checks them.
+fn planned(
+    file: &ConfigFile,
+    found: Vec<Found>,
+    replace: bool,
+    work_dir_in_use: bool,
+) -> Result<Plan, ImportError> {
     let target = Target::existing(file)?;
     let dirs = crate::settings::Dirs::read(file);
-    let folders = SessionFolders(OwnFolders {
-        work: dirs.work,
-        data: file.data_dir().to_owned(),
-        complete: dirs.complete,
-    });
+    let checks = SessionChecks {
+        file,
+        folders: OwnFolders {
+            work: dirs.work,
+            data: file.data_dir().to_owned(),
+            complete: dirs.complete,
+        },
+        work_dir_in_use,
+    };
     let options = Options {
         replace,
-        origin: Origin::Web(&folders),
+        origin: Origin::Web(&checks),
     };
     Ok(plan(found, &target, &options, &ServerPasswords))
 }
 
-/// The folder checks of Settings, Categories. They look at the disk, so they run on the writer's
-/// thread, as the plan does.
-struct SessionFolders(OwnFolders);
+/// The checks of Settings, Categories and Settings, Downloads. They look at the disk, so they run
+/// on the writer's thread, as the plan does.
+struct SessionChecks<'a> {
+    file: &'a ConfigFile,
+    folders: OwnFolders,
+    work_dir_in_use: bool,
+}
 
-impl CategoryFolders for SessionFolders {
-    fn check(&self, dir: &str) -> Result<(), String> {
+impl WebChecks for SessionChecks<'_> {
+    fn category_folder(&self, dir: &str) -> Result<(), String> {
         match CategoryDir::parse(dir) {
             Ok(CategoryDir::Relative(_)) => Ok(()),
-            Ok(CategoryDir::Absolute(dir)) => dir.probe(&self.0),
+            Ok(CategoryDir::Absolute(dir)) => dir.probe(&self.folders),
             Err(refusal) => Err(refusal),
         }
         .map_err(|refusal| refusal.to_string())
+    }
+
+    fn setting(&self, setting: &Setting) -> Result<(), String> {
+        match setting {
+            Setting::WorkDir(_) if self.work_dir_in_use => Err(WORK_DIR_IN_USE.to_owned()),
+            Setting::WatchDir(dir) => watch_dir_problem(self.file, dir).map_or(Ok(()), Err),
+            _ => Ok(()),
+        }
     }
 }
 

@@ -30,10 +30,12 @@ pub trait Passwords {
     fn matches(&self, plain: &str, stored: &str) -> bool;
 }
 
-/// The checks of Settings, Categories, which the server owns.
-pub trait CategoryFolders {
+/// The checks of Settings, Categories and Settings, Downloads, which the server owns.
+pub trait WebChecks {
     /// Why a category may not have the folder `dir`, if it may not.
-    fn check(&self, dir: &str) -> Result<(), String>;
+    fn category_folder(&self, dir: &str) -> Result<(), String>;
+    /// Why `setting` may not be written now, if it may not.
+    fn setting(&self, setting: &Setting) -> Result<(), String>;
 }
 
 /// Who imports, which decides what the import may write.
@@ -42,9 +44,9 @@ pub enum Origin<'a> {
     /// The operator, with `fusenet import` on their own file: everything the source has.
     Operator,
     /// A session of the web UI. `scripts_dir` and a category's `script` are set only in
-    /// `config.toml`, so they are not imported, and a category's folder passes the checks of
-    /// Settings, Categories.
-    Web(&'a dyn CategoryFolders),
+    /// `config.toml`, so they are not imported, a category's folder passes the checks of
+    /// Settings, Categories, and a setting that would be written those of Settings, Downloads.
+    Web(&'a dyn WebChecks),
 }
 
 /// What the person asked for.
@@ -468,9 +470,9 @@ impl<'a> State<'a> {
             let kept = existing
                 .and_then(|index| self.settings.categories.get(index))
                 .is_some_and(|have| have.dir == Path::new(dir));
-            if let Origin::Web(folders) = self.options.origin
+            if let Origin::Web(checks) = self.options.origin
                 && !kept
-                && let Err(reason) = folders.check(dir)
+                && let Err(reason) = checks.category_folder(dir)
             {
                 return (Verdict::Skipped, reason);
             }
@@ -784,6 +786,11 @@ impl<'a> State<'a> {
                 format!("the config has {key} = {have}; run with --replace to use {wanted}"),
             ),
             have => {
+                if let Origin::Web(checks) = self.options.origin
+                    && let Err(reason) = checks.setting(&setting)
+                {
+                    return (Verdict::Skipped, reason);
+                }
                 let result = self.commit(|doc| {
                     match table {
                         Some(name) => {

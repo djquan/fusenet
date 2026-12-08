@@ -14,6 +14,7 @@ pub mod config_edit;
 pub mod config_writer;
 pub mod dispatch;
 pub mod domain;
+pub mod download_dirs;
 mod follow;
 pub mod http;
 pub mod import;
