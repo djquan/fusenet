@@ -38,7 +38,7 @@
 <div class="readout readout--speed"><dt>Speed</dt><dd><span data-f="speed">{{ state.header.speed_text() }}</span> <small class="of" data-f="limit">{{ state.header.limit_note() }}</small></dd></div>
 <div class="readout"><dt>Time left</dt><dd data-f="left">{{ state.header.left_text() }}</dd></div>
 <div class="readout"><dt>To download</dt><dd data-f="size_left">{{ state.header.size_left_text() }}</dd></div>
-<div class="readout"><dt>Free space</dt><dd data-f="free">{{ state.header.free }}</dd></div>
+<div class="readout"><dt>Free space (downloads)</dt><dd data-f="free">{{ state.header.free }}</dd></div>
 </dl>
 {% call q::controls(state.controls, chrome.base, false) %}{% endcall %}
 <div id="queue-bar" class="listbar">
@@ -66,7 +66,16 @@
 <button class="btn btn--quiet btn--danger" type="button" data-bulk="delete">Delete…</button>
 </div>
 <ol id="queue" class="jobs">{% for row in state.rows %}{% call q::job(row, chrome.base, false) %}{% endcall %}{% endfor %}</ol>
-<p class="empty">The queue is empty.</p>
+<div class="empty"><p>The queue is empty.</p>
+{%- if welcome %}
+<h2>Next steps</h2>
+<ul class="welcome">
+<li{% if has_indexers %} class="done"{% endif %}><a href="{{ chrome.base }}/indexers">Add an indexer</a></li>
+<li{% if has_apps %} class="done"{% endif %}><a href="{{ chrome.base }}/settings/apps">Connect an app</a></li>
+<li><a href="{{ chrome.base }}/settings/import">Import from SABnzbd</a></li>
+</ul>
+{%- endif %}
+</div>
 <div id="row-menu" class="menu-items row-menu" role="menu" data-area="queue" hidden>
 <p class="menu-title" data-move>Priority</p>
 <button class="btn btn--quiet" type="button" role="menuitemradio" data-move data-act="priority/2" data-group="priority" data-value="2">Force <small>starts now, even when paused</small></button>

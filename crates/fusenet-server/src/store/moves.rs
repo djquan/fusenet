@@ -197,6 +197,14 @@ pub(super) fn finished(conn: &Connection, ids: &[NzoId]) -> Result<Vec<Removed>,
     Ok(found)
 }
 
+/// Brings an archived job back to the list. Nothing happens for a job that is not archived.
+pub(super) fn unarchive(conn: &Connection, id: &NzoId) -> Result<(), StoreError> {
+    match job::by_nzo_id(conn, id)? {
+        Some(row) if row.archived => job::apply(conn, id, JobRow::unarchive),
+        _ => Ok(()),
+    }
+}
+
 /// Deletes or archives finished jobs, and gives back each one it removed from the list. An id that
 /// names no finished job is skipped.
 pub(super) fn delete_history(

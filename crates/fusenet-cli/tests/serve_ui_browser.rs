@@ -603,7 +603,7 @@ async fn the_history_page_is_text_only_changes_in_place_and_shows_a_finished_job
         .await;
     assert_eq!(
         browser.eval("location.search").await,
-        "?search=live&category=",
+        "?search=live",
         "the form's address is the page's"
     );
     let filtered = history_dom(&browser).await;

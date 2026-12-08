@@ -16,14 +16,17 @@ use crate::http::date::iso8601;
 use crate::http::ui::fmt;
 use crate::store::HistoryQuery;
 
-/// The most rows a page shows.
+/// The most rows a page shows, unless the address asks for more.
 pub const PAGE: usize = 50;
+
+/// The page sizes the page offers.
+pub const SIZES: [u32; 3] = [50, 100, 200];
 
 /// The most characters of a search that the page reads: what a person types fits.
 const LONGEST_SEARCH: usize = 200;
 
 /// What the form and the address ask to see.
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Filter {
     /// Part of a name, in any case.
     pub search: String,
@@ -34,6 +37,21 @@ pub struct Filter {
     pub archived: bool,
     /// The page asked for, counted from 1.
     pub page: u32,
+    /// How many rows a page holds: one of [`SIZES`].
+    pub size: u32,
+}
+
+impl Default for Filter {
+    fn default() -> Self {
+        Self {
+            search: String::new(),
+            category: String::new(),
+            failed: false,
+            archived: false,
+            page: 1,
+            size: PAGE as u32,
+        }
+    }
 }
 
 /// A check box is on when it says so: a value that is no word for yes is off.
@@ -61,6 +79,20 @@ impl Filter {
                 .and_then(|page| page.parse().ok())
                 .filter(|page| *page >= 1)
                 .unwrap_or(1),
+            size: params
+                .get("size")
+                .and_then(|size| size.parse().ok())
+                .filter(|size| SIZES.contains(size))
+                .unwrap_or(PAGE as u32),
+        }
+    }
+
+    /// This list with `size` rows to a page, from its first page.
+    pub fn sized(&self, size: u32) -> Self {
+        Self {
+            size,
+            page: 1,
+            ..self.clone()
         }
     }
 
@@ -77,10 +109,10 @@ impl Filter {
         } else {
             vec![CategoryName::new(&self.category).ok()?]
         };
-        let skipped = u64::from(page.saturating_sub(1)) * PAGE as u64;
+        let skipped = u64::from(page.saturating_sub(1)) * u64::from(self.size);
         Some(HistoryQuery {
             start: u32::try_from(skipped).unwrap_or(u32::MAX),
-            limit: PAGE as u32,
+            limit: self.size,
             search: (!self.search.is_empty()).then(|| self.search.clone()),
             categories,
             nzo_ids: Vec::new(),
@@ -105,6 +137,9 @@ impl Filter {
         }
         if self.archived {
             pairs.push(("archived", "1".to_owned()));
+        }
+        if self.size != PAGE as u32 {
+            pairs.push(("size", self.size.to_string()));
         }
         if page > 1 {
             pairs.push(("page", page.to_string()));
@@ -356,18 +391,23 @@ pub struct Listing {
 }
 
 /// How many pages `total` rows make, and at least one.
-pub fn pages_of(total: u64) -> u32 {
-    u32::try_from(total.div_ceil(PAGE as u64).max(1)).unwrap_or(u32::MAX)
+pub fn pages_of(total: u64, size: u32) -> u32 {
+    u32::try_from(total.div_ceil(u64::from(size)).max(1)).unwrap_or(u32::MAX)
 }
 
 impl Listing {
     /// The rows of page `page`, of `total` that match.
     pub fn new(rows: &[JobRow], total: u64, page: u32) -> Self {
+        Self::sized(rows, total, page, PAGE as u32)
+    }
+
+    /// The same for pages of `size` rows.
+    pub fn sized(rows: &[JobRow], total: u64, page: u32, size: u32) -> Self {
         Self {
             entries: rows.iter().filter_map(Entry::of).collect(),
             total,
             page,
-            pages: pages_of(total),
+            pages: pages_of(total, size),
         }
     }
 
@@ -445,7 +485,8 @@ mod tests {
                 category: "tv".into(),
                 failed: true,
                 archived: true,
-                page: 3
+                page: 3,
+                size: 50
             }
         );
         for odd in [
@@ -576,12 +617,12 @@ mod tests {
 
     #[test]
     fn pages_count_from_one_and_an_empty_list_has_one() {
-        assert_eq!(pages_of(0), 1);
-        assert_eq!(pages_of(1), 1);
-        assert_eq!(pages_of(50), 1);
-        assert_eq!(pages_of(51), 2);
-        assert_eq!(pages_of(100), 2);
-        assert_eq!(pages_of(101), 3);
+        assert_eq!(pages_of(0, PAGE as u32), 1);
+        assert_eq!(pages_of(1, PAGE as u32), 1);
+        assert_eq!(pages_of(50, PAGE as u32), 1);
+        assert_eq!(pages_of(51, PAGE as u32), 2);
+        assert_eq!(pages_of(100, PAGE as u32), 2);
+        assert_eq!(pages_of(101, PAGE as u32), 3);
         let listing = Listing::new(&[], 120, 2);
         assert_eq!(
             (listing.pages, listing.has_previous(), listing.has_next()),

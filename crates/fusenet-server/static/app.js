@@ -77,7 +77,14 @@
     document.getElementById('confirm-text').textContent = question;
     yes.textContent = verbOf(trigger);
     dialog.returnValue = '';
-    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'yes'), { once: true });
+    // The close event of an earlier question can arrive after this one has opened: it is not an
+    // answer to this one.
+    const answered = () => {
+      if (dialog.open) return;
+      dialog.removeEventListener('close', answered);
+      resolve(dialog.returnValue === 'yes');
+    };
+    dialog.addEventListener('close', answered);
     dialog.showModal();
   });
   dialog?.addEventListener('click', (event) => {
@@ -331,14 +338,35 @@
   // sentence. A batch ends in one notice that says how many were added; the sentences of the files
   // that were refused wait behind "Show N problems", as text. The jobs' rows arrive by the stream,
   // and are lit for a moment so that they can be found at the end of a long list.
+  // Every page takes a drop; only the Queue has the picker, the options and the list of problems.
   const upload = document.getElementById('upload');
-  if (upload) {
+  const hint = document.getElementById('drop-hint');
+  if (hint) {
     const picker = document.getElementById('add-file');
     const problems = document.getElementById('upload-problems');
     const results = document.getElementById('upload-answers');
-    const hint = document.getElementById('drop-hint');
     const category = document.getElementById('add-cat');
     const pick = document.getElementById('add-pick');
+    const endpoint = upload?.dataset.action ?? `${base}/queue/upload`;
+    const token = upload?.dataset.csrf ?? JSON.parse(body.getAttribute('hx-headers') ?? '{}')['X-CSRF-Token'];
+    const noticeLink = document.getElementById('notice');
+    let linkedFor = null;
+    new MutationObserver(() => {
+      if (linkedFor !== null && noticeText.textContent !== linkedFor) {
+        noticeLink.querySelector('#notice-link')?.remove();
+        linkedFor = null;
+      }
+    }).observe(noticeText, { childList: true, characterData: true, subtree: true });
+    // On a page that is not the Queue, the notice says where the jobs went.
+    const linkToQueue = () => {
+      if (upload) return;
+      const link = document.createElement('a');
+      link.id = 'notice-link';
+      link.href = `${base}/queue`;
+      link.textContent = 'View in queue';
+      noticeText.after(link);
+      linkedFor = noticeText.textContent;
+    };
     const size = (bytes) => (bytes >= 1048576 ? `${Math.round(bytes / 1048576)} MiB` : `${Math.round(bytes / 1024)} KiB`);
 
     // The rows that arrive while a batch is added, and for a while after it, are the batch's.
@@ -358,16 +386,16 @@
     }
 
     const send = async (file, options) => {
-      const limit = Number(upload.dataset.max);
+      const limit = Number(upload?.dataset.max ?? Infinity);
       if (file.size > limit) return { ok: false, status: 413, text: `${file.name} is larger than ${size(limit)}.` };
       try {
         const query = new URLSearchParams({ name: file.name, ...options });
-        const answer = await fetch(`${upload.dataset.action}?${query}`, {
+        const answer = await fetch(`${endpoint}?${query}`, {
           method: 'POST',
           body: file,
           credentials: 'same-origin',
           redirect: 'manual',
-          headers: { 'X-CSRF-Token': upload.dataset.csrf, 'Content-Type': 'application/octet-stream' },
+          headers: { 'X-CSRF-Token': token, 'Content-Type': 'application/octet-stream' },
         });
         if (answer.type === 'opaqueredirect' || answer.status === 401) {
           location.assign(`${base}/login`);
@@ -414,28 +442,30 @@
       const chosen = Array.from(files);
       if (!chosen.length) return;
       batch = batch.then(async () => {
-        problems.hidden = true;
-        results.replaceChildren();
+        if (problems) problems.hidden = true;
+        results?.replaceChildren();
         const options = optionsFor(chosen.length);
-        const label = pick.textContent;
-        pick.disabled = true;
+        const label = pick?.textContent;
+        if (pick) pick.disabled = true;
         watching = Infinity;
         let added = 0;
         const failures = [];
         for (const [at, file] of chosen.entries()) {
-          if (chosen.length > 1) pick.textContent = `Adding ${at + 1} of ${chosen.length}…`;
+          if (pick && chosen.length > 1) pick.textContent = `Adding ${at + 1} of ${chosen.length}…`;
           const outcome = await send(file, options);
           if (outcome.ok) added += 1;
           else failures.push(outcome);
         }
-        pick.textContent = label;
-        pick.disabled = false;
+        if (pick) {
+          pick.textContent = label;
+          pick.disabled = false;
+        }
         watching = Date.now() + 20000;
         for (const input of ['add-password', 'add-name']) {
           const field = document.getElementById(input);
           if (field) field.value = '';
         }
-        if (failures.length > 1 || (added > 0 && failures.length)) {
+        if (problems && (failures.length > 1 || (added > 0 && failures.length))) {
           for (const failure of failures) {
             const item = document.createElement('li');
             item.className = 'upload-answer';
@@ -447,16 +477,17 @@
           problems.hidden = false;
         }
         say(summary(added, failures, options), failures.length ? 'error' : 'ok');
+        if (added > 0) linkToQueue();
       });
     };
 
-    problems.querySelector('.upload-problems-close').addEventListener('click', () => {
+    problems?.querySelector('.upload-problems-close').addEventListener('click', () => {
       problems.hidden = true;
       results.replaceChildren();
     });
 
-    document.getElementById('add-pick').addEventListener('click', () => picker.click());
-    picker.addEventListener('change', () => {
+    pick?.addEventListener('click', () => picker.click());
+    picker?.addEventListener('change', () => {
       const chosen = Array.from(picker.files);
       picker.value = '';
       addFiles(chosen);
@@ -576,6 +607,14 @@
     refresh();
   }
 
+  // The filters of History put only what is set in the address.
+  body.addEventListener('htmx:configRequest', (event) => {
+    if (event.detail.elt?.id !== 'history-filter') return;
+    for (const key of Object.keys(event.detail.parameters)) {
+      if (event.detail.parameters[key] === '') delete event.detail.parameters[key];
+    }
+  });
+
   // The Copy button of a History row's folder.
   body.addEventListener('click', async (event) => {
     const button = event.target.closest('button[data-copy-path]');
@@ -625,9 +664,24 @@
   };
 
   const readouts = document.getElementById('queue-readouts');
+
+  // The tab says how the queue is doing: the speed and the time left while it downloads, and that
+  // it is paused.
+  const idleTitle = document.title;
+  const retitle = () => {
+    if (!readouts) return;
+    const text = (field) => readouts.querySelector(`[data-f="${field}"]`)?.textContent ?? '';
+    if (document.querySelector('#queue-controls .state--paused')) document.title = 'Paused - fusenet';
+    else if (text('left') !== '-' && text('left') !== '–' && text('left') !== '') document.title = `${text('speed')} - ${text('left')} - fusenet`;
+    else document.title = idleTitle;
+  };
+  body.addEventListener('htmx:oobAfterSwap', retitle);
+  body.addEventListener('htmx:afterSwap', retitle);
+
   const apply = (numbers) => {
     if (readouts) {
       for (const field of ['speed', 'left', 'size_left', 'free', 'limit']) write(readouts, field, numbers[field]);
+      retitle();
     }
     for (const [id, permille, percent, done, speed, eta] of numbers.rows) {
       const row = document.getElementById(`job-${id}`);

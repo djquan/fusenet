@@ -1464,6 +1464,12 @@ textarea:focus-visible {
   color: var(--ink-soft);
 }
 
+@media (min-width: 90rem) {
+  .job {
+    grid-template-columns: 1.5rem minmax(20rem, 3fr) minmax(8rem, 10rem) 9.5rem 7.5rem 7.5rem;
+  }
+}
+
 .job[hidden] {
   display: none;
 }
@@ -1534,6 +1540,21 @@ textarea:focus-visible {
   font-weight: 600;
 }
 
+.welcome {
+  margin: 0.5rem 0;
+  padding-left: 1.25rem;
+}
+
+.welcome .done a::after {
+  content: " ✓";
+  color: var(--signal);
+}
+
+.empty h2 {
+  margin: 1rem 0 0.25rem;
+  font-size: 1rem;
+}
+
 .retrying {
   display: grid;
   gap: 0.25rem;
@@ -1548,6 +1569,45 @@ textarea:focus-visible {
   background: color-mix(in srgb, var(--signal) 8%, transparent);
 }
 
+.tabs-lite {
+  display: flex;
+  gap: 1.25rem;
+  margin: 0 0 0.75rem;
+  border-bottom: 1px solid var(--rule);
+}
+
+.tabs-lite a {
+  padding: 0.35rem 0;
+  border-bottom: 2px solid transparent;
+  color: var(--ink-soft);
+  text-decoration: none;
+}
+
+.tabs-lite a[aria-current="page"] {
+  border-bottom-color: var(--signal);
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.clear-filters {
+  align-self: center;
+}
+
+.count {
+  margin: 0 0 0.5rem;
+  color: var(--ink-soft);
+  font-size: 0.875rem;
+}
+
+.sizes {
+  margin-left: auto;
+}
+
+.sizes a,
+.sizes b {
+  margin-right: 0.5rem;
+}
+
 .bulkline {
   display: flex;
   flex-wrap: wrap;
@@ -1558,7 +1618,7 @@ textarea:focus-visible {
 .job {
   --wire: var(--ink-soft);
   display: grid;
-  grid-template-columns: 1.5rem minmax(0, 1fr) 13rem 9.5rem 7.5rem 7.5rem;
+  grid-template-columns: 1.5rem minmax(12rem, 3fr) minmax(8rem, 10rem) 9.5rem 7.5rem 7.5rem;
   grid-template-areas: "pick id wire size rate actions";
   gap: 0.25rem 1.25rem;
   align-items: center;

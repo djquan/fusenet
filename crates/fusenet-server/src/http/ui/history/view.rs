@@ -32,6 +32,17 @@ pub struct Page<'a> {
     /// How many failed and how many completed jobs history holds in all, whatever the filters.
     pub failed_total: u64,
     pub completed_total: u64,
+    /// How many jobs the archive holds.
+    pub archived_total: u64,
+    /// What the servers sent today, this week and this month, as sizes.
+    pub sizes: Option<[String; 3]>,
+}
+
+/// One choice of how many rows a page holds.
+pub struct SizeChoice {
+    pub size: u32,
+    pub href: String,
+    pub current: bool,
 }
 
 /// What a Retry answers with, besides taking the row away: a line in the list's own place that
@@ -45,6 +56,48 @@ pub struct Retrying<'a> {
 }
 
 impl Page<'_> {
+    /// Where the History tab goes, and where the Archive tab does.
+    pub fn history_href(&self) -> String {
+        Filter {
+            archived: false,
+            page: 1,
+            ..self.filter.clone()
+        }
+        .href(&self.chrome.base, 1)
+    }
+
+    pub fn archive_href(&self) -> String {
+        Filter {
+            archived: true,
+            page: 1,
+            ..self.filter.clone()
+        }
+        .href(&self.chrome.base, 1)
+    }
+
+    /// The address that drops every filter and keeps the tab.
+    pub fn clear_href(&self) -> String {
+        Filter {
+            archived: self.filter.archived,
+            size: self.filter.size,
+            page: 1,
+            ..Filter::default()
+        }
+        .href(&self.chrome.base, 1)
+    }
+
+    /// The page sizes on offer, each with its address.
+    pub fn size_choices(&self) -> Vec<SizeChoice> {
+        super::model::SIZES
+            .iter()
+            .map(|size| SizeChoice {
+                size: *size,
+                href: self.filter.sized(*size).href(&self.chrome.base, 1),
+                current: *size == self.filter.size,
+            })
+            .collect()
+    }
+
     /// The question before every failed job is deleted.
     pub fn failed_question(&self) -> String {
         match self.failed_total {
@@ -83,11 +136,7 @@ impl Page<'_> {
 pub fn category_options(configured: &[Category], chosen: &str) -> Vec<CategoryOption> {
     let option = |name: &str| CategoryOption {
         name: name.to_owned(),
-        label: if name == "*" {
-            "No category".to_owned()
-        } else {
-            name.to_owned()
-        },
+        label: crate::http::ui::fmt::category_label(name).to_owned(),
         selected: name == chosen,
     };
     let mut options: Vec<CategoryOption> = configured
@@ -153,6 +202,8 @@ mod tests {
             categories: category_options(&[], &filter.category),
             failed_total: 1,
             completed_total: 2,
+            archived_total: 0,
+            sizes: None,
         };
         crate::http::pages::render(&page)
     }
@@ -236,6 +287,8 @@ mod tests {
             categories: Vec::new(),
             failed_total: 0,
             completed_total: 0,
+            archived_total: 0,
+            sizes: None,
         };
         let html = crate::http::pages::render(&page);
         html.split("<li class=\"entry")
@@ -313,7 +366,7 @@ mod tests {
         let plain = category_options(&configured, "");
         assert_eq!(
             plain.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(),
-            ["No category", "tv"]
+            ["Default", "tv"]
         );
         assert!(plain.iter().all(|option| !option.selected));
         let chosen = category_options(&configured, "tv");

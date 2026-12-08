@@ -247,7 +247,8 @@ async fn a_button_that_deletes_asks_in_the_pages_own_dialog_and_no_keeps_what_it
         "and the session stands"
     );
     browser.click("#ask button").await;
-    browser.confirm().await;
+    browser.question().await;
+    browser.click("#confirm button[value=yes]").await;
     browser.wait_for("location.pathname === '/login'", 15).await;
     assert_eq!(
         fleet.stack.serve.send(&visit.get("/queue")).await.status,

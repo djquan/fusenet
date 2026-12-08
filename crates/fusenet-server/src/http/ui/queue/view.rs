@@ -19,6 +19,10 @@ pub struct Page<'a> {
     pub categories: Vec<&'a str>,
     /// The most a file may be, which the script checks before it sends one.
     pub upload_cap: u64,
+    /// Whether nothing has ever been in the queue or history, so that the page says what to do first.
+    pub welcome: bool,
+    pub has_indexers: bool,
+    pub has_apps: bool,
 }
 
 #[derive(Template)]
@@ -176,7 +180,7 @@ mod tests {
             "no whitespace around a row: {html:?}"
         );
         assert!(html.contains(&format!("id=\"job-{}\"", state.rows[0].id)));
-        assert!(html.contains("<progress max=\"1000\" value=\"0\" data-f=\"bar\">"));
+        assert!(html.contains("<progress max=\"1000\" value=\"0\" data-f=\"bar\" aria-label="));
         assert!(html.contains(&format!(
             "data-post=\"/fusenet/queue/{}/pause\"",
             state.rows[0].id
@@ -202,7 +206,7 @@ mod tests {
         state.rows[0].live.stage = None;
         let html = row("", &state.rows[0], false);
         assert!(
-            html.contains("<progress max=\"1000\" data-f=\"bar\">") && html.contains(">Repairing<"),
+            html.contains("<progress max=\"1000\" data-f=\"bar\" aria-label=") && html.contains(">Repairing<"),
             "{html}"
         );
         state.rows[0].live.stage = Some(450);

@@ -305,7 +305,7 @@ async fn the_filters_keep_the_rows_the_api_keeps_for_the_same_filters() {
     );
     let archive = page(&stack, &visit, "archived=1").await;
     assert!(
-        archive.contains("name=\"archived\" value=\"1\" checked"),
+        archive.contains("aria-current=\"page\">Archive ("),
         "{archive}"
     );
     assert!(
@@ -1106,7 +1106,8 @@ async fn the_pager_is_above_and_below_the_list_the_page_size_is_a_choice_and_tot
     }
     let wide = page(&stack, &visit, "size=100").await;
     assert_eq!(ids(&wide).len(), PAGE + 2, "a page of a hundred holds them all");
-    assert!(!wide.contains("class=\"pager\""), "one page needs no pager: {wide}");
+    assert!(wide.contains("Page 1 of 1"), "{wide}");
+    assert_eq!(wide.matches("class=\"pager\"").count(), 2, "the size can be changed back");
     let odd = page(&stack, &visit, "size=7").await;
     assert_eq!(ids(&odd).len(), PAGE, "a size that is not offered is the default");
     for part in ["Today ", "This week ", "This month "] {

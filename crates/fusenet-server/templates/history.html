@@ -3,18 +3,21 @@
 {% block content %}
 <div id="history-live" hx-ext="sse" sse-connect="{{ chrome.base }}/native/v1/events?page=history&amp;seen={{ counter }}">
 <h1>History</h1>
-<form id="history-filter" class="filters" method="get" action="{{ chrome.base }}/history" hx-get="{{ chrome.base }}/history" hx-target="#history-results" hx-select="#history-results" hx-swap="outerHTML" hx-push-url="true" hx-trigger="submit, change">
+<nav class="tabs-lite" aria-label="History or archive"><a href="{{ self.history_href() }}"{% if !filter.archived %} aria-current="page"{% endif %}>History</a><a href="{{ self.archive_href() }}"{% if filter.archived %} aria-current="page"{% endif %}>Archive ({{ archived_total }})</a></nav>
+<form id="history-filter" class="filters" method="get" action="{{ chrome.base }}/history" hx-get="{{ chrome.base }}/history" hx-target="#history-results" hx-select="#history-results" hx-swap="outerHTML" hx-push-url="true" hx-trigger="submit, change, input changed delay:300ms from:#history-search">
 <div class="filter filter--search"><label for="history-search">Search</label><input id="history-search" type="search" name="search" value="{{ filter.search }}" autocomplete="off"></div>
 <div class="filter"><label for="history-category">Category</label><select id="history-category" name="category"><option value="">All categories</option>{% for option in categories %}<option value="{{ option.name }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}</select></div>
 <label class="check"><input id="history-failed" type="checkbox" name="failed" value="1"{% if filter.failed %} checked{% endif %}> Failed only</label>
-<label class="check"><input id="history-archived" type="checkbox" name="archived" value="1"{% if filter.archived %} checked{% endif %}> Archived</label>
-<button class="btn" type="submit">Filter</button>
+{% if filter.archived %}<input type="hidden" name="archived" value="1">{% endif %}
+{% if filter.size != 50 %}<input type="hidden" name="size" value="{{ filter.size }}">{% endif %}
+{% if filter.narrows() %}<a class="clear-filters" href="{{ self.clear_href() }}">Clear filters</a>{% endif %}
 </form>
 <ul id="retrying" class="retrying" aria-live="polite"></ul>
 <div id="history-results">
 <i hx-get="{{ refresh }}" hx-trigger="sse:history" hx-target="#history-results" hx-select="#history-results" hx-swap="outerHTML" hidden></i>
 {% if failed_total > 0 || completed_total > 0 %}<div class="bulkline">{% if failed_total > 0 %}<button class="btn btn--quiet btn--danger" type="button" data-bulk="failed" hx-post="{{ chrome.base }}/history/bulk/failed" hx-swap="none" hx-confirm="{{ self.failed_question() }}" data-busy="Deleting…">Delete all failed ({{ failed_total }})…</button>{% endif %}{% if completed_total > 0 %}<button class="btn btn--quiet btn--danger" type="button" data-bulk="completed" hx-post="{{ chrome.base }}/history/bulk/completed" hx-swap="none" hx-confirm="{{ self.completed_question() }}" data-busy="Clearing…">Clear completed ({{ completed_total }})…</button>{% endif %}</div>{% endif %}
-{% if listing.entries.is_empty() %}<p class="empty" id="history-empty">{{ self.empty_text() }}</p>{% else %}<p class="hint" data-f="total">{{ self.count_text() }}</p>
+{% if listing.entries.is_empty() %}<p class="empty" id="history-empty">{{ self.empty_text() }}</p>{% else %}<p class="count" data-f="total">{{ self.count_text() }}{% if let Some(sizes) = sizes %} · Today {{ sizes[0] }} · This week {{ sizes[1] }} · This month {{ sizes[2] }}{% endif %}</p>
+{% include "history_pager.html" %}
 <ol id="history" class="entries">{% for entry in listing.entries %}<li class="entry entry--{{ entry.look() }}" id="job-{{ entry.id }}" data-path="{{ entry.path() }}">
 <div class="entry-id">
 <span class="entry-name" title="{{ entry.name }}" data-f="name">{{ entry.name }}</span>
@@ -37,10 +40,11 @@
 </details>
 </li>{% endfor %}</ol>
 {% endif %}
-{% if listing.pages > 1 %}<nav class="pager" aria-label="Pages">{% if let Some(href) = previous %}<a href="{{ href }}" rel="prev">Newer</a>{% endif %}<span data-f="page">Page {{ listing.page }} of {{ listing.pages }}</span>{% if let Some(href) = next %}<a href="{{ href }}" rel="next">Older</a>{% endif %}</nav>{% endif %}
+{% include "history_pager.html" %}
 </div>
 <div id="row-menu" class="menu-items row-menu" role="menu" data-area="history" hidden>
 {% if !filter.archived %}<button class="btn btn--quiet" type="button" role="menuitem" data-act="archive">Archive</button>
+{% else %}<button class="btn btn--quiet" type="button" role="menuitem" data-act="unarchive">Move back to history</button>
 {% endif %}<button class="btn btn--quiet" type="button" role="menuitem" data-for="failed" data-open="retry-job">Retry with password…</button>
 <p class="menu-title">Remove</p>
 <button class="btn btn--quiet btn--danger" type="button" role="menuitem" data-for="completed" data-act="delete" data-confirm="Remove {name} from history? Its files stay.">Remove from history</button>

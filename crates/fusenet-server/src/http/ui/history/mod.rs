@@ -42,6 +42,8 @@ pub enum Action {
     Retry(NzoId),
     /// Take the job out of the list and keep it in the archive.
     Archive(NzoId),
+    /// Bring an archived job back to the list.
+    Unarchive(NzoId),
     /// Take every failed or every completed job out of history.
     Bulk(Which),
     /// Take the job out of history. `Files::Leftovers` removes what a failed job left in the
@@ -67,6 +69,7 @@ pub fn parse(path: &str) -> Option<Action> {
         ["archive"] => Some(Action::Archive(id)),
         ["delete"] => Some(Action::Delete(id, Files::Leftovers)),
         ["delete", "files"] => Some(Action::Delete(id, Files::Delete)),
+        ["unarchive"] => Some(Action::Unarchive(id)),
         _ => None,
     }
 }
@@ -79,12 +82,12 @@ async fn read(store: &Store, filter: &Filter) -> Result<Listing, StoreError> {
             return Ok(Listing::none());
         };
         let read = store.history(query).await?;
-        let last = pages_of(read.total);
+        let last = pages_of(read.total, filter.size);
         if page > last {
             page = last;
             continue;
         }
-        return Ok(Listing::new(&read.jobs, read.total, page));
+        return Ok(Listing::sized(&read.jobs, read.total, page, filter.size));
     }
 }
 
@@ -115,6 +118,18 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
             .map_or(0, |page| page.total)
     };
     let (failed_total, completed_total) = (totals(true).await, totals(false).await);
+    let archived_total = store
+        .history(HistoryQuery {
+            limit: 1,
+            archived: true,
+            ..HistoryQuery::default()
+        })
+        .await
+        .map_or(0, |page| page.total);
+    let sizes = store
+        .server_sums(crate::domain::stats::Calendar::of(crate::domain::Timestamp::now()))
+        .await
+        .ok();
     reply::html(
         StatusCode::OK,
         render(&view::Page {
@@ -132,6 +147,14 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
             categories,
             failed_total,
             completed_total,
+            archived_total,
+            sizes: sizes.map(|sums| {
+                [
+                    crate::http::ui::fmt::bytes(sums.day),
+                    crate::http::ui::fmt::bytes(sums.week),
+                    crate::http::ui::fmt::bytes(sums.month),
+                ]
+            }),
         }),
     )
 }
@@ -169,6 +192,12 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
     let done = match action {
         Action::Retry(id) => return retry(visit, &id, field(fields, "password")).await,
         Action::Bulk(which) => return bulk(visit, which).await,
+        Action::Unarchive(id) => app
+            .store()
+            .unarchive(&id)
+            .await
+            .map(|()| Vec::new())
+            .map_err(crate::dispatch::DispatchError::from),
         Action::Archive(id) => {
             dispatcher
                 .delete_history(vec![id], Removal::Archive, Files::Keep)
