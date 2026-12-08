@@ -1312,11 +1312,11 @@ async fn the_import_page_reads_a_file_shows_what_would_come_in_and_imports_it() 
     );
     photograph(&browser, "settings-import-preview").await;
 
-    // The box lists what replacing would do, and Import then asks first.
-    browser.click("#import-replace").await;
+    // A Replace box lists what replacing would do, and Import then asks first.
+    browser.click("#import-replace_categories").await;
     browser
         .wait_for(
-            "document.querySelector('#import-replace')?.checked === true \
+            "document.querySelector('#import-replace_categories')?.checked === true \
              && document.querySelector('#import-preview button.btn--primary')?.hasAttribute('hx-confirm')",
             15,
         )
@@ -1325,7 +1325,7 @@ async fn the_import_page_reads_a_file_shows_what_would_come_in_and_imports_it() 
     browser.click("#import-preview button.btn--primary").await;
     let question = browser.question().await;
     assert!(
-        question.starts_with("Replace the settings that differ"),
+        question.starts_with("Replace what differs? This changes the category "),
         "{question}"
     );
     browser
@@ -1344,10 +1344,10 @@ async fn the_import_page_reads_a_file_shows_what_would_come_in_and_imports_it() 
             .await,
         true
     );
-    browser.click("#import-replace").await;
+    browser.click("#import-replace_categories").await;
     browser
         .wait_for(
-            "document.querySelector('#import-replace')?.checked === false \
+            "document.querySelector('#import-replace_categories')?.checked === false \
              && !document.querySelector('#import-preview button.btn--primary').hasAttribute('hx-confirm')",
             15,
         )
@@ -1423,7 +1423,7 @@ async fn the_import_page_reads_a_file_shows_what_would_come_in_and_imports_it() 
             .await
             .as_str()
             .unwrap()
-            .contains("not a SABnzbd config file")
+            .contains("This is not a sabnzbd.ini or a Prowlarr backup.")
     );
     browser
         .assert_clean_but(
