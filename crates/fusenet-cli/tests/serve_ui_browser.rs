@@ -1606,7 +1606,7 @@ async fn on_a_wide_screen_the_search_results_use_the_pages_width_and_carry_no_up
         .await;
     browser
         .wait_for(
-            "document.querySelectorAll('#results li.result').length >= 4",
+            "document.querySelectorAll('#results tr.release').length >= 4",
             20,
         )
         .await;
@@ -1614,7 +1614,7 @@ async fn on_a_wide_screen_the_search_results_use_the_pages_width_and_carry_no_up
         .eval(
             "(() => { const list = document.getElementById('results'); const parent = getComputedStyle(list.parentElement); \
              const room = list.parentElement.clientWidth - parseFloat(parent.paddingLeft) - parseFloat(parent.paddingRight); \
-             const row = getComputedStyle(list.querySelector('li.result')); \
+             const row = getComputedStyle(list.querySelector('tr.release')); \
              return JSON.stringify({ list: list.getBoundingClientRect().width, room, edge: row.borderLeftWidth, tint: row.backgroundColor }); })()",
         )
         .await;
