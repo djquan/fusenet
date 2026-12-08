@@ -3,8 +3,8 @@
 {% block content %}
 <div id="history-live" hx-ext="sse" sse-connect="{{ chrome.base }}/native/v1/events?page=history&amp;seen={{ counter }}">
 <h1>History</h1>
-<nav class="tabs-lite" aria-label="History or archive"><a href="{{ self.history_href() }}"{% if !filter.archived %} aria-current="page"{% endif %}>History</a><a href="{{ self.archive_href() }}"{% if filter.archived %} aria-current="page"{% endif %}>Archive ({{ archived_total }})</a></nav>
-<form id="history-filter" class="filters" method="get" action="{{ chrome.base }}/history" hx-get="{{ chrome.base }}/history" hx-target="#history-results" hx-select="#history-results" hx-swap="outerHTML" hx-push-url="true" hx-trigger="submit, change, input changed delay:300ms from:#history-search">
+<nav id="history-tabs" class="tabs-lite" aria-label="History or archive"><a href="{{ self.history_href() }}"{% if !filter.archived %} aria-current="page"{% endif %}>History</a><a href="{{ self.archive_href() }}"{% if filter.archived %} aria-current="page"{% endif %}>Archive ({{ archived_total }})</a></nav>
+<form id="history-filter" class="filters" method="get" action="{{ chrome.base }}/history" hx-get="{{ chrome.base }}/history" hx-target="#history-results" hx-select="#history-results" hx-select-oob="#history-tabs" hx-swap="outerHTML" hx-push-url="true" hx-trigger="submit, change, input changed delay:300ms from:#history-search">
 <div class="filter filter--search"><label for="history-search">Find</label><input id="history-search" type="search" name="search" value="{{ filter.search }}" autocomplete="off"></div>
 <div class="filter"><label for="history-category">Category</label><select id="history-category" name="category"><option value="">All categories</option>{% for option in categories %}<option value="{{ option.name }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}</select></div>
 <label class="check"><input id="history-failed" type="checkbox" name="failed" value="1"{% if filter.failed %} checked{% endif %}> Failed only</label>
@@ -14,7 +14,7 @@
 </form>
 <ul id="retrying" class="retrying" aria-live="polite"></ul>
 <div id="history-results">
-<i hx-get="{{ refresh }}" hx-trigger="sse:history" hx-target="#history-results" hx-select="#history-results" hx-swap="outerHTML" hidden></i>
+<i hx-get="{{ refresh }}" hx-trigger="sse:history" hx-target="#history-results" hx-select="#history-results" hx-select-oob="#history-tabs" hx-swap="outerHTML" hidden></i>
 {% if !filter.archived && (failed_total > 0 || completed_total > 0) %}<div class="bulkline">{% if failed_total > 0 %}<button class="btn btn--quiet btn--danger" type="button" data-bulk="failed" hx-post="{{ chrome.base }}/history/bulk/failed" hx-swap="none" hx-confirm="{{ self.failed_question() }}" data-busy="Deleting…">Delete all failed ({{ failed_total }})…</button>{% endif %}{% if completed_total > 0 %}<button class="btn btn--quiet btn--danger" type="button" data-bulk="completed" hx-post="{{ chrome.base }}/history/bulk/completed" hx-swap="none" hx-confirm="{{ self.completed_question() }}" data-busy="Removing…">Remove completed ({{ completed_total }})…</button>{% endif %}</div>{% endif %}
 {% if listing.entries.is_empty() %}<p class="empty" id="history-empty">{{ self.empty_text() }}</p>{% else %}<p class="count" data-f="total">{{ self.count_text() }}{% if let Some(sizes) = sizes %} · Today {{ sizes[0] }} · This week {{ sizes[1] }} · This month {{ sizes[2] }}{% endif %}</p>
 {% include "history_pager.html" %}

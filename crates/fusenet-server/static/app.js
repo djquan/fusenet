@@ -272,14 +272,15 @@
     if (button && retryJob) openRetry(button.closest('li'));
   });
 
-  // The line a Retry leaves ("Retrying X. It is in the queue.") goes by itself after a while.
+  // The line a Retry leaves ("Retrying X. It is in the queue.") stays while it is true: it goes
+  // when the new job's row is in the list, whether it completed or failed again.
   const retrying = document.getElementById('retrying');
   if (retrying) {
-    new MutationObserver((records) => {
-      for (const record of records) {
-        for (const node of record.addedNodes) setTimeout(() => node.remove(), 10000);
+    body.addEventListener('htmx:afterSettle', () => {
+      for (const line of retrying.querySelectorAll('li[data-job]')) {
+        if (document.getElementById(line.dataset.job)) line.remove();
       }
-    }).observe(retrying, { childList: true });
+    });
   }
 
   body.addEventListener('click', (event) => {
