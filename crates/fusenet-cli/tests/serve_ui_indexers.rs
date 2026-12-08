@@ -320,6 +320,41 @@ async fn an_indexer_whose_key_is_refused_says_so_until_it_is_tested_again() {
 }
 
 #[tokio::test]
+async fn an_indexer_whose_path_is_not_found_is_tested_once_and_its_answer_does_not_test_again() {
+    let (fleet, visit) = start(
+        "ui-indexers-no-loop",
+        vec![Spec::new(1, "Alpha", 1001).config("api_path = \"/missing\"")],
+    )
+    .await;
+    let load = "hx-trigger=\"load\"";
+    let html = page(&fleet, &visit).await;
+    assert!(
+        row(&html, 1).html.contains(load),
+        "an indexer never tested is tested when the page loads: {}",
+        row(&html, 1).html
+    );
+
+    let response = act(&fleet, &visit, "/indexers/1/test", &[]).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let tested = row(&response.text(), 1);
+    assert!(
+        tested.html.contains("Test failed"),
+        "the answer says it failed: {}",
+        tested.html
+    );
+    assert!(
+        !tested.html.contains(load),
+        "an answer that tests again makes the page test for ever: {}",
+        tested.html
+    );
+    assert_eq!(
+        fleet.indexer(1).requests().len(),
+        1,
+        "one test, one request"
+    );
+}
+
+#[tokio::test]
 async fn an_indexer_added_by_its_address_is_written_to_the_file_and_works_at_once() {
     let (fleet, visit) = two("ui-indexers-add").await;
     let (server, key) = extra_indexer(&fleet, "Delta", 1004).await;

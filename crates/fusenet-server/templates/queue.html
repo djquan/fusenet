@@ -8,13 +8,13 @@
 <h1>Queue</h1>
 <div id="upload" class="add-actions" data-csrf="{{ chrome.csrf }}" data-max="{{ upload_cap }}" data-action="{{ chrome.base }}/queue/upload">
 {%- if !categories.is_empty() %}
-<select id="add-cat" aria-label="Category for the files you add"><option value="">Category: automatic</option>{% for name in categories %}<option value="{{ name }}">Category: {{ name }}</option>{% endfor %}</select>
+<select id="add-cat" name="cat" aria-label="Category for the files you add"><option value="">Category: automatic</option>{% for name in categories %}<option value="{{ name }}">Category: {{ name }}</option>{% endfor %}</select>
 {%- endif %}
 <button class="btn btn--primary" type="button" id="add-pick">Add NZB</button>
 <input id="add-file" type="file" multiple accept=".nzb,.gz,application/x-nzb" hidden>
 <details class="menu add-link">
 <summary class="btn btn--quiet">Add by link</summary>
-<form id="add-form" class="menu-items add-form" method="post" action="{{ chrome.base }}/queue/add" hx-post="{{ chrome.base }}/queue/add" hx-swap="none">
+<form id="add-form" class="menu-items add-form" method="post" action="{{ chrome.base }}/queue/add" hx-post="{{ chrome.base }}/queue/add" hx-include="#add-cat" hx-swap="none">
 <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
 <label for="add-url">Link to an NZB</label>
 <span class="add-row"><input id="add-url" type="url" name="url" placeholder="https://indexer.example/get/abc.nzb" required><button class="btn btn--primary" type="submit">Add</button></span>

@@ -202,7 +202,7 @@ pub async fn run(
                 Err(error) => failed(&error),
             }
         }
-        Action::Add => add(visit, field(fields, "url")).await,
+        Action::Add => add(visit, field(fields, "url"), field(fields, "cat")).await,
         Action::Upload => upload(visit, incoming).await,
         Action::Job(id, job) => {
             let done = match job {
@@ -237,9 +237,10 @@ pub async fn run(
     }
 }
 
-/// The form's link: added as a job that fetches it, with the category and priority the settings
-/// give a job with no say of its own. The row arrives by the stream.
-async fn add(visit: &Visit, link: &str) -> Response<Body> {
+/// The form's link: added as a job that fetches it, in the category the form's picker named, or
+/// with the category and priority the settings give a job with no say of its own. The row
+/// arrives by the stream.
+async fn add(visit: &Visit, link: &str, category: &str) -> Response<Body> {
     let link = link.trim();
     let lower = link.to_ascii_lowercase();
     if !(lower.starts_with("http://") || lower.starts_with("https://"))
@@ -250,10 +251,14 @@ async fn add(visit: &Visit, link: &str) -> Response<Body> {
             "That is not a link to an NZB. It must start with http:// or https://.",
         );
     }
+    let wanted = Wanted {
+        cat: (!category.is_empty()).then(|| category.to_owned()),
+        ..Wanted::default()
+    };
     match visit
         .app
         .adder()
-        .url(&visit.snap, link, &Wanted::default(), Credential::Full)
+        .url(&visit.snap, link, &wanted, Credential::Full)
         .await
     {
         Ok(_) if visit.htmx => reply::html(
