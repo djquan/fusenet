@@ -628,3 +628,129 @@ async fn a_time_under_a_day_old_reads_as_minutes_ago_with_the_full_time_in_its_t
     }
     browser.assert_clean("the times").await;
 }
+
+/// What has the focus: its tag, its `data-act` or `data-menu`, and whether the menu holds it.
+const FOCUS: &str = "(() => { const e = document.activeElement; return JSON.stringify([e.tagName, e.dataset.act ?? (e.hasAttribute('data-menu') ? 'more' : e.tagName === 'SUMMARY' ? 'summary:' + e.textContent.trim() : ''), e.closest('#row-menu') !== null, e.closest('li')?.id ?? '']); })()";
+
+async fn focus(browser: &Browser) -> (String, String, bool, String) {
+    serde_json::from_str(browser.eval(FOCUS).await.as_str().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn the_row_menu_is_used_from_the_keyboard_and_gives_the_focus_back() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let (fleet, visit, url) = fleet("frame-menu").await;
+    let stack = &fleet.stack;
+    let first = stack.add_nzb("First.Job", &nzb("first", None), "").await;
+    let second = stack.add_nzb("Second.Job", &nzb("second", None), "").await;
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 2", 15)
+        .await;
+    let more = format!("#job-{first} button[data-menu]");
+
+    // Enter on More opens the menu on its first item.
+    browser
+        .eval(&format!("{}.focus(); true", element(&more)))
+        .await;
+    browser.press("Enter").await;
+    browser
+        .wait_for("document.getElementById('row-menu').hidden === false", 5)
+        .await;
+    assert_eq!(
+        focus(&browser).await.1,
+        "priority/2",
+        "the first item has the focus"
+    );
+    assert!(focus(&browser).await.2);
+
+    // The arrows walk it and wrap, Home and End jump.
+    let mut seen = Vec::new();
+    for _ in 0..3 {
+        browser.press("ArrowDown").await;
+        seen.push(focus(&browser).await.1);
+    }
+    assert_eq!(seen, ["priority/1", "priority/0", "priority/-1"]);
+    browser.press("End").await;
+    assert_eq!(focus(&browser).await.1, "delete/files");
+    browser.press("ArrowDown").await;
+    assert_eq!(
+        focus(&browser).await.1,
+        "priority/2",
+        "past the last is the first"
+    );
+    browser.press("ArrowUp").await;
+    assert_eq!(
+        focus(&browser).await.1,
+        "delete/files",
+        "before the first is the last"
+    );
+    browser.press("Home").await;
+    assert_eq!(focus(&browser).await.1, "priority/2");
+
+    // Escape closes it and puts the focus back on More of the same row.
+    browser.press("Escape").await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('row-menu').hidden")
+            .await,
+        true
+    );
+    let back = focus(&browser).await;
+    assert_eq!(
+        (back.1.as_str(), back.3.as_str()),
+        ("more", format!("job-{first}").as_str())
+    );
+    assert_eq!(
+        browser
+            .eval(&format!("{}.getAttribute('aria-expanded')", element(&more)))
+            .await,
+        "false"
+    );
+
+    // Tab closes it too, and the focus goes on from More, not to the end of the page.
+    browser.press("Enter").await;
+    browser
+        .wait_for("document.getElementById('row-menu').hidden === false", 5)
+        .await;
+    browser.press("Tab").await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('row-menu').hidden")
+            .await,
+        true
+    );
+    let after = focus(&browser).await;
+    assert!(!after.2, "the focus is not in the menu: {after:?}");
+    assert_eq!(
+        after.3,
+        format!("job-{second}"),
+        "it went to the next row: {after:?}"
+    );
+
+    // An item picked with Enter acts on the row the menu was opened for.
+    browser
+        .eval(&format!(
+            "{}.focus(); true",
+            element(&format!("#job-{second} button[data-menu]"))
+        ))
+        .await;
+    browser.press("Enter").await;
+    browser
+        .wait_for("document.getElementById('row-menu').hidden === false", 5)
+        .await;
+    browser.press("ArrowDown").await;
+    browser.press("Enter").await;
+    browser
+        .wait_for(
+            &format!(
+                "document.querySelector('#job-{second} [data-f=priority]').textContent === 'High'"
+            ),
+            15,
+        )
+        .await;
+    browser.assert_clean("the row menu").await;
+}

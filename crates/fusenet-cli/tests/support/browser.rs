@@ -180,6 +180,11 @@ impl Browser {
             .await;
     }
 
+    /// A real key press (`ArrowDown`, `ArrowUp`, `Home`, `End`, `Escape`, `Tab`, `Enter`).
+    pub async fn press(&self, key: &str) {
+        self.call(json!({"cmd": "press", "key": key})).await;
+    }
+
     /// Signs the browser in with a session cookie for `base`.
     pub async fn sign_in(&self, base: &str, session: &str) {
         self.call(

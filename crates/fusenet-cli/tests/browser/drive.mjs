@@ -16,6 +16,7 @@
 //                                 that matches, as a person does in the picker: change fires
 //   drag phase paths [x y]        a real drag of these files over the page: phase is dragEnter,
 //                                 dragOver or drop (Chrome sends no dragleave for dragCancel)
+//   press key [shift]             a real key press: ArrowDown, ArrowUp, Home, End, Escape, Tab or Enter
 //   cookie name value url         sets a cookie
 //   viewport width height [mobile]
 //   scheme light|dark             prefers-color-scheme
@@ -116,6 +117,15 @@ const commands = {
   },
   async drag({ phase, paths, x = 400, y = 300 }) {
     await send('Input.dispatchDragEvent', { type: phase, x, y, data: { items: [], files: paths, dragOperationsMask: 1 } });
+    return true;
+  },
+  async press({ key, shift = false }) {
+    const codes = { ArrowDown: 40, ArrowUp: 38, Home: 36, End: 35, Escape: 27, Tab: 9, Enter: 13 };
+    const code = codes[key];
+    if (!code) throw new Error(`no key ${key}`);
+    const event = { key, code: key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, modifiers: shift ? 8 : 0 };
+    await send('Input.dispatchKeyEvent', { type: key === 'Enter' ? 'keyDown' : 'rawKeyDown', ...event, ...(key === 'Enter' ? { text: '\r' } : {}) });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
     return true;
   },
   cookie: ({ name, value, url }) => send('Network.setCookie', { name, value, url }).then(() => true),
