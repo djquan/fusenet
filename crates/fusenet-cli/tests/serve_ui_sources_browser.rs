@@ -842,7 +842,7 @@ async fn a_refused_edit_marks_its_field_and_a_failed_add_offers_add_anyway_in_a_
     let server = fleet.indexer(1).url();
     browser
         .eval(&format!(
-            "(() => {{ const f = document.getElementById('add-url'); f.name.value = 'Delta'; f.url.value = {}; f.api_key.value = 'a-key-the-indexer-refuses'; f.allow_private.checked = true; return true; }})()",
+            "(() => {{ const f = document.getElementById('add-url'); f.elements.name.value = 'Delta'; f.elements.url.value = {}; f.elements.api_key.value = 'any-key'; f.elements.api_path.value = '/nope'; f.elements.allow_private.checked = true; return true; }})()",
             serde_json::to_string(&server).unwrap()
         ))
         .await;
@@ -865,7 +865,7 @@ async fn a_refused_edit_marks_its_field_and_a_failed_add_offers_add_anyway_in_a_
     );
     assert_eq!(
         browser
-            .eval("document.getElementById('add-url').name.value")
+            .eval("document.getElementById('add-url').elements.name.value")
             .await,
         "Delta",
         "the form kept what was typed"

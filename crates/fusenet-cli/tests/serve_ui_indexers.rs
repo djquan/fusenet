@@ -564,16 +564,12 @@ async fn an_indexer_added_by_its_address_is_written_to_the_file_and_works_at_onc
         !is_open(opening_tag(&panel, "indexer-new")),
         "the forms close once an indexer is added: the list shows it"
     );
-    assert!(
-        panel.contains("Added Delta as indexer 3."),
-        "and the notice says what was added"
-    );
     let added = row(&panel, 3);
     assert_eq!(added.name, "Delta");
-    assert_eq!(added.status, "Not tested yet");
+    assert_eq!(added.status, "Working", "it was tested before it was added");
     assert!(
-        added.html.contains("hx-trigger=\"load\""),
-        "a page that shows an untested indexer tests it: {}",
+        unescape(&support::markup::field(&added.html, "result")).starts_with("Added."),
+        "and its row says what was added: {}",
         added.html
     );
 
@@ -1146,8 +1142,9 @@ async fn every_button_needs_the_visitors_token_and_the_same_site() {
 #[tokio::test]
 async fn names_and_errors_that_hold_markup_or_quotes_are_text_and_the_file_stays_valid() {
     let (fleet, visit) = two("ui-indexers-hostile").await;
-    let (server, key) = extra_indexer(&fleet, "Delta", 1004).await;
+    let mut servers = Vec::new();
     for name in [HOSTILE, "a\"b\\c", "line\u{7}bell"] {
+        let (server, key) = extra_indexer(&fleet, "Delta", 1004).await;
         let response = act(
             &fleet,
             &visit,
@@ -1174,6 +1171,7 @@ async fn names_and_errors_that_hold_markup_or_quotes_are_text_and_the_file_stays
         assert!(!text.contains("<img"), "{text}");
         let id = tables(&config(&fleet)).len() as u16;
         assert_eq!(unescape(&row(&text, id).name), name);
+        servers.push(server);
     }
     let html = page(&fleet, &visit).await;
     assert!(html.contains(HOSTILE_ESCAPED));
@@ -1657,13 +1655,8 @@ async fn a_bad_value_in_the_edit_form_answers_the_row_with_the_form_open_and_the
         !form.split('>').next().unwrap().contains("hidden"),
         "the form stays open: {form}"
     );
-    let priority = form.split("name=\"priority\"").next().unwrap();
     assert!(
-        priority
-            .rsplit("<input")
-            .next()
-            .unwrap()
-            .contains("aria-invalid=\"true\""),
+        opening_tag(&shown.html, "priority-1").contains("aria-invalid=\"true\""),
         "the field is marked: {form}"
     );
     assert!(

@@ -382,7 +382,25 @@
   // An indexer was added: the list is made again with the forms shut, and the focus goes back to
   // the button that opened them, where the notice says what was added.
   body.addEventListener('htmx:load', (event) => {
-    if (event.target.id === 'indexers-panel') document.querySelector('#indexer-new > summary')?.focus();
+    if (event.target.id !== 'indexers-panel') return;
+    document.querySelector('#indexer-new > summary')?.focus();
+    document.querySelector('#indexers [data-fresh]')?.scrollIntoView({ block: 'nearest' });
+  });
+
+  // A form of the Indexers page that is refused answers with the form itself and a 422, with the
+  // sentence on its field: that answer is swapped in, and is no error for the notice.
+  body.addEventListener('htmx:beforeSwap', (event) => {
+    const { xhr } = event.detail;
+    if (xhr.status === 422 && xhr.getResponseHeader('X-Fragment') === '1') {
+      event.detail.shouldSwap = true;
+      event.detail.isError = false;
+    }
+  });
+
+  // Cancel closes the edit form again.
+  body.addEventListener('click', (event) => {
+    const cancel = event.target.closest('button[data-act="cancel"]');
+    if (cancel) document.querySelector(`button[data-act="edit"][aria-controls="${cancel.getAttribute('aria-controls')}"]`)?.click();
   });
 
   // The Edit button of an indexer's row opens its form below the row and reads Close while it is

@@ -13,6 +13,23 @@ pub struct Tested {
     pub text: String,
 }
 
+/// A value of the edit form that was refused, and why.
+#[derive(Debug, Clone)]
+pub struct Problem {
+    /// The form's name for the field: `priority`, `url`.
+    pub field: &'static str,
+    pub text: String,
+}
+
+/// The answer to a trial of what a form holds, shown in the form's result region.
+#[derive(Debug, Clone)]
+pub struct Trial {
+    pub ok: bool,
+    pub text: String,
+    /// Whether the form may be sent as it is despite a failed test: it gets an Add anyway button.
+    pub anyway: bool,
+}
+
 /// One indexer of the list.
 #[derive(Debug, Clone)]
 pub struct Row {
@@ -43,12 +60,34 @@ pub struct Row {
     pub tested: Option<Tested>,
     /// Whether the page tests it by itself: it is on, has never been asked and is not held.
     pub auto_test: bool,
+    /// Whether the edit form is open: the answer to a form that was refused.
+    pub open: bool,
+    /// The value of the form that was refused.
+    pub problem: Option<Problem>,
+    /// Whether it was just added: the page scrolls to it.
+    pub fresh: bool,
 }
 
-/// The list, the notice above it, and what the add forms offer.
+impl Row {
+    /// Whether the form's field `name` was refused.
+    pub fn is_bad(&self, name: &str) -> bool {
+        self.problem
+            .as_ref()
+            .is_some_and(|problem| problem.field == name)
+    }
+
+    /// The sentence for the field `name`, when it was refused.
+    pub fn why(&self, name: &str) -> &str {
+        self.problem
+            .as_ref()
+            .filter(|problem| problem.field == name)
+            .map_or("", |problem| problem.text.as_str())
+    }
+}
+
+/// The list, and what the add forms offer.
 #[derive(Debug, Clone, Default)]
 pub struct Panel {
-    pub notice: Option<String>,
     pub rows: Vec<Row>,
     /// The names of the presets.
     pub presets: Vec<&'static str>,
@@ -67,6 +106,20 @@ struct PanelPiece<'a> {
     base: &'a str,
     csrf: &'a str,
     panel: &'a Panel,
+}
+
+#[derive(Template)]
+#[template(path = "indexers_trial.html")]
+struct TrialPiece<'a> {
+    base: &'a str,
+    trial: &'a Trial,
+}
+
+/// What a trial found, to go in the result region of the form that asked for it.
+pub fn trial(base: &str, trial: &Trial) -> String {
+    crate::http::pages::render(&TrialPiece { base, trial })
+        .trim()
+        .to_owned()
 }
 
 #[derive(Template)]
@@ -129,6 +182,9 @@ mod tests {
                 text: HOSTILE.to_owned(),
             }),
             auto_test: false,
+            open: false,
+            problem: None,
+            fresh: false,
         }
     }
 
@@ -182,7 +238,6 @@ mod tests {
     #[test]
     fn the_list_offers_the_presets_and_an_empty_list_says_what_to_do() {
         let panel = Panel {
-            notice: Some(HOSTILE.to_owned()),
             rows: Vec::new(),
             presets: vec!["NZBgeek", "Tabula Rasa"],
         };

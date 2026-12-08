@@ -1033,6 +1033,20 @@ a.chip:hover {
   font-size: 0.8125rem;
 }
 
+.field-error {
+  color: var(--red);
+  font-size: 0.8125rem;
+}
+
+.form-result {
+  grid-column: 1 / -1;
+  margin: 0.4rem 0;
+}
+
+.form-result .btn {
+  margin-top: 0.4rem;
+}
+
 .indexer-edit-box[hidden] {
   display: none;
 }
