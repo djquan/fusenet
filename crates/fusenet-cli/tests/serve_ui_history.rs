@@ -979,3 +979,59 @@ async fn a_failed_row_says_what_went_wrong_in_a_few_words_and_keeps_the_long_mes
         "nothing was downloaded, so the folder is not offered: {row}"
     );
 }
+
+#[tokio::test]
+async fn a_retry_answers_with_a_line_that_says_where_the_job_went_and_takes_a_password() {
+    let stack = history_stack("history-retry-says").await;
+    let visit = Visit::of(&stack).await;
+    let page = stack.serve.send(&visit.get("/history")).await.text();
+    assert!(page.contains("id=\"retrying\""), "a place for the line: {page}");
+    let broken = failed_in(&stack, "Retry.Plain", "retryplain", "tv").await;
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{broken}/retry")))
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let body = answer.text();
+    assert!(
+        body.contains("hx-swap-oob=\"beforeend:#retrying\"")
+            && body.contains("Retrying Retry.Plain")
+            && body.contains("href=\"/queue\""),
+        "{body}"
+    );
+
+    let word = failed_in(&stack, "Retry.Word", "retryword", "tv").await;
+    let answer = stack
+        .serve
+        .send(
+            &visit
+                .htmx(&stack, &format!("/history/{word}/retry"))
+                .form(&[("password", "hunter2")]),
+        )
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let queue = stack.call("mode=queue").await;
+    let with_password = queue
+        .get("queue")
+        .get("slots")
+        .arr()
+        .iter()
+        .chain(api_slots(&stack, "").await.iter())
+        .any(|slot| slot.get("password").str() == "hunter2");
+    let rows = stack
+        .call("mode=queue")
+        .await
+        .get("queue")
+        .get("slots")
+        .arr()
+        .iter()
+        .map(|slot| (slot.get("filename").str().to_owned(), slot.get("password").str().to_owned()))
+        .collect::<Vec<_>>();
+    assert!(
+        with_password || rows.iter().any(|(name, word)| name == "Retry.Word" && word == "hunter2"),
+        "the retried job has the password: {rows:?}"
+    );
+
+    let page = stack.serve.send(&visit.get("/history")).await.text();
+    assert!(page.contains("data-act=\"retry-password\""), "{page}");
+}

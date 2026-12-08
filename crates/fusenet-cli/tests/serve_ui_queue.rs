@@ -1453,3 +1453,47 @@ async fn move_up_and_move_down_step_a_job_one_place_and_the_page_has_a_toolbar_a
         assert!(page.contains(part), "{part}: {page}");
     }
 }
+
+#[tokio::test]
+async fn a_link_that_cannot_be_reached_is_a_row_that_says_so_and_has_no_bar() {
+    let stack = stack("queue-grabbing", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let link = format!("http://127.0.0.1:{port}/get/abc.nzb");
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, "/queue/add").form(&[("url", link.as_str())]))
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+
+    let started = std::time::Instant::now();
+    let row = loop {
+        let page = stack.serve.send(&visit.get("/queue")).await.text();
+        if let Some(row) = rows(&page)
+            .into_iter()
+            .find(|row| row.note.contains("Tried 1 of 6"))
+        {
+            break row;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "{page}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(row.status, "Grabbing");
+    assert!(
+        row.note.contains(&format!("Could not reach 127.0.0.1:{port} (nothing answers)")),
+        "{}",
+        row.note
+    );
+    assert!(row.note.contains("next in"), "{}", row.note);
+    assert_eq!(row.name, format!("abc from 127.0.0.1:{port}"), "named after the link, not its text");
+    assert!(
+        !row.html.contains("<progress") && !row.html.contains("data-f=\"done\""),
+        "no bar and no bytes for a job that has no NZB yet: {}",
+        row.html
+    );
+    assert!(row.html.contains("data-kind=\"grabbing\""), "{}", row.html);
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    assert!(page.contains("Give up"), "{page}");
+}
