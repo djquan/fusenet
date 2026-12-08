@@ -58,6 +58,7 @@ pub async fn begin_run(store: &Store, boot_id: Option<&str>) -> Result<RunStart,
         store.set_meta(MetaKey::PowerLoss, "1").await?;
     }
     store.set_meta(MetaKey::CleanExit, "0").await?;
+    crash_point!("mid_begin_run");
     if let Some(now) = boot_id {
         store.set_meta(MetaKey::BootId, now).await?;
     }
