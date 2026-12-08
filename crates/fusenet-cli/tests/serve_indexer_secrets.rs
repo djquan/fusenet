@@ -105,5 +105,15 @@ async fn an_indexer_that_echoes_the_key_in_its_error_text_does_not_pass_it_on() 
         .db()
         .query_row("SELECT last_error FROM indexer_state", [], |row| row.get(0))
         .unwrap();
-    assert!(held.contains("Incorrect user credentials"), "{held}");
+    assert_eq!(held, "The API key was refused.", "the web UI's words");
+    let logged: String = world
+        .db()
+        .query_row("SELECT error FROM indexer_event WHERE ok = 0", [], |row| {
+            row.get(0)
+        })
+        .unwrap();
+    assert!(
+        logged.contains("Incorrect user credentials"),
+        "the event keeps the indexer's own words, without the key: {logged}"
+    );
 }

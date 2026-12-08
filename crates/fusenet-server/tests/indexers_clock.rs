@@ -265,6 +265,126 @@ mod backoff {
     }
 }
 
+mod hold_causes {
+    use super::*;
+
+    use fusenet_server::indexers::health::Hold;
+
+    /// The client of a server started again on the same store and settings.
+    async fn restarted(rig: &Rig) -> Indexers {
+        Indexers::open(rig.store.clone(), Arc::clone(&rig.live), rig.clock.clone())
+            .await
+            .unwrap()
+    }
+
+    /// What `indexers` shows of indexer 3: its hold, its last error, and its chip and line on
+    /// the Indexers page.
+    async fn shown(rig: &Rig, indexers: &Indexers) -> (Option<Hold>, String, &'static str, String) {
+        let snap = rig.live.snapshot();
+        let overview = indexers.overview(&snap).await.remove(0);
+        let standing = overview.standing(&snap.settings.indexers[0], rig.clock.now().secs());
+        (
+            overview.hold,
+            overview.last_error.unwrap_or_default(),
+            standing.chip,
+            standing.error,
+        )
+    }
+
+    #[tokio::test]
+    async fn a_backoff_keeps_its_cause_and_its_words_across_a_restart() {
+        let rig = rig("").await;
+        rig.indexer.set_faults(down());
+        let now = rig.clock.now().secs();
+        assert_eq!(
+            rig.feed(&[("t", "tvsearch"), ("cat", "5000")]).await.status,
+            502
+        );
+        let words = "The indexer answered with an error: down.";
+        let before = shown(&rig, &rig.indexers).await;
+        assert_eq!(
+            before,
+            (
+                Some(Hold::Backoff { until: now + 300 }),
+                words.to_owned(),
+                "Paused",
+                format!("{words} fusenet asks it again in 5 minutes."),
+            )
+        );
+        rig.clock.advance(60);
+        let again = restarted(&rig).await;
+        let after = shown(&rig, &again).await;
+        assert_eq!(after.0, before.0, "the same hold after a restart");
+        assert_eq!(after.1, words);
+        assert_eq!(after.2, "Paused");
+        assert_eq!(
+            after.3,
+            format!("{words} fusenet asks it again in 4 minutes.")
+        );
+    }
+
+    #[tokio::test]
+    async fn the_indexers_own_limit_is_kept_as_a_limit_and_not_a_failure_across_a_restart() {
+        let rig = rig("").await;
+        rig.indexer.set_faults(IndexerFaults {
+            rate_limit: Some(600),
+            ..IndexerFaults::default()
+        });
+        let now = rig.clock.now().secs();
+        assert_eq!(
+            rig.feed(&[("t", "tvsearch"), ("cat", "5000")]).await.status,
+            429
+        );
+        let again = restarted(&rig).await;
+        let (hold, error, chip, line) = shown(&rig, &again).await;
+        assert_eq!(hold, Some(Hold::Limit { until: now + 600 }));
+        assert_eq!(error, "The indexer says its request limit is reached.");
+        assert_eq!(chip, "Limit reached");
+        assert_eq!(
+            line,
+            "The indexer says its request limit is reached. fusenet asks it again in 10 minutes."
+        );
+        let failures: i64 = rig.count("SELECT failures FROM indexer_state WHERE indexer_id = 3");
+        assert_eq!(failures, 0, "a limit is no failure");
+    }
+
+    #[tokio::test]
+    async fn a_refused_key_is_lifted_by_a_restart_and_says_why_until_then() {
+        let rig = rig("").await;
+        rig.indexer.set_faults(IndexerFaults {
+            error: Some(ErrorReply {
+                status: 200,
+                code: 100,
+                description: "Incorrect user credentials".into(),
+            }),
+            ..IndexerFaults::default()
+        });
+        assert_eq!(
+            rig.feed(&[("t", "tvsearch"), ("cat", "5000")]).await.status,
+            403
+        );
+        let (hold, error, chip, _) = shown(&rig, &rig.indexers).await;
+        assert_eq!(hold, Some(Hold::Auth));
+        assert_eq!(error, "The API key was refused.");
+        assert_eq!(chip, "Key refused");
+        let kind: String = rig
+            .db()
+            .query_row(
+                "SELECT hold_kind FROM indexer_state WHERE indexer_id = 3",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        assert_eq!(kind, "auth");
+        let again = restarted(&rig).await;
+        assert_eq!(
+            shown(&rig, &again).await.0,
+            None,
+            "a restart cannot tell whether the key was changed meanwhile"
+        );
+    }
+}
+
 mod limits {
     use super::*;
 

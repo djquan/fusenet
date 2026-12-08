@@ -173,7 +173,7 @@ fn refused(error: &GrabError) -> Response<Body> {
             StatusCode::NOT_FOUND,
             "Unable to find the release. Search again, then grab it",
         ),
-        GrabError::Failed(text) => message(StatusCode::CONFLICT, text),
+        GrabError::Failed(refused) => message(StatusCode::CONFLICT, &refused.to_string()),
         GrabError::Store(text) => {
             tracing::warn!("a grab could not be stored: {text}");
             message(

@@ -13,6 +13,7 @@ use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
 use super::Purpose;
 use super::address::{Class, classify, host_address};
+use crate::plain::Phrase;
 
 /// The setting that would let a call reach a private address.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -60,6 +61,30 @@ pub enum Refusal {
 }
 
 impl Refusal {
+    /// What the web UI says of it (`plain.rs`).
+    pub fn plain(&self) -> Phrase {
+        match self {
+            Self::Scheme { .. } => Phrase::NotHttp,
+            Self::Never { host, address } => Phrase::NeverReached {
+                subject: subject(host, *address),
+            },
+            Self::Private {
+                host,
+                address,
+                setting: Setting::IndexerAllowPrivate,
+            } => Phrase::PrivateAddress {
+                subject: subject(host, *address),
+            },
+            Self::Private {
+                host,
+                address,
+                setting: Setting::AddUrlAllowedHosts,
+            } => Phrase::PrivateForNzbKey {
+                subject: subject(host, *address),
+            },
+        }
+    }
+
     /// The setting to change to make the call possible, if there is one.
     pub fn setting(&self) -> Option<Setting> {
         match self {
@@ -108,6 +133,23 @@ impl fmt::Display for Refusal {
 }
 
 impl std::error::Error for Refusal {}
+
+/// A name the system could not resolve. The resolver's error, so the client can tell it from a
+/// refused connection or a TLS failure.
+#[derive(Debug)]
+pub(super) struct NoSuchName(std::io::Error);
+
+impl fmt::Display for NoSuchName {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "the name does not resolve: {}", self.0)
+    }
+}
+
+impl std::error::Error for NoSuchName {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        Some(&self.0)
+    }
+}
 
 /// `127.0.0.1` for an address written as one, `nas.lan (192.168.1.9)` for a name.
 fn subject(host: &str, address: IpAddr) -> String {
@@ -227,8 +269,10 @@ impl Resolve for Resolver {
         let access = self.access.clone();
         Box::pin(async move {
             let host = name.as_str().to_owned();
-            let found: Vec<SocketAddr> =
-                tokio::net::lookup_host((host.as_str(), 0)).await?.collect();
+            let found: Vec<SocketAddr> = tokio::net::lookup_host((host.as_str(), 0))
+                .await
+                .map_err(NoSuchName)?
+                .collect();
             let reachable = access.check_resolved(&host, found)?;
             Ok(Box::new(reachable.into_iter()) as Addrs)
         })

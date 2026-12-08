@@ -12,9 +12,11 @@ use std::time::{Duration, Instant};
 use common::rerun_as_child;
 use fusenet_config::HostPattern;
 use fusenet_server::outbound::{
-    BodyCap, Error, Method, Outbound, Payload, Purpose, Refusal, Setting, StatusCode, Timeouts,
+    BodyCap, Cause, Error, Method, Outbound, Payload, Purpose, Refusal, Setting, StatusCode,
+    Timeouts,
 };
 use fusenet_server::redact::Redactor;
+use fusenet_testserver::{IndexerConfig, IndexerServer};
 use outbound_support::{Answer, Origin, client, indexer, nzb_key, ok, origin_saying, refusal};
 
 // ---------------------------------------------------------------------------------------------
@@ -654,7 +656,16 @@ async fn a_closed_port_and_a_name_that_does_not_exist_are_failures_not_refusals(
         origin.url("/")
     };
     let result = indexer(true).get(&closed, BodyCap::Caps).await;
-    assert!(matches!(result, Err(Error::Failed(_))), "{result:?}");
+    assert!(
+        matches!(
+            result,
+            Err(Error::Failed {
+                cause: Cause::ConnectionRefused,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
 
     let timeouts = Timeouts {
         connect: Duration::from_secs(10),
@@ -672,7 +683,114 @@ async fn a_closed_port_and_a_name_that_does_not_exist_are_failures_not_refusals(
     let result = client
         .get("http://no-such-host.invalid/", BodyCap::Caps)
         .await;
-    assert!(matches!(result, Err(Error::Failed(_))), "{result:?}");
+    assert!(
+        matches!(
+            result,
+            Err(Error::Failed {
+                cause: Cause::NoSuchName,
+                ..
+            })
+        ),
+        "{result:?}"
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// What the web UI says of a failure (`plain.rs`), each from a real failure
+
+/// The words of the failure of `GET url` with `client`, and the failure itself for the message.
+async fn words(client: &Outbound, url: &str) -> (String, String) {
+    let error = client.get(url, BodyCap::Caps).await.unwrap_err();
+    (error.plain("Sonarr").to_string(), format!("{error:?}"))
+}
+
+#[tokio::test]
+async fn a_port_nothing_listens_at_is_said_with_its_host_and_port() {
+    let port = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.local_addr().unwrap().port()
+    };
+    let (said, error) = words(&client(Purpose::App), &format!("http://127.0.0.1:{port}/")).await;
+    assert_eq!(
+        said,
+        format!("Nothing answers at 127.0.0.1:{port}."),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn a_name_that_does_not_resolve_is_said_by_its_name() {
+    let (said, error) = words(&client(Purpose::App), "http://no-such-host.invalid:8989/").await;
+    assert_eq!(
+        said, "The name no-such-host.invalid does not resolve.",
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn https_to_a_plain_http_port_is_said_to_speak_no_tls() {
+    // A plain HTTP server, as Sonarr on its own port is: it answers whatever came with a 400.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        if let Ok((mut stream, _)) = listener.accept() {
+            let mut hello = [0u8; 512];
+            let _ = std::io::Read::read(&mut stream, &mut hello);
+            let _ = std::io::Write::write_all(
+                &mut stream,
+                b"HTTP/1.1 400 Bad Request\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    let url = format!("https://127.0.0.1:{port}/");
+    let (said, error) = words(&client(Purpose::App), &url).await;
+    assert_eq!(
+        said,
+        format!("127.0.0.1:{port} does not speak TLS."),
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn a_certificate_the_system_does_not_trust_is_said_to_be_untrusted() {
+    let mut config = IndexerConfig::new("key", Vec::new());
+    config.tls = true;
+    let server = IndexerServer::start(config).await.unwrap();
+    let (said, error) = words(&client(Purpose::App), &server.url()).await;
+    assert_eq!(
+        said, "The TLS certificate of 127.0.0.1 is not trusted.",
+        "{error}"
+    );
+}
+
+#[tokio::test]
+async fn a_clock_that_runs_out_is_said_with_the_seconds_it_waited() {
+    let origin = Origin::start(|_| {
+        std::thread::sleep(Duration::from_secs(5));
+        Answer::ok("late")
+    });
+    let client = Outbound::with_timeouts(
+        Purpose::App,
+        Redactor::new(),
+        Timeouts {
+            connect: Duration::from_secs(5),
+            idle: Duration::from_secs(1),
+            total: Duration::from_secs(30),
+        },
+    )
+    .unwrap();
+    let (said, error) = words(&client, &origin.url("/")).await;
+    assert_eq!(said, "No answer in 1 s.", "{error}");
+}
+
+#[tokio::test]
+async fn a_refusal_is_said_without_the_name_of_a_setting() {
+    let origin = origin_saying("x");
+    let (said, _) = words(&indexer(false), &origin.url("/")).await;
+    assert_eq!(
+        said,
+        "127.0.0.1 is on your own network. Tick Allow private address to reach it."
+    );
 }
 
 // ---------------------------------------------------------------------------------------------

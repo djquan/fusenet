@@ -15,6 +15,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/002_fetch_credential.sql"),
     include_str!("migrations/003_script_log.sql"),
     include_str!("migrations/004_app_remote_key.sql"),
+    include_str!("migrations/005_indexer_hold_kind.sql"),
 ];
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
@@ -292,6 +293,79 @@ mod tests {
             )
             .is_err(),
             "the column holds the two keys and nothing else"
+        );
+    }
+
+    #[test]
+    fn a_hold_kept_before_its_kind_was_gets_the_kind_that_version_meant_and_every_row_stays() {
+        let dir = TempDir::new("migrate-hold-kind");
+        let backups = dir.path().join("backups");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        migrate(&mut conn, &MIGRATIONS[..4], &backups).unwrap();
+        conn.execute_batch(
+            "INSERT INTO indexer_state (indexer_id, caps, failures, disabled_until, last_error) \
+             VALUES (1, x'01', 0, 9223372036854775807, 'Incorrect user credentials'), \
+                    (2, NULL, 2, 1700000900, 'HTTP 503'), \
+                    (3, NULL, 0, 1700003600, 'error 500: Request limit reached'), \
+                    (4, x'04', 0, NULL, NULL);",
+        )
+        .unwrap();
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+        type Row = (i64, i64, Option<i64>, Option<String>, Option<String>);
+        let read = |conn: &Connection| -> Vec<Row> {
+            conn.prepare(
+                "SELECT indexer_id, failures, disabled_until, hold_kind, last_error \
+                 FROM indexer_state ORDER BY indexer_id",
+            )
+            .unwrap()
+            .query_map([], |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+        };
+        let rows = read(&conn);
+        let kinds: Vec<(i64, Option<&str>)> =
+            rows.iter().map(|row| (row.0, row.3.as_deref())).collect();
+        assert_eq!(
+            kinds,
+            [
+                (1, Some("auth")),
+                (2, Some("backoff")),
+                (3, Some("limit")),
+                (4, None)
+            ]
+        );
+        assert_eq!(rows[1].2, Some(1_700_000_900), "the times are kept");
+        assert_eq!(
+            rows[2].4.as_deref(),
+            Some("error 500: Request limit reached")
+        );
+        let caps: Vec<Option<Vec<u8>>> = conn
+            .prepare("SELECT caps FROM indexer_state ORDER BY indexer_id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        assert_eq!(caps, [Some(vec![1]), None, None, Some(vec![4])]);
+
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+        assert_eq!(read(&conn), rows, "a second run changes nothing");
+        assert!(
+            conn.execute(
+                "UPDATE indexer_state SET hold_kind = 'paused' WHERE indexer_id = 2",
+                []
+            )
+            .is_err(),
+            "the column holds the three kinds and nothing else"
         );
     }
 

@@ -308,8 +308,11 @@ async fn an_indexer_whose_key_is_refused_says_so_until_it_is_tested_again() {
     let response = act(&fleet, &visit, "/indexers/1/test", &[]).await;
     let tested = row(&response.text(), 1);
     assert_eq!(tested.status, "Key refused", "{}", tested.html);
+    assert_eq!(tested.error, "The API key was refused.", "{}", tested.html);
     assert!(
-        tested.html.contains("Incorrect user credentials"),
+        tested
+            .html
+            .contains("Test failed: The API key was refused."),
         "{}",
         tested.html
     );
@@ -768,8 +771,9 @@ async fn an_edit_changes_the_table_keeps_the_key_and_applies_at_once() {
         1,
         "the indexer was asked with the new key and refused it: {found}"
     );
-    assert!(
-        named[0].1.contains("Renamed") && named[0].1.contains("credentials"),
+    assert_eq!(
+        unescape(&named[0].1),
+        "Renamed: The API key was refused. Change the key on the Indexers page.",
         "{named:?}"
     );
     let html = page(&fleet, &visit).await;
@@ -1127,8 +1131,8 @@ async fn names_and_errors_that_hold_markup_or_quotes_are_text_and_the_file_stays
 
     fleet.indexer(1).set_faults(IndexerFaults {
         error: Some(ErrorReply {
-            status: 200,
-            code: 100,
+            status: 500,
+            code: 900,
             description: HOSTILE.to_owned(),
         }),
         ..IndexerFaults::default()

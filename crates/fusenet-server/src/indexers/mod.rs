@@ -41,7 +41,7 @@ use std::time::Duration;
 pub use answer::{Answer, Links, Who};
 pub use clock::Clock;
 pub use grab::DownloadCall;
-pub use overview::Overview;
+pub use overview::{Overview, Standing};
 pub use search::FeedCall;
 
 use crate::add::Parses;

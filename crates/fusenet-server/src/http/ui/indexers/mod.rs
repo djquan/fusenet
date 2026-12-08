@@ -23,12 +23,11 @@ use axum::http::{Response, StatusCode};
 use fusenet_config::{Indexer, IndexerId, MASK, SecretSource};
 use fusenet_newznab::Caps;
 
-use super::{Chrome, Visit, fmt};
+use super::{Chrome, Visit};
 use crate::config_writer::ConfigWriterError;
 use crate::http::ctx::field;
 use crate::http::reply;
 use crate::indexer_edit::{self, Change, Fields, Raw};
-use crate::indexers::health::Blocked;
 use crate::indexers::presets::{self, PRESETS};
 use crate::indexers::{Overview, Who};
 use view::{Panel, Row, Tested};
@@ -148,18 +147,9 @@ fn row_of(cfg: &Indexer, overview: Option<&Overview>, tested: Option<Tested>, no
     let last_error = overview
         .and_then(|o| o.last_error.clone())
         .unwrap_or_default();
-    let (status, look) = match (cfg.enabled, hold) {
-        (false, _) => ("Off".to_owned(), "off"),
-        (true, Some(Blocked::Auth)) => ("Key refused".to_owned(), "bad"),
-        (true, Some(Blocked::Until(until))) => {
-            let minutes = u64::try_from(until.saturating_sub(now))
-                .unwrap_or(0)
-                .div_ceil(60)
-                .max(1);
-            (format!("Held for {}", fmt::minutes(minutes)), "bad")
-        }
-        (true, None) if has_caps => ("Working".to_owned(), "done"),
-        (true, None) => ("Not tested yet".to_owned(), "wait"),
+    let standing = match overview {
+        Some(overview) => overview.standing(cfg, now),
+        None => Overview::default().standing(cfg, now),
     };
     let (key_value, key_note) = match &cfg.api_key {
         Some(SecretSource::Inline(_)) => (MASK.to_owned(), String::new()),
@@ -176,35 +166,16 @@ fn row_of(cfg: &Indexer, overview: Option<&Overview>, tested: Option<Tested>, no
         ),
         None => (String::new(), String::new()),
     };
-    let unit = match cfg.limits_unit {
-        fusenet_config::LimitsUnit::Hour => "an hour",
-        fusenet_config::LimitsUnit::Day => "a day",
-    };
-    let used = |used: Option<u32>, limit: Option<u32>, what: &str| {
-        let used = used.unwrap_or(0);
-        match limit {
-            Some(limit) => format!("{what} {used} of {limit} {unit}"),
-            None => format!("{what} {used} {unit}, no limit"),
-        }
-    };
-    let limits = [
-        used(
-            overview.map(|o| o.queries_used),
-            cfg.query_limit,
-            "Searches",
-        ),
-        used(overview.map(|o| o.grabs_used), cfg.grab_limit, "Grabs"),
-    ];
     Row {
         id: cfg.id.get(),
         name: cfg.name.clone(),
         url: cfg.url.as_str().to_owned(),
         api_path: cfg.api_path.clone(),
         auto_test: cfg.enabled && hold.is_none() && !has_caps && last_error.is_empty(),
-        status,
-        look,
-        error: last_error,
-        limits: format!("{}.", limits.join(". ")),
+        status: standing.chip.to_owned(),
+        look: standing.look,
+        error: standing.error,
+        limits: standing.limits,
         enabled: cfg.enabled,
         priority: cfg.priority.to_string(),
         query_limit: cfg.query_limit.map(|n| n.to_string()).unwrap_or_default(),
@@ -485,14 +456,10 @@ async fn test(visit: &Visit, id: IndexerId) -> Response<Body> {
                     .map_or_else(String::new, offers)
             ),
         },
-        Err(failure) => {
-            let mut text = format!("Test failed: {}", failure.error.description);
-            if failure.error.description.contains("allow_private") {
-                text.push_str(". Tick Allow private address for this indexer, and test again");
-            }
-            text.push('.');
-            Tested { ok: false, text }
-        }
+        Err(failure) => Tested {
+            ok: false,
+            text: format!("Test failed: {}", failure.why.cause()),
+        },
     };
     answer_row(visit, row_now(visit, id, Some(tested)).await, id)
 }

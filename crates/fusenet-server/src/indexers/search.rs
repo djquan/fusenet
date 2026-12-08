@@ -7,8 +7,8 @@ use std::sync::Arc;
 use fusenet_newznab::{ApiError, Feed, Function, Item, Request, code, read_feed, write_feed};
 
 use super::answer::{Answer, Links, Who};
-use super::classify::{Failure, Verdict};
-use super::run::{Counted, View};
+use super::classify::{Failure, Why};
+use super::run::{Asked, Counted, Outcome, View};
 use super::scrub::{self, Prepared};
 use super::upstream;
 use super::{Indexers, lock};
@@ -153,10 +153,10 @@ impl Indexers {
             view.key,
             &view.cfg.additional_parameters,
         )
-        .ok_or_else(|| Failure::of(Verdict::Unavailable, None))?;
+        .ok_or_else(super::caps::unusable_address)?;
         let fetched = self.fetch(view, &url, BodyCap::Rss, view.cfg.timeout).await;
         let millis = fetched.millis;
-        let judged = self.judge(&fetched, read_feed);
+        let judged = self.judge(&fetched, Asked::Search, read_feed);
         // The body is read: it goes before the releases are scrubbed and stored.
         drop(fetched);
         let event = |ok: bool, error: Option<String>| NewEvent {
@@ -175,20 +175,19 @@ impl Indexers {
         };
         match judged {
             Err(judged) => {
-                self.settle(view, judged.verdict, &judged.text, None).await;
+                let failure = self.failed(view, &judged, Asked::Search).await;
                 let row = event(false, Some(judged.text));
                 if let Err(error) = self.inner.store.record_event(row).await {
                     tracing::warn!(%error, "could not write an indexer event");
                 }
-                Err(judged.failure)
+                Err(failure)
             }
             Ok(feed) => {
                 let in_document = feed.items_in_document();
                 let Feed {
                     items, api_limits, ..
                 } = feed;
-                self.settle(view, Verdict::Ok, "", api_limits.as_ref())
-                    .await;
+                self.settle(view, Outcome::Good, api_limits.as_ref()).await;
                 let prepared = scrub::prepare(items, view.key.unwrap_or(""));
                 let ids = self
                     .inner
@@ -204,6 +203,9 @@ impl Indexers {
                                 "fusenet could not keep the releases",
                             ),
                             retry_after: None,
+                            why: Why::Failed(
+                                "fusenet could not keep the releases. Its log says why.".to_owned(),
+                            ),
                         }
                     })?;
                 let page = Page {

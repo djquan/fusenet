@@ -11,6 +11,7 @@ use serde_json::Value;
 
 use crate::domain::appsync::{Facts, facts};
 use crate::outbound::{BodyCap, Error, Method, Outbound, Payload, Reply, StatusCode, Url};
+use crate::plain::Phrase;
 
 /// Which list of an app a call is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -227,7 +228,7 @@ impl Arr {
         body: Option<&Value>,
     ) -> Result<Reply, ArrError> {
         let mut url = Url::parse(&format!("{}/{path}", self.root))
-            .map_err(|error| ArrError::Unreachable(format!("That is not an address: {error}")))?;
+            .map_err(|_| ArrError::Unreachable(Phrase::NotAnAddress.to_string()))?;
         {
             let mut pairs = url.query_pairs_mut();
             pairs.append_pair("apikey", &self.key);
@@ -245,12 +246,21 @@ impl Arr {
             .map_err(|error| self.unreachable(&error))
     }
 
+    /// The words of a call that got no answer (`plain.rs`), with the next step when there is one.
     fn unreachable(&self, error: &Error) -> ArrError {
-        ArrError::Unreachable(match error {
-            Error::TimedOut => format!("{} did not answer in time.", self.app()),
-            Error::TooLarge { .. } => format!("{} sent an answer that is too large.", self.app()),
-            other => format!("Could not reach {}: {other}", self.app()),
-        })
+        let app = self.app();
+        let phrase = error.plain(app);
+        let next = match &phrase {
+            Phrase::NothingAnswers { .. }
+            | Phrase::NoAnswer { .. }
+            | Phrase::Unreachable { .. } => {
+                format!(" Is {app} running?")
+            }
+            Phrase::NoSuchName { .. } => " Check the address.".to_owned(),
+            Phrase::NotTls { .. } => " Try the address with http, not https.".to_owned(),
+            _ => String::new(),
+        };
+        ArrError::Unreachable(format!("{phrase}{next}"))
     }
 
     fn judge(&self, path: &str, reply: Reply) -> Result<Value, ArrError> {

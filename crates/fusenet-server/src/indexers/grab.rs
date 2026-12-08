@@ -17,8 +17,8 @@ use fusenet_newznab::{ApiError, ReadError, read_feed};
 
 use super::Indexers;
 use super::answer::{Answer, Who};
-use super::classify::{Failure, Verdict};
-use super::run::{Counted, View};
+use super::classify::{Failure, Verdict, Why};
+use super::run::{Asked, Counted, Outcome, View};
 use super::scrub::{content_disposition, reveal};
 use super::token;
 use crate::add::Intake;
@@ -72,7 +72,17 @@ fn indexer_disabled() -> Failure {
             "The indexer is disabled",
         ),
         retry_after: None,
+        why: Why::Off,
     }
+}
+
+/// The failure of a parse that never ran: the server is stopping.
+fn not_parsed() -> Failure {
+    Failure::of(
+        Verdict::Unavailable,
+        None,
+        Why::Failed("fusenet could not read the NZB. Its log says why.".to_owned()),
+    )
 }
 
 impl Indexers {
@@ -169,8 +179,9 @@ impl Indexers {
                     Some(Ok(intake)) => Ok(intake),
                     Some(Err(error)) => Err(no_nzb(
                         &self.shown(&format!("the copy of the NZB on disk is no NZB: {error}")),
+                        "The copy of the NZB that fusenet kept is damaged.",
                     )),
-                    None => Err(Failure::of(Verdict::Unavailable, None)),
+                    None => Err(not_parsed()),
                 }
             }
         }
@@ -220,7 +231,7 @@ impl Indexers {
         url: &str,
     ) -> Result<Obtained, Failure> {
         let fetched = self.fetch(view, url, BodyCap::Nzb, GRAB_TIMEOUT).await;
-        let looked = self.judge(&fetched, |body| {
+        let looked = self.judge(&fetched, Asked::Grab, |body| {
             if body.len() <= ERROR_DOCUMENT_MAX
                 && let Err(error @ ReadError::Api(_)) = read_feed(body)
             {
@@ -229,7 +240,7 @@ impl Indexers {
             Ok(())
         });
         if let Err(judged) = looked {
-            self.settle(view, judged.verdict, &judged.text, None).await;
+            let failure = self.failed(view, &judged, Asked::Grab).await;
             self.keep(
                 release,
                 asker,
@@ -239,12 +250,12 @@ impl Indexers {
                 Some(judged.text),
             )
             .await;
-            return Err(judged.failure);
+            return Err(failure);
         }
         let Ok(reply) = fetched.reply else {
-            return Err(Failure::of(Verdict::Unavailable, None));
+            return Err(not_parsed());
         };
-        self.settle(view, Verdict::Ok, "", None).await;
+        self.settle(view, Outcome::Good, None).await;
         let body = reply.body;
         let intake = match self.inner.parses.run(move || Intake::from_vec(body)).await {
             Some(Ok(intake)) => intake,
@@ -259,9 +270,12 @@ impl Indexers {
                     Some(text.clone()),
                 )
                 .await;
-                return Err(no_nzb(&text));
+                return Err(no_nzb(
+                    &text,
+                    "The indexer sent something that is not an NZB.",
+                ));
             }
-            None => return Err(Failure::of(Verdict::Unavailable, None)),
+            None => return Err(not_parsed()),
         };
         let staged = match self.inner.store.stage(intake.bytes.clone()).await {
             Ok(staged) => staged,
@@ -272,6 +286,9 @@ impl Indexers {
                     error: ApiError::new(
                         fusenet_newznab::code::UNKNOWN,
                         "fusenet could not keep the NZB",
+                    ),
+                    why: Why::Failed(
+                        "fusenet could not keep the NZB. Its log says why.".to_owned(),
                     ),
                     retry_after: None,
                 });
@@ -329,11 +346,12 @@ impl Indexers {
     }
 }
 
-/// What the app is told when the indexer sent something that is no NZB.
-fn no_nzb(text: &str) -> Failure {
+/// What the app is told when the indexer sent something that is no NZB, and what the web UI says.
+fn no_nzb(text: &str, plain: &str) -> Failure {
     Failure {
         status: 404,
         error: ApiError::new(fusenet_newznab::code::NO_SUCH_ITEM, text),
         retry_after: None,
+        why: Why::Failed(plain.to_owned()),
     }
 }
