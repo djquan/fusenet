@@ -2298,12 +2298,7 @@ input:disabled {
 
 @media (max-width: 47.5rem) {
   .tabs {
-    flex-wrap: nowrap;
-    overflow-x: auto;
-  }
-
-  .tabs a {
-    white-space: nowrap;
+    flex-wrap: wrap;
   }
 
   .readouts--four {
