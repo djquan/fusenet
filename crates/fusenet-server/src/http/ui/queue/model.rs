@@ -214,6 +214,8 @@ pub struct Header {
     /// The free space of the download disk, to a tenth of the unit, so a disk that other
     /// programs write to does not make a message of its own every second.
     pub free: String,
+    /// The speed limit, in bytes a second.
+    pub limit: Option<u64>,
 }
 
 impl Header {
@@ -227,6 +229,12 @@ impl Header {
 
     pub fn size_left_text(&self) -> String {
         fmt::bytes(self.size_left)
+    }
+
+    /// What goes beside the speed when a limit holds it: `of 2.0 MB/s limit`.
+    pub fn limit_note(&self) -> String {
+        self.limit
+            .map_or_else(String::new, |limit| format!("of {} limit", fmt::rate(limit)))
     }
 }
 
@@ -251,6 +259,9 @@ pub struct Controls {
     pub holds: Vec<Held>,
     /// The speed limit, in bytes a second.
     pub limit: Option<u64>,
+    /// What 100 percent is for a speed limit (`bandwidth_max`), in bytes a second, when the
+    /// settings say.
+    pub line: Option<u64>,
     /// Whether the queue has any job, which the notice about a missing server needs.
     pub has_jobs: bool,
 }
@@ -258,6 +269,20 @@ pub struct Controls {
 impl Controls {
     pub fn limit_text(&self) -> String {
         self.limit.map(fmt::rate).unwrap_or_default()
+    }
+
+    /// What the speed menu's button says: the limit, or that there is none.
+    pub fn speed_label(&self) -> String {
+        self.limit
+            .map_or_else(|| "Unlimited".to_owned(), fmt::rate)
+    }
+
+    /// A share of the line speed as the menu words it: `50% (5.0 MB/s)`.
+    pub fn share_label(&self, percent: u64) -> String {
+        match self.line {
+            Some(line) => format!("{percent}% ({})", fmt::rate(line * percent / 100)),
+            None => format!("{percent}%"),
+        }
     }
 
     pub fn left_text(&self) -> String {
@@ -287,6 +312,7 @@ impl QueueState {
                 left_secs: None,
                 size_left: 0,
                 free: fmt::bytes(0),
+                limit: None,
             },
             controls: Controls {
                 engine: false,
@@ -295,6 +321,7 @@ impl QueueState {
                 disk_paused: false,
                 holds: Vec::new(),
                 limit: None,
+                line: None,
                 has_jobs: false,
             },
             history: 0,
@@ -335,6 +362,8 @@ pub struct Inputs<'a> {
     pub free: u64,
     /// The speed limit, in bytes a second.
     pub limit: Option<u64>,
+    /// What 100 percent is for a speed limit, in bytes a second.
+    pub line: Option<u64>,
     /// How many times history had changed when the rows were read.
     pub history: u64,
 }
@@ -471,6 +500,7 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
             left_secs: size_left.checked_div(speed).filter(|_| speed > 0),
             size_left,
             free: fmt::bytes(inputs.free),
+            limit: inputs.limit,
         },
         controls: Controls {
             engine: inputs.engine,
@@ -485,6 +515,7 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
                 })
                 .collect(),
             limit: inputs.limit,
+            line: inputs.line,
             has_jobs: !rows.is_empty(),
         },
         rows,
@@ -707,6 +738,7 @@ mod tests {
             engine,
             free: 50 * 1024 * 1024 * 1024,
             limit: None,
+            line: None,
             history: 0,
         })
     }
@@ -827,6 +859,7 @@ mod tests {
             engine: true,
             free: 1,
             limit: None,
+            line: None,
             history: 0,
         });
         let held = &queue.rows[0];
@@ -921,6 +954,7 @@ mod tests {
             engine: true,
             free: 1,
             limit: Some(1_048_576),
+            line: None,
             history: 0,
         });
         assert!(queue.controls.paused);
@@ -935,6 +969,7 @@ mod tests {
             engine: true,
             free: 1,
             limit: None,
+            line: None,
             history: 0,
         });
         assert!(!ended.controls.paused, "a pause that has run out is over");
@@ -949,6 +984,7 @@ mod tests {
             engine: true,
             free: 1,
             limit: None,
+            line: None,
             history: 0,
         });
         assert!(with_disk.controls.disk_paused);
@@ -966,6 +1002,7 @@ mod tests {
                 engine: true,
                 free,
                 limit: None,
+                line: None,
                 history: 0,
             })
         };

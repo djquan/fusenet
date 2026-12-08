@@ -113,6 +113,7 @@ fn numbers(state: &QueueState, rows: &[usize]) -> Bytes {
         "left": header.left_text(),
         "size_left": header.size_left_text(),
         "free": header.free,
+        "limit": header.limit_note(),
         "rows": rows,
     });
     Bytes::from(message.to_string())
@@ -242,6 +243,11 @@ impl Hub {
             engine: shared.live.engine().get().is_some(),
             free,
             limit: limit_of(&snapshot.settings),
+            line: snapshot
+                .settings
+                .downloads
+                .bandwidth_max
+                .map(|rate| rate.bytes_per_second()),
             history: builder.history,
         });
         let latest = self.latest();
@@ -301,6 +307,7 @@ mod tests {
             engine: true,
             free: 1,
             limit: None,
+            line: None,
             history: 0,
         });
         state.rows[0].fixed.status = Status::Verifying;

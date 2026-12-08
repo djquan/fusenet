@@ -1235,6 +1235,33 @@ textarea:focus-visible {
   color: var(--ink-soft);
 }
 
+.speed-menu .menu-items {
+  min-width: 13rem;
+}
+
+.speed-custom {
+  display: grid;
+  gap: 0.25rem;
+  margin-top: 0.25rem;
+  padding: 0.5rem 0.25rem 0;
+  border-top: 1px solid var(--rule);
+}
+
+.speed-custom label {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.speed-custom input {
+  width: 5.5rem;
+}
+
+.readout--speed .of {
+  font-size: 0.875rem;
+  font-weight: 400;
+  letter-spacing: 0;
+}
+
 .state--paused {
   color: var(--amber);
   font-weight: 600;

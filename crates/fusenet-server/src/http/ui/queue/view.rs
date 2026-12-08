@@ -127,6 +127,7 @@ mod tests {
             engine: true,
             free: 1 << 30,
             limit: None,
+            line: None,
             history: 0,
         })
     }

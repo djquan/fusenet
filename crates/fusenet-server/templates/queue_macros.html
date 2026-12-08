@@ -49,9 +49,23 @@
 </div>
 </details>
 {%- endif -%}
-{%- if c.limit.is_some() -%}
-<span class="state">Limit {{ c.limit_text() }}</span>
+<details class="menu speed-menu">
+<summary class="btn btn--quiet">Speed: {{ c.speed_label() }}</summary>
+<div class="menu-items">
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/speed" name="value" value="0" hx-target="#queue-controls" hx-swap="outerHTML"{% if c.limit.is_none() %} aria-current="true"{% endif %}>Unlimited</button>
+{%- if c.line.is_some() -%}
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/speed" name="value" value="50%" hx-target="#queue-controls" hx-swap="outerHTML">{{ c.share_label(50) }}</button>
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/speed" name="value" value="25%" hx-target="#queue-controls" hx-swap="outerHTML">{{ c.share_label(25) }}</button>
 {%- endif -%}
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/speed" name="value" value="10M" hx-target="#queue-controls" hx-swap="outerHTML">10 MB/s</button>
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/speed" name="value" value="5M" hx-target="#queue-controls" hx-swap="outerHTML">5 MB/s</button>
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/speed" name="value" value="1M" hx-target="#queue-controls" hx-swap="outerHTML">1 MB/s</button>
+<form class="speed-custom" hx-post="{{ base }}/queue/speed" hx-target="#queue-controls" hx-swap="outerHTML">
+<label for="speed-custom">Custom</label>
+<span class="add-row"><input id="speed-custom" type="number" name="mb" min="0.1" step="any" inputmode="decimal" required><span class="of">MB/s</span><button class="btn btn--primary" type="submit">Set</button></span>
+</form>
+</div>
+</details>
 </div>
 {%- if c.disk_paused -%}
 <p class="alert">Downloading is paused because the disk is nearly full. It starts again when space is free.</p>

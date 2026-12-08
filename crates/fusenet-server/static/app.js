@@ -468,7 +468,7 @@
   const readouts = document.getElementById('queue-readouts');
   const apply = (numbers) => {
     if (readouts) {
-      for (const field of ['speed', 'left', 'size_left', 'free']) write(readouts, field, numbers[field]);
+      for (const field of ['speed', 'left', 'size_left', 'free', 'limit']) write(readouts, field, numbers[field]);
     }
     for (const [id, permille, percent, done, speed, eta] of numbers.rows) {
       const row = document.getElementById(`job-${id}`);

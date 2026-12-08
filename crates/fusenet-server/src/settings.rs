@@ -84,11 +84,32 @@ pub fn ensure_category(document: &mut DocumentMut, name: &str, newznab: u32) {
     categories.push(table);
 }
 
+/// A rate as a person writes it and `parse_rate` reads it back to the same bytes: in the largest
+/// unit that divides it exactly (`2MiB/s`, `5MB/s`), and plain bytes when no unit does.
+pub fn rate_text(rate: ByteRate) -> String {
+    const UNITS: [(&str, u64); 6] = [
+        ("GiB/s", 1 << 30),
+        ("GB/s", 1_000_000_000),
+        ("MiB/s", 1 << 20),
+        ("MB/s", 1_000_000),
+        ("KiB/s", 1 << 10),
+        ("KB/s", 1_000),
+    ];
+    let bytes = rate.bytes_per_second();
+    UNITS
+        .iter()
+        .find(|(_, size)| bytes % size == 0)
+        .map_or_else(
+            || bytes.to_string(),
+            |(unit, size)| format!("{}{unit}", bytes / size),
+        )
+}
+
 /// Sets the file's `rate_limit` to `rate`, or takes it out for no limit, which is what the speed
 /// limit of the SABnzbd API writes. The engine takes it up when the writer applies the file.
 pub fn set_rate_limit(document: &mut DocumentMut, rate: Option<ByteRate>) {
     match rate {
-        Some(rate) => document["rate_limit"] = value(rate.bytes_per_second().to_string()),
+        Some(rate) => document["rate_limit"] = value(rate_text(rate)),
         None => {
             document.remove("rate_limit");
         }
@@ -649,6 +670,24 @@ mod tests {
     use fusenet_config::Settings;
 
     use super::*;
+
+    #[test]
+    fn a_rate_is_written_in_the_largest_unit_that_divides_it_and_reads_back_to_the_same_bytes() {
+        for (bytes, text) in [
+            (2_097_152, "2MiB/s"),
+            (409_600, "400KiB/s"),
+            (1_073_741_824, "1GiB/s"),
+            (5_000_000, "5MB/s"),
+            (400_000, "400KB/s"),
+            (2_000_000_000, "2GB/s"),
+            (1_234, "1234"),
+            (1, "1"),
+        ] {
+            let rate = ByteRate::new(bytes).unwrap();
+            assert_eq!(rate_text(rate), text, "{bytes}");
+            assert_eq!(fusenet_config::parse_rate(text).unwrap(), rate, "{text}");
+        }
+    }
 
     fn categories(text: &str) -> Vec<(String, String, Vec<u32>)> {
         Settings::parse(text)

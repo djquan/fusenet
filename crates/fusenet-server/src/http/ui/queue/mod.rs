@@ -19,6 +19,7 @@ pub mod view;
 use axum::body::Body;
 use axum::http::{HeaderMap, Response, StatusCode};
 
+use fusenet::ByteRate;
 use fusenet::nzb::ParseError;
 
 use super::notice::{Kind, with_notice};
@@ -30,6 +31,8 @@ use crate::http::body::{Refusal, UPLOAD_CAP, stage_body};
 use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
+use crate::http::sab::speed::{Resolved, SpeedLimit};
+use crate::settings::set_rate_limit;
 use crate::store::{Place, StoreError};
 
 /// The longest a timed pause may be: a week.
@@ -42,6 +45,8 @@ pub enum Action {
     ResumeAll,
     /// Pause for this many minutes.
     PauseFor(u64),
+    /// Hold the speed to the limit the form names, or lift it.
+    Speed,
     /// Add the link in the form.
     Add,
     /// Add the file the request's body is.
@@ -74,6 +79,7 @@ pub fn parse(path: &str) -> Option<Action> {
     match parts.as_slice() {
         ["pause"] => Some(Action::PauseAll),
         ["resume"] => Some(Action::ResumeAll),
+        ["speed"] => Some(Action::Speed),
         ["add"] => Some(Action::Add),
         ["upload"] => Some(Action::Upload),
         ["pause", minutes] => {
@@ -205,6 +211,7 @@ pub async fn run(
                 Err(error) => failed(&error),
             }
         }
+        Action::Speed => speed(visit, fields).await,
         Action::Add => add(visit, fields).await,
         Action::Upload => upload(visit, incoming).await,
         Action::Job(id, job) => {
@@ -237,6 +244,49 @@ pub async fn run(
                 Err(error) => failed(&error),
             }
         }
+    }
+}
+
+/// A speed limit from the menu: a preset's `value` in SABnzbd's own words (`0`, `50%`, `10M`), or
+/// the `mb` a person typed, as MB a second. The answer is the controls as they are now.
+async fn speed(visit: &Visit, fields: &[(String, String)]) -> Response<Body> {
+    let refused = || {
+        reply::text(
+            StatusCode::BAD_REQUEST,
+            "Enter a speed in MB a second, such as 2.5, or choose Unlimited.",
+        )
+    };
+    let rate = if fields.iter().any(|(name, _)| name == "mb") {
+        let megabytes: f64 = match field(fields, "mb").trim().parse() {
+            Ok(number) if f64::is_finite(number) && number > 0.0 => number,
+            _ => return refused(),
+        };
+        let Some(rate) = ByteRate::new((megabytes * 1_048_576.0).round() as u64) else {
+            return refused();
+        };
+        Some(rate)
+    } else {
+        match SpeedLimit::parse(field(fields, "value")).resolve(
+            visit.snap.settings.downloads.bandwidth_max,
+        ) {
+            Resolved::Rate(rate) => rate,
+            Resolved::NeedsMaximum => {
+                return reply::text(
+                    StatusCode::BAD_REQUEST,
+                    "A share of the line speed needs the line speed: set it in Settings, Downloads.",
+                );
+            }
+        }
+    };
+    match visit
+        .app
+        .writer()
+        .edit(move |document| set_rate_limit(document, rate))
+        .await
+    {
+        Ok(()) if visit.htmx => controls_now(visit).await,
+        Ok(()) => back(visit),
+        Err(error) => failed(&error),
     }
 }
 
@@ -416,6 +466,7 @@ mod tests {
         assert_eq!(parse("/queue/pause"), Some(Action::PauseAll));
         assert_eq!(parse("/queue/resume"), Some(Action::ResumeAll));
         assert_eq!(parse("/queue/add"), Some(Action::Add));
+        assert_eq!(parse("/queue/speed"), Some(Action::Speed));
         assert_eq!(parse("/queue/upload"), Some(Action::Upload));
         assert_eq!(parse("/queue/pause/15"), Some(Action::PauseFor(15)));
         let job = |action| Some(Action::Job(id(), action));
@@ -456,6 +507,8 @@ mod tests {
             "/queue/pause/10081",
             "/queue/pause/99999999999999999999999",
             "/queue/add/x",
+            "/queue/speed/",
+            "/queue/speed/50",
             "/queue/upload/",
             "/queue/upload/x",
             "/queue/nonsense",
