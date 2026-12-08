@@ -477,19 +477,6 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     view(visit, chrome, StatusCode::OK, None).await
 }
 
-/// Looks at the disk for a watched folder the form names, on the config writer's thread.
-async fn watch_problem(visit: &Visit, text: &str) -> Option<String> {
-    let text = text.to_owned();
-    visit
-        .app
-        .writer()
-        .inspect(move |file| watch_dir_problem(file, &text))
-        .await
-        .unwrap_or_else(|_| {
-            Some("The settings could not be looked at just now. Try again.".to_owned())
-        })
-}
-
 pub async fn run(visit: &Visit, chrome: &Chrome, fields: &[(String, String)]) -> Response<Body> {
     let values = Values::from_form(fields, "");
     let unchanged = Unchanged::of(fields);
@@ -528,7 +515,7 @@ pub async fn run(visit: &Visit, chrome: &Chrome, fields: &[(String, String)]) ->
     if values.watch_dir != now.watch_dir
         && !unchanged.all(&["watch_dir"])
         && !values.watch_dir.is_empty()
-        && let Some(message) = watch_problem(visit, &values.watch_dir).await
+        && let Some(message) = watch_dir_problem(visit.app.writer(), &values.watch_dir).await
     {
         errors.field("watch_dir", message);
     }

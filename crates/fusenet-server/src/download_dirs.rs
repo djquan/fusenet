@@ -1,10 +1,9 @@
 //! The checks of the work folder and the watched folder that Settings, Downloads and the Import
 //! page share, so a session gets the same answer, in the same words, from either.
 
-use std::path::Path;
+use std::path::PathBuf;
 
-use fusenet_config::ConfigFile;
-
+use crate::config_writer::ConfigWriter;
 use crate::domain::PhaseKind;
 use crate::store::Store;
 
@@ -21,14 +20,19 @@ pub async fn work_dir_in_use(store: &Store) -> bool {
         .map_or(true, |rows| !rows.is_empty())
 }
 
-/// Why `text` cannot be the watched folder, looked at on the disk: a relative one is below the
-/// file's own folder, as the engine reads it. Blocking.
-pub fn watch_dir_problem(file: &ConfigFile, text: &str) -> Option<String> {
-    let path = match file.path_in_file(Path::new(text)) {
-        Ok(path) => path,
-        Err(reason) => return Some(format!("{text} cannot be used: {reason}")),
+/// Why `text` cannot be the watched folder: a relative one is below the file's own folder, as the
+/// engine reads it. The writer only works out the path; the disk is looked at away from its
+/// thread, so a mount that hangs holds this request and not every write of the config.
+pub async fn watch_dir_problem(writer: &ConfigWriter, text: &str) -> Option<String> {
+    let asked = PathBuf::from(text);
+    let path = match writer.inspect(move |file| file.path_in_file(&asked)).await {
+        Ok(Ok(path)) => path,
+        Ok(Err(reason)) => return Some(format!("{text} cannot be used: {reason}")),
+        Err(_) => {
+            return Some("The settings could not be looked at just now. Try again.".to_owned());
+        }
     };
-    match std::fs::metadata(&path) {
+    match tokio::fs::metadata(&path).await {
         Ok(found) if found.is_dir() => None,
         Ok(_) => Some(format!("{text} is not a folder.")),
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(format!(

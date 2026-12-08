@@ -14,6 +14,7 @@
 //! the importer's own limits hold. Every file is removed when it is used, cancelled or an hour old.
 //! No secret is in a line of a plan.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::fs::DirBuilderExt;
@@ -22,8 +23,9 @@ use std::time::{Duration, SystemTime};
 
 use fusenet_config::ConfigFile;
 use fusenet_import::{
-    COPY_DIR_PREFIX, Found, ImportError, InPlace, Line, Options, Origin, Passwords, Plan, Setting,
-    Target, WebChecks, apply_to, plan, read_prowlarr_in, read_sabnzbd_bytes,
+    COPY_DIR_PREFIX, CategoryIntent, Found, ImportError, InPlace, Intent, Line, Options, Origin,
+    Passwords, Plan, Setting, Target, WebChecks, What, apply_to, plan, read_prowlarr_in,
+    read_sabnzbd_bytes,
 };
 
 use crate::admin;
@@ -242,9 +244,10 @@ pub async fn preview(
     replace: bool,
     work_dir_in_use: bool,
 ) -> Result<Planned, String> {
+    let looked = look(writer, &found).await?;
     let planned = writer
         .inspect(move |file| {
-            planned(file, found, replace, work_dir_in_use).map(|plan| Planned {
+            planned(file, found, replace, work_dir_in_use, &looked).map(|plan| Planned {
                 changes: plan.changes_anything(),
                 lines: plan.lines,
             })
@@ -261,21 +264,15 @@ pub async fn import(
     replace: bool,
     work_dir_in_use: bool,
 ) -> Result<InPlace, String> {
+    let looked = look(writer, &found).await?;
     let done = writer
-        .run(move |file| Ok(import_into(file, found, replace, work_dir_in_use)))
+        .run(move |file| {
+            Ok(planned(file, found, replace, work_dir_in_use, &looked)
+                .and_then(|plan| apply_to(plan, file, &ServerPasswords)))
+        })
         .await
         .map_err(writer_said)?;
     done.map_err(|error| error.to_string())
-}
-
-fn import_into(
-    file: &mut ConfigFile,
-    found: Vec<Found>,
-    replace: bool,
-    work_dir_in_use: bool,
-) -> Result<InPlace, ImportError> {
-    let plan = planned(file, found, replace, work_dir_in_use)?;
-    apply_to(plan, file, &ServerPasswords)
 }
 
 /// The plan of a web session's import: what `config.toml` alone may set is left out, a
@@ -286,16 +283,11 @@ fn planned(
     found: Vec<Found>,
     replace: bool,
     work_dir_in_use: bool,
+    looked: &Looked,
 ) -> Result<Plan, ImportError> {
     let target = Target::existing(file)?;
-    let dirs = crate::settings::Dirs::read(file);
     let checks = SessionChecks {
-        file,
-        folders: OwnFolders {
-            work: dirs.work,
-            data: file.data_dir().to_owned(),
-            complete: dirs.complete,
-        },
+        looked,
         work_dir_in_use,
     };
     let options = Options {
@@ -305,28 +297,89 @@ fn planned(
     Ok(plan(found, &target, &options, &ServerPasswords))
 }
 
-/// The checks of Settings, Categories and Settings, Downloads. They look at the disk, so they run
-/// on the writer's thread, as the plan does.
+/// What the disk says of each category folder and watched folder an import names. The plan runs
+/// on the writer's thread, which every write of the config waits on, so the disk is looked at
+/// before it, away from that thread: a mount that hangs holds this request only.
+#[derive(Default)]
+struct Looked {
+    categories: HashMap<String, Result<(), String>>,
+    watch: HashMap<String, Option<String>>,
+}
+
+async fn look(writer: &ConfigWriter, found: &[Found]) -> Result<Looked, String> {
+    let mut looked = Looked::default();
+    let mut absolute = Vec::new();
+    for item in found {
+        match &item.what {
+            What::Take(Intent::Category(CategoryIntent { dir: Some(dir), .. })) => {
+                match CategoryDir::parse(dir) {
+                    Ok(CategoryDir::Absolute(path)) => absolute.push((dir.clone(), path)),
+                    parsed => {
+                        let verdict = parsed.map(|_| ()).map_err(|refusal| refusal.to_string());
+                        looked.categories.insert(dir.clone(), verdict);
+                    }
+                }
+            }
+            What::Take(Intent::Setting(Setting::WatchDir(dir))) => {
+                let problem = watch_dir_problem(writer, dir).await;
+                looked.watch.insert(dir.clone(), problem);
+            }
+            _ => {}
+        }
+    }
+    if absolute.is_empty() {
+        return Ok(looked);
+    }
+    let own = writer
+        .inspect(|file| {
+            let dirs = crate::settings::Dirs::read(file);
+            OwnFolders {
+                work: dirs.work,
+                data: file.data_dir().to_owned(),
+                complete: dirs.complete,
+            }
+        })
+        .await
+        .map_err(writer_said)?;
+    let probed = tokio::task::spawn_blocking(move || {
+        absolute
+            .into_iter()
+            .map(|(dir, path)| (dir, path.probe(&own).map_err(|refusal| refusal.to_string())))
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|_| "fusenet could not look at the folders the file names.".to_owned())?;
+    looked.categories.extend(probed);
+    Ok(looked)
+}
+
+/// The checks of Settings, Categories and Settings, Downloads, answered from what was looked at.
 struct SessionChecks<'a> {
-    file: &'a ConfigFile,
-    folders: OwnFolders,
+    looked: &'a Looked,
     work_dir_in_use: bool,
+}
+
+fn unlooked(dir: &str) -> String {
+    format!("fusenet cannot look at the folder {dir}.")
 }
 
 impl WebChecks for SessionChecks<'_> {
     fn category_folder(&self, dir: &str) -> Result<(), String> {
-        match CategoryDir::parse(dir) {
-            Ok(CategoryDir::Relative(_)) => Ok(()),
-            Ok(CategoryDir::Absolute(dir)) => dir.probe(&self.folders),
-            Err(refusal) => Err(refusal),
-        }
-        .map_err(|refusal| refusal.to_string())
+        self.looked
+            .categories
+            .get(dir)
+            .cloned()
+            .unwrap_or_else(|| Err(unlooked(dir)))
     }
 
     fn setting(&self, setting: &Setting) -> Result<(), String> {
         match setting {
             Setting::WorkDir(_) if self.work_dir_in_use => Err(WORK_DIR_IN_USE.to_owned()),
-            Setting::WatchDir(dir) => watch_dir_problem(self.file, dir).map_or(Ok(()), Err),
+            Setting::WatchDir(dir) => match self.looked.watch.get(dir) {
+                Some(None) => Ok(()),
+                Some(Some(problem)) => Err(problem.clone()),
+                None => Err(unlooked(dir)),
+            },
             _ => Ok(()),
         }
     }
