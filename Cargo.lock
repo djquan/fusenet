@@ -684,6 +684,7 @@ dependencies = [
  "md-5",
  "proptest",
  "rayon",
+ "rustix",
  "sha2",
  "thiserror",
  "tokio",

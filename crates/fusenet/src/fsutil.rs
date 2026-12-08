@@ -1,8 +1,13 @@
 //! File moves and copies that never replace what is already there, and reads at an offset.
 
+use std::ffi::OsStr;
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::Path;
+
+use rustix::fs::{AtFlags, CWD, Dir, Mode, OFlags};
+use rustix::io::Errno;
 
 /// How much of a file is copied between looks at whether to go on.
 const COPY_CHUNK: usize = 1 << 20;
@@ -42,8 +47,45 @@ fn rename_into_place(from: &Path, to: &Path, taken: &dyn Fn()) -> io::Result<()>
     if error.kind() != io::ErrorKind::CrossesDevices {
         return Err(error);
     }
-    copy_into_place(from, to, &|| false)?;
+    let (Some(parent), Some(name)) = (to.parent(), to.file_name()) else {
+        return Err(error);
+    };
+    let dir = rustix::fs::open(parent, OFlags::DIRECTORY | OFlags::CLOEXEC, Mode::empty())?;
+    copy_into_place(from, dir.as_fd(), name, &|| false)?;
     fs::remove_file(from)
+}
+
+/// How a folder in a place others may write is opened: a folder, and never a link to one.
+pub(crate) const FOLDER: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+/// Makes the folder `name` in `dir`, or finds it there, and opens it, never through a link: a
+/// link or anything else at the name is refused as `AlreadyExists`, the error `mkdir` gave. Says
+/// whether it made it.
+pub(crate) fn make_dir_at(dir: BorrowedFd<'_>, name: &OsStr) -> io::Result<(OwnedFd, bool)> {
+    let made = match rustix::fs::mkdirat(dir, name, Mode::from_raw_mode(0o777)) {
+        Ok(()) => true,
+        Err(Errno::EXIST) => false,
+        Err(error) => return Err(error.into()),
+    };
+    match rustix::fs::openat(dir, name, FOLDER, Mode::empty()) {
+        Ok(folder) => Ok((folder, made)),
+        Err(Errno::LOOP | Errno::MLINK | Errno::NOTDIR) => Err(Errno::EXIST.into()),
+        Err(error) => Err(error.into()),
+    }
+}
+
+/// Whether the open folder `dir` has nothing in it.
+pub(crate) fn is_empty(dir: BorrowedFd<'_>) -> io::Result<bool> {
+    for entry in Dir::read_from(dir)? {
+        let name = entry?.file_name().to_bytes().to_owned();
+        if name != b"." && name != b".." {
+            return Ok(false);
+        }
+    }
+    Ok(true)
 }
 
 /// Puts the bytes of a file under a name nobody has and leaves the source where it is. Fails
@@ -53,39 +95,56 @@ fn rename_into_place(from: &Path, to: &Path, taken: &dyn Fn()) -> io::Result<()>
 /// hard links do not work, across filesystems or on one without them, it copies. A copy can take
 /// as long as the file is big, so it asks `cancelled` between chunks and, if told to stop,
 /// removes what it copied and fails with `Interrupted`.
+///
+/// The new name is `name` in the open folder `dir`, so a folder on the way to it that is swapped
+/// for a link meanwhile changes nothing.
 pub(crate) fn link_or_copy_unless(
     from: &Path,
-    to: &Path,
+    dir: BorrowedFd<'_>,
+    name: &OsStr,
     cancelled: &dyn Fn() -> bool,
 ) -> io::Result<()> {
-    match fs::hard_link(from, to) {
+    match rustix::fs::linkat(CWD, from, dir, name, AtFlags::empty()) {
         Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
-        Err(_) => copy_into_place(from, to, cancelled),
+        Err(Errno::EXIST) => Err(Errno::EXIST.into()),
+        Err(_) => copy_into_place(from, dir, name, cancelled),
     }
 }
 
-/// Copies to a temporary name beside `to`, so a copy that is cut short never sits under the
-/// final name, then puts it in place without replacing a file that took the name meanwhile.
-fn copy_into_place(from: &Path, to: &Path, cancelled: &dyn Fn() -> bool) -> io::Result<()> {
-    let name = to
-        .file_name()
-        .map_or_else(String::new, |name| name.to_string_lossy().into_owned());
-    let temp = to.with_file_name(format!(".{name}.{}.fusenet-partial", std::process::id()));
+/// Copies to a temporary name beside `name` in `dir`, so a copy that is cut short never sits
+/// under the final name, then puts it in place without replacing a file that took the name
+/// meanwhile.
+fn copy_into_place(
+    from: &Path,
+    dir: BorrowedFd<'_>,
+    name: &OsStr,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<()> {
+    let temp = format!(
+        ".{}.{}.fusenet-partial",
+        name.to_string_lossy(),
+        std::process::id()
+    );
     let mut source = fs::File::open(from)?;
-    let mut target = OpenOptions::new()
-        .write(true)
-        .create_new(true)
-        .open(&temp)?;
+    let mut target = File::from(rustix::fs::openat(
+        dir,
+        temp.as_str(),
+        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+        Mode::from_raw_mode(0o666),
+    )?);
     let copied = copy_chunks(&mut source, &mut target, cancelled).and_then(|()| target.sync_all());
     drop(target);
-    let placed = copied.and_then(|()| match fs::hard_link(&temp, to) {
-        Ok(()) => Ok(()),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Err(error),
-        Err(_) if to.exists() => Err(io::ErrorKind::AlreadyExists.into()),
-        Err(_) => fs::rename(&temp, to),
+    let placed = copied.and_then(|()| {
+        match rustix::fs::linkat(dir, temp.as_str(), dir, name, AtFlags::empty()) {
+            Ok(()) => Ok(()),
+            Err(Errno::EXIST) => Err(Errno::EXIST.into()),
+            Err(_) if rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).is_ok() => {
+                Err(io::ErrorKind::AlreadyExists.into())
+            }
+            Err(_) => Ok(rustix::fs::renameat(dir, temp.as_str(), dir, name)?),
+        }
     });
-    let _ = fs::remove_file(&temp);
+    let _ = rustix::fs::unlinkat(dir, temp.as_str(), AtFlags::empty());
     placed
 }
 
@@ -145,6 +204,10 @@ pub(crate) fn read_exact_at(file: &File, mut buffer: &mut [u8], mut offset: u64)
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn at(dir: &Path) -> OwnedFd {
+        rustix::fs::open(dir, FOLDER, Mode::empty()).unwrap()
+    }
 
     fn scratch(name: &str) -> std::path::PathBuf {
         let dir =
@@ -294,11 +357,13 @@ mod tests {
     fn a_link_or_copy_leaves_the_source_and_refuses_a_taken_name() {
         let dir = scratch("place");
         fs::write(dir.join("a"), b"data").unwrap();
-        link_or_copy_unless(&dir.join("a"), &dir.join("b"), &|| false).unwrap();
+        link_or_copy_unless(&dir.join("a"), at(&dir).as_fd(), OsStr::new("b"), &|| false).unwrap();
         assert_eq!(fs::read(dir.join("a")).unwrap(), b"data");
         assert_eq!(fs::read(dir.join("b")).unwrap(), b"data");
         fs::write(dir.join("c"), b"new").unwrap();
-        let error = link_or_copy_unless(&dir.join("c"), &dir.join("b"), &|| false).unwrap_err();
+        let error =
+            link_or_copy_unless(&dir.join("c"), at(&dir).as_fd(), OsStr::new("b"), &|| false)
+                .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(dir.join("b")).unwrap(), b"data");
         assert_eq!(fs::read(dir.join("c")).unwrap(), b"new");
@@ -314,7 +379,13 @@ mod tests {
             chunks.set(chunks.get() + 1);
             chunks.get() > 2
         };
-        let error = copy_into_place(&dir.join("a"), &dir.join("b"), &stop_after_two).unwrap_err();
+        let error = copy_into_place(
+            &dir.join("a"),
+            at(&dir).as_fd(),
+            OsStr::new("b"),
+            &stop_after_two,
+        )
+        .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::Interrupted);
         assert_eq!(
             fs::metadata(dir.join("a")).unwrap().len(),
@@ -332,12 +403,13 @@ mod tests {
     fn the_copy_path_keeps_the_source_and_also_refuses_a_taken_name() {
         let dir = scratch("copy");
         fs::write(dir.join("a"), b"data").unwrap();
-        copy_into_place(&dir.join("a"), &dir.join("b"), &|| false).unwrap();
+        copy_into_place(&dir.join("a"), at(&dir).as_fd(), OsStr::new("b"), &|| false).unwrap();
         assert_eq!(fs::read(dir.join("b")).unwrap(), b"data");
         assert_eq!(fs::read(dir.join("a")).unwrap(), b"data");
         fs::remove_file(dir.join("a")).unwrap();
         fs::write(dir.join("c"), b"mine").unwrap();
-        let error = copy_into_place(&dir.join("c"), &dir.join("b"), &|| false).unwrap_err();
+        let error = copy_into_place(&dir.join("c"), at(&dir).as_fd(), OsStr::new("b"), &|| false)
+            .unwrap_err();
         assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
         assert_eq!(fs::read(dir.join("b")).unwrap(), b"data");
         assert_eq!(fs::read(dir.join("c")).unwrap(), b"mine");
