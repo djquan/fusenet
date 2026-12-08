@@ -15,7 +15,7 @@ use std::path::{Path, PathBuf};
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
 use fusenet_config::toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
-use fusenet_config::{MASK, Secret, WebSecret, WriteError};
+use fusenet_config::{ConfigFile, MASK, Secret, WebSecret, WriteError};
 use sha2::{Digest, Sha256};
 
 use super::auth::{ct_eq, password, session};
@@ -26,7 +26,7 @@ use super::ui::Chrome;
 use crate::app::AppState;
 use crate::domain::Timestamp;
 use crate::server_status::{self, Probe, Problem, Target};
-use crate::settings::default_folders;
+use crate::settings::Dirs;
 use crate::store::MetaKey;
 
 /// How many connections the news server of the form starts with.
@@ -70,14 +70,14 @@ pub async fn handle(mut ctx: Ctx) -> Response<Body> {
     if let Some(refused) = ctx.refuse_host() {
         return refused;
     }
-    let (work, complete) = default_folders(&ctx.app.startup().data_dir);
     let action = ctx.at("/setup");
     if !ctx.is_post() {
+        let dirs = &ctx.snap.dirs;
         let form = SetupForm {
             server_connections: DEFAULT_CONNECTIONS.to_string(),
             server_tls: true,
-            work_dir: work.display().to_string(),
-            complete_dir: complete.display().to_string(),
+            work_dir: dirs.work.display().to_string(),
+            complete_dir: dirs.complete.display().to_string(),
             ..SetupForm::default()
         };
         return reply::html(
@@ -411,9 +411,8 @@ async fn save(ctx: Ctx, submitted: Submitted, action: &str) -> Response<Body> {
             // A settings file that cannot be replaced (a read-only directory, a single file
             // mounted into a container) still lets the password in: the hash goes to
             // secrets.toml. The server and the folders then have to be written by hand.
-            let unsaved = match file
-                .edit(|document| apply(document, server.as_ref(), &work_dir, &complete_dir))
-            {
+            let folders = Folders::changed(file, &work_dir, &complete_dir);
+            let unsaved = match file.edit(|document| apply(document, server.as_ref(), &folders)) {
                 Ok(()) => None,
                 Err(
                     error @ (WriteError::DirNotWritable { .. } | WriteError::MountPoint { .. }),
@@ -491,21 +490,40 @@ fn put_work_dir(document: &mut DocumentMut, dir: &Path) {
     }
 }
 
-/// Writes the setup's choices into the settings document: the two folders, and the news server.
-/// A server on the same host and port as one in the file is updated rather than added again, so
-/// saving twice leaves one.
-fn apply(
-    document: &mut DocumentMut,
-    server: Option<&NewServer>,
-    work_dir: &Path,
-    complete_dir: &Path,
-) {
-    put_work_dir(document, work_dir);
-    let downloads = document
-        .entry("downloads")
-        .or_insert_with(|| Item::Table(Table::new()));
-    if let Some(downloads) = downloads.as_table_like_mut() {
-        downloads.insert("complete_dir", value(complete_dir.display().to_string()));
+/// The folders a save writes: each one the file does not name, or names as another folder than
+/// the form's. A folder the file already names as the form shows it is left as written.
+#[derive(Default)]
+struct Folders {
+    work: Option<PathBuf>,
+    complete: Option<PathBuf>,
+}
+
+impl Folders {
+    fn changed(file: &ConfigFile, work: &Path, complete: &Path) -> Self {
+        let now = Dirs::read(file);
+        let downloads = &file.settings().downloads;
+        Self {
+            work: (file.settings().work_dir.is_none() || now.work != work).then(|| work.to_owned()),
+            complete: (downloads.complete_dir.is_none() || now.complete != complete)
+                .then(|| complete.to_owned()),
+        }
+    }
+}
+
+/// Writes the setup's choices into the settings document: the folders that changed, and the news
+/// server. A server on the same host and port as one in the file is updated rather than added
+/// again, so saving twice leaves one.
+fn apply(document: &mut DocumentMut, server: Option<&NewServer>, folders: &Folders) {
+    if let Some(work) = &folders.work {
+        put_work_dir(document, work);
+    }
+    if let Some(complete) = &folders.complete {
+        let downloads = document
+            .entry("downloads")
+            .or_insert_with(|| Item::Table(Table::new()));
+        if let Some(downloads) = downloads.as_table_like_mut() {
+            downloads.insert("complete_dir", value(complete.display().to_string()));
+        }
     }
     let Some(server) = server else {
         return;
@@ -666,7 +684,11 @@ mod tests {
 
     fn applied(text: &str, server: Option<&NewServer>) -> Settings {
         let mut document: DocumentMut = text.parse().unwrap();
-        apply(&mut document, server, Path::new("/w"), Path::new("/c"));
+        let folders = Folders {
+            work: Some(PathBuf::from("/w")),
+            complete: Some(PathBuf::from("/c")),
+        };
+        apply(&mut document, server, &folders);
         Settings::parse(&document.to_string()).unwrap()
     }
 
