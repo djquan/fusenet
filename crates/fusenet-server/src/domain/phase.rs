@@ -236,6 +236,20 @@ pub struct PostInput {
     pub renames: Vec<Rename>,
 }
 
+impl PostInput {
+    /// The input of the step a job runs again because its script failed: its files are in their
+    /// folder already, so there is nothing to look for or rename. The step the engine's end
+    /// stores always lists the files the engine published, so it is never this.
+    pub fn script_again() -> Self {
+        Self::default()
+    }
+
+    /// Whether this is the input of a step run again for its script.
+    pub fn is_script_again(&self) -> bool {
+        self.files.is_empty() && self.renames.is_empty()
+    }
+}
+
 /// A step the server does after the engine finished a job, with the input it stored first. The
 /// row is `active` until the step is done and the outcome is written.
 #[derive(Clone, Debug, PartialEq, Eq)]

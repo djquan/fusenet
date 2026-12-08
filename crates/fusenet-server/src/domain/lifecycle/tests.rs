@@ -766,7 +766,7 @@ fn a_job_its_script_failed_goes_back_to_its_server_step_with_its_id_nzb_and_targ
             phase: Phase::Queued {
                 nzb: fetched(),
                 state: QueueState::Active {
-                    post: Some(PostStep::Moving(PostInput::default())),
+                    post: Some(PostStep::Moving(PostInput::script_again())),
                 },
             },
             ..row.clone()
@@ -774,6 +774,7 @@ fn a_job_its_script_failed_goes_back_to_its_server_step_with_its_id_nzb_and_targ
         "the same id, the same NZB and target, out of the archive, and nothing to rename"
     );
     assert!(again.in_history() && again.script.is_some());
+    assert!(PostInput::script_again().is_script_again() && !post_input().is_script_again());
     assert!(
         again.run_script_again().is_err(),
         "a job whose script runs again is not run again a second time"

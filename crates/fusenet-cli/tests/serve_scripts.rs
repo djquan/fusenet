@@ -523,6 +523,20 @@ async fn retrying_a_failed_script_from_history_runs_it_again_on_the_folder_and_d
     assert_eq!(slot.get("status").str(), "Completed", "{slot:?}");
     assert_eq!(slot.get("script_line").str(), "told the app");
     assert_eq!(slot.get("storage").str(), folder.to_str().unwrap());
+    let stages = slot.get("stage_log").arr().to_vec();
+    assert_eq!(
+        stages
+            .iter()
+            .map(|stage| stage.get("name").str().to_owned())
+            .collect::<Vec<_>>(),
+        ["Moving", "Script"],
+        "{stages:?}"
+    );
+    let moving = stages[0].get("actions").arr()[0].str().to_owned();
+    assert!(
+        moving.starts_with("Finished in ") && !moving.contains("restart"),
+        "a rerun is no restart: {moving}"
+    );
 
     assert_eq!(
         stack.news.stats().bodies_read,

@@ -486,7 +486,7 @@ impl JobRow {
         self.phase = Phase::Queued {
             nzb,
             state: QueueState::Active {
-                post: Some(PostStep::Moving(PostInput::default())),
+                post: Some(PostStep::Moving(PostInput::script_again())),
             },
         };
         self.archived = false;
