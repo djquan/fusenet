@@ -36,7 +36,11 @@ async fn two(name: &str) -> (Fleet, Visit) {
 }
 
 async fn page(fleet: &Fleet, visit: &Visit) -> String {
-    let response = fleet.stack.serve.send(&visit.get("/indexers")).await;
+    let response = fleet
+        .stack
+        .serve
+        .send(&visit.get("/settings/indexers"))
+        .await;
     assert_eq!(response.status, 200, "{}", response.text());
     response.text()
 }
@@ -115,7 +119,9 @@ async fn extra_indexer(fleet: &Fleet, show: &str, tvdb: u32) -> (IndexerServer, 
 async fn the_list_shows_each_indexer_with_its_state_its_limits_and_never_its_key() {
     let (fleet, visit) = two("ui-indexers-list").await;
     let html = page(&fleet, &visit).await;
-    assert!(html.contains("<h1>Indexers</h1>"));
+    assert!(
+        html.contains("<h1>Settings</h1>") && html.contains("<h2 class=\"sr-only\">Indexers</h2>")
+    );
     let rows = indexers(&html);
     assert_eq!(
         rows.iter().map(|r| r.id).collect::<Vec<_>>(),
@@ -288,7 +294,7 @@ async fn an_indexer_that_is_held_says_so_with_its_last_error_and_a_test_lifts_it
         "the indexer's own limit is told apart from a failure"
     );
 
-    let response = act(&fleet, &visit, "/indexers/2/test", &[]).await;
+    let response = act(&fleet, &visit, "/settings/indexers/2/test", &[]).await;
     assert_eq!(response.status, 200, "{}", response.text());
     let tested = row(&response.text(), 2);
     assert!(
@@ -298,7 +304,7 @@ async fn an_indexer_that_is_held_says_so_with_its_last_error_and_a_test_lifts_it
     );
 
     fleet.indexer(2).set_faults(IndexerFaults::default());
-    let response = act(&fleet, &visit, "/indexers/2/test", &[]).await;
+    let response = act(&fleet, &visit, "/settings/indexers/2/test", &[]).await;
     let tested = row(&response.text(), 2);
     assert_eq!(tested.status, "Working", "{}", tested.html);
     assert!(
@@ -321,7 +327,7 @@ async fn an_indexer_whose_key_is_refused_says_so_until_it_is_tested_again() {
         }),
         ..IndexerFaults::default()
     });
-    let response = act(&fleet, &visit, "/indexers/1/test", &[]).await;
+    let response = act(&fleet, &visit, "/settings/indexers/1/test", &[]).await;
     let tested = row(&response.text(), 1);
     assert_eq!(tested.status, "Key refused", "{}", tested.html);
     assert_eq!(tested.error, "The API key was refused.", "{}", tested.html);
@@ -339,7 +345,7 @@ async fn an_indexer_whose_key_is_refused_says_so_until_it_is_tested_again() {
         "Key refused",
         "only an edit or a test lifts it"
     );
-    let response = act(&fleet, &visit, "/indexers/1/test", &[]).await;
+    let response = act(&fleet, &visit, "/settings/indexers/1/test", &[]).await;
     assert_eq!(row(&response.text(), 1).status, "Working");
 }
 
@@ -395,7 +401,7 @@ async fn an_indexer_that_answers_with_a_server_error_shows_its_own_words_and_is_
     );
     assert_no_raw_error(&html);
 
-    let response = act(&fleet, &visit, "/indexers/2/test", &[]).await;
+    let response = act(&fleet, &visit, "/settings/indexers/2/test", &[]).await;
     let tested = row(&response.text(), 2);
     assert!(
         unescape(&tested.html).contains(
@@ -425,7 +431,7 @@ async fn an_indexer_that_nothing_answers_at_says_so_in_plain_words_on_every_page
     let visit = Visit::of(&fleet.stack).await;
     let nothing = format!("Nothing answers at 127.0.0.1:{port}.");
 
-    let response = act(&fleet, &visit, "/indexers/9/test", &[]).await;
+    let response = act(&fleet, &visit, "/settings/indexers/9/test", &[]).await;
     assert_eq!(response.status, 200, "{}", response.text());
     let tested = row(&response.text(), 9);
     assert!(
@@ -502,7 +508,7 @@ async fn a_test_that_finds_no_api_at_the_path_leaves_test_failed_and_no_hold() {
         vec![Spec::new(1, "Alpha", 1001).config("api_path = \"/nope\"")],
     )
     .await;
-    let response = act(&fleet, &visit, "/indexers/1/test", &[]).await;
+    let response = act(&fleet, &visit, "/settings/indexers/1/test", &[]).await;
     assert_eq!(response.status, 200, "{}", response.text());
     let tested = row(&response.text(), 1);
     assert_eq!(tested.status, "Test failed", "{}", tested.html);
@@ -535,7 +541,7 @@ async fn an_indexer_whose_path_is_not_found_is_tested_once_and_its_answer_does_n
         row(&html, 1).html
     );
 
-    let response = act(&fleet, &visit, "/indexers/1/test", &[]).await;
+    let response = act(&fleet, &visit, "/settings/indexers/1/test", &[]).await;
     assert_eq!(response.status, 200, "{}", response.text());
     let tested = row(&response.text(), 1);
     assert!(
@@ -563,7 +569,7 @@ async fn an_indexer_added_by_its_address_is_written_to_the_file_and_works_at_onc
     let response = act(
         &fleet,
         &visit,
-        "/indexers/add",
+        "/settings/indexers/add",
         &[
             ("name", "Delta"),
             ("url", &server.url()),
@@ -628,7 +634,7 @@ async fn an_indexer_added_by_its_address_is_written_to_the_file_and_works_at_onc
         feed.text()
     );
 
-    let response = act(&fleet, &visit, "/indexers/3/test", &[]).await;
+    let response = act(&fleet, &visit, "/settings/indexers/3/test", &[]).await;
     let tested = row(&response.text(), 3);
     assert_eq!(tested.status, "Working", "{}", tested.html);
 }
@@ -639,7 +645,7 @@ async fn an_indexer_added_from_a_preset_takes_its_address_and_is_not_allowed_pri
     let response = act(
         &fleet,
         &visit,
-        "/indexers/add",
+        "/settings/indexers/add",
         &[("preset", "NZBgeek"), ("api_key", "k-1234567890abcdef")],
     )
     .await;
@@ -656,7 +662,7 @@ async fn an_indexer_added_from_a_preset_takes_its_address_and_is_not_allowed_pri
     let response = act(
         &fleet,
         &visit,
-        "/indexers/add",
+        "/settings/indexers/add",
         &[("preset", "Tabula Rasa"), ("api_key", "k-2")],
     )
     .await;
@@ -667,7 +673,7 @@ async fn an_indexer_added_from_a_preset_takes_its_address_and_is_not_allowed_pri
     let response = act(
         &fleet,
         &visit,
-        "/indexers/add",
+        "/settings/indexers/add",
         &[("preset", "Nonesuch"), ("api_key", "k")],
     )
     .await;
@@ -691,7 +697,7 @@ async fn add_delta(
     act(
         fleet,
         visit,
-        "/indexers/add",
+        "/settings/indexers/add",
         &[
             ("name", name),
             ("url", &server.url()),
@@ -713,7 +719,7 @@ async fn an_id_that_was_used_is_never_given_to_another_indexer() {
         200
     );
     assert!(has_line(&table_of(&config(&fleet), 3), "name = \"Third\""));
-    let response = act(&fleet, &visit, "/indexers/3/delete", &[]).await;
+    let response = act(&fleet, &visit, "/settings/indexers/3/delete", &[]).await;
     assert_eq!(response.status, 200, "{}", response.text());
     assert!(!response.text().contains("indexer-3"), "the row is gone");
     assert_eq!(tables(&config(&fleet)).len(), 2);
@@ -757,7 +763,13 @@ async fn an_edit_changes_the_table_keeps_the_key_and_applies_at_once() {
     let (fleet, visit) = two("ui-indexers-edit").await;
     let before = config(&fleet);
     let url = fleet.indexer(2).url();
-    let response = act(&fleet, &visit, "/indexers/2/save", &edit_form(&url, MASK)).await;
+    let response = act(
+        &fleet,
+        &visit,
+        "/settings/indexers/2/save",
+        &edit_form(&url, MASK),
+    )
+    .await;
     assert_eq!(response.status, 200, "{}", response.text());
     let panel = response.text();
     assert_eq!(row(&panel, 2).name, "Renamed");
@@ -795,9 +807,14 @@ async fn an_edit_changes_the_table_keeps_the_key_and_applies_at_once() {
     // The blank field keeps the key too; a key typed replaces it, and is used from the next
     // request on.
     assert_eq!(
-        act(&fleet, &visit, "/indexers/2/save", &edit_form(&url, ""))
-            .await
-            .status,
+        act(
+            &fleet,
+            &visit,
+            "/settings/indexers/2/save",
+            &edit_form(&url, "")
+        )
+        .await
+        .status,
         200
     );
     assert!(has_line(
@@ -806,7 +823,13 @@ async fn an_edit_changes_the_table_keeps_the_key_and_applies_at_once() {
     ));
 
     let typed = "a-new-key-0123456789";
-    let response = act(&fleet, &visit, "/indexers/2/save", &edit_form(&url, typed)).await;
+    let response = act(
+        &fleet,
+        &visit,
+        "/settings/indexers/2/save",
+        &edit_form(&url, typed),
+    )
+    .await;
     assert_eq!(response.status, 200);
     assert!(!response.text().contains(typed), "a key is never shown");
     assert!(has_line(
@@ -852,13 +875,13 @@ async fn a_private_address_is_refused_until_the_indexer_is_allowed_it_and_the_pa
         ("priority", "25"),
         ("limits_unit", "day"),
     ];
-    let response = act(&fleet, &visit, "/indexers/1/save", &off).await;
+    let response = act(&fleet, &visit, "/settings/indexers/1/save", &off).await;
     assert_eq!(response.status, 200, "{}", response.text());
     assert!(!has_line(
         &table_of(&config(&fleet), 1),
         "allow_private = true"
     ));
-    let response = act(&fleet, &visit, "/indexers/1/test", &[]).await;
+    let response = act(&fleet, &visit, "/settings/indexers/1/test", &[]).await;
     let tested = row(&response.text(), 1);
     assert!(tested.html.contains("failed"), "{}", tested.html);
     assert!(
@@ -869,10 +892,12 @@ async fn a_private_address_is_refused_until_the_indexer_is_allowed_it_and_the_pa
     let mut on = off.to_vec();
     on.push(("allow_private", "on"));
     assert_eq!(
-        act(&fleet, &visit, "/indexers/1/save", &on).await.status,
+        act(&fleet, &visit, "/settings/indexers/1/save", &on)
+            .await
+            .status,
         200
     );
-    let response = act(&fleet, &visit, "/indexers/1/test", &[]).await;
+    let response = act(&fleet, &visit, "/settings/indexers/1/test", &[]).await;
     assert_eq!(row(&response.text(), 1).status, "Working");
 }
 
@@ -898,7 +923,11 @@ async fn a_key_that_lives_in_the_environment_is_shown_as_such_and_an_edit_of_it_
     .await;
     set_password(&stack);
     let visit = Visit::of(&stack).await;
-    let html = stack.serve.send(&visit.get("/indexers")).await.text();
+    let html = stack
+        .serve
+        .send(&visit.get("/settings/indexers"))
+        .await
+        .text();
     assert!(!html.contains(key));
     let found = row(&html, 1);
     assert!(
@@ -919,7 +948,7 @@ async fn a_key_that_lives_in_the_environment_is_shown_as_such_and_an_edit_of_it_
             let fields: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
             stack
                 .serve
-                .send(&visit.htmx(stack, "/indexers/1/save").form(&fields))
+                .send(&visit.htmx(stack, "/settings/indexers/1/save").form(&fields))
                 .await
         }
     };
@@ -961,7 +990,7 @@ async fn a_key_that_lives_in_the_environment_is_shown_as_such_and_an_edit_of_it_
 #[tokio::test]
 async fn an_indexer_that_is_off_is_not_asked_and_one_that_is_on_again_is() {
     let (fleet, visit) = two("ui-indexers-enable").await;
-    let response = act(&fleet, &visit, "/indexers/2/disable", &[]).await;
+    let response = act(&fleet, &visit, "/settings/indexers/2/disable", &[]).await;
     assert_eq!(response.status, 200, "{}", response.text());
     assert_eq!(row(&response.text(), 2).status, "Off");
     assert!(has_line(&table_of(&config(&fleet), 2), "enabled = false"));
@@ -976,7 +1005,7 @@ async fn an_indexer_that_is_off_is_not_asked_and_one_that_is_on_again_is() {
         fleet.searches(2).is_empty(),
         "an indexer that is off is asked nothing"
     );
-    let response = act(&fleet, &visit, "/indexers/2/enable", &[]).await;
+    let response = act(&fleet, &visit, "/settings/indexers/2/enable", &[]).await;
     assert_ne!(row(&response.text(), 2).status, "Off");
     assert!(!has_line(&table_of(&config(&fleet), 2), "enabled = false"));
     let found = fleet
@@ -1009,38 +1038,74 @@ async fn what_is_wrong_is_said_in_a_sentence_and_nothing_is_written() {
         fields
     };
     for (path, fields, wanted) in [
-        ("/indexers/1/save", with("priority", "0"), "riority"),
-        ("/indexers/1/save", with("priority", "51"), "riority"),
-        ("/indexers/1/save", with("priority", "high"), "riority"),
-        ("/indexers/1/save", with("query_limit", "0"), "imit"),
-        ("/indexers/1/save", with("query_limit", "-3"), "imit"),
-        ("/indexers/1/save", with("grab_limit", "many"), "imit"),
-        ("/indexers/1/save", with("limits_unit", "week"), "nit"),
-        ("/indexers/1/save", with("name", "  "), "ame"),
-        ("/indexers/1/save", with("url", "not a url"), "ddress"),
         (
-            "/indexers/1/save",
+            "/settings/indexers/1/save",
+            with("priority", "0"),
+            "riority",
+        ),
+        (
+            "/settings/indexers/1/save",
+            with("priority", "51"),
+            "riority",
+        ),
+        (
+            "/settings/indexers/1/save",
+            with("priority", "high"),
+            "riority",
+        ),
+        (
+            "/settings/indexers/1/save",
+            with("query_limit", "0"),
+            "imit",
+        ),
+        (
+            "/settings/indexers/1/save",
+            with("query_limit", "-3"),
+            "imit",
+        ),
+        (
+            "/settings/indexers/1/save",
+            with("grab_limit", "many"),
+            "imit",
+        ),
+        (
+            "/settings/indexers/1/save",
+            with("limits_unit", "week"),
+            "nit",
+        ),
+        ("/settings/indexers/1/save", with("name", "  "), "ame"),
+        (
+            "/settings/indexers/1/save",
+            with("url", "not a url"),
+            "ddress",
+        ),
+        (
+            "/settings/indexers/1/save",
             with("url", "ftp://x.example/"),
             "ddress",
         ),
-        ("/indexers/1/save", with("api_path", "api"), "path"),
-        ("/indexers/1/save", with("api_path", "/api?x=1"), "path"),
+        ("/settings/indexers/1/save", with("api_path", "api"), "path"),
         (
-            "/indexers/add",
+            "/settings/indexers/1/save",
+            with("api_path", "/api?x=1"),
+            "path",
+        ),
+        (
+            "/settings/indexers/add",
             vec![("name", "X"), ("url", "nonsense"), ("api_key", "k")],
             "ddress",
         ),
         (
-            "/indexers/add",
+            "/settings/indexers/add",
             vec![("name", ""), ("url", "http://x.example"), ("api_key", "k")],
             "ame",
         ),
         (
-            "/indexers/add",
+            "/settings/indexers/add",
             vec![("name", "X"), ("url", "http://x.example"), ("api_key", "")],
             "key",
         ),
-        ("/indexers/add", vec![], "ame"),
+        ("/settings/indexers/add", vec![], "ame"),
     ] {
         let response = act(&fleet, &visit, path, &fields).await;
         assert_eq!(
@@ -1062,18 +1127,18 @@ async fn what_is_wrong_is_said_in_a_sentence_and_nothing_is_written() {
 async fn an_indexer_that_is_not_there_is_not_found() {
     let (fleet, visit) = two("ui-indexers-missing").await;
     for path in [
-        "/indexers/0/test",
-        "/indexers/1000/test",
-        "/indexers/abc/test",
-        "/indexers/1/explode",
-        "/indexers/1",
-        "/indexers/add/1",
+        "/settings/indexers/0/test",
+        "/settings/indexers/1000/test",
+        "/settings/indexers/abc/test",
+        "/settings/indexers/1/explode",
+        "/settings/indexers/1",
+        "/settings/indexers/add/1",
     ] {
         let response = act(&fleet, &visit, path, &[]).await;
         assert_eq!(response.status, 404, "{path}: {}", response.text());
     }
     for path in ["test", "delete", "enable", "disable", "save"] {
-        let path = format!("/indexers/99/{path}");
+        let path = format!("/settings/indexers/99/{path}");
         let response = act(&fleet, &visit, &path, &[]).await;
         assert_eq!(
             (response.status, response.text().as_str()),
@@ -1085,7 +1150,7 @@ async fn an_indexer_that_is_not_there_is_not_found() {
         .stack
         .serve
         .send(
-            &Req::post("/indexers/99/test")
+            &Req::post("/settings/indexers/99/test")
                 .cookie(&visit.session)
                 .header("Origin", &format!("http://{}", fleet.stack.serve.addr))
                 .header("X-CSRF-Token", &visit.token),
@@ -1098,16 +1163,16 @@ async fn an_indexer_that_is_not_there_is_not_found() {
 async fn every_button_needs_the_visitors_token_and_the_same_site() {
     let (fleet, visit) = two("ui-indexers-csrf").await;
     let origin = format!("http://{}", fleet.stack.serve.addr);
-    let other = Visit::another(&fleet.stack, "/indexers").await;
+    let other = Visit::another(&fleet.stack, "/settings/indexers").await;
     let before = config(&fleet);
     let url = fleet.indexer(1).url();
     for path in [
-        "/indexers/add",
-        "/indexers/1/save",
-        "/indexers/1/enable",
-        "/indexers/1/disable",
-        "/indexers/1/delete",
-        "/indexers/1/test",
+        "/settings/indexers/add",
+        "/settings/indexers/1/save",
+        "/settings/indexers/1/enable",
+        "/settings/indexers/1/disable",
+        "/settings/indexers/1/delete",
+        "/settings/indexers/1/test",
     ] {
         let body = [
             ("name", "Evil"),
@@ -1164,7 +1229,7 @@ async fn names_and_errors_that_hold_markup_or_quotes_are_text_and_the_file_stays
         let response = act(
             &fleet,
             &visit,
-            "/indexers/add",
+            "/settings/indexers/add",
             &[
                 ("name", name),
                 ("url", &server.url()),
@@ -1208,7 +1273,7 @@ async fn names_and_errors_that_hold_markup_or_quotes_are_text_and_the_file_stays
         }),
         ..IndexerFaults::default()
     });
-    let response = act(&fleet, &visit, "/indexers/1/test", &[]).await;
+    let response = act(&fleet, &visit, "/settings/indexers/1/test", &[]).await;
     let text = response.text();
     assert!(text.contains(HOSTILE_ESCAPED), "{text}");
     assert!(!text.contains("<img"));
@@ -1224,7 +1289,7 @@ async fn no_page_or_answer_of_the_indexers_shows_any_key() {
         act(
             &fleet,
             &visit,
-            "/indexers/add",
+            "/settings/indexers/add",
             &[
                 ("name", "Delta"),
                 ("url", &server.url()),
@@ -1233,11 +1298,11 @@ async fn no_page_or_answer_of_the_indexers_shows_any_key() {
             ],
         )
         .await,
-        act(&fleet, &visit, "/indexers/3/test", &[]).await,
+        act(&fleet, &visit, "/settings/indexers/3/test", &[]).await,
         act(
             &fleet,
             &visit,
-            "/indexers/1/save",
+            "/settings/indexers/1/save",
             &[
                 ("name", "Fake 1"),
                 ("url", &url),
@@ -1249,8 +1314,8 @@ async fn no_page_or_answer_of_the_indexers_shows_any_key() {
             ],
         )
         .await,
-        act(&fleet, &visit, "/indexers/1/test", &[]).await,
-        act(&fleet, &visit, "/indexers/1/disable", &[]).await,
+        act(&fleet, &visit, "/settings/indexers/1/test", &[]).await,
+        act(&fleet, &visit, "/settings/indexers/1/disable", &[]).await,
     ];
     for answer in &answers {
         seen.push(answer.everything());
@@ -1270,9 +1335,16 @@ async fn no_page_or_answer_of_the_indexers_shows_any_key() {
 #[tokio::test]
 async fn the_indexers_page_is_for_a_session_only() {
     let (fleet, _visit) = two("ui-indexers-signed-out").await;
-    let response = fleet.stack.serve.send(&Req::get("/indexers")).await;
+    let response = fleet
+        .stack
+        .serve
+        .send(&Req::get("/settings/indexers"))
+        .await;
     assert_eq!(response.status, 303);
-    assert_eq!(response.header("location"), Some("/login?next=%2Findexers"));
+    assert_eq!(
+        response.header("location"),
+        Some("/login?next=%2Fsettings%2Findexers")
+    );
 }
 
 fn actions_of(row: &IndexerRow) -> &str {
@@ -1293,7 +1365,7 @@ async fn a_toolbar_over_the_list_adds_and_tests_all_and_a_row_leads_with_edit_an
     assert!(toolbar.contains("id=\"indexer-new\""), "{toolbar}");
     assert!(toolbar.contains("Add an indexer"), "{toolbar}");
     assert!(
-        toolbar.contains("hx-post=\"/indexers/test-all\"")
+        toolbar.contains("hx-post=\"/settings/indexers/test-all\"")
             && toolbar.contains("data-busy=\"Testing…\"")
             && toolbar.contains(">Test all</button>"),
         "{toolbar}"
@@ -1352,7 +1424,7 @@ async fn a_toolbar_over_the_list_adds_and_tests_all_and_a_row_leads_with_edit_an
 #[tokio::test]
 async fn a_delete_says_what_it_deleted_and_a_row_that_is_already_gone_goes_quietly() {
     let (fleet, visit) = two("ui-indexers-delete-words").await;
-    let response = act(&fleet, &visit, "/indexers/1/delete", &[]).await;
+    let response = act(&fleet, &visit, "/settings/indexers/1/delete", &[]).await;
     assert_eq!(response.status, 200, "{}", response.text());
     assert_eq!(response.text(), "");
     let trigger = response.header("hx-trigger").expect("a notice");
@@ -1362,10 +1434,10 @@ async fn a_delete_says_what_it_deleted_and_a_row_that_is_already_gone_goes_quiet
         serde_json::json!({"kind": "ok", "text": "Deleted Fake 1."})
     );
     for path in [
-        "/indexers/1/test",
-        "/indexers/1/delete",
-        "/indexers/1/disable",
-        "/indexers/1/enable",
+        "/settings/indexers/1/test",
+        "/settings/indexers/1/delete",
+        "/settings/indexers/1/disable",
+        "/settings/indexers/1/enable",
     ] {
         let response = act(&fleet, &visit, path, &[]).await;
         assert_eq!(
@@ -1398,7 +1470,7 @@ async fn test_all_asks_every_indexer_that_is_on_and_answers_the_list_with_each_r
         ],
     )
     .await;
-    let response = act(&fleet, &visit, "/indexers/test-all", &[]).await;
+    let response = act(&fleet, &visit, "/settings/indexers/test-all", &[]).await;
     assert_eq!(response.status, 200, "{}", response.text());
     let html = response.text();
     let rows = indexers(&html);
@@ -1441,7 +1513,7 @@ async fn the_refresh_of_the_list_never_tests_an_indexer_that_nobody_has_asked() 
     let refreshed = fleet
         .stack
         .serve
-        .send(&visit.get("/indexers").header("HX-Request", "true"))
+        .send(&visit.get("/settings/indexers").header("HX-Request", "true"))
         .await
         .text();
     assert_eq!(indexers(&refreshed).len(), 2);
@@ -1469,7 +1541,7 @@ async fn an_indexer_is_tested_before_it_is_added_and_a_failure_keeps_the_form_wi
     let server_url = server.url();
     let mut wrong = address_form(&server_url, &key, "Delta");
     wrong[3] = ("api_path", "/nope");
-    let response = act(&fleet, &visit, "/indexers/add", &wrong).await;
+    let response = act(&fleet, &visit, "/settings/indexers/add", &wrong).await;
     assert_eq!(response.status, 200, "{}", response.text());
     assert_eq!(response.header("hx-retarget"), Some("#add-url-result"));
     assert_eq!(response.header("hx-reswap"), Some("innerHTML"));
@@ -1487,7 +1559,7 @@ async fn an_indexer_is_tested_before_it_is_added_and_a_failure_keeps_the_form_wi
     // Add anyway: it is written, and the page tests it when it shows it.
     let mut anyway = wrong.clone();
     anyway.push(("anyway", "1"));
-    let response = act(&fleet, &visit, "/indexers/add", &anyway).await;
+    let response = act(&fleet, &visit, "/settings/indexers/add", &anyway).await;
     assert_eq!(response.status, 200, "{}", response.text());
     let panel = response.text();
     assert_eq!(row(&panel, 3).name, "Delta");
@@ -1508,7 +1580,7 @@ async fn an_indexer_that_answers_is_added_and_its_row_says_so() {
     let response = act(
         &fleet,
         &visit,
-        "/indexers/add",
+        "/settings/indexers/add",
         &address_form(&server.url(), &key, "Delta"),
     )
     .await;
@@ -1538,7 +1610,7 @@ async fn a_private_address_that_is_not_allowed_says_so_in_plain_words_before_any
     let server_url = server.url();
     let mut form = address_form(&server_url, &key, "Delta");
     form.retain(|(name, _)| *name != "allow_private");
-    let response = act(&fleet, &visit, "/indexers/add", &form).await;
+    let response = act(&fleet, &visit, "/settings/indexers/add", &form).await;
     let said = unescape(&response.text());
     assert!(
         said.contains("127.0.0.1 is on your own network. Tick Allow private address to reach it."),
@@ -1558,7 +1630,7 @@ async fn a_name_in_use_and_an_address_and_key_in_use_are_refused_on_every_form()
     let response = act(
         &fleet,
         &visit,
-        "/indexers/add",
+        "/settings/indexers/add",
         &address_form(&url, "other-key", "Fake 1"),
     )
     .await;
@@ -1571,7 +1643,7 @@ async fn a_name_in_use_and_an_address_and_key_in_use_are_refused_on_every_form()
     let response = act(
         &fleet,
         &visit,
-        "/indexers/add",
+        "/settings/indexers/add",
         &address_form(&url, &key, "Another"),
     )
     .await;
@@ -1584,7 +1656,7 @@ async fn a_name_in_use_and_an_address_and_key_in_use_are_refused_on_every_form()
     let response = act(
         &fleet,
         &visit,
-        "/indexers/add",
+        "/settings/indexers/add",
         &[
             ("form", "add-preset"),
             ("preset", "NZBgeek"),
@@ -1597,7 +1669,7 @@ async fn a_name_in_use_and_an_address_and_key_in_use_are_refused_on_every_form()
     let response = act(
         &fleet,
         &visit,
-        "/indexers/add",
+        "/settings/indexers/add",
         &[
             ("form", "add-preset"),
             ("preset", "NZBgeek"),
@@ -1624,12 +1696,14 @@ async fn a_name_in_use_and_an_address_and_key_in_use_are_refused_on_every_form()
         ("allow_private", "on"),
     ];
     assert_eq!(
-        act(&fleet, &visit, "/indexers/1/save", &own).await.status,
+        act(&fleet, &visit, "/settings/indexers/1/save", &own)
+            .await
+            .status,
         200
     );
     let mut taken = own.to_vec();
     taken[0] = ("name", "Fake 2");
-    let response = act(&fleet, &visit, "/indexers/1/save", &taken).await;
+    let response = act(&fleet, &visit, "/settings/indexers/1/save", &taken).await;
     assert_eq!(response.status, 422, "{}", response.text());
     assert!(
         unescape(&response.text()).contains("There is already an indexer called Fake 2."),
@@ -1657,7 +1731,7 @@ async fn a_bad_value_in_the_edit_form_answers_the_row_with_the_form_open_and_the
         ("query_limit", "7"),
         ("limits_unit", "day"),
     ];
-    let response = act(&fleet, &visit, "/indexers/1/save", &bad).await;
+    let response = act(&fleet, &visit, "/settings/indexers/1/save", &bad).await;
     assert_eq!(response.status, 422, "{}", response.text());
     assert_eq!(response.header("x-fragment"), Some("1"));
     let html = response.text();
@@ -1707,19 +1781,19 @@ async fn a_good_save_says_saved_and_one_that_changes_the_address_says_what_the_t
         ("limits_unit", "day"),
         ("allow_private", "on"),
     ];
-    let response = act(&fleet, &visit, "/indexers/1/save", &form).await;
+    let response = act(&fleet, &visit, "/settings/indexers/1/save", &form).await;
     assert_eq!(response.status, 200, "{}", response.text());
     let result = support::markup::field(&row(&response.text(), 1).html, "result");
     assert_eq!(result, "Saved.");
     form[2] = ("api_path", "/nope");
-    let response = act(&fleet, &visit, "/indexers/1/save", &form).await;
+    let response = act(&fleet, &visit, "/settings/indexers/1/save", &form).await;
     let result = unescape(&support::markup::field(
         &row(&response.text(), 1).html,
         "result",
     ));
     assert!(result.starts_with("Saved. Test failed:"), "{result}");
     form[2] = ("api_path", "/api");
-    let response = act(&fleet, &visit, "/indexers/1/save", &form).await;
+    let response = act(&fleet, &visit, "/settings/indexers/1/save", &form).await;
     let result = unescape(&support::markup::field(
         &row(&response.text(), 1).html,
         "result",
@@ -1738,7 +1812,7 @@ async fn test_connection_in_a_form_tries_what_is_typed_and_leaves_the_row_alone(
     let response = act(
         &fleet,
         &visit,
-        "/indexers/1/check",
+        "/settings/indexers/1/check",
         &[
             ("url", url.as_str()),
             ("api_path", "/nope"),
@@ -1767,7 +1841,7 @@ async fn test_connection_in_a_form_tries_what_is_typed_and_leaves_the_row_alone(
     let response = act(
         &fleet,
         &visit,
-        "/indexers/1/check",
+        "/settings/indexers/1/check",
         &[
             ("url", url.as_str()),
             ("api_path", "/api"),
@@ -1808,7 +1882,7 @@ async fn the_forms_that_add_offer_no_default_indexer_and_take_a_priority_and_lim
     let response = act(
         &fleet,
         &visit,
-        "/indexers/add",
+        "/settings/indexers/add",
         &[("form", "add-preset"), ("preset", ""), ("api_key", "k")],
     )
     .await;
@@ -1821,7 +1895,7 @@ async fn the_forms_that_add_offer_no_default_indexer_and_take_a_priority_and_lim
     let response = act(
         &fleet,
         &visit,
-        "/indexers/add",
+        "/settings/indexers/add",
         &[
             ("form", "add-preset"),
             ("preset", "NZBgeek"),

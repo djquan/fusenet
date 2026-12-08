@@ -498,7 +498,7 @@ async fn under_local_bypass_a_foreign_host_and_a_forwarded_request_get_no_page_a
         "/queue",
         "/history",
         "/search",
-        "/indexers",
+        "/settings/indexers",
         "/settings/servers",
         "/system/status",
     ] {

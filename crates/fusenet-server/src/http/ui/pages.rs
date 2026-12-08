@@ -115,6 +115,24 @@ mod tests {
     use super::*;
 
     #[test]
+    fn the_rail_lists_five_sections_and_the_indexers_are_a_page_of_settings() {
+        assert_eq!(
+            Nav::ALL.map(Nav::label).as_slice(),
+            ["Queue", "History", "Search", "Settings", "System"]
+        );
+        assert!(
+            matches!(of("/settings/indexers"), Page::Settings(which) if which.name() == "indexers"),
+            "{:?}",
+            of("/settings/indexers")
+        );
+        assert_eq!(
+            of("/indexers"),
+            Page::NotFound,
+            "the old address is the router's to move"
+        );
+    }
+
+    #[test]
     fn the_queue_is_the_home_page_and_every_entry_of_the_navigation_has_a_page() {
         assert_eq!(of("/"), Page::Queue);
         assert_eq!(of("/queue"), Page::Queue);

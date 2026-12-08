@@ -236,7 +236,7 @@ async fn a_button_that_deletes_asks_in_the_pages_own_dialog_and_no_keeps_what_it
     assert!(stack.find(&job).await.is_none(), "Yes deletes it");
 
     // A button that htmx sends with a question of its own (hx-confirm).
-    browser.goto(&format!("{url}/indexers")).await;
+    browser.goto(&format!("{url}/settings/indexers")).await;
     // The page tests each indexer as it opens and swaps the row with the answer: a click waits
     // for that, or it would land on a row that is about to be replaced.
     browser
@@ -299,7 +299,7 @@ async fn a_button_that_deletes_asks_in_the_pages_own_dialog_and_no_keeps_what_it
     tokio::time::sleep(Duration::from_millis(500)).await;
     assert_eq!(
         browser.eval("location.pathname").await,
-        "/indexers",
+        "/settings/indexers",
         "No leaves the form unsent"
     );
     assert!(
@@ -413,7 +413,7 @@ async fn a_busy_button_is_disabled_with_its_busy_label_while_a_slow_request_runs
     };
     let (fleet, visit, url) = fleet("frame-busy").await;
     browser.sign_in(&url, &visit.session).await;
-    browser.goto(&format!("{url}/indexers")).await;
+    browser.goto(&format!("{url}/settings/indexers")).await;
     for id in [1, 2] {
         browser
             .wait_for(
@@ -476,7 +476,7 @@ async fn a_busy_button_is_disabled_with_its_busy_label_while_a_slow_request_runs
         .eval(
             "(() => { const token = JSON.parse(document.body.getAttribute('hx-headers'))['X-CSRF-Token']; \
              document.querySelector('main').insertAdjacentHTML('beforeend', \
-             '<iframe name=\"sink\" hidden></iframe><form id=\"slow\" method=\"post\" target=\"sink\" action=\"' + document.body.dataset.base + '/indexers/2/test\">' + \
+             '<iframe name=\"sink\" hidden></iframe><form id=\"slow\" method=\"post\" target=\"sink\" action=\"' + document.body.dataset.base + '/settings/indexers/2/test\">' + \
              '<input type=\"hidden\" name=\"csrf\" value=\"' + token + '\"><button id=\"slow-go\" type=\"submit\" data-busy=\"Testing…\">Test it</button></form>'); return true; })()",
         )
         .await;
@@ -580,7 +580,7 @@ async fn a_page_uses_the_width_of_a_wide_screen_and_the_light_tokens_are_readabl
         "/queue",
         "/history",
         "/search",
-        "/indexers",
+        "/settings/indexers",
         "/settings/servers",
         "/system/status",
     ] {

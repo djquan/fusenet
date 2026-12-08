@@ -209,7 +209,7 @@ mod tests {
         );
         assert!(html.contains("value=\"**********\""), "{html}");
         assert!(
-            html.contains("hx-post=\"/fusenet/indexers/3/save\""),
+            html.contains("hx-post=\"/fusenet/settings/indexers/3/save\""),
             "{html}"
         );
         assert!(html.contains("Allow private address") && html.contains("your own network"));
@@ -241,7 +241,7 @@ mod tests {
         fresh.tested = None;
         let html = super::row("", &fresh);
         assert!(
-            html.contains("hx-post=\"/indexers/3/test\" hx-trigger=\"load\""),
+            html.contains("hx-post=\"/settings/indexers/3/test\" hx-trigger=\"load\""),
             "{html}"
         );
     }

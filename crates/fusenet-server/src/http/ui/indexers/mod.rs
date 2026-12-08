@@ -851,36 +851,57 @@ mod tests {
 
     #[test]
     fn each_button_names_one_action_and_one_indexer() {
-        assert_eq!(parse("/indexers/add"), Some(Action::Add));
-        assert_eq!(parse("/indexers/7/save"), Some(Action::Save(id(7))));
-        assert_eq!(parse("/indexers/7/enable"), Some(Action::Enable(id(7))));
-        assert_eq!(parse("/indexers/7/disable"), Some(Action::Disable(id(7))));
-        assert_eq!(parse("/indexers/999/delete"), Some(Action::Delete(id(999))));
-        assert_eq!(parse("/indexers/1/test"), Some(Action::Test(id(1))));
-        assert_eq!(parse("/indexers/test-all"), Some(Action::TestAll));
-        assert_eq!(parse("/indexers/check"), Some(Action::Check(None)));
-        assert_eq!(parse("/indexers/4/check"), Some(Action::Check(Some(id(4)))));
+        assert_eq!(parse("/settings/indexers/add"), Some(Action::Add));
+        assert_eq!(
+            parse("/settings/indexers/7/save"),
+            Some(Action::Save(id(7)))
+        );
+        assert_eq!(
+            parse("/settings/indexers/7/enable"),
+            Some(Action::Enable(id(7)))
+        );
+        assert_eq!(
+            parse("/settings/indexers/7/disable"),
+            Some(Action::Disable(id(7)))
+        );
+        assert_eq!(
+            parse("/settings/indexers/999/delete"),
+            Some(Action::Delete(id(999)))
+        );
+        assert_eq!(
+            parse("/settings/indexers/1/test"),
+            Some(Action::Test(id(1)))
+        );
+        assert_eq!(parse("/settings/indexers/test-all"), Some(Action::TestAll));
+        assert_eq!(parse("/settings/indexers/check"), Some(Action::Check(None)));
+        assert_eq!(
+            parse("/settings/indexers/4/check"),
+            Some(Action::Check(Some(id(4))))
+        );
     }
 
     #[test]
     fn a_path_that_is_no_button_names_none() {
         for path in [
-            "/indexers",
-            "/indexers/",
-            "/indexers/add/",
-            "/indexers/add/1",
-            "/indexers/0/test",
-            "/indexers/1000/test",
-            "/indexers/-1/test",
-            "/indexers/+1/test",
-            "/indexers/007x/test",
-            "/indexers/abc/test",
-            "/indexers/1",
-            "/indexers/1/",
-            "/indexers/1/explode",
-            "/indexers/1/test/now",
-            "/indexers/99999999999/test",
+            "/settings/indexers",
+            "/settings/indexers/",
+            "/settings/indexers/add/",
+            "/settings/indexers/add/1",
+            "/settings/indexers/0/test",
+            "/settings/indexers/1000/test",
+            "/settings/indexers/-1/test",
+            "/settings/indexers/+1/test",
+            "/settings/indexers/007x/test",
+            "/settings/indexers/abc/test",
+            "/settings/indexers/1",
+            "/settings/indexers/1/",
+            "/settings/indexers/1/explode",
+            "/settings/indexers/1/test/now",
+            "/settings/indexers/99999999999/test",
             "/queue/1/test",
+            "/indexers/add",
+            "/indexers/1/test",
+            "/indexers/test-all",
         ] {
             assert_eq!(parse(path), None, "{path}");
         }

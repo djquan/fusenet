@@ -1037,7 +1037,7 @@ async fn a_failing_app_a_failed_job_and_a_server_are_listed_and_the_rail_counts_
         "/queue",
         "/history",
         "/search",
-        "/indexers",
+        "/settings/indexers",
         "/settings/servers",
         "/settings/categories",
         "/settings/downloads",
@@ -1083,13 +1083,17 @@ async fn an_indexer_that_is_held_or_whose_key_is_refused_is_listed_with_a_link_t
     let tested = fleet
         .stack
         .serve
-        .send(&visit.htmx(&fleet.stack, "/indexers/1/test").form(&[]))
+        .send(
+            &visit
+                .htmx(&fleet.stack, "/settings/indexers/1/test")
+                .form(&[]),
+        )
         .await;
     assert_eq!(tested.status, 200);
     let html = system(&fleet.stack, &visit).await;
     let health = section(&html, "health");
     assert!(
-        health.contains("Fake 1: key refused") && health.contains("href=\"/indexers\""),
+        health.contains("Fake 1: key refused") && health.contains("href=\"/settings/indexers\""),
         "{health}"
     );
 }

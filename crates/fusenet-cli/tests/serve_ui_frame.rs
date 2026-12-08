@@ -55,7 +55,15 @@ async fn a_section_root_goes_to_its_first_page_and_a_trailing_slash_is_taken_off
         ("/queue/", 308, "/queue"),
         ("/history/", 308, "/history"),
         ("/search/", 308, "/search"),
-        ("/indexers/", 308, "/indexers"),
+        ("/settings/indexers/", 308, "/settings/indexers"),
+        ("/indexers", 308, "/settings/indexers"),
+        ("/indexers/", 308, "/settings/indexers"),
+        (
+            "/indexers?x=1&y=a%20b",
+            308,
+            "/settings/indexers?x=1&y=a%20b",
+        ),
+        ("/indexers/?x=1", 308, "/settings/indexers?x=1"),
         ("/settings/servers/", 308, "/settings/servers"),
         ("/system/status/", 308, "/system/status"),
         (
@@ -225,7 +233,7 @@ async fn a_visitor_who_is_not_signed_in_is_sent_to_the_login_with_the_page_they_
 
     // A button of htmx names the page it was on, in the header htmx sends.
     let button = |current: Option<&str>| {
-        let request = Req::post("/indexers/3/test")
+        let request = Req::post("/settings/indexers/3/test")
             .header("HX-Request", "true")
             .header("Origin", &here);
         match current {
@@ -530,4 +538,76 @@ async fn the_account_menu_logs_this_browser_out_and_security_alone_logs_every_br
         .await
         .text();
     assert!(security.contains("action=\"/logout/everywhere\""));
+}
+
+#[tokio::test]
+async fn the_indexers_are_a_page_of_settings_and_their_old_address_sends_anyone_there() {
+    let serve = Serve::start("frame-indexers-moved", with_password("")).await;
+    // Where the page went is no secret: a stranger is sent on too, and the login waits there.
+    let response = serve.send(&page("/indexers?x=1")).await;
+    assert!(
+        goes_to(&response, 308, "/settings/indexers?x=1"),
+        "{} {:?}",
+        response.status,
+        response.header("location")
+    );
+    let response = serve.send(&page("/settings/indexers")).await;
+    assert!(goes_to(&response, 303, &login_url("/settings/indexers")));
+
+    let session = sign_in(&serve).await;
+    let here = origin(&serve);
+    // The page's buttons moved with it: an old one is no button, a new one meets the gate.
+    let old = serve
+        .send(
+            &Req::post("/indexers/1/test")
+                .cookie(&session)
+                .header("Origin", &here),
+        )
+        .await;
+    assert_eq!(old.status, 404, "the old address of a button is nothing");
+    let new = serve
+        .send(
+            &Req::post("/settings/indexers/1/test")
+                .cookie(&session)
+                .header("Origin", &here),
+        )
+        .await;
+    assert_eq!(
+        new.status, 403,
+        "the new one is a button, refused for want of a token"
+    );
+    let html = serve
+        .send(&page("/settings/indexers").cookie(&session))
+        .await
+        .text();
+    assert!(
+        html.contains("<title>Indexers - Settings - fusenet</title>"),
+        "{html}"
+    );
+    let tabs = html
+        .split("<nav class=\"tabs\" aria-label=\"Settings pages\">")
+        .nth(1)
+        .and_then(|rest| rest.split("</nav>").next())
+        .unwrap_or_else(|| panic!("no Settings tabs: {html}"));
+    let labels: Vec<&str> = tabs
+        .split("</a>")
+        .filter_map(|link| link.rsplit('>').next())
+        .filter(|label| !label.is_empty())
+        .collect();
+    assert_eq!(
+        labels,
+        [
+            "Servers",
+            "Indexers",
+            "Categories",
+            "Downloads",
+            "Apps",
+            "Security",
+            "Import"
+        ]
+    );
+    assert!(
+        tabs.contains("<a href=\"/settings/indexers\" aria-current=\"page\">Indexers</a>"),
+        "{tabs}"
+    );
 }

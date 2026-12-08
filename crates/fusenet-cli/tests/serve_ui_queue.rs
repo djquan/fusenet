@@ -1649,7 +1649,7 @@ async fn an_empty_instance_says_what_to_do_next_and_a_queue_with_no_server_says_
     let visit = Visit::of(&stack).await;
     let page = stack.serve.send(&visit.get("/queue")).await.text();
     assert!(page.contains("Next steps"), "{page}");
-    for link in ["/indexers", "/settings/apps", "/settings/import"] {
+    for link in ["/settings/indexers", "/settings/apps", "/settings/import"] {
         assert!(page.contains(&format!("href=\"{link}\"")), "{link}: {page}");
     }
     assert!(page.contains("Add a news server"), "{page}");

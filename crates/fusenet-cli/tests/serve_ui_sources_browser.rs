@@ -729,7 +729,9 @@ async fn on_a_phone_an_indexer_with_a_long_error_keeps_its_name_and_address_on_o
     browser
         .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
         .await;
-    browser.goto(&format!("{}/indexers", base(&fleet))).await;
+    browser
+        .goto(&format!("{}/settings/indexers", base(&fleet)))
+        .await;
     browser
         .eval("document.querySelector('#indexer-1 button[data-act=test]').click(); true")
         .await;
@@ -811,7 +813,7 @@ async fn edit_opens_from_the_row_and_the_delete_inside_it_asks_by_name_and_says_
     let (fleet, visit) = fleet("sources-browser-delete").await;
     let url = base(&fleet);
     browser.sign_in(&url, &visit.session).await;
-    browser.goto(&format!("{url}/indexers")).await;
+    browser.goto(&format!("{url}/settings/indexers")).await;
     browser
         .wait_for(
             "[1, 2, 3, 4].every((id) => document.querySelector('#indexer-' + id + ' [data-f=status]')?.textContent === 'Working')",
@@ -893,7 +895,7 @@ async fn test_all_tests_every_indexer_and_says_how_many_work() {
     let (fleet, visit) = fleet("sources-browser-test-all").await;
     let url = base(&fleet);
     browser.sign_in(&url, &visit.session).await;
-    browser.goto(&format!("{url}/indexers")).await;
+    browser.goto(&format!("{url}/settings/indexers")).await;
     browser
         .wait_for(
             "[1, 2, 3, 4].every((id) => document.querySelector('#indexer-' + id + ' [data-f=status]')?.textContent === 'Working')",
@@ -925,7 +927,7 @@ async fn a_refused_edit_marks_its_field_and_a_failed_add_offers_add_anyway_in_a_
     let (fleet, visit) = fleet("sources-browser-forms").await;
     let url = base(&fleet);
     browser.sign_in(&url, &visit.session).await;
-    browser.goto(&format!("{url}/indexers")).await;
+    browser.goto(&format!("{url}/settings/indexers")).await;
     browser
         .wait_for(
             "[1, 2, 3, 4].every((id) => document.querySelector('#indexer-' + id + ' [data-f=status]')?.textContent === 'Working')",
@@ -1081,7 +1083,7 @@ async fn the_search_and_indexers_pages_are_photographed_for_a_person_to_look_at(
         .await;
     photograph(&browser, "search-note", 900).await;
 
-    browser.goto(&format!("{url}/indexers")).await;
+    browser.goto(&format!("{url}/settings/indexers")).await;
     browser
         .wait_for(
             "document.querySelector('#indexer-3 [data-f=status]')?.textContent === 'Paused'",

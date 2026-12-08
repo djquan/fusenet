@@ -574,7 +574,11 @@ async fn on_a_phone_the_lists_and_their_open_forms_fit_the_screen() {
     browser
         .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
         .await;
-    for path in ["/settings/servers", "/settings/categories", "/indexers"] {
+    for path in [
+        "/settings/servers",
+        "/settings/categories",
+        "/settings/indexers",
+    ] {
         browser.goto(&format!("{url}{path}")).await;
         let closed = browser
             .eval("document.documentElement.scrollWidth <= window.innerWidth + 1")
@@ -626,7 +630,7 @@ async fn the_forms_that_add_an_indexer_wait_for_their_button_and_a_refusal_keeps
     let visit = Visit::of(&fleet.stack).await;
     let url = base(&fleet.stack);
     browser.sign_in(&url, &visit.session).await;
-    browser.goto(&format!("{url}/indexers")).await;
+    browser.goto(&format!("{url}/settings/indexers")).await;
     for field in [
         "#add-url [name=name]",
         "#preset",

@@ -20,7 +20,7 @@ const PAGES: [(&str, &str); 7] = [
     ("/queue", "Queue"),
     ("/history", "History"),
     ("/search", "Search"),
-    ("/indexers", "Indexers"),
+    ("/settings/indexers", "Settings"),
     ("/settings/servers", "Settings"),
     ("/system/status", "System"),
 ];
@@ -296,7 +296,6 @@ async fn each_page_has_the_navigation_and_marks_its_own_entry() {
         ("/queue", "Queue"),
         ("/history", "History"),
         ("/search", "Search"),
-        ("/indexers", "Indexers"),
         ("/settings/servers", "Settings"),
         ("/system/status", "System"),
     ];

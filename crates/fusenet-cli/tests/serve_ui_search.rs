@@ -1062,7 +1062,7 @@ async fn a_search_with_no_match_does_not_blame_the_indexers_that_failed_unless_a
         "{lines:?}"
     );
     assert!(
-        html.contains("href=\"/indexers#indexer-5\""),
+        html.contains("href=\"/settings/indexers#indexer-5\""),
         "each line links to its indexer on the Indexers page: {html}"
     );
     assert_eq!(
@@ -1128,7 +1128,7 @@ async fn the_indexer_filter_says_which_indexers_are_off_paused_or_refused_and_a_
         said(&html, "empty"),
         "Fake 2 is turned off. Turn it on on the Indexers page."
     );
-    assert!(html.contains("href=\"/indexers\""), "{html}");
+    assert!(html.contains("href=\"/settings/indexers\""), "{html}");
     assert_eq!(
         fleet.searches(2).len(),
         0,
@@ -1148,7 +1148,7 @@ async fn with_no_indexer_turned_on_the_page_says_so_and_the_form_is_off() {
             "No indexer yet. Add an indexer",
             "{html}"
         );
-        assert!(html.contains("href=\"/indexers\""), "{html}");
+        assert!(html.contains("href=\"/settings/indexers\""), "{html}");
         assert!(
             has_word(tag_with(&html, "class=\"search-set\""), "disabled"),
             "the form cannot be used: {html}"

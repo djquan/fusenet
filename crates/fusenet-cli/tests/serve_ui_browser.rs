@@ -114,7 +114,7 @@ async fn every_page_loads_with_no_csp_violation_and_no_script_error_in_light_and
             ("/queue", "Queue"),
             ("/history", "History"),
             ("/search", "Search"),
-            ("/indexers", "Indexers"),
+            ("/settings/indexers", "Settings"),
             ("/settings/servers", "Settings"),
             ("/system/status", "System"),
             ("/settings/nothing", "Not found"),
@@ -135,7 +135,7 @@ async fn every_page_loads_with_no_csp_violation_and_no_script_error_in_light_and
                 seen["shell"], "grid",
                 "{path}: the stylesheet applies: {seen}"
             );
-            assert_eq!(seen["nav"], 6, "{path}");
+            assert_eq!(seen["nav"], 5, "{path}");
             if heading == "Queue" {
                 // The empty-queue sentence is for an empty queue: it shows when the list has no row
                 // and not when it has some.
@@ -1816,7 +1816,7 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
     let status =
         |id: u16| format!("document.querySelector('#indexer-{id} [data-f=status]')?.textContent");
 
-    browser.goto(&format!("{url}/indexers")).await;
+    browser.goto(&format!("{url}/settings/indexers")).await;
     for id in [1, 2] {
         browser
             .wait_for(&format!("{} === 'Working'", status(id)), 20)
@@ -1976,7 +1976,7 @@ async fn an_indexer_that_answers_not_found_is_asked_once_by_the_open_indexers_pa
     let visit = Visit::of(&fleet.stack).await;
     let url = base(&fleet.stack);
     browser.sign_in(&url, &visit.session).await;
-    browser.goto(&format!("{url}/indexers")).await;
+    browser.goto(&format!("{url}/settings/indexers")).await;
     browser
         .wait_for(
             "document.querySelector('#indexer-1')?.textContent.includes('Test failed')",

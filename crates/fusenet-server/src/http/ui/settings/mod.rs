@@ -408,7 +408,19 @@ mod tests {
     fn the_tabs_name_every_sub_page_and_mark_the_current_one() {
         let row = tabs("/base", "settings", &SETTINGS, "security");
         assert_eq!(row.len(), SETTINGS.len());
-        assert_eq!(row[0].label, "Servers");
+        let labels: Vec<&str> = row.iter().map(|tab| tab.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Servers",
+                "Indexers",
+                "Categories",
+                "Downloads",
+                "Apps",
+                "Security",
+                "Import"
+            ]
+        );
         assert_eq!(row[0].href, "/base/settings/servers");
         let current: Vec<&str> = row
             .iter()
