@@ -409,6 +409,12 @@
     };
     type.addEventListener('change', () => followType(true));
     followType(false);
+    // On a phone the filters are behind a disclosure; on a desktop they are all there.
+    const filters = searchForm.querySelector('details.search-filters');
+    const phone = matchMedia('(max-width: 47.5rem)');
+    const fit = () => { filters.open = !phone.matches; };
+    phone.addEventListener('change', fit);
+    fit();
     searchForm.addEventListener('submit', () => {
       const one = indexer.value ? indexer.selectedOptions[0].textContent.replace(/ \([^)]*\)$/, '') : '';
       const count = Number(searchForm.dataset.indexers);

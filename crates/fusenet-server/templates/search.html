@@ -12,6 +12,8 @@
 </div>
 {% if !form.sort.is_empty() %}<input type="hidden" name="sort" value="{{ form.sort }}"><input type="hidden" name="order" value="{{ form.order }}">
 {% endif %}
+<details class="search-filters" open>
+<summary>Filters{% if !form.set.is_empty() %}: {{ form.set }}{% endif %}</summary>
 <div class="search-options">
 <div class="field"><label for="search-type">Type</label>
 <select id="search-type" name="type">{% for kind in form.kinds %}<option value="{{ kind.value }}"{% if kind.selected %} selected{% endif %}>{{ kind.label }}</option>{% endfor %}</select></div>
@@ -24,6 +26,7 @@
 <div class="field"><label for="search-indexer">Indexer</label>
 <select id="search-indexer" name="indexer">{% for choice in form.indexers %}<option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}</select></div>
 </div>
+</details>
 </fieldset>
 </form>
 {% if let Some(closed) = form.closed %}<p class="empty" data-f="closed">{{ closed.before }}<a href="{{ chrome.base }}/indexers">{{ closed.link }}</a>{{ closed.after }}</p>
@@ -54,12 +57,12 @@
 {% for row in found.rows %}<tr class="release" id="release-{{ row.id }}">
 <td class="col-title"><span class="result-title" data-f="title">{{ row.title }}</span>{% if let Some(url) = row.info %}<a class="result-info" href="{{ url }}" rel="noreferrer noopener" target="_blank">Page</a>{% endif %}
 {% if !row.copies.is_empty() %}{% call s::sources(chrome.base, row) %}{% endcall %}{% endif %}</td>
-<td class="col-indexer" data-label="Indexer"><span data-f="indexer">{{ row.indexer }}</span></td>
+<td class="col-indexer" data-label="Indexer" title="{{ row.indexer }}"><span data-f="indexer">{{ row.indexer }}</span></td>
 <td class="col-age" data-label="Age"><span data-f="age">{{ row.age }}</span></td>
 <td class="col-size" data-label="Size"><span data-f="size">{{ row.size }}</span></td>
 <td class="col-grabs" data-label="Grabs"><span data-f="grabs">{{ row.grabs }}</span></td>
-<td class="col-category" data-label="Category"><span data-f="category">{{ row.category }}</span></td>
-<td class="col-lands" data-label="Goes in"><b data-f="lands">{{ row.lands }}</b></td>
+<td class="col-category" data-label="Category" title="{{ row.category }}"><span data-f="category">{{ row.category }}</span></td>
+<td class="col-lands" data-label="Goes in" title="{{ row.lands }}"><b data-f="lands">{{ row.lands }}</b></td>
 <td class="col-state">{% call s::state(chrome.base, row.id, row.others, row.mark) %}{% endcall %}</td>
 </tr>
 {% endfor %}</tbody>

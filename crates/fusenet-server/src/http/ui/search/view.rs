@@ -254,6 +254,8 @@ pub struct FormView {
     pub asks: usize,
     /// Why the form cannot be used: no indexer is turned on.
     pub closed: Option<Sentence>,
+    /// What is set besides the text, for the summary of the filters on a phone: `TV · S1E3 · tv`.
+    pub set: String,
 }
 
 #[derive(Template)]
@@ -362,6 +364,7 @@ mod tests {
             autofocus: false,
             asks: 2,
             closed: None,
+            set: String::new(),
         };
         crate::http::pages::render(&Page {
             chrome: &chrome(),

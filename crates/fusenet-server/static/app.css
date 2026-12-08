@@ -636,6 +636,10 @@ textarea:focus-visible {
   padding-left: 1.2rem;
 }
 
+.search-filters > summary {
+  display: none;
+}
+
 .search-main {
   display: flex;
   gap: 0.5rem;
@@ -722,10 +726,6 @@ textarea:focus-visible {
 /* The results: one table that takes the page's width. The title is the column that gives, the
    rest are as wide as what they hold. A release's other sources open under its title. */
 
-.page:has(.releases) {
-  max-width: 100rem;
-}
-
 .releases {
   width: 100%;
   border-collapse: collapse;
@@ -787,8 +787,16 @@ textarea:focus-visible {
 .releases .col-indexer,
 .releases .col-category,
 .releases .col-lands {
+  white-space: nowrap;
+}
+
+.releases .col-indexer > [data-f],
+.releases .col-category > [data-f],
+.releases .col-lands > [data-f] {
+  display: block;
   max-width: 11rem;
-  overflow-wrap: anywhere;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .releases > tbody > tr > .col-indexer,
@@ -812,7 +820,7 @@ textarea:focus-visible {
 
 .result-title {
   font-weight: 600;
-  overflow-wrap: anywhere;
+  overflow-wrap: break-word;
 }
 
 .result-info {
@@ -1112,6 +1120,36 @@ a.chip:hover {
     font-size: 1rem;
   }
 
+  .search-filters {
+    margin-top: 0.6rem;
+  }
+
+  .search-filters > summary {
+    display: list-item;
+    padding: 0.4rem 0;
+    color: var(--ink-soft);
+    cursor: pointer;
+  }
+
+  .releases .col-indexer,
+  .releases .col-category,
+  .releases .col-lands {
+    white-space: normal;
+  }
+
+  .releases .col-indexer > [data-f],
+  .releases .col-category > [data-f],
+  .releases .col-lands > [data-f] {
+    display: inline;
+    max-width: none;
+    overflow: visible;
+    overflow-wrap: break-word;
+  }
+
+  .release:has(.result-sources) .col-indexer {
+    display: none;
+  }
+
   .search-options .field {
     flex: 1 1 9rem;
   }
@@ -1204,6 +1242,7 @@ a.chip:hover {
     grid-template-columns: minmax(0, 1fr) auto;
     grid-template-areas:
       "id health"
+      "error error"
       "limits limits"
       "actions actions";
   }
@@ -1213,9 +1252,17 @@ a.chip:hover {
   }
 
   .indexer-health {
+    display: contents;
+  }
+
+  .indexer-health .chip {
     grid-area: health;
-    align-items: flex-end;
-    text-align: right;
+    justify-self: end;
+  }
+
+  .indexer-error {
+    grid-area: error;
+    display: block;
   }
 
   .indexer-limits {

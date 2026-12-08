@@ -229,7 +229,9 @@ fn form_view(
             typed.order.dir.value().to_owned(),
         )
     };
+    let set = filters_set(&typed, kind, settings);
     FormView {
+        set,
         text: typed.text,
         sort,
         order,
@@ -250,6 +252,30 @@ fn form_view(
             .filter(|indexer| indexer.enabled)
             .count(),
     }
+}
+
+/// What is picked besides the words, as the summary of the filters says it: `TV · S1E3 · tv`.
+fn filters_set(typed: &Typed, kind: Kind, settings: &Settings) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if kind != Kind::Any {
+        parts.push(kind.label().to_owned());
+    }
+    match (typed.season.is_empty(), typed.episode.is_empty()) {
+        (false, false) => parts.push(format!("S{}E{}", typed.season, typed.episode)),
+        (false, true) => parts.push(format!("S{}", typed.season)),
+        _ => {}
+    }
+    if !typed.category.is_empty() {
+        parts.push(typed.category.clone());
+    }
+    if let Some(indexer) = settings
+        .indexers
+        .iter()
+        .find(|indexer| indexer.id.get().to_string() == typed.indexer)
+    {
+        parts.push(indexer.name.clone());
+    }
+    parts.join(" · ")
 }
 
 /// The choices of the category a grab goes in: the release's own pick, which is the default,
