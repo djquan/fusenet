@@ -2752,14 +2752,16 @@ fn unescaped(text: &str) -> String {
         .replace("&#39;", "'")
 }
 
+/// What the CLI's dry run said, and the copy of the config it ran on.
+struct DryRun {
+    would: Vec<(String, String)>,
+    not: Vec<(String, String)>,
+    config: PathBuf,
+}
+
 /// The lines `fusenet import <what> <source> --dry-run` prints under its two headings, run on a
 /// copy of the server's own config, which it cannot reach.
-fn cli_dry_run(
-    stack: &Stack,
-    what: &str,
-    source: &str,
-    replace: bool,
-) -> (Vec<(String, String)>, Vec<(String, String)>, PathBuf) {
+fn cli_dry_run(stack: &Stack, what: &str, source: &str, replace: bool) -> DryRun {
     let copy = stack.serve.scratch.root.join("cli-copy");
     std::fs::create_dir_all(&copy).unwrap();
     let text = std::fs::read_to_string(&stack.serve.config)
@@ -2799,7 +2801,7 @@ fn cli_dry_run(
             into.push((kind.trim().to_owned(), name.to_owned()));
         }
     }
-    (would, not, config)
+    DryRun { would, not, config }
 }
 
 fn sorted(mut lines: Vec<(String, String)>) -> Vec<(String, String)> {
@@ -2827,7 +2829,7 @@ async fn the_import_page_has_the_upload_form_and_its_tab_and_no_stub() {
 async fn a_sabnzbd_ini_shows_the_lists_the_cli_dry_run_prints_and_writes_nothing() {
     let (stack, visit) = signed_in("import-ini-preview", false, "").await;
     let before = config(&stack);
-    let (would, not, _) = cli_dry_run(&stack, "sabnzbd", INI, false);
+    let DryRun { would, not, .. } = cli_dry_run(&stack, "sabnzbd", INI, false);
     assert!(!would.is_empty() && !not.is_empty());
 
     let answer = upload(&stack, &visit, "sabnzbd.ini", &fixture(INI)).await;
@@ -2865,7 +2867,7 @@ async fn a_sabnzbd_ini_shows_the_lists_the_cli_dry_run_prints_and_writes_nothing
 async fn import_writes_the_config_the_cli_writes_and_removes_the_upload_and_a_second_use_is_refused()
  {
     let (stack, visit) = signed_in("import-ini-apply", false, "").await;
-    let (_, _, copy) = cli_dry_run(&stack, "sabnzbd", INI, false);
+    let copy = cli_dry_run(&stack, "sabnzbd", INI, false).config;
     let html = upload(&stack, &visit, "sabnzbd.ini", &fixture(INI))
         .await
         .text();
@@ -2940,7 +2942,7 @@ async fn import_writes_the_config_the_cli_writes_and_removes_the_upload_and_a_se
 #[tokio::test(flavor = "multi_thread")]
 async fn a_prowlarr_backup_zip_imports_through_the_page_and_leaves_nothing_behind() {
     let (stack, visit) = signed_in("import-zip", false, "").await;
-    let (would, not, _) = cli_dry_run(&stack, "prowlarr", BACKUP, false);
+    let DryRun { would, not, .. } = cli_dry_run(&stack, "prowlarr", BACKUP, false);
     let answer = upload(&stack, &visit, "backup.zip", &fixture(BACKUP)).await;
     assert_eq!(answer.status, 200, "{}", answer.text());
     let html = answer.text();
@@ -2993,7 +2995,7 @@ async fn replace_what_differs_lists_the_replaced_and_changing_the_password_keeps
         .await
         .text();
     let token = token_of(&html);
-    let (_, not, _) = cli_dry_run(&stack, "sabnzbd", INI, false);
+    let not = cli_dry_run(&stack, "sabnzbd", INI, false).not;
     assert!(
         listed(&html, "Not imported")
             .iter()
@@ -3198,7 +3200,7 @@ async fn cancel_removes_the_upload_and_every_post_needs_the_token_and_the_site()
     }
     assert_eq!(
         staged(&stack),
-        [token.clone()],
+        std::slice::from_ref(&token),
         "nothing was read or removed"
     );
 

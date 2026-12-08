@@ -21,10 +21,7 @@ use fusenet_config::{
 use crate::support::Scratch;
 use crate::support::serve::{Opts, Req, Serve, fusenet};
 
-#[path = "support/stored_zip.rs"]
-mod stored_zip;
-
-use stored_zip::{Entry, stored_zip};
+use crate::support::stored_zip::{Entry, stored_zip};
 
 fn fixtures() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/import")
