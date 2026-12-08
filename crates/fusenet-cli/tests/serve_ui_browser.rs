@@ -1883,6 +1883,9 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
         "0",
         "the form keeps what was typed"
     );
+    // The answer replaced the row: its form is sent by htmx once htmx has taken it up, and a
+    // form sent before that would post by itself, with no token in the answer to carry.
+    wait_ready(&browser, "#indexer-3 form.indexer-edit").await;
     browser
         .eval("(() => { const f = document.querySelector('#indexer-3 form.indexer-edit'); f.querySelector('[name=priority]').value = '7'; f.querySelector('[name=name]').value = 'Delta 7'; f.requestSubmit(); return true; })()")
         .await;
