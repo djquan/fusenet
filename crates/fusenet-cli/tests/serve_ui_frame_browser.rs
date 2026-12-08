@@ -536,9 +536,9 @@ async fn a_page_uses_the_width_of_a_wide_screen_and_the_light_tokens_are_readabl
     photograph(&browser, "wide", 2000, 1000).await;
 
     // Prose keeps a readable line.
-    browser.goto(&format!("{url}/settings/servers")).await;
+    browser.goto(&format!("{url}/system/status")).await;
     let lede = browser
-        .eval("Math.round(document.querySelector('.lede').getBoundingClientRect().width)")
+        .eval("Math.round(document.querySelector('p.hint').getBoundingClientRect().width)")
         .await;
     assert!(
         lede.as_f64().unwrap() < 1000.0,
