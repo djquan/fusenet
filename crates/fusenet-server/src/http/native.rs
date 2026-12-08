@@ -20,10 +20,14 @@ pub async fn handle(mut ctx: Ctx) -> Response<Body> {
         }
         entry = ctx.entry().await;
         if !entry.is_somebody() {
-            ctx.app.refused(
-                ctx.client.ip,
-                "a /native/v1 request without a key or a session was refused",
-            );
+            // The page's script asks with its own cookie when its stream stops, to tell a session
+            // that ended from a server that is down: that is the user's browser, not a stranger.
+            if !ctx.carries_a_session_cookie() {
+                ctx.app.refused(
+                    ctx.client.ip,
+                    "a /native/v1 request without a key or a session was refused",
+                );
+            }
             return reply::json(StatusCode::UNAUTHORIZED, &json!({"error": "unauthorized"}));
         }
         if ctx.is_post()
