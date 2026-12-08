@@ -1051,6 +1051,31 @@ async fn the_log_page_filters_its_lines_by_level_and_by_text_and_refresh_reads_t
     let everything = shown_log_lines(&browser).await;
     assert!(everything.len() >= 4, "{everything:?}");
     let total = everything.len();
+
+    // The filters live in the address, so a reload keeps them.
+    browser
+        .eval("const s = document.getElementById('log-level'); s.value = 'warn'; s.dispatchEvent(new Event('change')); true")
+        .await;
+    assert_eq!(browser.eval("location.search").await, "?level=warn");
+    browser.goto(&format!("{url}/system/log?level=warn&find=beta")).await;
+    browser
+        .wait_for("document.getElementById('log-tools')?.hidden === false", 10)
+        .await;
+    assert_eq!(
+        browser.eval("document.getElementById('log-level').value").await,
+        "warn"
+    );
+    assert_eq!(
+        browser.eval("document.getElementById('log-find').value").await,
+        "beta"
+    );
+    let kept = shown_log_lines(&browser).await;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(kept[0].contains("beta two"), "{kept:?}");
+    browser.goto(&format!("{url}/system/log")).await;
+    browser
+        .wait_for("document.getElementById('log-tools')?.hidden === false", 10)
+        .await;
     let count = browser
         .eval("document.getElementById('log-count').textContent")
         .await;

@@ -399,6 +399,15 @@ mod tests {
     }
 
     #[test]
+    fn a_folder_with_no_nzb_is_an_unknown_job() {
+        let work = std::env::temp_dir().join(format!("fusenet-orphans-name-{}", std::process::id()));
+        let one = id(7);
+        fs::create_dir_all(work.join(one.to_string())).unwrap();
+        assert_eq!(describe(&work, one).name, "Unknown job");
+        fs::remove_dir_all(&work).unwrap();
+    }
+
+    #[test]
     fn a_folder_is_measured_by_what_it_takes_and_a_link_is_not_followed() {
         let root = std::env::temp_dir().join(format!("fusenet-orphans-{}", std::process::id()));
         let inner = root.join("partial");
