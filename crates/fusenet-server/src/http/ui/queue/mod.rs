@@ -19,6 +19,9 @@ pub mod view;
 use axum::body::Body;
 use axum::http::{HeaderMap, Response, StatusCode};
 
+use fusenet::nzb::ParseError;
+
+use super::notice::{Kind, with_notice};
 use super::{Chrome, Visit};
 use crate::add::{AddError, IntakeError, Wanted};
 use crate::dispatch::{DispatchError, Files};
@@ -202,7 +205,7 @@ pub async fn run(
                 Err(error) => failed(&error),
             }
         }
-        Action::Add => add(visit, field(fields, "url"), field(fields, "cat")).await,
+        Action::Add => add(visit, fields).await,
         Action::Upload => upload(visit, incoming).await,
         Action::Job(id, job) => {
             let done = match job {
@@ -237,11 +240,42 @@ pub async fn run(
     }
 }
 
-/// The form's link: added as a job that fetches it, in the category the form's picker named, or
-/// with the category and priority the settings give a job with no say of its own. The row
-/// arrives by the stream.
-async fn add(visit: &Visit, link: &str, category: &str) -> Response<Body> {
-    let link = link.trim();
+/// What the add forms say about the job: the category, and the priority, the password and the name
+/// when they are filled in. A priority is one of SABnzbd's numbers for Force, High, Normal and Low;
+/// anything else is a sentence and no job.
+fn wanted(
+    category: &str,
+    priority: &str,
+    password: &str,
+    name: &str,
+) -> Result<Wanted, Response<Body>> {
+    let priority = match priority.trim() {
+        "" => None,
+        number => match number.parse::<i64>() {
+            Ok(number @ -1..=2) => Some(number),
+            _ => {
+                return Err(reply::text(
+                    StatusCode::BAD_REQUEST,
+                    "The priority is Force, High, Normal or Low.",
+                ));
+            }
+        },
+    };
+    let filled = |text: &str| (!text.trim().is_empty()).then(|| text.trim().to_owned());
+    Ok(Wanted {
+        cat: (!category.is_empty()).then(|| category.to_owned()),
+        priority,
+        password: filled(password),
+        nzbname: filled(name),
+        ..Wanted::default()
+    })
+}
+
+/// The form's link: added as a job that fetches it, in the category the form's picker named and
+/// with the priority, password and name of its options. The answer is a notice; the row arrives by
+/// the stream.
+async fn add(visit: &Visit, fields: &[(String, String)]) -> Response<Body> {
+    let link = field(fields, "url").trim();
     let lower = link.to_ascii_lowercase();
     if !(lower.starts_with("http://") || lower.starts_with("https://"))
         || link.contains(char::is_whitespace)
@@ -251,9 +285,14 @@ async fn add(visit: &Visit, link: &str, category: &str) -> Response<Body> {
             "That is not a link to an NZB. It must start with http:// or https://.",
         );
     }
-    let wanted = Wanted {
-        cat: (!category.is_empty()).then(|| category.to_owned()),
-        ..Wanted::default()
+    let wanted = match wanted(
+        field(fields, "cat"),
+        field(fields, "priority"),
+        field(fields, "password"),
+        field(fields, "nzbname"),
+    ) {
+        Ok(wanted) => wanted,
+        Err(refusal) => return refusal,
     };
     match visit
         .app
@@ -261,26 +300,41 @@ async fn add(visit: &Visit, link: &str, category: &str) -> Response<Body> {
         .url(&visit.snap, link, &wanted, Credential::Full)
         .await
     {
-        Ok(_) if visit.htmx => reply::html(
-            StatusCode::OK,
-            render(&view::Added {
-                message: "Added. The job appears in the queue in a moment.",
-            }),
+        Ok(_) if visit.htmx => with_notice(
+            reply::html(StatusCode::OK, String::new()),
+            Kind::Ok,
+            "Link added to the queue.",
         ),
         Ok(_) => back(visit),
         Err(error) => failed(&error),
     }
 }
 
-/// `IntakeError`'s sentence, which starts in lower case, as the first of the line the script
-/// shows.
-fn sentence(error: &IntakeError) -> String {
-    let text = error.to_string();
-    let mut chars = text.chars();
-    chars
-        .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or(text)
+/// What an NZB that was refused means to the person who chose the file, in words that name it. The
+/// parser's own are for the log.
+fn plain_intake(name: &str, error: &IntakeError) -> String {
+    match error {
+        IntakeError::Gzip(_) => format!("{name} is not a valid gzip file."),
+        IntakeError::Read(_) => format!("{name} could not be read."),
+        IntakeError::TooLarge => {
+            format!(
+                "{name} is over {} MiB once unzipped.",
+                crate::add::NZB_CAP >> 20
+            )
+        }
+        IntakeError::NotNzb(ParseError::NoFiles) => format!("{name} lists no files to download."),
+        IntakeError::NotNzb(ParseError::Xml { position: 0, message })
+            if message == "no root element" =>
+        {
+            format!("{name} is empty.")
+        }
+        IntakeError::NotNzb(ParseError::Xml { message, .. })
+            if message == "unexpected end of document" =>
+        {
+            format!("{name} is damaged (it ends too early).")
+        }
+        IntakeError::NotNzb(_) => format!("{name} is not an NZB file."),
+    }
 }
 
 /// The file the page's script sends, one to a request: its name in `name`, the category it was
@@ -305,7 +359,7 @@ async fn upload(visit: &Visit, incoming: Incoming) -> Response<Body> {
         Err(Refusal::TooLarge) => {
             return reply::message(
                 StatusCode::PAYLOAD_TOO_LARGE,
-                format!("That file is over {} MiB.", UPLOAD_CAP >> 20),
+                format!("{name} is over {} MiB.", UPLOAD_CAP >> 20),
             );
         }
         Err(Refusal::Store(error)) => return failed(&error),
@@ -314,13 +368,15 @@ async fn upload(visit: &Visit, incoming: Incoming) -> Response<Body> {
             return reply::message(StatusCode::BAD_REQUEST, "The file did not arrive whole.");
         }
     };
-    let wanted = Wanted {
-        cat: visit
-            .params
-            .get("cat")
-            .filter(|cat| !cat.is_empty())
-            .map(str::to_owned),
-        ..Wanted::default()
+    let param = |key: &str| visit.params.get(key).unwrap_or_default();
+    let wanted = match wanted(
+        param("cat"),
+        param("priority"),
+        param("password"),
+        param("nzbname"),
+    ) {
+        Ok(wanted) => wanted,
+        Err(refusal) => return refusal,
     };
     match visit
         .app
@@ -329,19 +385,17 @@ async fn upload(visit: &Visit, incoming: Incoming) -> Response<Body> {
         .await
     {
         Ok(_) => reply::message(StatusCode::OK, "Added"),
-        Err(AddError::Invalid(IntakeError::TooLarge)) => reply::message(
+        Err(AddError::Invalid(error @ IntakeError::TooLarge)) => reply::message(
             StatusCode::PAYLOAD_TOO_LARGE,
-            format!(
-                "The NZB is over {} MiB once unzipped.",
-                crate::add::NZB_CAP >> 20
-            ),
+            plain_intake(name, &error),
         ),
-        Err(AddError::Invalid(error)) => {
-            reply::message(StatusCode::UNPROCESSABLE_ENTITY, sentence(&error))
-        }
+        Err(AddError::Invalid(error)) => reply::message(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            plain_intake(name, &error),
+        ),
         Err(AddError::Duplicate) => reply::message(
             StatusCode::CONFLICT,
-            "A duplicate of a job that completed, so it was not added.",
+            format!("{name} is a duplicate of a job that completed, so it was not added."),
         ),
         Err(AddError::Store(error)) => failed(&error),
     }

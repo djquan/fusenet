@@ -80,7 +80,11 @@ async fn the_page_offers_add_nzb_first_and_a_link_only_behind_a_disclosure() {
         html.contains(&format!("data-max=\"{CAP}\"")),
         "the page knows the cap"
     );
-    assert!(html.contains("id=\"upload-answers\""), "{html}");
+    assert!(html.contains("id=\"upload-problems\""), "{html}");
+    assert!(
+        !html.contains("add-result"),
+        "one place says what happened, the notice: {html}"
+    );
     assert!(html.contains("id=\"drop-hint\""), "a drop state to show");
 
     let details = html
@@ -120,7 +124,7 @@ async fn the_category_select_asks_for_no_category_first_then_each_category_but_t
     let end = html[at..].find("</select>").unwrap() + at;
     let options: Vec<&str> = html[at..end].split("<option value=").skip(1).collect();
     assert!(
-        options[0].starts_with("\"\">Category: automatic"),
+        options[0].starts_with("\"\">Category: Automatic"),
         "{options:?}"
     );
     assert!(
@@ -349,10 +353,18 @@ async fn a_hostile_file_name_is_a_name_and_never_a_path_or_markup() {
     assert_eq!(markup.status, 200, "{}", markup.text());
     assert_eq!(path.status, 200, "{}", path.text());
     assert_eq!(refused.status, 422);
+    assert_eq!(
+        refused.text(),
+        format!("{HOSTILE}.txt is not an NZB file."),
+        "the answer names the file, as plain text the page shows with textContent"
+    );
     assert!(
-        !refused.text().contains("onerror"),
-        "an answer does not repeat the name: {}",
-        refused.text()
+        refused
+            .header("content-type")
+            .unwrap()
+            .starts_with("text/plain"),
+        "{:?}",
+        refused.headers
     );
     let all = slots(&stack).await;
     assert_eq!(all.len(), 2);

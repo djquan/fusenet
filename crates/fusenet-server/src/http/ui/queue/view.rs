@@ -52,12 +52,6 @@ struct Edit<'a> {
     append: Vec<&'a Row>,
 }
 
-#[derive(Template)]
-#[template(path = "queue_added.html")]
-pub struct Added<'a> {
-    pub message: &'a str,
-}
-
 /// A piece of a page, with no whitespace around it, so that it can be swapped in or sent as the
 /// data of an event as it is.
 fn text(page: &impl Template) -> String {

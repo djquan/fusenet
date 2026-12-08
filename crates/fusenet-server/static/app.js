@@ -54,6 +54,10 @@
     const { elt, successful } = event.detail;
     if (!successful || elt.id !== 'add-form') return;
     elt.reset();
+    for (const input of ['add-password', 'add-name']) {
+      const field = document.getElementById(input);
+      if (field) field.value = '';
+    }
     elt.closest('details')?.removeAttribute('open');
   });
 
@@ -259,39 +263,40 @@
 
   // Add NZB: the files of the picker, and the files dropped anywhere on the page, go to the server
   // one request each, in order. The body of a request is the file, and the server answers one
-  // sentence, which is shown beside the file's name as text. The job's row arrives by the stream.
+  // sentence. A batch ends in one notice that says how many were added; the sentences of the files
+  // that were refused wait behind "Show N problems", as text. The jobs' rows arrive by the stream,
+  // and are lit for a moment so that they can be found at the end of a long list.
   const upload = document.getElementById('upload');
   if (upload) {
     const picker = document.getElementById('add-file');
+    const problems = document.getElementById('upload-problems');
     const results = document.getElementById('upload-answers');
     const hint = document.getElementById('drop-hint');
     const category = document.getElementById('add-cat');
+    const pick = document.getElementById('add-pick');
     const size = (bytes) => (bytes >= 1048576 ? `${Math.round(bytes / 1048576)} MiB` : `${Math.round(bytes / 1024)} KiB`);
 
-    const line = (file) => {
-      const item = document.createElement('li');
-      item.className = 'upload-answer';
-      item.setAttribute('aria-busy', 'true');
-      item.textContent = `${file.name}: Waiting`;
-      results.append(item);
-      return item;
-    };
-    const finish = (item, file, ok, text) => {
-      item.textContent = `${file.name}: ${text}`;
-      item.className = ok ? 'upload-answer upload-answer--ok' : 'upload-answer upload-answer--bad';
-      item.removeAttribute('aria-busy');
-    };
+    // The rows that arrive while a batch is added, and for a while after it, are the batch's.
+    let watching = 0;
+    const list = document.getElementById('queue');
+    if (list) {
+      new MutationObserver((records) => {
+        if (Date.now() > watching) return;
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (node.nodeType !== 1 || !node.matches('li.job')) continue;
+            node.classList.add('job--new');
+            setTimeout(() => node.classList.remove('job--new'), 2000);
+          }
+        }
+      }).observe(list, { childList: true });
+    }
 
-    const send = async (file, item) => {
+    const send = async (file, options) => {
       const limit = Number(upload.dataset.max);
-      if (file.size > limit) {
-        finish(item, file, false, `That file is larger than ${size(limit)}.`);
-        return;
-      }
-      item.textContent = `${file.name}: Adding`;
+      if (file.size > limit) return { ok: false, status: 413, text: `${file.name} is larger than ${size(limit)}.` };
       try {
-        const query = new URLSearchParams({ name: file.name });
-        if (category?.value) query.set('cat', category.value);
+        const query = new URLSearchParams({ name: file.name, ...options });
         const answer = await fetch(`${upload.dataset.action}?${query}`, {
           method: 'POST',
           body: file,
@@ -301,26 +306,89 @@
         });
         if (answer.type === 'opaqueredirect' || answer.status === 401) {
           location.assign(`${base}/login`);
-          return;
+          return { ok: true, status: 401, text: '' };
         }
         const text = (await answer.text()).trim().slice(0, 300);
-        finish(item, file, answer.ok, text || `The server answered ${answer.status}.`);
+        return { ok: answer.ok, status: answer.status, text: text || `The server answered ${answer.status}.` };
       } catch {
-        finish(item, file, false, 'The server did not answer. Check that fusenet is running.');
+        return { ok: false, status: 0, text: 'The server did not answer. Check that fusenet is running.' };
       }
     };
 
-    // Batches wait for each other, so that a second drop does not clear lines still at work.
+    // What the options beside the buttons ask of every file of the batch. The name is for one file.
+    const optionsFor = (count) => {
+      const options = {};
+      const value = (id) => document.getElementById(id)?.value.trim() ?? '';
+      if (category?.value) options.cat = category.value;
+      if (value('add-priority')) options.priority = value('add-priority');
+      if (value('add-password')) options.password = value('add-password');
+      if (count === 1 && value('add-name')) options.nzbname = value('add-name');
+      return options;
+    };
+
+    const summary = (added, failures, options) => {
+      if (added === 0 && failures.length === 1) return failures[0].text;
+      const parts = [];
+      if (added > 0) {
+        const where = options.cat ? ` to ${options.cat}` : '';
+        parts.push(failures.length ? `${added} added` : `${added} ${added === 1 ? 'NZB' : 'NZBs'} added${where}`);
+      }
+      if (failures.length) {
+        const notNzb = failures.every((failure) => failure.status === 422);
+        const one = failures.length === 1;
+        parts.push(notNzb
+          ? `${failures.length} ${one ? 'is not an NZB file' : 'are not NZB files'}`
+          : `${failures.length} ${one ? 'was' : 'were'} not added`);
+      }
+      return parts.join(', ');
+    };
+
+    // Batches wait for each other, so that a second drop does not mix with one still at work.
     let batch = Promise.resolve();
     const addFiles = (files) => {
       const chosen = Array.from(files);
       if (!chosen.length) return;
       batch = batch.then(async () => {
+        problems.hidden = true;
         results.replaceChildren();
-        const items = chosen.map(line);
-        for (const [at, file] of chosen.entries()) await send(file, items[at]);
+        const options = optionsFor(chosen.length);
+        const label = pick.textContent;
+        pick.disabled = true;
+        watching = Infinity;
+        let added = 0;
+        const failures = [];
+        for (const [at, file] of chosen.entries()) {
+          if (chosen.length > 1) pick.textContent = `Adding ${at + 1} of ${chosen.length}…`;
+          const outcome = await send(file, options);
+          if (outcome.ok) added += 1;
+          else failures.push(outcome);
+        }
+        pick.textContent = label;
+        pick.disabled = false;
+        watching = Date.now() + 20000;
+        for (const input of ['add-password', 'add-name']) {
+          const field = document.getElementById(input);
+          if (field) field.value = '';
+        }
+        if (failures.length > 1 || (added > 0 && failures.length)) {
+          for (const failure of failures) {
+            const item = document.createElement('li');
+            item.className = 'upload-answer';
+            item.textContent = failure.text;
+            results.append(item);
+          }
+          problems.querySelector('summary').textContent = `Show ${failures.length} problem${failures.length === 1 ? '' : 's'}`;
+          problems.open = false;
+          problems.hidden = false;
+        }
+        say(summary(added, failures, options), failures.length ? 'error' : 'ok');
       });
     };
+
+    problems.querySelector('.upload-problems-close').addEventListener('click', () => {
+      problems.hidden = true;
+      results.replaceChildren();
+    });
 
     document.getElementById('add-pick').addEventListener('click', () => picker.click());
     picker.addEventListener('change', () => {

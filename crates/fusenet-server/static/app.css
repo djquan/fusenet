@@ -1284,36 +1284,62 @@ textarea:focus-visible {
   gap: 0.5rem;
 }
 
+.add-opts-box {
+  gap: 0.35rem;
+  min-width: min(18rem, calc(100vw - 2rem));
+  padding: 0.65rem;
+}
+
+.add-opts-box label {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
+.add-opts-box .of {
+  font-weight: 400;
+}
+
+.upload-problems {
+  max-width: 44rem;
+  margin: 0.5rem 0 0.25rem;
+}
+
+.upload-problems summary {
+  color: var(--red);
+  cursor: pointer;
+  font-weight: 600;
+}
+
 .upload-answers {
   display: grid;
   gap: 0.25rem;
-  max-width: 44rem;
-  margin: 0.5rem 0 0.25rem;
+  margin: 0.5rem 0 0.5rem;
   padding: 0;
   list-style: none;
 }
 
-.upload-answers:empty,
-#add-result:empty {
-  display: none;
-}
-
 .upload-answer {
   padding: 0.3rem 0.75rem;
-  border-left: 3px solid var(--signal);
-  background: color-mix(in srgb, var(--signal) 8%, transparent);
-  overflow-wrap: anywhere;
-}
-
-.upload-answer--bad {
-  border-left-color: var(--red);
+  border-left: 3px solid var(--red);
   background: color-mix(in srgb, var(--red) 8%, transparent);
+  overflow-wrap: break-word;
 }
 
-.upload-answer[aria-busy] {
-  border-left-color: var(--rule);
-  background: transparent;
-  color: var(--ink-soft);
+.job--new {
+  animation: job-new 2s ease-out;
+}
+
+@keyframes job-new {
+  from {
+    background: color-mix(in srgb, var(--signal) 24%, transparent);
+  }
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .job--new {
+    animation: none;
+    background: color-mix(in srgb, var(--signal) 14%, transparent);
+  }
 }
 
 .drop-hint {

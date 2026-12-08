@@ -1148,7 +1148,7 @@ async fn the_buttons_of_the_page_act_with_the_token_htmx_sends() {
         .await;
     browser
         .wait_for(
-            "document.querySelector('#add-result').textContent.startsWith('Added')",
+            "document.getElementById('notice-text').textContent.startsWith('Link added')",
             10,
         )
         .await;
@@ -1350,45 +1350,25 @@ async fn files_chosen_in_the_picker_or_dropped_on_the_page_are_added_and_each_an
         "the Add NZB button is on the page"
     );
 
-    // The picker: four files at once. Each is answered in its own line, in the order chosen.
+    // The picker: four files at once. One notice says how many were added, and the one that is no
+    // NZB waits behind a disclosure, as text.
     browser
         .call(json!({"cmd": "files", "selector": "#add-file", "paths": [one, two, notes, markup]}))
         .await;
     browser
         .wait_for(
-            "document.querySelectorAll('#upload-answers li').length === 4 && !document.querySelector('#upload-answers li[aria-busy]')",
+            "document.getElementById('notice-text').textContent.startsWith('3 added')",
             20,
         )
         .await;
     let after = upload_dom(&browser).await;
     let lines = results(&after);
-    assert_eq!(lines[0], "Pick.One.nzb: Added", "{after}");
-    assert_eq!(lines[1], "Pick.Two.nzb.gz: Added", "{after}");
-    assert!(lines[2].starts_with("notes.txt: Not an NZB"), "{after}");
+    assert_eq!(lines, ["notes.txt is not an NZB file."], "{after}");
     assert_eq!(
-        lines[3],
-        format!("{hostile}.nzb: Added"),
-        "a name is text: {after}"
-    );
-    let classes: Vec<&str> = after["results"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|line| line[1].as_str().unwrap())
-        .collect();
-    assert!(
-        classes[0].contains("upload-answer--ok") && classes[2].contains("upload-answer--bad"),
-        "{classes:?}"
-    );
-    let look = browser
-        .eval(
-            "JSON.stringify(Array.from(document.querySelectorAll('#upload-answers li')).map((e) => getComputedStyle(e).borderLeftWidth + ' ' + getComputedStyle(e).borderLeftColor))",
-        )
-        .await;
-    let look: Vec<String> = serde_json::from_str(look.as_str().unwrap()).unwrap();
-    assert!(
-        look.iter().all(|edge| edge.starts_with("3px ")) && look[0] != look[2],
-        "each answer keeps its edge, and a refusal is not the colour of an addition: {look:?}"
+        browser
+            .eval("document.getElementById('notice-text').textContent")
+            .await,
+        "3 added, 1 is not an NZB file"
     );
     assert_eq!(after["images"], 0);
     assert_eq!(after["handlers"], 0);
@@ -1439,7 +1419,7 @@ async fn files_chosen_in_the_picker_or_dropped_on_the_page_are_added_and_each_an
             .as_array()
             .unwrap()
             .len(),
-        4,
+        1,
         "a drag that is not dropped changes nothing"
     );
 
@@ -1454,7 +1434,7 @@ async fn files_chosen_in_the_picker_or_dropped_on_the_page_are_added_and_each_an
         .await;
     browser
         .wait_for(
-            "document.querySelectorAll('#upload-answers li').length === 1 && document.querySelector('#upload-answers li').textContent === 'Dropped.nzb: Added'",
+            "document.getElementById('notice-text').textContent === '1 NZB added'",
             20,
         )
         .await;
@@ -1476,12 +1456,10 @@ async fn files_chosen_in_the_picker_or_dropped_on_the_page_are_added_and_each_an
         .await;
     browser
         .wait_for(
-            "document.querySelectorAll('#upload-answers li').length === 1 && document.querySelector('#upload-answers li').textContent.startsWith('Too.Big.nzb: ')",
+            "document.getElementById('notice-text').textContent.startsWith('Too.Big.nzb is larger than')",
             10,
         )
         .await;
-    let line = results(&upload_dom(&browser).await).remove(0);
-    assert!(line.contains("larger than"), "{line}");
     assert_eq!(
         stack
             .call("mode=queue")
@@ -1502,7 +1480,7 @@ async fn files_chosen_in_the_picker_or_dropped_on_the_page_are_added_and_each_an
         .await;
     browser
         .wait_for(
-            "document.querySelector('#add-result').textContent.startsWith('Added')",
+            "document.getElementById('notice-text').textContent.startsWith('Link added')",
             10,
         )
         .await;
@@ -2192,7 +2170,7 @@ async fn a_batch_of_files_gives_one_notice_and_the_failures_wait_behind_one_disc
         browser
             .eval("document.getElementById('notice-text').textContent")
             .await,
-        "1 added, 2 are not usable NZB files"
+        "1 added, 2 are not NZB files"
     );
     assert_eq!(
         browser.eval("document.getElementById('notice').dataset.kind").await,
@@ -2222,7 +2200,9 @@ async fn a_batch_of_files_gives_one_notice_and_the_failures_wait_behind_one_disc
             .await,
         true
     );
-    browser.assert_clean("a batch of uploads").await;
+    browser
+        .assert_clean_but("a batch of uploads", &["status of 422"])
+        .await;
 }
 
 #[tokio::test]
@@ -2274,10 +2254,17 @@ async fn a_link_and_a_file_take_the_options_beside_them_and_the_link_says_so_in_
     assert_eq!(first.get("password").str(), "hunter2");
     assert_eq!(first.get("filename").str(), "Chosen.Name");
 
+    assert_eq!(
+        browser
+            .eval("document.getElementById('add-password').value + document.getElementById('add-name').value")
+            .await,
+        "",
+        "a password and a name are for one add, a priority stays"
+    );
     browser.click("details.add-link > summary").await;
     browser
         .eval(&format!(
-            "(() => {{ const f = document.getElementById('add-form'); f.querySelector('[name=url]').value = {}; f.requestSubmit(); return true; }})()",
+            "(() => {{ document.getElementById('add-password').value = 'hunter2'; const f = document.getElementById('add-form'); f.querySelector('[name=url]').value = {}; f.requestSubmit(); return true; }})()",
             serde_json::to_string(&origin.url("/opts.nzb")).unwrap()
         ))
         .await;
