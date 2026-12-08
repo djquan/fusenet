@@ -40,14 +40,29 @@ struct Login<'a> {
     chrome: &'a Chrome,
     action: &'a str,
     message: Option<&'a str>,
+    notice: Option<&'a str>,
+    next: Option<&'a str>,
 }
 
-/// The login form, with a reason above it when the last try failed.
-pub fn login(chrome: &Chrome, action: &str, message: Option<&str>) -> String {
+/// What the login page says besides its form.
+#[derive(Debug, Clone, Copy, Default)]
+pub struct LoginNote<'a> {
+    /// Why the last try failed, as an alert.
+    pub message: Option<&'a str>,
+    /// Why the visitor is here, as a note ("You are logged out.").
+    pub notice: Option<&'a str>,
+    /// The page to go to after the login: an address of this site that `ui::landing` has passed.
+    pub next: Option<&'a str>,
+}
+
+/// The login form, with what the page has to say above it.
+pub fn login(chrome: &Chrome, action: &str, note: LoginNote<'_>) -> String {
     render(&Login {
         chrome,
         action,
-        message,
+        message: note.message,
+        notice: note.notice,
+        next: note.next,
     })
 }
 
@@ -162,10 +177,17 @@ mod tests {
 
     #[test]
     fn the_login_page_escapes_its_message_and_posts_to_its_action() {
-        let page = login(&chrome(), "/fusenet/login", Some(HOSTILE));
+        let page = login(
+            &chrome(),
+            "/fusenet/login",
+            LoginNote {
+                message: Some(HOSTILE),
+                ..LoginNote::default()
+            },
+        );
         assert_escaped(&page);
         assert!(page.contains(r#"action="/fusenet/login""#));
-        assert!(!login(&chrome(), "/login", None).contains("role=\"alert\""));
+        assert!(!login(&chrome(), "/login", LoginNote::default()).contains("role=\"alert\""));
     }
 
     #[test]
@@ -187,7 +209,7 @@ mod tests {
         let mut first_run = chrome();
         first_run.htmx = "/static/htmx.0123456789abcdef.js".into();
         for (page, scripts) in [
-            (login(&chrome(), "/login", None), 0),
+            (login(&chrome(), "/login", LoginNote::default()), 0),
             (
                 setup(&first_run, "/setup", &[], None, &SetupForm::default()),
                 1,

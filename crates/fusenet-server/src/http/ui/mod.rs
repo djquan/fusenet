@@ -123,14 +123,62 @@ fn without_slash(ctx: &Ctx) -> Option<Response<Body>> {
     Some(reply::permanent(&ctx.at(&format!("{bare}{query}"))))
 }
 
-/// Where a visitor with no way in goes. A page of htmx is sent there by a header, because the
-/// request would follow a redirect and swap the login page into the page.
-fn signed_out(ctx: &Ctx) -> Response<Body> {
-    let to = ctx.at(if ctx.snap.password_set() {
-        "/login"
+/// The page to take a visitor back to after the login, from `wanted`, an address as the client
+/// wrote it: it must be a page of this site under the base the client used, and nothing else
+/// (not another site, not a command, not an address that is nothing), so that a login can never
+/// be turned into a redirect to somewhere else. Only a path: a query can carry a key, and the
+/// address of a login page is logged and cached.
+pub fn landing(prefix: &str, wanted: &str) -> Option<String> {
+    if wanted.chars().any(char::is_control) || wanted.contains('\\') {
+        return None;
+    }
+    let inside = wanted.strip_prefix(prefix)?;
+    if !inside.starts_with('/') || inside.starts_with("//") || inside.contains(['?', '#']) {
+        return None;
+    }
+    pages::is_a_place(inside).then(|| wanted.to_owned())
+}
+
+/// The address on this site that `url` names, as a path with its query, when it names one: the
+/// page a button was on (the `HX-Current-URL` of htmx) or a form was posted from (its `Referer`).
+fn on_this_site(ctx: &Ctx, url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))?;
+    let (authority, path) = rest.split_once('/')?;
+    let path = path.split(['#', '?']).next().unwrap_or("");
+    authority
+        .eq_ignore_ascii_case(ctx.host())
+        .then(|| format!("/{path}"))
+}
+
+/// The page the visitor was after, when it is worth coming back to: not the home page, which the
+/// login goes to anyway. Its path only, with no query.
+fn asked_for(ctx: &Ctx) -> Option<String> {
+    let wanted = if ctx.header("hx-request") == Some("true") {
+        on_this_site(ctx, ctx.header("hx-current-url")?)?
+    } else if ctx.is_post() {
+        on_this_site(ctx, ctx.header("referer")?)?
     } else {
-        "/setup"
-    });
+        ctx.request.head.uri.path().to_owned()
+    };
+    let next = landing(ctx.prefix(), &wanted)?;
+    let home = [ctx.at("/"), ctx.at("/queue")];
+    (!home.contains(&next)).then_some(next)
+}
+
+/// Where a visitor with no way in goes: the login, with the page they asked for. A page of htmx
+/// is sent there by a header, because the request would follow a redirect and swap the login page
+/// into the page.
+fn signed_out(ctx: &Ctx) -> Response<Body> {
+    let password_set = ctx.snap.password_set();
+    let mut to = ctx.at(if password_set { "/login" } else { "/setup" });
+    if password_set
+        && let Some(next) = asked_for(ctx)
+        && let Ok(query) = serde_urlencoded::to_string([("next", next)])
+    {
+        to = format!("{to}?{query}");
+    }
     if ctx.header("hx-request") == Some("true") {
         let mut response = reply::empty(StatusCode::UNAUTHORIZED);
         if let Ok(location) = HeaderValue::from_str(&to) {
@@ -242,4 +290,53 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
 
 fn show(status: StatusCode, page: &impl Template) -> Response<Body> {
     reply::html(status, render(page))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::landing;
+
+    #[test]
+    fn a_login_goes_back_to_a_page_of_this_site_and_nowhere_else() {
+        assert_eq!(
+            landing("", "/settings/apps").as_deref(),
+            Some("/settings/apps")
+        );
+        assert_eq!(landing("", "/settings").as_deref(), Some("/settings"));
+        assert_eq!(
+            landing("/fusenet", "/fusenet/queue").as_deref(),
+            Some("/fusenet/queue")
+        );
+        for wanted in [
+            "",
+            "settings/apps",
+            "//evil.example/settings/apps",
+            "https://evil.example/settings/apps",
+            "javascript:alert(1)",
+            "/\\evil.example",
+            "/settings/apps\r\nSet-Cookie: a=b",
+            "/settings/apps\0",
+            "/native/v1/status",
+            "/logout",
+            "/login",
+            "/settings/nope",
+            "/search/state/3",
+            "/history?failed=1",
+            "/history#top",
+            "/history?apikey=a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        ] {
+            assert_eq!(landing("", wanted), None, "{wanted:?}");
+        }
+        assert_eq!(
+            landing("/fusenet", "/settings/apps"),
+            None,
+            "not under the base"
+        );
+        assert_eq!(landing("/fusenet", "/fusenetx/queue"), None);
+        assert_eq!(
+            landing("", "/fusenet/queue"),
+            None,
+            "a base the client did not use"
+        );
+    }
 }

@@ -394,7 +394,9 @@ async fn an_expired_session_cannot_post_even_with_its_token() {
         .header("X-CSRF-Token", &token);
     let response = serve.send(&logout).await;
     assert!(
-        is_redirect_to(&response, "/login") || response.status == 401 || response.status == 403,
+        is_redirect_to(&response, "/login?bye=1")
+            || response.status == 401
+            || response.status == 403,
         "{}",
         response.status
     );
@@ -506,10 +508,15 @@ async fn under_local_bypass_a_foreign_host_and_a_forwarded_request_get_no_page_a
                     .header("X-Forwarded-For", "203.0.113.9"),
             )
             .await;
+        let back = match path {
+            "/" | "/queue" => "/login".to_owned(),
+            other => format!("/login?next={}", other.replace('/', "%2F")),
+        };
         assert!(
-            is_redirect_to(&proxied, "/login"),
-            "{path}: {}",
-            proxied.status
+            is_redirect_to(&proxied, &back),
+            "{path}: {} {:?}",
+            proxied.status,
+            proxied.header("location")
         );
     }
     let page = serve

@@ -726,7 +726,11 @@ async fn nobody_signed_out_searches_or_grabs_and_the_page_asks_no_indexer_for_th
     let serve = &fleet.stack.serve;
     let response = serve.send(&Req::get("/search?type=search&q=")).await;
     assert_eq!(response.status, 303);
-    assert!(response.header("location").unwrap().ends_with("/login"));
+    assert_eq!(
+        response.header("location"),
+        Some("/login?next=%2Fsearch"),
+        "the page is asked for again, its query is not"
+    );
     let response = serve.send(&Req::get("/search/state/1")).await;
     assert_eq!(response.status, 303);
     let post = Req::post("/search/grab/1")

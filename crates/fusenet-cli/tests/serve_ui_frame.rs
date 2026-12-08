@@ -188,9 +188,9 @@ async fn a_visitor_who_is_not_signed_in_is_sent_to_the_login_with_the_page_they_
     let here = origin(&serve);
     for (path, next) in [
         ("/settings/downloads", "/settings/downloads"),
-        ("/history?failed=1", "/history?failed=1"),
+        ("/history?failed=1", "/history"),
         ("/settings", "/settings"),
-        ("/search?q=a+b", "/search?q=a+b"),
+        ("/search?q=a+b", "/search"),
         ("/system/status", "/system/status"),
     ] {
         let response = serve.send(&page(path)).await;
@@ -201,6 +201,17 @@ async fn a_visitor_who_is_not_signed_in_is_sent_to_the_login_with_the_page_they_
             response.header("location")
         );
     }
+    // The query is left behind: a key can ride in it, and a Location is logged and cached.
+    let response = serve
+        .send(&page(
+            "/settings/downloads?apikey=a1b2c3d4e5f60718293a4b5c6d7e8f90&x=1",
+        ))
+        .await;
+    assert!(
+        goes_to(&response, 303, &login_url("/settings/downloads")),
+        "{:?}",
+        response.header("location")
+    );
     // The home page is where a login goes anyway.
     for path in ["/", "/queue"] {
         let response = serve.send(&page(path)).await;
@@ -222,12 +233,12 @@ async fn a_visitor_who_is_not_signed_in_is_sent_to_the_login_with_the_page_they_
             None => request,
         }
     };
-    let on_security = format!("{here}/settings/security?x=1");
+    let on_security = format!("{here}/settings/security?x=1#top");
     let response = serve.send(&button(Some(&on_security))).await;
     assert_eq!(response.status, 401);
     assert_eq!(
         response.header("hx-redirect"),
-        Some(login_url("/settings/security?x=1").as_str())
+        Some(login_url("/settings/security").as_str())
     );
     for (current, what) in [
         (None, "no header"),
@@ -319,6 +330,7 @@ async fn the_login_page_says_why_it_is_there_and_keeps_the_page_the_visitor_aske
         "%2Fsettings%2Fnope",
         "settings%2Fdownloads",
         "%2Fsettings%2Fdownloads%0D%0ASet-Cookie%3Ax%3Dy",
+        "%2Fhistory%3Ffailed%3D1",
         "",
     ] {
         let html = serve
@@ -357,7 +369,6 @@ async fn a_login_goes_to_the_page_that_was_asked_for_and_never_to_another_site()
     };
     for (next, to) in [
         ("/settings/downloads", "/settings/downloads"),
-        ("/history?failed=1&q=a%20b", "/history?failed=1&q=a%20b"),
         ("/settings", "/settings"),
     ] {
         let response = serve.send(&login(Some(next), PASSWORD)).await;
@@ -378,6 +389,8 @@ async fn a_login_goes_to_the_page_that_was_asked_for_and_never_to_another_site()
         "/settings/nope",
         "settings/downloads",
         "/settings/downloads\r\nSet-Cookie: x=y",
+        "/history?failed=1",
+        "/history#top",
         "",
     ] {
         let response = serve.send(&login(Some(next), PASSWORD)).await;
