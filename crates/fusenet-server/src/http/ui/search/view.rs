@@ -149,6 +149,14 @@ pub struct ResultRow {
     pub copies: Vec<CopyRow>,
 }
 
+impl ResultRow {
+    /// The title, with a break after each dot, underscore and dash: a scene name has no space for
+    /// a line to break at.
+    pub fn title_breaks(&self) -> crate::http::ui::fmt::NameBreaks<'_> {
+        crate::http::ui::fmt::name_breaks(&self.title)
+    }
+}
+
 /// A choice of a `<select>`.
 #[derive(Debug, Clone)]
 pub struct Choice {

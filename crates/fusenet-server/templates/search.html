@@ -50,7 +50,7 @@
 <thead><tr>{% for head in found.heads %}<th scope="col" class="col-{{ head.key }}"{% if !head.aria.is_empty() %} aria-sort="{{ head.aria }}"{% endif %}>{% if let Some(link) = head.link %}<a href="{{ chrome.base }}/search?{{ link }}" data-sort="{{ head.key }}">{{ head.label }}</a>{% else %}{{ head.label }}{% endif %}</th>{% endfor %}</tr></thead>
 <tbody>
 {% for row in found.rows %}<tr class="release" id="release-{{ row.id }}">
-<td class="col-title"><span class="result-title" data-f="title">{{ row.title }}</span>{% if let Some(url) = row.info %}<a class="result-info" href="{{ url }}" rel="noreferrer noopener" target="_blank">Details ↗</a>{% endif %}
+<td class="col-title"><span class="result-title" data-f="title">{{ row.title_breaks() }}</span>{% if let Some(url) = row.info %}<a class="result-info" href="{{ url }}" rel="noreferrer noopener" target="_blank">Details ↗</a>{% endif %}
 {% if !row.copies.is_empty() %}{% call s::sources(chrome.base, row) %}{% endcall %}{% endif %}</td>
 <td class="col-indexer" data-label="Indexer" title="{{ row.indexer }}"><span data-f="indexer">{{ row.indexer }}</span></td>
 <td class="col-age" data-label="Age"><span data-f="age">{{ row.age }}</span></td>
