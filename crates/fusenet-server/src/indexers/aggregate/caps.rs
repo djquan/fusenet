@@ -32,3 +32,31 @@ pub fn union_caps(all: &[&Caps]) -> Caps {
     }
     union
 }
+
+#[cfg(test)]
+mod tests {
+    use std::time::{Duration, Instant};
+
+    use fusenet_newznab::{SearchCap, SearchParam};
+
+    use super::*;
+
+    #[test]
+    fn caps_that_list_many_distinct_parameters_are_merged_in_one_pass() {
+        let mut caps = Caps::default();
+        caps.searching.tv = SearchCap {
+            available: true,
+            params: (0..100_000)
+                .map(|n| SearchParam::parse(&format!("p{n}")))
+                .collect(),
+            engine: None,
+        };
+        let started = Instant::now();
+        let union = union_caps(&[&caps, &caps]);
+        let took = started.elapsed();
+        assert_eq!(union.searching.tv.params, caps.searching.tv.params);
+        // timing: a ceiling far beyond the work, milliseconds for one pass; a merge that compares
+        // each parameter with every other takes minutes.
+        assert!(took < Duration::from_secs(20), "the merge took {took:?}");
+    }
+}
