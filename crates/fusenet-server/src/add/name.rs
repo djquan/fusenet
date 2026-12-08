@@ -111,17 +111,20 @@ pub struct Named {
 /// client gave, the uploaded file's name, the NZB's title. `None` when none is.
 pub fn name_job<'a>(candidates: impl IntoIterator<Item = &'a str>) -> Option<Named> {
     candidates.into_iter().find_map(|candidate| {
-        let cleaned: String = candidate
-            .chars()
-            .map(|c| if c.is_control() { ' ' } else { c })
-            .collect();
-        let (name, password) = scan_password(cleaned.trim());
+        let (name, password) = scan_password(without_controls(candidate).trim());
         let name = cut(name.trim(), MAX_NAME_BYTES);
         (!name.is_empty()).then(|| Named {
             name: name.to_owned(),
             password,
         })
     })
+}
+
+/// `text` with each control character made a space.
+fn without_controls(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect()
 }
 
 fn cut(text: &str, most: usize) -> &str {
@@ -166,9 +169,10 @@ pub fn name_in_url(url: &str) -> Option<String> {
 }
 
 /// What a grabbing job is called until its NZB brings a name: the file the URL names, or else
-/// the URL as it may be shown.
+/// the URL as it may be shown, with control characters made spaces as in every job's name.
 pub fn grab_placeholder(shown_url: &str) -> String {
-    name_in_url(shown_url).unwrap_or_else(|| cut(shown_url, MAX_NAME_BYTES).to_owned())
+    let name = without_controls(&name_in_url(shown_url).unwrap_or_else(|| shown_url.to_owned()));
+    cut(name.trim(), MAX_NAME_BYTES).to_owned()
 }
 
 /// The file name of a `Content-Disposition` header's value, from `filename*` (RFC 5987, UTF-8)
