@@ -711,12 +711,31 @@ mod tests {
             ("", "")
         );
         assert_eq!(queue.header.speed, 500);
+        assert_eq!(queue.header.size_left, 17_500, "what every job has left");
         assert_eq!(
             queue.header.left_secs,
-            Some(15),
-            "what the running job has left"
+            Some(35),
+            "what every job has left, as To download counts it, at the engine's speed"
         );
-        assert_eq!(queue.header.size_left, 17_500, "what every job has left");
+    }
+
+    #[test]
+    fn a_downloading_job_with_no_speed_yet_says_starting_and_has_no_time_left() {
+        let rows = [active(1, 10_000)];
+        let queue = state(&rows, &running(1, 0, 0), true);
+        let row = &queue.rows[0];
+        assert_eq!(row.fixed.status, Status::Downloading);
+        assert_eq!(
+            (row.speed_text().as_str(), row.eta_text().as_str()),
+            ("Starting…", "")
+        );
+        assert_eq!(
+            (
+                queue.header.speed_text().as_str(),
+                queue.header.left_text().as_str()
+            ),
+            ("0 B/s", "-")
+        );
     }
 
     #[test]
@@ -758,7 +777,7 @@ mod tests {
         assert!(queue.controls.paused);
         assert_eq!(queue.controls.minutes_left, Some(15), "rounded up");
         assert_eq!(queue.controls.left_text(), "15 minutes");
-        assert_eq!(queue.controls.limit_text(), "1.0 MB/s");
+        assert_eq!(queue.controls.limit_text(), "1.00 MB/s");
         let ended = build(&Inputs {
             now: Timestamp::from_secs(1_000 + 15 * 60),
             rows: &rows,
