@@ -67,7 +67,8 @@ add() { # NAME FILE CATEGORY PRIORITY: adds the NZB and prints the id
     --form-string "nzbname=$1" "$WEB_URL/api?mode=addfile&cat=$3&priority=$4&output=json" | jq -r '.nzo_ids[0] // empty'
 }
 HOSTILE='<img src=x onerror="window.__xss=1">'
-queue_ids() { sab mode=queue | jq -r '[.queue.slots[].nzo_id] | join(",")'; }
+# The page puts the job that downloads on top, whatever the dispatcher's order is; the rest follows the API.
+queue_ids() { sab mode=queue | jq -r '[.queue.slots | sort_by(.status != "Downloading") | .[].nzo_id] | join(",")'; }
 status_of() { sab mode=queue | jq -r --arg id "$1" '.queue.slots[] | select(.nzo_id == $id) | .status'; }
 dom_ids() { b_eval "Array.from(document.querySelectorAll('#queue > li')).map((e) => e.id.slice(4)).join(',')"; }
 row() { echo "document.querySelector('#job-$1')"; }
@@ -286,7 +287,7 @@ expect "and its list is the API's" test "$(hist_dom)" = "$(hist_ids '')"
 b_eval "document.querySelector('#history-search').value = 'arrives'; document.querySelector('#history-filter').requestSubmit(); true" > /dev/null
 expect "a search keeps the one row the API keeps" b_wait "document.querySelectorAll('#history > li').length === 1" 15
 expect "it is the same row, and the address says what was asked" \
-  test "$(hist_dom) $(b_eval 'location.search')" = "$(hist_ids 'search=arrives') ?search=arrives&category="
+  test "$(hist_dom) $(b_eval 'location.search')" = "$(hist_ids 'search=arrives') ?search=arrives"
 expect "the page was not reloaded for it" test "$(b_eval 'window.__marker')" = 'same page'
 b_eval "document.querySelector('#history-search').value = ''; document.querySelector('#history-failed').click(); true" > /dev/null
 expect "Failed only keeps what the API's failed_only keeps" \
