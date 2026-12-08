@@ -493,6 +493,34 @@ async fn a_grab_into_menu_on_each_row_grabs_there_and_the_goes_in_cell_says_wher
             .await,
         "tv"
     );
+    // The menu is one of the frame's menus: Escape shuts it and puts the focus back on its
+    // button, and a click elsewhere shuts it.
+    let second = "document.querySelectorAll('#results tr.release')[1]";
+    let shown = format!("{second}.querySelector('.grab-menu .menu-items').checkVisibility()");
+    let summary = format!("{second}.querySelector('.grab-menu > summary')");
+    browser
+        .eval(&format!("{summary}.focus(); {summary}.click(); true"))
+        .await;
+    browser.wait_for(&shown, 5).await;
+    browser.press("Escape").await;
+    assert_eq!(browser.eval(&shown).await, false, "Escape shuts the menu");
+    assert_eq!(
+        browser
+            .eval(&format!("document.activeElement === {summary}"))
+            .await,
+        true,
+        "and the focus is back on its button"
+    );
+    browser.eval(&format!("{summary}.click(); true")).await;
+    browser.wait_for(&shown, 5).await;
+    browser
+        .eval("document.querySelector('h1').click(); true")
+        .await;
+    assert_eq!(
+        browser.eval(&shown).await,
+        false,
+        "a click elsewhere shuts it"
+    );
     browser.assert_clean("the grab-into menu").await;
 }
 
