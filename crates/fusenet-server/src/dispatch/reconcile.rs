@@ -3,15 +3,15 @@
 //! dispatcher's own pass gives each a job again, which is what a restart is.
 //!
 //! ```text
-//!   begin_run:   meta boot_id, clean_exit ─▶ PowerLoss marker (if rebooted after an unclean stop)
-//!                                         ─▶ clean_exit = 0, boot_id = now
+//!   begin_run:   meta boot_id, clean_exit ─▶ one commit: PowerLoss marker (if rebooted after an
+//!                                            unclean stop), clean_exit = 0, boot_id = now
 //!   Dispatcher::start (engine present) or the first pass after it arrives:
 //!                PowerLoss marker ─▶ discard every unfinished job's work dir, progress to 0,
 //!                                    mark failed jobs' journals untrusted ─▶ marker gone
 //! ```
 //!
-//! The marker is written before the new `boot_id` replaces the old one, and removed after the rule
-//! ran, so a crash anywhere in between runs the rule again: every step is a discard of what may be
+//! The marker is written with the new `boot_id`, and removed after the rule ran, so a crash
+//! anywhere in between runs the rule again: every step is a discard of what may be
 //! gone, a progress reset to what it may already be, and a mark that may already be set.
 
 use fusenet::{Engine, JobId};
@@ -44,9 +44,9 @@ pub fn current_boot_id() -> Option<String> {
 }
 
 /// Records that this run started: reads how the last one ended, says so if a reboot followed an
-/// unclean stop, and stores `clean_exit = 0` and the boot id of this run. A reboot after an
-/// unclean stop is written down as the `PowerLoss` marker first, so no crash can leave the new
-/// boot id without it.
+/// unclean stop, and stores `clean_exit = 0` and the boot id of this run, with the `PowerLoss`
+/// marker after a reboot that followed an unclean stop, all in one commit. No crash can leave
+/// the new boot id without the marker, nor `clean_exit = 0` with the old boot id.
 pub async fn begin_run(store: &Store, boot_id: Option<&str>) -> Result<RunStart, StoreError> {
     let unclean = store.meta(MetaKey::CleanExit).await?.as_deref() == Some(b"0");
     let rebooted = match (store.meta(MetaKey::BootId).await?, boot_id) {
@@ -54,14 +54,9 @@ pub async fn begin_run(store: &Store, boot_id: Option<&str>) -> Result<RunStart,
         _ => false,
     };
     let power_loss = unclean && rebooted;
-    if power_loss {
-        store.set_meta(MetaKey::PowerLoss, "1").await?;
-    }
-    store.set_meta(MetaKey::CleanExit, "0").await?;
-    crash_point!("mid_begin_run");
-    if let Some(now) = boot_id {
-        store.set_meta(MetaKey::BootId, now).await?;
-    }
+    store
+        .record_start(power_loss, boot_id.map(str::to_owned))
+        .await?;
     Ok(RunStart {
         unclean,
         power_loss,

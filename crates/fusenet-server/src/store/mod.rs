@@ -243,6 +243,28 @@ impl Store {
             .await
     }
 
+    /// Records the start of a run in one commit: the `PowerLoss` marker when `power_loss`,
+    /// `clean_exit = 0`, and `boot_id` when there is one. A start that dies before the commit
+    /// leaves the record of the last run as it was.
+    pub async fn record_start(
+        &self,
+        power_loss: bool,
+        boot_id: Option<String>,
+    ) -> Result<(), StoreError> {
+        self.sql(move |conn| {
+            if power_loss {
+                meta::set(conn, MetaKey::PowerLoss, b"1")?;
+            }
+            meta::set(conn, MetaKey::CleanExit, b"0")?;
+            crash_point!("mid_begin_run");
+            if let Some(now) = boot_id {
+                meta::set(conn, MetaKey::BootId, now.as_bytes())?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
     /// Removes `key`, if it is there.
     pub async fn delete_meta(&self, key: MetaKey) -> Result<(), StoreError> {
         self.write(|reply| Command::DeleteMeta { key, reply }).await
