@@ -1234,7 +1234,7 @@ async fn the_speed_menu_sets_the_limit_with_a_human_value_in_the_file_and_the_pa
     assert_eq!(answer.status, 200, "{}", answer.text());
     assert!(
         answer.text().contains("id=\"queue-controls\"")
-            && answer.text().contains("Speed: 2.0 MB/s"),
+            && answer.text().contains("Speed: 2.00 MB/s"),
         "the answer is the controls as they are now: {}",
         answer.text()
     );
@@ -1242,7 +1242,7 @@ async fn the_speed_menu_sets_the_limit_with_a_human_value_in_the_file_and_the_pa
     assert_eq!(limit().await, "2097152", "the API agrees");
     let page = stack.serve.send(&visit.get("/queue")).await.text();
     assert!(
-        page.contains("of 2.0 MB/s limit"),
+        page.contains("of 2.00 MB/s limit"),
         "the speed readout says it: {page}"
     );
 
