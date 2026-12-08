@@ -112,7 +112,7 @@ The router answers one thing itself, `GET /ping`. Everything else goes to `Handl
 | --- | --- |
 | Header timeout, idle timeout | 10 s from a head's first byte, 60 s from the last answer. No clock while a request is in flight |
 | Connections | 32 per source address (not for a trusted proxy), 256 in all, a request head of at most 64 KiB |
-| Before a key that may upload | 64 KiB of body in all, framing included; no file part; 4 such bodies at once, a fifth waits 2 s and gets 503; a body that sends nothing for 10 s gets 408 |
+| Before a key that may upload | 64 KiB of body in all, framing included; no file part; 4 such bodies at once, 4 more wait up to 2 s for a slot and then get 503, and one past those gets 503 at once; a body that sends nothing for 10 s gets 408 |
 | After it | 64 KiB per non-file field, 1 MiB of non-file fields in all, 100 MiB in at most 4 file parts, 64 KiB of framing (boundaries, part headers, a preamble), and a `Content-Length` over the sum refused before any of it is read |
 | Urlencoded body | 64 KiB, refused from its `Content-Length` before any of it is read |
 

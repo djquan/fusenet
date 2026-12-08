@@ -721,6 +721,8 @@ Rows 6 and 7 come before row 8, so `/api/v1/indexer/{id}/download` and `/newznab
      elif nothing at all     -> Prowlarr API meta (401 without a key)
      else                    -> SABnzbd with no mode: 403 without the full key, "not implemented" with it
 5. At most 4 bodies from callers with no valid key are read at once. A fifth waits, then gets 503.
+   At most 4 wait at once, and one more gets 503 at once: callers with no valid key hold at
+   most 8 requests in flight, which the connection cap never evicts.
 ```
 
 - **Methods and trailing slashes.** A method a row does not list answers 405 (`PUT /api`, `POST /newznab/api`). `{base}/`, `/api/v1/` and `/native/v1/` are routes of their own, because a nested root and a `{*rest}` capture do not match them. Other trailing slashes (`/queue/`) are 404 ([S3](spikes.md#s3-dispatch-table)).
@@ -1413,7 +1415,7 @@ App sync converges: it diffs desired against remote state and changes only what 
 
 | Path | Bound |
 | --- | --- |
-| Request headers and bodies before auth | 64 KiB per field, 4 unauthenticated bodies at once ([URL dispatch](#url-dispatch)) |
+| Request headers and bodies before auth | 64 KiB per field, 4 unauthenticated bodies at once and 4 waiting ([URL dispatch](#url-dispatch)) |
 | Upload | Streamed to `nzb/tmp/` after the key check, 100 MiB after decompression; at most 2 NZB parses at once (a semaphore) |
 | Queue page | Built from rows plus the live snapshot. No parsed NZBs kept for waiting jobs |
 | `get_files` on a waiting job | Parses on demand, one at a time |

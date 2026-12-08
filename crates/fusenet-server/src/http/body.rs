@@ -50,9 +50,11 @@ pub struct BodyLimits {
     pub file: u64,
     /// The file parts of one request. `addfile` reads one.
     pub file_parts: usize,
-    /// Bodies from callers with no valid key, read at once.
+    /// Bodies from callers with no valid key, read at once. As many more callers may wait for a
+    /// slot, and the next one gets a 503 at once, so that what a caller with no key holds in
+    /// flight is bounded.
     pub keyless_slots: usize,
-    /// How long one more caller waits for a slot before it gets a 503.
+    /// How long a caller waits for a slot before it gets a 503.
     pub keyless_wait: Duration,
     /// How long a caller with no valid key may go without sending a byte of its body. Without
     /// it, four stalled bodies would hold every slot until their sockets closed.
@@ -194,7 +196,8 @@ pub enum Refusal {
     /// A field, a urlencoded body, the file parts or the body before a key went over its cap: 413.
     #[error("the request body is over its limit")]
     TooLarge,
-    /// Four other callers with no key are being read, and this one waited its turn: 503.
+    /// Four other callers with no key are being read, and this one waited its turn or found
+    /// four others waiting: 503.
     #[error("too many request bodies are being read")]
     Busy,
     /// A caller with no key stopped sending: 408.
@@ -373,12 +376,14 @@ pub struct ApiReader {
     limits: BodyLimits,
     upload_dir: PathBuf,
     keyless: Arc<Semaphore>,
+    waiting: Arc<Semaphore>,
 }
 
 impl ApiReader {
     pub fn new(limits: BodyLimits, upload_dir: PathBuf) -> Self {
         Self {
             keyless: Arc::new(Semaphore::new(limits.keyless_slots)),
+            waiting: Arc::new(Semaphore::new(limits.keyless_slots)),
             limits,
             upload_dir,
         }
@@ -424,6 +429,12 @@ impl ApiReader {
         if presented.may_upload() {
             return Ok(None);
         }
+        if let Ok(slot) = self.keyless.clone().try_acquire_owned() {
+            return Ok(Some(slot));
+        }
+        let Ok(_waiting) = self.waiting.try_acquire() else {
+            return Err(Refusal::Busy);
+        };
         let wait = self.keyless.clone().acquire_owned();
         match tokio::time::timeout(self.limits.keyless_wait, wait).await {
             Ok(Ok(permit)) => Ok(Some(permit)),
