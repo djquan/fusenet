@@ -1238,3 +1238,176 @@ async fn the_indexers_page_is_for_a_session_only() {
     assert_eq!(response.status, 303);
     assert!(response.header("location").unwrap().ends_with("/login"));
 }
+
+fn actions_of(row: &IndexerRow) -> &str {
+    let from = row.html.find("class=\"indexer-actions\"").unwrap();
+    let rest = &row.html[from..];
+    &rest[..rest.find("</div>").unwrap()]
+}
+
+#[tokio::test]
+async fn a_toolbar_over_the_list_adds_and_tests_all_and_a_row_leads_with_edit_and_names_its_priority()
+ {
+    let (fleet, visit) = two("ui-indexers-toolbar").await;
+    let html = page(&fleet, &visit).await;
+    let bar = html.find("class=\"indexers-bar\"").expect("a toolbar");
+    let list = html.find("id=\"indexers\"").unwrap();
+    assert!(bar < list, "the toolbar is above the list");
+    let toolbar = &html[bar..list];
+    assert!(toolbar.contains("id=\"indexer-new\""), "{toolbar}");
+    assert!(toolbar.contains("Add an indexer"), "{toolbar}");
+    assert!(
+        toolbar.contains("hx-post=\"/indexers/test-all\"")
+            && toolbar.contains("data-busy=\"Testing…\"")
+            && toolbar.contains(">Test all</button>"),
+        "{toolbar}"
+    );
+    let alpha = row(&html, 1);
+    let actions = actions_of(&alpha);
+    let order: Vec<usize> = [
+        "data-act=\"edit\"",
+        "data-act=\"test\"",
+        "data-act=\"disable\"",
+    ]
+    .iter()
+    .map(|part| {
+        actions
+            .find(part)
+            .unwrap_or_else(|| panic!("{part}: {actions}"))
+    })
+    .collect();
+    assert!(
+        order.windows(2).all(|pair| pair[0] < pair[1]),
+        "Edit comes first: {actions}"
+    );
+    assert!(
+        !actions.contains("delete"),
+        "Delete lives in the edit form: {actions}"
+    );
+    assert!(
+        alpha.html.contains("data-f=\"priority\">Priority 20<"),
+        "{}",
+        alpha.html
+    );
+    assert!(
+        row(&html, 2)
+            .html
+            .contains("data-f=\"priority\">Priority 25<")
+    );
+    let edit = alpha
+        .html
+        .split("class=\"indexer-edit-box\"")
+        .nth(1)
+        .unwrap();
+    assert!(
+        edit.contains("data-act=\"delete\"")
+            && edit.contains("hx-confirm=\"Delete Fake 1? Sonarr, Radarr and Lidarr stop searching it through fusenet.\""),
+        "the confirmation names the indexer and who loses it: {edit}"
+    );
+    assert!(edit.contains("data-busy=\"Deleting…\""));
+    for part in ["test", "disable"] {
+        assert!(
+            actions.contains("hx-target=\"#indexer-1\""),
+            "{part} swaps the row by its id: {actions}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_delete_says_what_it_deleted_and_a_row_that_is_already_gone_goes_quietly() {
+    let (fleet, visit) = two("ui-indexers-delete-words").await;
+    let response = act(&fleet, &visit, "/indexers/1/delete", &[]).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(response.text(), "");
+    let trigger = response.header("hx-trigger").expect("a notice");
+    let trigger: serde_json::Value = serde_json::from_str(trigger).unwrap();
+    assert_eq!(
+        trigger["notice"],
+        serde_json::json!({"kind": "ok", "text": "Deleted Fake 1."})
+    );
+    for path in [
+        "/indexers/1/test",
+        "/indexers/1/delete",
+        "/indexers/1/disable",
+        "/indexers/1/enable",
+    ] {
+        let response = act(&fleet, &visit, path, &[]).await;
+        assert_eq!(
+            (
+                response.status,
+                response.text().as_str(),
+                response.header("hx-trigger")
+            ),
+            (200, "", None),
+            "{path}: a row that is gone is taken off the page and nothing is said"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_all_asks_every_indexer_that_is_on_and_answers_the_list_with_each_result() {
+    let (fleet, visit) = start(
+        "ui-indexers-test-all",
+        vec![
+            Spec::new(1, "Alpha", 1001),
+            Spec::new(2, "Beta", 1002).faults(IndexerFaults {
+                error: Some(ErrorReply {
+                    status: 500,
+                    code: 900,
+                    description: "Internal error, the database is down".to_owned(),
+                }),
+                ..IndexerFaults::default()
+            }),
+            Spec::new(3, "Gamma", 1003).config("enabled = false"),
+        ],
+    )
+    .await;
+    let response = act(&fleet, &visit, "/indexers/test-all", &[]).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let html = response.text();
+    let rows = indexers(&html);
+    assert_eq!(rows.len(), 3, "the whole list comes back");
+    assert!(
+        row_result(&html, 1).starts_with("The indexer answered."),
+        "{html}"
+    );
+    assert!(row_result(&html, 2).starts_with("Test failed:"), "{html}");
+    assert!(
+        !rows[2].html.contains("data-f=\"result\""),
+        "an indexer that is off is not asked"
+    );
+    assert_eq!(fleet.indexer(3).requests().len(), 0);
+    let trigger: serde_json::Value =
+        serde_json::from_str(response.header("hx-trigger").unwrap()).unwrap();
+    assert_eq!(
+        trigger["notice"]["text"],
+        "Tested 2 indexers: 1 working, 1 failed."
+    );
+    assert!(
+        !html.contains("hx-trigger=\"load\""),
+        "an answer never tests by itself"
+    );
+}
+
+fn row_result(html: &str, id: u16) -> String {
+    let row = row(html, id);
+    support::markup::field(&row.html, "result")
+}
+
+#[tokio::test]
+async fn the_refresh_of_the_list_never_tests_an_indexer_that_nobody_has_asked() {
+    let (fleet, visit) = two("ui-indexers-refresh").await;
+    let plain = page(&fleet, &visit).await;
+    assert!(
+        plain.contains("hx-trigger=\"load\""),
+        "the page tests a new indexer once, as it always did"
+    );
+    let refreshed = fleet
+        .stack
+        .serve
+        .send(&visit.get("/indexers").header("HX-Request", "true"))
+        .await
+        .text();
+    assert_eq!(indexers(&refreshed).len(), 2);
+    assert!(!refreshed.contains("hx-trigger=\"load\""), "{refreshed}");
+}

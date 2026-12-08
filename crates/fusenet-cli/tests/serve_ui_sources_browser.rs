@@ -682,3 +682,117 @@ async fn the_filter_box_shows_only_the_rows_whose_titles_have_every_word_typed()
     assert_eq!(browser.eval(shown).await, 4);
     browser.assert_clean("the filter box").await;
 }
+
+#[tokio::test]
+async fn edit_opens_from_the_row_and_the_delete_inside_it_asks_by_name_and_says_what_it_deleted() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("sources-browser-delete").await;
+    let url = base(&fleet);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/indexers")).await;
+    browser
+        .wait_for(
+            "[1, 2, 3, 4].every((id) => document.querySelector('#indexer-' + id + ' [data-f=status]')?.textContent === 'Working')",
+            30,
+        )
+        .await;
+    let edit = "#indexer-4 [data-act=edit]";
+    let form = "document.querySelector('#indexer-4 .indexer-edit-box')";
+    assert_eq!(
+        browser.eval(&format!("{form}.checkVisibility()")).await,
+        false
+    );
+    browser.click(edit).await;
+    assert_eq!(
+        browser.eval(&format!("{form}.checkVisibility()")).await,
+        true
+    );
+    assert_eq!(
+        browser
+            .eval(&format!("document.querySelector('{edit}').textContent"))
+            .await,
+        "Close"
+    );
+    assert_eq!(
+        browser
+            .eval(&format!(
+                "document.querySelector('{edit}').getAttribute('aria-expanded')"
+            ))
+            .await,
+        "true"
+    );
+    // The row refreshes by itself, but not under a form that is open.
+    browser
+        .eval("document.querySelector('#indexer-4 input[name=name]').value = 'Typed'; true")
+        .await;
+
+    browser
+        .click("#indexer-4 .indexer-edit-box [data-act=delete]")
+        .await;
+    assert_eq!(
+        browser.question().await,
+        "Delete Fake 4? Sonarr, Radarr and Lidarr stop searching it through fusenet."
+    );
+    browser.decline().await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#indexer-4 input[name=name]').value")
+            .await,
+        "Typed",
+        "No leaves the form as it was"
+    );
+    browser
+        .click("#indexer-4 .indexer-edit-box [data-act=delete]")
+        .await;
+    browser.confirm().await;
+    browser
+        .wait_for("document.getElementById('indexer-4') === null", 30)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('notice-text').textContent")
+            .await,
+        "Deleted Fake 4."
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('notice').dataset.kind")
+            .await,
+        "ok"
+    );
+    browser.assert_clean("delete from the edit form").await;
+}
+
+#[tokio::test]
+async fn test_all_tests_every_indexer_and_says_how_many_work() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("sources-browser-test-all").await;
+    let url = base(&fleet);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/indexers")).await;
+    browser
+        .wait_for(
+            "[1, 2, 3, 4].every((id) => document.querySelector('#indexer-' + id + ' [data-f=status]')?.textContent === 'Working')",
+            30,
+        )
+        .await;
+    browser.click("button[data-act=test-all]").await;
+    browser
+        .wait_for(
+            "document.getElementById('notice-text').textContent === 'Tested 4 indexers: 4 working.'",
+            30,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelectorAll('#indexers [data-f=result]').length")
+            .await,
+        4,
+        "each row says what its test found"
+    );
+    browser.assert_clean("test all").await;
+}
