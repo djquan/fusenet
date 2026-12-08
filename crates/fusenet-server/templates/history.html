@@ -23,7 +23,7 @@
 <span class="entry-name" title="{{ entry.name }}" data-f="name">{{ entry.name }}</span>
 <span class="entry-meta"><span class="chip" data-f="status">{{ entry.status() }}</span><span data-f="category">{{ entry.category_label() }}</span><span data-f="size">{{ entry.size_text() }}</span>{% if !entry.took_text().is_empty() %}<span class="of" data-f="took">{{ entry.took_text() }}</span>{% endif %}<time data-f="finished" datetime="{{ entry.iso() }}" data-ts="{{ entry.finished }}">{{ entry.when_text() }}</time>{% if let Some(words) = entry.headline() %}<span class="entry-headline" data-f="headline">{{ words }}</span>{% endif %}</span>
 </div>
-<div class="entry-actions">{% if entry.can_retry() %}<button class="btn btn--quiet" type="button" data-post="{{ chrome.base }}/history/{{ entry.id }}/retry" aria-label="Retry {{ entry.name }}">Retry</button>{% endif %}<button class="btn btn--quiet" type="button" data-menu data-kind="{{ entry.kind() }}" aria-label="More actions for {{ entry.name }}" aria-haspopup="menu" aria-expanded="false">More</button></div>
+<div class="entry-actions">{% if let Some(redo) = entry.redo() %}<button class="btn btn--quiet" type="button" data-post="{{ chrome.base }}/history/{{ entry.id }}/retry" aria-label="{{ redo.name_for(entry.name) }}">{{ redo.label() }}</button>{% endif %}<button class="btn btn--quiet" type="button" data-menu data-kind="{{ entry.kind() }}" aria-label="More actions for {{ entry.name }}" aria-haspopup="menu" aria-expanded="false">More</button></div>
 <details class="entry-panel"><summary>Details</summary>
 <div class="entry-detail">
 <dl class="facts">

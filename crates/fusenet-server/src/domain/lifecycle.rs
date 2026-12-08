@@ -21,9 +21,11 @@
 //!                │                    │
 //!                └─────── fail ───────┴── fail (any queued stage) ──▶ Failed ──retried──▶ Waiting
 //!                                                                              or Grabbing
+//!
+//!  Failed by its script, folder published ──run_script_again──▶ Active (Moving), same id
 //! ```
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use super::{
     CategoryName, FailKind, Fetched, Hold, JobRow, NzoId, Outcome, Phase, PhaseKind, PostInput,
@@ -457,6 +459,38 @@ impl JobRow {
             phase,
             ..self.clone()
         })
+    }
+
+    /// The folder a failed script ran on, when the job can run its script there again: its
+    /// script failed it after its files were published, and it still has the script and the
+    /// NZB. Whether the folder is still on the disk is the caller's to look at.
+    pub fn script_folder(&self) -> Option<&Path> {
+        match &self.phase {
+            Phase::Finished(Outcome::Failed {
+                nzb: Some(_),
+                kind: FailKind::Script,
+                storage: Some(Storage::Published(folder)),
+                ..
+            }) if self.script.is_some() => Some(folder),
+            _ => None,
+        }
+    }
+
+    /// Failed by its script to its server step again, under the same id: the files are in
+    /// place, so the step has nothing to rename, sets the permissions and runs the script once
+    /// more. Nothing is downloaded. The archive gives the job back, as a retry does.
+    pub fn run_script_again(&mut self) -> Move {
+        let (Some(_), Some(nzb)) = (self.script_folder(), self.nzb().cloned()) else {
+            return Err(self.wrong("a job its script failed, with its folder published"));
+        };
+        self.phase = Phase::Queued {
+            nzb,
+            state: QueueState::Active {
+                post: Some(PostStep::Moving(PostInput::default())),
+            },
+        };
+        self.archived = false;
+        Ok(())
     }
 }
 

@@ -142,6 +142,14 @@ impl Store {
             .await
     }
 
+    /// A job its script failed back to its server step under the same id, so that the
+    /// dispatcher runs the script again on the folder: nothing is downloaded.
+    pub async fn run_script_again(&self, id: &NzoId) -> Result<(), StoreError> {
+        let id = id.clone();
+        self.sql(move |conn| job::apply(conn, &id, JobRow::run_script_again))
+            .await
+    }
+
     /// Active, in a server step, to completed, once the caller has put the files in place.
     pub async fn complete(&self, id: &NzoId, done: Completion) -> Result<(), StoreError> {
         let id = id.clone();

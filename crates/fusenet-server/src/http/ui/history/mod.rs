@@ -31,7 +31,7 @@ use crate::domain::NzoId;
 use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
-use crate::retry::{Retrier, RetryError};
+use crate::retry::{Retried, Retrier, RetryError};
 use crate::store::{Removal, Store, StoreError};
 use model::{Filter, Listing, pages_of};
 
@@ -87,7 +87,15 @@ async fn read(store: &Store, filter: &Filter) -> Result<Listing, StoreError> {
             page = last;
             continue;
         }
-        return Ok(Listing::sized(&read.jobs, read.total, page, filter.size));
+        let mut listing = Listing::sized(&read.jobs, read.total, page, filter.size);
+        for entry in &mut listing.entries {
+            if let Some(folder) = &entry.script_folder
+                && !tokio::fs::try_exists(folder).await.unwrap_or(false)
+            {
+                entry.script_folder = None;
+            }
+        }
+        return Ok(listing);
     }
 }
 
@@ -235,7 +243,8 @@ async fn bulk(visit: &Visit, which: Which) -> Response<Body> {
     }
 }
 
-/// Retry: the failed job becomes a new job, as `mode=retry` makes it.
+/// Retry, as `mode=retry` does it: a new job downloads the failed one again, or the job runs its
+/// script again on its folder.
 async fn retry(visit: &Visit, id: &NzoId, password: &str) -> Response<Body> {
     let app = &visit.app;
     let retrier = Retrier::new(
@@ -250,7 +259,12 @@ async fn retry(visit: &Visit, id: &NzoId, password: &str) -> Response<Body> {
         _ => String::new(),
     };
     match retrier.retry(id, password).await {
-        Ok(_) if visit.htmx => reply::html(
+        Ok(Retried::Script(_)) if visit.htmx => with_notice(
+            reply::html(StatusCode::OK, String::new()),
+            Kind::Ok,
+            &format!("Running the script again for {name}."),
+        ),
+        Ok(Retried::Download(_)) if visit.htmx => reply::html(
             StatusCode::OK,
             render(&view::Retrying {
                 id,
@@ -263,11 +277,18 @@ async fn retry(visit: &Visit, id: &NzoId, password: &str) -> Response<Body> {
             StatusCode::NOT_FOUND,
             "That job cannot be retried: it is not a failed job, or its NZB is gone.",
         ),
-        Err(error @ (RetryError::NoEngine(_) | RetryError::Discard { .. })) => {
+        Err(error @ RetryError::NoEngine(_)) => {
             tracing::warn!(%error, "a job could not be retried");
             reply::text(
                 StatusCode::CONFLICT,
-                "The job was not retried: its work folder could not be cleared first. Add a news server, or try again.",
+                "The job was not retried: fusenet has no news server yet. Add one in Settings, then try again.",
+            )
+        }
+        Err(error @ RetryError::Discard { .. }) => {
+            tracing::warn!(%error, "a job could not be retried");
+            reply::text(
+                StatusCode::CONFLICT,
+                "The job was not retried: its work folder could not be cleared first. Try again.",
             )
         }
         Err(RetryError::Store(error)) => failed(&error),

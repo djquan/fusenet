@@ -159,6 +159,33 @@ pub enum How {
     Failed,
 }
 
+/// What the row's own button does for a failed job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Redo {
+    /// Retry: a new job downloads it again.
+    Download,
+    /// Run script again: the files are whole in their folder, and only the script failed.
+    Script,
+}
+
+impl Redo {
+    /// The button's words.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Download => "Retry",
+            Self::Script => "Run script again",
+        }
+    }
+
+    /// The button's name for a screen reader, which tells the rows apart.
+    pub fn name_for(self, job: &str) -> String {
+        match self {
+            Self::Download => format!("Retry {job}"),
+            Self::Script => format!("Run script again for {job}"),
+        }
+    }
+}
+
 /// What went wrong with a job that failed, in a few words and by the names the person sees. The
 /// engine's own message, which says how many articles were missing and where the partial files
 /// are, is what the row's panel holds.
@@ -240,6 +267,9 @@ pub struct Entry {
     pub priority: &'static str,
     /// The bytes the servers sent for it.
     pub fetched: u64,
+    /// The folder its failed script runs on again, while that folder is there: [`Entry::of`]
+    /// takes it from the row, and the page drops it when the disk no longer has it.
+    pub script_folder: Option<String>,
 }
 
 impl Entry {
@@ -297,6 +327,9 @@ impl Entry {
             stages: report.map_or_else(Vec::new, |report| report.stage_log.clone()),
             priority: priority_name(row.priority),
             fetched: report.map_or(0, |report| report.bytes_fetched),
+            script_folder: row
+                .script_folder()
+                .map(|folder| folder.to_string_lossy().into_owned()),
         })
     }
 
@@ -315,9 +348,14 @@ impl Entry {
         }
     }
 
-    /// Whether Retry is offered: only a failed job has anything to try again.
-    pub fn can_retry(&self) -> bool {
-        self.how == How::Failed
+    /// What the row's button does: nothing for a completed job, the script again for a job
+    /// whose files are whole, and a download again for any other failure.
+    pub fn redo(&self) -> Option<Redo> {
+        match self.how {
+            How::Completed => None,
+            How::Failed if self.script_folder.is_some() => Some(Redo::Script),
+            How::Failed => Some(Redo::Download),
+        }
     }
 
     /// The folder to show under the message: not when the message already says where the files are,
@@ -567,11 +605,11 @@ mod tests {
         let done = Entry::of(&shapes::completed(1)).unwrap();
         assert_eq!(done.how, How::Completed);
         assert_eq!(done.status(), "Completed");
-        assert!(!done.can_retry());
+        assert_eq!(done.redo(), None);
         assert!(done.storage.is_some() && done.message.is_empty());
         let failed = Entry::of(&shapes::failed(2, FailKind::Incomplete)).unwrap();
         assert_eq!(failed.how, How::Failed);
-        assert!(failed.can_retry());
+        assert_eq!(failed.redo(), Some(Redo::Download));
         assert!(!failed.message.is_empty());
         assert_eq!(failed.headline(), Some("Missing articles"));
         assert_eq!(done.headline(), None);
