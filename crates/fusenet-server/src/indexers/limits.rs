@@ -154,6 +154,39 @@ mod tests {
         );
     }
 
+    /// A day is the longest window a limit can count over, so a limit set later, or a unit changed
+    /// later, counts every request of the day before it, whatever was checked until then.
+    #[test]
+    fn a_limit_set_later_counts_a_day_of_requests_whatever_unit_was_checked_before() {
+        for limit in [None, Some(1000)] {
+            let mut counter = Counter::default();
+            for minute in 0..120 {
+                let now = minute * 60;
+                assert_eq!(counter.check(limit, now, LimitsUnit::Hour), Ok(()));
+                counter.record(now);
+            }
+            let now = 120 * 60;
+            assert_eq!(
+                counter.check(Some(100), now, LimitsUnit::Day),
+                Err(Full::Own {
+                    used: 120,
+                    limit: 100,
+                    wait: 86_400 - now as u64
+                }),
+                "checked with {limit:?} before"
+            );
+            assert_eq!(
+                counter.check(Some(59), now, LimitsUnit::Hour),
+                Err(Full::Own {
+                    used: 59,
+                    limit: 59,
+                    wait: 60
+                }),
+                "an hour counts only its own requests, and waits for the oldest of them"
+            );
+        }
+    }
+
     #[test]
     fn a_reported_limit_holds_a_day_at_most_whatever_date_the_indexer_gives() {
         let now = 1_700_000_000;
