@@ -97,6 +97,13 @@ pub fn without_nzb_extension(file_name: &str) -> &str {
     file_name
 }
 
+/// The name of an NZB's file with the password its name carries taken out and its extension
+/// kept: `Show{{pw}}.nzb` is `Show.nzb`. This is the file name a job shows and hands its script.
+pub fn without_password(file_name: &str) -> String {
+    let stem = without_nzb_extension(file_name);
+    format!("{}{}", scan_password(stem).0, &file_name[stem.len()..])
+}
+
 /// What a name's password forms leave of it, and the password they held.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Named {
