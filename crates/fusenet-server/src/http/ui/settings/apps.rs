@@ -1098,6 +1098,7 @@ mod tests {
     use fusenet_config::Settings;
 
     use super::*;
+    use crate::apps::{Effect, Line};
 
     fn values() -> Values {
         Values {
@@ -1274,6 +1275,23 @@ mod tests {
             "[[app]]\nname = \"tv\"\nkind = \"sonarr\"\nurl = \"http://s:1\"\napi_key = \"k\"\nfusenet_url = \"http://f:1\"\ncategory = \"tv\"\n",
         );
         apps_of(&doc).remove(0)
+    }
+
+    #[test]
+    fn a_test_refused_for_a_missing_category_says_so_in_fusenets_words_and_keeps_the_apps_below() {
+        let mut runs = Runs::first(report(Task::Sync, 100, Outcome::Done));
+        let mut test = report(Task::Test, 150, Outcome::Done);
+        test.lines.push(Line {
+            subject: "Download client fusenet".into(),
+            effect: Effect::Failed("TvCategory: Category does not exist".into()),
+        });
+        runs.record(test);
+        let stood = standing(Some(&app()), Some(&runs));
+        let step = stood.steps.iter().find(|step| step.bad).unwrap();
+        assert_eq!(
+            step.text,
+            "Sonarr's download client asks for the category tv, which fusenet does not have. Add it in Categories."
+        );
     }
 
     #[test]

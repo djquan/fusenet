@@ -941,3 +941,35 @@ fn names(
         .find(|info| info.id == local)
         .map_or_else(|| format!("Indexer {local}"), |info| info.name.clone())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn report(task: Task, at: i64, failed_line: bool) -> Report {
+        Report {
+            task,
+            at: Timestamp::from_secs(at),
+            outcome: Outcome::Done,
+            lines: failed_line
+                .then(|| Line {
+                    subject: "Download client fusenet".into(),
+                    effect: Effect::Failed("TvCategory: Category does not exist".into()),
+                })
+                .into_iter()
+                .collect(),
+        }
+    }
+
+    #[test]
+    fn a_good_sync_after_a_failed_test_drops_the_test_and_a_passed_test_stays() {
+        let mut runs = Runs::first(report(Task::Test, 100, true));
+        runs.record(report(Task::Sync, 200, true));
+        assert!(runs.test.is_some(), "a sync that failed proves nothing");
+        runs.record(report(Task::Sync, 300, false));
+        assert!(runs.test.is_none(), "the failed test is stale");
+        runs.record(report(Task::Test, 400, false));
+        runs.record(report(Task::Sync, 500, false));
+        assert!(runs.test.is_some(), "a test that passed stays beside the sync");
+    }
+}
