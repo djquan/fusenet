@@ -25,7 +25,7 @@ use fusenet_config::ConfigFile;
 use fusenet_import::{
     COPY_DIR_PREFIX, CategoryIntent, Found, ImportError, InPlace, Intent, Line, Options, Origin,
     Passwords, Plan, Setting, Target, WebChecks, What, apply_to, plan, read_prowlarr_in,
-    read_sabnzbd_bytes,
+    read_sabnzbd_bytes, writes_category_dir,
 };
 
 use crate::admin;
@@ -244,7 +244,7 @@ pub async fn preview(
     replace: bool,
     work_dir_in_use: bool,
 ) -> Result<Planned, String> {
-    let looked = look(writer, &found).await?;
+    let looked = look(writer, &found, replace).await?;
     let planned = writer
         .inspect(move |file| {
             planned(file, found, replace, work_dir_in_use, &looked).map(|plan| Planned {
@@ -264,7 +264,7 @@ pub async fn import(
     replace: bool,
     work_dir_in_use: bool,
 ) -> Result<InPlace, String> {
-    let looked = look(writer, &found).await?;
+    let looked = look(writer, &found, replace).await?;
     let done = writer
         .run(move |file| {
             Ok(planned(file, found, replace, work_dir_in_use, &looked)
@@ -297,29 +297,35 @@ fn planned(
     Ok(plan(found, &target, &options, &ServerPasswords))
 }
 
-/// What the disk says of each category folder and watched folder an import names. The plan runs
-/// on the writer's thread, which every write of the config waits on, so the disk is looked at
-/// before it, away from that thread: a mount that hangs holds this request only.
+/// What the disk says of each category folder the import would write and each watched folder it
+/// names. The plan runs on the writer's thread, which every write of the config waits on, so the
+/// disk is looked at before it, away from that thread: a mount that hangs holds this request only.
+/// A full folder is probed by a file made in it and removed, so a folder the plan keeps, or does
+/// not write without Replace, is not probed.
 #[derive(Default)]
 struct Looked {
     categories: HashMap<String, Result<(), String>>,
     watch: HashMap<String, Option<String>>,
 }
 
-async fn look(writer: &ConfigWriter, found: &[Found]) -> Result<Looked, String> {
+async fn look(writer: &ConfigWriter, found: &[Found], replace: bool) -> Result<Looked, String> {
     let mut looked = Looked::default();
     let mut absolute = Vec::new();
     for item in found {
         match &item.what {
-            What::Take(Intent::Category(CategoryIntent { dir: Some(dir), .. })) => {
-                match CategoryDir::parse(dir) {
-                    Ok(CategoryDir::Absolute(path)) => absolute.push((dir.clone(), path)),
-                    parsed => {
-                        let verdict = parsed.map(|_| ()).map_err(|refusal| refusal.to_string());
-                        looked.categories.insert(dir.clone(), verdict);
-                    }
+            What::Take(Intent::Category(CategoryIntent {
+                name,
+                dir: Some(dir),
+                ..
+            })) => match CategoryDir::parse(dir) {
+                Ok(CategoryDir::Absolute(path)) => {
+                    absolute.push((name.clone(), dir.clone(), path));
                 }
-            }
+                parsed => {
+                    let verdict = parsed.map(|_| ()).map_err(|refusal| refusal.to_string());
+                    looked.categories.insert(dir.clone(), verdict);
+                }
+            },
             What::Take(Intent::Setting(Setting::WatchDir(dir))) => {
                 let problem = watch_dir_problem(writer, dir).await;
                 looked.watch.insert(dir.clone(), problem);
@@ -330,21 +336,24 @@ async fn look(writer: &ConfigWriter, found: &[Found]) -> Result<Looked, String> 
     if absolute.is_empty() {
         return Ok(looked);
     }
-    let own = writer
-        .inspect(|file| {
+    let (own, written) = writer
+        .inspect(move |file| {
             let dirs = crate::settings::Dirs::read(file);
-            OwnFolders {
+            let own = OwnFolders {
                 work: dirs.work,
                 data: file.data_dir().to_owned(),
                 complete: dirs.complete,
-            }
+            };
+            absolute
+                .retain(|(name, dir, _)| writes_category_dir(file.settings(), name, dir, replace));
+            (own, absolute)
         })
         .await
         .map_err(writer_said)?;
     let probed = tokio::task::spawn_blocking(move || {
-        absolute
+        written
             .into_iter()
-            .map(|(dir, path)| (dir, path.probe(&own).map_err(|refusal| refusal.to_string())))
+            .map(|(_, dir, path)| (dir, path.probe(&own).map_err(|refusal| refusal.to_string())))
             .collect::<Vec<_>>()
     })
     .await

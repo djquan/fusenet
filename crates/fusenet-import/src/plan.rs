@@ -468,12 +468,8 @@ impl<'a> State<'a> {
             .position(|have| have.name.eq_ignore_ascii_case(&category.name));
         let mut fields = vec![Field::set("name", category.name.as_str())];
         if let Some(dir) = &category.dir {
-            let kept = existing
-                .and_then(|index| self.settings.categories.get(index))
-                .is_some_and(|have| have.dir == Path::new(dir));
-            let written = !kept && (existing.is_none() || self.options.replace);
             if let Origin::Web(checks) = self.options.origin
-                && written
+                && writes_category_dir(&self.settings, &category.name, dir, self.options.replace)
                 && let Err(reason) = checks.category_folder(dir)
             {
                 return (Verdict::Skipped, reason);
@@ -811,6 +807,20 @@ impl<'a> State<'a> {
                 }
             }
         }
+    }
+}
+
+/// Whether a plan against `settings` writes `dir` as the folder of the category `name`: when the
+/// settings have no such category, or have it with another folder and `replace` is set. A web
+/// session's import checks a category folder on the disk only then.
+pub fn writes_category_dir(settings: &Settings, name: &str, dir: &str, replace: bool) -> bool {
+    match settings
+        .categories
+        .iter()
+        .find(|have| have.name.eq_ignore_ascii_case(name))
+    {
+        None => true,
+        Some(have) => replace && have.dir != Path::new(dir),
     }
 }
 
