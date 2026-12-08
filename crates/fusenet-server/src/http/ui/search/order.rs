@@ -194,13 +194,45 @@ impl Order {
 enum Key {
     Text(String),
     Number(i128),
+    /// A title, with each run of digits read as a number: `Album2` comes before `Album10`.
+    Natural(Vec<Part>),
+}
+
+/// A piece of a title as it is compared: a number before any letters, as digits sort before
+/// letters, and numbers by their value whatever their length.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Part {
+    /// The digits with no leading zero, after how many there are: a longer number is a bigger one,
+    /// so no run of digits overflows.
+    Number(usize, String),
+    Text(String),
+}
+
+fn natural(text: &str) -> Vec<Part> {
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let digit = first.is_ascii_digit();
+        let end = rest
+            .find(|c: char| c.is_ascii_digit() != digit)
+            .unwrap_or(rest.len());
+        let (run, after) = rest.split_at(end);
+        parts.push(if digit {
+            let value = run.trim_start_matches('0');
+            Part::Number(value.len(), value.to_owned())
+        } else {
+            Part::Text(run.to_owned())
+        });
+        rest = after;
+    }
+    parts
 }
 
 impl Column {
     fn key(self, post: &Post, settings: &Settings) -> Option<Key> {
         let best = post.best();
         match self {
-            Self::Title => Some(Key::Text(post.title().to_owned())),
+            Self::Title => Some(Key::Natural(natural(post.title()))),
             Self::Indexer => Some(Key::Text(
                 indexer_name(settings, best.indexer).to_lowercase(),
             )),

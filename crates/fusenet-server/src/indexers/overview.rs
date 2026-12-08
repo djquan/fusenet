@@ -43,7 +43,7 @@ pub struct Overview {
 /// line under it and the line of its limits.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Standing {
-    /// `Working`, `Not tested yet`, `Paused`, `Limit reached`, `Key refused`, `Test failed` or
+    /// `Working`, `Not tested yet`, `Failing`, `Limit reached`, `Key refused`, `Test failed` or
     /// `Off`.
     pub chip: &'static str,
     /// The chip's look: `done`, `wait`, `bad` or `off`.
@@ -83,7 +83,7 @@ impl Overview {
         let (chip, look, error) = match (cfg.enabled, self.hold) {
             (false, _) => ("Off", "off", String::new()),
             (true, Some(Hold::Auth)) => ("Key refused", "bad", error),
-            (true, Some(Hold::Backoff { until })) => ("Paused", "bad", again(until)),
+            (true, Some(Hold::Backoff { until })) => ("Failing", "bad", again(until)),
             (true, Some(Hold::Limit { until })) => ("Limit reached", "wait", again(until)),
             (true, None) if full => ("Limit reached", "wait", error),
             (true, None) if self.caps.is_some() => ("Working", "done", error),

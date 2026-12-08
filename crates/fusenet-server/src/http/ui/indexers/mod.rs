@@ -21,7 +21,6 @@ mod view;
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
 use fusenet_config::{Indexer, IndexerId, MASK, Secret, SecretSource};
-use fusenet_newznab::Caps;
 use std::collections::HashMap;
 
 use super::notice::{Kind, with_notice};
@@ -221,27 +220,6 @@ fn row_of(cfg: &Indexer, overview: Option<&Overview>, tested: Option<Tested>, no
     }
 }
 
-/// What the caps of an indexer say it can search for, in words.
-fn offers(caps: &Caps) -> String {
-    let searching = &caps.searching;
-    let names: Vec<&str> = [
-        ("search", &searching.search),
-        ("tv", &searching.tv),
-        ("movie", &searching.movie),
-        ("music", &searching.music),
-        ("book", &searching.book),
-    ]
-    .into_iter()
-    .filter(|(_, cap)| cap.available)
-    .map(|(name, _)| name)
-    .collect();
-    if names.is_empty() {
-        "It offers no search.".to_owned()
-    } else {
-        format!("It offers {}.", names.join(", "))
-    }
-}
-
 /// Does what a button of the page asks, for a request that has passed the gate. `fields` is the
 /// form it came with.
 pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> Response<Body> {
@@ -251,7 +229,7 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
         Action::Enable(id) => switch(visit, id, true).await,
         Action::Disable(id) => switch(visit, id, false).await,
         Action::Delete(id) => delete(visit, id).await,
-        Action::Test(id) => test(visit, id).await,
+        Action::Test(id) => test(visit, id, checked(fields, "auto")).await,
         Action::TestAll => test_all(visit).await,
         Action::Check(id) => check(visit, id, fields).await,
     }
@@ -562,7 +540,7 @@ async fn save(visit: &Visit, id: IndexerId, fields: &[(String, String)]) -> Resp
         name: field(fields, "name"),
         url: field(fields, "url"),
         api_path: field(fields, "api_path"),
-        priority: Some(field(fields, "priority")),
+        priority: given(fields, "priority"),
         query_limit: field(fields, "query_limit"),
         grab_limit: field(fields, "grab_limit"),
         limits_unit: Some(field(fields, "limits_unit")),
@@ -729,7 +707,7 @@ async fn check(
         }
     };
     match visit.app.indexers().probe(&cfg, &key).await {
-        Ok(caps) => said(true, format!("The indexer answered. {}", offers(&caps))),
+        Ok(_) => said(true, "Test passed.".to_owned()),
         Err(failure) => said(false, trial_failed(&failure)),
     }
 }
@@ -767,26 +745,33 @@ async fn delete(visit: &Visit, id: IndexerId) -> Response<Body> {
     }
 }
 
-/// What a test of an indexer found, in a sentence for its row.
+/// What a test of an indexer found, in a sentence for its row. A failure the row already says, as
+/// its last error, is not said twice.
 fn tested_of(outcome: Result<(), Failure>, after: Option<&Overview>) -> Tested {
     match outcome {
         Ok(()) => Tested {
             ok: true,
-            text: format!(
-                "The indexer answered. {}",
-                after
-                    .and_then(|o| o.caps.as_ref())
-                    .map_or_else(String::new, offers)
-            ),
+            text: "Test passed.".to_owned(),
         },
-        Err(failure) => Tested {
-            ok: false,
-            text: format!("Test failed: {}", failure.why.cause()),
-        },
+        Err(failure) => {
+            let shown = after
+                .and_then(|o| o.last_error.as_deref())
+                .is_some_and(|error| !error.is_empty());
+            Tested {
+                ok: false,
+                text: if shown {
+                    "Test failed.".to_owned()
+                } else {
+                    trial_failed(&failure)
+                },
+            }
+        }
     }
 }
 
-async fn test(visit: &Visit, id: IndexerId) -> Response<Body> {
+/// Tests an indexer and answers its row. The test the page runs by itself for an indexer nobody
+/// has asked (`auto`) shows its outcome in the chip only: nobody pressed a button to hear it.
+async fn test(visit: &Visit, id: IndexerId, auto: bool) -> Response<Body> {
     if !visit.snap.settings.indexers.iter().any(|cfg| cfg.id == id) {
         return not_found(visit, id);
     }
@@ -797,8 +782,12 @@ async fn test(visit: &Visit, id: IndexerId) -> Response<Body> {
         .await
         .into_iter()
         .find(|o| o.id == id.get());
-    let tested = tested_of(outcome, after.as_ref());
-    answer_row(visit, row_now(visit, id, Some(tested)).await, id)
+    let tested = (!auto).then(|| tested_of(outcome, after.as_ref()));
+    let row = row_now(visit, id, tested).await.map(|mut row| {
+        row.auto_test = false;
+        row
+    });
+    answer_row(visit, row, id)
 }
 
 /// Tests every indexer that is on, all at once, and answers the list with what each found and

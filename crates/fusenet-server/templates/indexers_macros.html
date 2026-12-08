@@ -8,7 +8,7 @@
 {%- endmacro -%}
 
 {%- macro indexer_row(base, csrf, r) -%}
-<li class="indexer{% if !r.enabled %} indexer--off{% endif %}" id="indexer-{{ r.id }}"{% if r.fresh %} data-fresh{% endif %}{% if r.auto_test %} hx-post="{{ base }}/settings/indexers/{{ r.id }}/test" hx-trigger="load" hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML"{% endif %}>
+<li class="indexer{% if !r.enabled %} indexer--off{% endif %}" id="indexer-{{ r.id }}"{% if r.fresh %} data-fresh{% endif %}{% if r.auto_test %} hx-post="{{ base }}/settings/indexers/{{ r.id }}/test" hx-trigger="load" hx-vals='{"auto":"1"}' hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML"{% endif %}>
 <div class="indexer-id">
 <span class="indexer-name" data-f="name">{{ r.name }}</span>
 <span class="indexer-url" data-f="url">{{ r.url }}</span>
@@ -46,10 +46,10 @@
 {%- endif %}
 {% if r.is_bad("api_key") %}<span class="field-error" id="why-api_key-{{ r.id }}">{{ r.why("api_key") }}</span>{% endif -%}
 </div>
-<div class="field field--short"><label for="priority-{{ r.id }}">Priority</label><input id="priority-{{ r.id }}" type="text" inputmode="numeric" name="priority" value="{{ r.priority }}"{% if r.is_bad("priority") %} aria-invalid="true" aria-describedby="why-priority-{{ r.id }}"{% endif %}>{% if r.is_bad("priority") %}<span class="field-error" id="why-priority-{{ r.id }}">{{ r.why("priority") }}</span>{% endif %}</div>
-<div class="field field--short"><label for="searches-{{ r.id }}">Search limit</label><input id="searches-{{ r.id }}" type="text" inputmode="numeric" name="query_limit" value="{{ r.query_limit }}" placeholder="None"{% if r.is_bad("query_limit") %} aria-invalid="true" aria-describedby="why-query_limit-{{ r.id }}"{% endif %}>{% if r.is_bad("query_limit") %}<span class="field-error" id="why-query_limit-{{ r.id }}">{{ r.why("query_limit") }}</span>{% endif %}</div>
-<div class="field field--short"><label for="grabs-{{ r.id }}">Grab limit</label><input id="grabs-{{ r.id }}" type="text" inputmode="numeric" name="grab_limit" value="{{ r.grab_limit }}" placeholder="None"{% if r.is_bad("grab_limit") %} aria-invalid="true" aria-describedby="why-grab_limit-{{ r.id }}"{% endif %}>{% if r.is_bad("grab_limit") %}<span class="field-error" id="why-grab_limit-{{ r.id }}">{{ r.why("grab_limit") }}</span>{% endif %}</div>
-<div class="field field--short"><label for="unit-{{ r.id }}">Limits count per</label><select id="unit-{{ r.id }}" name="limits_unit"><option value="day"{% if !r.hourly %} selected{% endif %}>Day</option><option value="hour"{% if r.hourly %} selected{% endif %}>Hour</option></select></div>
+<div class="field field--short"><label for="priority-{{ r.id }}">Priority</label><input id="priority-{{ r.id }}" type="text" inputmode="numeric" name="priority" value="{{ r.priority }}"{% if r.is_bad("priority") %} aria-invalid="true" aria-describedby="why-priority-{{ r.id }}"{% endif %}><span class="hint">Empty: 25.</span>{% if r.is_bad("priority") %}<span class="field-error" id="why-priority-{{ r.id }}">{{ r.why("priority") }}</span>{% endif %}</div>
+<div class="field field--short"><label for="searches-{{ r.id }}">Search limit</label><input id="searches-{{ r.id }}" type="text" inputmode="numeric" name="query_limit" value="{{ r.query_limit }}"{% if r.is_bad("query_limit") %} aria-invalid="true" aria-describedby="why-query_limit-{{ r.id }}"{% endif %}><span class="hint">Empty: no limit.</span>{% if r.is_bad("query_limit") %}<span class="field-error" id="why-query_limit-{{ r.id }}">{{ r.why("query_limit") }}</span>{% endif %}</div>
+<div class="field field--short"><label for="grabs-{{ r.id }}">Grab limit</label><input id="grabs-{{ r.id }}" type="text" inputmode="numeric" name="grab_limit" value="{{ r.grab_limit }}"{% if r.is_bad("grab_limit") %} aria-invalid="true" aria-describedby="why-grab_limit-{{ r.id }}"{% endif %}><span class="hint">Empty: no limit.</span>{% if r.is_bad("grab_limit") %}<span class="field-error" id="why-grab_limit-{{ r.id }}">{{ r.why("grab_limit") }}</span>{% endif %}</div>
+<div class="field field--short"><label for="unit-{{ r.id }}">Limits per</label><select id="unit-{{ r.id }}" name="limits_unit"><option value="day"{% if !r.hourly %} selected{% endif %}>24 hours</option><option value="hour"{% if r.hourly %} selected{% endif %}>Hour</option></select></div>
 <div class="field check"><label><input type="checkbox" name="allow_private" value="on"{% if r.allow_private %} checked{% endif %}> Allow private address</label>
 {% call warning() %}{% endcall %}</div>
 <div id="check-{{ r.id }}" class="form-result" aria-live="polite"></div>
@@ -73,10 +73,10 @@
 <h3>From the list</h3>
 <div class="field"><label for="preset">Indexer</label><select id="preset" name="preset"><option value="" selected>Choose an indexer…</option>{% for name in p.presets %}<option value="{{ name }}">{{ name }}</option>{% endfor %}</select></div>
 <div class="field"><label for="preset-key">API key</label><input id="preset-key" type="password" name="api_key" autocomplete="off"></div>
-<div class="field field--short"><label for="add-preset-priority">Priority</label><input id="add-preset-priority" type="text" inputmode="numeric" name="priority" placeholder="25"></div>
-<div class="field field--short"><label for="add-preset-searches">Search limit</label><input id="add-preset-searches" type="text" inputmode="numeric" name="query_limit" placeholder="None"></div>
-<div class="field field--short"><label for="add-preset-grabs">Grab limit</label><input id="add-preset-grabs" type="text" inputmode="numeric" name="grab_limit" placeholder="None"></div>
-<div class="field field--short"><label for="add-preset-unit">Limits reset every</label><select id="add-preset-unit" name="limits_unit"><option value="day" selected>Day</option><option value="hour">Hour</option></select></div>
+<div class="field field--short"><label for="add-preset-priority">Priority</label><input id="add-preset-priority" type="text" inputmode="numeric" name="priority"><span class="hint">Empty: 25.</span></div>
+<div class="field field--short"><label for="add-preset-searches">Search limit</label><input id="add-preset-searches" type="text" inputmode="numeric" name="query_limit"><span class="hint">Empty: no limit.</span></div>
+<div class="field field--short"><label for="add-preset-grabs">Grab limit</label><input id="add-preset-grabs" type="text" inputmode="numeric" name="grab_limit"><span class="hint">Empty: no limit.</span></div>
+<div class="field field--short"><label for="add-preset-unit">Limits per</label><select id="add-preset-unit" name="limits_unit"><option value="day" selected>24 hours</option><option value="hour">Hour</option></select></div>
 <div id="add-preset-result" class="form-result" aria-live="polite"></div>
 <div class="actions"><button class="btn btn--primary" type="submit" data-busy="Adding…">Add</button>
 <button class="btn" type="button" data-busy="Testing…" hx-post="{{ base }}/settings/indexers/check" hx-include="closest form" hx-target="#add-preset-result" hx-swap="innerHTML">Test connection</button></div>
@@ -90,10 +90,10 @@
 <div class="field"><label for="add-key">API key</label><input id="add-key" type="password" name="api_key" autocomplete="off"></div>
 <div class="field check"><label><input type="checkbox" name="allow_private" value="on"> Allow private address</label>
 {% call warning() %}{% endcall %}</div>
-<div class="field field--short"><label for="add-url-priority">Priority</label><input id="add-url-priority" type="text" inputmode="numeric" name="priority" placeholder="25"></div>
-<div class="field field--short"><label for="add-url-searches">Search limit</label><input id="add-url-searches" type="text" inputmode="numeric" name="query_limit" placeholder="None"></div>
-<div class="field field--short"><label for="add-url-grabs">Grab limit</label><input id="add-url-grabs" type="text" inputmode="numeric" name="grab_limit" placeholder="None"></div>
-<div class="field field--short"><label for="add-url-unit">Limits reset every</label><select id="add-url-unit" name="limits_unit"><option value="day" selected>Day</option><option value="hour">Hour</option></select></div>
+<div class="field field--short"><label for="add-url-priority">Priority</label><input id="add-url-priority" type="text" inputmode="numeric" name="priority"><span class="hint">Empty: 25.</span></div>
+<div class="field field--short"><label for="add-url-searches">Search limit</label><input id="add-url-searches" type="text" inputmode="numeric" name="query_limit"><span class="hint">Empty: no limit.</span></div>
+<div class="field field--short"><label for="add-url-grabs">Grab limit</label><input id="add-url-grabs" type="text" inputmode="numeric" name="grab_limit"><span class="hint">Empty: no limit.</span></div>
+<div class="field field--short"><label for="add-url-unit">Limits per</label><select id="add-url-unit" name="limits_unit"><option value="day" selected>24 hours</option><option value="hour">Hour</option></select></div>
 <div id="add-url-result" class="form-result" aria-live="polite"></div>
 <div class="actions"><button class="btn btn--primary" type="submit" data-busy="Adding…">Add</button>
 <button class="btn" type="button" data-busy="Testing…" hx-post="{{ base }}/settings/indexers/check" hx-include="closest form" hx-target="#add-url-result" hx-swap="innerHTML">Test connection</button></div>

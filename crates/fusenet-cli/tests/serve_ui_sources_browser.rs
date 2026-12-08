@@ -1085,7 +1085,7 @@ async fn the_search_and_indexers_pages_are_photographed_for_a_person_to_look_at(
     browser.goto(&format!("{url}/settings/indexers")).await;
     browser
         .wait_for(
-            "document.querySelector('#indexer-3 [data-f=status]')?.textContent === 'Paused'",
+            "document.querySelector('#indexer-3 [data-f=status]')?.textContent === 'Failing'",
             30,
         )
         .await;

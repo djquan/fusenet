@@ -19,6 +19,7 @@
 {%- if !refused.lines.is_empty() -%}<ul class="result-refused-lines">{% for line in refused.lines %}<li data-source>{{ line }}</li>{% endfor %}</ul>{%- endif -%}
 {%- endif -%}
 {%- if !mark.via.is_empty() -%}<span class="result-via" data-f="via">{{ mark.via }}</span>{%- endif -%}
+{%- if !mark.blocked.is_empty() -%}<span class="result-blocked" data-f="blocked">{{ mark.blocked }}</span>{%- endif -%}
 {%- if mark.offer -%}
 <span class="grab-split"><button class="btn{% if mark.label.is_empty() && mark.refused.is_none() %} btn--primary{% endif %}" type="button" data-grab aria-label="{% if mark.label.is_empty() && mark.refused.is_none() %}Grab{% else %}Grab again{% endif %} {{ title }}" hx-post="{{ base }}/search/grab/{{ id }}{% if !others.is_empty() %}?others={{ others }}{% endif %}" hx-target="closest .result-state" hx-swap="outerHTML">{% if mark.label.is_empty() && mark.refused.is_none() %}Grab{% else %}Grab again{% endif %}</button>
 {%- if !into.is_empty() -%}

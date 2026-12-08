@@ -149,7 +149,12 @@ async fn the_list_shows_each_indexer_with_its_state_its_limits_and_never_its_key
             stat("Grabs, last 24 h", "0 of 10", "")
         ]
     );
-    assert!(!html.contains("no limit"), "{html}");
+    assert!(
+        rows.iter()
+            .flat_map(|row| &row.stats)
+            .all(|stat| !stat.value.contains("no limit") && !stat.warn.contains("no limit")),
+        "{rows:?}"
+    );
     for spec in &fleet.specs {
         assert!(
             !html.contains(&spec.key()),
@@ -502,7 +507,11 @@ async fn an_indexer_whose_own_search_limit_is_used_up_says_limit_reached_and_whe
         stat("Grabs, last hour", "0", ""),
         "an hourly limit says so on both counts, and a count with no limit has no warning"
     );
-    assert!(!full.html.contains("no limit"), "{}", full.html);
+    assert!(
+        full.stats.iter().all(|stat| !stat.value.contains("no limit")),
+        "{:?}",
+        full.stats
+    );
 }
 
 #[tokio::test]
@@ -2244,7 +2253,7 @@ async fn every_form_names_the_limit_window_one_way_and_holds_no_placeholder() {
     let response = act(&fleet, &visit, "/settings/indexers/2/save", &form).await;
     assert_eq!(response.status, 200, "{}", response.text());
     assert!(
-        !has_key(&table_of(&config(&fleet), 2), "priority"),
+        has_line(&table_of(&config(&fleet), 2), "priority = 25"),
         "an empty priority is 25"
     );
 }

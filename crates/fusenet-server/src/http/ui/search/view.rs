@@ -26,6 +26,9 @@ pub struct Mark {
     pub via: String,
     /// Why a grab of the release was refused, for a row whose Grab did not take.
     pub refused: Option<Refusal>,
+    /// Why no grab is offered though no job has the release: every source's grab limit is used
+    /// up (`Fake 1: grab limit reached`). Empty when a grab may be made.
+    pub blocked: String,
     /// Where the job is, in a person's words (`movies-4k`, `Default`), or empty when not known.
     pub category: String,
     /// The job, for the chip's link.
@@ -53,6 +56,7 @@ impl Mark {
             again: false,
             via: String::new(),
             refused: None,
+            blocked: String::new(),
             category: String::new(),
             job: String::new(),
         }
@@ -72,6 +76,13 @@ impl Mark {
             refused: Some(Refusal { head, lines }),
             ..Self::none()
         }
+    }
+
+    /// No grab, because every source named has used up its grab limit.
+    pub fn blocked(mut self, names: &str) -> Self {
+        self.offer = false;
+        self.blocked = format!("{names}: grab limit reached");
+        self
     }
 
     /// The same, said to have come from the indexer `name`.
@@ -223,8 +234,9 @@ impl Sentence {
 pub struct Note {
     pub indexer: u16,
     pub text: String,
-    /// The words of the link to the indexer's row: `Fix the key`, `Test now`.
-    pub fix: &'static str,
+    /// The words of the link to the indexer's row (`Fix the key`, `Open Indexers`), or none when
+    /// nothing on that page mends it.
+    pub fix: Option<&'static str>,
 }
 
 /// The indexers that could not be searched, as one alert.
@@ -390,7 +402,7 @@ mod tests {
                 notes: vec![Note {
                     indexer: 2,
                     text: HOSTILE.to_owned(),
-                    fix: "Test now",
+                    fix: Some("Open Indexers"),
                 }],
             }),
             count: "1 release".to_owned(),

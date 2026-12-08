@@ -45,9 +45,9 @@
 /settings/import hint: sabnzbd.ini, or a Prowlarr backup (.zip).
 /settings/import/apply p: Servers Categories
 /settings/indexers empty: No indexer yet.
+/settings/indexers hint: Empty: N.
+/settings/indexers hint: Empty: no limit.
 /settings/indexers hint: Only for an indexer on your own network, such as NZBHydraN.
-/settings/indexers placeholder: N
-/settings/indexers placeholder: None
 /settings/security hint: At least N characters.
 /settings/security hint: One per line, like N.N.N.N/N. Empty: everyone needs the password.
 /settings/security hint: One per line. *.example.com covers every name below it.

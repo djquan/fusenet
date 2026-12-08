@@ -30,7 +30,7 @@ mod order;
 mod sources;
 mod view;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
@@ -163,22 +163,30 @@ fn closed(settings: &Settings) -> Option<Sentence> {
     }
 }
 
-/// What the indexers are known to be: which are held and why, and the categories their caps list.
+/// What the indexers are known to be: which are held and why, whose own limits are used up, and the
+/// categories their caps list.
 #[derive(Default)]
 struct Known {
     holds: HashMap<u16, Hold>,
+    /// The indexers whose search limit, or whose own report of it, is used up.
+    searches_full: HashSet<u16>,
+    /// The indexers whose grab limit is used up.
+    grabs_full: HashSet<u16>,
     /// Every category some indexer lists, by number: the name, where it is not a standard one.
     categories: BTreeMap<u32, String>,
 }
 
 async fn known(visit: &Visit) -> Known {
-    let mut known = Known {
-        holds: HashMap::new(),
-        categories: BTreeMap::new(),
-    };
+    let mut known = Known::default();
     for overview in visit.app.indexers().overview(&visit.snap).await {
         if let Some(hold) = overview.hold {
             known.holds.insert(overview.id, hold);
+        }
+        if overview.queries_full.is_some() {
+            known.searches_full.insert(overview.id);
+        }
+        if overview.grabs_full.is_some() {
+            known.grabs_full.insert(overview.id);
         }
         let Some(caps) = &overview.caps else {
             continue;
@@ -202,16 +210,18 @@ async fn known(visit: &Visit) -> Known {
 /// The groups of the category list, in the order a person looks for them. What a group offers
 /// is what the indexers' caps list when they are known, else the standard tree.
 fn category_groups(chosen: &str, known: &Known) -> Vec<CategoryGroup> {
-    const GROUPS: [(&str, &[u32]); 6] = [
-        ("TV", &[5000]),
-        ("Movies", &[2000]),
-        ("Music", &[3000]),
-        ("Books", &[7000]),
-        ("XXX", &[6000]),
-        ("Other", &[8000, 1000, 4000, 0]),
+    const GROUPS: [(&str, u32); 8] = [
+        ("TV", 5000),
+        ("Movies", 2000),
+        ("Music", 3000),
+        ("Books", 7000),
+        ("Console", 1000),
+        ("PC", 4000),
+        ("XXX", 6000),
+        ("Other", 8000),
     ];
     let name = |id: u32| -> String {
-        let text = category_name(id).map_or_else(
+        music_named(category_name(id).map_or_else(
             || {
                 known
                     .categories
@@ -220,29 +230,20 @@ fn category_groups(chosen: &str, known: &Known) -> Vec<CategoryGroup> {
                     .unwrap_or_else(|| id.to_string())
             },
             str::to_owned,
-        );
-        match text.strip_prefix("Audio") {
-            Some(rest) => format!("Music{rest}"),
-            None => text,
-        }
+        ))
     };
     GROUPS
         .iter()
-        .map(|(label, parents)| {
-            let mut options = Vec::new();
-            for parent in *parents {
-                let subs: Vec<u32> = STANDARD_CATEGORIES
-                    .iter()
-                    .find(|top| top.id == *parent)
-                    .map(|top| top.subcategories.iter().map(|sub| sub.id).collect())
-                    .unwrap_or_default();
-                let listed =
-                    |id: &u32| known.categories.is_empty() || known.categories.contains_key(id);
-                if *parent != 0 {
-                    options.push(*parent);
-                }
-                options.extend(subs.into_iter().filter(listed));
-            }
+        .map(|(label, parent)| {
+            let subs: Vec<u32> = STANDARD_CATEGORIES
+                .iter()
+                .find(|top| top.id == *parent)
+                .map(|top| top.subcategories.iter().map(|sub| sub.id).collect())
+                .unwrap_or_default();
+            let listed =
+                |id: &u32| known.categories.is_empty() || known.categories.contains_key(id);
+            let mut options = vec![*parent];
+            options.extend(subs.into_iter().filter(listed));
             CategoryGroup {
                 label,
                 options: options
@@ -290,11 +291,9 @@ fn form_view(
     let mut indexers = vec![choice("", "Every indexer", typed.indexer.is_empty())];
     indexers.extend(settings.indexers.iter().map(|indexer| {
         let id = indexer.id.get().to_string();
-        let label = match (indexer.enabled, known.holds.get(&indexer.id.get())) {
-            (false, _) => format!("{} (off)", indexer.name),
-            (true, Some(Hold::Auth)) => format!("{} (key refused)", indexer.name),
-            (true, Some(_)) => format!("{} (paused)", indexer.name),
-            (true, None) => indexer.name.clone(),
+        let label = match filter_state(indexer, known) {
+            Some(state) => format!("{} ({state})", indexer.name),
+            None => indexer.name.clone(),
         };
         let selected = id == typed.indexer;
         choice(&id, &label, selected)
@@ -323,6 +322,23 @@ fn form_view(
         closed,
         autofocus,
         asks: enabled(settings),
+    }
+}
+
+/// What the Indexer filter says of an indexer that a search may not reach, in the words of its chip
+/// on the Indexers page.
+fn filter_state(indexer: &fusenet_config::Indexer, known: &Known) -> Option<&'static str> {
+    let id = indexer.id.get();
+    if !indexer.enabled {
+        return Some("off");
+    }
+    match known.holds.get(&id) {
+        Some(Hold::Auth) => Some("key refused"),
+        Some(Hold::Backoff { .. }) => Some("failing"),
+        Some(Hold::Limit { .. }) => Some("limit reached"),
+        None if known.searches_full.contains(&id) => Some("limit reached"),
+        None if known.grabs_full.contains(&id) => Some("grab limit reached"),
+        None => None,
     }
 }
 
@@ -510,13 +526,15 @@ fn failed_head(failed: usize, asked: usize) -> String {
     format!("{failed} of {asked} {noun} could not be searched:")
 }
 
-/// The words of the link from a failed indexer's line to its row on the Indexers page.
-fn fix_of(why: &Why) -> &'static str {
+/// The words of the link from a failed indexer's line to its row on the Indexers page, or none
+/// when nothing there mends it: the indexer's own request limit is the indexer's.
+fn fix_of(why: &Why) -> Option<&'static str> {
     match why {
-        Why::KeyRefused { .. } => "Fix the key",
-        Why::Off => "Turn it on",
-        Why::Backoff { .. } | Why::Failed(_) => "Test now",
-        Why::IndexerLimit { .. } | Why::Reported { .. } | Why::Own { .. } => "See its limits",
+        Why::KeyRefused { .. } => Some("Fix the key"),
+        Why::Off => Some("Turn it on"),
+        Why::Backoff { .. } | Why::Failed(_) => Some("Open Indexers"),
+        Why::Reported { .. } | Why::Own { .. } => Some("See its limits"),
+        Why::IndexerLimit { .. } => None,
     }
 }
 
@@ -588,9 +606,18 @@ async fn rows_of(visit: &Visit, posts: Vec<&Post>, now: i64) -> Vec<ResultRow> {
     };
     let queue = visit.app.hub().refresh().await;
     let settings = &visit.snap.settings;
+    let grabs_full: HashSet<u16> = visit
+        .app
+        .indexers()
+        .overview(&visit.snap)
+        .await
+        .into_iter()
+        .filter(|overview| overview.grabs_full.is_some())
+        .map(|overview| overview.id)
+        .collect();
     posts
         .into_iter()
-        .map(|post| row_of(settings, post, &marks, &queue.state, now))
+        .map(|post| row_of(settings, post, &marks, &queue.state, &grabs_full, now))
         .collect()
 }
 
@@ -629,11 +656,14 @@ fn adjacent(posts: &[Post]) -> Vec<&Post> {
     clusters.into_iter().flatten().collect()
 }
 
+/// The row of a post. A release that no job has, whose every source has used up its grab limit
+/// (`grabs_full`), offers no Grab that would only be refused, and says why.
 fn row_of(
     settings: &Settings,
     post: &Post,
     marks: &HashMap<i64, ReleaseMark>,
     queue: &QueueState,
+    grabs_full: &HashSet<u16>,
     now: i64,
 ) -> ResultRow {
     let best = post.best();
@@ -645,7 +675,20 @@ fn row_of(
         others: copies.iter().skip(1).map(|entry| entry.release).collect(),
     };
     let several = !sources.others.is_empty();
-    let mark = mark_of(stands_for(&sources.ids(), marks), queue, settings, several);
+    let mut mark = mark_of(stands_for(&sources.ids(), marks), queue, settings, several);
+    let mut indexers: Vec<u16> = Vec::new();
+    for copy in &copies {
+        if !indexers.contains(&copy.indexer) {
+            indexers.push(copy.indexer);
+        }
+    }
+    if mark.offer && indexers.iter().all(|id| grabs_full.contains(id)) {
+        let names: Vec<String> = indexers
+            .iter()
+            .map(|id| indexer_name(settings, *id))
+            .collect();
+        mark = mark.blocked(&names.join(", "));
+    }
     let mut row = ResultRow {
         id: sources.best,
         others: sources.others_text(),
@@ -668,12 +711,6 @@ fn row_of(
         copies: Vec::new(),
     };
     if several {
-        let mut indexers: Vec<u16> = Vec::new();
-        for copy in &copies {
-            if !indexers.contains(&copy.indexer) {
-                indexers.push(copy.indexer);
-            }
-        }
         row.sources = format!("{} sources", indexers.len());
         row.source_names = indexers
             .iter()
@@ -721,7 +758,15 @@ fn is_web_link(link: &str) -> bool {
 }
 
 fn category_text(number: u32) -> String {
-    category_name(number).map_or_else(|| number.to_string(), str::to_owned)
+    music_named(category_name(number).map_or_else(|| number.to_string(), str::to_owned))
+}
+
+/// The standard tree's `Audio` as the page says it, `Music`, in the filter and the results alike.
+fn music_named(text: String) -> String {
+    match text.strip_prefix("Audio") {
+        Some(rest) => format!("Music{rest}"),
+        None => text,
+    }
 }
 
 /// The name of the category a grab of a release with this Newznab number lands in.

@@ -1789,7 +1789,12 @@ async fn a_failing_indexer_is_failing_on_every_page_and_each_note_links_only_whe
         .find(|row| row.id == 3)
         .unwrap();
     assert_eq!(gamma.status, "Failing", "{}", gamma.html);
-    let system = fleet.stack.serve.send(&visit.get("/system")).await.text();
+    let system = fleet
+        .stack
+        .serve
+        .send(&visit.get("/system/status"))
+        .await
+        .text();
     assert!(system.contains("Fake 3: failing."), "{system}");
     assert!(!system.to_lowercase().contains("paused"), "{system}");
 }
