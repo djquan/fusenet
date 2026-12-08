@@ -6,8 +6,10 @@
 //!   body ──► metered stream ──► multer / urlencoded parser
 //!               │  counts every byte, framing included; no valid key yet: 64 KiB in all
 //!               │  with no key, a read that stalls for `keyless_stall` ends
+//!               │  multipart: one chunk at a time, and at most 64 KiB held that is not a
+//!               │  field's or a file's bytes (boundaries, part headers, a preamble)
 //!               ▼
-//!        413 (cap)   408 (stall)        a valid key lifts both
+//!        413 (cap)   408 (stall)        a valid key lifts the 64 KiB to the body's ceiling
 //! ```
 
 use std::fmt::Display;
@@ -44,8 +46,10 @@ pub struct BodyLimits {
     pub urlencoded: usize,
     /// Everything read from a body, framing included, until a valid key has been seen.
     pub prekey_total: u64,
-    /// The file parts of one request, after a valid key.
+    /// The file bytes of one request, after a valid key.
     pub file: u64,
+    /// The file parts of one request. `addfile` reads one.
+    pub file_parts: usize,
     /// Bodies from callers with no valid key, read at once.
     pub keyless_slots: usize,
     /// How long one more caller waits for a slot before it gets a 503.
@@ -63,6 +67,7 @@ impl Default for BodyLimits {
             urlencoded: 64 * 1024,
             prekey_total: 64 * 1024,
             file: UPLOAD_CAP,
+            file_parts: 4,
             keyless_slots: 4,
             keyless_wait: Duration::from_secs(2),
             keyless_stall: Duration::from_secs(10),
@@ -216,30 +221,48 @@ enum BodyError {
 
 /// The bytes read so far against the most that may be, and whether the reader is still a
 /// caller with no valid key. Shared between the stream and the code that parses it.
+///
+/// `handed` counts the bytes a parser gave back as a field's value or a file's data. The rest of
+/// what was read, `used - handed`, is framing the parser holds or has dropped, and may not pass
+/// `framing`.
 #[derive(Debug)]
 struct Budget {
     used: AtomicU64,
+    handed: AtomicU64,
     limit: AtomicU64,
+    framing: u64,
     keyless: AtomicBool,
     over: AtomicBool,
     stalled: AtomicBool,
 }
 
 impl Budget {
-    fn new(limit: u64, keyless: bool) -> Arc<Self> {
+    fn new(limit: u64, framing: u64, keyless: bool) -> Arc<Self> {
         Arc::new(Self {
             used: AtomicU64::new(0),
+            handed: AtomicU64::new(0),
             limit: AtomicU64::new(limit),
+            framing,
             keyless: AtomicBool::new(keyless),
             over: AtomicBool::new(false),
             stalled: AtomicBool::new(false),
         })
     }
 
-    /// A valid key arrived: no total cap and no stall clock from here on.
-    fn lift(&self) {
-        self.limit.store(u64::MAX, Ordering::Relaxed);
+    /// A valid key arrived: the body's ceiling in place of the cap before a key, and no stall
+    /// clock from here on.
+    fn lift(&self, ceiling: u64) {
+        self.limit.store(ceiling, Ordering::Relaxed);
         self.keyless.store(false, Ordering::Relaxed);
+    }
+
+    fn hand(&self, bytes: usize) {
+        self.handed.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    fn framing_over(&self) -> bool {
+        let used = self.used.load(Ordering::Relaxed);
+        used.saturating_sub(self.handed.load(Ordering::Relaxed)) > self.framing
     }
 
     /// The refusal for an error a parser reports: the stream's own reason if it had one.
@@ -256,6 +279,10 @@ impl Budget {
 
 /// The request body as a stream that counts every byte before a parser sees it, ends with an
 /// error when the budget is spent, and, while the caller has no valid key, when it stalls.
+///
+/// It yields before each chunk, so multer, which pulls a stream for as long as it is ready, takes
+/// one chunk at a time and hands its fields' bytes back out before it asks for more. The framing
+/// it holds then is `used - handed`, checked before each pull.
 fn metered(
     body: Body,
     budget: Arc<Budget>,
@@ -265,6 +292,11 @@ fn metered(
     futures_util::stream::unfold(state, move |(mut data, budget, failed)| async move {
         if failed {
             return None;
+        }
+        tokio::task::yield_now().await;
+        if budget.framing_over() {
+            budget.over.store(true, Ordering::Relaxed);
+            return Some((Err(BodyError::Over), (data, budget, true)));
         }
         let next = if budget.keyless.load(Ordering::Relaxed) {
             match tokio::time::timeout(stall, data.next()).await {
@@ -418,7 +450,7 @@ impl ApiReader {
         } else {
             cap
         };
-        let budget = Budget::new(limit, keyless);
+        let budget = Budget::new(limit, u64::MAX, keyless);
         let mut stream = pin!(metered(body, budget.clone(), self.limits.keyless_stall));
         let mut bytes = Vec::new();
         while let Some(chunk) = stream.next().await {
@@ -445,14 +477,18 @@ impl ApiReader {
         mut presented: Presented,
         body: Body,
     ) -> Result<Parsed, Refusal> {
+        let ceiling = self.limits.file + self.limits.fields_total as u64 + FORM_ENVELOPE;
+        if declared_length(headers).is_some_and(|declared| declared > ceiling) {
+            return Err(Refusal::TooLarge);
+        }
         let mut slot = self.keyless_slot(presented).await?;
         let keyless = !presented.may_upload();
         let limit = if keyless {
             self.limits.prekey_total
         } else {
-            u64::MAX
+            ceiling
         };
-        let budget = Budget::new(limit, keyless);
+        let budget = Budget::new(limit, FORM_ENVELOPE, keyless);
         let stream = metered(body, budget.clone(), self.limits.keyless_stall);
         let mut multipart = multer::Multipart::new(stream, boundary);
         let mut files = Vec::new();
@@ -471,6 +507,9 @@ impl ApiReader {
                         shown: presented != Presented::Nothing,
                     });
                 }
+                if files.len() == self.limits.file_parts {
+                    return Err(Refusal::TooLarge);
+                }
                 let staged = self
                     .stage(&mut field, name, filename, &mut file_bytes, &budget)
                     .await?;
@@ -481,6 +520,7 @@ impl ApiReader {
             loop {
                 match field.chunk().await {
                     Ok(Some(chunk)) => {
+                        budget.hand(chunk.len());
                         value.extend_from_slice(&chunk);
                         if value.len() > self.limits.field {
                             return Err(Refusal::TooLarge);
@@ -499,7 +539,7 @@ impl ApiReader {
                 presented = Presented::of(credentials, params.get("apikey"), headers);
                 if presented.may_upload() {
                     slot = None;
-                    budget.lift();
+                    budget.lift(ceiling);
                 }
             }
         }
@@ -547,7 +587,7 @@ pub async fn stage_body(
     if declared_length(headers).is_some_and(|declared| declared > cap) {
         return Err(Refusal::TooLarge);
     }
-    let budget = Budget::new(cap, false);
+    let budget = Budget::new(cap, u64::MAX, false);
     let mut stream = Box::pin(metered(body, budget.clone(), Duration::MAX));
     let mut total = 0;
     stage_stream(
@@ -562,14 +602,14 @@ pub async fn stage_body(
     .await
 }
 
-/// What a multipart form may hold besides its file, and the boundaries: the most of the body
-/// that is not file.
+/// What a multipart form may hold besides its fields' and files' bytes: boundaries, part headers
+/// and a preamble, and in a form the UI uploads, its other fields.
 const FORM_ENVELOPE: u64 = 64 * 1024;
 
 /// Streams the first file part of a multipart form into a new file of `dir`, as [`stage_body`]
 /// does a whole body. For a caller whose session is already checked: the bytes of the body are
 /// held to `cap` and the envelope, and a file over `cap` leaves nothing behind. The parts before
-/// the file are read and dropped, and the body after it is not read.
+/// the file are dropped, and count to the envelope; the body after the file is not read.
 pub async fn stage_form_file(
     dir: &Path,
     headers: &HeaderMap,
@@ -585,7 +625,7 @@ pub async fn stage_form_file(
     if declared_length(headers).is_some_and(|declared| declared > limit) {
         return Err(Refusal::TooLarge);
     }
-    let budget = Budget::new(limit, false);
+    let budget = Budget::new(limit, FORM_ENVELOPE, false);
     let stream = metered(body, budget.clone(), Duration::MAX);
     let mut multipart = multer::Multipart::new(stream, boundary);
     let mut total = 0;
@@ -625,6 +665,7 @@ async fn stage_stream<E: Display>(
     let mut out = BufWriter::with_capacity(256 * 1024, file);
     while let Some(chunk) = chunks.next().await {
         let chunk = chunk.map_err(|error| budget.refusal(error))?;
+        budget.hand(chunk.len());
         *total += chunk.len() as u64;
         if *total > cap {
             return Err(Refusal::TooLarge);

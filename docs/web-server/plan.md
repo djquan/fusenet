@@ -710,7 +710,8 @@ Rows 6 and 7 come before row 8, so `/api/v1/indexer/{id}/download` and `/newznab
    - multipart/form-data: parse field by field with multer, in order.
        Each non-file field is capped at 64 KiB, before and after the key.
        Before a valid key: a file part is refused with 403.
-       After a valid key: a file part streams to nzb/tmp/ with the 100 MiB cap.
+       After a valid key: a file part streams to nzb/tmp/ with the 100 MiB cap, at most
+       4 file parts, and at most 64 KiB of framing (boundaries, part headers, a preamble).
    - A field, urlencoded body, file part or pre-key total over its cap is refused with 413.
 3. Merge: query first, then urlencoded body, then multipart fields. For repeated keys the first value wins.
 4. Route on the merged set:
