@@ -472,3 +472,169 @@ async fn the_goes_in_cells_follow_the_category_picked_for_a_grab() {
         .await;
     browser.assert_clean("the picker").await;
 }
+
+/// Whether each of the named elements is on one line, and cut with its whole text on its cell
+/// when it is too long, for what the browser made of them.
+const ONE_LINE: &str = "JSON.stringify(Array.from(document.querySelectorAll('#results tr.release')).flatMap((row) => \
+    ['indexer', 'category', 'lands'].map((f) => { \
+      const span = row.querySelector('[data-f=' + f + ']'); \
+      const cell = span.closest('td'); \
+      return { f, lines: span.getClientRects().length, title: cell.title, text: span.textContent, wrap: getComputedStyle(cell).whiteSpace }; })))";
+
+#[tokio::test]
+async fn no_indexer_or_category_cell_is_more_than_one_line_at_1280_and_2000_pixels() {
+    for (width, height) in [(1280, 900), (2000, 1000)] {
+        let Some(browser) = Browser::start(width, height, "light").await else {
+            return;
+        };
+        let (fleet, visit) = fleet(&format!("sources-browser-oneline-{width}")).await;
+        open_search(&browser, &fleet, &visit).await;
+        let cells: Value =
+            serde_json::from_str(browser.eval(ONE_LINE).await.as_str().unwrap()).unwrap();
+        let cells = cells.as_array().unwrap();
+        assert_eq!(cells.len(), 24, "{width}");
+        for cell in cells {
+            assert_eq!(
+                cell["lines"], 1,
+                "{width}: {} is on one line: {cell}",
+                cell["f"]
+            );
+            assert_eq!(
+                cell["wrap"], "nowrap",
+                "{width}: a name is cut with an ellipsis, never broken: {cell}"
+            );
+            assert_eq!(
+                cell["title"], cell["text"],
+                "{width}: the cell holds its whole text in its title: {cell}"
+            );
+        }
+        browser.assert_clean(&format!("{width}: one line")).await;
+    }
+}
+
+#[tokio::test]
+async fn on_a_phone_the_filters_are_behind_a_disclosure_that_says_what_is_set() {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("sources-browser-filters").await;
+    let url = base(&fleet);
+    browser.sign_in(&url, &visit.session).await;
+    browser
+        .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
+        .await;
+    browser
+        .goto(&format!(
+            "{url}/search?type=tv&q=Expanse&season=1&ep=3&cat=tv"
+        ))
+        .await;
+    browser
+        .wait_for("document.querySelector('#results') !== null", 30)
+        .await;
+    let state = |expr: &str| format!("document.querySelector('details.search-filters').{expr}");
+    assert_eq!(
+        browser.eval(&state("open")).await,
+        false,
+        "closed on a phone"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('details.search-filters > summary').textContent.trim()")
+            .await,
+        "Filters: TV · S1E3 · tv"
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('search-type').checkVisibility()")
+            .await,
+        false,
+        "Type is behind the disclosure"
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('search-q').checkVisibility()")
+            .await,
+        true,
+        "the box and the button are not"
+    );
+    browser
+        .eval("document.querySelector('details.search-filters > summary').click(); true")
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('search-type').checkVisibility()")
+            .await,
+        true
+    );
+    browser.assert_clean("the phone's filters").await;
+
+    // A desktop shows them all, and no summary.
+    browser
+        .call(json!({"cmd": "viewport", "width": 1280, "height": 900, "mobile": false}))
+        .await;
+    browser
+        .goto(&format!("{url}/search?type=tv&q=Expanse"))
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('search-type').checkVisibility()")
+            .await,
+        true
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('details.search-filters > summary').checkVisibility()")
+            .await,
+        false,
+        "nothing to open on a desktop"
+    );
+}
+
+#[tokio::test]
+async fn on_a_phone_an_indexer_with_a_long_error_keeps_its_name_and_address_on_one_line() {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("sources-browser-phone-indexers").await;
+    open_search(&browser, &fleet, &visit).await;
+    fleet.indexer(1).set_faults(IndexerFaults {
+        error: Some(fusenet_testserver::ErrorReply {
+            status: 500,
+            code: 900,
+            description: "Internal error, the database is down and will be for a long time yet"
+                .to_owned(),
+        }),
+        ..IndexerFaults::default()
+    });
+    browser
+        .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
+        .await;
+    browser.goto(&format!("{}/indexers", base(&fleet))).await;
+    browser
+        .eval("document.querySelector('#indexer-1 button[data-act=test]').click(); true")
+        .await;
+    browser
+        .wait_for(
+            "document.querySelector('#indexer-1 [data-f=error]')?.textContent.includes('database is down')",
+            30,
+        )
+        .await;
+    let lines = browser
+        .eval(
+            "JSON.stringify(['name', 'url'].map((f) => { const e = document.querySelector('#indexer-1 [data-f=' + f + ']'); \
+             return [f, e.getClientRects().length, Math.round(e.getBoundingClientRect().height)]; }))",
+        )
+        .await;
+    let lines: Vec<(String, u64, u64)> = serde_json::from_str(lines.as_str().unwrap()).unwrap();
+    for (field, rects, height) in lines {
+        assert_eq!(rects, 1, "{field} is on one line");
+        assert!(height < 40, "{field} is {height} px tall");
+    }
+    assert_eq!(
+        browser
+            .eval("document.documentElement.scrollWidth > innerWidth")
+            .await,
+        false
+    );
+    browser.assert_clean("a phone's indexer row").await;
+}
