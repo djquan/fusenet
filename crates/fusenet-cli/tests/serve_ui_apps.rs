@@ -493,9 +493,7 @@ async fn a_connected_app_shows_a_mask_a_key_from_the_environment_is_not_the_form
     let env = section(&html, "app-1");
     assert!(env.contains("disabled"), "{env}");
     assert!(
-        env.contains(
-            "The key comes from the environment variable LIDARR_KEY_FOR_TEST. Change it there."
-        ),
+        env.contains("From the environment variable LIDARR_KEY_FOR_TEST. Change it there."),
         "{env}"
     );
     assert_eq!(
@@ -973,4 +971,54 @@ async fn a_sync_that_failed_does_not_say_synced_and_the_last_test_is_a_line_of_i
     );
     assert!(row.contains("Tried to sync"), "{row}");
     assert!(row.contains("Could not test"), "{row}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_category_an_app_files_into_names_the_app_and_the_app_then_needs_attention() {
+    let quiet = Origin::start().await;
+    let tables = format!(
+        "[[app]]\nname = \"Sonarr\"\nkind = \"sonarr\"\nurl = \"{}\"\napi_key = \"{APP_KEY}\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\nsync = \"off\"\n",
+        quiet.url("")
+    );
+    let (stack, visit) = with_config("apps-category-gone", &tables, &[]).await;
+    let categories = stack
+        .serve
+        .send(&visit.get("/settings/categories"))
+        .await
+        .text();
+    let tv = table(&stack)["category"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|c| c["name"].as_str() == Some("tv"))
+        .unwrap();
+    let delete = format!("/settings/categories/{tv}/delete");
+    let button = categories
+        .split(&format!("hx-post=\"{delete}\""))
+        .nth(1)
+        .unwrap_or_else(|| panic!("no Delete for tv: {categories}"));
+    let question = button.split("hx-confirm=\"").nth(1).unwrap();
+    assert_eq!(
+        question.split('"').next().unwrap(),
+        "Delete the category tv? Sonarr sends its downloads to tv; they would land in Default, where Sonarr does not look.",
+    );
+    let movies = categories
+        .split("hx-confirm=\"Delete the category movies?")
+        .nth(1)
+        .expect("the movies Delete");
+    assert!(
+        movies.starts_with(" Jobs already in the queue keep its name.\""),
+        "no app uses movies: {movies}"
+    );
+
+    let deleted = post(&stack, &visit, &delete, &[("was", "tv")]).await;
+    assert_eq!(deleted.status, 303, "{}", deleted.text());
+    let gone = "Sonarr sends its downloads to the category tv, which fusenet does not have. Add it in Categories.";
+    let html = page(&stack, &visit).await;
+    let row = section(&html, "app-0");
+    assert!(row.contains("chip--bad"), "{row}");
+    assert!(!row.contains("In step"), "{row}");
+    assert!(row.contains(gone), "{row}");
+    let system = stack.serve.send(&visit.get("/system/status")).await.text();
+    assert!(system.contains(gone), "System lists it: {system}");
 }

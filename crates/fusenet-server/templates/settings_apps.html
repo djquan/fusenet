@@ -6,11 +6,12 @@
 {% call m::tabs(frame.tabs, "Settings") %}{% endcall %}
 {% call m::notices(frame.notices, frame.reload, chrome.csrf) %}{% endcall %}
 <h2 class="sr-only">Apps</h2>
+<details class="add-box" id="{{ new.anchor }}"{% if new.open %} open{% endif %}>
+<summary class="btn btn--primary">Connect app</summary>
+{% call m::app_form(new, chrome.csrf, frame.reload) %}{% endcall %}
+</details>
 {% if !cards.is_empty() %}<ul class="items" id="apps">
 {% for card in cards %}{% call m::app_item(card, chrome.csrf, frame.reload) %}{% endcall %}
 {% endfor %}</ul>
-{% endif %}<details class="add-box" id="{{ new.anchor }}"{% if new.open %} open{% endif %}>
-<summary class="btn btn--primary">Connect an app</summary>
-{% call m::app_form(new, chrome.csrf, frame.reload) %}{% endcall %}
-</details>
+{% endif %}
 {% endblock %}

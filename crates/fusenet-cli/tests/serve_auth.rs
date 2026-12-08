@@ -47,7 +47,7 @@ async fn before_a_password_is_set_a_foreign_host_is_refused_on_every_ui_route_an
         assert_eq!(response.status, 403, "{path}");
         let page = response.text();
         assert!(
-            page.contains("evil.example.com") && page.contains("allowed_hosts"),
+            page.contains("evil.example.com") && page.contains("Names fusenet answers to"),
             "{path}: {page}"
         );
     }
@@ -745,6 +745,75 @@ async fn a_test_that_htmx_sends_is_answered_with_the_result_alone_and_a_wrong_to
 /// machine. Python's `hashlib.pbkdf2_hmac("sha256", PASSWORD, bytes(range(16)), 1000)`.
 const CHEAP_HASH: &str = "pbkdf2-sha256$1000$000102030405060708090a0b0c0d0e0f$\
                           820b31cddc947bf13f1bd1a4fbd035c88bb3bb16067e03dba92b1a5233f0f3a4";
+
+#[tokio::test]
+async fn the_first_run_test_needs_the_token_and_the_server_only_and_every_mistake_is_named_at_once()
+{
+    let serve = Serve::start("setup-test-server-only", Opts::default()).await;
+    let token = serve.token().await;
+    let test = |token: &str| {
+        Req::post("/setup").header("HX-Request", "true").form(&[
+            ("setup_token", token),
+            ("password", ""),
+            ("confirm", ""),
+            ("server_host", "127.0.0.1"),
+            ("server_port", "1"),
+            ("server_username", ""),
+            ("server_password", ""),
+            ("server_connections", "2"),
+            ("work_dir", ""),
+            ("complete_dir", ""),
+            ("action", "test"),
+        ])
+    };
+    let piece = serve.send(&test(&token)).await.text();
+    assert!(piece.contains("Nothing answers at 127.0.0.1:1"), "{piece}");
+    assert!(!piece.contains("password"), "{piece}");
+    assert!(!piece.contains("folder"), "{piece}");
+
+    let piece = serve.send(&test("")).await.text();
+    assert!(
+        piece.contains("Enter the setup token fusenet printed when it started."),
+        "{piece}"
+    );
+
+    let save = Req::post("/setup").form(&[
+        ("setup_token", token.as_str()),
+        ("password", "short"),
+        ("confirm", "short"),
+        ("server_host", "127.0.0.1"),
+        ("server_port", "abc"),
+        ("server_connections", "0"),
+        ("work_dir", "/tmp/fusenet-setup-mistakes/incomplete"),
+        ("complete_dir", "relative/dir"),
+        ("action", "save"),
+    ]);
+    let refused = serve.send(&save).await;
+    assert_eq!(refused.status, 400);
+    let page = refused.text();
+    for (field, message) in [
+        (
+            "server_port",
+            "The news server&#39;s port is not a number from 1 to 65535.",
+        ),
+        (
+            "server_connections",
+            "Connections is a whole number, 1 or more.",
+        ),
+        (
+            "complete_dir",
+            "Give a full path, such as /downloads/complete.",
+        ),
+        ("password", "The password must have at least 8 characters."),
+    ] {
+        let note = format!("<span class=\"field-error\" id=\"{field}-note\">{message}</span>");
+        assert!(page.contains(&note), "{note}\n{page}");
+    }
+    assert!(
+        !serve.status().await.get("auth").get("password_set").bool(),
+        "a refused form saves nothing"
+    );
+}
 
 /// A hash of 2 million rounds that no password matches: each try against it keeps the server's
 /// one hasher busy for a second or more, a thousand times as long as a request it refuses.
@@ -1493,6 +1562,93 @@ async fn a_config_in_a_directory_that_cannot_be_written_takes_the_password_in_se
         .form(&[("password", PASSWORD)]);
     assert_eq!(serve.send(&attempt).await.status, 303, "the login works");
     support::serve::set_mode(&conf, 0o700);
+    serve.stop().await;
+}
+
+/// The `value` of the input named `name` on a page.
+fn value_of(page: &str, name: &str) -> String {
+    let input = page
+        .split(&format!("name=\"{name}\""))
+        .nth(1)
+        .unwrap_or_else(|| panic!("no input {name}: {page}"));
+    let tag = input.split('>').next().unwrap();
+    tag.split("value=\"")
+        .nth(1)
+        .unwrap_or_else(|| panic!("{name} has no value: {tag}"))
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn the_first_run_page_on_a_config_that_names_its_folders_shows_them_and_leaves_the_file_alone()
+ {
+    let scratch = support::Scratch::new("setup-keeps-folders");
+    let conf = scratch.root.join("conf");
+    let work = scratch.root.join("my-work");
+    let complete = scratch.root.join("my-complete");
+    std::fs::create_dir_all(&conf).unwrap();
+    let port = support::serve::reserve();
+    let addr = port.addr;
+    let config = conf.join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "# Written by hand before the first visit.\nwork_dir = \"{}\"\n\n\
+             [web]\nlisten = \"{addr}\"\n\n\
+             [downloads]\ncomplete_dir = \"{}\"\n\n\
+             [[server]]\nname = \"Main provider\"\nhost = \"127.0.0.1\"\nport = 1\ntls = false\nconnections = 2\n",
+            work.display(),
+            complete.display()
+        ),
+    )
+    .unwrap();
+    let mut serve = Serve::spawn(scratch, addr, config.clone(), Opts::default());
+    serve.wait_ready().await;
+    let before = std::fs::read_to_string(&config).unwrap();
+
+    let page = serve.send(&Req::get("/setup")).await.text();
+    let shown_work = value_of(&page, "work_dir");
+    let shown_complete = value_of(&page, "complete_dir");
+    assert_eq!(shown_work, work.display().to_string(), "the file's folder");
+    assert_eq!(shown_complete, complete.display().to_string());
+
+    let token = serve.token().await;
+    let form = Req::post("/setup").form(&[
+        ("setup_token", token.as_str()),
+        ("password", PASSWORD),
+        ("confirm", PASSWORD),
+        ("server_host", ""),
+        ("server_port", ""),
+        ("server_tls", "on"),
+        ("server_connections", "10"),
+        ("work_dir", shown_work.as_str()),
+        ("complete_dir", shown_complete.as_str()),
+        ("action", "save"),
+    ]);
+    let saved = serve.send(&form).await;
+    assert!(is_redirect_to(&saved, "/"), "{}", saved.text());
+    let after: String = std::fs::read_to_string(&config)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("password_hash = "))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_eq!(
+        after, before,
+        "setup changed no folder, so config.toml gained the password's hash and nothing else"
+    );
+    assert!(
+        !serve
+            .status()
+            .await
+            .get("engine")
+            .get("restart_pending")
+            .bool(),
+        "nothing waits for a restart"
+    );
+    drop(port);
     serve.stop().await;
 }
 

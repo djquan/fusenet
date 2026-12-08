@@ -27,6 +27,7 @@ pub use form::Stamp;
 use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode, header};
 
+use super::fmt::{self, PathBreaks};
 use super::pages::SETTINGS;
 use super::{Chrome, Visit};
 use crate::http::body::Params;
@@ -174,11 +175,19 @@ pub struct Notices {
 }
 
 impl Notices {
+    /// The restart causes, each free to break after a `/` of the folder it names.
+    pub fn restart_view(&self) -> Vec<PathBreaks<'_>> {
+        self.restart
+            .iter()
+            .map(|cause| fmt::path_breaks(cause))
+            .collect()
+    }
+
     pub async fn of(visit: &Visit) -> Self {
         let live = visit.app.live();
         Self {
             done: Done::read(&visit.params)
-                .map(|done| done.sentence(!live.restart_causes().is_empty()))
+                .map(|done| done.sentence())
                 .unwrap_or_default(),
             restart: live.restart_causes(),
             restart_action: visit.at("/system/restart"),
@@ -280,6 +289,8 @@ pub(super) fn saved_at(visit: &Visit, page: &str, anchor: &str) -> Response<Body
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Done {
     Saved,
+    /// Saved, and the save gave the process something it takes up only at a restart.
+    SavedForRestart,
     Deleted(String),
     TurnedOn(String),
     TurnedOff(String),
@@ -295,6 +306,7 @@ impl Done {
     fn query(&self) -> String {
         let (code, name) = match self {
             Self::Saved => return "saved=1".to_owned(),
+            Self::SavedForRestart => return "saved=restart".to_owned(),
             Self::Reloaded => return "done=reloaded".to_owned(),
             Self::Deleted(name) => ("deleted", name),
             Self::TurnedOn(name) => ("on", name),
@@ -308,6 +320,9 @@ impl Done {
 
     /// The sentence of an address. The words are fixed, and only the name is the address's.
     fn read(params: &Params) -> Option<Self> {
+        if params.get("saved") == Some("restart") {
+            return Some(Self::SavedForRestart);
+        }
         if params.has("saved") {
             return Some(Self::Saved);
         }
@@ -326,9 +341,9 @@ impl Done {
         })
     }
 
-    fn sentence(&self, restart: bool) -> String {
+    fn sentence(&self) -> String {
         match self {
-            Self::Saved if restart => "Saved. It takes effect when fusenet restarts.".to_owned(),
+            Self::SavedForRestart => "Saved. It takes effect when fusenet restarts.".to_owned(),
             Self::Saved => "Saved.".to_owned(),
             Self::Deleted(name) => format!("Deleted {name}."),
             Self::TurnedOn(name) => format!("Turned on {name}."),
@@ -342,13 +357,18 @@ impl Done {
 }
 
 /// [`go`] to a page of Settings with a note on what was done, and at the part that changed when
-/// there is one. A page that is left to scroll by itself shows its own top, where the note is.
+/// there is one. A page that is left to scroll by itself shows its own top, where the note is. A
+/// save that added a restart cause says so.
 pub(super) fn done_at(
     visit: &Visit,
     page: &str,
     anchor: Option<&str>,
     done: &Done,
 ) -> Response<Body> {
+    let done = match done {
+        Done::Saved if visit.app.live().restart_added_since(&visit.snap) => &Done::SavedForRestart,
+        done => done,
+    };
     let at = anchor.map_or(String::new(), |anchor| format!("#{anchor}"));
     go(visit, &format!("{page}?{}{at}", done.query()))
 }

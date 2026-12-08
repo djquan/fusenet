@@ -22,6 +22,9 @@ pub struct Notice {
     /// A link to the page that changes it, with its words. Empty for none.
     pub link: String,
     pub link_text: &'static str,
+    /// What the link is about, for a screen reader, when two notices' links have the same words:
+    /// a server's, an indexer's or an app's name. Empty for none.
+    pub subject: String,
     /// Whether the notice is **Reload config**.
     pub reload: bool,
     /// Whether the notice has **Restart now**.
@@ -34,6 +37,7 @@ impl Notice {
             text: text.into(),
             link: String::new(),
             link_text: "",
+            subject: String::new(),
             reload: false,
             restart: false,
         }
@@ -45,6 +49,12 @@ impl Notice {
             link_text,
             ..Self::plain(text)
         }
+    }
+
+    /// The notice with its link about `subject`.
+    fn about(mut self, subject: &str) -> Self {
+        subject.clone_into(&mut self.subject);
+        self
     }
 }
 
@@ -68,7 +78,7 @@ pub async fn notices(visit: &Visit) -> Vec<Notice> {
         notices.push(Notice::at(
             "No news server is turned on, so downloads wait.",
             servers_page.clone(),
-            "Add a news server",
+            "Add server",
         ));
     }
     if let Some(error) = live.engine_error() {
@@ -92,11 +102,14 @@ pub async fn notices(visit: &Visit) -> Vec<Notice> {
         } else {
             "cannot be reached"
         };
-        notices.push(Notice::at(
-            format!("{name} {what}. {}", problem.text),
-            format!("{servers_page}#server-{index}"),
-            "Edit server",
-        ));
+        notices.push(
+            Notice::at(
+                format!("{name} {what}. {}", problem.text),
+                format!("{servers_page}#server-{index}"),
+                "Edit server",
+            )
+            .about(&name),
+        );
     }
     let causes = live.restart_causes();
     if !causes.is_empty() {
@@ -113,23 +126,28 @@ pub async fn notices(visit: &Visit) -> Vec<Notice> {
         };
         let standing = overview.standing(cfg, now);
         if standing.look == "bad" {
-            let text = format!("{}: {}. {}", cfg.name, lower(standing.chip), standing.error);
-            notices.push(Notice::at(
-                text.trim().to_owned(),
-                visit.at("/settings/indexers"),
-                "Open Indexers",
-            ));
+            let text = if standing.error.is_empty() {
+                format!("{}: {}.", cfg.name, lower(standing.chip))
+            } else {
+                format!("{}: {}", cfg.name, standing.error)
+            };
+            notices.push(
+                Notice::at(text, visit.at("/settings/indexers"), "Open Indexers").about(&cfg.name),
+            );
         }
     }
     for (name, why) in app.apps().trouble() {
         let Some(index) = snap.settings.apps.iter().position(|app| app.name == name) else {
             continue;
         };
-        notices.push(Notice::at(
-            format!("{name} cannot sync. {why}"),
-            visit.at(&format!("/settings/apps#app-{index}")),
-            "Open Apps",
-        ));
+        notices.push(
+            Notice::at(
+                why,
+                visit.at(&format!("/settings/apps#app-{index}")),
+                "Open Apps",
+            )
+            .about(&name),
+        );
     }
     if let Some(failed) = failed_jobs(visit).await {
         notices.push(Notice::at(

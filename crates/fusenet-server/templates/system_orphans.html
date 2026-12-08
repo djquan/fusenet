@@ -5,6 +5,5 @@
 {% block content %}
 <h1>System</h1>
 {% call m::tabs(tabs, "System") %}{% endcall %}
-<h2>Orphans</h2>
 {% call o::list(list, chrome.csrf) %}{% endcall %}
 {% endblock %}

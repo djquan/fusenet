@@ -85,10 +85,6 @@ async fn the_page_says_what_the_server_is_and_where_its_files_and_disks_are() {
     assert_eq!(status.matches("<progress").count(), 2, "both disks");
     assert!(status.contains("free of"));
     assert!(status.contains("Downloads in progress") && status.contains("Finished downloads"));
-    assert!(
-        status.contains(&format!("process {}", stack.serve.pid())),
-        "the process id sits in a details line"
-    );
     for tab in ["Status", "Log", "Orphans"] {
         assert!(html.contains(&format!(">{tab}</a>")), "{tab}");
     }
@@ -931,7 +927,7 @@ async fn a_news_server_that_does_not_work_is_on_the_servers_page_on_system_and_i
     let list = html.split("id=\"server-0\"").nth(1).unwrap();
     let primary = list.split("</li>").next().unwrap();
     assert!(
-        primary.contains("Cannot connect: The name nothing.invalid does not resolve."),
+        primary.contains("</time>: The name nothing.invalid does not resolve."),
         "{primary}"
     );
     assert!(primary.contains(">On</span>"), "On, not In use: {primary}");
@@ -1134,8 +1130,13 @@ async fn an_indexer_that_is_held_or_whose_key_is_refused_is_listed_with_a_link_t
     let html = system(&fleet.stack, &visit).await;
     let health = section(&html, "health");
     assert!(
-        health.contains("Fake 1: key refused") && health.contains("href=\"/settings/indexers\""),
-        "{health}"
+        health.contains("<p>Fake 1: The API key was refused.</p>")
+            && health.contains("href=\"/settings/indexers\""),
+        "the error says it, so the chip is not said again: {health}"
+    );
+    assert!(
+        health.contains("Open Indexers<span class=\"sr-only\"> Fake 1</span>"),
+        "a screen reader can tell one indexer's link from another's: {health}"
     );
 }
 
@@ -1161,12 +1162,8 @@ async fn times_and_counts_are_in_words_a_person_reads() {
     assert!(servers.contains(" asked"), "{servers}");
     let status = section(&html, "status");
     assert!(
-        !status.contains(&format!("<dd>{}</dd>", stack.serve.pid())),
-        "the process id is not a row of the facts"
-    );
-    assert!(
-        status.contains(&format!("process {}", stack.serve.pid())),
-        "{status}"
+        !status.contains(&format!("process {}", stack.serve.pid())),
+        "the process id is not the page's to say: {status}"
     );
 }
 
@@ -1191,5 +1188,71 @@ async fn restart_now_answers_a_page_that_waits_and_ends_the_process_with_the_cod
         status.code(),
         Some(75),
         "the code `restart: on-failure` and systemd restart on"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn status_and_log_say_each_thing_once_and_times_are_the_visitors_own() {
+    let stack = stack("system-plain", false, "").await;
+    let visit = Visit::another(&stack, "/system/status").await;
+    let html = system(&stack, &visit).await;
+    assert!(
+        html.contains("<title>Status - System - fusenet</title>"),
+        "the tab's own name"
+    );
+    assert!(
+        !html.contains(", process "),
+        "the table has the version already"
+    );
+    let head = html
+        .split("<section class=\"panel\" id=\"status\">")
+        .nth(1)
+        .unwrap()
+        .split("</header>")
+        .next()
+        .unwrap();
+    assert!(
+        head.contains("action=\"/system/restart\""),
+        "Restart now is beside the Status heading: {head}"
+    );
+
+    let log = stack.serve.send(&visit.get("/system/log")).await.text();
+    assert!(!log.contains("Times are UTC."), "{log}");
+    let line = log
+        .split("<li class=\"log-line\"")
+        .nth(1)
+        .expect("a line of the log");
+    assert!(
+        line.split("</li>")
+            .next()
+            .unwrap()
+            .contains("<time datetime=\"")
+            && line.contains(" data-ts=\""),
+        "a line's time is a <time> the page shows in the visitor's zone: {line}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_disk_hold_is_said_with_the_folder_its_room_and_keep_disk_free() {
+    let stack = stack(
+        "system-disk-hold",
+        false,
+        "download_free = \"9000000000000000\"\n",
+    )
+    .await;
+    let visit = Visit::another(&stack, "/system/status").await;
+    let html = until_the_page_says(&stack, &visit, "/system/status", "below Keep disk free").await;
+    let queue = html
+        .split("<dt>Queue</dt><dd>")
+        .nth(1)
+        .unwrap()
+        .split("</dd>")
+        .next()
+        .unwrap();
+    assert!(queue.starts_with("Paused: "), "{queue}");
+    assert!(queue.contains(" free on /"), "{queue}");
+    assert!(
+        queue.ends_with(", below Keep disk free (8.0 PB)."),
+        "{queue}"
     );
 }

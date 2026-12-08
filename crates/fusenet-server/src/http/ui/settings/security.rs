@@ -13,9 +13,9 @@ use askama::Template;
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
 use fusenet_config::toml_edit::{Array, DocumentMut, Item, Table, Value};
-use fusenet_config::{AuthMode, Secret, SecretSource, WebSecret, WriteError, generate_key};
+use fusenet_config::{AuthMode, Secret, WebSecret, WriteError, generate_key};
 
-use super::form::{Errors, Field, NO_ERRORS, Saved, entries, settle};
+use super::form::{Errors, Field, NO_ERRORS, Saved, entries, secret_note, settle};
 use super::{Frame, Who, go, plain};
 use crate::config_edit::put;
 use crate::config_writer::ConfigWriterError;
@@ -184,20 +184,6 @@ fn apply_access(document: &mut DocumentMut, access: &Access) {
     list_key(web, "allowed_hosts", &access.allowed_hosts);
 }
 
-/// Where a secret comes from when that is not the settings file, in words.
-fn outside(source: Option<&SecretSource>) -> Option<String> {
-    match source {
-        Some(SecretSource::Env(variable)) => Some(format!(
-            "It comes from the environment variable {variable}. Change it there."
-        )),
-        Some(SecretSource::File(path)) => Some(format!(
-            "It comes from the file {}. Change it there.",
-            path.display()
-        )),
-        _ => None,
-    }
-}
-
 /// What the dialog asks before a key is replaced, and what that does to the apps and browsers.
 fn rotation_question(key: Key) -> String {
     let browsers = "Other browsers are logged out; this one stays in.";
@@ -251,14 +237,6 @@ pub struct Edited {
     key: Option<(Key, Errors)>,
 }
 
-fn sentence(message: &str) -> String {
-    let mut chars = message.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().chain(chars).collect::<String>() + ".",
-        None => String::new(),
-    }
-}
-
 async fn view(
     visit: &Visit,
     chrome: &Chrome,
@@ -271,20 +249,15 @@ async fn view(
     let edited = edited.unwrap_or_default();
     let base = &visit.base;
 
-    let password_note = outside(web.password_hash.as_ref())
-        .map(|note| {
-            format!(
-                "The password's hash {}",
-                note.replacen("It comes", "comes", 1)
-            )
-        })
-        .unwrap_or_default();
+    let password_note =
+        secret_note(web.password_hash.as_ref(), snap.password_hash.is_some()).unwrap_or_default();
     let mut password_fields = Vec::new();
     if snap.password_set() {
         password_fields.push(Field::secret("pw", "current", "Current password", ""));
     }
     password_fields.push(
         Field::secret("pw", "new", "New password", "")
+            .min_length(password::MIN_LEN)
             .hint(&format!("At least {} characters.", password::MIN_LEN)),
     );
     password_fields.push(Field::secret("pw", "confirm", "New password again", ""));
@@ -301,7 +274,7 @@ async fn view(
                 Key::Nzb => ("NZB key", snap.keys.nzb_key(), web.nzb_key.as_ref()),
                 Key::Feed => ("Feed key", snap.keys.feed_key(), web.feed_key.as_ref()),
             };
-            let note = outside(source).unwrap_or_default();
+            let note = secret_note(source, !value.is_empty()).unwrap_or_default();
             let error = edited
                 .key
                 .as_ref()
@@ -484,8 +457,14 @@ async fn change_password(
         )
         .await
     };
-    if let Some(note) = outside(visit.snap.settings.web.password_hash.as_ref()) {
-        return failed(Errors::one(format!("The password's hash {note}"))).await;
+    if let Some(note) = secret_note(
+        visit.snap.settings.web.password_hash.as_ref(),
+        visit.snap.password_hash.is_some(),
+    ) {
+        return failed(Errors::one(format!(
+            "The password cannot be changed here. {note}"
+        )))
+        .await;
     }
     let mut errors = Errors::default();
     let ip = who.ip;
@@ -515,13 +494,13 @@ async fn change_password(
         {
             attempt.failed("a password change with a wrong current password failed");
             errors.field("current", "That is not the current password.");
-            return failed(errors).await;
+        } else {
+            attempt.succeeded();
         }
-        attempt.succeeded();
     }
     let new = field(fields, "new");
-    if let Err(message) = password::check_new(new) {
-        errors.field("new", sentence(&message));
+    if let Err(message) = password::check_new_sentence(new) {
+        errors.field("new", message);
     } else if new != field(fields, "confirm") {
         errors.field("confirm", "The two new passwords are not the same.");
     }
@@ -596,6 +575,7 @@ async fn rotate(visit: &Visit, chrome: &Chrome, who: &Who, key: Key) -> Response
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fusenet_config::SecretSource;
 
     #[test]
     fn each_button_names_one_action() {
@@ -661,18 +641,16 @@ mod tests {
     }
 
     #[test]
-    fn a_message_becomes_a_sentence() {
-        assert_eq!(
-            sentence("the password must have at least 8 characters"),
-            "The password must have at least 8 characters."
-        );
-        assert_eq!(sentence(""), "");
-    }
-
-    #[test]
     fn a_secret_that_lives_outside_the_file_is_named_with_where() {
-        assert!(outside(None).is_none());
+        assert!(secret_note(None, true).is_none());
         let env = SecretSource::Env("API_KEY".into());
-        assert!(outside(Some(&env)).unwrap().contains("API_KEY"));
+        assert_eq!(
+            secret_note(Some(&env), true).unwrap(),
+            "From the environment variable API_KEY. Change it there."
+        );
+        assert_eq!(
+            secret_note(Some(&env), false).unwrap(),
+            "API_KEY is not set."
+        );
     }
 }

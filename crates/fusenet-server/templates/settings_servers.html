@@ -1,17 +1,18 @@
 {% extends "app.html" %}
 {% import "settings_macros.html" as m %}
-{% block title %}News servers - Settings - fusenet{% endblock %}
+{% block title %}Servers - Settings - fusenet{% endblock %}
 {% block content %}
 <h1>Settings</h1>
 {% call m::tabs(frame.tabs, "Settings") %}{% endcall %}
 {% call m::notices(frame.notices, frame.reload, chrome.csrf) %}{% endcall %}
-<h2 class="sr-only">News servers</h2>
+<h2 class="sr-only">Servers</h2>
 {% if !engine %}<p class="alert alert--info">No news server is in use.</p>
-{% endif %}{% if !cards.is_empty() %}<ul class="items" id="servers">
-{% for card in cards %}{% call m::server_item(card, chrome.csrf, frame.reload) %}{% endcall %}
-{% endfor %}</ul>
 {% endif %}<details class="add-box" id="{{ new.anchor }}"{% if new.open %} open{% endif %}>
-<summary class="btn btn--primary">Add a news server</summary>
+<summary class="btn btn--primary">Add server</summary>
 {% call m::server_form(new, chrome.csrf, frame.reload) %}{% endcall %}
 </details>
+{% if !cards.is_empty() %}<ul class="items" id="servers">
+{% for card in cards %}{% call m::server_item(card, chrome.csrf, frame.reload) %}{% endcall %}
+{% endfor %}</ul>
+{% endif %}
 {% endblock %}

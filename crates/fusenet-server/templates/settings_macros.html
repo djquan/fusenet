@@ -25,7 +25,7 @@
 <div class="alert alert--changed" role="alert"><p>config.toml was changed outside fusenet.</p>{% call reload(reload_action, csrf) %}{% endcall %}</div>
 {%- endif %}
 {%- if !n.restart.is_empty() %}
-<div class="alert alert--info" role="status">{% for cause in n.restart %}<p>{{ cause }}</p>{% endfor %}{% call restart_button(n.restart_action, csrf) %}{% endcall %}</div>
+<div class="alert alert--info" role="status">{% for cause in n.restart_view() %}<p>{{ cause }}</p>{% endfor %}{% call restart_button(n.restart_action, csrf) %}{% endcall %}</div>
 {%- endif %}
 {%- if !n.engine_error.is_empty() && n.restart.is_empty() %}
 <p class="alert" role="alert">The downloader cannot use these settings, so it keeps its earlier ones: {{ n.engine_error }}</p>
@@ -42,9 +42,9 @@
 {%- if f.is_select() -%}
 <select id="{{ f.id }}" name="{{ f.name }}"{% if !f.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ f.id }}-note">{% for choice in f.choices %}<option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}</select>
 {%- else if f.is_lines() -%}
-<textarea id="{{ f.id }}" name="{{ f.name }}" rows="3" spellcheck="false" placeholder="{{ f.placeholder }}"{% if !f.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ f.id }}-note">{{ f.value }}</textarea>
+<textarea id="{{ f.id }}" name="{{ f.name }}" rows="3" spellcheck="false"{% if !f.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ f.id }}-note">{{ f.value }}</textarea>
 {%- else -%}
-<input id="{{ f.id }}" type="{{ f.input_type() }}" name="{{ f.name }}" value="{{ f.value }}" placeholder="{{ f.placeholder }}" inputmode="{{ f.input_mode() }}" autocomplete="{% if f.input_type() == "password" %}new-password{% else %}off{% endif %}" spellcheck="false"{% if f.disabled %} disabled{% endif %}{% if !f.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ f.id }}-note">
+<input id="{{ f.id }}" type="{{ f.input_type() }}" name="{{ f.name }}" value="{{ f.value }}" inputmode="{{ f.input_mode() }}" autocomplete="{% if f.input_type() == "password" %}new-password{% else %}off{% endif %}" spellcheck="false"{% if f.min_length > 0 %} minlength="{{ f.min_length }}"{% endif %}{% if f.disabled %} disabled{% endif %}{% if !f.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ f.id }}-note">
 {%- endif -%}
 {%- endif -%}
 {%- if !f.error.is_empty() %}<span class="field-error" id="{{ f.id }}-note">{{ f.error }}</span>
@@ -62,12 +62,12 @@
 
 {#- A choice and the number that goes with it, in one row: `which` is the select, `count` the
     number, and the number is off while the choice is `off` (the page's script does that when the
-    choice changes). -#}
+    choice changes). The unit after the number follows the choice: History's days or jobs. -#}
 {%- macro field_pair(id, which, count, off) -%}
 <div class="field field--pair{% if !which.error.is_empty() || !count.error.is_empty() %} field--bad{% endif %}" id="{{ id }}">
 <label for="{{ which.id }}">{{ which.label }}</label>
 <span class="pair"><select id="{{ which.id }}" name="{{ which.name }}" data-enables="{{ count.id }}" data-off="{{ off }}"{% if !which.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ which.id }}-note">{% for choice in which.choices %}<option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}</select>
-<input id="{{ count.id }}" type="text" name="{{ count.name }}" value="{{ count.value }}" inputmode="numeric" autocomplete="off" spellcheck="false" aria-label="{{ count.label }}"{% if count.disabled %} disabled{% endif %}{% if !count.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ count.id }}-note"></span>
+<input id="{{ count.id }}" type="text" name="{{ count.name }}" value="{{ count.value }}" inputmode="numeric" autocomplete="off" spellcheck="false" aria-label="{{ count.label }}"{% if count.disabled %} disabled{% endif %}{% if !count.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ count.id }}-note"><span class="unit" data-when="days">days</span><span class="unit" data-when="number">jobs</span></span>
 {%- if !which.error.is_empty() %}<span class="field-error" id="{{ which.id }}-note">{{ which.error }}</span>
 {%- else if !count.error.is_empty() %}<span class="field-error" id="{{ count.id }}-note">{{ count.error }}</span>
 {%- endif %}
@@ -87,10 +87,10 @@
 <p class="alert" role="alert">{{ message }}</p>
 {%- endfor %}
 {%- if card.changed %}<span class="form-changed" hidden></span>{% endif %}
-{%- if let Some(probe) = card.tested %}
+{%- if card.open %}{% if let Some(probe) = card.tested %}
 {% include "server_test.html" %}
-{%- endif %}
-<form method="post" action="{{ card.save }}">
+{%- endif %}{% endif %}
+<form id="form-{{ card.anchor }}" method="post" action="{{ card.save }}">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}">
 <div class="fields">{% for f in card.fields %}{% call field(f) %}{% endcall %}{% endfor %}</div>
 <p class="actions">{% if card.changed %}<button class="btn btn--primary" type="submit" name="reload_first" value="1">Reload the file and save my change</button> {% endif %}<button class="btn btn--primary" type="submit"{% if card.is_new %} data-busy="Adding…">Add{% else %} data-busy="Saving…">Save{% endif %}</button>
@@ -102,19 +102,26 @@
 </form>
 {%- endmacro -%}
 
-{#- A server's row: its name, where it is, whether it is in use, and what it has sent, with the
-    form behind Edit. The toggle that turns it off is not in the form, so a click turns it off. -#}
+{#- A server's row: its name, where it is, whether it is in use, and what it has sent, then its
+    actions: Test (the saved server, through its form), Edit (the form, under the row) and Turn
+    off. Test and Turn off swap the row with htmx, and post the page without it. -#}
 {%- macro server_item(card, csrf, reload_action) -%}
 <li class="item{% if !card.enabled %} item--off{% endif %}" id="{{ card.anchor }}">
 <div class="item-id"><div class="item-title"><span class="item-name">{{ card.title }}</span><span class="chip chip--{% if card.enabled %}on{% else %}off{% endif %}">{% if card.enabled %}On{% else %}Off{% endif %}</span></div>
 <span class="item-sub">{{ card.address }}</span>
-{%- if let Some(health) = card.health %}<span class="item-health item-health--{{ health.look }}" data-f="health">{{ health.text }} <time datetime="{{ health.at.iso }}" data-ts="{{ health.at.secs }}">{{ health.at.iso }}</time></span>{% endif %}</div>
+{%- if card.tested.is_none() %}{% if let Some(health) = card.health %}<span class="item-health item-health--{{ health.look }}" data-f="health">{{ health.lead }} <time datetime="{{ health.at.iso }}" data-ts="{{ health.at.secs }}">{{ health.at.iso }}</time>{% if !health.problem.is_empty() %}: {{ health.problem }}{% endif %}</span>{% endif %}{% endif %}</div>
 {% call facts(card) %}{% endcall %}
-<div class="item-actions"><form class="inline" method="post" action="{{ card.toggle }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn btn--quiet" type="submit">{% if card.enabled %}Turn off{% else %}Turn on{% endif %}</button></form></div>
+<div class="item-actions">
+<button class="btn btn--quiet" type="submit" form="form-{{ card.anchor }}" formaction="{{ card.test }}" name="where" value="row" data-act="test" data-busy="Testing…" hx-post="{{ card.test }}" hx-include="#form-{{ card.anchor }}" hx-target="#{{ card.anchor }}" hx-swap="outerHTML">Test<span class="sr-only"> {{ card.title }}</span></button>
 <details class="item-edit-box"{% if card.open %} open{% endif %}>
-<summary class="btn btn--quiet"><span class="edit-word">Edit</span><span class="sr-only"> {{ card.title }}</span></summary>
+<summary class="btn btn--quiet"><span class="edit-word">Edit</span><span class="close-word">Close</span><span class="sr-only"> {{ card.title }}</span></summary>
 {% call server_form(card, csrf, reload_action) %}{% endcall %}
 </details>
+<form class="inline" method="post" action="{{ card.toggle }}" hx-post="{{ card.toggle }}" hx-target="#{{ card.anchor }}" hx-swap="outerHTML"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn btn--quiet" type="submit" data-act="toggle">{% if card.enabled %}Turn off{% else %}Turn on{% endif %}<span class="sr-only"> {{ card.title }}</span></button></form>
+</div>
+{%- if !card.open %}{% if let Some(probe) = card.tested %}
+<div class="item-result test-result" role="status">{% include "server_test.html" %}</div>
+{%- endif %}{% endif %}
 </li>
 {%- endmacro -%}
 
@@ -129,7 +136,7 @@
 <div class="fields">{% for f in card.fields %}{% call field(f) %}{% endcall %}{% endfor %}</div>
 <p class="actions">{% if card.changed %}<button class="btn btn--primary" type="submit" name="reload_first" value="1">Reload the file and save my change</button> {% endif %}<button class="btn btn--primary" type="submit"{% if card.is_new %} data-busy="Adding…">Add{% else %} data-busy="Saving…">Save{% endif %}</button>
 {%- if card.can_delete %}
-<button class="btn btn--quiet btn--danger" type="submit" formaction="{{ card.delete }}" hx-post="{{ card.delete }}" hx-confirm="Delete the category {{ card.title }}? Jobs already in the queue keep its name.">Delete</button>
+<button class="btn btn--quiet btn--danger" type="submit" formaction="{{ card.delete }}" hx-post="{{ card.delete }}" hx-confirm="{{ card.delete_question }}">Delete</button>
 {%- endif %}</p>
 </form>
 {%- endmacro -%}
@@ -141,10 +148,10 @@
 <li class="item item--row" id="{{ card.anchor }}">
 <div class="item-id"><div class="item-title"><span class="item-name">{{ card.title }}</span></div></div>
 <dl class="item-facts"><div><dt>Folder</dt><dd><code>{{ card.lands_view() }}</code></dd></div>{% for fact in card.facts %}<div><dt>{{ fact.label }}</dt><dd>{{ fact.value }}</dd></div>{% endfor %}</dl>
-<details class="item-edit-box"{% if card.open %} open{% endif %}>
-<summary class="btn btn--quiet"><span class="edit-word">Edit</span><span class="sr-only"> {{ card.title }}</span></summary>
+<div class="item-actions"><details class="item-edit-box"{% if card.open %} open{% endif %}>
+<summary class="btn btn--quiet"><span class="edit-word">Edit</span><span class="close-word">Close</span><span class="sr-only"> {{ card.title }}</span></summary>
 {% call category_form(card, csrf, reload_action) %}{% endcall %}
-</details>
+</details></div>
 </li>
 {%- endmacro -%}
 
@@ -152,7 +159,7 @@
 {%- macro steps(card) -%}
 {%- if !card.standing.steps.is_empty() %}
 <ul class="steps">{% for step in card.standing.steps %}
-<li class="step{% if step.bad %} step--bad{% endif %}" data-f="step"><span class="step-subject">{{ step.subject }}</span> <span class="step-text">{{ step.text }}</span></li>{% endfor %}
+<li class="step{% if step.bad %} step--bad{% endif %}" data-f="step"><span class="step-subject">{{ step.subject }}</span> <span class="step-text">{{ step.text }}</span>{% if !step.raw.is_empty() %} <small class="step-raw">{{ step.raw }}</small>{% endif %}</li>{% endfor %}
 </ul>
 {%- endif %}
 {%- endmacro -%}
@@ -178,12 +185,10 @@
 <span class="item-sub">{{ card.address }}</span></div>
 <div class="item-says">{% for say in card.standing.says %}<p class="standing{% if say.bad %} standing--bad{% endif %}" data-f="{{ say.kind }}">{{ say.lead }}{% if let Some(at) = say.at %} <time datetime="{{ at.iso }}" data-ts="{{ at.secs }}">{{ at.iso }}</time>{% endif %}{{ say.text }}{% if let Some(then) = say.then %} {{ then.0 }} <time datetime="{{ then.1.iso }}" data-ts="{{ then.1.secs }}">{{ then.1.iso }}</time>.{% endif %}</p>{% endfor %}</div>
 <div class="item-actions">
-<form class="inline" method="post" action="{{ card.sync }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn" type="submit" data-act="sync" data-busy="Syncing…">Sync now</button></form>
-<form class="inline" method="post" action="{{ card.test }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn" type="submit" data-act="test" data-busy="Testing…">Test</button></form>
-</div>
-{% call steps(card) %}{% endcall %}
+<form class="inline" method="post" action="{{ card.sync }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn btn--quiet" type="submit" data-act="sync" data-busy="Syncing…">Sync now</button></form>
+<form class="inline" method="post" action="{{ card.test }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn btn--quiet" type="submit" data-act="test" data-busy="Testing…">Test</button></form>
 <details class="item-edit-box"{% if card.open %} open{% endif %}>
-<summary class="btn btn--quiet"><span class="edit-word">Edit</span><span class="sr-only"> {{ card.title }}</span></summary>
+<summary class="btn btn--quiet"><span class="edit-word">Edit</span><span class="close-word">Close</span><span class="sr-only"> {{ card.title }}</span></summary>
 {% call app_form(card, csrf, reload_action) %}{% endcall %}
 <div class="actions app-actions">
 <form class="inline" method="post" action="{{ card.disconnect }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn btn--quiet btn--danger" type="submit" data-act="disconnect" data-busy="Disconnecting…" hx-post="{{ card.disconnect }}" hx-confirm="Disconnect {{ card.title }}? fusenet removes its indexers and its download client from the app, and takes the app out of this list. What you added to the app yourself stays.">Disconnect</button></form>
@@ -192,5 +197,7 @@
 {%- endif %}
 </div>
 </details>
+</div>
+{% call steps(card) %}{% endcall %}
 </li>
 {%- endmacro -%}

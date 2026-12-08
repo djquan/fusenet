@@ -17,7 +17,7 @@ use axum::http::{Response, StatusCode};
 use fusenet_config::toml_edit::{DocumentMut, Table, Value};
 use fusenet_config::{MASK, SecretSource, Server, WriteError};
 
-use super::form::{Errors, Fact, Field, NO_ERRORS, Rejected, Saved, Stamp, settle};
+use super::form::{Errors, Fact, Field, NO_ERRORS, Rejected, Saved, Stamp, secret_note, settle};
 use super::{Done, Frame, Who, done_at, plain, saved_at};
 use crate::config_edit::{put, tables};
 use crate::domain::Timestamp;
@@ -25,9 +25,11 @@ use crate::domain::stats::{Calendar, ServerDays, server_stats};
 use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
+use crate::http::ui::notice::{Kind, with_notice};
 use crate::http::ui::{Chrome, Visit, fmt};
 use crate::masked::{Address, Kept, Stored};
 use crate::server_status::{self, Checked, Probe, Problem, Target as Asked};
+use crate::settings::Snapshot;
 use askama::Template;
 
 /// The form's keys of the file, and the field each is.
@@ -379,25 +381,32 @@ pub struct Card {
     pub health: Option<Health>,
 }
 
-/// How a server last answered, as its row says it.
+/// How a server last answered, as its row says it: "Working, checked 2 minutes ago", or "Cannot
+/// log in, 2 minutes ago: Wrong user name or password."
 #[derive(Debug)]
 pub struct Health {
     /// `on` for a server that works and `bad` for one that does not.
     pub look: &'static str,
-    /// "Working, checked" or "Cannot log in: Wrong user name or password."
-    pub text: String,
+    /// The words before the time: "Working, checked" or "Cannot log in,".
+    pub lead: &'static str,
+    /// What went wrong, after the time. Empty for a server that works.
+    pub problem: String,
     pub at: Stamp,
 }
 
 impl Health {
     fn of(checked: &Checked) -> Self {
-        let (look, text) = match &checked.probe {
-            Probe::Ok { .. } => ("on", "Working, checked".to_owned()),
-            Probe::Failed(_) => ("bad", checked.probe.headline()),
+        let (look, lead, problem) = match &checked.probe {
+            Probe::Ok { .. } => ("on", "Working, checked", String::new()),
+            Probe::Failed(problem) if problem.login => {
+                ("bad", "Cannot log in,", problem.text.clone())
+            }
+            Probe::Failed(problem) => ("bad", "Cannot connect,", problem.text.clone()),
         };
         Self {
             look,
-            text,
+            lead,
+            problem,
             at: Stamp::of(checked.at),
         }
     }
@@ -417,21 +426,19 @@ fn card(
         Target::New => ("snew".to_owned(), "server-new".to_owned(), "new".to_owned()),
     };
     let at = |action: &str| format!("{base}/settings/servers/{path}/{action}");
-    let default_port = if values.tls { "563" } else { "119" };
     // A password the form was sent with is not sent back: only the mask is.
     let shown = values
         .password
         .as_deref()
         .filter(|text| *text == MASK)
         .unwrap_or("");
-    let mut password = Field::secret(&prefix, "password", "Password", shown).placeholder("");
+    let mut password = Field::secret(&prefix, "password", "Password", shown);
     if values.password.is_none() {
         password = password.disabled(&password_note.unwrap_or_default());
     }
     let fields = vec![
-        Field::text(&prefix, "host", "Host", &values.host).placeholder("news.example.com"),
+        Field::text(&prefix, "host", "Host", &values.host),
         Field::number(&prefix, "port", "Port", &values.port)
-            .placeholder(default_port)
             .hint("Empty: 563 with TLS, 119 without."),
         Field::check(&prefix, "tls", "Use TLS", values.tls),
         Field::text(&prefix, "username", "User name", &values.username),
@@ -446,7 +453,7 @@ fn card(
     Card {
         anchor,
         title: match target {
-            Target::New => "Add a news server".to_owned(),
+            Target::New => "Add server".to_owned(),
             Target::Index(_) => was.to_owned(),
         },
         is_new: target == Target::New,
@@ -468,23 +475,10 @@ fn card(
     }
 }
 
-fn password_note(server: &Server) -> Option<String> {
-    match &server.password {
-        Some(SecretSource::Env(variable)) => Some(format!(
-            "The password comes from the environment variable {variable}. Change it there."
-        )),
-        Some(SecretSource::File(path)) => Some(format!(
-            "The password comes from the file {}. Change it there.",
-            path.display()
-        )),
-        _ => None,
-    }
-}
-
-/// `host:port`, with a word when the connection is not encrypted.
+/// `host:port` and whether the connection is encrypted.
 fn address(server: &Server) -> String {
-    let plain = if server.tls { "" } else { ", no TLS" };
-    format!("{}:{}{plain}", server.host, server.port)
+    let tls = if server.tls { "TLS" } else { "no TLS" };
+    format!("{}:{}, {tls}", server.host, server.port)
 }
 
 fn facts(server: &Server, days: &ServerDays) -> Vec<Fact> {
@@ -507,6 +501,7 @@ fn existing(
     days: &ServerDays,
     health: Option<&Checked>,
     edited: Option<(&Values, &Errors)>,
+    password_found: bool,
 ) -> Card {
     // `name` is the host when the file gives none, which the form shows as an empty field.
     let explicit = server.name != server.host;
@@ -523,7 +518,7 @@ fn existing(
         server.enabled,
         &values,
         errors,
-        password_note(server),
+        secret_note(server.password.as_ref(), password_found),
     );
     card.address = address(server);
     card.facts = facts(server, days);
@@ -555,14 +550,17 @@ struct Tested<'a> {
     probe: &'a Probe,
 }
 
-async fn view(
-    visit: &Visit,
-    chrome: &Chrome,
-    status: StatusCode,
-    edited: Option<Edited>,
-) -> Response<Body> {
-    let frame = Frame::of(visit, "servers").await;
-    let snap = &visit.snap;
+/// One server's row, which a button htmx sent swaps for the one it changed.
+#[derive(Template)]
+#[template(path = "settings_server_row.html")]
+struct Row<'a> {
+    card: &'a Card,
+    csrf: &'a str,
+}
+
+/// The rows of the servers `snap` has, each with what a submit sent in its form's place when one
+/// did.
+async fn cards(visit: &Visit, snap: &Snapshot, edited: Option<&Edited>) -> Vec<Card> {
     let configured: Vec<String> = snap
         .settings
         .servers
@@ -572,13 +570,12 @@ async fn view(
     let days = visit.app.store().server_days().await.unwrap_or_default();
     let stats = server_stats(&days, &configured, &Calendar::of(Timestamp::now()));
     let nothing = ServerDays::default();
-    let cards: Vec<Card> = snap
-        .settings
+    snap.settings
         .servers
         .iter()
         .enumerate()
         .map(|(index, server)| {
-            let on_this = edited.as_ref().filter(|e| e.target == Target::Index(index));
+            let on_this = edited.filter(|e| e.target == Target::Index(index));
             let mut card = existing(
                 &visit.base,
                 index,
@@ -586,6 +583,9 @@ async fn view(
                 stats.servers.get(&server.name).unwrap_or(&nothing),
                 visit.app.server_status().get(&server.name).as_ref(),
                 on_this.map(|e| (&e.values, &e.errors)),
+                snap.server_passwords
+                    .get(index)
+                    .is_some_and(Option::is_some),
             );
             card.open = on_this.is_some();
             if let Some(tested) = on_this.and_then(|e| e.tested.clone()) {
@@ -593,7 +593,42 @@ async fn view(
             }
             card
         })
-        .collect();
+        .collect()
+}
+
+/// The row of the server at `index` as the settings are now, with `tested` in it: the answer to
+/// a row's Test or Turn off that htmx sent.
+async fn row(
+    visit: &Visit,
+    chrome: &Chrome,
+    index: usize,
+    tested: Option<Probe>,
+) -> Response<Body> {
+    let snap = visit.app.live().snapshot();
+    let Some(mut card) = cards(visit, &snap, None).await.into_iter().nth(index) else {
+        return plain(
+            StatusCode::CONFLICT,
+            "The servers changed since this page was made. Reload the page and try again.".into(),
+        );
+    };
+    card.tested = tested;
+    reply::html(
+        StatusCode::OK,
+        render(&Row {
+            card: &card,
+            csrf: &chrome.csrf,
+        }),
+    )
+}
+
+async fn view(
+    visit: &Visit,
+    chrome: &Chrome,
+    status: StatusCode,
+    edited: Option<Edited>,
+) -> Response<Body> {
+    let frame = Frame::of(visit, "servers").await;
+    let cards = cards(visit, &visit.snap, edited.as_ref()).await;
     let mut new = match edited.as_ref().filter(|e| e.target == Target::New) {
         Some(e) => {
             let mut card = card(
@@ -844,6 +879,18 @@ async fn enable(
         })
         .await;
     match settle(answer, &format!("[[server]] number {}", index + 1), &KEYS) {
+        Saved::Done if visit.htmx => {
+            let done = if on {
+                Done::TurnedOn(named)
+            } else {
+                Done::TurnedOff(named)
+            };
+            with_notice(
+                row(visit, chrome, index, None).await,
+                Kind::Ok,
+                &done.sentence(),
+            )
+        }
         Saved::Done => done_at(
             visit,
             "/settings/servers",
@@ -902,6 +949,11 @@ async fn test(
         }
     };
     if visit.htmx {
+        if let Target::Index(index) = target
+            && field(fields, "where") == "row"
+        {
+            return row(visit, chrome, index, Some(found)).await;
+        }
         return reply::html(StatusCode::OK, render(&Tested { probe: &found }));
     }
     view(

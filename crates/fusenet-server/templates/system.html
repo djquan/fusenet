@@ -1,6 +1,6 @@
 {% extends "app.html" %}
 {% import "settings_macros.html" as m %}
-{% block title %}System - fusenet{% endblock %}
+{% block title %}Status - System - fusenet{% endblock %}
 {% block content %}
 <h1>System</h1>
 {% call m::tabs(tabs, "System") %}{% endcall %}
@@ -8,11 +8,11 @@
 <section class="panel" id="health">
 <header class="panel-head"><h2>Needs attention</h2></header>
 {% if notices.is_empty() %}<p class="muted">Nothing.</p>
-{% else %}<ul class="notices">{% for notice in notices %}<li class="alert"><p>{{ notice.text }}</p>{% if !notice.link.is_empty() %}<a class="btn" href="{{ notice.link }}">{{ notice.link_text }}</a>{% endif %}{% if notice.reload %}{% call m::reload(reload, chrome.csrf) %}{% endcall %}{% endif %}{% if notice.restart %}{% call m::restart_button(restart, chrome.csrf) %}{% endcall %}{% endif %}</li>
+{% else %}<ul class="notices">{% for notice in notices %}<li class="alert"><p>{{ notice.text }}</p>{% if !notice.link.is_empty() %}<a class="btn" href="{{ notice.link }}">{{ notice.link_text }}{% if !notice.subject.is_empty() %}<span class="sr-only"> {{ notice.subject }}</span>{% endif %}</a>{% endif %}{% if notice.reload %}{% call m::reload(reload, chrome.csrf) %}{% endcall %}{% endif %}{% if notice.restart %}{% call m::restart_button(restart, chrome.csrf) %}{% endcall %}{% endif %}</li>
 {% endfor %}</ul>
 {% endif %}</section>
 <section class="panel" id="status">
-<header class="panel-head"><h2>Status</h2></header>
+<header class="panel-head"><h2>Status</h2>{% call m::restart_button(restart, chrome.csrf) %}{% endcall %}</header>
 <dl class="readouts readouts--four">
 <div class="readout"><dt>Version</dt><dd>{{ version }}</dd></div>
 <div class="readout"><dt>Running for</dt><dd><span data-since="{{ started }}">{{ uptime }}</span></dd></div>
@@ -24,8 +24,6 @@
 <div><dt>Config file</dt><dd><code>{{ config_path|safe }}</code></dd></div>
 <div><dt>Listening on</dt><dd><code>{{ listen }}</code></dd></div>
 </dl>
-<p class="hint">fusenet {{ version }}, process {{ pid }}.</p>
-<div class="actions">{% call m::restart_button(restart, chrome.csrf) %}{% endcall %}</div>
 <h3>Disk space</h3>
 <ul class="disks">{% for disk in disks %}<li><span class="disk-name">{{ disk.label }}</span> <code>{{ disk.path|safe }}</code><span class="disk-numbers">{{ disk.free }} free of {{ disk.total }}</span><progress max="100" value="{{ disk.used }}" aria-label="{{ disk.label }} used"></progress></li>
 {% endfor %}</ul>
