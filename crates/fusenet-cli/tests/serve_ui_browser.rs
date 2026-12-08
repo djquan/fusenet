@@ -2093,3 +2093,220 @@ async fn a_delete_in_the_queue_and_in_history_asks_in_the_dialog_that_names_the_
     assert!(stack.find(&alpha).await.is_none());
     browser.assert_clean("the deletes of Queue and History").await;
 }
+
+#[tokio::test]
+async fn a_batch_of_files_gives_one_notice_and_the_failures_wait_behind_one_disclosure() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("browser-upload-summary", true, "").await;
+    let dir = stack.serve.scratch.root.join("batch");
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, bytes: Vec<u8>| {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let good: Vec<String> = (0..24)
+        .map(|n| write(&format!("Batch.S01E{n:02}.nzb"), nzb(&format!("batch{n}"), None)))
+        .collect();
+    let notes = write("notes.txt", b"not an nzb\n".to_vec());
+    let empty = write("empty.nzb", Vec::new());
+    let more = write("Extra.nzb", nzb("extra", None));
+
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for("document.getElementById('add-file') !== null", 15)
+        .await;
+    browser
+        .eval("(() => { const pick = document.getElementById('add-cat'); pick.value = 'tv'; return pick.value; })()")
+        .await;
+
+    // 24 files, all good: one notice, no line for each file, and the rows that arrive are lit.
+    browser
+        .eval("window.__lit = new Set(); new MutationObserver((list) => { for (const row of document.querySelectorAll('#queue > li.job--new')) window.__lit.add(row.id); }).observe(document.getElementById('queue'), { subtree: true, childList: true, attributes: true }); true")
+        .await;
+    browser
+        .call(json!({"cmd": "files", "selector": "#add-file", "paths": good}))
+        .await;
+    browser
+        .wait_for(
+            "document.getElementById('notice').hidden === false && document.getElementById('notice-text').textContent.includes('added')",
+            30,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('notice-text').textContent")
+            .await,
+        "24 NZBs added to tv"
+    );
+    assert_eq!(
+        browser.eval("document.getElementById('notice').dataset.kind").await,
+        "ok"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelectorAll('#upload-answers li').length")
+            .await,
+        0,
+        "a file that went well has no line of its own"
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('upload-problems').hidden")
+            .await,
+        true
+    );
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 24", 30)
+        .await;
+    assert!(
+        browser
+            .eval("window.__lit.size")
+            .await
+            .as_u64()
+            .unwrap()
+            >= 1,
+        "the rows that arrived are lit for a moment"
+    );
+    browser
+        .wait_for("document.querySelectorAll('#queue > li.job--new').length === 0", 10)
+        .await;
+
+    // Two that are no NZB and one that is: the summary says so, and the two are behind a
+    // disclosure that names how many.
+    browser
+        .call(json!({"cmd": "files", "selector": "#add-file", "paths": [notes, empty, more]}))
+        .await;
+    browser
+        .wait_for(
+            "document.getElementById('notice-text').textContent.startsWith('1 added')",
+            20,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('notice-text').textContent")
+            .await,
+        "1 added, 2 are not usable NZB files"
+    );
+    assert_eq!(
+        browser.eval("document.getElementById('notice').dataset.kind").await,
+        "error",
+        "a refusal stays until it is closed"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#upload-problems summary').textContent")
+            .await,
+        "Show 2 problems"
+    );
+    browser.click("#upload-problems summary").await;
+    let lines = browser
+        .eval("JSON.stringify(Array.from(document.querySelectorAll('#upload-answers li')).map((e) => e.textContent))")
+        .await;
+    let lines: Vec<String> = serde_json::from_str(lines.as_str().unwrap()).unwrap();
+    assert_eq!(
+        lines,
+        ["notes.txt is not an NZB file.", "empty.nzb is empty."]
+    );
+    // A second batch that goes well takes the old problems away.
+    browser.click("#upload-problems .upload-problems-close").await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('upload-problems').hidden")
+            .await,
+        true
+    );
+    browser.assert_clean("a batch of uploads").await;
+}
+
+#[tokio::test]
+async fn a_link_and_a_file_take_the_options_beside_them_and_the_link_says_so_in_a_notice() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("browser-add-options", true, "").await;
+    let origin = Origin::start().await;
+    origin.set("/opts.nzb", Page::ok(nzb("opts", None)));
+    let dir = stack.serve.scratch.root.join("opts");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Picked.nzb");
+    std::fs::write(&file, nzb("picked", None)).unwrap();
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for("document.getElementById('add-options') !== null", 15)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#add-cat option').textContent")
+            .await,
+        "Category: Automatic"
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('add-options').checkVisibility()")
+            .await,
+        false,
+        "the options are behind their disclosure"
+    );
+    browser.click("details.add-options > summary").await;
+    browser
+        .eval("(() => { document.getElementById('add-priority').value = '1'; document.getElementById('add-password').value = 'hunter2'; document.getElementById('add-name').value = 'Chosen.Name'; return true; })()")
+        .await;
+    browser
+        .call(json!({"cmd": "files", "selector": "#add-file", "paths": [file.to_str().unwrap()]}))
+        .await;
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 1", 20)
+        .await;
+    let slot = |queue: &support::json::Json, at: usize| queue.get("queue").get("slots").arr()[at].clone();
+    let queue = stack.call("mode=queue").await;
+    let first = slot(&queue, 0);
+    assert_eq!(first.get("priority").str(), "High", "{queue:?}");
+    assert_eq!(first.get("password").str(), "hunter2");
+    assert_eq!(first.get("filename").str(), "Chosen.Name");
+
+    browser.click("details.add-link > summary").await;
+    browser
+        .eval(&format!(
+            "(() => {{ const f = document.getElementById('add-form'); f.querySelector('[name=url]').value = {}; f.requestSubmit(); return true; }})()",
+            serde_json::to_string(&origin.url("/opts.nzb")).unwrap()
+        ))
+        .await;
+    browser
+        .wait_for(
+            "document.getElementById('notice').hidden === false && document.getElementById('notice-text').textContent.startsWith('Link added')",
+            10,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('add-result')")
+            .await,
+        Value::Null,
+        "there is one place for what happened: the notice"
+    );
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 2", 20)
+        .await;
+    let queue = stack.call("mode=queue").await;
+    let linked = queue
+        .get("queue")
+        .get("slots")
+        .arr()
+        .iter()
+        .find(|slot| slot.get("filename").str() != "Chosen.Name")
+        .cloned()
+        .unwrap();
+    assert_eq!(linked.get("priority").str(), "High", "{queue:?}");
+    assert_eq!(linked.get("password").str(), "hunter2");
+    browser.assert_clean("the add options").await;
+}

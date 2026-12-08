@@ -334,6 +334,71 @@ async fn the_new_job(stack: &Stack, known: &[String]) -> String {
 }
 
 #[tokio::test]
+async fn a_link_added_from_the_queue_page_takes_the_priority_the_password_and_the_name_of_its_form()
+{
+    let stack = stack("queue-link-options", true, "").await;
+    let origin = Origin::start().await;
+    origin.set("/opts.nzb", Page::ok(nzb("opts", None)));
+    origin.set("/plain.nzb", Page::ok(nzb("plain", None)));
+    let visit = Visit::of(&stack).await;
+
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, "/queue/add").form(&[
+            ("url", &origin.url("/opts.nzb")),
+            ("cat", ""),
+            ("priority", "1"),
+            ("password", "hunter2"),
+            ("nzbname", "Chosen.Name"),
+        ]))
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let notice = answer.header("hx-trigger").unwrap_or_default();
+    assert!(
+        notice.contains("\"kind\":\"ok\"") && notice.contains("Link added"),
+        "the answer is a notice, not a line in the page: {notice:?}"
+    );
+    assert!(
+        !answer.text().contains("add-result"),
+        "no second feedback area: {}",
+        answer.text()
+    );
+    let id = the_new_job(&stack, &[]).await;
+    let slot = api_slot(&stack, &id).await.unwrap();
+    assert_eq!(slot.get("priority").str(), "High");
+    assert_eq!(slot.get("password").str(), "hunter2");
+    assert_eq!(slot.get("filename").str(), "Chosen.Name");
+
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, "/queue/add").form(&[
+            ("url", &origin.url("/plain.nzb")),
+            ("cat", ""),
+            ("priority", ""),
+            ("password", ""),
+            ("nzbname", ""),
+        ]))
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let second = the_new_job(&stack, std::slice::from_ref(&id)).await;
+    let slot = api_slot(&stack, &second).await.unwrap();
+    assert_eq!(
+        (slot.get("priority").str(), slot.get("password").str()),
+        ("Normal", ""),
+        "empty options leave the category's say alone"
+    );
+
+    let refused = stack
+        .serve
+        .send(&visit.htmx(&stack, "/queue/add").form(&[
+            ("url", &origin.url("/plain.nzb")),
+            ("priority", "9"),
+        ]))
+        .await;
+    assert_eq!(refused.status, 400, "{}", refused.text());
+}
+
+#[tokio::test]
 async fn a_link_added_from_the_queue_page_goes_into_the_category_the_form_sent() {
     let stack = stack(
         "queue-link-category",
