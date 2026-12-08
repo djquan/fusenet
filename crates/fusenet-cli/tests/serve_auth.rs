@@ -1069,6 +1069,36 @@ async fn fusenet_auth_reaches_a_server_started_with_listen_when_the_file_names_a
 }
 
 #[tokio::test]
+async fn a_stream_let_in_by_its_address_ends_once_the_address_lets_nobody_in() {
+    let serve = Serve::start(
+        "events-bypass-off",
+        with_password("auth = \"local_bypass\"\n"),
+    )
+    .await;
+    let mut stream =
+        support::sse::Sse::open(&serve, &Req::get("/native/v1/events").host("localhost")).await;
+    assert_eq!(stream.status, 200, "let in by its address");
+    assert!(stream.event(PATIENCE).await.is_some());
+
+    let text = std::fs::read_to_string(&serve.config).unwrap();
+    std::fs::write(
+        &serve.config,
+        text.replace("auth = \"local_bypass\"", "auth = \"required\""),
+    )
+    .unwrap();
+    assert_eq!(serve.reload().await.status, 200);
+    assert_eq!(
+        serve.send(&Req::get("/").host("localhost")).await.status,
+        303,
+        "a new request from the address is sent to the login"
+    );
+    assert!(
+        stream.ends_within(PATIENCE).await,
+        "the open stream ends too"
+    );
+}
+
+#[tokio::test]
 async fn a_login_checked_against_the_old_password_gets_no_session_once_the_password_changed() {
     use tokio::io::{AsyncReadExt, AsyncWriteExt};
 
