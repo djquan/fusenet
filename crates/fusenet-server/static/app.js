@@ -239,6 +239,30 @@
     }
   });
 
+  // A settings form that was typed in and is left with the link of another page asks first.
+  // A form that is sent is not left behind: it is posted.
+  let sending = false;
+  const edited = (form) => [...form.elements].some((field) => {
+    if (field.type === 'checkbox' || field.type === 'radio') return field.checked !== field.defaultChecked;
+    if (field.tagName === 'SELECT') return [...field.options].some((option) => option.selected !== option.defaultSelected);
+    return field.defaultValue !== undefined && field.value !== field.defaultValue;
+  });
+  const guarded = () => [...document.querySelectorAll('main form[method="post"]')]
+    .filter((form) => new URL(form.action).pathname.startsWith(`${base}/settings/`));
+  document.addEventListener('submit', () => { sending = true; });
+  body.addEventListener('htmx:beforeRequest', (event) => {
+    if (event.detail.elt.closest('form')) sending = true;
+  });
+  body.addEventListener('htmx:afterRequest', (event) => {
+    if (!event.detail.xhr?.getResponseHeader('HX-Redirect')) sending = false;
+  });
+  window.addEventListener('pageshow', () => { sending = false; });
+  window.addEventListener('beforeunload', (event) => {
+    if (sending || !guarded().some(edited)) return;
+    event.preventDefault();
+    event.returnValue = '';
+  });
+
   // The server does not answer: the live numbers say so instead of standing still as if they
   // were true, and a banner tells the visitor, until the server is heard again.
   const offline = document.getElementById('offline');
