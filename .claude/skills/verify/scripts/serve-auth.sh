@@ -132,7 +132,7 @@ get host-version -H 'Host: fusenet.example' "$WEB_URL/api?mode=version"
 get host-ping -H 'Host: fusenet.example' "$WEB_URL/ping"
 expect "a foreign Host on /setup: 403" is host-evil-setup 403
 expect "a foreign Host on /: 403" is host-evil-root 403
-expect "the refusal names the host and the setting" body_has host-evil-setup 'allowed_hosts'
+expect "the refusal names the host and where Settings adds it" body_has host-evil-setup 'add <code>evil.example.com</code> in Settings, Security, Names fusenet answers to\.'
 expect "a Host with no dot reaches /setup" is host-short 200
 expect "a key-authenticated call with any Host answers" is host-key 200
 expect "mode=version and /ping with any Host answer" test "$(status_of serve-auth-host-version)$(status_of serve-auth-host-ping)" = 200200
@@ -227,6 +227,7 @@ expect "the Queue page carries the page's CSP, with no inline script or style" \
 expect "/ with no session goes to /login" test "$(header_of serve-auth-home-none location)" = /login
 expect "/login is a page" is login-page 200
 expect "a wrong password: 401 and no cookie" test "$(status_of serve-auth-login-wrong)" = 401 -a -z "$(header_of serve-auth-login-wrong set-cookie)"
+expect "a wrong password says how to reset it" body_has login-wrong 'If you forgot it, run fusenet auth set-password on the server\.'
 expect "the right password: 303 and a cookie" \
   test "$(status_of serve-auth-login-right)" = 303 -a -n "$(header_of serve-auth-login-right set-cookie)"
 expect "with a password set, a foreign Host reaches the login, not a 403" \
@@ -253,9 +254,12 @@ expect "the login is the password field and says no more" test "$(body_of serve-
 get next-page "$WEB_URL/settings/downloads?apikey=$full"
 expect "/settings/downloads with no session goes to the login with next, and no query" \
   test "$(header_of serve-auth-next-page location)" = '/login?next=%2Fsettings%2Fdownloads'
-get next-login "$WEB_URL/login?next=%2Fsettings%2Fdownloads"
-expect "the login says why it is there and carries the page" \
+get next-login -b "fusenet_session=$session" "$WEB_URL/login?next=%2Fsettings%2Fdownloads"
+expect "to a browser whose session ended, the login says why it is there and carries the page" \
   sh -c "grep -q 'Your login ended' '$RUN/evidence/serve-auth-next-login/stdout.txt' && grep -q 'name=\"next\" value=\"/settings/downloads\"' '$RUN/evidence/serve-auth-next-login/stdout.txt'"
+get next-first "$WEB_URL/login?next=%2Fsettings%2Fdownloads"
+expect "to a browser with no cookie, it carries the page and says nothing of a login that ended" \
+  sh -c "! grep -q 'Your login ended' '$RUN/evidence/serve-auth-next-first/stdout.txt' && grep -q 'name=\"next\" value=\"/settings/downloads\"' '$RUN/evidence/serve-auth-next-first/stdout.txt'"
 get next-right -H "Origin: $WEB_URL" --data-urlencode "password=$password" --data-urlencode next=/settings/downloads "$WEB_URL/login"
 get next-evil -H "Origin: $WEB_URL" --data-urlencode "password=$password" --data-urlencode next=//evil.example/x "$WEB_URL/login"
 expect "the right password with a next goes to that page" test "$(header_of serve-auth-next-right location)" = /settings/downloads
