@@ -488,7 +488,7 @@ impl Run<'_> {
 
     /// The category the app's downloads go in, made when fusenet has none by that name.
     async fn ensure_category(&self) -> Option<Effect> {
-        missing_category(&self.app, &self.snap.settings.categories)?;
+        missing_category(self.app, &self.snap.settings.categories)?;
         let (name, newznab) = (self.app.category.clone(), self.facts.default_newznab);
         Some(
             match self
@@ -993,6 +993,9 @@ mod tests {
         assert!(runs.test.is_none(), "the failed test is stale");
         runs.record(report(Task::Test, 400, false));
         runs.record(report(Task::Sync, 500, false));
-        assert!(runs.test.is_some(), "a test that passed stays beside the sync");
+        assert!(
+            runs.test.is_some(),
+            "a test that passed stays beside the sync"
+        );
     }
 }

@@ -249,8 +249,8 @@ async fn view(
     let edited = edited.unwrap_or_default();
     let base = &visit.base;
 
-    let password_note = secret_note(web.password_hash.as_ref(), snap.password_hash.is_some())
-        .unwrap_or_default();
+    let password_note =
+        secret_note(web.password_hash.as_ref(), snap.password_hash.is_some()).unwrap_or_default();
     let mut password_fields = Vec::new();
     if snap.password_set() {
         password_fields.push(Field::secret("pw", "current", "Current password", ""));
@@ -648,6 +648,9 @@ mod tests {
             secret_note(Some(&env), true).unwrap(),
             "From the environment variable API_KEY. Change it there."
         );
-        assert_eq!(secret_note(Some(&env), false).unwrap(), "API_KEY is not set.");
+        assert_eq!(
+            secret_note(Some(&env), false).unwrap(),
+            "API_KEY is not set."
+        );
     }
 }

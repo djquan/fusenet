@@ -756,7 +756,10 @@ mod tests {
             assert!(errors.of(name).is_some(), "{name}");
         }
         let words = errors.in_words();
-        assert_eq!(words.of("rate_limit").unwrap(), "Write a speed like 50MB/s.");
+        assert_eq!(
+            words.of("rate_limit").unwrap(),
+            "Write a speed like 50MB/s."
+        );
         assert!(!words.of("download_free").unwrap().contains('`'));
         values.rate_limit = String::new();
         values.bandwidth_max = String::new();

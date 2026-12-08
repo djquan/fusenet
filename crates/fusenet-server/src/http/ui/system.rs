@@ -208,7 +208,7 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     };
     let queue = if pause.has(PauseReason::Disk) {
         disk_hold(
-            &snap,
+            snap,
             &[
                 (&snap.dirs.complete, status.complete_disk),
                 (&snap.dirs.work, status.download_disk),

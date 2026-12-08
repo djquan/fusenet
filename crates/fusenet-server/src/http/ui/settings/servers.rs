@@ -17,9 +17,7 @@ use axum::http::{Response, StatusCode};
 use fusenet_config::toml_edit::{DocumentMut, Table, Value};
 use fusenet_config::{MASK, SecretSource, Server, WriteError};
 
-use super::form::{
-    Errors, Fact, Field, NO_ERRORS, Rejected, Saved, Stamp, secret_note, settle,
-};
+use super::form::{Errors, Fact, Field, NO_ERRORS, Rejected, Saved, Stamp, secret_note, settle};
 use super::{Done, Frame, Who, done_at, plain, saved_at};
 use crate::config_edit::{put, tables};
 use crate::domain::Timestamp;
@@ -400,7 +398,9 @@ impl Health {
     fn of(checked: &Checked) -> Self {
         let (look, lead, problem) = match &checked.probe {
             Probe::Ok { .. } => ("on", "Working, checked", String::new()),
-            Probe::Failed(problem) if problem.login => ("bad", "Cannot log in,", problem.text.clone()),
+            Probe::Failed(problem) if problem.login => {
+                ("bad", "Cannot log in,", problem.text.clone())
+            }
             Probe::Failed(problem) => ("bad", "Cannot connect,", problem.text.clone()),
         };
         Self {
@@ -885,7 +885,11 @@ async fn enable(
             } else {
                 Done::TurnedOff(named)
             };
-            with_notice(row(visit, chrome, index, None).await, Kind::Ok, &done.sentence())
+            with_notice(
+                row(visit, chrome, index, None).await,
+                Kind::Ok,
+                &done.sentence(),
+            )
         }
         Saved::Done => done_at(
             visit,

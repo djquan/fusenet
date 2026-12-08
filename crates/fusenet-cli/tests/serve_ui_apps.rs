@@ -493,9 +493,7 @@ async fn a_connected_app_shows_a_mask_a_key_from_the_environment_is_not_the_form
     let env = section(&html, "app-1");
     assert!(env.contains("disabled"), "{env}");
     assert!(
-        env.contains(
-            "From the environment variable LIDARR_KEY_FOR_TEST. Change it there."
-        ),
+        env.contains("From the environment variable LIDARR_KEY_FOR_TEST. Change it there."),
         "{env}"
     );
     assert_eq!(
@@ -1021,10 +1019,6 @@ async fn deleting_a_category_an_app_files_into_names_the_app_and_the_app_then_ne
     assert!(row.contains("chip--bad"), "{row}");
     assert!(!row.contains("In step"), "{row}");
     assert!(row.contains(gone), "{row}");
-    let system = stack
-        .serve
-        .send(&visit.get("/system/status"))
-        .await
-        .text();
+    let system = stack.serve.send(&visit.get("/system/status")).await.text();
     assert!(system.contains(gone), "System lists it: {system}");
 }

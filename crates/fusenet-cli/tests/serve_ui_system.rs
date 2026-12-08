@@ -1200,7 +1200,10 @@ async fn status_and_log_say_each_thing_once_and_times_are_the_visitors_own() {
         html.contains("<title>Status - System - fusenet</title>"),
         "the tab's own name"
     );
-    assert!(!html.contains(", process "), "the table has the version already");
+    assert!(
+        !html.contains(", process "),
+        "the table has the version already"
+    );
     let head = html
         .split("<section class=\"panel\" id=\"status\">")
         .nth(1)
@@ -1220,7 +1223,10 @@ async fn status_and_log_say_each_thing_once_and_times_are_the_visitors_own() {
         .nth(1)
         .expect("a line of the log");
     assert!(
-        line.split("</li>").next().unwrap().contains("<time datetime=\"")
+        line.split("</li>")
+            .next()
+            .unwrap()
+            .contains("<time datetime=\"")
             && line.contains(" data-ts=\""),
         "a line's time is a <time> the page shows in the visitor's zone: {line}"
     );
@@ -1245,5 +1251,8 @@ async fn a_disk_hold_is_said_with_the_folder_its_room_and_keep_disk_free() {
         .unwrap();
     assert!(queue.starts_with("Paused: "), "{queue}");
     assert!(queue.contains(" free on /"), "{queue}");
-    assert!(queue.ends_with(", below Keep disk free (8.0 PB)."), "{queue}");
+    assert!(
+        queue.ends_with(", below Keep disk free (8.0 PB)."),
+        "{queue}"
+    );
 }

@@ -400,7 +400,8 @@ mod tests {
 
     #[test]
     fn a_folder_with_no_nzb_is_an_unknown_job() {
-        let work = std::env::temp_dir().join(format!("fusenet-orphans-name-{}", std::process::id()));
+        let work =
+            std::env::temp_dir().join(format!("fusenet-orphans-name-{}", std::process::id()));
         let one = id(7);
         fs::create_dir_all(work.join(one.to_string())).unwrap();
         assert_eq!(describe(&work, one).name, "Unknown job");

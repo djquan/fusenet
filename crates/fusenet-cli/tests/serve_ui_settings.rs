@@ -2127,7 +2127,10 @@ async fn the_settings_lists_hold_no_example_say_tls_both_ways_and_name_when_a_se
     .await;
     assert_eq!(tested.status, 200);
     let row = tested.text();
-    assert!(row.starts_with("<li class=\"item\" id=\"server-1\">"), "{row}");
+    assert!(
+        row.starts_with("<li class=\"item\" id=\"server-1\">"),
+        "{row}"
+    );
     assert!(row.contains("Nothing answers at 127.0.0.1:1"), "{row}");
     let html = page(&stack, &visit, "/settings/servers").await;
     let health = section(&html, "server-1")

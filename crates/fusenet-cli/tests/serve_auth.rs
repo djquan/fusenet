@@ -747,7 +747,8 @@ const CHEAP_HASH: &str = "pbkdf2-sha256$1000$000102030405060708090a0b0c0d0e0f$\
                           820b31cddc947bf13f1bd1a4fbd035c88bb3bb16067e03dba92b1a5233f0f3a4";
 
 #[tokio::test]
-async fn the_first_run_test_needs_the_token_and_the_server_only_and_every_mistake_is_named_at_once() {
+async fn the_first_run_test_needs_the_token_and_the_server_only_and_every_mistake_is_named_at_once()
+{
     let serve = Serve::start("setup-test-server-only", Opts::default()).await;
     let token = serve.token().await;
     let test = |token: &str| {
@@ -795,7 +796,10 @@ async fn the_first_run_test_needs_the_token_and_the_server_only_and_every_mistak
             "server_port",
             "The news server&#39;s port is not a number from 1 to 65535.",
         ),
-        ("server_connections", "Connections is a whole number, 1 or more."),
+        (
+            "server_connections",
+            "Connections is a whole number, 1 or more.",
+        ),
         (
             "complete_dir",
             "Give a full path, such as /downloads/complete.",
@@ -1579,7 +1583,7 @@ fn value_of(page: &str, name: &str) -> String {
 
 #[tokio::test]
 async fn the_first_run_page_on_a_config_that_names_its_folders_shows_them_and_leaves_the_file_alone()
-{
+ {
     let scratch = support::Scratch::new("setup-keeps-folders");
     let conf = scratch.root.join("conf");
     let work = scratch.root.join("my-work");

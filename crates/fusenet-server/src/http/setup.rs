@@ -227,12 +227,7 @@ impl SetupForm {
 /// Reads and checks the fields, and reports every mistake at once. `news_password` is the one the
 /// form holds or the mask stood for; `masked` says the form sent the mask. A test reads the news
 /// server's fields only.
-fn read(
-    fields: &[(String, String)],
-    news_password: &str,
-    masked: bool,
-    asked: Asked,
-) -> Submitted {
+fn read(fields: &[(String, String)], news_password: &str, masked: bool, asked: Asked) -> Submitted {
     let form = form_of(fields);
     let mut errors = Vec::new();
     let new_password = field(fields, "password");

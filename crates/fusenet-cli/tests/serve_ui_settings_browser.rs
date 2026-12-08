@@ -259,7 +259,9 @@ async fn the_buttons_of_the_settings_pages_work_with_htmx_its_confirmations_and_
 
     // The test button logs in with the stored password, which the page never had.
     browser.goto(&format!("{url}/settings/servers")).await;
-    browser.click("#server-0 form button[hx-post$='/test']").await;
+    browser
+        .click("#server-0 form button[hx-post$='/test']")
+        .await;
     browser
         .wait_for(
             "document.querySelector('#test-s0').textContent.includes('Connected and logged in')",
@@ -1057,16 +1059,22 @@ async fn the_log_page_filters_its_lines_by_level_and_by_text_and_refresh_reads_t
         .eval("const s = document.getElementById('log-level'); s.value = 'warn'; s.dispatchEvent(new Event('change')); true")
         .await;
     assert_eq!(browser.eval("location.search").await, "?level=warn");
-    browser.goto(&format!("{url}/system/log?level=warn&find=beta")).await;
+    browser
+        .goto(&format!("{url}/system/log?level=warn&find=beta"))
+        .await;
     browser
         .wait_for("document.getElementById('log-tools')?.hidden === false", 10)
         .await;
     assert_eq!(
-        browser.eval("document.getElementById('log-level').value").await,
+        browser
+            .eval("document.getElementById('log-level').value")
+            .await,
         "warn"
     );
     assert_eq!(
-        browser.eval("document.getElementById('log-find').value").await,
+        browser
+            .eval("document.getElementById('log-find').value")
+            .await,
         "beta"
     );
     let kept = shown_log_lines(&browser).await;
@@ -1677,7 +1685,7 @@ async fn place(browser: &Browser, selector: &str) -> (f64, f64, f64, String) {
 
 #[tokio::test]
 async fn every_list_opens_from_above_its_rows_and_edit_stays_where_it_is_with_its_form_under_the_row()
-{
+ {
     let Some(browser) = Browser::start(1280, 800, "light").await else {
         return;
     };
@@ -1762,7 +1770,9 @@ async fn every_list_opens_from_above_its_rows_and_edit_stays_where_it_is_with_it
         browser.press("Escape").await;
         assert_eq!(
             browser
-                .eval(&format!("document.querySelector('{row} .item-edit-box').open"))
+                .eval(&format!(
+                    "document.querySelector('{row} .item-edit-box').open"
+                ))
                 .await,
             false,
             "{page}: Escape closes it"
@@ -1779,7 +1789,10 @@ async fn every_list_opens_from_above_its_rows_and_edit_stays_where_it_is_with_it
         )
         .await;
     assert!(
-        tested.as_str().unwrap().starts_with("Connected and logged in"),
+        tested
+            .as_str()
+            .unwrap()
+            .starts_with("Connected and logged in"),
         "the row's Test tests the saved server and says so in the row: {tested}"
     );
     assert_eq!(
@@ -1796,7 +1809,11 @@ async fn every_list_opens_from_above_its_rows_and_edit_stays_where_it_is_with_it
             15,
         )
         .await;
-    assert_eq!(browser.eval("location.search").await, "", "the row was swapped in place");
+    assert_eq!(
+        browser.eval("location.search").await,
+        "",
+        "the row was swapped in place"
+    );
     browser.click("#server-0 [data-act=toggle]").await;
     browser
         .wait_for(

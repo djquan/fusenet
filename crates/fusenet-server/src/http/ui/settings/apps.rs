@@ -722,8 +722,9 @@ fn card(
     if app.is_none() {
         fields.push(Field::select(&prefix, "kind", "App", &values.kind, &KINDS));
         fields.push(
-            Field::text(&prefix, "name", "Name", &values.name)
-                .by_kind(by_kind(&|kind| format!("Empty: {}.", facts_of(kind).app_name))),
+            Field::text(&prefix, "name", "Name", &values.name).by_kind(by_kind(&|kind| {
+                format!("Empty: {}.", facts_of(kind).app_name)
+            })),
         );
     }
     fields.push(Field::text(
@@ -762,9 +763,7 @@ fn card(
     fields.push(Field::check(&prefix, "sync", "Keep in step", values.sync));
     let fields = fields.into_iter().map(|f| f.with_error(errors)).collect();
     let mut standing = standing(app, runs);
-    if let Some(why) =
-        app.and_then(|app| missing_category(app, &visit.snap.settings.categories))
-    {
+    if let Some(why) = app.and_then(|app| missing_category(app, &visit.snap.settings.categories)) {
         standing.chip = "bad";
         "Needs attention".clone_into(&mut standing.label);
         standing.says.insert(
