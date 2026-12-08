@@ -111,7 +111,7 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
             let found = if closed.is_some() {
                 Outcome::Blank
             } else {
-                Outcome::Found(search(visit, &asked).await)
+                Outcome::Found(Box::new(search(visit, &asked).await))
             };
             (
                 Typed {

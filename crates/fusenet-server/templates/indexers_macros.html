@@ -72,7 +72,7 @@
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="form" value="add-preset">
 <h3>From the list</h3>
 <div class="field"><label for="preset">Indexer</label><select id="preset" name="preset"><option value="" selected>Choose an indexer…</option>{% for name in p.presets %}<option value="{{ name }}">{{ name }}</option>{% endfor %}</select></div>
-<div class="field"><label for="preset-key">API key</label><input id="preset-key" type="password" name="api_key" autocomplete="off" placeholder="From the indexer's account page"></div>
+<div class="field"><label for="preset-key">API key</label><input id="preset-key" type="password" name="api_key" autocomplete="off"></div>
 <div class="field field--short"><label for="add-preset-priority">Priority</label><input id="add-preset-priority" type="text" inputmode="numeric" name="priority" placeholder="25"></div>
 <div class="field field--short"><label for="add-preset-searches">Search limit</label><input id="add-preset-searches" type="text" inputmode="numeric" name="query_limit" placeholder="None"></div>
 <div class="field field--short"><label for="add-preset-grabs">Grab limit</label><input id="add-preset-grabs" type="text" inputmode="numeric" name="grab_limit" placeholder="None"></div>
@@ -84,8 +84,8 @@
 <form id="add-url" class="indexer-form" method="post" action="{{ base }}/indexers/add" hx-post="{{ base }}/indexers/add" hx-target="#indexers-panel" hx-swap="outerHTML">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="form" value="add-url">
 <h3>By its address</h3>
-<div class="field"><label for="add-name">Name</label><input id="add-name" type="text" name="name" placeholder="NZBHydra2"></div>
-<div class="field"><label for="add-url-field">Address</label><input id="add-url-field" type="url" name="url" placeholder="https://indexer.example"></div>
+<div class="field"><label for="add-name">Name</label><input id="add-name" type="text" name="name"></div>
+<div class="field"><label for="add-url-field">Address</label><input id="add-url-field" type="url" name="url"></div>
 <div class="field field--short"><label for="add-path">API path</label><input id="add-path" type="text" name="api_path" value="/api"></div>
 <div class="field"><label for="add-key">API key</label><input id="add-key" type="password" name="api_key" autocomplete="off"></div>
 <div class="field check"><label><input type="checkbox" name="allow_private" value="on"> Allow private address</label>

@@ -269,7 +269,7 @@ pub enum Outcome {
     /// A search that cannot be made.
     Problem(String),
     /// A search that was.
-    Found(Found),
+    Found(Box<Found>),
 }
 
 /// What the form holds.
@@ -375,7 +375,7 @@ mod tests {
     }
 
     fn page(rows: Vec<ResultRow>) -> String {
-        let outcome = Outcome::Found(Found {
+        let outcome = Outcome::Found(Box::new(Found {
             rows,
             failed: Some(Failed {
                 head: HOSTILE.to_owned(),
@@ -387,7 +387,7 @@ mod tests {
             }),
             count: "1 release".to_owned(),
             ..Found::default()
-        });
+        }));
         let form = FormView {
             text: HOSTILE.to_owned(),
             sort: String::new(),

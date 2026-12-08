@@ -288,21 +288,22 @@ pub fn read(params: &Params, settings: &Settings) -> Visit {
     if kind != Kind::Tv && !unrestricted {
         typed.season.clear();
         typed.episode.clear();
-    } else if typed.season.is_empty() && typed.episode.is_empty() {
-        if let Some(found) = episode_in(&typed.text) {
-            typed.read = Some(if found.episode.is_empty() {
-                format!(
-                    "Read {} from the text: searching TV, season {}.",
-                    found.mark, found.season
-                )
-            } else {
-                format!(
-                    "Read {} from the text: searching TV, season {}, episode {}.",
-                    found.mark, found.season, found.episode
-                )
-            });
-            (typed.season, typed.episode, words) = (found.season, found.episode, found.words);
-        }
+    } else if typed.season.is_empty()
+        && typed.episode.is_empty()
+        && let Some(found) = episode_in(&typed.text)
+    {
+        typed.read = Some(if found.episode.is_empty() {
+            format!(
+                "Read {} from the text: searching TV, season {}.",
+                found.mark, found.season
+            )
+        } else {
+            format!(
+                "Read {} from the text: searching TV, season {}, episode {}.",
+                found.mark, found.season, found.episode
+            )
+        });
+        (typed.season, typed.episode, words) = (found.season, found.episode, found.words);
     }
     if !typed.season.is_empty() || !typed.episode.is_empty() {
         kind = Kind::Tv;

@@ -1052,6 +1052,10 @@ a.chip:hover {
   margin: 0 0 1rem;
 }
 
+.indexers-bar > .add-box {
+  margin: 0;
+}
+
 .indexers-bar > .add-box[open] {
   flex: 1 1 100%;
 }
@@ -1246,6 +1250,7 @@ a.chip:hover {
   }
 
   .search-row > input[type="search"] {
+    flex-basis: 8rem;
     font-size: 1rem;
   }
 

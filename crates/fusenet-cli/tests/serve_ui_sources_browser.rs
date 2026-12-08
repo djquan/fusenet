@@ -970,3 +970,99 @@ async fn a_refused_edit_marks_its_field_and_a_failed_add_offers_add_anyway_in_a_
         .assert_clean_but("the forms", &["status of 422", "status of 200"])
         .await;
 }
+
+fn ux_evidence() -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/verify-evidence/ux-l3");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The page as it is at 1280, 2000 and 390 wide, in the light and the dark scheme, named
+/// `{name}-{size}-{scheme}.png`. The window ends as it began.
+async fn photograph(browser: &Browser, name: &str, tall: u32) {
+    for (size, w, h, mobile) in [
+        ("desktop", 1280, tall.min(900), false),
+        ("wide", 2000, tall.min(1000), false),
+        ("phone", 390, tall.max(844), true),
+    ] {
+        for scheme in ["light", "dark"] {
+            browser
+                .call(json!({"cmd": "scheme", "value": scheme}))
+                .await;
+            browser
+                .call(json!({"cmd": "viewport", "width": w, "height": h, "mobile": mobile}))
+                .await;
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            browser
+                .call(json!({"cmd": "screenshot", "path": ux_evidence().join(format!("{name}-{size}-{scheme}.png"))}))
+                .await;
+        }
+    }
+    browser
+        .call(json!({"cmd": "scheme", "value": "light"}))
+        .await;
+    browser
+        .call(json!({"cmd": "viewport", "width": 1280, "height": 800, "mobile": false}))
+        .await;
+}
+
+#[tokio::test]
+async fn the_search_and_indexers_pages_are_photographed_for_a_person_to_look_at() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("sources-browser-photos").await;
+    let url = base(&fleet);
+    browser.sign_in(&url, &visit.session).await;
+
+    browser.goto(&format!("{url}/search")).await;
+    photograph(&browser, "search-empty", 600).await;
+    browser.goto(&format!("{url}/search?q=")).await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#results tr.release').length === 8",
+            30,
+        )
+        .await;
+    photograph(&browser, "search-results", 900).await;
+    browser
+        .eval("document.querySelector('#results tr.release .grab-menu > summary').click(); true")
+        .await;
+    photograph(&browser, "search-grab-menu", 900).await;
+    browser
+        .goto(&format!("{url}/search?q=&sort=size&order=desc"))
+        .await;
+    photograph(&browser, "search-sorted", 900).await;
+    browser
+        .goto(&format!("{url}/search?q=Expanse+S01E02"))
+        .await;
+    photograph(&browser, "search-sxe", 700).await;
+
+    // An indexer that fails: a note above the results, and its row on Indexers.
+    fleet.indexer(3).set_faults(IndexerFaults {
+        error: Some(fusenet_testserver::ErrorReply {
+            status: 500,
+            code: 900,
+            description: "Internal error, the database is down".to_owned(),
+        }),
+        ..IndexerFaults::default()
+    });
+    browser.goto(&format!("{url}/search?q=Expanse")).await;
+    browser
+        .wait_for("document.getElementById('search-notes') !== null", 30)
+        .await;
+    photograph(&browser, "search-note", 900).await;
+
+    browser.goto(&format!("{url}/indexers")).await;
+    browser
+        .wait_for(
+            "document.querySelector('#indexer-3 [data-f=status]')?.textContent === 'Paused'",
+            30,
+        )
+        .await;
+    photograph(&browser, "indexers-list", 800).await;
+    browser.click("#indexer-1 [data-act=edit]").await;
+    browser.click("#indexer-new > summary").await;
+    photograph(&browser, "indexers-forms", 1500).await;
+    browser.assert_clean("the photographs").await;
+}

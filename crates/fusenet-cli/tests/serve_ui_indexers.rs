@@ -1869,6 +1869,13 @@ async fn the_page_explains_nothing_above_the_list_and_a_hint_is_kept_only_where_
         "the one hint that is a consequence: {html}"
     );
     assert!(!html.contains("A public indexer that has it ticked"));
+    for example in ["NZBHydra2\"", "indexer.example\"", "account page"] {
+        assert!(
+            !html.contains(&format!("placeholder=\"{example}"))
+                && !html.contains(&format!("placeholder=\"From the indexer's {example}")),
+            "a placeholder is no example: {example}"
+        );
+    }
     let empty = start("ui-indexers-no-help-empty", Vec::new()).await;
     let html = page(&empty.0, &empty.1).await;
     assert!(html.contains("No indexer yet. Add one above."), "{html}");
