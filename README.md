@@ -303,4 +303,4 @@ fusenet is licensed under the [MIT license](LICENSE).
 
 `fusenet-rar` also holds code derived from libarchive's RAR readers, which is under the BSD-2-Clause license ([`crates/fusenet-rar/LICENSE-libarchive`](crates/fusenet-rar/LICENSE-libarchive)). That crate's license is `MIT AND BSD-2-Clause`. A binary that includes it, such as `fusenet`, must reproduce that notice when you redistribute it.
 
-[`THIRD-PARTY-NOTICES`](THIRD-PARTY-NOTICES) holds the license text of every crate the `fusenet` binary links, with that libarchive notice. `scripts/third-party-notices.py` writes it from `cargo metadata`, and the Docker image carries it with `LICENSE` in `/usr/share/doc/fusenet/`.
+[`THIRD-PARTY-NOTICES`](THIRD-PARTY-NOTICES) holds the license text of every crate the `fusenet` binary links, with that libarchive notice, configobj's license, and the licenses of htmx and its SSE extension, which the web UI serves. `scripts/third-party-notices.py` writes it from `cargo metadata`, and the Docker image carries it with `LICENSE` in `/usr/share/doc/fusenet/`.
