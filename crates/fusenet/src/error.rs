@@ -22,8 +22,9 @@ pub enum SubmitError {
         "the NZB lists only PAR2 recovery volumes, which are fetched only when a repair needs them"
     )]
     NothingToDownload,
-    /// The job's output directory exists and holds something, or is not a directory. fusenet
-    /// never overwrites.
+    /// The job's output directory exists and holds something, or is not a directory: a link to
+    /// one is refused too, so the job's files never land where it points. fusenet never
+    /// overwrites.
     #[error("{} already exists and is not an empty directory", path.display())]
     OutputExists {
         /// The directory.

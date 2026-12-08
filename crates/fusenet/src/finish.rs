@@ -76,17 +76,13 @@ pub(crate) fn publish_results(
         fs::create_dir_all(parent).map_err(fail(parent))?;
     }
     let continuing = WorkDir::was_publishing(&work.root, target);
-    let made = match fs::create_dir(target) {
-        Ok(()) => true,
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            let empty = fs::read_dir(target).map_err(fail(target))?.next().is_none();
-            if !empty && !continuing {
-                return Err(fail(target)(error));
-            }
-            false
+    let made = make_dir(target).map_err(fail(target))?;
+    if !made && !continuing {
+        let empty = fs::read_dir(target).map_err(fail(target))?.next().is_none();
+        if !empty {
+            return Err(fail(target)(io::ErrorKind::AlreadyExists.into()));
         }
-        Err(error) => return Err(fail(target)(error)),
-    };
+    }
     if !continuing && let Err(error) = work.mark_publishing(target) {
         if made {
             let _ = fs::remove_dir(target);
@@ -106,12 +102,13 @@ pub(crate) fn publish_results(
         } else {
             Ok(false)
         };
+        if let Ok(false) = found
+            && let Err((dir, error)) = make_dirs(target, &result.relative)
+        {
+            return Err(fail(&dir)(error));
+        }
         let moved = found.and_then(|found| {
             if !found {
-                match to.parent() {
-                    Some(parent) => fs::create_dir_all(parent),
-                    None => Ok(()),
-                }?;
                 link_or_copy_unless(&result.path, &to, cancelled)?;
                 if let Err(error) = work.record_placed(&result.relative) {
                     tracing::warn!(dir = %work.root.display(), %error, "could not record a published file");
@@ -206,6 +203,36 @@ fn take_back(target: &Path, placed: &[PathBuf], made: bool) {
     if made {
         let _ = fs::remove_dir(target);
     }
+}
+
+/// Makes `dir`, or finds it there as a real directory, not a link to one. Says whether it made
+/// it.
+fn make_dir(dir: &Path) -> io::Result<bool> {
+    match fs::create_dir(dir) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            if fs::symlink_metadata(dir)?.is_dir() {
+                Ok(false)
+            } else {
+                Err(error)
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Makes the directories under `target` that the result at `relative` goes in, one at a time,
+/// so none of them is a link that would place the result somewhere else. On failure, names the
+/// directory.
+fn make_dirs(target: &Path, relative: &Path) -> Result<(), (PathBuf, io::Error)> {
+    let mut dir = target.to_owned();
+    for part in relative.parent().into_iter().flat_map(Path::components) {
+        dir.push(part);
+        if let Err(error) = make_dir(&dir) {
+            return Err((dir, error));
+        }
+    }
+    Ok(())
 }
 
 #[cfg(test)]

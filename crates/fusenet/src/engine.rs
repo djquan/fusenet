@@ -752,32 +752,25 @@ async fn blocking<T: Send + 'static>(
         })
 }
 
-/// `OutputExists` for a directory that has something in it.
+/// `OutputExists` for anything there but an empty directory: a file, a link (to a directory
+/// too, whose target the job's files would land in), or a directory with something in it.
 fn refuse_occupied(target: &Path) -> Result<(), SubmitError> {
-    match fs::read_dir(target) {
-        Ok(mut entries) => {
-            if entries.next().is_some() {
-                Err(SubmitError::OutputExists {
-                    path: target.to_owned(),
-                })
-            } else {
-                Ok(())
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error)
-            if error.kind() == std::io::ErrorKind::NotADirectory
-                && fs::symlink_metadata(target).is_ok() =>
-        {
-            Err(SubmitError::OutputExists {
-                path: target.to_owned(),
-            })
-        }
-        Err(source) => Err(SubmitError::Io {
+    let failed = |source| SubmitError::Io {
+        path: target.to_owned(),
+        source,
+    };
+    let occupied = match fs::symlink_metadata(target) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(source) => return Err(failed(source)),
+        Ok(meta) if !meta.is_dir() => true,
+        Ok(_) => fs::read_dir(target).map_err(failed)?.next().is_some(),
+    };
+    if occupied {
+        return Err(SubmitError::OutputExists {
             path: target.to_owned(),
-            source,
-        }),
+        });
     }
+    Ok(())
 }
 
 /// Threads of the post-processing pool: one per physical core this process may run on. PAR2
