@@ -1,56 +1,70 @@
-//! The job's speed: decoded bytes per second.
+//! The job's speed: decoded bytes per second while its connections fetch.
+//!
+//! Bytes over time, each moment weighted by how long ago it was: every sample adds the bytes
+//! written since the last one and the time that took, and both sums fade by `e^(-dt/TAU)`. The
+//! speed is their ratio, so a reading 50 ms after the last weighs a fortieth of one 2 s after it,
+//! and a steady stream reads its rate whatever the intervals. SABnzbd's `BPSMeter.update`
+//! (`sabnzbd/bpsmeter.py`) does the same with a window it caps at 5 s:
+//! `bps = (bps * dt_last + new_bytes) / dt_total`.
+//!
+//! Only fetching time counts: a pause, a wait for the slot, or a moment between connections
+//! neither adds time nor forgets what was measured, so a resume reads the speed from before it.
+//! A new meter reads nothing until it holds `WARM_UP` of fetching, so the time the connections
+//! take to bring their first articles is not the whole of the measure.
+
+use std::time::Duration;
 
 use tokio::time::Instant;
 
-/// A moving average of decoded bytes per second.
+/// How fast an old sample fades: after this long it weighs `1/e` of a new one.
+const TAU: f64 = 5.0;
+/// Fetching time a new meter holds before it reads anything.
+const WARM_UP: Duration = Duration::from_secs(2);
+
 pub(super) struct RateMeter {
-    at: Instant,
-    bytes: u64,
-    rate: f64,
+    /// When the last sample was taken, and the bytes then.
+    last: Option<(Instant, u64)>,
+    /// Bytes written while fetching, faded.
+    bytes: f64,
+    /// Seconds spent fetching, faded the same way.
+    seconds: f64,
+    /// Fetching time measured, not faded.
+    held: Duration,
 }
 
 impl RateMeter {
-    pub(super) fn new(now: Instant) -> Self {
+    pub(super) fn new() -> Self {
         Self {
-            at: now,
-            bytes: 0,
-            rate: 0.0,
+            last: None,
+            bytes: 0.0,
+            seconds: 0.0,
+            held: Duration::ZERO,
         }
     }
 
-    /// Starts again from `bytes`, at no speed: the job has no connection to measure.
-    pub(super) fn restart(&mut self, now: Instant, bytes: u64) {
-        *self = Self {
-            bytes,
-            ..Self::new(now)
-        };
-    }
-
-    /// The speed at `now`, when the job has written `bytes` and its connections run or not.
+    /// The speed at `now`, when the job has written `bytes` and its connections fetch or not.
+    /// Nothing while they do not, nor during the warm-up.
     pub(super) fn sample(&mut self, now: Instant, bytes: u64, fetching: bool) -> u64 {
+        let last = self.last.replace((now, bytes));
         if !fetching {
-            self.restart(now, bytes);
             return 0;
         }
-        let seconds = now.duration_since(self.at).as_secs_f64();
-        if seconds >= 0.05 {
-            let instant = bytes.saturating_sub(self.bytes) as f64 / seconds;
-            self.rate = if self.rate == 0.0 {
-                instant
-            } else {
-                0.8 * self.rate + 0.2 * instant
-            };
-            self.at = now;
-            self.bytes = bytes;
+        if let Some((at, before)) = last {
+            let elapsed = now.saturating_duration_since(at);
+            let fade = (-elapsed.as_secs_f64() / TAU).exp();
+            self.bytes = self.bytes * fade + bytes.saturating_sub(before) as f64;
+            self.seconds = self.seconds * fade + elapsed.as_secs_f64();
+            self.held += elapsed;
         }
-        self.rate as u64
+        if self.held < WARM_UP {
+            return 0;
+        }
+        (self.bytes / self.seconds) as u64
     }
 }
 
 #[cfg(test)]
 mod tests {
-    use std::time::Duration;
-
     use super::*;
 
     const MB: u64 = 1_000_000;
@@ -64,10 +78,9 @@ mod tests {
 
     impl Feed {
         fn new() -> Self {
-            let now = Instant::now();
             Self {
-                meter: RateMeter::new(now),
-                now,
+                meter: RateMeter::new(),
+                now: Instant::now(),
                 bytes: 0,
             }
         }

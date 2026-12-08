@@ -408,7 +408,7 @@ impl Scheduler {
             waited: Duration::ZERO,
             bytes_at_start: 0,
             counters,
-            meter: RateMeter::new(Instant::now()),
+            meter: RateMeter::new(),
             started: Instant::now(),
             last_progress: Instant::now(),
             heard: Arc::new(AtomicU64::new(0)),
@@ -674,7 +674,6 @@ impl Scheduler {
         self.slots.clear();
         self.delayed.clear();
         self.counters.open_connections = 0;
-        self.meter.restart(Instant::now(), self.counters.bytes_done);
         for server in &mut self.servers {
             server.reset_connections();
         }
@@ -1109,13 +1108,12 @@ impl Scheduler {
         self.event(JobEvent::Warning(warning));
     }
 
-    /// Sends the job's progress. Its speed is measured only while its connections run.
+    /// Sends the job's progress. Its speed is measured only while its connections fetch.
     fn publish(&mut self) {
-        let rate = self.meter.sample(
-            Instant::now(),
-            self.counters.bytes_done,
-            !self.tasks.is_empty(),
-        );
+        let fetching = self.state == JobState::Downloading && !self.tasks.is_empty();
+        let rate = self
+            .meter
+            .sample(Instant::now(), self.counters.bytes_done, fetching);
         self.job
             .reservation
             .wrote(self.counters.bytes_done.saturating_sub(self.bytes_at_start));
