@@ -1496,6 +1496,93 @@ async fn a_config_in_a_directory_that_cannot_be_written_takes_the_password_in_se
     serve.stop().await;
 }
 
+/// The `value` of the input named `name` on a page.
+fn value_of(page: &str, name: &str) -> String {
+    let input = page
+        .split(&format!("name=\"{name}\""))
+        .nth(1)
+        .unwrap_or_else(|| panic!("no input {name}: {page}"));
+    let tag = input.split('>').next().unwrap();
+    tag.split("value=\"")
+        .nth(1)
+        .unwrap_or_else(|| panic!("{name} has no value: {tag}"))
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+#[tokio::test]
+async fn the_first_run_page_on_a_config_that_names_its_folders_shows_them_and_leaves_the_file_alone()
+{
+    let scratch = support::Scratch::new("setup-keeps-folders");
+    let conf = scratch.root.join("conf");
+    let work = scratch.root.join("my-work");
+    let complete = scratch.root.join("my-complete");
+    std::fs::create_dir_all(&conf).unwrap();
+    let port = support::serve::reserve();
+    let addr = port.addr;
+    let config = conf.join("config.toml");
+    std::fs::write(
+        &config,
+        format!(
+            "# Written by hand before the first visit.\nwork_dir = \"{}\"\n\n\
+             [web]\nlisten = \"{addr}\"\n\n\
+             [downloads]\ncomplete_dir = \"{}\"\n\n\
+             [[server]]\nname = \"Main provider\"\nhost = \"127.0.0.1\"\nport = 1\ntls = false\nconnections = 2\n",
+            work.display(),
+            complete.display()
+        ),
+    )
+    .unwrap();
+    let mut serve = Serve::spawn(scratch, addr, config.clone(), Opts::default());
+    serve.wait_ready().await;
+    let before = std::fs::read_to_string(&config).unwrap();
+
+    let page = serve.send(&Req::get("/setup")).await.text();
+    let shown_work = value_of(&page, "work_dir");
+    let shown_complete = value_of(&page, "complete_dir");
+    assert_eq!(shown_work, work.display().to_string(), "the file's folder");
+    assert_eq!(shown_complete, complete.display().to_string());
+
+    let token = serve.token().await;
+    let form = Req::post("/setup").form(&[
+        ("setup_token", token.as_str()),
+        ("password", PASSWORD),
+        ("confirm", PASSWORD),
+        ("server_host", ""),
+        ("server_port", ""),
+        ("server_tls", "on"),
+        ("server_connections", "10"),
+        ("work_dir", shown_work.as_str()),
+        ("complete_dir", shown_complete.as_str()),
+        ("action", "save"),
+    ]);
+    let saved = serve.send(&form).await;
+    assert!(is_redirect_to(&saved, "/"), "{}", saved.text());
+    let after: String = std::fs::read_to_string(&config)
+        .unwrap()
+        .lines()
+        .filter(|line| !line.starts_with("password_hash = "))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    assert_eq!(
+        after, before,
+        "setup changed no folder, so config.toml gained the password's hash and nothing else"
+    );
+    assert!(
+        !serve
+            .status()
+            .await
+            .get("engine")
+            .get("restart_pending")
+            .bool(),
+        "nothing waits for a restart"
+    );
+    drop(port);
+    serve.stop().await;
+}
+
 #[tokio::test]
 async fn a_url_base_nests_every_page_and_cookie_and_a_proxy_that_strips_it_works_too() {
     let serve = Serve::start(
