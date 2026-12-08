@@ -39,6 +39,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 pub use answer::{Answer, Links, Who};
+pub use caps::KeyTrial;
 pub use clock::Clock;
 pub use grab::DownloadCall;
 pub use overview::{Overview, Standing, Stat};

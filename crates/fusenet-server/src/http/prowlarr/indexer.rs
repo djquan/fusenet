@@ -16,7 +16,7 @@ use super::{ok, respond};
 use crate::http::ctx::Ctx;
 use crate::http::date::{UNSET, iso8601};
 use crate::http::newznab::who;
-use crate::indexers::Overview;
+use crate::indexers::{KeyTrial, Overview};
 
 /// The date a hold that only an edit lifts is told as ending on: the last day .NET can write.
 const FOREVER: i64 = 253_402_300_799;
@@ -347,7 +347,9 @@ struct Tested {
 
 /// `POST /api/v1/indexer/testall`: every enabled indexer is asked for its caps, all at once, and
 /// told of in the order of their numbers. 200 when every one answered, 400 with the same list
-/// when any did not, as Prowlarr answers. A test lifts the hold on the indexer first.
+/// when any did not, as Prowlarr answers. A test lifts the hold on the indexer first. One whose
+/// key was not tried, because a limit on searches is used up, is not valid: it is told of as a
+/// limited indexer is.
 pub fn test_all(ctx: &Ctx) -> impl Future<Output = Response<Body>> + Send + use<> {
     let snap = Arc::clone(&ctx.snap);
     let app = ctx.app.clone();
@@ -369,18 +371,23 @@ pub fn test_all(ctx: &Ctx) -> impl Future<Output = Response<Body>> + Send + use<
         let results: Vec<Tested> = enabled
             .iter()
             .zip(outcomes)
-            .map(|(id, outcome)| Tested {
-                id: *id,
-                is_valid: outcome.is_ok(),
-                validation_failures: outcome
-                    .err()
-                    .map(|failure| ValidationFailure {
-                        property_name: "",
-                        error_message: failure.error.description,
-                        severity: "error",
-                    })
-                    .into_iter()
-                    .collect(),
+            .map(|(id, outcome)| {
+                let failure = match outcome {
+                    Ok(KeyTrial::Taken) => None,
+                    Ok(KeyTrial::NotTried(failure)) | Err(failure) => Some(failure),
+                };
+                Tested {
+                    id: *id,
+                    is_valid: failure.is_none(),
+                    validation_failures: failure
+                        .map(|failure| ValidationFailure {
+                            property_name: "",
+                            error_message: failure.error.description,
+                            severity: "error",
+                        })
+                        .into_iter()
+                        .collect(),
+                }
             })
             .collect();
         let status = if results.iter().all(|result| result.is_valid) {

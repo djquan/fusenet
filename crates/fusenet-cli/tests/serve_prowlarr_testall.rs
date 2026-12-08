@@ -239,8 +239,9 @@ async fn a_tests_one_search_counts_against_the_limit_and_the_test_is_an_auth_que
     for _ in 0..2 {
         let response = post(serve, PATH).await;
         assert_eq!(response.status, 400, "{}", response.text());
+        let body: Value = serde_json::from_slice(&response.body).unwrap();
         assert_eq!(
-            json_of(&response),
+            body,
             json!([
                 {"id": 1, "isValid": false, "validationFailures": [
                     {"propertyName": "", "errorMessage": "Request limit reached", "severity": "error"}

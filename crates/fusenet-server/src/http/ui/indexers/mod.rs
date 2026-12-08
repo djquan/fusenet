@@ -32,7 +32,7 @@ use crate::http::reply;
 use crate::indexer_edit::{self, Change, Fields, Raw};
 use crate::indexers::classify::Failure;
 use crate::indexers::presets::{self, PRESETS};
-use crate::indexers::{Overview, Who};
+use crate::indexers::{KeyTrial, Overview, Who};
 use crate::masked::{Address, Stored};
 use view::{Form, Panel, Row, Tested, Trial};
 
@@ -348,6 +348,18 @@ fn add_refused(visit: &Visit, form: &str, text: &str) -> Response<Body> {
 /// The sentence for an indexer that did not answer a trial.
 fn trial_failed(failure: &Failure) -> String {
     format!("Test failed: {}", failure.why.cause())
+}
+
+/// What a Test says when it sent no search with the key: "The key was not tried: your limit of 1
+/// search a day is used up."
+fn key_not_tried(limited: &Failure) -> String {
+    let cause = limited.why.cause();
+    let mut letters = cause.chars();
+    let cause = match letters.next() {
+        Some(first) => first.to_lowercase().chain(letters).collect(),
+        None => cause,
+    };
+    format!("The key was not tried: {cause}")
 }
 
 /// What an add form holds, checked: the indexer it describes, and its key.
@@ -768,11 +780,15 @@ async fn delete(visit: &Visit, id: IndexerId) -> Response<Body> {
 
 /// What a test of an indexer found, in a sentence for its row. A failure the row already says, as
 /// its last error, is not said twice.
-fn tested_of(outcome: Result<(), Failure>, after: Option<&Overview>) -> Tested {
+fn tested_of(outcome: Result<KeyTrial, Failure>, after: Option<&Overview>) -> Tested {
     match outcome {
-        Ok(()) => Tested {
+        Ok(KeyTrial::Taken) => Tested {
             ok: true,
             text: "Test passed.".to_owned(),
+        },
+        Ok(KeyTrial::NotTried(limited)) => Tested {
+            ok: false,
+            text: key_not_tried(&limited),
         },
         Err(failure) => {
             let shown = after
@@ -827,7 +843,10 @@ async fn test_all(visit: &Visit) -> Response<Body> {
     let outcomes =
         futures_util::future::join_all(on.iter().map(|id| indexers.test(&visit.snap, *id, &who)))
             .await;
-    let working = outcomes.iter().filter(|outcome| outcome.is_ok()).count();
+    let working = outcomes
+        .iter()
+        .filter(|outcome| matches!(outcome, Ok(KeyTrial::Taken)))
+        .count();
     let failed = outcomes.len() - working;
     let overviews = indexers.overview(&visit.snap).await;
     let now = indexers.clock().now().secs();

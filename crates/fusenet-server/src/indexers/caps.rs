@@ -7,7 +7,7 @@ use std::collections::BTreeSet;
 use std::sync::Arc;
 
 use fusenet_config::Indexer;
-use fusenet_newznab::{Caps, read_caps, read_feed};
+use fusenet_newznab::{Caps, Function, read_caps, read_feed};
 
 use super::answer::Who;
 use super::classify::{Failure, Verdict, Why};
@@ -19,6 +19,15 @@ use crate::store::{EventKind, NewEvent};
 
 /// How old caps may be before they are fetched again.
 const CAPS_MAX_AGE: i64 = 86_400;
+
+/// What a Test found of an indexer whose caps answered.
+#[derive(Debug)]
+pub enum KeyTrial {
+    /// A search with the key was answered.
+    Taken,
+    /// No search was sent, because a limit on searches is used up: the key may be wrong.
+    NotTried(Failure),
+}
 
 impl Indexers {
     /// The indexer's caps: the ones held while they are under a day old, else fresh ones. When
@@ -105,7 +114,7 @@ impl Indexers {
     /// its key ([`try_key`](Self::try_key)). If it answers it is asked again from the next request
     /// on, and if it does not it is held anew from now. A request for caps counts against no
     /// limit; the search does.
-    pub async fn test(&self, snap: &Snapshot, id: u16, who: &Who) -> Result<(), Failure> {
+    pub async fn test(&self, snap: &Snapshot, id: u16, who: &Who) -> Result<KeyTrial, Failure> {
         let Some((cfg, key)) = snap.indexer(id) else {
             return Err(Failure::of(
                 Verdict::Gone,
@@ -120,22 +129,22 @@ impl Indexers {
         {
             tracing::warn!(%error, "could not keep the lifting of an indexer's hold");
         }
-        self.fetch_caps(&view, who).await?;
-        self.try_key(&view).await
+        let entry = self.fetch_caps(&view, who).await?;
+        self.try_key(&view, &entry.caps).await
     }
 
-    /// Asks the indexer for one release with its key. Caps need no key at any indexer, so only a
-    /// search tells a key that is refused. The search counts against the user's own limit, and is
-    /// not sent when that limit is used up: the caps have answered, and that has to do. It writes
-    /// no event: the caps request is the test in the history Prowlarr's clients read.
-    async fn try_key(&self, view: &View<'_>) -> Result<(), Failure> {
-        if self.reserve(view, Counted::Query).is_err() {
-            return Ok(());
+    /// Asks the indexer for one release with its key, by a search its caps offer. Caps need no
+    /// key at any indexer, so only a search tells a key that is refused. The search counts against
+    /// the user's own limit, and is not sent when a limit on searches is used up. It writes no
+    /// event: the caps request is the test in the history Prowlarr's clients read.
+    async fn try_key(&self, view: &View<'_>, caps: &Caps) -> Result<KeyTrial, Failure> {
+        if let Err(limited) = self.reserve(view, Counted::Query) {
+            return Ok(KeyTrial::NotTried(limited));
         }
         let url = upstream::url(
             view.cfg.url.as_str(),
             &view.cfg.api_path,
-            &key_trial(),
+            &key_trial(caps),
             view.key,
             &view.cfg.additional_parameters,
         )
@@ -146,7 +155,7 @@ impl Indexers {
             Ok(feed) => {
                 self.settle(view, Outcome::Good, feed.api_limits.as_ref())
                     .await;
-                Ok(())
+                Ok(KeyTrial::Taken)
             }
         }
     }
@@ -174,7 +183,7 @@ impl Indexers {
         let url = upstream::url(
             cfg.url.as_str(),
             &cfg.api_path,
-            &key_trial(),
+            &key_trial(&caps),
             view.key,
             &cfg.additional_parameters,
         )
@@ -232,9 +241,27 @@ impl Indexers {
     }
 }
 
-/// The search that tries a key: one release of anything.
-fn key_trial() -> [(&'static str, String); 2] {
-    [("t", "search".to_owned()), ("limit", "1".to_owned())]
+/// The search that tries a key: one release, by the first search function the caps offer of
+/// `search`, `tvsearch`, `movie`, `music` and `book`, or by `search` when they offer none.
+fn key_trial(caps: &Caps) -> [(&'static str, String); 2] {
+    let function = [
+        Function::Search,
+        Function::TvSearch,
+        Function::Movie,
+        Function::Music,
+        Function::Book,
+    ]
+    .into_iter()
+    .find(|function| {
+        caps.searching
+            .get(*function)
+            .is_some_and(|cap| cap.available)
+    })
+    .unwrap_or(Function::Search);
+    [
+        ("t", function.as_str().to_owned()),
+        ("limit", "1".to_owned()),
+    ]
 }
 
 /// The failure of a request whose URL cannot be made of the indexer's address and API path.
