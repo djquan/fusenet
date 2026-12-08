@@ -81,6 +81,7 @@ mod serve_search;
 mod serve_secrets;
 mod serve_servers;
 mod serve_showlog;
+mod serve_speed;
 mod serve_speedlimit;
 mod serve_stats;
 mod serve_suspend;

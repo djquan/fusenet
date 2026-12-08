@@ -104,6 +104,8 @@ bar() { b_eval "$(row "$a").querySelector('progress').value"; }
 expect "the running job is Downloading on the page" test "$(b_eval "$(row "$a").querySelector('[data-f=status]').textContent")" = Downloading
 first=$(bar)
 expect "its bar moves while the page watches" b_wait "$(row "$a").querySelector('progress').value > $first" 20
+expect "its speed becomes a rate once the engine has measured two seconds of fetching" \
+  b_wait "$(row "$a").querySelector('[data-f=speed]').textContent.endsWith('/s')" 20
 expect "its percent, speed and time left are text" \
   test "$(b_eval "$(row "$a").querySelector('[data-f=pct]').textContent.endsWith('%') && $(row "$a").querySelector('[data-f=speed]').textContent.endsWith('/s') && $(row "$a").querySelector('[data-f=eta]').textContent.includes(':')")" = true
 expect "the speed readout is not 0 B/s" test "$(b_eval "document.querySelector('#queue-readouts [data-f=speed]').textContent")" != '0 B/s'

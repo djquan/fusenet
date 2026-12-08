@@ -935,9 +935,14 @@ async fn a_running_job_sends_its_progress_as_numbers_a_second_and_never_as_marku
         .await;
     let mut sse = stream(&stack, &visit).await;
     let _ = sse.event_named("queue", within()).await.expect("the list");
-    let mut seen = Vec::new();
+    let mut seen: Vec<(i64, String, String, String, String, String)> = Vec::new();
     let started = std::time::Instant::now();
-    while seen.len() < 3 && started.elapsed() < support::PATIENCE {
+    // At least three messages, and on until the engine has measured the job's speed, which it
+    // does after two seconds of fetching: until then the row says Starting….
+    let measured = |seen: &[(i64, String, String, String, String, String)]| {
+        seen.len() >= 3 && seen.last().is_some_and(|last| last.3.ends_with("/s"))
+    };
+    while !measured(&seen) && started.elapsed() < support::PATIENCE {
         let Some(event) = sse.event(Duration::from_secs(3)).await else {
             continue;
         };
@@ -966,7 +971,14 @@ async fn a_running_job_sends_its_progress_as_numbers_a_second_and_never_as_marku
         assert!(pair[1].0 >= pair[0].0, "progress never goes back: {seen:?}");
     }
     assert!(seen.last().unwrap().0 > seen[0].0, "and it moves: {seen:?}");
-    let (permille, percent, done, speed, eta, total_speed) = &seen[2];
+    assert!(
+        seen.iter().all(
+            |(_, _, _, speed, eta, _)| speed == "Starting…" && eta.is_empty()
+                || speed.ends_with("/s")
+        ),
+        "a speed is Starting… with no time left, or a rate: {seen:?}"
+    );
+    let (permille, percent, done, speed, eta, total_speed) = seen.last().unwrap();
     assert!(*permille > 0 && percent.ends_with('%'), "{seen:?}");
     assert!(
         done.contains('B') && speed.ends_with("/s") && !eta.is_empty(),

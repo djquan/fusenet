@@ -22,9 +22,11 @@ pub struct Progress {
     pub bytes_total: u64,
     /// Decoded bytes written to disk.
     pub bytes_done: u64,
-    /// Decoded bytes per second, smoothed over a few seconds, while the job's connections run.
-    /// Zero whenever it has none: while it waits for the download slot, has yielded it, waits
-    /// for the post gate or post-processes.
+    /// Decoded bytes per second while the job downloads: bytes over fetching time, the last few
+    /// seconds weighing most. Zero whenever its connections do not fetch (it is paused, waits
+    /// for the download slot, has yielded it, waits for the post gate or post-processes) and for
+    /// its first two seconds of fetching. A pause does not reset it: a resume reads the speed
+    /// from before.
     pub bytes_per_sec: u64,
     /// Segments the job fetches, plus the numbers the NZB lists as missing from the start.
     pub segments_total: u32,

@@ -99,11 +99,13 @@ impl Row {
         fmt::bytes(self.fixed.size)
     }
 
+    /// The job's speed, "Starting…" while it downloads and its speed is not measured yet, or
+    /// nothing when it is not downloading.
     pub fn speed_text(&self) -> String {
-        if self.live.speed == 0 {
-            String::new()
-        } else {
-            fmt::rate(self.live.speed)
+        match (self.fixed.status, self.live.speed) {
+            (Status::Downloading | Status::Fetching, 0) => "Starting…".to_owned(),
+            (_, 0) => String::new(),
+            (_, speed) => fmt::rate(speed),
         }
     }
 
@@ -165,7 +167,7 @@ impl Row {
 pub struct Header {
     /// What the engine fetches, in bytes a second.
     pub speed: u64,
-    /// What the jobs that run have left, as long as something is downloading.
+    /// How long `size_left` takes at `speed`, as long as the engine has a speed.
     pub left_secs: Option<u64>,
     /// What is left to download in the jobs that are not paused.
     pub size_left: u64,
@@ -356,7 +358,6 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
     let user_paused = inputs.pause.has(PauseReason::User) && !pause_over(inputs.pause, inputs.now);
     let mut rows = Vec::with_capacity(inputs.rows.len());
     let mut size_left = 0u64;
-    let mut downloading_left = 0u64;
     let mut holds: Vec<(HoldKind, usize)> = Vec::new();
     for job in inputs.rows {
         let status = match slot::classify(job, &live, user_paused) {
@@ -371,11 +372,7 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
             _ => 0,
         };
         if !job.paused || job.priority == Priority::Force {
-            let left = job.bytes_total.saturating_sub(done);
-            size_left = size_left.saturating_add(left);
-            if matches!(status, Status::Downloading | Status::Fetching) {
-                downloading_left = downloading_left.saturating_add(left);
-            }
+            size_left = size_left.saturating_add(job.bytes_total.saturating_sub(done));
         }
         if let Phase::Queued {
             state: Stage::Held(hold),
@@ -415,7 +412,7 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
     QueueState {
         header: Header {
             speed,
-            left_secs: downloading_left.checked_div(speed).filter(|_| speed > 0),
+            left_secs: size_left.checked_div(speed),
             size_left,
             free: fmt::bytes(inputs.free),
         },
@@ -711,12 +708,31 @@ mod tests {
             ("", "")
         );
         assert_eq!(queue.header.speed, 500);
+        assert_eq!(queue.header.size_left, 17_500, "what every job has left");
         assert_eq!(
             queue.header.left_secs,
-            Some(15),
-            "what the running job has left"
+            Some(35),
+            "what every job has left, as To download counts it, at the engine's speed"
         );
-        assert_eq!(queue.header.size_left, 17_500, "what every job has left");
+    }
+
+    #[test]
+    fn a_downloading_job_with_no_speed_yet_says_starting_and_has_no_time_left() {
+        let rows = [active(1, 10_000)];
+        let queue = state(&rows, &running(1, 0, 0), true);
+        let row = &queue.rows[0];
+        assert_eq!(row.fixed.status, Status::Downloading);
+        assert_eq!(
+            (row.speed_text().as_str(), row.eta_text().as_str()),
+            ("Starting…", "")
+        );
+        assert_eq!(
+            (
+                queue.header.speed_text().as_str(),
+                queue.header.left_text().as_str()
+            ),
+            ("0 B/s", "-")
+        );
     }
 
     #[test]
@@ -758,7 +774,7 @@ mod tests {
         assert!(queue.controls.paused);
         assert_eq!(queue.controls.minutes_left, Some(15), "rounded up");
         assert_eq!(queue.controls.left_text(), "15 minutes");
-        assert_eq!(queue.controls.limit_text(), "1.0 MB/s");
+        assert_eq!(queue.controls.limit_text(), "1.00 MB/s");
         let ended = build(&Inputs {
             now: Timestamp::from_secs(1_000 + 15 * 60),
             rows: &rows,

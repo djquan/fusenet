@@ -20,9 +20,27 @@ pub fn bytes(n: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
-/// `12.4 MB/s`.
+/// `940 KB/s`, `1.23 MB/s`, `12.3 MB/s`: three significant figures, so a live speed does not
+/// flicker in a place that says nothing. 1,024 to a step, whole bytes under a kilobyte.
 pub fn rate(n: u64) -> String {
-    format!("{}/s", bytes(n))
+    const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
+    if n < 1024 {
+        return format!("{n} B/s");
+    }
+    let mut value = n as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    let decimals = if value < 9.995 {
+        2
+    } else if value < 99.95 {
+        1
+    } else {
+        0
+    };
+    format!("{value:.decimals$} {}/s", UNITS[unit])
 }
 
 /// `0:03:21`, or `2d 05:00:00` from a day on. Whole seconds.
@@ -125,8 +143,26 @@ mod tests {
             "16384.0 PB",
             "past the last unit it keeps counting in it"
         );
-        assert_eq!(rate(2048), "2.0 KB/s");
+    }
+
+    #[test]
+    fn a_rate_has_three_significant_figures() {
         assert_eq!(rate(0), "0 B/s");
+        assert_eq!(rate(512), "512 B/s");
+        assert_eq!(rate(2048), "2.00 KB/s");
+        assert_eq!(rate(962_970), "940 KB/s", "not 940.4 KB/s");
+        assert_eq!(rate(1_289_748), "1.23 MB/s");
+        assert_eq!(rate(12_897_485), "12.3 MB/s");
+        assert_eq!(rate(128_974_848), "123 MB/s");
+        assert_eq!(rate(10_234), "9.99 KB/s");
+        assert_eq!(rate(10_236), "10.0 KB/s", "9.996 rounds up a place");
+        assert_eq!(rate(102_348), "99.9 KB/s");
+        assert_eq!(rate(102_349), "100 KB/s", "99.95 rounds up a place");
+        assert_eq!(
+            rate(1_048_575),
+            "1024 KB/s",
+            "under a megabyte stays in kilobytes"
+        );
     }
 
     #[test]
