@@ -24,7 +24,7 @@ use axum::body::Body;
 use axum::http::{Response, StatusCode};
 
 use super::notice::{Kind, with_notice};
-use super::{Chrome, Visit};
+use super::{Chrome, Visit, attention};
 use crate::dispatch::Files;
 use crate::dispatch::{HistoryBulk, Which, delete_history_bulk};
 use crate::domain::NzoId;
@@ -99,10 +99,31 @@ async fn read(store: &Store, filter: &Filter) -> Result<Listing, StoreError> {
     }
 }
 
-/// The History page.
+/// The History page. Opening its list marks the day's failed jobs as shown, so the rail stops
+/// counting them; the rail of this page is counted again after the mark.
 pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     let filter = Filter::parse(&visit.params);
     let store = visit.app.store();
+    let seen = if filter.archived {
+        false
+    } else {
+        store
+            .see_failed(attention::failed_from())
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "the failed jobs History shows could not be marked as shown");
+                false
+            })
+    };
+    let recounted;
+    let chrome = if seen {
+        recounted = chrome
+            .clone()
+            .needing_attention(attention::count(visit).await);
+        &recounted
+    } else {
+        chrome
+    };
     // The counter before the list: a change in between leaves the page with a counter that is
     // behind its list, which the stream answers with one more fetch, and not the other way.
     let read_at = match store.history_counter().await {

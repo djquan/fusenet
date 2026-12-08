@@ -1722,8 +1722,8 @@ async fn a_failed_job_counts_on_the_rail_until_history_has_shown_it() {
     );
     let system = stack.serve.send(&visit.get("/system/status")).await.text();
     assert!(
-        system.contains("1 job failed in the last 24 hours."),
-        "{system}"
+        system.contains("1 more job failed in the last 24 hours."),
+        "the one History has not shown, of the two of the day: {system}"
     );
     assert_eq!(badge(&stack, &visit, "/history").await, 0);
     assert_eq!(badge(&stack, &visit, "/queue").await, 0);

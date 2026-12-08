@@ -153,14 +153,62 @@ pub(super) fn totals(conn: &Connection) -> Result<HistoryTotals, StoreError> {
 }
 
 /// How many jobs outside the archive failed at `since` or later.
-pub(super) fn failed_since(conn: &Connection, since: Timestamp) -> Result<u64, StoreError> {
-    let count: i64 = conn
-        .prepare(
-            "SELECT COUNT(*) FROM job WHERE phase = 'finished' AND archived = 0 \
-             AND outcome = 'failed' AND finished >= ?1",
-        )?
-        .query_row([since.secs()], |row| row.get(0))?;
-    Ok(u64::try_from(count).unwrap_or(0))
+pub(super) fn failed_since(conn: &Connection, since: Timestamp) -> Result<Failed, StoreError> {
+    let seen = failed_seen(conn)?;
+    let failed = failed_ids(conn, since)?;
+    Ok(Failed {
+        total: failed.len() as u64,
+        unseen: failed.iter().filter(|id| !seen.contains(*id)).count() as u64,
+    })
+}
+
+/// How many jobs outside the archive failed since a time, and how many of those the History page
+/// has not shown.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Failed {
+    pub total: u64,
+    pub unseen: u64,
+}
+
+/// The row ids of the jobs outside the archive that failed at `since` or later, from
+/// `job_finished` alone. A row id is never given twice (`AUTOINCREMENT`), and a retry makes a new
+/// row, so a job that fails again is a new id.
+fn failed_ids(conn: &Connection, since: Timestamp) -> Result<Vec<i64>, StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT id FROM job WHERE phase = 'finished' AND archived = 0 \
+         AND outcome = 'failed' AND finished >= ?1",
+    )?;
+    let ids = statement
+        .query_map([since.secs()], |row| row.get(0))?
+        .collect::<Result<Vec<i64>, _>>()?;
+    Ok(ids)
+}
+
+/// The failed jobs History has shown, by row id.
+fn failed_seen(conn: &Connection) -> Result<std::collections::HashSet<i64>, StoreError> {
+    Ok(meta::get(conn, MetaKey::FailedSeen)?
+        .map(|bytes| {
+            String::from_utf8_lossy(&bytes)
+                .lines()
+                .filter_map(|line| line.parse().ok())
+                .collect()
+        })
+        .unwrap_or_default())
+}
+
+/// Marks every job outside the archive that failed at `since` or later as shown by History, in
+/// place of the jobs marked before, which are older or gone, and says whether a job was not
+/// marked before. Writes nothing when the mark holds them already, which is every visit with no
+/// new failure.
+pub(super) fn see_failed(conn: &Connection, since: Timestamp) -> Result<bool, StoreError> {
+    let failed = failed_ids(conn, since)?;
+    let seen = failed_seen(conn)?;
+    if failed.len() == seen.len() && failed.iter().all(|id| seen.contains(id)) {
+        return Ok(false);
+    }
+    let mark: Vec<String> = failed.iter().map(i64::to_string).collect();
+    meta::set(conn, MetaKey::FailedSeen, mark.join("\n").as_bytes())?;
+    Ok(failed.iter().any(|id| !seen.contains(id)))
 }
 
 /// SABnzbd's `last_history_update`: how many times history changed. A client that holds the
@@ -245,10 +293,64 @@ mod tests {
                 )
                 .unwrap()
             };
-            assert_eq!(since(0), 800, "every failure outside the archive");
-            assert_eq!(since(9_000), 80, "those of the last 1,000 seconds");
-            assert_eq!(since(9_991), 0, "the last failure was archived");
+            let all = |total| Failed {
+                total,
+                unseen: total,
+            };
+            assert_eq!(since(0), all(800), "every failure outside the archive");
+            assert_eq!(since(9_000), all(80), "those of the last 1,000 seconds");
+            assert_eq!(since(9_991), all(0), "the last failure was archived");
         });
         assert!(scans.is_empty(), "{scans:#?}");
+    }
+
+    #[test]
+    fn a_failure_history_has_shown_is_counted_but_not_as_unseen_and_the_next_one_is() {
+        let (conn, _dir) = with_history(10_000);
+        let day = Timestamp::from_secs(1_700_000_000 + 9_000);
+        assert_eq!(
+            failed_since(&conn, day).unwrap(),
+            Failed {
+                total: 80,
+                unseen: 80
+            }
+        );
+        assert!(see_failed(&conn, day).unwrap(), "80 failures were new");
+        assert_eq!(
+            failed_since(&conn, day).unwrap(),
+            Failed {
+                total: 80,
+                unseen: 0
+            }
+        );
+        assert!(
+            !see_failed(&conn, day).unwrap(),
+            "a second look finds nothing new"
+        );
+        let stored = meta::get(&conn, MetaKey::FailedSeen).unwrap().unwrap();
+        assert_eq!(String::from_utf8(stored).unwrap().lines().count(), 80);
+
+        conn.execute(
+            "UPDATE job SET outcome = 'failed', fail_kind = 'incomplete', fail_message = 'x' \
+             WHERE nzo_id = (SELECT nzo_id FROM job WHERE phase = 'finished' AND archived = 0 \
+             AND outcome = 'completed' ORDER BY finished DESC LIMIT 1)",
+            [],
+        )
+        .unwrap();
+        assert_eq!(
+            failed_since(&conn, day).unwrap(),
+            Failed {
+                total: 81,
+                unseen: 1
+            },
+            "a job that fails after the look counts"
+        );
+        let later = Timestamp::from_secs(1_700_000_000 + 9_990);
+        assert!(see_failed(&conn, later).unwrap());
+        let stored = meta::get(&conn, MetaKey::FailedSeen).unwrap().unwrap();
+        assert!(
+            String::from_utf8(stored).unwrap().lines().count() < 80,
+            "the mark keeps only the failures of the day it is asked about"
+        );
     }
 }

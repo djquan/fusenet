@@ -8,8 +8,8 @@ use fusenet_config::HistoryRetention;
 use super::moves::{self, Place, Removal, Removed};
 use super::writer::{Command, Sql};
 use super::{
-    Fetch, HistoryPage, HistoryQuery, HistoryTotals, NewGrab, Scrape, Store, StoreError, dupes,
-    history, job, metrics, pause, stats, target,
+    Failed, Fetch, HistoryPage, HistoryQuery, HistoryTotals, NewGrab, Scrape, Store, StoreError,
+    dupes, history, job, metrics, pause, stats, target,
 };
 use crate::domain::stats::{Calendar, DayCount, Sums};
 use crate::domain::{
@@ -293,8 +293,16 @@ impl Store {
         self.inner.readers.read(history::totals).await
     }
 
-    /// How many jobs outside the archive failed at `since` or later.
-    pub async fn failed_since(&self, since: Timestamp) -> Result<u64, StoreError> {
+    /// Marks the jobs outside the archive that failed at `since` or later as shown, so that
+    /// [`Store::failed_since`] counts only the ones that fail after. Says whether one of them was
+    /// not marked before.
+    pub async fn see_failed(&self, since: Timestamp) -> Result<bool, StoreError> {
+        self.sql(move |conn| history::see_failed(conn, since)).await
+    }
+
+    /// How many jobs outside the archive failed at `since` or later, and how many of them are
+    /// not marked as shown by [`Store::see_failed`].
+    pub async fn failed_since(&self, since: Timestamp) -> Result<Failed, StoreError> {
         self.inner
             .readers
             .read(move |conn| history::failed_since(conn, since))
