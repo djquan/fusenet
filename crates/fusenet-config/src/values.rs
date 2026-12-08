@@ -225,11 +225,18 @@ impl HttpUrl {
 ///
 /// A password may hold `/`, `?` or `#`, and a path or a query may hold `@`, so the user part is
 /// taken to run to the last `@` and the query from the first `?` or `#`. What lies between is
-/// quoted; where the two overlap, nothing after the scheme is.
+/// quoted; where the two overlap, nothing after the scheme is. A scheme is RFC 3986's, at the
+/// start of the text; any other `://` is part of the rest.
 fn without_secrets(text: &str) -> String {
+    let is_scheme = |name: &str| {
+        name.starts_with(|c: char| c.is_ascii_alphabetic())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    };
     let (scheme, rest) = match text.find("://") {
-        Some(at) => text.split_at(at + "://".len()),
-        None => ("", text),
+        Some(at) if is_scheme(&text[..at]) => text.split_at(at + "://".len()),
+        _ => ("", text),
     };
     let start = rest.rfind('@').map_or(0, |at| at + 1);
     let end = rest.find(['?', '#']).unwrap_or(rest.len());
