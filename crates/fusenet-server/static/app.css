@@ -938,6 +938,11 @@ body:has(.offline:not([hidden])) .page {
   white-space: nowrap;
 }
 
+/* "Completed in tv": a chip that lays out its words as flex items drops the space between them. */
+.result-job > .chip {
+  column-gap: 0.25em;
+}
+
 a.chip {
   text-decoration: none;
 }
@@ -1154,10 +1159,6 @@ a.chip:hover {
   margin-top: 0.4rem;
 }
 
-.indexer-edit-box[hidden] {
-  display: none;
-}
-
 .indexers {
   margin: 0 0 2rem;
   padding: 0;
@@ -1165,17 +1166,79 @@ a.chip:hover {
   border-top: 1px solid var(--rule);
 }
 
+/* An indexer's row, as every list of Settings has it (D14):
+
+     | name, address, priority | chip, error | counts | Test | Edit | Turn off |
+     | what the last test found                                            |
+     | the form behind Edit                                                |
+
+   The actions and the Edit details are display: contents, so Edit's summary is a cell of the first
+   line and keeps its place when it opens, and the details' content takes the whole width below. */
+
 .indexer {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 12rem minmax(0, 15rem) auto;
-  gap: 0.3rem 1.25rem;
+  grid-template-columns: minmax(0, 1fr) 12rem minmax(0, 15rem) repeat(3, auto);
+  gap: 0.3rem 0.5rem;
   align-items: center;
   padding: 0.75rem 0;
   border-bottom: 1px solid var(--rule);
 }
 
+.indexer > .indexer-id,
+.indexer > .indexer-health,
+.indexer > .indexer-stats {
+  grid-row: 1;
+  margin-right: 0.75rem;
+}
+
 .indexer-id {
   min-width: 0;
+}
+
+.indexer > .indexer-actions,
+.indexer .indexer-edit-box {
+  display: contents;
+}
+
+.indexer-actions > .btn,
+.indexer .indexer-edit-box > summary {
+  grid-row: 1;
+}
+
+.indexer .indexer-edit-box > summary {
+  display: inline-grid;
+  justify-items: center;
+  cursor: pointer;
+}
+
+.indexer .indexer-edit-box > summary::-webkit-details-marker {
+  display: none;
+}
+
+.indexer .indexer-edit-box > summary .edit-word,
+.indexer .indexer-edit-box > summary .close-word,
+.indexer .indexer-edit-box[open] > summary .edit-word {
+  grid-area: 1 / 1;
+  font-size: inherit;
+}
+
+.indexer .indexer-edit-box > summary .edit-word::after,
+.indexer .indexer-edit-box[open] > summary .edit-word::after {
+  content: none;
+}
+
+.indexer .indexer-edit-box[open] > summary .edit-word,
+.indexer .indexer-edit-box:not([open]) > summary .close-word {
+  visibility: hidden;
+}
+
+.indexer > .indexer-result {
+  grid-row: 2;
+}
+
+.indexer .indexer-edit-box::details-content {
+  grid-row: 3;
+  grid-column: 1 / -1;
 }
 
 .indexer-name {
@@ -1235,14 +1298,7 @@ a.chip:hover {
   font-size: 0.8125rem;
 }
 
-.indexer-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-.indexer-result,
-.indexer-edit-box {
+.indexer-result {
   grid-column: 1 / -1;
 }
 
@@ -1421,40 +1477,59 @@ a.chip:hover {
     justify-content: flex-start;
   }
 
+  /* | name, address, priority  | chip              |
+     | error                                         |
+     | counts                                        |
+     |                  | Test | Edit | Turn off     |
+     | what the last test found                      |
+     | the form behind Edit                          | */
   .indexer {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas:
-      "id health"
-      "error error"
-      "limits limits"
-      "actions actions";
+    grid-template-columns: minmax(0, 1fr) repeat(3, auto);
   }
 
-  .indexer-id {
-    grid-area: id;
+  .indexer > .indexer-id {
+    grid-row: 1;
+    grid-column: 1;
+    margin-right: 0;
   }
 
-  .indexer-health {
+  .indexer > .indexer-health {
     display: contents;
   }
 
   .indexer-health .chip {
-    grid-area: health;
+    grid-row: 1;
+    grid-column: 2 / -1;
     justify-self: end;
   }
 
   .indexer-error {
-    grid-area: error;
+    grid-row: 2;
+    grid-column: 1 / -1;
     display: block;
   }
 
-  .indexer-stats {
-    grid-area: limits;
+  .indexer > .indexer-stats {
+    grid-row: 3;
+    grid-column: 1 / -1;
+    margin-right: 0;
   }
 
-  .indexer-actions {
-    grid-area: actions;
-    justify-content: flex-start;
+  .indexer-actions > .btn,
+  .indexer .indexer-edit-box > summary {
+    grid-row: 4;
+  }
+
+  .indexer-actions > .btn:first-child {
+    grid-column: 2;
+  }
+
+  .indexer > .indexer-result {
+    grid-row: 5;
+  }
+
+  .indexer .indexer-edit-box::details-content {
+    grid-row: 6;
   }
 }
 

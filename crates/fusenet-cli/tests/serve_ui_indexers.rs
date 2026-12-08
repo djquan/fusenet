@@ -1821,11 +1821,15 @@ async fn a_bad_value_in_the_edit_form_answers_the_row_with_the_form_open_and_the
     let shown = row(&html, 1);
     let form = shown
         .html
-        .split("class=\"indexer-edit-box\"")
+        .split("indexer-edit-box\"")
         .nth(1)
         .unwrap();
     assert!(
-        !form.split('>').next().unwrap().contains("hidden"),
+        form.split('>')
+            .next()
+            .unwrap()
+            .split_whitespace()
+            .any(|word| word == "open"),
         "the form stays open: {form}"
     );
     assert!(

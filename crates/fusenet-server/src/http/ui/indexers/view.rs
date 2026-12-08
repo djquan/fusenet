@@ -32,13 +32,28 @@ pub struct Trial {
     pub anyway: bool,
 }
 
+/// What the edit form of an indexer holds: its settings, or what was typed in a form that was
+/// refused. The row's heading says what is saved either way.
+#[derive(Debug, Clone)]
+pub struct Form {
+    pub name: String,
+    pub url: String,
+    pub api_path: String,
+    pub priority: String,
+    pub query_limit: String,
+    pub grab_limit: String,
+    pub hourly: bool,
+    pub allow_private: bool,
+    /// What the key field holds: the mask when there is a key to keep, else nothing.
+    pub key: String,
+}
+
 /// One indexer of the list.
 #[derive(Debug, Clone)]
 pub struct Row {
     pub id: u16,
     pub name: String,
     pub url: String,
-    pub api_path: String,
     /// `Working`, `Not tested yet`, `Held for 5 minutes`, `Key refused` or `Off`.
     pub status: String,
     /// Which colour the chip burns in.
@@ -49,12 +64,7 @@ pub struct Row {
     pub stats: [Stat; 2],
     pub enabled: bool,
     pub priority: String,
-    pub query_limit: String,
-    pub grab_limit: String,
-    pub hourly: bool,
-    pub allow_private: bool,
-    /// What the key field holds: the mask when there is a key to keep, else nothing.
-    pub key_value: String,
+    pub form: Form,
     /// Where the key is, when it is not in the settings file: the field cannot be typed in.
     pub key_note: String,
     /// What the last test of it found, on the answer to the button that ran it.
@@ -167,7 +177,6 @@ mod tests {
             id: 3,
             name: HOSTILE.to_owned(),
             url: "http://indexer.example".to_owned(),
-            api_path: "/api".to_owned(),
             status: "Working".to_owned(),
             look: "done",
             error: HOSTILE.to_owned(),
@@ -185,11 +194,17 @@ mod tests {
             ],
             enabled: true,
             priority: "25".to_owned(),
-            query_limit: String::new(),
-            grab_limit: String::new(),
-            hourly: false,
-            allow_private: false,
-            key_value: fusenet_config::MASK.to_owned(),
+            form: Form {
+                name: HOSTILE.to_owned(),
+                url: "http://indexer.example".to_owned(),
+                api_path: "/api".to_owned(),
+                priority: "25".to_owned(),
+                query_limit: String::new(),
+                grab_limit: String::new(),
+                hourly: false,
+                allow_private: false,
+                key: fusenet_config::MASK.to_owned(),
+            },
             key_note: String::new(),
             tested: Some(Tested {
                 ok: false,
@@ -226,7 +241,7 @@ mod tests {
     #[test]
     fn a_key_that_lives_elsewhere_has_a_field_that_cannot_be_typed_in_and_says_where() {
         let mut elsewhere = row();
-        elsewhere.key_value = String::new();
+        elsewhere.form.key = String::new();
         elsewhere.key_note = "Read from the environment variable KEY.".to_owned();
         let html = super::row("", &elsewhere);
         assert!(
@@ -244,7 +259,7 @@ mod tests {
         fresh.tested = None;
         let html = super::row("", &fresh);
         assert!(
-            html.contains("hx-post=\"/settings/indexers/3/test\" hx-trigger=\"load\""),
+            html.contains("hx-post=\"/settings/indexers/3/test\" hx-trigger=\"load\" hx-vals"),
             "{html}"
         );
     }

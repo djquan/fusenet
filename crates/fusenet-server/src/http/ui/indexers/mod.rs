@@ -34,7 +34,7 @@ use crate::indexers::classify::Failure;
 use crate::indexers::presets::{self, PRESETS};
 use crate::indexers::{Overview, Who};
 use crate::masked::{Address, Stored};
-use view::{Panel, Row, Tested, Trial};
+use view::{Form, Panel, Row, Tested, Trial};
 
 /// What a button of the page asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -176,7 +176,7 @@ fn row_of(cfg: &Indexer, overview: Option<&Overview>, tested: Option<Tested>, no
         Some(overview) => overview.standing(cfg, now),
         None => Overview::default().standing(cfg, now),
     };
-    let (key_value, key_note) = match &cfg.api_key {
+    let (key, key_note) = match &cfg.api_key {
         Some(SecretSource::Inline(_)) => (MASK.to_owned(), String::new()),
         Some(SecretSource::Env(name)) => (
             String::new(),
@@ -195,7 +195,6 @@ fn row_of(cfg: &Indexer, overview: Option<&Overview>, tested: Option<Tested>, no
         id: cfg.id.get(),
         name: cfg.name.clone(),
         url: cfg.url.as_str().to_owned(),
-        api_path: cfg.api_path.clone(),
         auto_test: cfg.enabled
             && hold.is_none()
             && !has_caps
@@ -207,11 +206,17 @@ fn row_of(cfg: &Indexer, overview: Option<&Overview>, tested: Option<Tested>, no
         stats: standing.stats,
         enabled: cfg.enabled,
         priority: cfg.priority.to_string(),
-        query_limit: cfg.query_limit.map(|n| n.to_string()).unwrap_or_default(),
-        grab_limit: cfg.grab_limit.map(|n| n.to_string()).unwrap_or_default(),
-        hourly: cfg.limits_unit == fusenet_config::LimitsUnit::Hour,
-        allow_private: cfg.allow_private,
-        key_value,
+        form: Form {
+            name: cfg.name.clone(),
+            url: cfg.url.as_str().to_owned(),
+            api_path: cfg.api_path.clone(),
+            priority: cfg.priority.to_string(),
+            query_limit: cfg.query_limit.map(|n| n.to_string()).unwrap_or_default(),
+            grab_limit: cfg.grab_limit.map(|n| n.to_string()).unwrap_or_default(),
+            hourly: cfg.limits_unit == fusenet_config::LimitsUnit::Hour,
+            allow_private: cfg.allow_private,
+            key,
+        },
         key_note,
         tested,
         open: false,
@@ -484,8 +489,10 @@ async fn add(visit: &Visit, fields: &[(String, String)]) -> Response<Body> {
     }
 }
 
-/// A refusal of the edit form of an indexer: the row again, with the form open, what was typed
-/// in it, and the sentence under the field at fault. A request that is no htmx is told in text.
+/// A refusal of the edit form of an indexer: the row again as it is saved, with the form open,
+/// what was typed in it, and the sentence under the field at fault, which has the focus. A key
+/// field at fault is empty: what it held is no key to send again. A request that is no htmx is
+/// told in text.
 async fn edit_refused(
     visit: &Visit,
     id: IndexerId,
@@ -499,14 +506,22 @@ async fn edit_refused(
         return not_found(visit, id);
     };
     let typed = |name: &str| field(fields, name).trim().to_owned();
-    row.name = typed("name");
-    row.url = typed("url");
-    row.api_path = typed("api_path");
-    row.priority = typed("priority");
-    row.query_limit = typed("query_limit");
-    row.grab_limit = typed("grab_limit");
-    row.hourly = typed("limits_unit") == "hour";
-    row.allow_private = checked(fields, "allow_private");
+    let key = if problem.0 == "api_key" {
+        String::new()
+    } else {
+        row.form.key.clone()
+    };
+    row.form = Form {
+        name: typed("name"),
+        url: typed("url"),
+        api_path: typed("api_path"),
+        priority: typed("priority"),
+        query_limit: typed("query_limit"),
+        grab_limit: typed("grab_limit"),
+        hourly: typed("limits_unit") == "hour",
+        allow_private: checked(fields, "allow_private"),
+        key,
+    };
     row.open = true;
     row.auto_test = false;
     row.problem = Some(view::Problem {

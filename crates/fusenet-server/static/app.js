@@ -734,31 +734,11 @@
     }
   });
 
-  // Cancel closes the edit form again.
-  body.addEventListener('click', (event) => {
-    const cancel = event.target.closest('button[data-act="cancel"]');
-    if (cancel) document.querySelector(`button[data-act="edit"][aria-controls="${cancel.getAttribute('aria-controls')}"]`)?.click();
-  });
-
-  // The Edit button of an indexer's row opens its form below the row and reads Close while it is
-  // open.
-  body.addEventListener('click', (event) => {
-    const edit = event.target.closest('button[data-act="edit"]');
-    if (!edit) return;
-    const form = document.getElementById(edit.getAttribute('aria-controls'));
-    const opening = form.hidden;
-    form.hidden = !opening;
-    edit.setAttribute('aria-expanded', String(opening));
-    edit.textContent = opening ? 'Close' : 'Edit';
-    edit.setAttribute('aria-label', `${edit.textContent} ${edit.dataset.name}`);
-    if (opening) form.querySelector('input')?.focus();
-  });
-
   // The list of indexers asks for itself every 30 seconds, so that a hold counts down and ends,
   // unless a form is open or a request is at work.
   if (document.getElementById('indexers')) {
     setInterval(() => {
-      const busy = document.querySelector('#indexers-panel .htmx-request, #indexer-new[open], .indexer-edit-box:not([hidden])');
+      const busy = document.querySelector('#indexers-panel .htmx-request, #indexer-new[open], .indexer-edit-box[open]');
       if (document.hidden || busy || !document.getElementById('indexers')) return;
       htmx.ajax('GET', location.pathname, { target: '#indexers', select: '#indexers', swap: 'outerHTML' });
     }, 30000);
