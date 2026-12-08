@@ -569,9 +569,10 @@ pub enum Files {
     Keep,
     /// Delete them.
     Delete,
-    /// Delete what the engine left for a failed job, and leave every published folder, a
-    /// completed job's or a failed one's: what history keeping fewer jobs asks for. The folder is
-    /// the user's, and the engine's work directory is not.
+    /// Delete what the engine left in its work directory, and leave every published folder: a
+    /// completed job's, a failed one's, or the one the engine filled while the job was being
+    /// deleted. It is what history keeping fewer jobs asks for. The folder is the user's, and the
+    /// engine's work directory is not.
     Leftovers,
 }
 
@@ -651,7 +652,9 @@ pub fn cleanup(row: &JobRow, gone: Gone, shared: Shared, files: Files, roots: &[
             None
         }
         (Gone::Cancelled, _) => None,
-        (Gone::Completed, _) => Some(nzb.target.output_dir.join(&nzb.target.folder)),
+        (Gone::Completed, _) => {
+            (files == Files::Delete).then(|| nzb.target.output_dir.join(&nzb.target.folder))
+        }
         (Gone::History, Phase::Finished(Outcome::Completed { storage, .. })) => {
             (files == Files::Delete).then(|| storage.clone())
         }

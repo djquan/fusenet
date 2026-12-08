@@ -16,7 +16,10 @@ use super::DispatchError;
 use super::handle::Reply;
 use crate::store::StoreError;
 
-/// What a command left on a run, to finish when the run ends.
+/// What a command left on a run, to finish when the run ends. It is kept in memory only: a stop
+/// of the server before the run ends drops it, and the next start finds the row as a crash leaves
+/// it. A job whose script was running then comes back in history, failed and with its published
+/// folder kept, whatever the delete asked for.
 #[derive(Clone, Copy, Debug)]
 pub(super) enum Then {
     /// Delete the run's row, and its files as asked, for the `at`th id of the answer `owed`.
