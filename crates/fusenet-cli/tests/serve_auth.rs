@@ -1069,6 +1069,45 @@ async fn fusenet_auth_reaches_a_server_started_with_listen_when_the_file_names_a
 }
 
 #[tokio::test]
+async fn fusenet_auth_sends_no_key_to_a_program_on_the_port_of_a_server_that_is_not_running() {
+    let mut serve = Serve::start("auth-squatter", with_password("")).await;
+    let key = serve.key("api_key");
+    assert!(serve.stop().await.success());
+
+    let squatter = std::net::TcpListener::bind(serve.addr).unwrap();
+    let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let ear = std::sync::Arc::clone(&heard);
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        while let Ok((mut stream, _)) = squatter.accept() {
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            ear.lock().unwrap().extend_from_slice(&buf[..n]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        }
+    });
+
+    for args in [
+        vec!["auth", "set-password"],
+        vec!["auth", "rotate-key", "nzb"],
+    ] {
+        let mut args = args;
+        args.extend(["--config", serve.config.to_str().unwrap()]);
+        let output = fusenet(&args, Some("a password for nobody\n"), &serve.scratch.root);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {stderr}");
+        assert!(
+            !String::from_utf8_lossy(&heard.lock().unwrap()).contains(&key),
+            "{args:?}: the key reached the program on the port"
+        );
+        assert!(
+            stderr.contains("no server is running"),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn fusenet_auth_set_password_refuses_a_short_password_and_with_no_server_says_so() {
     let serve = Serve::start("set-password-short", with_password("")).await;
     let short = fusenet(
