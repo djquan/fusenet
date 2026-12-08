@@ -222,7 +222,8 @@ impl Indexers {
     /// The NZB of a release, with the checks of HP7 in their order: the copy from the last day,
     /// then the backoff and the grab limit, then the indexer. One grab of a release does this at
     /// a time, and reads the row again once its turn comes, so a grab that waited for a fetch is
-    /// served that fetch's copy.
+    /// served that fetch's copy. A row that a search at a new address moved while the grab
+    /// waited is refused, as the first read would have been.
     async fn obtain(
         &self,
         view: &View<'_>,
@@ -241,6 +242,9 @@ impl Indexers {
                 None
             });
         let release = fresh.as_ref().unwrap_or(release);
+        if !listed_here(release, view.cfg) {
+            return Err(moved(release));
+        }
         if let Some(bytes) = self.repeat(release).await {
             self.keep(release, asker, None, release.content, true, None)
                 .await;
