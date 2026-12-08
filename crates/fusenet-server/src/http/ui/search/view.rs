@@ -19,9 +19,17 @@ pub struct Mark {
     pub poll: bool,
     /// Whether the row has a Grab button: no job has the release, or the one that did failed.
     pub offer: bool,
+    /// Whether a finished job offers a quiet Grab again, to fetch the release a second time.
+    pub again: bool,
     /// Where the job's NZB came from (`from Fake 2`), for a release with several sources, or
     /// empty.
     pub via: String,
+    /// Why a grab of the release was refused, for a row whose Grab did not take.
+    pub refused: Option<Refusal>,
+    /// Where the job is, in a person's words (`movies-4k`, `Default`), or empty when not known.
+    pub category: String,
+    /// The job, for the chip's link.
+    pub job: String,
 }
 
 impl Mark {
@@ -42,7 +50,27 @@ impl Mark {
             look,
             poll: true,
             offer: false,
+            again: false,
             via: String::new(),
+            refused: None,
+            category: String::new(),
+            job: String::new(),
+        }
+    }
+
+    /// The same, in the category `name` (as the settings call it), and the job `id`.
+    pub fn job(mut self, id: &str, category: &str) -> Self {
+        self.job = id.to_owned();
+        self.category = crate::http::ui::fmt::category_label(category).to_owned();
+        self
+    }
+
+    /// No job, because the grab was refused: `head`, and a line for each source when several
+    /// were tried.
+    pub fn refused(head: String, lines: Vec<String>) -> Self {
+        Self {
+            refused: Some(Refusal { head, lines }),
+            ..Self::none()
         }
     }
 
@@ -56,6 +84,7 @@ impl Mark {
         Self {
             label: "Completed".to_owned(),
             look: "done",
+            again: true,
             ..Self::default()
         }
     }
@@ -68,6 +97,15 @@ impl Mark {
             ..Self::default()
         }
     }
+}
+
+/// Why a grab was refused, in the words of the row.
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
+pub struct Refusal {
+    /// `Not grabbed: Fake 3 has removed this release.`
+    pub head: String,
+    /// One for each source that was tried, when there was more than one.
+    pub lines: Vec<String>,
 }
 
 /// One copy of a release, in the disclosure of its row.
@@ -119,11 +157,74 @@ pub struct Choice {
     pub selected: bool,
 }
 
-/// What a note above the results says of one indexer.
+/// One entry of the category list.
+#[derive(Debug, Clone)]
+pub struct CategoryOption {
+    /// The Newznab number, or the name of one of the settings' categories for an old link.
+    pub value: String,
+    pub label: String,
+    pub selected: bool,
+    /// Whether picking it makes the search a TV search, which has a season and an episode.
+    pub tv: bool,
+}
+
+/// The categories of one kind of release, under its name.
+#[derive(Debug, Clone)]
+pub struct CategoryGroup {
+    pub label: &'static str,
+    pub options: Vec<CategoryOption>,
+}
+
+/// A category a grab can go into, in the menu of a row.
+#[derive(Debug, Clone)]
+pub struct Into {
+    /// What the menu says: `movies`, `Default`.
+    pub label: String,
+    /// The `category` of the request, as the query string writes it: `category=movies`.
+    pub query: String,
+}
+
+/// A sentence that has a link to the Indexers page in it.
+#[derive(Debug, Clone, Default)]
+pub struct Sentence {
+    pub before: String,
+    /// The words of the link, or none when the sentence has no link.
+    pub link: String,
+    pub after: String,
+}
+
+impl Sentence {
+    pub fn plain(text: String) -> Self {
+        Self {
+            before: text,
+            ..Self::default()
+        }
+    }
+
+    pub fn linked(before: &str, link: &str, after: &str) -> Self {
+        Self {
+            before: before.to_owned(),
+            link: link.to_owned(),
+            after: after.to_owned(),
+        }
+    }
+}
+
+/// What a note above the results says of one indexer, and where to go to mend it.
 #[derive(Debug, Clone)]
 pub struct Note {
     pub indexer: u16,
     pub text: String,
+    /// The words of the link to the indexer's row: `Fix the key`, `Test now`.
+    pub fix: &'static str,
+}
+
+/// The indexers that could not be searched, as one alert.
+#[derive(Debug, Clone)]
+pub struct Failed {
+    /// `2 of 5 indexers could not be searched:`
+    pub head: String,
+    pub notes: Vec<Note>,
 }
 
 /// A header of the results table.
@@ -145,17 +246,18 @@ pub struct Found {
     pub heads: Vec<Head>,
     /// What a sort left out, when it did not cover the whole search, else empty.
     pub sort_note: String,
-    /// Which grabs the column shows, when a release has several sources, else empty.
-    pub grabs_note: String,
     pub rows: Vec<ResultRow>,
-    pub notes: Vec<Note>,
+    pub failed: Option<Failed>,
     /// `10 releases`, or `1 to 50 of 60 releases`.
     pub count: String,
     /// Why there is nothing to list, when there is not.
-    pub empty: String,
+    pub empty: Sentence,
     /// The query strings of the neighbouring pages, when there are any.
     pub prev: Option<String>,
     pub next: Option<String>,
+    /// `Previous 50` and `Next 10`: how many releases the link goes to.
+    pub prev_label: String,
+    pub next_label: String,
 }
 
 /// What the page shows below its form.
@@ -167,7 +269,7 @@ pub enum Outcome {
     /// A search that cannot be made.
     Problem(String),
     /// A search that was.
-    Found(Found),
+    Found(Box<Found>),
 }
 
 /// What the form holds.
@@ -179,9 +281,22 @@ pub struct FormView {
     pub order: String,
     pub season: String,
     pub episode: String,
-    pub kinds: Vec<Choice>,
-    pub categories: Vec<Choice>,
+    /// The categories, in groups, and the one an old link named, which is in no group.
+    pub groups: Vec<CategoryGroup>,
+    pub named: Option<CategoryOption>,
+    /// Whether no category is picked: Anything.
+    pub anything: bool,
     pub indexers: Vec<Choice>,
+    /// Whether the cursor starts in the box: there is no search yet.
+    pub autofocus: bool,
+    /// How many indexers a search asks, for the line it shows while it waits.
+    pub asks: usize,
+    /// Why the form cannot be used: no indexer is turned on.
+    pub closed: Option<Sentence>,
+    /// What is set besides the text, for the summary of the filters on a phone: `TV · S1E3 · tv`.
+    pub set: String,
+    /// What was read from the text: `Read S01E02 from the text: searching TV, ...`.
+    pub read: Option<String>,
 }
 
 #[derive(Template)]
@@ -189,8 +304,8 @@ pub struct FormView {
 pub struct Page<'a> {
     pub chrome: &'a Chrome,
     pub form: &'a FormView,
-    /// The choices of the category a grab goes in: the release's own, then each category.
-    pub grab_into: &'a [Choice],
+    /// Where a row's grab-into menu offers to put a job.
+    pub into: &'a [Into],
     pub outcome: &'a Outcome,
 }
 
@@ -199,18 +314,22 @@ pub struct Page<'a> {
 struct State<'a> {
     base: &'a str,
     id: i64,
+    title: &'a str,
     others: &'a str,
     mark: &'a Mark,
+    into: &'a [Into],
 }
 
 /// The state cell of the row of release `id`, whose other copies are `others` (`15,19`, or
 /// empty), with no whitespace around it, to swap in as it is.
-pub fn state(base: &str, id: i64, others: &str, mark: &Mark) -> String {
+pub fn state(base: &str, id: i64, title: &str, others: &str, mark: &Mark, into: &[Into]) -> String {
     crate::http::pages::render(&State {
         base,
         id,
+        title,
         others,
         mark,
+        into,
     })
     .trim()
     .to_owned()
@@ -256,46 +375,59 @@ mod tests {
     }
 
     fn page(rows: Vec<ResultRow>) -> String {
-        let outcome = Outcome::Found(Found {
+        let outcome = Outcome::Found(Box::new(Found {
             rows,
-            notes: vec![Note {
-                indexer: 2,
-                text: HOSTILE.to_owned(),
-            }],
+            failed: Some(Failed {
+                head: HOSTILE.to_owned(),
+                notes: vec![Note {
+                    indexer: 2,
+                    text: HOSTILE.to_owned(),
+                    fix: "Test now",
+                }],
+            }),
             count: "1 release".to_owned(),
             ..Found::default()
-        });
+        }));
         let form = FormView {
             text: HOSTILE.to_owned(),
             sort: String::new(),
             order: String::new(),
             season: HOSTILE.to_owned(),
             episode: HOSTILE.to_owned(),
-            kinds: vec![Choice {
-                value: HOSTILE.to_owned(),
-                label: HOSTILE.to_owned(),
-                selected: true,
+            groups: vec![CategoryGroup {
+                label: "TV",
+                options: vec![CategoryOption {
+                    value: HOSTILE.to_owned(),
+                    label: HOSTILE.to_owned(),
+                    selected: true,
+                    tv: true,
+                }],
             }],
-            categories: Vec::new(),
+            named: None,
+            anything: false,
             indexers: Vec::new(),
+            autofocus: false,
+            asks: 2,
+            closed: None,
+            set: String::new(),
+            read: None,
         };
         crate::http::pages::render(&Page {
             chrome: &chrome(),
             form: &form,
-            grab_into: &[],
+            into: &[],
             outcome: &outcome,
         })
     }
 
     #[test]
     fn a_release_nobody_has_offers_a_grab_that_posts_under_the_base_and_never_asks_again() {
-        let cell = state("/fusenet", 7, "", &Mark::none());
+        let cell = state("/fusenet", 7, "A.Title", "", &Mark::none(), &[]);
         assert!(cell.contains("data-grab"), "{cell}");
         assert!(
             cell.contains("hx-post=\"/fusenet/search/grab/7\""),
             "{cell}"
         );
-        assert!(cell.contains("hx-include=\"#grab-into\""), "{cell}");
         assert!(!cell.contains("hx-trigger"), "{cell}");
         assert!(
             cell.starts_with("<div class=\"result-state\" id=\"state-7\">"),
@@ -308,8 +440,10 @@ mod tests {
         let open = state(
             "",
             7,
+            "A.Title",
             "",
             &Mark::open("Downloading", "run", "43.2%".to_owned()),
+            &[],
         );
         assert!(
             open.contains(">Downloading</span>") && open.contains("43.2%"),
@@ -320,13 +454,13 @@ mod tests {
             "{open}"
         );
         assert!(!open.contains("data-grab"), "{open}");
-        let done = state("", 7, "", &Mark::completed());
+        let done = state("", 7, "A.Title", "", &Mark::completed(), &[]);
         assert!(done.contains(">Completed</span>"), "{done}");
         assert!(
             !done.contains("hx-trigger") && !done.contains("data-grab"),
             "{done}"
         );
-        let failed = state("", 7, "", &Mark::failed());
+        let failed = state("", 7, "A.Title", "", &Mark::failed(), &[]);
         assert!(
             failed.contains(">Failed</span>") && failed.contains("Grab again"),
             "{failed}"
@@ -431,18 +565,32 @@ mod tests {
 
     #[test]
     fn a_job_says_the_source_it_came_from_and_a_release_with_one_source_says_nothing() {
-        let said = state("", 7, "15,19", &Mark::completed().via(HOSTILE));
+        let said = state(
+            "",
+            7,
+            "A.Title",
+            "15,19",
+            &Mark::completed().via(HOSTILE),
+            &[],
+        );
         assert!(
             said.contains("data-f=\"via\">from &#60;img src=x onerror=&#34;window.x=1&#34;&#62;&#34;&#39;&#38;</span>"),
             "{said}"
         );
         assert!(!said.contains("<img"), "{said}");
-        let open = state("", 7, "15,19", &Mark::open("Queued", "wait", String::new()));
+        let open = state(
+            "",
+            7,
+            "A.Title",
+            "15,19",
+            &Mark::open("Queued", "wait", String::new()),
+            &[],
+        );
         assert!(
             open.contains("hx-get=\"/search/state/7?others=15,19\""),
             "the poll names the copies too: {open}"
         );
-        assert!(!state("", 7, "", &Mark::completed()).contains("data-f=\"via\""));
+        assert!(!state("", 7, "A.Title", "", &Mark::completed(), &[]).contains("data-f=\"via\""));
     }
 
     #[test]

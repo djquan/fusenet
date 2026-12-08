@@ -708,8 +708,94 @@
   // An indexer was added: the list is made again with the forms shut, and the focus goes back to
   // the button that opened them, where the notice says what was added.
   body.addEventListener('htmx:load', (event) => {
-    if (event.target.id === 'indexers-panel') document.querySelector('#indexer-new > summary')?.focus();
+    if (event.target.id !== 'indexers-panel') return;
+    document.querySelector('#indexer-new > summary')?.focus();
+    document.querySelector('#indexers [data-fresh]')?.scrollIntoView({ block: 'nearest' });
   });
+
+  // A form of the Indexers page that is refused answers with the form itself and a 422, with the
+  // sentence on its field: that answer is swapped in, and is no error for the notice.
+  body.addEventListener('htmx:beforeSwap', (event) => {
+    const { xhr } = event.detail;
+    if (xhr.status === 422 && xhr.getResponseHeader('X-Fragment') === '1') {
+      event.detail.shouldSwap = true;
+      event.detail.isError = false;
+    }
+  });
+
+  // Cancel closes the edit form again.
+  body.addEventListener('click', (event) => {
+    const cancel = event.target.closest('button[data-act="cancel"]');
+    if (cancel) document.querySelector(`button[data-act="edit"][aria-controls="${cancel.getAttribute('aria-controls')}"]`)?.click();
+  });
+
+  // The Edit button of an indexer's row opens its form below the row and reads Close while it is
+  // open.
+  body.addEventListener('click', (event) => {
+    const edit = event.target.closest('button[data-act="edit"]');
+    if (!edit) return;
+    const form = document.getElementById(edit.getAttribute('aria-controls'));
+    const opening = form.hidden;
+    form.hidden = !opening;
+    edit.setAttribute('aria-expanded', String(opening));
+    edit.textContent = opening ? 'Close' : 'Edit';
+    edit.setAttribute('aria-label', `${edit.textContent} ${edit.dataset.name}`);
+    if (opening) form.querySelector('input')?.focus();
+  });
+
+  // The list of indexers asks for itself every 30 seconds, so that a hold counts down and ends,
+  // unless a form is open or a request is at work.
+  if (document.getElementById('indexers')) {
+    setInterval(() => {
+      const busy = document.querySelector('#indexers-panel .htmx-request, #indexer-new[open], .indexer-edit-box:not([hidden])');
+      if (document.hidden || busy || !document.getElementById('indexers')) return;
+      htmx.ajax('GET', location.pathname, { target: '#indexers', select: '#indexers', swap: 'outerHTML' });
+    }, 30000);
+  }
+
+  // The Search form. On a phone the filters are behind a disclosure; on a desktop they are all
+  // there. A Season and Episode that the category hides are not sent, and a search that waits for
+  // its indexers says so.
+  const searchForm = document.getElementById('search-form');
+  if (searchForm) {
+    const indexer = document.getElementById('search-indexer');
+    const status = document.getElementById('search-status');
+    const filters = searchForm.querySelector('details.search-filters');
+    const phone = matchMedia('(max-width: 47.5rem)');
+    const fit = () => { filters.open = !phone.matches; };
+    phone.addEventListener('change', fit);
+    fit();
+    searchForm.addEventListener('submit', () => {
+      for (const field of searchForm.querySelectorAll('.tv-only input')) {
+        if (!field.checkVisibility()) field.disabled = true;
+      }
+      const one = indexer.value ? indexer.selectedOptions[0].textContent.replace(/ \([^)]*\)$/, '') : '';
+      const count = Number(searchForm.dataset.indexers);
+      status.textContent = `Searching ${one || `${count} ${count === 1 ? 'indexer' : 'indexers'}`}…`;
+      status.hidden = false;
+      document.getElementById('search-results')?.setAttribute('aria-busy', 'true');
+    });
+    window.addEventListener('pageshow', () => {
+      for (const field of searchForm.querySelectorAll('.tv-only input')) field.disabled = false;
+    });
+  }
+
+  // Filter these results: the rows whose titles do not have every word typed are put away.
+  const filterBox = document.getElementById('results-filter');
+  if (filterBox) {
+    const counted = document.getElementById('results-filter-count');
+    filterBox.addEventListener('input', () => {
+      const words = filterBox.value.toLowerCase().split(/\s+/).filter(Boolean);
+      const rows = document.querySelectorAll('#results tr.release');
+      let shown = 0;
+      for (const row of rows) {
+        const title = row.querySelector('.result-title')?.textContent.toLowerCase() ?? '';
+        row.hidden = !words.every((word) => title.includes(word));
+        if (!row.hidden) shown += 1;
+      }
+      counted.textContent = words.length ? `${shown} of ${rows.length} shown` : '';
+    });
+  }
 
   // The numbers of the live stream: a message a second at most, naming only what moved.
   const write = (root, field, text) => {

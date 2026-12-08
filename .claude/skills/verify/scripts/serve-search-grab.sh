@@ -102,8 +102,8 @@ expect "the right password lands on the Queue page" b_wait "location.pathname ==
 # --- the empty Search page asks nobody
 expect "the Search page loads" b_goto "$WEB_URL/search"
 expect "it has the form, and its title is Search - fusenet" test "$(b_eval "document.title + ' ' + (document.querySelector('#search-form [name=q]') !== null)")" = 'Search - fusenet true'
-expect "it says that a grab into tv shows in Sonarr's queue" \
-  test "$(b_eval "document.querySelector('.category-note').textContent.includes(\"Sonarr's queue\")")" = true
+expect "it is one row (the box, Category, Indexer, Search) and says one line of what it does" \
+  test "$(b_eval "(() => { const tops = ['#search-q', '#search-cat', '#search-indexer', '#search-form button[type=submit]'].map((s) => document.querySelector(s).getBoundingClientRect().top); return (Math.max(...tops) - Math.min(...tops) < 20) + '|' + document.querySelector('.empty').textContent; })()")" = 'true|Search all your indexers. Leave the box empty for the newest releases.' 
 expect "it has no result, and no indexer was asked anything" \
   test "$(b_eval "document.querySelectorAll('#results tr.release').length")|$(searches)|$(searches "$(requests_of 4)")|$(searches "$(requests_of 5)")" = '0|0|0|0'
 
@@ -170,7 +170,12 @@ all_synced
 b_goto "$WEB_URL/search?type=search&q=S01E02" > /dev/null
 expect "with Other rate limited the page lists the Show release of episode 2" b_wait "document.querySelectorAll('#results tr.release').length === 1" 30
 expect "and a note says Other's own limit is reached, in a sentence" \
-  test "$(b_eval "document.querySelector('#search-notes p[data-indexer=\"4\"]')?.textContent ?? ''")" = 'Other says its request limit is reached. Try again in 1 minute.'
+  test "$(b_eval "document.querySelector('#search-notes li[data-indexer=\"4\"]')?.firstChild.textContent.trim() ?? ''")" = 'Other says its request limit is reached. Try again in 1 minute.'
+
+expect "S01E02 in the text is read as season 1, episode 2, and the page says so" \
+  test "$(b_eval "document.querySelector('[data-f=read]').textContent + '|' + document.getElementById('search-season').value + document.getElementById('search-ep').value + '|' + document.getElementById('search-cat').value")" = 'Read S01E02 from the text: searching TV, season 1, episode 2.|12|5000'
+expect "each row has a Grab and a menu that grabs into another category" \
+  test "$(b_eval "$(row_of 'Show.S01E02').querySelectorAll('.grab-menu [data-grab-into]').length >= 2")" = true
 
 # --- one click: Queued while the queue is paused, Downloading, Completed
 sab 'mode=pause' > /dev/null
@@ -232,8 +237,10 @@ expect "every other release of Show still offers its Grab" \
 echo '--rate-limit 30' > "$RUN/indexer-4.faults"
 all_synced
 b_goto "$WEB_URL/search?type=search&q=S01E03" > /dev/null
-b_wait "document.querySelectorAll('#search-notes p').length === 1" 30 > /dev/null
+b_wait "document.querySelectorAll('#search-notes li').length === 1" 30 > /dev/null
 b_goto "$WEB_URL/indexers" > /dev/null
+expect "each indexer says what it was asked as a label over a number, and has Edit first of its buttons" \
+  test "$(b_eval "Array.from(document.querySelectorAll('#indexer-3 .indexer-stats dt')).map((e) => e.textContent).join('|') + '|' + document.querySelector('#indexer-3 .indexer-actions button').textContent")" = 'Searches, last 24 h|Grabs, last 24 h|Edit'
 expect "the Indexers page lists the three indexers in the order of the file" \
   test "$(b_eval "Array.from(document.querySelectorAll('#indexers li.indexer')).map((li) => li.id).join(' ')")" = 'indexer-3 indexer-4 indexer-5'
 expect "Fake and Dup are Working" \
@@ -243,12 +250,37 @@ expect "Other's chip says Limit reached, and its line says whose limit and when 
 expect "no key is on the page, and each key field holds the mask" \
   test "$(b_eval "document.body.innerHTML.includes('verify-') + ' ' + Array.from(document.querySelectorAll('input[name=api_key]')).filter((e) => e.value === '**********').length")" = 'false 3'
 expect "Allow private address comes with its warning" \
-  test "$(b_eval "document.querySelector('.indexer-warning').textContent.includes('your own network')")" = true
+  test "$(b_eval "document.querySelector('#add-url .hint').textContent")" = 'Only for an indexer on your own network, such as NZBHydra2.'
 shoot indexers
 expect "the four screenshots of the Indexers page were written" test "$(ls "$shots"/indexers-*.png | wc -l)" = 4
 expect "the forms that add an indexer are shut until their button, and each indexer's form until its Edit" \
   test "$(b_eval "['#add-url [name=name]', '#indexer-3 [name=priority]'].map((s) => document.querySelector(s).checkVisibility()).join(' ')")" = 'false false'
-list_shots indexers "$WEB_URL/indexers" "#indexer-3 .indexer-edit-box" "#indexer-new" "$ROOT/target/verify-evidence/settings-lists"
+# list_shots clicks a summary to open an item's form; an indexer's Edit is a button in its row.
+indexer_list_shots() {
+  local dir=$1 state scheme size label w h mobile
+  mkdir -p "$dir"
+  for state in closed open; do
+    b_viewport 1280 800 false > /dev/null
+    b_goto "$WEB_URL/indexers" > /dev/null
+    if [ "$state" = open ]; then
+      b_click "#indexer-3 button[data-act=edit]" > /dev/null
+      b_click "#indexer-new > summary" > /dev/null
+    fi
+    for scheme in light dark; do
+      b_scheme "$scheme" > /dev/null
+      for size in "desktop 1280 800 false" "wide 2000 800 false" "phone 390 844 true"; do
+        read -r label w h mobile <<< "$size"
+        [ "$state" = open ] && { [ "$mobile" = true ] && h=3000 || h=1500; }
+        b_viewport "$w" "$h" "$mobile" > /dev/null
+        b_eval "new Promise((done) => setTimeout(done, 400))" > /dev/null
+        b_shot "$dir/indexers-$state-$label-$scheme.png" > /dev/null
+      done
+    done
+  done
+  b_scheme light > /dev/null
+  b_viewport 1280 800 false > /dev/null
+}
+indexer_list_shots "$ROOT/target/verify-evidence/settings-lists"
 expect "the twelve screenshots of the Indexers list were written" \
   test "$(ls "$ROOT/target/verify-evidence/settings-lists"/indexers-*.png | wc -l)" = 12
 
@@ -262,9 +294,9 @@ expect "Test lifts the hold: Other is Working, and the row says what it offers" 
 echo '--error 500:900:Internal error, the database is down' > "$RUN/indexer-4.faults"
 all_synced
 b_goto "$WEB_URL/search?type=search&q=S01E04" > /dev/null
-b_wait "document.querySelectorAll('#search-notes p').length === 1" 30 > /dev/null
+b_wait "document.querySelectorAll('#search-notes li').length === 1" 30 > /dev/null
 expect "the note says Other is paused and gives what it said, not a request limit" \
-  test "$(b_eval "document.querySelector('#search-notes p[data-indexer=\"4\"]')?.textContent ?? ''")" = 'Other is paused for 5 minutes. The indexer answered with an error: Internal error, the database is down.'
+  test "$(b_eval "document.querySelector('#search-notes li[data-indexer=\"4\"]')?.firstChild.textContent.trim() ?? ''")" = 'Other is paused for 5 minutes. The indexer answered with an error: Internal error, the database is down.'
 b_goto "$WEB_URL/indexers" > /dev/null
 expect "on Indexers, Other is Paused with the same words and when it is asked again" \
   test "$(b_eval "document.querySelector('#indexer-4 [data-f=status]').textContent + '|' + document.querySelector('#indexer-4 [data-f=error]').textContent")" = 'Paused|The indexer answered with an error: Internal error, the database is down. fusenet asks it again in 5 minutes.'

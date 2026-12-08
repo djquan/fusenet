@@ -6,7 +6,8 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
-use fusenet_newznab::read_caps;
+use fusenet_config::Indexer;
+use fusenet_newznab::{Caps, read_caps};
 
 use super::answer::Who;
 use super::classify::{Failure, Verdict, Why};
@@ -119,6 +120,27 @@ impl Indexers {
             tracing::warn!(%error, "could not keep the lifting of an indexer's hold");
         }
         self.fetch_caps(&view, who).await.map(drop)
+    }
+
+    /// Asks an indexer that is not in the settings, or whose edit is not saved, for its caps, to
+    /// see whether it would answer. Nothing is kept of it: no health, no caps, no event and no
+    /// count, so it cannot hold or limit an indexer that is in the settings.
+    pub async fn probe(&self, cfg: &Indexer, key: &str) -> Result<Caps, Failure> {
+        let view = View {
+            cfg,
+            key: Some(key),
+        };
+        let url = upstream::url(
+            cfg.url.as_str(),
+            &cfg.api_path,
+            &[("t", "caps".to_owned())],
+            view.key,
+            &cfg.additional_parameters,
+        )
+        .ok_or_else(unusable_address)?;
+        let fetched = self.fetch(&view, &url, BodyCap::Caps, cfg.timeout).await;
+        self.judge(&fetched, Asked::Caps, read_caps)
+            .map_err(|judged| judged.failure)
     }
 
     /// Every category the caps of indexer `id` list, a sub-category's too: what an app that

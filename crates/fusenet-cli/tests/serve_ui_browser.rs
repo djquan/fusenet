@@ -1551,7 +1551,7 @@ const SEARCH_DOM: &str = "JSON.stringify({
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload') || e.hasAttribute('onmouseover')).length,
   jslinks: Array.from(document.querySelectorAll('a')).filter((a) => a.href.toLowerCase().startsWith('javascript:')).length,
-  foreign: Array.from(document.querySelectorAll('#results *')).map((e) => e.tagName).filter((t) => !['DIV', 'SPAN', 'B', 'A', 'BUTTON', 'P', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD'].includes(t)),
+  foreign: Array.from(document.querySelectorAll('#results *')).map((e) => e.tagName).filter((t) => !['DIV', 'SPAN', 'B', 'A', 'BUTTON', 'P', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'DETAILS', 'SUMMARY'].includes(t)),
   xss: window.__xss ?? null,
 })";
 
@@ -1733,7 +1733,7 @@ async fn hostile_titles_and_comments_an_indexer_sends_are_text_on_the_search_pag
         "the other indexer's hostile title is text too: {titles:?}"
     );
     assert!(
-        browser.eval("location.search.includes('type=')").await == Value::Bool(true),
+        browser.eval("location.search.includes('q=')").await == Value::Bool(true),
         "the search is in the address, so that it can be bookmarked and the back button works"
     );
 
@@ -1859,13 +1859,17 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
         .wait_for(&format!("{} !== 'Off'", status(3)), 15)
         .await;
 
-    // A bad edit says what is wrong in the notice and keeps the form as it was typed.
+    // A bad edit says what is wrong on the field and keeps the form as it was typed.
     wait_ready(&browser, "#indexer-3 form.indexer-edit").await;
+    browser.click("#indexer-3 button[data-act=edit]").await;
     browser
-        .eval("(() => { const f = document.querySelector('#indexer-3 form.indexer-edit'); f.closest('details').open = true; f.querySelector('[name=priority]').value = '0'; f.requestSubmit(); return true; })()")
+        .eval("(() => { const f = document.querySelector('#indexer-3 form.indexer-edit'); f.querySelector('[name=priority]').value = '0'; f.requestSubmit(); return true; })()")
         .await;
     browser
-        .wait_for("document.getElementById('notice').hidden === false && document.getElementById('notice').textContent.includes('riority')", 15)
+        .wait_for(
+            "document.querySelector('#indexer-3 .field-error')?.textContent.includes('riority')",
+            15,
+        )
         .await;
     assert_eq!(
         browser
@@ -1887,6 +1891,7 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
     assert!(file.contains("priority = 7"), "{file}");
 
     // Delete asks in the page's own dialog, and the answer is yes.
+    browser.click("#indexer-3 button[data-act=edit]").await;
     browser.click("#indexer-3 button[data-act=delete]").await;
     browser.confirm().await;
     browser

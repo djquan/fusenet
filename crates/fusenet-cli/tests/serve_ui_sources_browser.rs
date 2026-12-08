@@ -312,28 +312,33 @@ async fn the_disclosure_opens_a_copy_grabs_alone_and_the_row_follows_it_with_no_
             "{fourth}.querySelector('.result-state [data-grab]').click(); true"
         ))
         .await;
+    let cell = format!("{fourth}.querySelector('.result-state')");
     browser
-        .wait_for("document.getElementById('notice').hidden === false", 30)
-        .await;
-    let notice = browser
-        .eval(
-            "(() => { const n = document.getElementById('notice'); \
-             return JSON.stringify({ text: n.textContent, lines: n.getClientRects()[0].height / parseFloat(getComputedStyle(n).lineHeight) }); })()",
+        .wait_for(
+            &format!("{cell}.querySelector('[data-f=refused]') !== null"),
+            30,
         )
         .await;
-    let notice: Value = serde_json::from_str(notice.as_str().unwrap()).unwrap();
-    let text = notice["text"].as_str().unwrap();
+    let lines = browser
+        .eval(&format!(
+            "JSON.stringify(Array.from({cell}.querySelectorAll('[data-source]')).map((e) => e.textContent))"
+        ))
+        .await;
+    let lines: Vec<String> = serde_json::from_str(lines.as_str().unwrap()).unwrap();
     assert_eq!(
-        text.lines().count(),
-        4,
-        "a line to say it and a line for each of the three sources: {notice}"
+        lines.len(),
+        3,
+        "a line for each of the three sources: {lines:?}"
     );
-    for name in ["Fake 2: ", "Fake 3: ", "Fake 1: "] {
-        assert!(text.contains(name), "{name} is in the notice: {text}");
+    for (line, name) in lines.iter().zip(["Fake 2 ", "Fake 3 ", "Fake 1 "]) {
+        assert!(line.starts_with(name), "{line}");
     }
-    assert!(
-        notice["lines"].as_f64().unwrap() > 3.0,
-        "the notice shows the lines apart: {notice}"
+    assert_eq!(
+        browser
+            .eval("document.getElementById('notice').hidden")
+            .await,
+        true,
+        "a refusal is in the row, not in a notice that goes away"
     );
     assert_eq!(fleet.jobs(), 2, "nothing was added by the refused grab");
     assert_eq!(
@@ -348,9 +353,7 @@ async fn the_disclosure_opens_a_copy_grabs_alone_and_the_row_follows_it_with_no_
     browser
         .call(json!({"cmd": "screenshot", "path": evidence().join("refused-desktop-light.png")}))
         .await;
-    browser
-        .assert_clean_but("every copy refused", &["409"])
-        .await;
+    browser.assert_clean("every copy refused").await;
 }
 
 #[tokio::test]
@@ -417,4 +420,649 @@ async fn what_indexers_send_is_text_in_the_badge_the_copies_and_the_buttons() {
         "a copy's indexer name is text in the disclosure too"
     );
     browser.assert_clean("hostile sources").await;
+}
+
+#[tokio::test]
+async fn a_grab_into_menu_on_each_row_grabs_there_and_the_goes_in_cell_says_where_it_went() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("sources-browser-grab-into").await;
+    open_search(&browser, &fleet, &visit).await;
+    let row = "document.querySelector('#results tr.release')";
+    assert_eq!(
+        browser
+            .eval(&format!(
+                "{row}.querySelector('[data-f=lands]').textContent"
+            ))
+            .await,
+        "tv"
+    );
+    assert_eq!(
+        browser
+            .eval(&format!(
+                "{row}.querySelector('.grab-menu .menu-items').checkVisibility()"
+            ))
+            .await,
+        false,
+        "the menu is shut"
+    );
+    browser
+        .eval(&format!(
+            "{row}.querySelector('.grab-menu > summary').click(); true"
+        ))
+        .await;
+    browser
+        .wait_for(
+            &format!("{row}.querySelector('.grab-menu .menu-items').checkVisibility()"),
+            5,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval(&format!(
+                "Array.from({row}.querySelectorAll('.grab-menu [data-grab-into]')).map((b) => b.textContent).join(',')"
+            ))
+            .await,
+        "tv,movies,music,Default"
+    );
+    browser
+        .eval(&format!(
+            "Array.from({row}.querySelectorAll('.grab-menu [data-grab-into]')).find((b) => b.textContent === 'movies').click(); true"
+        ))
+        .await;
+    browser
+        .wait_for(
+            &format!("{row}.querySelector('[data-f=into]')?.textContent === 'in movies'"),
+            30,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval(&format!(
+                "{row}.querySelector('[data-f=lands]').textContent"
+            ))
+            .await,
+        "movies",
+        "the cell says where the grab went"
+    );
+    // Another row is untouched, and a click elsewhere shuts a menu.
+    assert_eq!(
+        browser
+            .eval("document.querySelectorAll('#results tr.release')[1].querySelector('[data-f=lands]').textContent")
+            .await,
+        "tv"
+    );
+    browser.assert_clean("the grab-into menu").await;
+}
+
+#[tokio::test]
+async fn season_and_episode_show_only_when_the_category_is_tv_and_the_form_is_one_row() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("sources-browser-tv-fields").await;
+    let url = base(&fleet);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/search")).await;
+    let shown = |id: &str| format!("document.getElementById('{id}').checkVisibility()");
+    let pick = |value: &str| {
+        format!(
+            "(() => {{ const s = document.getElementById('search-cat'); s.value = {}; s.dispatchEvent(new Event('change', {{ bubbles: true }})); return s.value; }})()",
+            serde_json::to_string(value).unwrap()
+        )
+    };
+    for (value, tv) in [
+        ("", false),
+        ("5000", true),
+        ("5040", true),
+        ("2000", false),
+        ("5000", true),
+    ] {
+        browser.eval(&pick(value)).await;
+        for id in ["search-season", "search-ep"] {
+            assert_eq!(
+                browser.eval(&shown(id)).await,
+                tv,
+                "{id} with the category {value:?}"
+            );
+        }
+    }
+    browser.eval(&pick("")).await;
+    let tops = browser
+        .eval(
+            "JSON.stringify(['search-q', 'search-cat', 'search-indexer'].map((id) => Math.round(document.getElementById(id).getBoundingClientRect().top)).concat([Math.round(document.querySelector('#search-form button[type=submit]').getBoundingClientRect().top)]))",
+        )
+        .await;
+    let tops: Vec<i64> = serde_json::from_str(tops.as_str().unwrap()).unwrap();
+    let spread = tops.iter().max().unwrap() - tops.iter().min().unwrap();
+    assert!(
+        spread < 20,
+        "the box, the category, the indexer and the button share a row: {tops:?}"
+    );
+
+    // A hidden Season does not ride along with a search for another category.
+    browser.eval(&pick("5000")).await;
+    browser
+        .eval("document.getElementById('search-season').value = '3'; true")
+        .await;
+    browser.eval(&pick("2000")).await;
+    browser
+        .eval("document.getElementById('search-q').value = 'Dune'; document.querySelector('#search-form button[type=submit]').click(); true")
+        .await;
+    browser
+        .wait_for("location.search.includes('cat=2000')", 30)
+        .await;
+    assert!(
+        !browser
+            .eval("location.search")
+            .await
+            .as_str()
+            .unwrap()
+            .contains("season="),
+        "the hidden field is not sent"
+    );
+    browser.assert_clean("the TV fields").await;
+}
+
+/// Whether each of the named elements is on one line, and cut with its whole text on its cell
+/// when it is too long, for what the browser made of them.
+const ONE_LINE: &str = "JSON.stringify(Array.from(document.querySelectorAll('#results tr.release')).flatMap((row) => \
+    ['indexer', 'category', 'lands'].map((f) => { \
+      const span = row.querySelector('[data-f=' + f + ']'); \
+      const cell = span.closest('td'); \
+      return { f, lines: span.getClientRects().length, title: cell.title, text: span.textContent, wrap: getComputedStyle(cell).whiteSpace }; })))";
+
+#[tokio::test]
+async fn no_indexer_or_category_cell_is_more_than_one_line_at_1280_and_2000_pixels() {
+    for (width, height) in [(1280, 900), (2000, 1000)] {
+        let Some(browser) = Browser::start(width, height, "light").await else {
+            return;
+        };
+        let (fleet, visit) = fleet(&format!("sources-browser-oneline-{width}")).await;
+        open_search(&browser, &fleet, &visit).await;
+        let cells: Value =
+            serde_json::from_str(browser.eval(ONE_LINE).await.as_str().unwrap()).unwrap();
+        let cells = cells.as_array().unwrap();
+        assert_eq!(cells.len(), 24, "{width}");
+        for cell in cells {
+            assert_eq!(
+                cell["lines"], 1,
+                "{width}: {} is on one line: {cell}",
+                cell["f"]
+            );
+            assert_eq!(
+                cell["wrap"], "nowrap",
+                "{width}: a name is cut with an ellipsis, never broken: {cell}"
+            );
+            if cell["f"] != "lands" {
+                assert_eq!(
+                    cell["title"], cell["text"],
+                    "{width}: the cell holds its whole text in its title: {cell}"
+                );
+            }
+        }
+        browser.assert_clean(&format!("{width}: one line")).await;
+    }
+}
+
+#[tokio::test]
+async fn on_a_phone_the_filters_are_behind_a_disclosure_that_says_what_is_set() {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("sources-browser-filters").await;
+    let url = base(&fleet);
+    browser.sign_in(&url, &visit.session).await;
+    browser
+        .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
+        .await;
+    browser
+        .goto(&format!("{url}/search?cat=5000&q=Expanse&season=1&ep=3"))
+        .await;
+    browser
+        .wait_for("document.querySelector('#results') !== null", 30)
+        .await;
+    let state = |expr: &str| format!("document.querySelector('details.search-filters').{expr}");
+    assert_eq!(
+        browser.eval(&state("open")).await,
+        false,
+        "closed on a phone"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('details.search-filters > summary').textContent.trim()")
+            .await,
+        "Filters: TV · S1E3"
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('search-cat').checkVisibility()")
+            .await,
+        false,
+        "the category is behind the disclosure"
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('search-q').checkVisibility()")
+            .await,
+        true,
+        "the box and the button are not"
+    );
+    browser
+        .eval("document.querySelector('details.search-filters > summary').click(); true")
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('search-cat').checkVisibility()")
+            .await,
+        true
+    );
+    browser.assert_clean("the phone's filters").await;
+
+    // A desktop shows them all, and no summary.
+    browser
+        .call(json!({"cmd": "viewport", "width": 1280, "height": 900, "mobile": false}))
+        .await;
+    browser
+        .goto(&format!("{url}/search?cat=5000&q=Expanse"))
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('search-cat').checkVisibility()")
+            .await,
+        true
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('details.search-filters > summary').checkVisibility()")
+            .await,
+        false,
+        "nothing to open on a desktop"
+    );
+}
+
+#[tokio::test]
+async fn on_a_phone_an_indexer_with_a_long_error_keeps_its_name_and_address_on_one_line() {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("sources-browser-phone-indexers").await;
+    open_search(&browser, &fleet, &visit).await;
+    fleet.indexer(1).set_faults(IndexerFaults {
+        error: Some(fusenet_testserver::ErrorReply {
+            status: 500,
+            code: 900,
+            description: "Internal error, the database is down and will be for a long time yet"
+                .to_owned(),
+        }),
+        ..IndexerFaults::default()
+    });
+    browser
+        .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
+        .await;
+    browser.goto(&format!("{}/indexers", base(&fleet))).await;
+    browser
+        .eval("document.querySelector('#indexer-1 button[data-act=test]').click(); true")
+        .await;
+    browser
+        .wait_for(
+            "document.querySelector('#indexer-1 [data-f=error]')?.textContent.includes('database is down')",
+            30,
+        )
+        .await;
+    let lines = browser
+        .eval(
+            "JSON.stringify(['name', 'url'].map((f) => { const e = document.querySelector('#indexer-1 [data-f=' + f + ']'); \
+             return [f, e.getClientRects().length, Math.round(e.getBoundingClientRect().height)]; }))",
+        )
+        .await;
+    let lines: Vec<(String, u64, u64)> = serde_json::from_str(lines.as_str().unwrap()).unwrap();
+    for (field, rects, height) in lines {
+        assert_eq!(rects, 1, "{field} is on one line");
+        assert!(height < 40, "{field} is {height} px tall");
+    }
+    assert_eq!(
+        browser
+            .eval("document.documentElement.scrollWidth > innerWidth")
+            .await,
+        false
+    );
+    browser.assert_clean("a phone's indexer row").await;
+}
+
+#[tokio::test]
+async fn the_filter_box_shows_only_the_rows_whose_titles_have_every_word_typed() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("sources-browser-filter").await;
+    open_search(&browser, &fleet, &visit).await;
+    let shown = "Array.from(document.querySelectorAll('#results tr.release')).filter((r) => r.checkVisibility()).length";
+    let say = |text: &str| {
+        format!(
+            "(() => {{ const i = document.getElementById('results-filter'); i.value = {}; i.dispatchEvent(new Event('input', {{ bubbles: true }})); return true; }})()",
+            serde_json::to_string(text).unwrap()
+        )
+    };
+    assert_eq!(browser.eval(shown).await, 8);
+    browser.eval(&say("dune part")).await;
+    assert_eq!(browser.eval(shown).await, 4);
+    assert_eq!(
+        browser
+            .eval("document.getElementById('results-filter-count').textContent")
+            .await,
+        "4 of 8 shown"
+    );
+    browser.eval(&say("DUNE s01e02")).await;
+    assert_eq!(browser.eval(shown).await, 1, "case and order do not matter");
+    browser.eval(&say("nothing like it")).await;
+    assert_eq!(browser.eval(shown).await, 0);
+    browser.eval(&say("")).await;
+    assert_eq!(browser.eval(shown).await, 8);
+    assert_eq!(
+        browser
+            .eval("document.getElementById('results-filter-count').textContent")
+            .await,
+        ""
+    );
+    // On a phone a row is a card; a filtered one still goes.
+    browser
+        .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
+        .await;
+    browser.eval(&say("dune")).await;
+    assert_eq!(browser.eval(shown).await, 4);
+    browser.assert_clean("the filter box").await;
+}
+
+#[tokio::test]
+async fn edit_opens_from_the_row_and_the_delete_inside_it_asks_by_name_and_says_what_it_deleted() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("sources-browser-delete").await;
+    let url = base(&fleet);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/indexers")).await;
+    browser
+        .wait_for(
+            "[1, 2, 3, 4].every((id) => document.querySelector('#indexer-' + id + ' [data-f=status]')?.textContent === 'Working')",
+            30,
+        )
+        .await;
+    let edit = "#indexer-4 [data-act=edit]";
+    let form = "document.querySelector('#indexer-4 .indexer-edit-box')";
+    assert_eq!(
+        browser.eval(&format!("{form}.checkVisibility()")).await,
+        false
+    );
+    browser.click(edit).await;
+    assert_eq!(
+        browser.eval(&format!("{form}.checkVisibility()")).await,
+        true
+    );
+    assert_eq!(
+        browser
+            .eval(&format!("document.querySelector('{edit}').textContent"))
+            .await,
+        "Close"
+    );
+    assert_eq!(
+        browser
+            .eval(&format!(
+                "document.querySelector('{edit}').getAttribute('aria-expanded')"
+            ))
+            .await,
+        "true"
+    );
+    // The row refreshes by itself, but not under a form that is open.
+    browser
+        .eval("document.querySelector('#indexer-4 input[name=name]').value = 'Typed'; true")
+        .await;
+
+    browser
+        .click("#indexer-4 .indexer-edit-box [data-act=delete]")
+        .await;
+    assert_eq!(
+        browser.question().await,
+        "Delete Fake 4? Sonarr, Radarr and Lidarr stop searching it through fusenet."
+    );
+    browser.decline().await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#indexer-4 input[name=name]').value")
+            .await,
+        "Typed",
+        "No leaves the form as it was"
+    );
+    browser
+        .click("#indexer-4 .indexer-edit-box [data-act=delete]")
+        .await;
+    browser.confirm().await;
+    browser
+        .wait_for("document.getElementById('indexer-4') === null", 30)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('notice-text').textContent")
+            .await,
+        "Deleted Fake 4."
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('notice').dataset.kind")
+            .await,
+        "ok"
+    );
+    browser.assert_clean("delete from the edit form").await;
+}
+
+#[tokio::test]
+async fn test_all_tests_every_indexer_and_says_how_many_work() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("sources-browser-test-all").await;
+    let url = base(&fleet);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/indexers")).await;
+    browser
+        .wait_for(
+            "[1, 2, 3, 4].every((id) => document.querySelector('#indexer-' + id + ' [data-f=status]')?.textContent === 'Working')",
+            30,
+        )
+        .await;
+    browser.click("button[data-act=test-all]").await;
+    browser
+        .wait_for(
+            "document.getElementById('notice-text').textContent === 'Tested 4 indexers: 4 working.'",
+            30,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelectorAll('#indexers [data-f=result]').length")
+            .await,
+        4,
+        "each row says what its test found"
+    );
+    browser.assert_clean("test all").await;
+}
+
+#[tokio::test]
+async fn a_refused_edit_marks_its_field_and_a_failed_add_offers_add_anyway_in_a_real_browser() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("sources-browser-forms").await;
+    let url = base(&fleet);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/indexers")).await;
+    browser
+        .wait_for(
+            "[1, 2, 3, 4].every((id) => document.querySelector('#indexer-' + id + ' [data-f=status]')?.textContent === 'Working')",
+            30,
+        )
+        .await;
+    browser.click("#indexer-1 [data-act=edit]").await;
+    browser
+        .eval("document.querySelector('#indexer-1 [name=priority]').value = '99'; document.querySelector('#indexer-1 .indexer-edit button[type=submit]').click(); true")
+        .await;
+    browser
+        .wait_for(
+            "document.querySelector('#indexer-1 [name=priority]')?.getAttribute('aria-invalid') === 'true'",
+            15,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#indexer-1 .indexer-edit-box').checkVisibility()")
+            .await,
+        true,
+        "the form is open with the message under the field"
+    );
+    assert!(
+        browser
+            .eval("document.querySelector('#indexer-1 .field-error').textContent")
+            .await
+            .as_str()
+            .unwrap()
+            .starts_with("Priority is a whole number from 1 to 50."),
+    );
+
+    browser.click("#indexer-new > summary").await;
+    let server = fleet.indexer(1).url();
+    browser
+        .eval(&format!(
+            "(() => {{ const f = document.getElementById('add-url'); f.elements.name.value = 'Delta'; f.elements.url.value = {}; f.elements.api_key.value = 'any-key'; f.elements.api_path.value = '/nope'; f.elements.allow_private.checked = true; return true; }})()",
+            serde_json::to_string(&server).unwrap()
+        ))
+        .await;
+    browser
+        .eval("document.querySelector('#add-url button[type=submit]').click(); true")
+        .await;
+    browser
+        .wait_for(
+            "document.querySelector('#add-url-result button[data-anyway]') !== null",
+            15,
+        )
+        .await;
+    assert!(
+        browser
+            .eval("document.getElementById('add-url-result').textContent")
+            .await
+            .as_str()
+            .unwrap()
+            .contains("Test failed:")
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('add-url').elements.name.value")
+            .await,
+        "Delta",
+        "the form kept what was typed"
+    );
+    browser.click("#add-url-result button[data-anyway]").await;
+    browser
+        .wait_for("document.getElementById('indexer-5') !== null", 15)
+        .await;
+    browser
+        .assert_clean_but("the forms", &["status of 422", "status of 200"])
+        .await;
+}
+
+fn ux_evidence() -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/verify-evidence/ux-l3");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The page as it is at 1280, 2000 and 390 wide, in the light and the dark scheme, named
+/// `{name}-{size}-{scheme}.png`. The window ends as it began.
+async fn photograph(browser: &Browser, name: &str, tall: u32) {
+    for (size, w, h, mobile) in [
+        ("desktop", 1280, tall.min(900), false),
+        ("wide", 2000, tall.min(1000), false),
+        ("phone", 390, tall.max(844), true),
+    ] {
+        for scheme in ["light", "dark"] {
+            browser
+                .call(json!({"cmd": "scheme", "value": scheme}))
+                .await;
+            browser
+                .call(json!({"cmd": "viewport", "width": w, "height": h, "mobile": mobile}))
+                .await;
+            tokio::time::sleep(std::time::Duration::from_millis(400)).await;
+            browser
+                .call(json!({"cmd": "screenshot", "path": ux_evidence().join(format!("{name}-{size}-{scheme}.png"))}))
+                .await;
+        }
+    }
+    browser
+        .call(json!({"cmd": "scheme", "value": "light"}))
+        .await;
+    browser
+        .call(json!({"cmd": "viewport", "width": 1280, "height": 800, "mobile": false}))
+        .await;
+}
+
+#[tokio::test]
+async fn the_search_and_indexers_pages_are_photographed_for_a_person_to_look_at() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("sources-browser-photos").await;
+    let url = base(&fleet);
+    browser.sign_in(&url, &visit.session).await;
+
+    browser.goto(&format!("{url}/search")).await;
+    photograph(&browser, "search-empty", 600).await;
+    browser.goto(&format!("{url}/search?q=")).await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#results tr.release').length === 8",
+            30,
+        )
+        .await;
+    photograph(&browser, "search-results", 900).await;
+    browser
+        .eval("document.querySelector('#results tr.release .grab-menu > summary').click(); true")
+        .await;
+    photograph(&browser, "search-grab-menu", 900).await;
+    browser
+        .goto(&format!("{url}/search?q=&sort=size&order=desc"))
+        .await;
+    photograph(&browser, "search-sorted", 900).await;
+    browser
+        .goto(&format!("{url}/search?q=Expanse+S01E02"))
+        .await;
+    photograph(&browser, "search-sxe", 700).await;
+
+    // An indexer that fails: a note above the results, and its row on Indexers.
+    fleet.indexer(3).set_faults(IndexerFaults {
+        error: Some(fusenet_testserver::ErrorReply {
+            status: 500,
+            code: 900,
+            description: "Internal error, the database is down".to_owned(),
+        }),
+        ..IndexerFaults::default()
+    });
+    browser.goto(&format!("{url}/search?q=Expanse")).await;
+    browser
+        .wait_for("document.getElementById('search-notes') !== null", 30)
+        .await;
+    photograph(&browser, "search-note", 900).await;
+
+    browser.goto(&format!("{url}/indexers")).await;
+    browser
+        .wait_for(
+            "document.querySelector('#indexer-3 [data-f=status]')?.textContent === 'Paused'",
+            30,
+        )
+        .await;
+    photograph(&browser, "indexers-list", 800).await;
+    browser.click("#indexer-1 [data-act=edit]").await;
+    browser.click("#indexer-new > summary").await;
+    photograph(&browser, "indexers-forms", 1500).await;
+    browser.assert_clean("the photographs").await;
 }

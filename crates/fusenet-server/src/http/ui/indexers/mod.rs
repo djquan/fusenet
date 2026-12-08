@@ -22,15 +22,18 @@ use axum::body::Body;
 use axum::http::{Response, StatusCode};
 use fusenet_config::{Indexer, IndexerId, MASK, SecretSource};
 use fusenet_newznab::Caps;
+use std::collections::HashMap;
 
+use super::notice::{Kind, with_notice};
 use super::{Chrome, Visit};
 use crate::config_writer::ConfigWriterError;
 use crate::http::ctx::field;
 use crate::http::reply;
 use crate::indexer_edit::{self, Change, Fields, Raw};
+use crate::indexers::classify::Failure;
 use crate::indexers::presets::{self, PRESETS};
 use crate::indexers::{Overview, Who};
-use view::{Panel, Row, Tested};
+use view::{Panel, Row, Tested, Trial};
 
 /// What a button of the page asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -42,13 +45,20 @@ pub enum Action {
     Disable(IndexerId),
     Delete(IndexerId),
     Test(IndexerId),
+    /// Try what a form holds, for a new indexer (none) or an edit of one, without saving it.
+    Check(Option<IndexerId>),
+    /// Test every indexer that is turned on.
+    TestAll,
 }
 
 /// The action a path under `/indexers/` names, if it names one.
 pub fn parse(path: &str) -> Option<Action> {
     let rest = path.strip_prefix("/indexers/")?;
-    if rest == "add" {
-        return Some(Action::Add);
+    match rest {
+        "add" => return Some(Action::Add),
+        "test-all" => return Some(Action::TestAll),
+        "check" => return Some(Action::Check(None)),
+        _ => {}
     }
     let (id, verb) = rest.split_once('/')?;
     if id.is_empty() || !id.bytes().all(|b| b.is_ascii_digit()) {
@@ -61,6 +71,7 @@ pub fn parse(path: &str) -> Option<Action> {
         "disable" => Some(Action::Disable(id)),
         "delete" => Some(Action::Delete(id)),
         "test" => Some(Action::Test(id)),
+        "check" => Some(Action::Check(Some(id))),
         _ => None,
     }
 }
@@ -76,7 +87,13 @@ fn refuse(status: StatusCode, text: String) -> Response<Body> {
     response
 }
 
-fn not_found(id: IndexerId) -> Response<Body> {
+/// The answer to a button of an indexer that is not in the settings. A row that htmx put on the
+/// page and that was deleted since is taken off it without a word: its swap is empty. A plain
+/// post is told.
+fn not_found(visit: &Visit, id: IndexerId) -> Response<Body> {
+    if visit.htmx {
+        return reply::html(StatusCode::OK, String::new());
+    }
     refuse(
         StatusCode::NOT_FOUND,
         format!(
@@ -96,7 +113,14 @@ fn who() -> Who {
 
 /// The Indexers page.
 pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
-    let panel = panel(visit, None).await;
+    let mut panel = panel(visit).await;
+    if visit.htmx {
+        // The page asks for its own list now and then. An indexer nobody has tested is not tested
+        // by that.
+        for row in &mut panel.rows {
+            row.auto_test = false;
+        }
+    }
     reply::html(
         StatusCode::OK,
         crate::http::pages::render(&view::Page {
@@ -106,8 +130,8 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     )
 }
 
-/// The list as it is now, with `notice` above it.
-async fn panel(visit: &Visit, notice: Option<String>) -> Panel {
+/// The list as it is now.
+async fn panel(visit: &Visit) -> Panel {
     let snap = &visit.snap;
     let overviews = visit.app.indexers().overview(snap).await;
     let now = visit.app.indexers().clock().now().secs();
@@ -121,7 +145,6 @@ async fn panel(visit: &Visit, notice: Option<String>) -> Panel {
         })
         .collect();
     Panel {
-        notice,
         rows,
         presets: PRESETS.iter().map(|preset| preset.name).collect(),
     }
@@ -179,7 +202,7 @@ fn row_of(cfg: &Indexer, overview: Option<&Overview>, tested: Option<Tested>, no
         status: standing.chip.to_owned(),
         look: standing.look,
         error: standing.error,
-        limits: standing.limits,
+        stats: standing.stats,
         enabled: cfg.enabled,
         priority: cfg.priority.to_string(),
         query_limit: cfg.query_limit.map(|n| n.to_string()).unwrap_or_default(),
@@ -189,6 +212,9 @@ fn row_of(cfg: &Indexer, overview: Option<&Overview>, tested: Option<Tested>, no
         key_value,
         key_note,
         tested,
+        open: false,
+        problem: None,
+        fresh: false,
     }
 }
 
@@ -223,6 +249,8 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
         Action::Disable(id) => switch(visit, id, false).await,
         Action::Delete(id) => delete(visit, id).await,
         Action::Test(id) => test(visit, id).await,
+        Action::TestAll => test_all(visit).await,
+        Action::Check(id) => check(visit, id, fields).await,
     }
 }
 
@@ -231,7 +259,7 @@ fn answer_row(visit: &Visit, row: Option<Row>, id: IndexerId) -> Response<Body> 
     match row {
         Some(row) if visit.htmx => reply::html(StatusCode::OK, view::row(&visit.base, &row)),
         Some(_) => reply::redirect(&visit.at("/indexers")),
-        None => not_found(id),
+        None => not_found(visit, id),
     }
 }
 
@@ -254,7 +282,7 @@ async fn write(visit: &Visit, change: Change) -> Result<(), Response<Body>> {
             visit.app.indexers().remember_ids().await;
             Ok(())
         }
-        Ok(Err(indexer_edit::Missing(id))) => Err(not_found(id)),
+        Ok(Err(indexer_edit::Missing(id))) => Err(not_found(visit, id)),
         Err(ConfigWriterError::Stopped) => Err(refuse(
             StatusCode::SERVICE_UNAVAILABLE,
             "The settings writer has stopped. Restart fusenet.".to_owned(),
@@ -286,56 +314,154 @@ fn checked(fields: &[(String, String)], name: &str) -> bool {
     !field(fields, name).is_empty()
 }
 
-async fn add(visit: &Visit, fields: &[(String, String)]) -> Response<Body> {
-    let preset = field(fields, "preset").trim();
-    let raw = if preset.is_empty() {
+/// A value of a form, or none when the form has none or it is empty.
+fn given<'a>(fields: &'a [(String, String)], name: &str) -> Option<&'a str> {
+    Some(field(fields, name).trim()).filter(|text| !text.is_empty())
+}
+
+/// An answer that goes in the result region of an add form (`add-preset` or `add-url`) and not
+/// in the list: htmx is told where to put it.
+fn into_form(mut answer: Response<Body>, form: &str) -> Response<Body> {
+    let headers = answer.headers_mut();
+    for (name, value) in [
+        ("hx-retarget", format!("#{form}-result")),
+        ("hx-reswap", "innerHTML".to_owned()),
+        ("x-fragment", "1".to_owned()),
+    ] {
+        if let Ok(value) = axum::http::HeaderValue::from_str(&value) {
+            headers.insert(name, value);
+        }
+    }
+    answer
+}
+
+/// A refusal of an add form: its sentence in the form's result region, with status 422.
+fn add_refused(visit: &Visit, form: &str, text: &str) -> Response<Body> {
+    if !visit.htmx {
+        return unprocessable(text);
+    }
+    let trial = Trial {
+        ok: false,
+        text: text.to_owned(),
+        anyway: false,
+    };
+    let mut answer = reply::html(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        view::trial(&visit.base, &trial),
+    );
+    answer = into_form(answer, form);
+    answer
+}
+
+/// The sentence for an indexer that did not answer a trial.
+fn trial_failed(failure: &Failure) -> String {
+    format!("Test failed: {}", failure.why.cause())
+}
+
+/// What an add form holds, checked: the indexer it describes, and its key.
+struct NewIndexer {
+    fields: Fields,
+    key: String,
+}
+
+/// Reads an add form. The error is a sentence for the person who filled it in.
+fn read_new(visit: &Visit, form: &str, fields: &[(String, String)]) -> Result<NewIndexer, String> {
+    let preset = form == "add-preset" || fields.iter().any(|(name, _)| name == "preset");
+    let refused = |text: &str| text.to_owned();
+    let named;
+    let raw = if preset {
+        let wanted = field(fields, "preset").trim();
+        if wanted.is_empty() {
+            return Err(refused(
+                "Choose an indexer from the list, or add one by its address.",
+            ));
+        }
+        let Some(found) = presets::find(wanted) else {
+            return Err(refused(
+                "That preset is not in the list. Pick one, or add the indexer by its address.",
+            ));
+        };
+        named = found;
+        Raw {
+            name: named.name,
+            url: named.url,
+            api_path: named.api_path,
+            priority: given(fields, "priority"),
+            query_limit: field(fields, "query_limit"),
+            grab_limit: field(fields, "grab_limit"),
+            limits_unit: given(fields, "limits_unit"),
+            allow_private: false,
+        }
+    } else {
         Raw {
             name: field(fields, "name"),
             url: field(fields, "url"),
             api_path: field(fields, "api_path"),
-            priority: None,
-            query_limit: "",
-            grab_limit: "",
-            limits_unit: None,
+            priority: given(fields, "priority"),
+            query_limit: field(fields, "query_limit"),
+            grab_limit: field(fields, "grab_limit"),
+            limits_unit: given(fields, "limits_unit"),
             allow_private: checked(fields, "allow_private"),
         }
-    } else {
-        let Some(found) = presets::find(preset) else {
-            return unprocessable(
-                "That preset is not in the list. Pick one, or add the indexer by its address.",
-            );
-        };
-        Raw {
-            name: found.name,
-            url: found.url,
-            api_path: found.api_path,
-            priority: None,
-            query_limit: "",
-            grab_limit: "",
-            limits_unit: None,
-            allow_private: false,
-        }
     };
-    let fields_ok = match Fields::from_form(&raw) {
-        Ok(fields) => fields,
-        Err(problem) => return unprocessable(problem),
-    };
+    let parsed = Fields::check(&raw).map_err(|(_, text)| refused(&text))?;
     let key = match typed_key(fields) {
         Ok(Some(key)) => key,
-        Ok(None) => return unprocessable("Type the indexer's API key. Its account page shows it."),
-        Err(problem) => return unprocessable(problem),
+        Ok(None) => {
+            return Err(refused(
+                "Type the indexer's API key. Its account page shows it.",
+            ));
+        }
+        Err(problem) => return Err(problem),
+    };
+    indexer_edit::clash(&visit.snap, None, &parsed, Some(&key)).map_err(|(_, text)| text)?;
+    Ok(NewIndexer {
+        fields: parsed,
+        key,
+    })
+}
+
+async fn add(visit: &Visit, fields: &[(String, String)]) -> Response<Body> {
+    let form = match field(fields, "form") {
+        "add-preset" => "add-preset",
+        "add-url" => "add-url",
+        _ if fields.iter().any(|(name, _)| name == "preset") => "add-preset",
+        _ => "add-url",
+    };
+    let new = match read_new(visit, form, fields) {
+        Ok(new) => new,
+        Err(text) => return add_refused(visit, form, &text),
     };
     visit.app.indexers().remember_ids().await;
     let Some(id) = visit.app.indexers().next_free_id() else {
-        return unprocessable(
+        return add_refused(
+            visit,
+            form,
             "All 999 indexer numbers have been used. Delete none: a number is never given twice.",
         );
     };
-    let name = raw.name.trim().to_owned();
+    let name = new.fields.name().to_owned();
+    let tried = checked(fields, "anyway") || !visit.htmx;
+    if !tried {
+        let Some(cfg) = new.fields.indexer(id, None) else {
+            return add_refused(visit, form, "The address is not one fusenet can use.");
+        };
+        if let Err(failure) = visit.app.indexers().probe(&cfg, &new.key).await {
+            let trial = Trial {
+                ok: false,
+                text: trial_failed(&failure),
+                anyway: true,
+            };
+            return into_form(
+                reply::html(StatusCode::OK, view::trial(&visit.base, &trial)),
+                form,
+            );
+        }
+    }
     let change = Change::Add {
         id,
-        key,
-        fields: fields_ok,
+        key: new.key,
+        fields: new.fields,
     };
     if let Err(refused) = write(visit, change).await {
         return refused;
@@ -343,29 +469,91 @@ async fn add(visit: &Visit, fields: &[(String, String)]) -> Response<Body> {
     if !visit.htmx {
         return reply::redirect(&visit.at("/indexers"));
     }
-    let notice = format!(
-        "Added {name} as indexer {}. It is tested as soon as the list shows it.",
-        id.get()
-    );
-    reply::html(
-        StatusCode::OK,
-        view::panel(&visit.base, &panel_after_write(visit, notice).await),
-    )
-}
-
-/// The list after a write, read from the settings the write made live.
-async fn panel_after_write(visit: &Visit, notice: String) -> Panel {
-    let fresh = visit.app.snapshot();
-    let visit = Visit {
-        snap: fresh,
+    let fresh = Visit {
+        snap: visit.app.snapshot(),
         ..visit.clone()
     };
-    panel(&visit, Some(notice)).await
+    let tested = if tried {
+        None
+    } else {
+        let indexers = fresh.app.indexers();
+        let outcome = indexers.test(&fresh.snap, id.get(), &who()).await;
+        let after = indexers
+            .overview(&fresh.snap)
+            .await
+            .into_iter()
+            .find(|o| o.id == id.get());
+        let mut tested = tested_of(outcome, after.as_ref());
+        tested.text = format!("Added. {}", tested.text);
+        Some(tested)
+    };
+    let mut list = panel(&fresh).await;
+    for row in &mut list.rows {
+        if row.id == id.get() {
+            row.fresh = true;
+            row.auto_test = tested.is_none();
+            row.tested.clone_from(&tested);
+        }
+    }
+    let answer = reply::html(StatusCode::OK, view::panel(&visit.base, &list));
+    if tested.is_none() {
+        with_notice(answer, Kind::Ok, &format!("Added {name}."))
+    } else {
+        answer
+    }
+}
+
+/// A refusal of the edit form of an indexer: the row again, with the form open, what was typed
+/// in it, and the sentence under the field at fault. A request that is no htmx is told in text.
+async fn edit_refused(
+    visit: &Visit,
+    id: IndexerId,
+    fields: &[(String, String)],
+    problem: (&'static str, String),
+) -> Response<Body> {
+    if !visit.htmx {
+        return unprocessable(problem.1);
+    }
+    let Some(mut row) = row_now(visit, id, None).await else {
+        return not_found(visit, id);
+    };
+    let typed = |name: &str| field(fields, name).trim().to_owned();
+    row.name = typed("name");
+    row.url = typed("url");
+    row.api_path = typed("api_path");
+    row.priority = typed("priority");
+    row.query_limit = typed("query_limit");
+    row.grab_limit = typed("grab_limit");
+    row.hourly = typed("limits_unit") == "hour";
+    row.allow_private = checked(fields, "allow_private");
+    row.open = true;
+    row.auto_test = false;
+    row.problem = Some(view::Problem {
+        field: problem.0,
+        text: problem.1,
+    });
+    let mut answer = reply::html(
+        StatusCode::UNPROCESSABLE_ENTITY,
+        view::row(&visit.base, &row),
+    );
+    if let Ok(value) = axum::http::HeaderValue::from_str("1") {
+        answer.headers_mut().insert("x-fragment", value);
+    }
+    answer
 }
 
 async fn save(visit: &Visit, id: IndexerId, fields: &[(String, String)]) -> Response<Body> {
     let Some(cfg) = visit.snap.settings.indexers.iter().find(|cfg| cfg.id == id) else {
-        return not_found(id);
+        let gone = not_found(visit, id);
+        return if visit.htmx {
+            with_notice(
+                gone,
+                Kind::Error,
+                "That indexer is not in the settings any more, so nothing was saved.",
+            )
+        } else {
+            gone
+        };
     };
     let raw = Raw {
         name: field(fields, "name"),
@@ -377,30 +565,41 @@ async fn save(visit: &Visit, id: IndexerId, fields: &[(String, String)]) -> Resp
         limits_unit: Some(field(fields, "limits_unit")),
         allow_private: checked(fields, "allow_private"),
     };
-    let parsed = match Fields::from_form(&raw) {
+    let parsed = match Fields::check(&raw) {
         Ok(parsed) => parsed,
-        Err(problem) => return unprocessable(problem),
+        Err(problem) => return edit_refused(visit, id, fields, problem).await,
     };
     let key = match typed_key(fields) {
         Ok(key) => key,
-        Err(problem) => return unprocessable(problem),
+        Err(problem) => return edit_refused(visit, id, fields, ("api_key", problem)).await,
     };
     if key.is_some() {
         match &cfg.api_key {
             Some(SecretSource::Env(name)) => {
-                return unprocessable(format!(
+                let text = format!(
                     "This indexer's key is read from the environment variable {name}. Change the variable, and restart fusenet."
-                ));
+                );
+                return edit_refused(visit, id, fields, ("api_key", text)).await;
             }
             Some(SecretSource::File(path)) => {
-                return unprocessable(format!(
+                let text = format!(
                     "This indexer's key is read from the file {}. Change what is in the file.",
                     path.display()
-                ));
+                );
+                return edit_refused(visit, id, fields, ("api_key", text)).await;
             }
             Some(SecretSource::Inline(_)) | None => {}
         }
     }
+    let kept = visit.snap.indexer(id.get()).and_then(|(_, stored)| stored);
+    let would_have = key.as_deref().or(kept);
+    if let Err(problem) = indexer_edit::clash(&visit.snap, Some(id), &parsed, would_have) {
+        return edit_refused(visit, id, fields, problem).await;
+    }
+    let reaches_differently = cfg.url.as_str() != parsed.url()
+        || cfg.api_path != parsed.api_path()
+        || cfg.allow_private != parsed.allow_private()
+        || key.is_some();
     let change = Change::Update {
         id,
         key,
@@ -413,7 +612,103 @@ async fn save(visit: &Visit, id: IndexerId, fields: &[(String, String)]) -> Resp
         snap: visit.app.snapshot(),
         ..visit.clone()
     };
-    answer_row(visit, row_now(&fresh, id, None).await, id)
+    let tested = if reaches_differently {
+        let indexers = fresh.app.indexers();
+        let outcome = indexers.test(&fresh.snap, id.get(), &who()).await;
+        let after = indexers
+            .overview(&fresh.snap)
+            .await
+            .into_iter()
+            .find(|o| o.id == id.get());
+        let mut tested = tested_of(outcome, after.as_ref());
+        tested.text = format!("Saved. {}", tested.text);
+        tested
+    } else {
+        Tested {
+            ok: true,
+            text: "Saved.".to_owned(),
+        }
+    };
+    answer_row(visit, row_now(&fresh, id, Some(tested)).await, id)
+}
+
+/// Tries what a form holds, for a new indexer or an edit of one, and says what it found in the
+/// form's result region. Nothing is written and no state of any indexer changes.
+async fn check(
+    visit: &Visit,
+    id: Option<IndexerId>,
+    fields: &[(String, String)],
+) -> Response<Body> {
+    let said = |ok: bool, text: String| {
+        reply::html(
+            StatusCode::OK,
+            view::trial(
+                &visit.base,
+                &Trial {
+                    ok,
+                    text,
+                    anyway: false,
+                },
+            ),
+        )
+    };
+    let (cfg, key) = match id {
+        Some(id) => {
+            let Some((stored, kept)) = visit.snap.indexer(id.get()) else {
+                return not_found(visit, id);
+            };
+            let raw = Raw {
+                name: given(fields, "name").unwrap_or(&stored.name),
+                url: field(fields, "url"),
+                api_path: field(fields, "api_path"),
+                priority: given(fields, "priority"),
+                query_limit: field(fields, "query_limit"),
+                grab_limit: field(fields, "grab_limit"),
+                limits_unit: given(fields, "limits_unit"),
+                allow_private: checked(fields, "allow_private"),
+            };
+            let parsed = match Fields::check(&raw) {
+                Ok(parsed) => parsed,
+                Err((_, text)) => return said(false, text),
+            };
+            let key = match typed_key(fields) {
+                Ok(typed) => typed.or_else(|| kept.map(str::to_owned)),
+                Err(text) => return said(false, text),
+            };
+            let Some(key) = key else {
+                return said(
+                    false,
+                    "This indexer has no key to try. Type one.".to_owned(),
+                );
+            };
+            let Some(cfg) = parsed.indexer(id, Some(stored)) else {
+                return said(false, "The address is not one fusenet can use.".to_owned());
+            };
+            (cfg, key)
+        }
+        None => {
+            let form = if fields.iter().any(|(name, _)| name == "preset") {
+                "add-preset"
+            } else {
+                "add-url"
+            };
+            let new = match read_new(visit, form, fields) {
+                Ok(new) => new,
+                Err(text) => return said(false, text),
+            };
+            let Some(first) = IndexerId::new(1) else {
+                return said(false, "The address is not one fusenet can use.".to_owned());
+            };
+            let Some(cfg) = new.fields.indexer(first, None) else {
+                return said(false, "The address is not one fusenet can use.".to_owned());
+            };
+            (cfg, new.key)
+        }
+    };
+    match visit.app.indexers().probe(&cfg, &key).await {
+        Ok(caps) => said(true, format!("The indexer answered. {}", offers(&caps))),
+        Err(failure) => said(false, trial_failed(&failure)),
+    }
 }
 
 async fn switch(visit: &Visit, id: IndexerId, on: bool) -> Response<Body> {
@@ -428,34 +723,35 @@ async fn switch(visit: &Visit, id: IndexerId, on: bool) -> Response<Body> {
 }
 
 async fn delete(visit: &Visit, id: IndexerId) -> Response<Body> {
+    let name = visit
+        .snap
+        .settings
+        .indexers
+        .iter()
+        .find(|cfg| cfg.id == id)
+        .map(|cfg| cfg.name.clone());
     if let Err(refused) = write(visit, Change::Delete(id)).await {
         return refused;
     }
     if visit.htmx {
-        reply::html(StatusCode::OK, String::new())
+        let answer = reply::html(StatusCode::OK, String::new());
+        match name {
+            Some(name) => with_notice(answer, Kind::Ok, &format!("Deleted {name}.")),
+            None => answer,
+        }
     } else {
         reply::redirect(&visit.at("/indexers"))
     }
 }
 
-async fn test(visit: &Visit, id: IndexerId) -> Response<Body> {
-    if !visit.snap.settings.indexers.iter().any(|cfg| cfg.id == id) {
-        return not_found(id);
-    }
-    let indexers = visit.app.indexers();
-    let outcome = indexers.test(&visit.snap, id.get(), &who()).await;
-    let after = indexers
-        .overview(&visit.snap)
-        .await
-        .into_iter()
-        .find(|o| o.id == id.get());
-    let tested = match outcome {
+/// What a test of an indexer found, in a sentence for its row.
+fn tested_of(outcome: Result<(), Failure>, after: Option<&Overview>) -> Tested {
+    match outcome {
         Ok(()) => Tested {
             ok: true,
             text: format!(
                 "The indexer answered. {}",
                 after
-                    .as_ref()
                     .and_then(|o| o.caps.as_ref())
                     .map_or_else(String::new, offers)
             ),
@@ -464,8 +760,85 @@ async fn test(visit: &Visit, id: IndexerId) -> Response<Body> {
             ok: false,
             text: format!("Test failed: {}", failure.why.cause()),
         },
-    };
+    }
+}
+
+async fn test(visit: &Visit, id: IndexerId) -> Response<Body> {
+    if !visit.snap.settings.indexers.iter().any(|cfg| cfg.id == id) {
+        return not_found(visit, id);
+    }
+    let indexers = visit.app.indexers();
+    let outcome = indexers.test(&visit.snap, id.get(), &who()).await;
+    let after = indexers
+        .overview(&visit.snap)
+        .await
+        .into_iter()
+        .find(|o| o.id == id.get());
+    let tested = tested_of(outcome, after.as_ref());
     answer_row(visit, row_now(visit, id, Some(tested)).await, id)
+}
+
+/// Tests every indexer that is on, all at once, and answers the list with what each found and
+/// a notice that counts them.
+async fn test_all(visit: &Visit) -> Response<Body> {
+    let indexers = visit.app.indexers();
+    let on: Vec<u16> = visit
+        .snap
+        .settings
+        .indexers
+        .iter()
+        .filter(|cfg| cfg.enabled)
+        .map(|cfg| cfg.id.get())
+        .collect();
+    let who = who();
+    let outcomes =
+        futures_util::future::join_all(on.iter().map(|id| indexers.test(&visit.snap, *id, &who)))
+            .await;
+    let working = outcomes.iter().filter(|outcome| outcome.is_ok()).count();
+    let failed = outcomes.len() - working;
+    let overviews = indexers.overview(&visit.snap).await;
+    let now = indexers.clock().now().secs();
+    let mut found: HashMap<u16, Tested> = HashMap::new();
+    for (id, outcome) in on.iter().zip(outcomes) {
+        let after = overviews.iter().find(|o| o.id == *id);
+        found.insert(*id, tested_of(outcome, after));
+    }
+    if !visit.htmx {
+        return reply::redirect(&visit.at("/indexers"));
+    }
+    let rows = visit
+        .snap
+        .settings
+        .indexers
+        .iter()
+        .map(|cfg| {
+            let overview = overviews.iter().find(|o| o.id == cfg.id.get());
+            let mut row = row_of(cfg, overview, found.remove(&cfg.id.get()), now);
+            row.auto_test = false;
+            row
+        })
+        .collect();
+    let panel = Panel {
+        rows,
+        presets: PRESETS.iter().map(|preset| preset.name).collect(),
+    };
+    let noun = if on.len() == 1 { "indexer" } else { "indexers" };
+    let counts = match (working, failed) {
+        (_, 0) => format!("{working} working"),
+        (0, _) => format!("{failed} failed"),
+        _ => format!("{working} working, {failed} failed"),
+    };
+    let text = if on.is_empty() {
+        "No indexer is turned on.".to_owned()
+    } else {
+        format!("Tested {} {noun}: {counts}.", on.len())
+    };
+    let kind = if failed == 0 { Kind::Ok } else { Kind::Error };
+    with_notice(
+        reply::html(StatusCode::OK, view::panel(&visit.base, &panel)),
+        kind,
+        &text,
+    )
 }
 
 #[cfg(test)]
@@ -484,6 +857,9 @@ mod tests {
         assert_eq!(parse("/indexers/7/disable"), Some(Action::Disable(id(7))));
         assert_eq!(parse("/indexers/999/delete"), Some(Action::Delete(id(999))));
         assert_eq!(parse("/indexers/1/test"), Some(Action::Test(id(1))));
+        assert_eq!(parse("/indexers/test-all"), Some(Action::TestAll));
+        assert_eq!(parse("/indexers/check"), Some(Action::Check(None)));
+        assert_eq!(parse("/indexers/4/check"), Some(Action::Check(Some(id(4)))));
     }
 
     #[test]

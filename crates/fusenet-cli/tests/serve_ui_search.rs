@@ -94,23 +94,36 @@ async fn the_page_has_its_form_and_asks_no_indexer_until_a_search_is_made() {
     let html = page(&fleet, &visit, "").await;
     assert!(html.contains("<h1>Search</h1>"), "{html}");
     assert!(html.contains("id=\"search-form\""));
-    for name in ["q", "type", "season", "ep", "cat", "indexer"] {
+    for name in ["q", "season", "ep", "cat", "indexer"] {
         assert!(
             html.contains(&format!("name=\"{name}\"")),
             "the form has no {name}"
         );
     }
-    for kind in ["search", "tv", "movie", "music"] {
+    assert!(!html.contains("name=\"type\""), "the category is the type");
+    for group in ["TV", "Movies", "Music", "Books", "XXX", "Other"] {
         assert!(
-            html.contains(&format!("<option value=\"{kind}\"")),
-            "{kind}"
+            html.contains(&format!("<optgroup label=\"{group}\"")),
+            "the category list has the group {group}"
         );
     }
-    for category in ["tv", "movies", "music"] {
+    for (value, label) in [
+        ("5000", "TV"),
+        ("5040", "TV/HD"),
+        ("2000", "Movies"),
+        ("3000", "Music"),
+    ] {
         assert!(
-            html.contains(&format!("<option value=\"{category}\"")),
-            "the category filter lists {category}"
+            html.contains(&format!("<option value=\"{value}\"")),
+            "{label}"
         );
+    }
+    assert!(
+        html.contains("Search all your indexers. Leave the box empty for the newest releases."),
+        "the empty page says one line: {html}"
+    );
+    for gone in ["grab-into", "category-note", "Put a grab in", "Sonarr"] {
+        assert!(!html.contains(gone), "{gone} is not in the form");
     }
     for id in 1..=3 {
         assert!(
@@ -118,14 +131,6 @@ async fn the_page_has_its_form_and_asks_no_indexer_until_a_search_is_made() {
             "indexer {id}"
         );
     }
-    assert!(
-        html.contains("id=\"grab-into\"") && html.contains("name=\"category\""),
-        "the category a grab goes in is picked beside the results"
-    );
-    assert!(
-        html.contains("category-note") && html.contains("Sonarr"),
-        "the page says that a grab into a category an app watches shows in the app's queue"
-    );
     assert!(results(&html).is_empty());
     for id in 1..=3 {
         assert!(
@@ -522,8 +527,38 @@ async fn a_release_that_cannot_be_had_says_why_adds_no_job_and_keeps_its_button(
         ..IndexerFaults::default()
     });
     let response = grab(&fleet, &visit, row.id, &[]).await;
-    assert_eq!(response.status, 409, "{}", response.text());
-    assert!(!response.text().trim().is_empty());
+    assert_eq!(response.status, 200, "{}", response.text());
+    let cell = response.text();
+    assert_eq!(
+        field(&cell, "refused"),
+        "Not grabbed: Fake 3 has removed this release.",
+        "{cell}"
+    );
+    assert!(
+        cell.contains("data-grab") && cell.contains(">Grab again<"),
+        "the cell offers the Grab again: {cell}"
+    );
+    assert!(
+        cell.contains("id=\"state-"),
+        "it is the row's state cell: {cell}"
+    );
+    let plain = fleet
+        .stack
+        .serve
+        .send(
+            &Req::post(&format!("/search/grab/{}", row.id))
+                .cookie(&visit.session)
+                .header("Origin", &format!("http://{}", fleet.stack.serve.addr))
+                .header("X-CSRF-Token", &visit.token)
+                .form(&[]),
+        )
+        .await;
+    assert_eq!(
+        plain.status,
+        409,
+        "a plain post is the API's answer: {}",
+        plain.text()
+    );
     assert_eq!(fleet.jobs(), 0);
 
     let unknown = grab(&fleet, &visit, 9_999_999, &[]).await;
@@ -764,7 +799,7 @@ async fn hostile_titles_and_comments_are_text_and_no_link_carries_an_indexer_key
     assert!(
         rows.iter()
             .filter(|row| row.indexer == "Fake 2")
-            .all(|row| !row.html.contains("details")),
+            .all(|row| !row.html.contains("result-info")),
         "a comments link that carried the key is dropped, not shown with the key hidden"
     );
 }
@@ -871,4 +906,621 @@ async fn paths_that_are_no_button_and_no_fragment_are_not_found() {
         unknown.status, 404,
         "a release that is not there has no state"
     );
+}
+
+/// The opening tag of the first element of `html` that has `needle` in it.
+fn tag_with<'a>(html: &'a str, needle: &str) -> &'a str {
+    let at = html
+        .find(needle)
+        .unwrap_or_else(|| panic!("no element with {needle}"));
+    let start = html[..=at].rfind('<').unwrap();
+    let rest = &html[start..];
+    &rest[..rest.find('>').unwrap()]
+}
+
+fn has_word(tag: &str, word: &str) -> bool {
+    tag.split_whitespace().any(|part| part == word)
+}
+
+#[tokio::test]
+async fn the_box_has_the_focus_before_a_search_and_the_button_says_what_it_is_doing() {
+    let (fleet, visit) = start("ui-search-focus").await;
+    let blank = page(&fleet, &visit, "").await;
+    assert!(
+        has_word(tag_with(&blank, "id=\"search-q\""), "autofocus"),
+        "a page with no search puts the cursor in the box"
+    );
+    let searched = page(&fleet, &visit, "q=Alpha").await;
+    assert!(
+        !has_word(tag_with(&searched, "id=\"search-q\""), "autofocus"),
+        "a page with a search leaves the focus alone"
+    );
+    for html in [&blank, &searched] {
+        assert!(
+            tag_with(
+                &html[html.find("id=\"search-form\"").unwrap()..],
+                "type=\"submit\""
+            )
+            .contains("data-busy=\"Searching…\""),
+            "the button says Searching… while the page waits for the indexers"
+        );
+        assert!(
+            tag_with(html, "id=\"search-form\"").contains("data-indexers=\"3\""),
+            "the form knows how many indexers it asks, for the line it shows"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_chip_of_a_grabbed_release_says_where_the_job_is_and_stays_so_when_it_is_done() {
+    let (fleet, visit) = start("ui-search-chip-in").await;
+    let html = page(&fleet, &visit, "type=search&q=Beta").await;
+    let rows = results(&html);
+    let row = rows[0].clone();
+    let response = grab(&fleet, &visit, row.id, &[("category", "movies")]).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let fragment = response.text();
+    assert_eq!(field(&fragment, "into"), "in movies", "{fragment}");
+    assert!(fragment.contains("class=\"chip chip--"), "{fragment}");
+    let started = Instant::now();
+    loop {
+        let fragment = state(&fleet, &visit, row.id).await;
+        assert_eq!(
+            field(&fragment, "into"),
+            "in movies",
+            "every state names the category: {fragment}"
+        );
+        if field(&fragment, "mark") == "Completed" {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(90));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let again = page(&fleet, &visit, "type=search&q=Beta").await;
+    let rows = results(&again);
+    let done = rows.iter().find(|r| r.title == row.title).unwrap();
+    assert_eq!(done.mark.as_deref(), Some("Completed"));
+    assert!(done.html.contains("in movies"), "{}", done.html);
+}
+
+/// The text of the element with `data-f="key"`, with its tags taken out and its entities undone.
+fn said(html: &str, key: &str) -> String {
+    let marker = format!("data-f=\"{key}\">");
+    let rest = html
+        .split(&marker)
+        .nth(1)
+        .unwrap_or_else(|| panic!("no {key} on the page: {html}"));
+    let inner = rest.split("</p>").next().unwrap();
+    let mut text = String::new();
+    let mut tag = false;
+    for c in inner.chars() {
+        match c {
+            '<' => tag = true,
+            '>' => tag = false,
+            c if !tag => text.push(c),
+            _ => {}
+        }
+    }
+    unescape(&text)
+}
+
+fn refused_key() -> IndexerFaults {
+    IndexerFaults {
+        error: Some(ErrorReply {
+            status: 200,
+            code: 100,
+            description: "Incorrect user credentials".to_owned(),
+        }),
+        ..IndexerFaults::default()
+    }
+}
+
+fn server_down() -> IndexerFaults {
+    IndexerFaults {
+        error: Some(ErrorReply {
+            status: 500,
+            code: 900,
+            description: "Internal error, the database is down".to_owned(),
+        }),
+        ..IndexerFaults::default()
+    }
+}
+
+#[tokio::test]
+async fn a_search_with_no_match_does_not_blame_the_indexers_that_failed_unless_all_did() {
+    let fleet = Fleet::start(
+        "ui-search-blame",
+        vec![
+            Spec::new(1, "Alpha", 1001),
+            Spec::new(2, "Beta", 1002),
+            Spec::new(3, "Gamma", 1003),
+            Spec::new(4, "Delta", 1004).faults(server_down()),
+            Spec::new(5, "Epsilon", 1005).faults(refused_key()),
+        ],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let html = page(&fleet, &visit, "type=search&q=zzzznotfound").await;
+    assert!(results(&html).is_empty());
+    let empty = said(&html, "empty");
+    assert!(
+        empty.starts_with("No releases found. Try other words, another type or another category."),
+        "three answered with nothing, so there is just nothing: {empty}"
+    );
+    assert!(
+        empty.contains("2 indexers could not be searched."),
+        "{empty}"
+    );
+    assert!(!empty.contains("did not answer"), "{empty}");
+    let head = said(&html, "failed-head");
+    assert_eq!(head, "2 of 5 indexers could not be searched:", "{html}");
+    let lines = notes(&html);
+    assert_eq!(
+        lines.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
+        ["4", "5"],
+        "{lines:?}"
+    );
+    assert!(
+        html.contains("href=\"/indexers#indexer-5\""),
+        "each line links to its indexer on the Indexers page: {html}"
+    );
+    assert_eq!(
+        html.matches("class=\"alert").count(),
+        1,
+        "one alert, not one a line"
+    );
+
+    let all = Fleet::start(
+        "ui-search-blame-all",
+        vec![
+            Spec::new(1, "Alpha", 1001).faults(refused_key()),
+            Spec::new(2, "Beta", 1002).faults(server_down()),
+        ],
+    )
+    .await;
+    set_password(&all.stack);
+    let visit = Visit::of(&all.stack).await;
+    let html = page(&all, &visit, "type=search&q=zzzznotfound").await;
+    assert!(
+        said(&html, "empty").contains("did not answer"),
+        "when every indexer failed the failures are the reason"
+    );
+    assert_eq!(
+        said(&html, "failed-head"),
+        "2 of 2 indexers could not be searched:"
+    );
+}
+
+#[tokio::test]
+async fn the_indexer_filter_says_which_indexers_are_off_paused_or_refused_and_a_search_of_one_that_is_off_says_so()
+ {
+    let fleet = Fleet::start(
+        "ui-search-filter-labels",
+        vec![
+            Spec::new(1, "Alpha", 1001),
+            Spec::new(2, "Beta", 1002).config("enabled = false"),
+            Spec::new(3, "Gamma", 1003).faults(server_down()),
+            Spec::new(4, "Delta", 1004).faults(refused_key()),
+        ],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    page(&fleet, &visit, "type=search&q=").await;
+    let html = page(&fleet, &visit, "").await;
+    let from = html.find("id=\"search-indexer\"").unwrap();
+    let select = &html[from..html[from..].find("</select>").unwrap() + from];
+    for (id, label) in [
+        (1, "Fake 1"),
+        (2, "Fake 2 (off)"),
+        (3, "Fake 3 (paused)"),
+        (4, "Fake 4 (key refused)"),
+    ] {
+        assert!(
+            select.contains(&format!("<option value=\"{id}\">{label}</option>")),
+            "{label}: {select}"
+        );
+    }
+
+    let html = page(&fleet, &visit, "type=search&q=Beta&indexer=2").await;
+    assert_eq!(
+        said(&html, "empty"),
+        "Fake 2 is turned off. Turn it on on the Indexers page."
+    );
+    assert!(html.contains("href=\"/indexers\""), "{html}");
+    assert_eq!(
+        fleet.searches(2).len(),
+        0,
+        "an indexer that is off was not asked"
+    );
+}
+
+#[tokio::test]
+async fn with_no_indexer_turned_on_the_page_says_so_and_the_form_is_off() {
+    let none = Fleet::start("ui-search-none", vec![]).await;
+    set_password(&none.stack);
+    let visit = Visit::of(&none.stack).await;
+    for query in ["", "type=search&q=Alpha"] {
+        let html = page(&none, &visit, query).await;
+        assert_eq!(
+            said(&html, "closed"),
+            "No indexer yet. Add an indexer",
+            "{html}"
+        );
+        assert!(html.contains("href=\"/indexers\""), "{html}");
+        assert!(
+            has_word(tag_with(&html, "class=\"search-set\""), "disabled"),
+            "the form cannot be used: {html}"
+        );
+        assert!(results(&html).is_empty());
+        assert!(!html.contains("Search every indexer at once"), "{html}");
+    }
+
+    let off = Fleet::start(
+        "ui-search-all-off",
+        vec![Spec::new(1, "Alpha", 1001).config("enabled = false")],
+    )
+    .await;
+    set_password(&off.stack);
+    let visit = Visit::of(&off.stack).await;
+    let html = page(&off, &visit, "type=search&q=Alpha").await;
+    assert_eq!(
+        said(&html, "closed"),
+        "Every indexer is turned off. Turn one on"
+    );
+    assert!(off.searches(1).is_empty());
+
+    let (fleet, visit) = start("ui-search-some").await;
+    let html = page(&fleet, &visit, "").await;
+    assert!(!html.contains("data-f=\"closed\""));
+    assert!(!has_word(
+        tag_with(&html, "class=\"search-set\""),
+        "disabled"
+    ));
+}
+
+#[tokio::test]
+async fn the_pager_says_where_you_are_and_what_the_next_page_holds_above_and_below_the_results() {
+    let fleet = Fleet::start(
+        "ui-search-pager",
+        vec![Spec::new(1, "Alpha", 1001).dates(60, NEWEST, 60)],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let first = page(&fleet, &visit, "type=search&q=").await;
+    assert_eq!(
+        first.matches("<nav class=\"pages").count(),
+        2,
+        "above and below"
+    );
+    assert_eq!(first.matches("class=\"page-next\"").count(), 2);
+    let top = &first[first.find("<nav class=\"pages").unwrap()..first.find("<table").unwrap()];
+    assert!(
+        top.contains("1 to 50 of 60 releases") && top.contains(">Next 10<"),
+        "the count sits between the links: {top}"
+    );
+    assert!(!top.contains("Previous"), "{top}");
+    assert!(
+        !first.contains(">Older<") && !first.contains(">Newer<"),
+        "{first}"
+    );
+
+    let next = attrs(&first, "href")
+        .into_iter()
+        .find(|href| href.contains("offset=50"))
+        .unwrap();
+    let second = fleet
+        .stack
+        .serve
+        .send(&visit.get(&unescape(&next)))
+        .await
+        .text();
+    let top = &second[second.find("<nav class=\"pages").unwrap()..second.find("<table").unwrap()];
+    assert!(
+        top.contains(">Previous 50<") && top.contains("51 to 60 of 60 releases"),
+        "{top}"
+    );
+    assert!(!top.contains("Next"), "{top}");
+    assert_eq!(second.matches("class=\"page-prev\"").count(), 2);
+}
+
+#[tokio::test]
+async fn each_row_links_to_its_details_and_the_page_can_be_filtered_by_title_words() {
+    let fleet = Fleet::start("ui-search-words", vec![Spec::new(1, "Alpha", 1001)]).await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let html = page(&fleet, &visit, "type=search&q=").await;
+    assert!(
+        html.contains(">Details ↗</a>") && !html.contains(">Page</a>"),
+        "{html}"
+    );
+    let input = tag_with(&html, "id=\"results-filter\"");
+    assert!(input.contains("type=\"search\""), "{input}");
+    assert!(
+        html.contains("Filter these results"),
+        "the box is named: {html}"
+    );
+    let blank = page(&fleet, &visit, "").await;
+    assert!(
+        !blank.contains("results-filter"),
+        "nothing to filter before a search"
+    );
+    let none = page(&fleet, &visit, "type=search&q=zzzznotfound").await;
+    assert!(!none.contains("results-filter"), "or with no result");
+}
+
+#[tokio::test]
+async fn a_row_that_has_a_job_offers_a_quiet_grab_again_once_it_is_completed() {
+    let (fleet, visit) = start("ui-search-regrab").await;
+    let html = page(&fleet, &visit, "type=search&q=Beta").await;
+    let row = results(&html)[0].clone();
+    let response = grab(&fleet, &visit, row.id, &[]).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert!(
+        !response.text().contains("Grab again"),
+        "no second grab while the job runs"
+    );
+    let started = Instant::now();
+    let fragment = loop {
+        let fragment = state(&fleet, &visit, row.id).await;
+        if field(&fragment, "mark") == "Completed" {
+            break fragment;
+        }
+        assert!(started.elapsed() < Duration::from_secs(90));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(
+        fragment.contains("data-regrab") && fragment.contains(">Grab again<"),
+        "{fragment}"
+    );
+    assert!(
+        !fragment.contains("data-grab"),
+        "it is not the grab of a release nobody has"
+    );
+    assert!(
+        fragment.contains("href=\"/history\""),
+        "the chip of a finished job links to History: {fragment}"
+    );
+}
+
+#[tokio::test]
+async fn the_form_is_one_row_with_the_box_the_category_the_indexer_and_the_button() {
+    let (fleet, visit) = start("ui-search-one-row").await;
+    let html = page(&fleet, &visit, "").await;
+    let form = &html[html.find("id=\"search-form\"").unwrap()..];
+    let form = &form[..form.find("</form>").unwrap()];
+    let at: Vec<usize> = [
+        "name=\"q\"",
+        "name=\"cat\"",
+        "name=\"indexer\"",
+        "type=\"submit\"",
+    ]
+    .iter()
+    .map(|part| form.find(part).unwrap_or_else(|| panic!("{part}")))
+    .collect();
+    assert!(at.windows(2).all(|pair| pair[0] < pair[1]), "{at:?}");
+    assert!(
+        form.contains("<option value=\"\" selected>Anything</option>"),
+        "{form}"
+    );
+    for gone in ["name=\"type\"", "Put a grab in", "hint"] {
+        assert!(!form.contains(gone), "{gone}: {form}");
+    }
+}
+
+#[tokio::test]
+async fn the_category_is_the_type_of_the_search_and_an_old_link_with_a_type_still_asks_the_same() {
+    let mut caps = full_caps();
+    caps.searching.music.available = true;
+    let fleet = Fleet::start(
+        "ui-search-category-type",
+        vec![Spec::new(1, "Alpha", 1001).caps(caps)],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let last = |word: &str| {
+        let seen = fleet.searches(1);
+        seen.iter()
+            .rev()
+            .find(|seen| seen.param("q").as_deref() == Some(word))
+            .cloned()
+            .unwrap_or_else(|| panic!("no search for {word}: {seen:?}"))
+    };
+    for (query, function, cat) in [
+        ("cat=5000&q=tvword", "tvsearch", Some("5000")),
+        ("cat=5040&q=hdword", "tvsearch", Some("5040")),
+        ("cat=2000&q=filmword", "search", Some("2000")),
+        ("cat=3000&q=songword", "search", Some("3000")),
+        ("cat=7020&q=bookword", "search", Some("7020")),
+        ("q=anyword", "search", None),
+        ("type=tv&q=oldtv", "tvsearch", Some("5000")),
+        ("type=movie&q=oldfilm", "search", Some("2000")),
+        ("type=search&q=oldany", "search", None),
+        ("type=search&cat=movies&q=oldname", "search", Some("2000")),
+    ] {
+        page(&fleet, &visit, query).await;
+        let word = query.split("q=").nth(1).unwrap();
+        let seen = last(word);
+        assert_eq!(seen.param("t").as_deref(), Some(function), "{query}");
+        assert_eq!(seen.param("cat").as_deref(), cat, "{query}");
+    }
+    let html = page(&fleet, &visit, "cat=5040&q=x").await;
+    assert!(html.contains("<option value=\"5040\" selected"), "{html}");
+    let html = page(&fleet, &visit, "type=tv&q=x").await;
+    assert!(
+        html.contains("<option value=\"5000\" selected"),
+        "an old link's type shows as its category: {html}"
+    );
+}
+
+#[tokio::test]
+async fn season_and_episode_are_read_from_the_text_when_the_fields_are_empty_and_the_page_says_so()
+{
+    let (fleet, visit) = start("ui-search-sxe").await;
+    let html = page(&fleet, &visit, "q=Alpha+S01E02").await;
+    let rows = results(&html);
+    assert_eq!(rows.len(), 1, "only S01E02: {:?}", titles(&rows));
+    assert!(rows[0].title.contains("S01E02"));
+    let seen = fleet.searches(1).last().cloned().unwrap();
+    assert_eq!(seen.param("t").as_deref(), Some("tvsearch"));
+    assert_eq!(
+        seen.param("q").as_deref(),
+        Some("Alpha"),
+        "the words, with S01E02 taken out"
+    );
+    assert_eq!(seen.param("season").as_deref(), Some("1"));
+    assert_eq!(seen.param("ep").as_deref(), Some("2"));
+    assert_eq!(
+        said(&html, "read"),
+        "Read S01E02 from the text: searching TV, season 1, episode 2."
+    );
+    assert!(
+        html.contains("value=\"Alpha S01E02\""),
+        "the box keeps what was typed"
+    );
+    assert!(
+        html.contains("<option value=\"5000\" selected"),
+        "the form shows TV: {html}"
+    );
+    assert!(
+        html.contains("id=\"search-season\" type=\"text\" name=\"season\" value=\"1\""),
+        "{html}"
+    );
+    assert!(html.contains("name=\"ep\" value=\"2\""), "{html}");
+
+    let html = page(&fleet, &visit, "q=alpha+s01").await;
+    assert_eq!(results(&html).len(), 5, "a whole season is every episode");
+    assert_eq!(
+        said(&html, "read"),
+        "Read S01 from the text: searching TV, season 1."
+    );
+
+    // Fields that are filled win, and a category that is not TV reads nothing.
+    let html = page(&fleet, &visit, "q=Alpha+S01E02&season=1&ep=4").await;
+    assert!(!html.contains("data-f=\"read\""), "{html}");
+    let seen = fleet.searches(1).last().cloned().unwrap();
+    assert_eq!(seen.param("q").as_deref(), Some("Alpha S01E02"));
+    assert_eq!(seen.param("ep").as_deref(), Some("4"));
+    let html = page(&fleet, &visit, "q=Alpha+S01E02&cat=2000").await;
+    assert!(!html.contains("data-f=\"read\""), "{html}");
+    let seen = fleet.searches(1).last().cloned().unwrap();
+    assert_eq!(seen.param("q").as_deref(), Some("Alpha S01E02"));
+    assert_eq!(seen.param("season"), None);
+    // Not an episode: a word that happens to look like one.
+    let html = page(&fleet, &visit, "q=Alpha+S01E02E03x").await;
+    assert!(!html.contains("data-f=\"read\""), "{html}");
+}
+
+#[tokio::test]
+async fn a_season_with_the_category_anything_is_a_tv_search_and_with_another_category_is_ignored() {
+    let (fleet, visit) = start("ui-search-season-cat").await;
+    let html = page(&fleet, &visit, "q=Alpha&season=1&ep=2").await;
+    assert_eq!(results(&html).len(), 1);
+    assert!(html.contains("<option value=\"5000\" selected"), "{html}");
+    let html = page(&fleet, &visit, "q=Alpha&season=1&ep=2&cat=2000").await;
+    let seen = fleet.searches(1).last().cloned().unwrap();
+    assert_eq!(seen.param("season"), None, "{html}");
+    assert!(
+        !html.contains("data-f=\"problem\""),
+        "nothing is refused: {html}"
+    );
+    let html = page(&fleet, &visit, "q=Alpha&season=one").await;
+    assert!(said(&html, "problem").contains("Season"), "{html}");
+}
+
+#[tokio::test]
+async fn each_row_has_a_grab_into_menu_of_every_category_and_a_grab_there_says_where_it_went() {
+    let (fleet, visit) = start("ui-search-grab-into").await;
+    let html = page(&fleet, &visit, "type=search&q=Beta").await;
+    assert!(
+        !html.contains("id=\"grab-into\""),
+        "no select beside the results"
+    );
+    let rows = results(&html);
+    let row = rows[0].clone();
+    let menu = row
+        .html
+        .split("<details class=\"menu grab-menu\"")
+        .nth(1)
+        .expect("a menu");
+    let menu = &menu[..menu.find("</details>").unwrap()];
+    assert!(
+        menu.contains(&format!(
+            "aria-label=\"Grab {} into another category\"",
+            row.title
+        )),
+        "{menu}"
+    );
+    let items: Vec<String> = attrs(menu, "hx-post")
+        .iter()
+        .map(|url| unescape(url))
+        .collect();
+    let names = ["tv", "movies", "music", "Default"];
+    for name in names {
+        let wanted = if name == "Default" { "*" } else { name };
+        assert!(
+            items
+                .iter()
+                .any(|url| url.ends_with(&format!("category={wanted}"))),
+            "{wanted}: {items:?}"
+        );
+        assert!(menu.contains(&format!(">{name}</button>")), "{menu}");
+    }
+    assert!(
+        items
+            .iter()
+            .all(|url| url.contains(&format!("/search/grab/{}", row.id))),
+        "{items:?}"
+    );
+
+    let into = items
+        .iter()
+        .find(|url| url.ends_with("category=movies"))
+        .unwrap();
+    let response = fleet
+        .stack
+        .serve
+        .send(&visit.htmx(&fleet.stack, into).form(&[]))
+        .await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let fragment = response.text();
+    assert_eq!(field(&fragment, "into"), "in movies", "{fragment}");
+    assert!(
+        fragment.contains(&format!("id=\"lands-{}\"", row.id)) && fragment.contains("hx-swap-oob"),
+        "the row's Goes in is swapped with it: {fragment}"
+    );
+    assert_eq!(field(&fragment, "lands"), "movies");
+    let jobs = fleet.jobs_named(&row.title);
+    assert_eq!(job_columns(&fleet, &jobs[0]).0, "movies");
+    assert!(
+        row.html.contains(&format!("id=\"lands-{}\"", row.id)),
+        "the page's cell can be swapped"
+    );
+}
+
+#[tokio::test]
+async fn a_grab_over_the_limit_says_whose_limit_and_when_it_resets_in_the_row() {
+    let fleet = Fleet::start(
+        "ui-search-grab-limit",
+        vec![Spec::new(1, "Alpha", 1001).config("grab_limit = 1")],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let html = page(&fleet, &visit, "type=search&q=Alpha").await;
+    let rows = results(&html);
+    assert_eq!(grab(&fleet, &visit, rows[0].id, &[]).await.status, 200);
+    let response = grab(&fleet, &visit, rows[1].id, &[]).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let said = field(&response.text(), "refused");
+    assert!(
+        said.starts_with(
+            "Not grabbed: Fake 1: your limit of 1 grab a day is used up. It resets in "
+        ),
+        "{said}"
+    );
+    assert_eq!(fleet.jobs(), 1);
 }

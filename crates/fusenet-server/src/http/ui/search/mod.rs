@@ -30,12 +30,12 @@ mod order;
 mod sources;
 mod view;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
 use fusenet_config::Settings;
-use fusenet_newznab::category_name;
+use fusenet_newznab::{STANDARD_CATEGORIES, category_name};
 
 use super::queue::model::QueueState;
 use super::{Chrome, Visit, fmt};
@@ -44,12 +44,17 @@ use crate::domain::GrabOrigin;
 use crate::http::reply;
 use crate::indexers::Who;
 use crate::indexers::aggregate::{Entry, Post, Scope, Search};
-use crate::release::{self, GrabError};
+use crate::indexers::classify::Why;
+use crate::indexers::health::Hold;
+use crate::release::{self, GrabError, Refused, Source};
 use crate::store::{ReleaseMark, ReleaseRow, Standing};
-use form::{Asked, Kind, PAGE_SIZE, Typed};
+use form::{Asked, PAGE_SIZE, Typed};
 use order::{Column, WINDOW};
 use sources::{MAX_COPIES, Sources};
-use view::{Choice, CopyRow, FormView, Found, Head, Mark, Note, Outcome, ResultRow};
+use view::{
+    CategoryGroup, CategoryOption, Choice, CopyRow, Failed, FormView, Found, Head, Into, Mark,
+    Note, Outcome, ResultRow, Sentence,
+};
 
 /// What the Search page's buttons and fragments ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,11 +103,16 @@ fn refuse(status: StatusCode, text: String) -> Response<Body> {
 /// The Search page.
 pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     let settings = &visit.snap.settings;
+    let closed = closed(settings);
     let (typed, outcome) = match form::read(&visit.params, settings) {
         form::Visit::Blank => (Typed::default(), Outcome::Blank),
         form::Visit::Wrong(typed, problem) => (typed, Outcome::Problem(problem)),
         form::Visit::Search(asked) => {
-            let found = search(visit, &asked).await;
+            let found = if closed.is_some() {
+                Outcome::Blank
+            } else {
+                Outcome::Found(Box::new(search(visit, &asked).await))
+            };
             (
                 Typed {
                     kind: Some(asked.kind),
@@ -112,22 +122,140 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
                     category: asked.category,
                     indexer: asked.indexer.map(|id| id.to_string()).unwrap_or_default(),
                     order: asked.order,
+                    read: asked.read,
                 },
-                Outcome::Found(found),
+                found,
             )
         }
     };
-    let form = form_view(settings, typed);
-    let grab_into = grab_into(settings);
+    let known = known(visit).await;
+    let into = into_choices(settings);
+    let form = form_view(
+        settings,
+        typed,
+        matches!(outcome, Outcome::Blank) && closed.is_none(),
+        &known,
+        closed,
+    );
     reply::html(
         StatusCode::OK,
         crate::http::pages::render(&view::Page {
             chrome,
             form: &form,
-            grab_into: &grab_into,
+            into: &into,
             outcome: &outcome,
         }),
     )
+}
+
+/// Why a search cannot be made at all: no indexer is turned on.
+fn closed(settings: &Settings) -> Option<Sentence> {
+    if settings.indexers.iter().any(|indexer| indexer.enabled) {
+        None
+    } else if settings.indexers.is_empty() {
+        Some(Sentence::linked("No indexer yet. ", "Add an indexer", ""))
+    } else {
+        Some(Sentence::linked(
+            "Every indexer is turned off. ",
+            "Turn one on",
+            "",
+        ))
+    }
+}
+
+/// What the indexers are known to be: which are held and why, and the categories their caps list.
+struct Known {
+    holds: HashMap<u16, Hold>,
+    /// Every category some indexer lists, by number: the name, where it is not a standard one.
+    categories: BTreeMap<u32, String>,
+}
+
+async fn known(visit: &Visit) -> Known {
+    let mut known = Known {
+        holds: HashMap::new(),
+        categories: BTreeMap::new(),
+    };
+    for overview in visit.app.indexers().overview(&visit.snap).await {
+        if let Some(hold) = overview.hold {
+            known.holds.insert(overview.id, hold);
+        }
+        let Some(caps) = &overview.caps else {
+            continue;
+        };
+        for category in &caps.categories {
+            known
+                .categories
+                .entry(category.id)
+                .or_insert_with(|| category.name.clone());
+            for sub in &category.subcategories {
+                known
+                    .categories
+                    .entry(sub.id)
+                    .or_insert_with(|| sub.name.clone());
+            }
+        }
+    }
+    known
+}
+
+/// The groups of the category list, in the order a person looks for them. What a group offers
+/// is what the indexers' caps list when they are known, else the standard tree.
+fn category_groups(chosen: &str, known: &Known) -> Vec<CategoryGroup> {
+    const GROUPS: [(&str, &[u32]); 6] = [
+        ("TV", &[5000]),
+        ("Movies", &[2000]),
+        ("Music", &[3000]),
+        ("Books", &[7000]),
+        ("XXX", &[6000]),
+        ("Other", &[8000, 1000, 4000, 0]),
+    ];
+    let name = |id: u32| -> String {
+        let text = category_name(id).map_or_else(
+            || {
+                known
+                    .categories
+                    .get(&id)
+                    .cloned()
+                    .unwrap_or_else(|| id.to_string())
+            },
+            str::to_owned,
+        );
+        match text.strip_prefix("Audio") {
+            Some(rest) => format!("Music{rest}"),
+            None => text,
+        }
+    };
+    GROUPS
+        .iter()
+        .map(|(label, parents)| {
+            let mut options = Vec::new();
+            for parent in *parents {
+                let subs: Vec<u32> = STANDARD_CATEGORIES
+                    .iter()
+                    .find(|top| top.id == *parent)
+                    .map(|top| top.subcategories.iter().map(|sub| sub.id).collect())
+                    .unwrap_or_default();
+                let listed =
+                    |id: &u32| known.categories.is_empty() || known.categories.contains_key(id);
+                if *parent != 0 {
+                    options.push(*parent);
+                }
+                options.extend(subs.into_iter().filter(listed));
+            }
+            CategoryGroup {
+                label,
+                options: options
+                    .into_iter()
+                    .map(|id| CategoryOption {
+                        value: id.to_string(),
+                        label: name(id),
+                        selected: id.to_string() == chosen,
+                        tv: id / 1000 == 5,
+                    })
+                    .collect(),
+            }
+        })
+        .collect()
 }
 
 fn choice(value: &str, label: &str, selected: bool) -> Choice {
@@ -138,36 +266,37 @@ fn choice(value: &str, label: &str, selected: bool) -> Choice {
     }
 }
 
-fn form_view(settings: &Settings, typed: Typed) -> FormView {
-    let kind = typed.kind.unwrap_or(Kind::Any);
-    let mut categories = vec![choice("", "Any category", typed.category.is_empty())];
-    categories.extend(
-        settings
-            .categories
+fn form_view(
+    settings: &Settings,
+    typed: Typed,
+    autofocus: bool,
+    known: &Known,
+    closed: Option<Sentence>,
+) -> FormView {
+    let typed_category_empty = typed.category.is_empty();
+    let groups = category_groups(&typed.category, known);
+    let named = (!typed.category.is_empty()
+        && form::number(&typed.category).is_none()
+        && !groups
             .iter()
-            .filter(|category| !category.newznab.is_empty())
-            .map(|category| {
-                choice(
-                    &category.name,
-                    &category.name,
-                    category.name == typed.category,
-                )
-            }),
-    );
+            .any(|group| group.options.iter().any(|option| option.selected)))
+    .then(|| CategoryOption {
+        value: typed.category.clone(),
+        label: typed.category.clone(),
+        selected: true,
+        tv: false,
+    });
     let mut indexers = vec![choice("", "Every indexer", typed.indexer.is_empty())];
     indexers.extend(settings.indexers.iter().map(|indexer| {
         let id = indexer.id.get().to_string();
-        let label = if indexer.enabled {
-            indexer.name.clone()
-        } else {
-            format!("{} (off)", indexer.name)
+        let label = match (indexer.enabled, known.holds.get(&indexer.id.get())) {
+            (false, _) => format!("{} (off)", indexer.name),
+            (true, Some(Hold::Auth)) => format!("{} (key refused)", indexer.name),
+            (true, Some(_)) => format!("{} (paused)", indexer.name),
+            (true, None) => indexer.name.clone(),
         };
         let selected = id == typed.indexer;
-        Choice {
-            value: id,
-            label,
-            selected,
-        }
+        choice(&id, &label, selected)
     }));
     let (sort, order) = if typed.order.is_default() {
         (String::new(), String::new())
@@ -177,34 +306,68 @@ fn form_view(settings: &Settings, typed: Typed) -> FormView {
             typed.order.dir.value().to_owned(),
         )
     };
+    let set = filters_set(&typed, &groups, settings);
     FormView {
+        set,
+        read: typed.read,
         text: typed.text,
         sort,
         order,
         season: typed.season,
         episode: typed.episode,
-        kinds: Kind::ALL
-            .iter()
-            .map(|one| choice(one.value(), one.label(), *one == kind))
-            .collect(),
-        categories,
+        anything: typed_category_empty,
+        groups,
+        named,
         indexers,
+        closed,
+        autofocus,
+        asks: enabled(settings),
     }
 }
 
-/// The choices of the category a grab goes in: the release's own, which is the default, then
-/// each category, `*` last as the default category.
-fn grab_into(settings: &Settings) -> Vec<Choice> {
-    let mut choices = vec![choice("", "The release's own category", true)];
-    choices.extend(
-        settings
-            .categories
-            .iter()
-            .filter(|category| category.name != "*")
-            .map(|category| choice(&category.name, &category.name, false)),
-    );
-    choices.push(choice("*", "Default", false));
-    choices
+/// What is picked besides the words, as the summary of the filters says it: `TV · S1E3`.
+fn filters_set(typed: &Typed, groups: &[CategoryGroup], settings: &Settings) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(chosen) = groups
+        .iter()
+        .flat_map(|group| &group.options)
+        .find(|option| option.selected)
+    {
+        parts.push(chosen.label.clone());
+    } else if !typed.category.is_empty() {
+        parts.push(typed.category.clone());
+    }
+    match (typed.season.is_empty(), typed.episode.is_empty()) {
+        (false, false) => parts.push(format!("S{}E{}", typed.season, typed.episode)),
+        (false, true) => parts.push(format!("S{}", typed.season)),
+        _ => {}
+    }
+    if let Some(indexer) = settings
+        .indexers
+        .iter()
+        .find(|indexer| indexer.id.get().to_string() == typed.indexer)
+    {
+        parts.push(indexer.name.clone());
+    }
+    parts.join(" · ")
+}
+
+/// Where a row's menu offers to put a grab: each category, and the default last.
+fn into_choices(settings: &Settings) -> Vec<Into> {
+    let query = |name: &str| serde_urlencoded::to_string([("category", name)]).unwrap_or_default();
+    settings
+        .categories
+        .iter()
+        .filter(|category| category.name != "*")
+        .map(|category| Into {
+            label: category.name.clone(),
+            query: query(&category.name),
+        })
+        .chain(std::iter::once(Into {
+            label: fmt::category_label("*").to_owned(),
+            query: query("*"),
+        }))
+        .collect()
 }
 
 /// The search of one page: the aggregate's answer, each failure by name, and each release with
@@ -228,14 +391,23 @@ async fn search(visit: &Visit, asked: &Asked) -> Found {
     } else {
         indexers.search_newest(search, WINDOW).await
     };
-    let notes = searched
+    let asked_of = asked.indexer.map_or_else(|| enabled(settings), |_| 1);
+    let broken: Vec<_> = searched
         .failed
         .iter()
-        .map(|(id, failure)| Note {
-            indexer: *id,
-            text: failure_text(settings, *id, failure),
-        })
+        .filter(|(_, failure)| failure.why != Why::Off)
         .collect();
+    let failed = (!broken.is_empty()).then(|| Failed {
+        head: failed_head(broken.len(), asked_of),
+        notes: broken
+            .iter()
+            .map(|(id, failure)| Note {
+                indexer: *id,
+                text: failure_text(settings, *id, failure),
+                fix: fix_of(&failure.why),
+            })
+            .collect(),
+    });
     let (posts, total, complete) = match searched.found {
         Ok(found) => (found.posts, found.total, found.complete),
         Err(_) => (Vec::new(), 0, true),
@@ -259,21 +431,17 @@ async fn search(visit: &Visit, asked: &Asked) -> Found {
     let rows = rows_of(visit, page, now).await;
     let shown = u32::try_from(rows.len()).unwrap_or(u32::MAX);
     let next_at = from.saturating_add(shown);
-    let grabs_note = if rows.iter().any(|row| !row.sources.is_empty()) {
-        "Grabs is what each indexer reports. A release that several indexers list shows the sum of its sources.".to_owned()
-    } else {
-        String::new()
-    };
     Found {
         count: count_text(from, shown, total),
-        empty: empty_text(settings, asked, !searched.failed.is_empty()),
+        empty: empty_text(settings, asked, broken.len(), asked_of),
         prev: (from > 0).then(|| asked.query(from.saturating_sub(PAGE_SIZE))),
         next: (shown == PAGE_SIZE && next_at < total).then(|| asked.query(next_at)),
+        prev_label: format!("Previous {}", from.min(PAGE_SIZE)),
+        next_label: format!("Next {}", total.saturating_sub(next_at).min(PAGE_SIZE)),
         heads: heads(asked),
         sort_note,
-        grabs_note,
         rows,
-        notes,
+        failed,
     }
 }
 
@@ -328,18 +496,64 @@ fn count_text(from: u32, shown: u32, total: u32) -> String {
     }
 }
 
-/// What an empty result says, so that it points at what to do.
-fn empty_text(settings: &Settings, asked: &Asked, failed: bool) -> String {
-    if !settings.indexers.iter().any(|indexer| indexer.enabled) {
-        return "No indexer is switched on. Add one on the Indexers page.".to_owned();
+/// How many indexers are turned on.
+fn enabled(settings: &Settings) -> usize {
+    settings
+        .indexers
+        .iter()
+        .filter(|indexer| indexer.enabled)
+        .count()
+}
+
+/// `2 of 5 indexers could not be searched:`
+fn failed_head(failed: usize, asked: usize) -> String {
+    let noun = if asked == 1 { "indexer" } else { "indexers" };
+    format!("{failed} of {asked} {noun} could not be searched:")
+}
+
+/// The words of the link from a failed indexer's line to its row on the Indexers page.
+fn fix_of(why: &Why) -> &'static str {
+    match why {
+        Why::KeyRefused { .. } => "Fix the key",
+        Why::Off => "Turn it on",
+        Why::Backoff { .. } | Why::Failed(_) => "Test now",
+        Why::IndexerLimit { .. } | Why::Reported { .. } | Why::Own { .. } => "See its limits",
     }
-    if failed {
-        return "No release to list: the indexers named above did not answer.".to_owned();
+}
+
+/// What an empty result says, so that it points at what to do. The indexers that failed are the
+/// reason only when every indexer that was asked failed.
+fn empty_text(settings: &Settings, asked: &Asked, failed: usize, asked_of: usize) -> Sentence {
+    if let Some(indexer) = asked
+        .indexer
+        .and_then(|id| settings.indexers.iter().find(|i| i.id.get() == id))
+        .filter(|indexer| !indexer.enabled)
+    {
+        return Sentence::linked(
+            &format!("{} is turned off. Turn it on on the ", indexer.name),
+            "Indexers page",
+            ".",
+        );
+    }
+    if failed > 0 && failed >= asked_of {
+        return Sentence::plain(
+            "No release to list: the indexers named above did not answer.".to_owned(),
+        );
     }
     if asked.offset > 0 {
-        return "There are no more releases.".to_owned();
+        return Sentence::plain("There are no more releases.".to_owned());
     }
-    "No releases found. Try other words, another type or another category.".to_owned()
+    let mut text =
+        "No releases found. Try other words, another type or another category.".to_owned();
+    if failed > 0 {
+        let noun = if failed == 1 {
+            "1 indexer"
+        } else {
+            &format!("{failed} indexers")
+        };
+        text.push_str(&format!(" {noun} could not be searched."));
+    }
+    Sentence::plain(text)
 }
 
 /// What an indexer's failure says: its name, why it gave nothing, and for how long when it is
@@ -514,7 +728,7 @@ fn category_text(number: u32) -> String {
 
 /// The name of the category a grab of a release with this Newznab number lands in.
 fn lands_in(settings: &Settings, number: Option<u32>) -> String {
-    grab_category(settings, number).map_or_else(|| "Default".to_owned(), str::to_owned)
+    fmt::category_label(grab_category(settings, number).unwrap_or("*")).to_owned()
 }
 
 /// `5m`, `3h`, `12d`, `4mo`, `3y`: how long ago, in the coarsest unit that is not zero.
@@ -566,6 +780,7 @@ fn mark_of(
             None => Mark::open("Queued", "wait", String::new()),
         },
     };
+    let mark = mark.job(found.job.as_str(), &found.category);
     if several && found.linked {
         mark.via(&indexer_name(settings, found.indexer))
     } else {
@@ -603,8 +818,10 @@ async fn state_of(visit: &Visit, sources: &Sources) -> Result<String, Response<B
     Ok(view::state(
         &visit.base,
         row.id,
+        &row.title,
         &sources.others_text(),
         &mark,
+        &into_choices(&visit.snap.settings),
     ))
 }
 
@@ -634,6 +851,11 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
         Err(text) => return refuse(StatusCode::BAD_REQUEST, text),
     };
     let chosen = crate::http::ctx::field(fields, "category").trim();
+    let chosen = if chosen.is_empty() {
+        visit.params.get("category").map_or("", str::trim)
+    } else {
+        chosen
+    };
     let settings = &visit.snap.settings;
     let category = (!chosen.is_empty()).then_some(chosen);
     if let Some(name) = category
@@ -676,6 +898,20 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
         },
         Ok(_) => reply::redirect(&visit.at("/queue")),
         Err(GrabError::Unknown) => unknown(),
+        Err(GrabError::Failed(refused)) if visit.htmx => {
+            let mark = refusal_mark(&refused);
+            reply::html(
+                StatusCode::OK,
+                view::state(
+                    &visit.base,
+                    sources.best,
+                    copies.first().map_or("", |row| row.title.as_str()),
+                    &sources.others_text(),
+                    &mark,
+                    &into_choices(settings),
+                ),
+            )
+        }
         Err(GrabError::Failed(refused)) => refuse(StatusCode::CONFLICT, refused.to_string()),
         Err(GrabError::Store(error)) => {
             tracing::warn!(%error, "a grab from the Search page could not be stored");
@@ -684,6 +920,35 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
                 "fusenet could not keep the job.".to_owned(),
             )
         }
+    }
+}
+
+/// What a source that could not be had says, in a line: `Fake 3 has removed this release.` An
+/// indexer's own words begin with "The indexer", which here is its name.
+fn refusal_line(source: &Source) -> String {
+    match &source.failure.why {
+        Why::Failed(text) => match text.strip_prefix("The indexer ") {
+            Some(rest) => format!("{} {rest}", source.indexer),
+            None => source.failure.why.sentence(&source.indexer),
+        },
+        why => why.sentence(&source.indexer),
+    }
+}
+
+/// The row after a grab that was refused: what each source said, with a Grab again.
+fn refusal_mark(refused: &Refused) -> Mark {
+    match refused {
+        Refused::NotAdded(text) => Mark::refused(format!("Not grabbed: {text}"), Vec::new()),
+        Refused::Sources(sources) => match sources.as_slice() {
+            [one] => Mark::refused(format!("Not grabbed: {}", refusal_line(one)), Vec::new()),
+            many => Mark::refused(
+                format!(
+                    "Not grabbed. None of its {} sources could be had:",
+                    many.len()
+                ),
+                many.iter().map(refusal_line).collect(),
+            ),
+        },
     }
 }
 
@@ -841,6 +1106,7 @@ mod tests {
             standing,
             linked,
             indexer: 1,
+            category: "tv".to_owned(),
         }
     }
 

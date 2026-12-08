@@ -8,9 +8,12 @@
 //! what the page tells the person who typed it.
 
 use fusenet_config::toml_edit::{DocumentMut, Item, Table, Value, value};
-use fusenet_config::{HttpUrl, IndexerId, LimitsUnit};
+use std::time::Duration;
+
+use fusenet_config::{DownloadMode, HttpUrl, Indexer, IndexerId, LimitsUnit};
 
 use crate::config_edit::{put, tables};
+use crate::settings::Snapshot;
 
 /// The longest name an indexer may be given.
 const NAME_MAX: usize = 100;
@@ -46,21 +49,35 @@ pub struct Fields {
     allow_private: bool,
 }
 
+/// The field of the form that is at fault, by its name, and the sentence for the person.
+pub type FieldError = (&'static str, String);
+
 impl Fields {
     /// Checks a form. The error is a sentence for the person who typed it.
     pub fn from_form(raw: &Raw<'_>) -> Result<Self, String> {
+        Self::check(raw).map_err(|(_, text)| text)
+    }
+
+    /// Checks a form, and says which field is at fault.
+    pub fn check(raw: &Raw<'_>) -> Result<Self, FieldError> {
         let name = raw.name.trim();
         if name.is_empty() {
-            return Err("Name the indexer: the name is empty.".to_owned());
+            return Err(("name", "Name the indexer: the name is empty.".to_owned()));
         }
         if name.chars().count() > NAME_MAX || name.chars().any(char::is_control) {
-            return Err(format!(
-                "The name must be at most {NAME_MAX} characters, with no control characters."
+            return Err((
+                "name",
+                format!(
+                    "The name must be at most {NAME_MAX} characters, with no control characters."
+                ),
             ));
         }
         let url = raw.url.trim().parse::<HttpUrl>().map_err(|error| {
-            format!(
-                "The address is not one fusenet can use: {error}. Write it like https://indexer.example"
+            (
+                "url",
+                format!(
+                    "The address is not one fusenet can use: {error}. Write it like https://indexer.example"
+                ),
             )
         })?;
         let api_path = match raw.api_path.trim() {
@@ -73,9 +90,10 @@ impl Fields {
                 .chars()
                 .any(|c| c.is_control() || c.is_whitespace())
         {
-            return Err(
+            return Err((
+                "api_path",
                 "The API path must start with / and hold no query or spaces, like /api.".to_owned(),
-            );
+            ));
         }
         let priority = match raw.priority.map(str::trim) {
             None => DEFAULT_PRIORITY,
@@ -83,7 +101,11 @@ impl Fields {
                 .parse::<u8>()
                 .ok()
                 .filter(|priority| (1..=50).contains(priority))
-                .ok_or("Priority is a whole number from 1 to 50. A lower number is asked first.")?,
+                .ok_or((
+                    "priority",
+                    "Priority is a whole number from 1 to 50. A lower number is asked first."
+                        .to_owned(),
+                ))?,
         };
         let unit = match raw.limits_unit.map(str::trim) {
             None => LimitsUnit::default(),
@@ -91,19 +113,113 @@ impl Fields {
                 .iter()
                 .copied()
                 .find(|unit| unit.name() == text)
-                .ok_or("Unit must be hour or day.")?,
+                .ok_or(("limits_unit", "Unit must be hour or day.".to_owned()))?,
         };
         Ok(Self {
             name: name.to_owned(),
             url: url.as_str().to_owned(),
             api_path: api_path.to_owned(),
             priority,
-            query_limit: limit(raw.query_limit, "Search limit")?,
-            grab_limit: limit(raw.grab_limit, "Grab limit")?,
+            query_limit: limit(raw.query_limit, "Search limit")
+                .map_err(|text| ("query_limit", text))?,
+            grab_limit: limit(raw.grab_limit, "Grab limit").map_err(|text| ("grab_limit", text))?,
             unit,
             allow_private: raw.allow_private,
         })
     }
+
+    /// The name, as it will be written.
+    pub fn name(&self) -> &str {
+        &self.name
+    }
+
+    /// The address, as it will be written.
+    pub fn url(&self) -> &str {
+        &self.url
+    }
+
+    /// The API path, as it will be written.
+    pub fn api_path(&self) -> &str {
+        &self.api_path
+    }
+
+    /// Whether the indexer may reach private addresses.
+    pub fn allow_private(&self) -> bool {
+        self.allow_private
+    }
+
+    /// The indexer these fields make: over `base` when the form is an edit of it (keeping its
+    /// timeout and extra parameters), else a new one with `id`. Not written anywhere: a trial of
+    /// it asks for its caps.
+    pub fn indexer(&self, id: IndexerId, base: Option<&Indexer>) -> Option<Indexer> {
+        let url = self.url.parse::<HttpUrl>().ok()?;
+        let mut indexer = base.cloned().unwrap_or(Indexer {
+            id,
+            name: String::new(),
+            url: url.clone(),
+            api_path: String::new(),
+            api_key: None,
+            enabled: true,
+            allow_private: false,
+            priority: DEFAULT_PRIORITY,
+            query_limit: None,
+            grab_limit: None,
+            limits_unit: LimitsUnit::default(),
+            timeout: Duration::from_secs(15),
+            additional_parameters: String::new(),
+            download: DownloadMode::default(),
+        });
+        indexer.name.clone_from(&self.name);
+        indexer.url = url;
+        indexer.api_path.clone_from(&self.api_path);
+        indexer.priority = self.priority;
+        indexer.query_limit = self.query_limit;
+        indexer.grab_limit = self.grab_limit;
+        indexer.limits_unit = self.unit;
+        indexer.allow_private = self.allow_private;
+        Some(indexer)
+    }
+}
+
+/// Whether `fields` would clash with an indexer the settings already have, other than `except`:
+/// the same name (in any case), or the same address, API path and key, which would list every
+/// release twice. `key` is the key the indexer would have. The settings file itself is not
+/// checked here, so a file that already has such a pair still loads.
+pub fn clash(
+    snap: &Snapshot,
+    except: Option<IndexerId>,
+    fields: &Fields,
+    key: Option<&str>,
+) -> Result<(), FieldError> {
+    let others = || {
+        snap.settings
+            .indexers
+            .iter()
+            .filter(move |cfg| Some(cfg.id) != except)
+    };
+    if let Some(same) =
+        others().find(|cfg| cfg.name.trim().to_lowercase() == fields.name.to_lowercase())
+    {
+        return Err((
+            "name",
+            format!("There is already an indexer called {}.", same.name),
+        ));
+    }
+    let Some(key) = key else {
+        return Ok(());
+    };
+    let address = fields.url.trim_end_matches('/');
+    if let Some(same) = others().find(|cfg| {
+        cfg.url.as_str().trim_end_matches('/') == address
+            && cfg.api_path == fields.api_path
+            && snap.indexer(cfg.id.get()).and_then(|(_, other)| other) == Some(key)
+    }) {
+        return Err((
+            "url",
+            format!("{} already has this address and key.", same.name),
+        ));
+    }
+    Ok(())
 }
 
 /// A limit: empty for none, else a whole number of 1 or more.
@@ -263,6 +379,88 @@ mod tests {
             limits_unit: None,
             allow_private: false,
         }
+    }
+
+    #[test]
+    fn a_refused_form_names_the_field_at_fault() {
+        for (change, field) in [
+            (Raw { name: " ", ..raw() }, "name"),
+            (
+                Raw {
+                    url: "nope",
+                    ..raw()
+                },
+                "url",
+            ),
+            (
+                Raw {
+                    api_path: "api",
+                    ..raw()
+                },
+                "api_path",
+            ),
+            (
+                Raw {
+                    priority: Some("99"),
+                    ..raw()
+                },
+                "priority",
+            ),
+            (
+                Raw {
+                    query_limit: "x",
+                    ..raw()
+                },
+                "query_limit",
+            ),
+            (
+                Raw {
+                    grab_limit: "0",
+                    ..raw()
+                },
+                "grab_limit",
+            ),
+            (
+                Raw {
+                    limits_unit: Some("week"),
+                    ..raw()
+                },
+                "limits_unit",
+            ),
+        ] {
+            let (at, text) = Fields::check(&change).unwrap_err();
+            assert_eq!(at, field, "{text}");
+            assert_eq!(Fields::from_form(&change).unwrap_err(), text);
+        }
+    }
+
+    #[test]
+    fn the_fields_make_the_indexer_a_trial_asks_and_an_edit_keeps_what_the_form_has_no_field_for() {
+        let made = fields(&Raw {
+            priority: Some("7"),
+            query_limit: "50",
+            allow_private: true,
+            ..raw()
+        });
+        let new = made.indexer(id(4), None).unwrap();
+        assert_eq!(
+            (
+                new.id,
+                new.name.as_str(),
+                new.priority,
+                new.query_limit,
+                new.allow_private
+            ),
+            (id(4), "NZBgeek", 7, Some(50), true)
+        );
+        assert_eq!(new.timeout, Duration::from_secs(15));
+        let mut base = new.clone();
+        base.timeout = Duration::from_secs(40);
+        base.additional_parameters = "&extended=1".to_owned();
+        let edited = fields(&raw()).indexer(id(4), Some(&base)).unwrap();
+        assert_eq!(edited.timeout, Duration::from_secs(40));
+        assert_eq!(edited.additional_parameters, "&extended=1");
+        assert_eq!(edited.priority, 25, "the form's own fields are the form's");
     }
 
     fn fields(raw: &Raw<'_>) -> Fields {

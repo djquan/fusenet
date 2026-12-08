@@ -129,14 +129,21 @@ async fn the_list_shows_each_indexer_with_its_state_its_limits_and_never_its_key
         "nobody has asked it anything"
     );
     assert_eq!(
-        rows[0].limits, "Searches 0 a day, no limit. Grabs 0 a day, no limit.",
-        "the counts show whether or not there is a limit"
+        rows[0].stats,
+        [
+            stat("Searches, last 24 h", "0", ""),
+            stat("Grabs, last 24 h", "0", "")
+        ],
+        "the counts show whether or not there is a limit, and say nothing of no limit"
     );
-    assert!(
-        rows[1].limits.contains("of 100") && rows[1].limits.contains("of 10"),
-        "{}",
-        rows[1].limits
+    assert_eq!(
+        rows[1].stats,
+        [
+            stat("Searches, last 24 h", "0 of 100", ""),
+            stat("Grabs, last 24 h", "0 of 10", "")
+        ]
     );
+    assert!(!html.contains("no limit"), "{html}");
     for spec in &fleet.specs {
         assert!(
             !html.contains(&spec.key()),
@@ -164,17 +171,15 @@ async fn the_list_shows_each_indexer_with_its_state_its_limits_and_never_its_key
             "an indexer with caps is not tested again"
         );
     }
+    let limited = row(&html, 2).stats[0].value.clone();
     assert!(
-        rows[1].limits != row_limits(&html, 2),
-        "the count of the searches it was asked is shown: {}",
-        row_limits(&html, 2)
+        limited != "0 of 100" && limited.ends_with(" of 100"),
+        "the count of the searches it was asked is shown: {limited}"
     );
-    let unlimited = row_limits(&html, 1);
+    let unlimited = &row(&html, 1).stats[0].value;
     assert!(
-        unlimited.starts_with("Searches ")
-            && !unlimited.starts_with("Searches 0")
-            && unlimited.contains("a day, no limit"),
-        "an indexer with no limit still counts what it was asked: {unlimited}"
+        unlimited != "0" && unlimited.chars().all(|c| c.is_ascii_digit()),
+        "an indexer with no limit still counts what it was asked, as a number: {unlimited}"
     );
 }
 
@@ -220,10 +225,17 @@ async fn the_forms_that_add_an_indexer_are_behind_one_button_and_each_indexers_f
     );
     assert!(!html.contains("<h2>Add an indexer</h2>"));
     for row in indexers(&html) {
-        let edit = row.html.split("<details").nth(1).unwrap();
+        let edit = row.html.split("class=\"indexer-edit-box\"").nth(1).unwrap();
         let tag = edit.split('>').next().unwrap();
-        assert!(!is_open(tag), "indexer {}'s form is closed: {tag}", row.id);
-        assert!(row.html.contains("<summary"), "and has its Edit button");
+        assert!(
+            tag.split_whitespace().any(|word| word == "hidden"),
+            "indexer {}'s form is closed: {tag}",
+            row.id
+        );
+        assert!(
+            row.html.contains("data-act=\"edit\"") && row.html.contains("aria-expanded=\"false\""),
+            "and has its Edit button"
+        );
     }
 }
 
@@ -239,8 +251,12 @@ async fn with_no_indexer_the_page_says_what_to_do_and_the_add_forms_are_open() {
     assert!(indexers(&html).is_empty());
 }
 
-fn row_limits(html: &str, id: u16) -> String {
-    row(html, id).limits
+fn stat(label: &str, value: &str, warn: &str) -> support::markup::Stat {
+    support::markup::Stat {
+        label: label.to_owned(),
+        value: value.to_owned(),
+        warn: warn.to_owned(),
+    }
 }
 
 #[tokio::test]
@@ -463,13 +479,20 @@ async fn an_indexer_whose_own_search_limit_is_used_up_says_limit_reached_and_whe
     let full = row(&html, 1);
     assert_eq!(full.status, "Limit reached", "{}", full.html);
     assert!(full.html.contains("chip--wait"), "{}", full.html);
+    assert_eq!(full.stats[0].label, "Searches, last hour");
+    assert_eq!(full.stats[0].value, "2 of 2");
     assert!(
-        full.limits
-            .starts_with("Searches 2 of 2 an hour: none for ")
-            && full.limits.ends_with(". Grabs 0 an hour, no limit."),
-        "{}",
-        full.limits
+        full.stats[0].warn.starts_with("resets in "),
+        "the wait is said in the warning colour: {:?}",
+        full.stats[0]
     );
+    assert!(full.html.contains("stat-warn"), "{}", full.html);
+    assert_eq!(
+        full.stats[1],
+        stat("Grabs, last hour", "0", ""),
+        "an hourly limit says so on both counts, and a count with no limit has no warning"
+    );
+    assert!(!full.html.contains("no limit"), "{}", full.html);
 }
 
 #[tokio::test]
@@ -557,16 +580,12 @@ async fn an_indexer_added_by_its_address_is_written_to_the_file_and_works_at_onc
         !is_open(opening_tag(&panel, "indexer-new")),
         "the forms close once an indexer is added: the list shows it"
     );
-    assert!(
-        panel.contains("Added Delta as indexer 3."),
-        "and the notice says what was added"
-    );
     let added = row(&panel, 3);
     assert_eq!(added.name, "Delta");
-    assert_eq!(added.status, "Not tested yet");
+    assert_eq!(added.status, "Working", "it was tested before it was added");
     assert!(
-        added.html.contains("hx-trigger=\"load\""),
-        "a page that shows an untested indexer tests it: {}",
+        unescape(&support::markup::field(&added.html, "result")).starts_with("Added."),
+        "and its row says what was added: {}",
         added.html
     );
 
@@ -743,9 +762,9 @@ async fn an_edit_changes_the_table_keeps_the_key_and_applies_at_once() {
     let panel = response.text();
     assert_eq!(row(&panel, 2).name, "Renamed");
     assert!(
-        row(&panel, 2).limits.contains("of 50"),
-        "{}",
-        row(&panel, 2).limits
+        row(&panel, 2).stats[0].value.ends_with(" of 50"),
+        "{:?}",
+        row(&panel, 2).stats
     );
     let table = table_of(&config(&fleet), 2);
     assert!(has_line(&table, "name = \"Renamed\""), "{table:?}");
@@ -1043,11 +1062,6 @@ async fn what_is_wrong_is_said_in_a_sentence_and_nothing_is_written() {
 async fn an_indexer_that_is_not_there_is_not_found() {
     let (fleet, visit) = two("ui-indexers-missing").await;
     for path in [
-        "/indexers/99/save",
-        "/indexers/99/test",
-        "/indexers/99/delete",
-        "/indexers/99/enable",
-        "/indexers/99/disable",
         "/indexers/0/test",
         "/indexers/1000/test",
         "/indexers/abc/test",
@@ -1058,6 +1072,26 @@ async fn an_indexer_that_is_not_there_is_not_found() {
         let response = act(&fleet, &visit, path, &[]).await;
         assert_eq!(response.status, 404, "{path}: {}", response.text());
     }
+    for path in ["test", "delete", "enable", "disable", "save"] {
+        let path = format!("/indexers/99/{path}");
+        let response = act(&fleet, &visit, &path, &[]).await;
+        assert_eq!(
+            (response.status, response.text().as_str()),
+            (200, ""),
+            "{path}: a row that is gone is swapped for nothing"
+        );
+    }
+    let plain = fleet
+        .stack
+        .serve
+        .send(
+            &Req::post("/indexers/99/test")
+                .cookie(&visit.session)
+                .header("Origin", &format!("http://{}", fleet.stack.serve.addr))
+                .header("X-CSRF-Token", &visit.token),
+        )
+        .await;
+    assert_eq!(plain.status, 404, "a plain post is told");
 }
 
 #[tokio::test]
@@ -1124,8 +1158,9 @@ async fn every_button_needs_the_visitors_token_and_the_same_site() {
 #[tokio::test]
 async fn names_and_errors_that_hold_markup_or_quotes_are_text_and_the_file_stays_valid() {
     let (fleet, visit) = two("ui-indexers-hostile").await;
-    let (server, key) = extra_indexer(&fleet, "Delta", 1004).await;
+    let mut servers = Vec::new();
     for name in [HOSTILE, "a\"b\\c", "line\u{7}bell"] {
+        let (server, key) = extra_indexer(&fleet, "Delta", 1004).await;
         let response = act(
             &fleet,
             &visit,
@@ -1152,6 +1187,7 @@ async fn names_and_errors_that_hold_markup_or_quotes_are_text_and_the_file_stays
         assert!(!text.contains("<img"), "{text}");
         let id = tables(&config(&fleet)).len() as u16;
         assert_eq!(unescape(&row(&text, id).name), name);
+        servers.push(server);
     }
     let html = page(&fleet, &visit).await;
     assert!(html.contains(HOSTILE_ESCAPED));
@@ -1237,4 +1273,623 @@ async fn the_indexers_page_is_for_a_session_only() {
     let response = fleet.stack.serve.send(&Req::get("/indexers")).await;
     assert_eq!(response.status, 303);
     assert_eq!(response.header("location"), Some("/login?next=%2Findexers"));
+}
+
+fn actions_of(row: &IndexerRow) -> &str {
+    let from = row.html.find("class=\"indexer-actions\"").unwrap();
+    let rest = &row.html[from..];
+    &rest[..rest.find("</div>").unwrap()]
+}
+
+#[tokio::test]
+async fn a_toolbar_over_the_list_adds_and_tests_all_and_a_row_leads_with_edit_and_names_its_priority()
+ {
+    let (fleet, visit) = two("ui-indexers-toolbar").await;
+    let html = page(&fleet, &visit).await;
+    let bar = html.find("class=\"indexers-bar\"").expect("a toolbar");
+    let list = html.find("id=\"indexers\"").unwrap();
+    assert!(bar < list, "the toolbar is above the list");
+    let toolbar = &html[bar..list];
+    assert!(toolbar.contains("id=\"indexer-new\""), "{toolbar}");
+    assert!(toolbar.contains("Add an indexer"), "{toolbar}");
+    assert!(
+        toolbar.contains("hx-post=\"/indexers/test-all\"")
+            && toolbar.contains("data-busy=\"Testing…\"")
+            && toolbar.contains(">Test all</button>"),
+        "{toolbar}"
+    );
+    let alpha = row(&html, 1);
+    let actions = actions_of(&alpha);
+    let order: Vec<usize> = [
+        "data-act=\"edit\"",
+        "data-act=\"test\"",
+        "data-act=\"disable\"",
+    ]
+    .iter()
+    .map(|part| {
+        actions
+            .find(part)
+            .unwrap_or_else(|| panic!("{part}: {actions}"))
+    })
+    .collect();
+    assert!(
+        order.windows(2).all(|pair| pair[0] < pair[1]),
+        "Edit comes first: {actions}"
+    );
+    assert!(
+        !actions.contains("delete"),
+        "Delete lives in the edit form: {actions}"
+    );
+    assert!(
+        alpha.html.contains("data-f=\"priority\">Priority 20<"),
+        "{}",
+        alpha.html
+    );
+    assert!(
+        row(&html, 2)
+            .html
+            .contains("data-f=\"priority\">Priority 25<")
+    );
+    let edit = alpha
+        .html
+        .split("class=\"indexer-edit-box\"")
+        .nth(1)
+        .unwrap();
+    assert!(
+        edit.contains("data-act=\"delete\"")
+            && edit.contains("hx-confirm=\"Delete Fake 1? Sonarr, Radarr and Lidarr stop searching it through fusenet.\""),
+        "the confirmation names the indexer and who loses it: {edit}"
+    );
+    assert!(edit.contains("data-busy=\"Deleting…\""));
+    for part in ["test", "disable"] {
+        assert!(
+            actions.contains("hx-target=\"#indexer-1\""),
+            "{part} swaps the row by its id: {actions}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_delete_says_what_it_deleted_and_a_row_that_is_already_gone_goes_quietly() {
+    let (fleet, visit) = two("ui-indexers-delete-words").await;
+    let response = act(&fleet, &visit, "/indexers/1/delete", &[]).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(response.text(), "");
+    let trigger = response.header("hx-trigger").expect("a notice");
+    let trigger: serde_json::Value = serde_json::from_str(trigger).unwrap();
+    assert_eq!(
+        trigger["notice"],
+        serde_json::json!({"kind": "ok", "text": "Deleted Fake 1."})
+    );
+    for path in [
+        "/indexers/1/test",
+        "/indexers/1/delete",
+        "/indexers/1/disable",
+        "/indexers/1/enable",
+    ] {
+        let response = act(&fleet, &visit, path, &[]).await;
+        assert_eq!(
+            (
+                response.status,
+                response.text().as_str(),
+                response.header("hx-trigger")
+            ),
+            (200, "", None),
+            "{path}: a row that is gone is taken off the page and nothing is said"
+        );
+    }
+}
+
+#[tokio::test]
+async fn test_all_asks_every_indexer_that_is_on_and_answers_the_list_with_each_result() {
+    let (fleet, visit) = start(
+        "ui-indexers-test-all",
+        vec![
+            Spec::new(1, "Alpha", 1001),
+            Spec::new(2, "Beta", 1002).faults(IndexerFaults {
+                error: Some(ErrorReply {
+                    status: 500,
+                    code: 900,
+                    description: "Internal error, the database is down".to_owned(),
+                }),
+                ..IndexerFaults::default()
+            }),
+            Spec::new(3, "Gamma", 1003).config("enabled = false"),
+        ],
+    )
+    .await;
+    let response = act(&fleet, &visit, "/indexers/test-all", &[]).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let html = response.text();
+    let rows = indexers(&html);
+    assert_eq!(rows.len(), 3, "the whole list comes back");
+    assert!(
+        row_result(&html, 1).starts_with("The indexer answered."),
+        "{html}"
+    );
+    assert!(row_result(&html, 2).starts_with("Test failed:"), "{html}");
+    assert!(
+        !rows[2].html.contains("data-f=\"result\""),
+        "an indexer that is off is not asked"
+    );
+    assert_eq!(fleet.indexer(3).requests().len(), 0);
+    let trigger: serde_json::Value =
+        serde_json::from_str(response.header("hx-trigger").unwrap()).unwrap();
+    assert_eq!(
+        trigger["notice"]["text"],
+        "Tested 2 indexers: 1 working, 1 failed."
+    );
+    assert!(
+        !html.contains("hx-trigger=\"load\""),
+        "an answer never tests by itself"
+    );
+}
+
+fn row_result(html: &str, id: u16) -> String {
+    let row = row(html, id);
+    support::markup::field(&row.html, "result")
+}
+
+#[tokio::test]
+async fn the_refresh_of_the_list_never_tests_an_indexer_that_nobody_has_asked() {
+    let (fleet, visit) = two("ui-indexers-refresh").await;
+    let plain = page(&fleet, &visit).await;
+    assert!(
+        plain.contains("hx-trigger=\"load\""),
+        "the page tests a new indexer once, as it always did"
+    );
+    let refreshed = fleet
+        .stack
+        .serve
+        .send(&visit.get("/indexers").header("HX-Request", "true"))
+        .await
+        .text();
+    assert_eq!(indexers(&refreshed).len(), 2);
+    assert!(!refreshed.contains("hx-trigger=\"load\""), "{refreshed}");
+}
+
+fn address_form<'a>(url: &'a str, key: &'a str, name: &'a str) -> Vec<(&'a str, &'a str)> {
+    vec![
+        ("form", "add-url"),
+        ("name", name),
+        ("url", url),
+        ("api_path", "/api"),
+        ("api_key", key),
+        ("allow_private", "on"),
+    ]
+}
+
+#[tokio::test]
+async fn an_indexer_is_tested_before_it_is_added_and_a_failure_keeps_the_form_with_add_anyway() {
+    let (fleet, visit) = two("ui-indexers-add-tests").await;
+    let (server, key) = extra_indexer(&fleet, "Delta", 1004).await;
+    let before = config(&fleet);
+
+    // A wrong path: the test fails, and nothing is written.
+    let server_url = server.url();
+    let mut wrong = address_form(&server_url, &key, "Delta");
+    wrong[3] = ("api_path", "/nope");
+    let response = act(&fleet, &visit, "/indexers/add", &wrong).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(response.header("hx-retarget"), Some("#add-url-result"));
+    assert_eq!(response.header("hx-reswap"), Some("innerHTML"));
+    let said = unescape(&response.text());
+    assert!(said.contains("Test failed:"), "{said}");
+    assert!(said.contains("Check the API path"), "{said}");
+    assert!(said.contains("Add anyway"), "{said}");
+    assert!(
+        said.contains("hx-vals=") && said.contains("anyway"),
+        "the button adds with what the form holds: {said}"
+    );
+    assert!(!said.contains(&key), "the key is not in the answer");
+    assert_eq!(config(&fleet), before, "a failed test writes nothing");
+
+    // Add anyway: it is written, and the page tests it when it shows it.
+    let mut anyway = wrong.clone();
+    anyway.push(("anyway", "1"));
+    let response = act(&fleet, &visit, "/indexers/add", &anyway).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let panel = response.text();
+    assert_eq!(row(&panel, 3).name, "Delta");
+    assert!(
+        !panel.contains("as indexer 3"),
+        "an internal number is not for a person: {panel}"
+    );
+    assert!(has_line(
+        &table_of(&config(&fleet), 3),
+        "api_path = \"/nope\""
+    ));
+}
+
+#[tokio::test]
+async fn an_indexer_that_answers_is_added_and_its_row_says_so() {
+    let (fleet, visit) = two("ui-indexers-add-ok").await;
+    let (server, key) = extra_indexer(&fleet, "Delta", 1004).await;
+    let response = act(
+        &fleet,
+        &visit,
+        "/indexers/add",
+        &address_form(&server.url(), &key, "Delta"),
+    )
+    .await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(
+        response.header("hx-retarget"),
+        None,
+        "the list is the answer"
+    );
+    let panel = response.text();
+    let added = row(&panel, 3);
+    assert_eq!(added.status, "Working", "{}", added.html);
+    let result = unescape(&support::markup::field(&added.html, "result"));
+    assert!(
+        result.starts_with("Added. The indexer answered. It offers"),
+        "{result}"
+    );
+    assert!(!added.html.contains("hx-trigger=\"load\""));
+    assert!(!panel.contains("as indexer"), "{panel}");
+}
+
+#[tokio::test]
+async fn a_private_address_that_is_not_allowed_says_so_in_plain_words_before_anything_is_written() {
+    let (fleet, visit) = two("ui-indexers-add-private").await;
+    let (server, key) = extra_indexer(&fleet, "Delta", 1004).await;
+    let before = config(&fleet);
+    let server_url = server.url();
+    let mut form = address_form(&server_url, &key, "Delta");
+    form.retain(|(name, _)| *name != "allow_private");
+    let response = act(&fleet, &visit, "/indexers/add", &form).await;
+    let said = unescape(&response.text());
+    assert!(
+        said.contains("127.0.0.1 is on your own network. Tick Allow private address to reach it."),
+        "{said}"
+    );
+    assert!(!said.contains("allow_private ="), "{said}");
+    assert_eq!(config(&fleet), before);
+}
+
+#[tokio::test]
+async fn a_name_in_use_and_an_address_and_key_in_use_are_refused_on_every_form() {
+    let (fleet, visit) = two("ui-indexers-clash").await;
+    let url = fleet.indexer(1).url();
+    let key = fleet.spec(1).key();
+    let before = config(&fleet);
+
+    let response = act(
+        &fleet,
+        &visit,
+        "/indexers/add",
+        &address_form(&url, "other-key", "Fake 1"),
+    )
+    .await;
+    assert_eq!(response.status, 422, "{}", response.text());
+    assert!(
+        unescape(&response.text()).contains("There is already an indexer called Fake 1."),
+        "{}",
+        response.text()
+    );
+    let response = act(
+        &fleet,
+        &visit,
+        "/indexers/add",
+        &address_form(&url, &key, "Another"),
+    )
+    .await;
+    assert_eq!(response.status, 422, "{}", response.text());
+    assert!(
+        unescape(&response.text()).contains("Fake 1 already has this address and key."),
+        "{}",
+        response.text()
+    );
+    let response = act(
+        &fleet,
+        &visit,
+        "/indexers/add",
+        &[
+            ("form", "add-preset"),
+            ("preset", "NZBgeek"),
+            ("api_key", "k"),
+            ("anyway", "1"),
+        ],
+    )
+    .await;
+    assert_eq!(response.status, 200, "a preset that is not in use is added");
+    let response = act(
+        &fleet,
+        &visit,
+        "/indexers/add",
+        &[
+            ("form", "add-preset"),
+            ("preset", "NZBgeek"),
+            ("api_key", "k"),
+            ("anyway", "1"),
+        ],
+    )
+    .await;
+    assert_eq!(response.status, 422, "{}", response.text());
+    assert!(
+        unescape(&response.text()).contains("There is already an indexer called NZBgeek."),
+        "{}",
+        response.text()
+    );
+
+    // An edit may keep its own name and address, and may not take another's.
+    let own = [
+        ("name", "Fake 1"),
+        ("url", url.as_str()),
+        ("api_path", "/api"),
+        ("api_key", MASK),
+        ("priority", "20"),
+        ("limits_unit", "day"),
+        ("allow_private", "on"),
+    ];
+    assert_eq!(
+        act(&fleet, &visit, "/indexers/1/save", &own).await.status,
+        200
+    );
+    let mut taken = own.to_vec();
+    taken[0] = ("name", "Fake 2");
+    let response = act(&fleet, &visit, "/indexers/1/save", &taken).await;
+    assert_eq!(response.status, 422, "{}", response.text());
+    assert!(
+        unescape(&response.text()).contains("There is already an indexer called Fake 2."),
+        "{}",
+        response.text()
+    );
+    assert!(
+        has_line(&table_of(&config(&fleet), 1), "name = \"Fake 1\""),
+        "nothing was written"
+    );
+    assert!(config(&fleet).starts_with(before.trim_end().lines().next().unwrap()));
+}
+
+#[tokio::test]
+async fn a_bad_value_in_the_edit_form_answers_the_row_with_the_form_open_and_the_message_on_its_field()
+ {
+    let (fleet, visit) = two("ui-indexers-edit-422").await;
+    let url = fleet.indexer(1).url();
+    let bad = [
+        ("name", "Fake 1"),
+        ("url", url.as_str()),
+        ("api_path", "/api"),
+        ("api_key", MASK),
+        ("priority", "99"),
+        ("query_limit", "7"),
+        ("limits_unit", "day"),
+    ];
+    let response = act(&fleet, &visit, "/indexers/1/save", &bad).await;
+    assert_eq!(response.status, 422, "{}", response.text());
+    assert_eq!(response.header("x-fragment"), Some("1"));
+    let html = response.text();
+    let shown = row(&html, 1);
+    let form = shown
+        .html
+        .split("class=\"indexer-edit-box\"")
+        .nth(1)
+        .unwrap();
+    assert!(
+        !form.split('>').next().unwrap().contains("hidden"),
+        "the form stays open: {form}"
+    );
+    assert!(
+        opening_tag(&shown.html, "priority-1").contains("aria-invalid=\"true\""),
+        "the field is marked: {form}"
+    );
+    assert!(
+        unescape(form).contains("Priority is a whole number from 1 to 50."),
+        "the sentence is under the field: {form}"
+    );
+    assert!(
+        form.contains("value=\"99\"") && form.contains("value=\"7\""),
+        "what was typed is still there: {form}"
+    );
+    assert_eq!(
+        form.matches("aria-invalid").count(),
+        1,
+        "only the field at fault is marked"
+    );
+    assert!(
+        !html.contains("data-f=\"result\""),
+        "no result line on a refusal"
+    );
+}
+
+#[tokio::test]
+async fn a_good_save_says_saved_and_one_that_changes_the_address_says_what_the_test_found() {
+    let (fleet, visit) = two("ui-indexers-saved").await;
+    let url = fleet.indexer(1).url();
+    let mut form = vec![
+        ("name", "Fake 1"),
+        ("url", url.as_str()),
+        ("api_path", "/api"),
+        ("api_key", MASK),
+        ("priority", "10"),
+        ("limits_unit", "day"),
+        ("allow_private", "on"),
+    ];
+    let response = act(&fleet, &visit, "/indexers/1/save", &form).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let result = support::markup::field(&row(&response.text(), 1).html, "result");
+    assert_eq!(result, "Saved.");
+    form[2] = ("api_path", "/nope");
+    let response = act(&fleet, &visit, "/indexers/1/save", &form).await;
+    let result = unescape(&support::markup::field(
+        &row(&response.text(), 1).html,
+        "result",
+    ));
+    assert!(result.starts_with("Saved. Test failed:"), "{result}");
+    form[2] = ("api_path", "/api");
+    let response = act(&fleet, &visit, "/indexers/1/save", &form).await;
+    let result = unescape(&support::markup::field(
+        &row(&response.text(), 1).html,
+        "result",
+    ));
+    assert!(
+        result.starts_with("Saved. The indexer answered."),
+        "{result}"
+    );
+}
+
+#[tokio::test]
+async fn test_connection_in_a_form_tries_what_is_typed_and_leaves_the_row_alone() {
+    let (fleet, visit) = two("ui-indexers-check").await;
+    let url = fleet.indexer(1).url();
+    let seen = fleet.indexer(1).requests().len();
+    let response = act(
+        &fleet,
+        &visit,
+        "/indexers/1/check",
+        &[
+            ("url", url.as_str()),
+            ("api_path", "/nope"),
+            ("api_key", MASK),
+            ("allow_private", "on"),
+        ],
+    )
+    .await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let said = unescape(&response.text());
+    assert!(
+        said.contains("Test failed:") && said.contains("Check the API path"),
+        "{said}"
+    );
+    assert_eq!(fleet.indexer(1).requests().len(), seen + 1);
+    assert!(
+        has_line(&table_of(&config(&fleet), 1), "id = 1") && !config(&fleet).contains("/nope"),
+        "nothing was written"
+    );
+    let html = page(&fleet, &visit).await;
+    assert_eq!(
+        row(&html, 1).status,
+        "Not tested yet",
+        "a trial of what is typed is not a test of the indexer"
+    );
+    let response = act(
+        &fleet,
+        &visit,
+        "/indexers/1/check",
+        &[
+            ("url", url.as_str()),
+            ("api_path", "/api"),
+            ("api_key", MASK),
+            ("allow_private", "on"),
+        ],
+    )
+    .await;
+    assert!(
+        unescape(&response.text()).contains("The indexer answered."),
+        "{}",
+        response.text()
+    );
+}
+
+#[tokio::test]
+async fn the_forms_that_add_offer_no_default_indexer_and_take_a_priority_and_limits() {
+    let (fleet, visit) = two("ui-indexers-add-forms").await;
+    let html = page(&fleet, &visit).await;
+    let from = html.find("id=\"preset\"").unwrap();
+    let select = &html[from..html[from..].find("</select>").unwrap() + from];
+    assert!(
+        select.contains("<option value=\"\" selected>Choose an indexer…</option>"),
+        "{select}"
+    );
+    for form in ["add-preset", "add-url"] {
+        let part = html.split(&format!("id=\"{form}\"")).nth(1).unwrap();
+        let part = part.split("</form>").next().unwrap();
+        for name in ["priority", "query_limit", "grab_limit", "limits_unit"] {
+            assert!(
+                part.contains(&format!("name=\"{name}\"")),
+                "{form} has no {name}"
+            );
+        }
+        assert!(part.contains(&format!("id=\"{form}-result\"")), "{form}");
+        assert!(part.contains("Test connection"), "{form}");
+    }
+    let response = act(
+        &fleet,
+        &visit,
+        "/indexers/add",
+        &[("form", "add-preset"), ("preset", ""), ("api_key", "k")],
+    )
+    .await;
+    assert_eq!(response.status, 422, "{}", response.text());
+    assert!(
+        unescape(&response.text()).contains("Choose an indexer"),
+        "{}",
+        response.text()
+    );
+    let response = act(
+        &fleet,
+        &visit,
+        "/indexers/add",
+        &[
+            ("form", "add-preset"),
+            ("preset", "NZBgeek"),
+            ("api_key", "k"),
+            ("anyway", "1"),
+            ("priority", "7"),
+            ("query_limit", "50"),
+            ("grab_limit", "5"),
+            ("limits_unit", "hour"),
+        ],
+    )
+    .await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let table = table_of(&config(&fleet), 3);
+    for line in [
+        "priority = 7",
+        "query_limit = 50",
+        "grab_limit = 5",
+        "limits_unit = \"hour\"",
+    ] {
+        assert!(has_line(&table, line), "{line}: {table:?}");
+    }
+}
+
+#[tokio::test]
+async fn the_page_explains_nothing_above_the_list_and_a_hint_is_kept_only_where_a_field_goes_wrong_without_it()
+ {
+    let (fleet, visit) = two("ui-indexers-no-help").await;
+    let html = page(&fleet, &visit).await;
+    assert!(
+        !html.contains("class=\"lede\""),
+        "no sentence under the heading: {html}"
+    );
+    assert!(!html.contains("A change applies at once"));
+    assert!(
+        !html.contains("Leave it as it is to keep the key."),
+        "the mask says it"
+    );
+    assert!(
+        !html.contains("1 to 50. A lower number is asked first."),
+        "the error says it when it matters"
+    );
+    assert!(
+        html.contains("Only for an indexer on your own network, such as NZBHydra2."),
+        "the one hint that is a consequence: {html}"
+    );
+    assert!(!html.contains("A public indexer that has it ticked"));
+    for example in ["NZBHydra2\"", "indexer.example\"", "account page"] {
+        assert!(
+            !html.contains(&format!("placeholder=\"{example}"))
+                && !html.contains(&format!("placeholder=\"From the indexer's {example}")),
+            "a placeholder is no example: {example}"
+        );
+    }
+    let empty = start("ui-indexers-no-help-empty", Vec::new()).await;
+    let html = page(&empty.0, &empty.1).await;
+    assert!(html.contains("No indexer yet. Add one above."), "{html}");
+}
+
+#[tokio::test]
+async fn a_phone_row_keeps_its_counts_in_two_columns_under_its_name() {
+    let (fleet, visit) = two("ui-indexers-stats-markup").await;
+    let html = page(&fleet, &visit).await;
+    let alpha = row(&html, 1);
+    assert!(
+        alpha.html.contains("<dl class=\"indexer-stats\""),
+        "the counts are a label over a number, as the Servers rows are: {}",
+        alpha.html
+    );
+    assert_eq!(alpha.html.matches("<dt").count(), 2);
 }

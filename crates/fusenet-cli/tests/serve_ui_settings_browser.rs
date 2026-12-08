@@ -647,9 +647,7 @@ async fn the_forms_that_add_an_indexer_wait_for_their_button_and_a_refusal_keeps
         browser.eval(&shown("#indexer-1 [name=priority]")).await,
         false
     );
-    browser
-        .click("#indexer-1 .indexer-edit-box > summary")
-        .await;
+    browser.click("#indexer-1 [data-act=edit]").await;
     assert_eq!(
         browser.eval(&shown("#indexer-1 [name=priority]")).await,
         true
@@ -667,7 +665,10 @@ async fn the_forms_that_add_an_indexer_wait_for_their_button_and_a_refusal_keeps
         )
         .await;
     browser
-        .wait_for("document.getElementById('notice').hidden === false", 15)
+        .wait_for(
+            "document.getElementById('add-url-result').textContent.includes('API key')",
+            15,
+        )
         .await;
     assert_eq!(browser.eval(&shown("#add-url [name=name]")).await, true);
     assert_eq!(
@@ -705,11 +706,11 @@ async fn the_forms_that_add_an_indexer_wait_for_their_button_and_a_refusal_keeps
         .await;
     assert!(
         browser
-            .eval("document.querySelector('[data-f=notice]').textContent")
+            .eval("document.querySelector('#indexer-3 [data-f=result]').textContent")
             .await
             .as_str()
             .unwrap()
-            .starts_with("Added Delta as indexer 3.")
+            .starts_with("Added.")
     );
     browser
         .assert_clean_but("the add forms", &["status of 422", "Error Code 422"])

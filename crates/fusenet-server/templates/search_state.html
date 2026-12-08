@@ -1,1 +1,1 @@
-{% import "search_macros.html" as s %}{% call s::state(base, id, others, mark) %}{% endcall %}
+{% import "search_macros.html" as s %}{% call s::state(base, id, title, others, mark, into) %}{% endcall %}{% if !mark.category.is_empty() %}<b id="lands-{{ id }}" hx-swap-oob="outerHTML" data-f="lands">{{ mark.category }}</b>{% endif %}
