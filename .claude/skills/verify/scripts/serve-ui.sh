@@ -17,7 +17,7 @@
 #     results, with the drop state and with the link open;
 #   - the History page lists the finished jobs as the API does, a failed job with its message, a
 #     hostile name as text, a job that finishes arrives with no reload, the filters change the
-#     list and the address in place, Retry, Archive and Delete and its files act as the API's calls
+#     list and the address in place, Retry, Archive and Delete with files act as the API's calls
 #     do, and the page is saved as a PNG in desktop and phone width, light and dark;
 #   - Log out everywhere sends the browser to the login, and a session made with curl is dead too.
 # A machine with no Chrome or no Node 22 says SKIP. Needs:
@@ -142,21 +142,19 @@ sed 's#</nzb>#<!-- upload one --></nzb>#' "$RUN/c.nzb" > "$up/Upload.One.nzb"
 sed 's#</nzb>#<!-- upload two --></nzb>#' "$RUN/c.nzb" | gzip -c > "$up/Upload.Two.nzb.gz"
 sed 's#</nzb>#<!-- upload three --></nzb>#' "$RUN/c.nzb" > "$up/Dropped.nzb"
 printf 'not an nzb\n' > "$up/notes.txt"
-results() { b_eval "Array.from(document.querySelectorAll('#upload-answers li')).map((e) => e.textContent).join('|')"; }
+notice() { b_eval "document.getElementById('notice-text').textContent"; }
+yes() { b_wait "document.getElementById('confirm').open" 10 > /dev/null; b_click "#confirm button[value=yes]" > /dev/null; }
 b_eval "window.__marker = 'same page'; true" > /dev/null
 b_files '#add-file' "$(jq -nc --arg d "$up" '[$d + "/Upload.One.nzb", $d + "/Upload.Two.nzb.gz", $d + "/notes.txt"]')" > /dev/null
-expect "each of the three files is answered" \
-  b_wait "document.querySelectorAll('#upload-answers li').length === 3 && !document.querySelector('#upload-answers li[aria-busy]')" 30
+expect "one notice says how many of the three files were added" \
+  b_wait "document.getElementById('notice-text').textContent === '2 added, 1 is not an NZB file'" 30
 upload_lines_ok() {
   local got
-  got=$(results)
+  got=$(b_eval "Array.from(document.querySelectorAll('#upload-answers li')).map((e) => e.textContent).join('|')")
   printf '%s\n' "$got" > "$d/upload-results.txt"
-  case $got in
-    'Upload.One.nzb: Added|Upload.Two.nzb.gz: Added|notes.txt: Not an NZB: '?*) return 0 ;;
-    *) return 1 ;;
-  esac
+  test "$got" = 'notes.txt is not an NZB file.'
 }
-expect "the NZB and the gzip NZB are Added, and the text file is refused with its reason" upload_lines_ok
+expect "the text file is refused with its reason, behind 'Show 1 problem'" upload_lines_ok
 upload_ids() { sab mode=queue | jq -r '[.queue.slots[] | select(.filename | startswith("Upload.") or . == "Dropped") | .nzo_id] | join(",")'; }
 expect "the API's queue has the two jobs, named by their files without the extensions" \
   test "$(sab mode=queue | jq -r '[.queue.slots[].filename | select(startswith("Upload."))] | sort | join(",")')" = 'Upload.One,Upload.Two'
@@ -184,7 +182,7 @@ expect "a file dragged over the page raises the drop state" b_wait "!document.ge
 settled_shot "$shots/upload-drop.png"
 b_drag drop "$(jq -nc --arg d "$up" '[$d + "/Dropped.nzb"]')" > /dev/null
 expect "a file dropped on the page is added, and the drop state ends" \
-  b_wait "document.getElementById('drop-hint').hidden && document.querySelector('#upload-answers').textContent === 'Dropped.nzb: Added'" 20
+  b_wait "document.getElementById('drop-hint').hidden && document.getElementById('notice-text').textContent === '1 NZB added'" 20
 expect "its row arrives too" b_wait "document.querySelectorAll('#queue > li').length === 7" 20
 
 b_click '.add-link > summary' > /dev/null
@@ -206,8 +204,9 @@ expect "and last in the API's queue" test "$(queue_ids | awk -F, '{ print $NF }'
 expect "the page and the API have the same order" test "$(dom_ids)" = "$(queue_ids)"
 
 b_click "#job-$h button[data-menu]" > /dev/null
-b_click "#row-menu button[data-act='delete/files']" > /dev/null
-expect "Delete the job and its files (the browser says yes) takes the row off the page" b_wait "$(row "$h") === null" 10
+b_click "#row-menu button[data-act='delete']" > /dev/null
+yes
+expect "Delete (and Yes in the dialog) takes the row and what it downloaded off the page" b_wait "$(row "$h") === null" 10
 expect "and the job out of the API's queue" test -z "$(status_of "$h")"
 
 b_click "#queue-controls button[hx-post\$='/queue/pause']" > /dev/null
@@ -307,10 +306,11 @@ expect "and the API has it in the archive" test "$(sab "mode=history&archive=1&n
 expect "the job's files are there before Delete and its files" test -d "$folder"
 b_click "#job-$a button[data-menu]" > /dev/null
 b_click "#row-menu button[data-act='delete/files']" > /dev/null
-expect "Delete and its files (the browser says yes) takes the row off the page" b_wait "$(hrow "$a") === null" 15
+yes
+expect "Delete with files (and Yes in the dialog) takes the row off the page" b_wait "$(hrow "$a") === null" 15
 expect "the API's history has not got it" test -z "$(history_status "$a")"
 expect "and its folder is gone" test ! -e "$folder"
-b_eval "document.querySelector('#history-archived').click(); true" > /dev/null
+b_click ".tabs-lite a[href\$='archived=1']" > /dev/null
 expect "Archived lists the archive: the hostile job is in it" b_wait "$(hrow "$h2") !== null" 15
 
 # --- log out everywhere

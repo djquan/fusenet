@@ -508,7 +508,8 @@ async fn each_button_does_what_the_same_change_through_the_api_does() {
 }
 
 #[tokio::test]
-async fn removing_a_failed_job_from_history_takes_its_work_folder_and_a_completed_ones_folder_stays() {
+async fn removing_a_failed_job_from_history_takes_its_work_folder_and_a_completed_ones_folder_stays()
+ {
     let stack = history_stack("history-remove-leftovers").await;
     let visit = Visit::of(&stack).await;
 
@@ -558,7 +559,8 @@ async fn retry_makes_the_failed_job_a_new_one_and_refuses_what_is_not_a_failure(
         .await;
     assert_eq!(answer.status, 200);
     assert!(
-        answer.text().contains("<li class=\"retrying-line\"") && answer.text().contains("hx-swap-oob=\"delete\""),
+        answer.text().contains("<li class=\"retrying-line\"")
+            && answer.text().contains("hx-swap-oob=\"delete\""),
         "the row goes and a line says where the job went: {}",
         answer.text()
     );
@@ -869,14 +871,20 @@ async fn delete_all_failed_and_clear_completed_take_one_kind_with_a_count_in_the
     let answer = post("failed").await;
     assert_eq!(answer.status, 200, "{}", answer.text());
     assert!(
-        answer.header("hx-trigger").unwrap_or_default().contains("Deleted 2 failed jobs."),
+        answer
+            .header("hx-trigger")
+            .unwrap_or_default()
+            .contains("Deleted 2 failed jobs."),
         "{:?}",
         answer.headers
     );
     assert_eq!(where_is(&stack, &bad_one).await, None);
     assert_eq!(where_is(&stack, &bad_two).await, None);
     assert!(!bad_work.exists(), "what a failed job left is gone");
-    assert!(where_is(&stack, &ok_one).await.is_some(), "a completed row stays");
+    assert!(
+        where_is(&stack, &ok_one).await.is_some(),
+        "a completed row stays"
+    );
 
     let answer = post("completed").await;
     assert_eq!(answer.status, 200, "{}", answer.text());
@@ -885,7 +893,11 @@ async fn delete_all_failed_and_clear_completed_take_one_kind_with_a_count_in_the
     assert!(ok_folder.is_dir(), "a completed job's folder is the user's");
     assert_eq!(post("everything").await.status, 404);
     assert_eq!(
-        stack.serve.send(&visit.get("/history/bulk/failed")).await.status,
+        stack
+            .serve
+            .send(&visit.get("/history/bulk/failed"))
+            .await
+            .status,
         404,
         "a GET never acts"
     );
@@ -921,7 +933,8 @@ async fn a_row_opens_to_the_stage_log_with_the_servers_name_and_what_the_job_ran
     }
     assert!(!row.contains("server 1"), "the server has a name: {row}");
     assert!(
-        row.contains(folder.to_str().unwrap()) || row.contains(&folder.to_str().unwrap().replace('/', "/<wbr>")),
+        row.contains(folder.to_str().unwrap())
+            || row.contains(&folder.to_str().unwrap().replace('/', "/<wbr>")),
         "the folder is in the panel: {row}"
     );
     let lines = row
@@ -951,7 +964,8 @@ async fn a_row_opens_to_the_stage_log_with_the_servers_name_and_what_the_job_ran
 }
 
 #[tokio::test]
-async fn a_failed_row_says_what_went_wrong_in_a_few_words_and_keeps_the_long_message_in_its_panel() {
+async fn a_failed_row_says_what_went_wrong_in_a_few_words_and_keeps_the_long_message_in_its_panel()
+{
     let stack = history_stack("history-headline").await;
     let visit = Visit::of(&stack).await;
     let id = failed_in(&stack, "Nothing.Arrived", "nothing", "tv").await;
@@ -976,7 +990,8 @@ async fn a_failed_row_says_what_went_wrong_in_a_few_words_and_keeps_the_long_mes
         "the whole message is in the panel: {message}"
     );
     assert!(
-        row.find("data-f=\"headline\"").unwrap() < row.find("<details class=\"entry-panel\"").unwrap(),
+        row.find("data-f=\"headline\"").unwrap()
+            < row.find("<details class=\"entry-panel\"").unwrap(),
         "the headline is in the row and the message behind it"
     );
     assert!(
@@ -990,7 +1005,10 @@ async fn a_retry_answers_with_a_line_that_says_where_the_job_went_and_takes_a_pa
     let stack = history_stack("history-retry-says").await;
     let visit = Visit::of(&stack).await;
     let page = stack.serve.send(&visit.get("/history")).await.text();
-    assert!(page.contains("id=\"retrying\""), "a place for the line: {page}");
+    assert!(
+        page.contains("id=\"retrying\""),
+        "a place for the line: {page}"
+    );
     let broken = failed_in(&stack, "Retry.Plain", "retryplain", "tv").await;
     let answer = stack
         .serve
@@ -1030,10 +1048,18 @@ async fn a_retry_answers_with_a_line_that_says_where_the_job_went_and_takes_a_pa
         .get("slots")
         .arr()
         .iter()
-        .map(|slot| (slot.get("filename").str().to_owned(), slot.get("password").str().to_owned()))
+        .map(|slot| {
+            (
+                slot.get("filename").str().to_owned(),
+                slot.get("password").str().to_owned(),
+            )
+        })
         .collect::<Vec<_>>();
     assert!(
-        with_password || rows.iter().any(|(name, word)| name == "Retry.Word" && word == "hunter2"),
+        with_password
+            || rows
+                .iter()
+                .any(|(name, word)| name == "Retry.Word" && word == "hunter2"),
         "the retried job has the password: {rows:?}"
     );
 
@@ -1043,7 +1069,8 @@ async fn a_retry_answers_with_a_line_that_says_where_the_job_went_and_takes_a_pa
 }
 
 #[tokio::test]
-async fn the_filters_work_as_you_type_with_no_button_and_the_archive_is_a_tab_that_gives_jobs_back() {
+async fn the_filters_work_as_you_type_with_no_button_and_the_archive_is_a_tab_that_gives_jobs_back()
+{
     let stack = history_stack("history-tabs").await;
     let visit = Visit::of(&stack).await;
     let keep = completed_in(&stack, "Keep.Here", "tv").await;
@@ -1058,20 +1085,35 @@ async fn the_filters_work_as_you_type_with_no_button_and_the_archive_is_a_tab_th
         html.contains("input changed delay:300ms"),
         "the list follows the typing: {html}"
     );
-    assert!(!html.contains(">Filter</button>"), "no button to press: {html}");
-    assert!(!html.contains("id=\"history-archived\""), "the archive is no checkbox: {html}");
+    assert!(
+        !html.contains(">Filter</button>"),
+        "no button to press: {html}"
+    );
+    assert!(
+        !html.contains("id=\"history-archived\""),
+        "the archive is no checkbox: {html}"
+    );
     assert!(html.contains("Archive (1)"), "{html}");
     assert!(html.contains("aria-current=\"page\">History"), "{html}");
-    assert!(!html.contains("Clear filters"), "nothing is filtered: {html}");
-    assert!(!html.contains("category=\""), "no empty category in the address: {html}");
+    assert!(
+        !html.contains("Clear filters"),
+        "nothing is filtered: {html}"
+    );
+    assert!(
+        !html.contains("category=\""),
+        "no empty category in the address: {html}"
+    );
 
     let filtered = page(&stack, &visit, "search=keep").await;
     assert!(filtered.contains("Clear filters"), "{filtered}");
     let archive = page(&stack, &visit, "archived=1").await;
-    assert!(archive.contains("aria-current=\"page\">Archive (1)"), "{archive}");
+    assert!(
+        archive.contains("aria-current=\"page\">Archive (1)"),
+        "{archive}"
+    );
     assert!(archive.contains("data-act=\"unarchive\""), "{archive}");
     assert!(archive.contains("Move back to history"), "{archive}");
-    assert_eq!(ids(&archive), [shelved.clone()]);
+    assert_eq!(ids(&archive), std::slice::from_ref(&shelved));
 
     let back = stack
         .serve
@@ -1079,7 +1121,10 @@ async fn the_filters_work_as_you_type_with_no_button_and_the_archive_is_a_tab_th
         .await;
     assert_eq!((back.status, back.text().as_str()), (200, ""));
     let listed = ids(&page(&stack, &visit, "").await);
-    assert!(listed.contains(&shelved) && listed.contains(&keep), "{listed:?}");
+    assert!(
+        listed.contains(&shelved) && listed.contains(&keep),
+        "{listed:?}"
+    );
     assert!(ids(&page(&stack, &visit, "archived=1").await).is_empty());
     assert_eq!(
         stack
@@ -1100,18 +1145,40 @@ async fn the_pager_is_above_and_below_the_list_the_page_size_is_a_choice_and_tot
     }
     let first = page(&stack, &visit, "").await;
     assert_eq!(ids(&first).len(), PAGE);
-    assert_eq!(first.matches("class=\"pager\"").count(), 2, "above and below");
+    assert_eq!(
+        first.matches("class=\"pager\"").count(),
+        2,
+        "above and below"
+    );
     for size in ["50", "100", "200"] {
-        assert!(first.contains(&format!("size={size}")) || size == "50", "{size}: {first}");
+        assert!(
+            first.contains(&format!("size={size}")) || size == "50",
+            "{size}: {first}"
+        );
     }
     let wide = page(&stack, &visit, "size=100").await;
-    assert_eq!(ids(&wide).len(), PAGE + 2, "a page of a hundred holds them all");
+    assert_eq!(
+        ids(&wide).len(),
+        PAGE + 2,
+        "a page of a hundred holds them all"
+    );
     assert!(wide.contains("Page 1 of 1"), "{wide}");
-    assert_eq!(wide.matches("class=\"pager\"").count(), 2, "the size can be changed back");
+    assert_eq!(
+        wide.matches("class=\"pager\"").count(),
+        2,
+        "the size can be changed back"
+    );
     let odd = page(&stack, &visit, "size=7").await;
-    assert_eq!(ids(&odd).len(), PAGE, "a size that is not offered is the default");
+    assert_eq!(
+        ids(&odd).len(),
+        PAGE,
+        "a size that is not offered is the default"
+    );
     for part in ["Today ", "This week ", "This month "] {
         assert!(first.contains(part), "{part}: {first}");
     }
-    assert!(first.contains(">Default</option>") || !first.contains("No category"), "{first}");
+    assert!(
+        first.contains(">Default</option>") || !first.contains("No category"),
+        "{first}"
+    );
 }

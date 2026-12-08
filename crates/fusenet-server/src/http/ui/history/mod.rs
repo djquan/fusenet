@@ -23,10 +23,10 @@ pub mod view;
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
 
+use super::notice::{Kind, with_notice};
 use super::{Chrome, Visit};
 use crate::dispatch::Files;
 use crate::dispatch::{HistoryBulk, Which, delete_history_bulk};
-use super::notice::{Kind, with_notice};
 use crate::domain::NzoId;
 use crate::http::ctx::field;
 use crate::http::pages::render;
@@ -127,7 +127,9 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         .await
         .map_or(0, |page| page.total);
     let sizes = store
-        .server_sums(crate::domain::stats::Calendar::of(crate::domain::Timestamp::now()))
+        .server_sums(crate::domain::stats::Calendar::of(
+            crate::domain::Timestamp::now(),
+        ))
         .await
         .ok();
     reply::html(
@@ -228,7 +230,10 @@ async fn bulk(visit: &Visit, which: Which) -> Response<Body> {
     match delete_history_bulk(visit.app.store(), visit.app.dispatcher(), &bulk).await {
         Ok(taken) => {
             let text = if failed_ones {
-                format!("Deleted {taken} failed job{}.", if taken == 1 { "" } else { "s" })
+                format!(
+                    "Deleted {taken} failed job{}.",
+                    if taken == 1 { "" } else { "s" }
+                )
             } else {
                 format!(
                     "Removed {taken} completed job{} from history.",

@@ -99,7 +99,7 @@ pub fn rate_text(rate: ByteRate) -> String {
     let bytes = rate.bytes_per_second();
     UNITS
         .iter()
-        .find(|(_, size)| bytes % size == 0)
+        .find(|(_, size)| bytes.is_multiple_of(*size))
         .map_or_else(
             || bytes.to_string(),
             |(unit, size)| format!("{}{unit}", bytes / size),
@@ -475,7 +475,10 @@ impl Live {
 
     /// Remembers what the last try of the grabbing job `id` came to, or forgets it for `None`.
     pub fn note_grab(&self, id: &NzoId, note: Option<String>) {
-        let mut notes = self.grab_notes.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut notes = self
+            .grab_notes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
         match note {
             Some(note) => {
                 notes.insert(id.clone(), note);

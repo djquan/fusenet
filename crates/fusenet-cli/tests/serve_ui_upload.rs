@@ -290,10 +290,7 @@ async fn a_file_that_is_no_nzb_is_refused_with_its_reason_and_nothing_is_added()
     assert_eq!(text.text(), "notes.txt is not an NZB file.");
     assert_eq!(empty.text(), "empty.nzb is empty.");
     assert_eq!(bad_zip.text(), "broken.nzb.gz is not a valid gzip file.");
-    assert_eq!(
-        empty_nzb.text(),
-        "nothing.nzb lists no files to download."
-    );
+    assert_eq!(empty_nzb.text(), "nothing.nzb lists no files to download.");
     let cut = put(
         &stack,
         &visit,

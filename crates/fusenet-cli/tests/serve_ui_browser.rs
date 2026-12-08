@@ -808,7 +808,10 @@ async fn a_finished_jobs_script_output_is_text_in_a_row_of_the_history_page() {
 
     assert_eq!(
         browser
-            .eval(&format!("{}.querySelector('details.entry-script')", row_of(&silent)))
+            .eval(&format!(
+                "{}.querySelector('details.entry-script')",
+                row_of(&silent)
+            ))
             .await,
         Value::Null,
         "a job that ran no script has no output to show"
@@ -822,7 +825,10 @@ async fn a_finished_jobs_script_output_is_text_in_a_row_of_the_history_page() {
         .await;
     browser
         .wait_for(
-            &format!("{}.querySelector('details.entry-script').open", row_of(&ran)),
+            &format!(
+                "{}.querySelector('details.entry-script').open",
+                row_of(&ran)
+            ),
             5,
         )
         .await;
@@ -1176,9 +1182,7 @@ async fn the_buttons_of_the_page_act_with_the_token_htmx_sends() {
 
     // Deleting asks first, in the page's dialog, and the answer is yes.
     browser.click(&format!("#job-{b} button[data-menu]")).await;
-    browser
-        .click("#row-menu button[data-act='delete']")
-        .await;
+    browser.click("#row-menu button[data-act='delete']").await;
     browser.confirm().await;
     browser
         .wait_for(&format!("{} === null", row_of(&b)), 10)
@@ -2000,10 +2004,7 @@ async fn a_delete_in_the_queue_and_in_history_asks_in_the_dialog_that_names_the_
         .click(&format!("#job-{done} button[data-menu]"))
         .await;
     browser
-        .wait_for(
-            &visible("Archive|Remove from history|Delete with files"),
-            5,
-        )
+        .wait_for(&visible("Archive|Remove from history|Delete with files"), 5)
         .await;
     browser
         .click("#row-menu button[data-act='delete/files']")
@@ -2054,9 +2055,7 @@ async fn a_delete_in_the_queue_and_in_history_asks_in_the_dialog_that_names_the_
             .await,
         "Delete…"
     );
-    browser
-        .click("#row-menu button[data-act='delete']")
-        .await;
+    browser.click("#row-menu button[data-act='delete']").await;
     assert_eq!(
         browser.question().await,
         "Delete Alpha.S01E01? What it downloaded so far is deleted too."
@@ -2066,15 +2065,15 @@ async fn a_delete_in_the_queue_and_in_history_asks_in_the_dialog_that_names_the_
     browser
         .click(&format!("#job-{alpha} button[data-menu]"))
         .await;
-    browser
-        .click("#row-menu button[data-act='delete']")
-        .await;
+    browser.click("#row-menu button[data-act='delete']").await;
     browser.confirm().await;
     browser
         .wait_for(&format!("{} === null", row_of(&alpha)), 10)
         .await;
     assert!(stack.find(&alpha).await.is_none());
-    browser.assert_clean("the deletes of Queue and History").await;
+    browser
+        .assert_clean("the deletes of Queue and History")
+        .await;
 }
 
 #[tokio::test]
@@ -2091,7 +2090,12 @@ async fn a_batch_of_files_gives_one_notice_and_the_failures_wait_behind_one_disc
         path.to_str().unwrap().to_owned()
     };
     let good: Vec<String> = (0..24)
-        .map(|n| write(&format!("Batch.S01E{n:02}.nzb"), nzb(&format!("batch{n}"), None)))
+        .map(|n| {
+            write(
+                &format!("Batch.S01E{n:02}.nzb"),
+                nzb(&format!("batch{n}"), None),
+            )
+        })
         .collect();
     let notes = write("notes.txt", b"not an nzb\n".to_vec());
     let empty = write("empty.nzb", Vec::new());
@@ -2128,7 +2132,9 @@ async fn a_batch_of_files_gives_one_notice_and_the_failures_wait_behind_one_disc
         "24 NZBs added to tv"
     );
     assert_eq!(
-        browser.eval("document.getElementById('notice').dataset.kind").await,
+        browser
+            .eval("document.getElementById('notice').dataset.kind")
+            .await,
         "ok"
     );
     assert_eq!(
@@ -2148,16 +2154,14 @@ async fn a_batch_of_files_gives_one_notice_and_the_failures_wait_behind_one_disc
         .wait_for("document.querySelectorAll('#queue > li').length === 24", 30)
         .await;
     assert!(
-        browser
-            .eval("window.__lit.size")
-            .await
-            .as_u64()
-            .unwrap()
-            >= 1,
+        browser.eval("window.__lit.size").await.as_u64().unwrap() >= 1,
         "the rows that arrived are lit for a moment"
     );
     browser
-        .wait_for("document.querySelectorAll('#queue > li.job--new').length === 0", 10)
+        .wait_for(
+            "document.querySelectorAll('#queue > li.job--new').length === 0",
+            10,
+        )
         .await;
 
     // Two that are no NZB and one that is: the summary says so, and the two are behind a
@@ -2178,7 +2182,9 @@ async fn a_batch_of_files_gives_one_notice_and_the_failures_wait_behind_one_disc
         "1 added, 2 are not NZB files"
     );
     assert_eq!(
-        browser.eval("document.getElementById('notice').dataset.kind").await,
+        browser
+            .eval("document.getElementById('notice').dataset.kind")
+            .await,
         "error",
         "a refusal stays until it is closed"
     );
@@ -2198,7 +2204,9 @@ async fn a_batch_of_files_gives_one_notice_and_the_failures_wait_behind_one_disc
         ["notes.txt is not an NZB file.", "empty.nzb is empty."]
     );
     // A second batch that goes well takes the old problems away.
-    browser.click("#upload-problems .upload-problems-close").await;
+    browser
+        .click("#upload-problems .upload-problems-close")
+        .await;
     assert_eq!(
         browser
             .eval("document.getElementById('upload-problems').hidden")
@@ -2252,7 +2260,8 @@ async fn a_link_and_a_file_take_the_options_beside_them_and_the_link_says_so_in_
     browser
         .wait_for("document.querySelectorAll('#queue > li').length === 1", 20)
         .await;
-    let slot = |queue: &support::json::Json, at: usize| queue.get("queue").get("slots").arr()[at].clone();
+    let slot =
+        |queue: &support::json::Json, at: usize| queue.get("queue").get("slots").arr()[at].clone();
     let queue = stack.call("mode=queue").await;
     let first = slot(&queue, 0);
     assert_eq!(first.get("priority").str(), "High", "{queue:?}");
@@ -2280,9 +2289,7 @@ async fn a_link_and_a_file_take_the_options_beside_them_and_the_link_says_so_in_
         )
         .await;
     assert_eq!(
-        browser
-            .eval("document.getElementById('add-result')")
-            .await,
+        browser.eval("document.getElementById('add-result')").await,
         Value::Null,
         "there is one place for what happened: the notice"
     );
@@ -2323,7 +2330,9 @@ async fn a_job_is_recategorised_renamed_and_given_a_password_from_its_row_menu()
 
     // Category: the one the job has is checked, and choosing another changes the row at once.
     browser.click(&more).await;
-    browser.click("#row-menu details.submenu--category > summary").await;
+    browser
+        .click("#row-menu details.submenu--category > summary")
+        .await;
     assert_eq!(
         browser
             .eval("document.querySelector('#row-menu [data-act=category][data-value=tv]').getAttribute('aria-checked')")
@@ -2336,7 +2345,10 @@ async fn a_job_is_recategorised_renamed_and_given_a_password_from_its_row_menu()
         .await;
     browser
         .wait_for(
-            &format!("{}.querySelector('[data-f=category]').textContent === 'movies'", row_of(&id)),
+            &format!(
+                "{}.querySelector('[data-f=category]').textContent === 'movies'",
+                row_of(&id)
+            ),
             10,
         )
         .await;
@@ -2347,7 +2359,9 @@ async fn a_job_is_recategorised_renamed_and_given_a_password_from_its_row_menu()
         "{queue:?}"
     );
     browser.click(&more).await;
-    browser.click("#row-menu details.submenu--category > summary").await;
+    browser
+        .click("#row-menu details.submenu--category > summary")
+        .await;
     assert_eq!(
         browser
             .eval("document.querySelector('#row-menu [data-act=category][data-value=movies]').getAttribute('aria-checked')")
@@ -2378,7 +2392,10 @@ async fn a_job_is_recategorised_renamed_and_given_a_password_from_its_row_menu()
     browser.click("#edit-job button[type=submit]").await;
     browser
         .wait_for(
-            &format!("{}.querySelector('[data-f=name]').textContent === 'Renamed.S01E01'", row_of(&id)),
+            &format!(
+                "{}.querySelector('[data-f=name]').textContent === 'Renamed.S01E01'",
+                row_of(&id)
+            ),
             10,
         )
         .await;
@@ -2395,7 +2412,9 @@ async fn a_job_is_recategorised_renamed_and_given_a_password_from_its_row_menu()
 
     // Post-processing is another submenu.
     browser.click(&more).await;
-    browser.click("#row-menu details.submenu--pp > summary").await;
+    browser
+        .click("#row-menu details.submenu--pp > summary")
+        .await;
     browser
         .click("#row-menu [data-act=pp][data-value='0']")
         .await;
@@ -2407,7 +2426,9 @@ async fn a_job_is_recategorised_renamed_and_given_a_password_from_its_row_menu()
         .await;
     let queue = stack.call("mode=queue").await;
     assert_eq!(
-        queue.get("queue").get("slots").arr()[0].get("unpackopts").str(),
+        queue.get("queue").get("slots").arr()[0]
+            .get("unpackopts")
+            .str(),
         "0"
     );
     browser.assert_clean("the row edits").await;
@@ -2420,14 +2441,16 @@ async fn the_queue_counts_its_jobs_filters_them_and_acts_on_a_selection() {
     };
     let stack = stack("browser-queue-select", true, "").await;
     let mut ids = Vec::new();
-    for name in ["Alpha.S01E01", "Bravo.S01E02", "Charlie.S01E03", "Delta.S01E04"] {
+    for name in [
+        "Alpha.S01E01",
+        "Bravo.S01E02",
+        "Charlie.S01E03",
+        "Delta.S01E04",
+    ] {
         ids.push(stack.add_nzb(name, &nzb(name, None), "").await);
     }
     stack
-        .call(&format!(
-            "mode=change_cat&value={}&value2=movies",
-            ids[1]
-        ))
+        .call(&format!("mode=change_cat&value={}&value2=movies", ids[1]))
         .await;
     let visit = Visit::of(&stack).await;
     let url = base(&stack);
@@ -2439,7 +2462,12 @@ async fn the_queue_counts_its_jobs_filters_them_and_acts_on_a_selection() {
     let count = || "document.getElementById('queue-count').textContent";
     let visible = "Array.from(document.querySelectorAll('#queue > li')).filter((li) => !li.hidden).map((li) => li.querySelector('[data-f=name]').textContent).join(',')";
     assert!(
-        browser.eval(count()).await.as_str().unwrap().starts_with("4 jobs, "),
+        browser
+            .eval(count())
+            .await
+            .as_str()
+            .unwrap()
+            .starts_with("4 jobs, "),
         "the count and what is left to download"
     );
     assert_eq!(
@@ -2473,22 +2501,27 @@ async fn the_queue_counts_its_jobs_filters_them_and_acts_on_a_selection() {
         .wait_for("document.getElementById('bulk').hidden === false", 5)
         .await;
     assert_eq!(
-        browser.eval("document.getElementById('bulk-count').textContent").await,
+        browser
+            .eval("document.getElementById('bulk-count').textContent")
+            .await,
         "3 selected"
     );
     assert_eq!(
         browser
-            .eval(&format!("document.querySelector('#job-{} .pick').checked", ids[1]))
+            .eval(&format!(
+                "document.querySelector('#job-{} .pick').checked",
+                ids[1]
+            ))
             .await,
         false,
         "a job the filter hides is not selected"
     );
     // One off: two selected. Pause them.
-    browser
-        .click(&format!("#job-{} .pick", ids[0]))
-        .await;
+    browser.click(&format!("#job-{} .pick", ids[0])).await;
     assert_eq!(
-        browser.eval("document.getElementById('bulk-count').textContent").await,
+        browser
+            .eval("document.getElementById('bulk-count').textContent")
+            .await,
         "2 selected"
     );
     browser.click("#bulk [data-bulk=pause]").await;
@@ -2498,7 +2531,11 @@ async fn the_queue_counts_its_jobs_filters_them_and_acts_on_a_selection() {
             10,
         )
         .await;
-    for (id, status) in [(&ids[0], "Queued"), (&ids[2], "Paused"), (&ids[3], "Paused")] {
+    for (id, status) in [
+        (&ids[0], "Queued"),
+        (&ids[2], "Paused"),
+        (&ids[3], "Paused"),
+    ] {
         assert_eq!(
             stack.find(id).await.unwrap().1.get("status").str(),
             status,
@@ -2508,12 +2545,17 @@ async fn the_queue_counts_its_jobs_filters_them_and_acts_on_a_selection() {
     // The selection survives the rows being swapped for the paused ones.
     browser
         .wait_for(
-            &format!("document.querySelector('#job-{} [data-f=status]').textContent === 'Paused'", ids[2]),
+            &format!(
+                "document.querySelector('#job-{} [data-f=status]').textContent === 'Paused'",
+                ids[2]
+            ),
             10,
         )
         .await;
     assert_eq!(
-        browser.eval("document.getElementById('bulk-count').textContent").await,
+        browser
+            .eval("document.getElementById('bulk-count').textContent")
+            .await,
         "2 selected"
     );
     browser.click("#bulk [data-bulk=resume]").await;
@@ -2559,7 +2601,10 @@ async fn retrying_a_failed_job_says_so_in_a_line_with_a_link_and_can_carry_a_pas
     browser.sign_in(&url, &visit.session).await;
     browser.goto(&format!("{url}/history")).await;
     browser
-        .wait_for("document.querySelectorAll('#history > li').length === 2", 15)
+        .wait_for(
+            "document.querySelectorAll('#history > li').length === 2",
+            15,
+        )
         .await;
     browser
         .click(&format!("#job-{first} button[data-post$='/retry']"))
@@ -2577,19 +2622,14 @@ async fn retrying_a_failed_job_says_so_in_a_line_with_a_link_and_can_carry_a_pas
         "/queue"
     );
     assert!(
-        browser
-            .eval(&format!("{}", row_of(&first)))
-            .await
-            .is_null(),
+        browser.eval(&row_of(&first)).await.is_null(),
         "the failed row left the list"
     );
     // The password way.
     browser
         .click(&format!("#job-{second} button[data-menu]"))
         .await;
-    browser
-        .click("#row-menu button[data-open=retry-job]")
-        .await;
+    browser.click("#row-menu button[data-open=retry-job]").await;
     browser
         .wait_for("document.getElementById('retry-job').open === true", 5)
         .await;
@@ -2604,14 +2644,13 @@ async fn retrying_a_failed_job_says_so_in_a_line_with_a_link_and_can_carry_a_pas
         )
         .await;
     assert_eq!(
-        browser.eval("document.getElementById('retry-job').open").await,
+        browser
+            .eval("document.getElementById('retry-job').open")
+            .await,
         false
     );
     browser
-        .wait_for(
-            "document.querySelectorAll('#retrying li').length === 0",
-            20,
-        )
+        .wait_for("document.querySelectorAll('#retrying li').length === 0", 20)
         .await;
     browser.assert_clean("the retry line").await;
 }
@@ -2664,12 +2703,16 @@ async fn an_nzb_dropped_on_the_history_page_is_added_and_the_notice_links_to_the
         "View in queue"
     );
     assert_eq!(
-        browser.eval("document.getElementById('drop-hint').hidden").await,
+        browser
+            .eval("document.getElementById('drop-hint').hidden")
+            .await,
         true
     );
     let queue = stack.call("mode=queue").await;
     assert_eq!(
-        queue.get("queue").get("slots").arr()[0].get("filename").str(),
+        queue.get("queue").get("slots").arr()[0]
+            .get("filename")
+            .str(),
         "Dropped.Anywhere"
     );
     browser.assert_clean("a drop on History").await;
@@ -2703,11 +2746,15 @@ async fn at_two_thousand_pixels_a_long_name_is_not_cut_and_the_tab_says_what_the
         "Queue - fusenet",
         "an idle queue says nothing more"
     );
-    browser.click("#queue-controls button[hx-post$='/queue/pause']").await;
+    browser
+        .click("#queue-controls button[hx-post$='/queue/pause']")
+        .await;
     browser
         .wait_for("document.title === 'Paused - fusenet'", 10)
         .await;
-    browser.click("#queue-controls button[hx-post$='/queue/resume']").await;
+    browser
+        .click("#queue-controls button[hx-post$='/queue/resume']")
+        .await;
     browser
         .wait_for("document.title === 'Queue - fusenet'", 10)
         .await;

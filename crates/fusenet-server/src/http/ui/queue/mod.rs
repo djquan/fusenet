@@ -29,9 +29,9 @@ use crate::dispatch::{DispatchError, Files};
 use crate::domain::order::{self, SwitchTo};
 use crate::domain::{Credential, JobRow, NzoId, Pp, Priority, Timestamp};
 use crate::http::api::Call;
-use crate::http::edit as edits;
 use crate::http::body::{Refusal, UPLOAD_CAP, stage_body};
 use crate::http::ctx::field;
+use crate::http::edit as edits;
 use crate::http::pages::render;
 use crate::http::reply;
 use crate::http::sab::speed::{Resolved, SpeedLimit};
@@ -459,7 +459,10 @@ async fn edit(
     let done = match job {
         JobAction::Category => {
             if !known_category(visit, value) {
-                return reply::text(StatusCode::BAD_REQUEST, "That category is not in the settings.");
+                return reply::text(
+                    StatusCode::BAD_REQUEST,
+                    "That category is not in the settings.",
+                );
             }
             edits::change_category(&call, &ids, value).await
         }
@@ -508,9 +511,9 @@ async fn speed(visit: &Visit, fields: &[(String, String)]) -> Response<Body> {
         };
         Some(rate)
     } else {
-        match SpeedLimit::parse(field(fields, "value")).resolve(
-            visit.snap.settings.downloads.bandwidth_max,
-        ) {
+        match SpeedLimit::parse(field(fields, "value"))
+            .resolve(visit.snap.settings.downloads.bandwidth_max)
+        {
             Resolved::Rate(rate) => rate,
             Resolved::NeedsMaximum => {
                 return reply::text(
@@ -615,9 +618,10 @@ fn plain_intake(name: &str, error: &IntakeError) -> String {
             )
         }
         IntakeError::NotNzb(ParseError::NoFiles) => format!("{name} lists no files to download."),
-        IntakeError::NotNzb(ParseError::Xml { position: 0, message })
-            if message == "no root element" =>
-        {
+        IntakeError::NotNzb(ParseError::Xml {
+            position: 0,
+            message,
+        }) if message == "no root element" => {
             format!("{name} is empty.")
         }
         IntakeError::NotNzb(ParseError::Xml { message, .. })
@@ -677,14 +681,12 @@ async fn upload(visit: &Visit, incoming: Incoming) -> Response<Body> {
         .await
     {
         Ok(_) => reply::message(StatusCode::OK, "Added"),
-        Err(AddError::Invalid(error @ IntakeError::TooLarge)) => reply::message(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            plain_intake(name, &error),
-        ),
-        Err(AddError::Invalid(error)) => reply::message(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            plain_intake(name, &error),
-        ),
+        Err(AddError::Invalid(error @ IntakeError::TooLarge)) => {
+            reply::message(StatusCode::PAYLOAD_TOO_LARGE, plain_intake(name, &error))
+        }
+        Err(AddError::Invalid(error)) => {
+            reply::message(StatusCode::UNPROCESSABLE_ENTITY, plain_intake(name, &error))
+        }
         Err(AddError::Duplicate) => reply::message(
             StatusCode::CONFLICT,
             format!("{name} is a duplicate of a job that completed, so it was not added."),
@@ -741,7 +743,10 @@ mod tests {
             parse(&format!("/queue/{ID}/move/last")),
             job(JobAction::Move(Place::Last))
         );
-        assert_eq!(parse(&format!("/queue/{ID}/delete")), job(JobAction::Delete));
+        assert_eq!(
+            parse(&format!("/queue/{ID}/delete")),
+            job(JobAction::Delete)
+        );
     }
 
     #[test]

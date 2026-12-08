@@ -390,10 +390,11 @@ async fn a_link_added_from_the_queue_page_takes_the_priority_the_password_and_th
 
     let refused = stack
         .serve
-        .send(&visit.htmx(&stack, "/queue/add").form(&[
-            ("url", &origin.url("/plain.nzb")),
-            ("priority", "9"),
-        ]))
+        .send(
+            &visit
+                .htmx(&stack, "/queue/add")
+                .form(&[("url", &origin.url("/plain.nzb")), ("priority", "9")]),
+        )
         .await;
     assert_eq!(refused.status, 400, "{}", refused.text());
 }
@@ -1172,7 +1173,10 @@ async fn deleting_a_job_from_the_queue_page_takes_what_it_downloaded_so_far() {
         .serve
         .send(&visit.htmx(&stack, &format!("/queue/{second}/delete/files")))
         .await;
-    assert_eq!(gone.status, 404, "the page has one delete, and no other path");
+    assert_eq!(
+        gone.status, 404,
+        "the page has one delete, and no other path"
+    );
     assert_eq!(work_dirs(&stack), 1);
 }
 
@@ -1204,19 +1208,31 @@ async fn the_speed_menu_sets_the_limit_with_a_human_value_in_the_file_and_the_pa
             .send(&visit.htmx(&stack, "/queue/speed").form(fields))
             .await
     };
-    let limit = async || stack.call("mode=queue").await.get("queue").get("speedlimit_abs").str().to_owned();
+    let limit = async || {
+        stack
+            .call("mode=queue")
+            .await
+            .get("queue")
+            .get("speedlimit_abs")
+            .str()
+            .to_owned()
+    };
 
     let answer = post(&[("value", "2M")]).await;
     assert_eq!(answer.status, 200, "{}", answer.text());
     assert!(
-        answer.text().contains("id=\"queue-controls\"") && answer.text().contains("Speed: 2.0 MB/s"),
+        answer.text().contains("id=\"queue-controls\"")
+            && answer.text().contains("Speed: 2.0 MB/s"),
         "the answer is the controls as they are now: {}",
         answer.text()
     );
     assert_eq!(rate_limit_in(&stack).as_deref(), Some("2MiB/s"));
     assert_eq!(limit().await, "2097152", "the API agrees");
     let page = stack.serve.send(&visit.get("/queue")).await.text();
-    assert!(page.contains("of 2.0 MB/s limit"), "the speed readout says it: {page}");
+    assert!(
+        page.contains("of 2.0 MB/s limit"),
+        "the speed readout says it: {page}"
+    );
 
     let answer = post(&[("mb", "2.5")]).await;
     assert_eq!(answer.status, 200, "{}", answer.text());
@@ -1240,12 +1256,20 @@ async fn the_speed_menu_sets_the_limit_with_a_human_value_in_the_file_and_the_pa
             refused.text()
         );
     }
-    assert_eq!(rate_limit_in(&stack).as_deref(), Some("5MB/s"), "nothing changed");
+    assert_eq!(
+        rate_limit_in(&stack).as_deref(),
+        Some("5MB/s"),
+        "nothing changed"
+    );
 
     let answer = post(&[("value", "0")]).await;
     assert_eq!(answer.status, 200, "{}", answer.text());
     assert_eq!(rate_limit_in(&stack), None, "Unlimited takes the key out");
-    assert!(answer.text().contains("Speed: Unlimited"), "{}", answer.text());
+    assert!(
+        answer.text().contains("Speed: Unlimited"),
+        "{}",
+        answer.text()
+    );
     assert_eq!(
         stack.serve.send(&visit.get("/queue/speed")).await.status,
         404,
@@ -1299,12 +1323,19 @@ async fn the_row_menu_edits_a_job_as_the_api_does_and_names_each_choice_with_wha
 
     let answer = post(format!("/queue/{id}/category"), &[("value", "*")]).await;
     assert_eq!(answer.status, 200, "{}", answer.text());
-    assert_eq!(rows(&answer.text())[0].category, "Default", "the default has one name");
+    assert_eq!(
+        rows(&answer.text())[0].category,
+        "Default",
+        "the default has one name"
+    );
     assert_eq!(api_slot(&stack, &id).await.unwrap().get("cat").str(), "*");
 
     let answer = post(format!("/queue/{id}/pp"), &[("value", "1")]).await;
     assert_eq!(answer.status, 200, "{}", answer.text());
-    assert_eq!(api_slot(&stack, &id).await.unwrap().get("unpackopts").str(), "1");
+    assert_eq!(
+        api_slot(&stack, &id).await.unwrap().get("unpackopts").str(),
+        "1"
+    );
 
     let answer = post(
         format!("/queue/{id}/rename"),
@@ -1331,7 +1362,10 @@ async fn the_row_menu_edits_a_job_as_the_api_does_and_names_each_choice_with_wha
     );
 
     for (path, fields) in [
-        (format!("/queue/{id}/category"), vec![("value", "no such one")]),
+        (
+            format!("/queue/{id}/category"),
+            vec![("value", "no such one")],
+        ),
         (format!("/queue/{id}/category"), vec![]),
         (format!("/queue/{id}/pp"), vec![("value", "9")]),
         (format!("/queue/{id}/pp"), vec![("value", "x")]),
@@ -1366,39 +1400,83 @@ async fn a_bulk_action_changes_each_selected_job_the_way_the_api_does_and_says_h
         let fields: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
         stack
             .serve
-            .send(&visit.htmx(&stack, &format!("/queue/bulk/{what}")).form(&fields))
+            .send(
+                &visit
+                    .htmx(&stack, &format!("/queue/bulk/{what}"))
+                    .form(&fields),
+            )
             .await
     };
     let three = ids[..3].join(",");
-    let notice = |answer: &support::serve::Resp| answer.header("hx-trigger").unwrap_or_default().to_owned();
+    let notice =
+        |answer: &support::serve::Resp| answer.header("hx-trigger").unwrap_or_default().to_owned();
 
     let answer = post("pause", vec![("ids", three.clone())]).await;
     assert_eq!(answer.status, 200, "{}", answer.text());
-    assert!(notice(&answer).contains("Paused 3 jobs."), "{}", notice(&answer));
+    assert!(
+        notice(&answer).contains("Paused 3 jobs."),
+        "{}",
+        notice(&answer)
+    );
     for id in &ids[..3] {
-        assert_eq!(api_slot(&stack, id).await.unwrap().get("status").str(), "Paused");
+        assert_eq!(
+            api_slot(&stack, id).await.unwrap().get("status").str(),
+            "Paused"
+        );
     }
-    assert_eq!(api_slot(&stack, &ids[3]).await.unwrap().get("status").str(), "Queued");
+    assert_eq!(
+        api_slot(&stack, &ids[3]).await.unwrap().get("status").str(),
+        "Queued"
+    );
 
     let answer = post("resume", vec![("ids", three.clone())]).await;
-    assert!(notice(&answer).contains("Resumed 3 jobs."), "{}", notice(&answer));
-    assert_eq!(api_slot(&stack, &ids[0]).await.unwrap().get("status").str(), "Queued");
+    assert!(
+        notice(&answer).contains("Resumed 3 jobs."),
+        "{}",
+        notice(&answer)
+    );
+    assert_eq!(
+        api_slot(&stack, &ids[0]).await.unwrap().get("status").str(),
+        "Queued"
+    );
 
-    let answer = post("priority", vec![("ids", three.clone()), ("value", "1".into())]).await;
+    let answer = post(
+        "priority",
+        vec![("ids", three.clone()), ("value", "1".into())],
+    )
+    .await;
     assert_eq!(answer.status, 200, "{}", answer.text());
     for id in &ids[..3] {
-        assert_eq!(api_slot(&stack, id).await.unwrap().get("priority").str(), "High");
+        assert_eq!(
+            api_slot(&stack, id).await.unwrap().get("priority").str(),
+            "High"
+        );
     }
 
-    let answer = post("category", vec![("ids", three.clone()), ("value", "movies".into())]).await;
+    let answer = post(
+        "category",
+        vec![("ids", three.clone()), ("value", "movies".into())],
+    )
+    .await;
     assert_eq!(answer.status, 200, "{}", answer.text());
     for id in &ids[..3] {
-        assert_eq!(api_slot(&stack, id).await.unwrap().get("cat").str(), "movies");
+        assert_eq!(
+            api_slot(&stack, id).await.unwrap().get("cat").str(),
+            "movies"
+        );
     }
 
     for refused in [
-        post("priority", vec![("ids", three.clone()), ("value", "9".into())]).await,
-        post("category", vec![("ids", three.clone()), ("value", "nope".into())]).await,
+        post(
+            "priority",
+            vec![("ids", three.clone()), ("value", "9".into())],
+        )
+        .await,
+        post(
+            "category",
+            vec![("ids", three.clone()), ("value", "nope".into())],
+        )
+        .await,
         post("pause", vec![("ids", String::new())]).await,
         post("pause", vec![("ids", "not-an-id".into())]).await,
         post("explode", vec![("ids", three.clone())]).await,
@@ -1408,14 +1486,27 @@ async fn a_bulk_action_changes_each_selected_job_the_way_the_api_does_and_says_h
 
     let answer = post("delete", vec![("ids", three.clone())]).await;
     assert_eq!(answer.status, 200, "{}", answer.text());
-    assert!(notice(&answer).contains("Deleted 3 jobs."), "{}", notice(&answer));
-    assert_eq!(api_order(&stack).await, [ids[3].clone()], "the job that was not selected stays");
+    assert!(
+        notice(&answer).contains("Deleted 3 jobs."),
+        "{}",
+        notice(&answer)
+    );
+    assert_eq!(
+        api_order(&stack).await,
+        [ids[3].clone()],
+        "the job that was not selected stays"
+    );
     let answer = post("delete", vec![("ids", ids[3].clone())]).await;
-    assert!(notice(&answer).contains("Deleted 1 job."), "{}", notice(&answer));
+    assert!(
+        notice(&answer).contains("Deleted 1 job."),
+        "{}",
+        notice(&answer)
+    );
 }
 
 #[tokio::test]
-async fn move_up_and_move_down_step_a_job_one_place_and_the_page_has_a_toolbar_and_a_bar_for_a_selection() {
+async fn move_up_and_move_down_step_a_job_one_place_and_the_page_has_a_toolbar_and_a_bar_for_a_selection()
+ {
     let stack = stack("queue-step", true, "").await;
     let visit = Visit::of(&stack).await;
     let mut ids = Vec::new();
@@ -1423,13 +1514,30 @@ async fn move_up_and_move_down_step_a_job_one_place_and_the_page_has_a_toolbar_a
         ids.push(add(&stack, name, name).await);
     }
     let post = async |path: String| stack.serve.send(&visit.htmx(&stack, &path)).await;
-    assert_eq!(post(format!("/queue/{}/move/down", ids[0])).await.status, 200);
-    assert_eq!(api_order(&stack).await, [ids[1].clone(), ids[0].clone(), ids[2].clone()]);
+    assert_eq!(
+        post(format!("/queue/{}/move/down", ids[0])).await.status,
+        200
+    );
+    assert_eq!(
+        api_order(&stack).await,
+        [ids[1].clone(), ids[0].clone(), ids[2].clone()]
+    );
     assert_eq!(post(format!("/queue/{}/move/up", ids[2])).await.status, 200);
-    assert_eq!(api_order(&stack).await, [ids[1].clone(), ids[2].clone(), ids[0].clone()]);
-    assert_eq!(post(format!("/queue/{}/move/up", ids[1])).await.status, 200, "the top stays the top");
+    assert_eq!(
+        api_order(&stack).await,
+        [ids[1].clone(), ids[2].clone(), ids[0].clone()]
+    );
+    assert_eq!(
+        post(format!("/queue/{}/move/up", ids[1])).await.status,
+        200,
+        "the top stays the top"
+    );
     assert_eq!(api_order(&stack).await[0], ids[1]);
-    assert_eq!(post(format!("/queue/{}/move/down", ids[0])).await.status, 200, "and so does the bottom");
+    assert_eq!(
+        post(format!("/queue/{}/move/down", ids[0])).await.status,
+        200,
+        "and so does the bottom"
+    );
     assert_eq!(api_order(&stack).await[2], ids[0]);
 
     let page = stack.serve.send(&visit.get("/queue")).await.text();
@@ -1463,7 +1571,11 @@ async fn a_link_that_cannot_be_reached_is_a_row_that_says_so_and_has_no_bar() {
     let link = format!("http://127.0.0.1:{port}/get/abc.nzb");
     let answer = stack
         .serve
-        .send(&visit.htmx(&stack, "/queue/add").form(&[("url", link.as_str())]))
+        .send(
+            &visit
+                .htmx(&stack, "/queue/add")
+                .form(&[("url", link.as_str())]),
+        )
         .await;
     assert_eq!(answer.status, 200, "{}", answer.text());
 
@@ -1481,12 +1593,18 @@ async fn a_link_that_cannot_be_reached_is_a_row_that_says_so_and_has_no_bar() {
     };
     assert_eq!(row.status, "Grabbing");
     assert!(
-        row.note.contains(&format!("Could not reach 127.0.0.1:{port} (nothing answers)")),
+        row.note.contains(&format!(
+            "Could not reach 127.0.0.1:{port} (nothing answers)"
+        )),
         "{}",
         row.note
     );
     assert!(row.note.contains("next in"), "{}", row.note);
-    assert_eq!(row.name, format!("abc from 127.0.0.1:{port}"), "named after the link, not its text");
+    assert_eq!(
+        row.name,
+        format!("abc from 127.0.0.1:{port}"),
+        "named after the link, not its text"
+    );
     assert!(
         !row.html.contains("<progress") && !row.html.contains("data-f=\"done\""),
         "no bar and no bytes for a job that has no NZB yet: {}",
@@ -1524,10 +1642,16 @@ async fn an_empty_instance_says_what_to_do_next_and_a_queue_with_no_server_says_
     }
     assert!(page.contains("Add a news server"), "{page}");
     assert!(page.contains("href=\"/settings/servers\""), "{page}");
-    assert!(!page.contains("class=\"done\""), "nothing is done yet: {page}");
+    assert!(
+        !page.contains("class=\"done\""),
+        "nothing is done yet: {page}"
+    );
 
     add(&stack, "Not.Empty", "notempty").await;
     let busy = stack.serve.send(&visit.get("/queue")).await.text();
-    assert!(!busy.contains("Next steps"), "a queue with a job needs no welcome: {busy}");
+    assert!(
+        !busy.contains("Next steps"),
+        "a queue with a job needs no welcome: {busy}"
+    );
     assert!(busy.contains("Add a news server"), "{busy}");
 }

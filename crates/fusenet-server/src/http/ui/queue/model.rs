@@ -242,8 +242,9 @@ impl Header {
 
     /// What goes beside the speed when a limit holds it: `of 2.0 MB/s limit`.
     pub fn limit_note(&self) -> String {
-        self.limit
-            .map_or_else(String::new, |limit| format!("of {} limit", fmt::rate(limit)))
+        self.limit.map_or_else(String::new, |limit| {
+            format!("of {} limit", fmt::rate(limit))
+        })
     }
 }
 
@@ -282,8 +283,7 @@ impl Controls {
 
     /// What the speed menu's button says: the limit, or that there is none.
     pub fn speed_label(&self) -> String {
-        self.limit
-            .map_or_else(|| "Unlimited".to_owned(), fmt::rate)
+        self.limit.map_or_else(|| "Unlimited".to_owned(), fmt::rate)
     }
 
     /// A share of the line speed as the menu words it: `50% (5.0 MB/s)`.
@@ -426,7 +426,9 @@ fn grab_title(name: &str) -> String {
     let Some((_, rest)) = name.split_once("://") else {
         return name.to_owned();
     };
-    let (location, tail) = rest.split_once(['/', '?']).map_or((rest, ""), |(host, tail)| (host, tail));
+    let (location, tail) = rest
+        .split_once(['/', '?'])
+        .map_or((rest, ""), |(host, tail)| (host, tail));
     let path = tail.split(['?', '#']).next().unwrap_or_default();
     let query = tail.split_once('?').map_or("", |(_, query)| query);
     let file = path
@@ -459,9 +461,7 @@ fn notes_of(
         .collect();
     match &row.phase {
         Phase::Grabbing {
-            attempts,
-            next_try,
-            ..
+            attempts, next_try, ..
         } => notes.push(if *attempts > 0 {
             let tried = format!(
                 "Tried {attempts} of {TRIES}, next in {}",
@@ -518,7 +518,11 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
                         | Status::Running
                 ),
         );
-        let status = if held_by_queue { Status::Queued } else { status };
+        let status = if held_by_queue {
+            Status::Queued
+        } else {
+            status
+        };
         let running = inputs.view.job(&job.nzo_id);
         let done = running.map_or(job.bytes_done, |job_live| {
             job_live.bytes_done.max(job.bytes_done)
@@ -557,8 +561,7 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
                 priority: job.priority,
                 status,
                 notes: {
-                    let mut notes =
-                        notes_of(job, status, inputs.engine, inputs.now, inputs.grabs);
+                    let mut notes = notes_of(job, status, inputs.engine, inputs.now, inputs.grabs);
                     if held_by_queue {
                         notes.push("queue paused".to_owned());
                     }
@@ -978,7 +981,11 @@ mod tests {
         let held = &queue.rows[0];
         assert_eq!(held.fixed.status, Status::Queued);
         assert_eq!(held.note(), "queue paused");
-        assert_eq!(held.look(), "wait", "a neutral colour, not the amber of Paused");
+        assert_eq!(
+            held.look(),
+            "wait",
+            "a neutral colour, not the amber of Paused"
+        );
         assert!(held.can_pause(), "the button matches the chip");
         let own = &queue.rows[1];
         assert_eq!(own.fixed.status, Status::Paused);
@@ -1046,9 +1053,15 @@ mod tests {
             "the job that downloads stays on top, whatever the dispatcher's order says"
         );
         assert!(!queue.rows[0].fixed.next);
-        assert!(queue.rows[1].fixed.next, "the first job after it is the next in line");
+        assert!(
+            queue.rows[1].fixed.next,
+            "the first job after it is the next in line"
+        );
         assert!(!queue.rows[2].fixed.next);
-        assert_eq!(queue.rows[1].note(), "higher priority than the job that runs");
+        assert_eq!(
+            queue.rows[1].note(),
+            "higher priority than the job that runs"
+        );
         assert_eq!(queue.rows[2].note(), "");
         let idle = state(&rows, &View::default(), true);
         assert!(

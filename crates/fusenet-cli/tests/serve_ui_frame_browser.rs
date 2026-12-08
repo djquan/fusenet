@@ -110,9 +110,7 @@ async fn a_button_that_deletes_asks_in_the_pages_own_dialog_and_no_keeps_what_it
     let label = browser
         .eval("document.querySelector('#row-menu button[data-act=\"delete\"]').textContent.trim()")
         .await;
-    browser
-        .click("#row-menu button[data-act='delete']")
-        .await;
+    browser.click("#row-menu button[data-act='delete']").await;
     let question = browser.question().await;
     assert!(!question.trim().is_empty(), "the dialog asks something");
     assert_eq!(
@@ -166,9 +164,7 @@ async fn a_button_that_deletes_asks_in_the_pages_own_dialog_and_no_keeps_what_it
     browser
         .click(&format!("#job-{job} button[data-menu]"))
         .await;
-    browser
-        .click("#row-menu button[data-act='delete']")
-        .await;
+    browser.click("#row-menu button[data-act='delete']").await;
     browser.confirm().await;
     browser
         .wait_for(

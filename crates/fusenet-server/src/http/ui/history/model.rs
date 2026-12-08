@@ -10,9 +10,9 @@
 use crate::domain::{
     CategoryName, FailKind, JobRow, NzoId, Outcome, Phase, ScriptOutput, Source, StageEntry,
 };
-use crate::http::sab::slot::priority_name;
 use crate::http::body::Params;
 use crate::http::date::iso8601;
+use crate::http::sab::slot::priority_name;
 use crate::http::ui::fmt;
 use crate::store::HistoryQuery;
 

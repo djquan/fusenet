@@ -104,12 +104,12 @@ pub fn edit(base: &str, new: &QueueState, structure: &Structure) -> Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::collections::HashMap;
     use crate::domain::shapes;
     use crate::domain::{PauseState, Timestamp};
     use crate::http::ui::queue::model::Placement;
     use crate::http::ui::queue::model::{Inputs, build};
     use crate::live::View;
+    use std::collections::HashMap;
 
     const HOSTILE: &str = "<img src=x onerror=alert(1)>\"'&";
 
@@ -206,7 +206,8 @@ mod tests {
         state.rows[0].live.stage = None;
         let html = row("", &state.rows[0], false);
         assert!(
-            html.contains("<progress max=\"1000\" data-f=\"bar\" aria-label=") && html.contains(">Repairing<"),
+            html.contains("<progress max=\"1000\" data-f=\"bar\" aria-label=")
+                && html.contains(">Repairing<"),
             "{html}"
         );
         state.rows[0].live.stage = Some(450);
