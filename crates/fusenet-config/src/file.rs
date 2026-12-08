@@ -630,12 +630,21 @@ fn in_config_dir(env: &Env, config: &Path, path: &Path) -> Result<PathBuf, Strin
 }
 
 /// Sets `[table] key = "text"` in `document`, making the table if it is missing and keeping
-/// whatever else is in it.
+/// whatever else is in it. A value it replaces keeps the comment above its key and beside it.
 fn set_in_table(document: &mut DocumentMut, table: &str, key: &str, text: &str) {
     let entry = document
         .entry(table)
         .or_insert_with(|| Item::Table(Table::new()));
     if let Some(table) = entry.as_table_like_mut() {
-        table.insert(key, value(text));
+        match table.get_mut(key) {
+            Some(Item::Value(old)) => {
+                let decor = old.decor().clone();
+                *old = text.into();
+                *old.decor_mut() = decor;
+            }
+            _ => {
+                table.insert(key, value(text));
+            }
+        }
     }
 }

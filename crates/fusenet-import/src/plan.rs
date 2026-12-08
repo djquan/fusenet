@@ -9,7 +9,7 @@
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::Path;
 
-use fusenet_config::toml_edit::{DocumentMut, Item, Table, Value, value};
+use fusenet_config::toml_edit::{DocumentMut, Item, Table, Value};
 use fusenet_config::{
     AppKind, ConfigFile, HttpUrl, Secret, SecretSource, Settings, WebSecret, parse_rate, parse_size,
 };
@@ -894,14 +894,11 @@ impl<'a> State<'a> {
                     return (Verdict::Skipped, reason.into());
                 }
                 let result = self.commit(|doc| {
-                    match table {
-                        Some(name) => {
-                            edit::table(doc, name)?.insert(key, value(wanted.as_str()));
-                        }
-                        None => {
-                            doc.insert(key, value(wanted.as_str()));
-                        }
-                    }
+                    let table = match table {
+                        Some(name) => edit::table(doc, name)?,
+                        None => doc.as_table_mut(),
+                    };
+                    edit::set(table, key, Value::from(wanted.as_str()));
                     Ok(())
                 });
                 match (result, have) {
