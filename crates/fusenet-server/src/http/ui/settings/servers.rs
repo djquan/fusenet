@@ -1,7 +1,8 @@
 //! Settings, News servers: add, edit, enable, delete and test, each through the config writer.
 //!
 //! ```text
-//!   GET  /settings/servers                ──► one form for each [[server]], and one to add
+//!   GET  /settings/servers                ──► a row for each [[server]] with its form behind Edit,
+//!                                            and the form to add behind one button
 //!   POST /settings/servers/{n|new}/save   ──► Values ──► parse ──► Change ──► apply ──► the file
 //!   POST /settings/servers/{n}/delete      ──► the table n leaves the file
 //!   POST /settings/servers/{n}/enable      ──► `enabled` only
@@ -19,13 +20,15 @@ use fusenet::{Credentials, ServerConfig, TlsMode, Tuning};
 use fusenet_config::toml_edit::{DocumentMut, Table, Value};
 use fusenet_config::{MASK, SecretSource, Server, WriteError};
 
-use super::form::{Errors, Field, NO_ERRORS, Rejected, Saved, settle};
+use super::form::{Errors, Fact, Field, NO_ERRORS, Rejected, Saved, settle};
 use super::{Frame, Who, plain, saved_at};
 use crate::config_edit::{put, tables};
+use crate::domain::Timestamp;
+use crate::domain::stats::{Calendar, ServerDays, server_stats};
 use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
-use crate::http::ui::{Chrome, Visit};
+use crate::http::ui::{Chrome, Visit, fmt};
 use askama::Template;
 
 /// How long a test waits for the server: a connection that is not answered in this time is told of.
@@ -379,6 +382,12 @@ pub struct Card {
     pub toggle: String,
     pub result: String,
     pub changed: bool,
+    /// Whether the form is open: it is the one a submit came back to, or there is nothing else.
+    pub open: bool,
+    /// `news.example.com:563`, as the row names the server. Empty for a server not made yet.
+    pub address: String,
+    /// What the row says without the form: connections, priority and the bytes sent.
+    pub facts: Vec<Fact>,
 }
 
 fn card(
@@ -445,6 +454,9 @@ fn card(
         toggle: at(if enabled { "disable" } else { "enable" }),
         result: format!("test-{prefix}"),
         changed: errors.changed,
+        open: false,
+        address: String::new(),
+        facts: Vec::new(),
     }
 }
 
@@ -461,8 +473,32 @@ fn password_note(server: &Server) -> Option<String> {
     }
 }
 
-/// The form of the server at `index`, with what a submit sent in its place when one did.
-fn existing(base: &str, index: usize, server: &Server, edited: Option<(&Values, &Errors)>) -> Card {
+/// `host:port`, with a word when the connection is not encrypted.
+fn address(server: &Server) -> String {
+    let plain = if server.tls { "" } else { ", no TLS" };
+    format!("{}:{}{plain}", server.host, server.port)
+}
+
+fn facts(server: &Server, days: &ServerDays) -> Vec<Fact> {
+    let sums = days.sums;
+    vec![
+        Fact::text("Connections", server.connections.to_string()),
+        Fact::text("Priority", server.priority.to_string()),
+        Fact::text("Today", fmt::bytes(sums.day)),
+        Fact::text("This week", fmt::bytes(sums.week)),
+        Fact::text("In total", fmt::bytes(sums.total)),
+    ]
+}
+
+/// The row and form of the server at `index`, with what a submit sent in the form's place when
+/// one did. The row always says what is saved.
+fn existing(
+    base: &str,
+    index: usize,
+    server: &Server,
+    days: &ServerDays,
+    edited: Option<(&Values, &Errors)>,
+) -> Card {
     // `name` is the host when the file gives none, which the form shows as an empty field.
     let explicit = server.name != server.host;
     let own = Values::of(server, explicit);
@@ -471,7 +507,7 @@ fn existing(base: &str, index: usize, server: &Server, edited: Option<(&Values, 
     if own.password.is_none() {
         values.password = None;
     }
-    card(
+    let mut card = card(
         base,
         Target::Index(index),
         &server.name,
@@ -479,7 +515,10 @@ fn existing(base: &str, index: usize, server: &Server, edited: Option<(&Values, 
         &values,
         errors,
         password_note(server),
-    )
+    );
+    card.address = address(server);
+    card.facts = facts(server, days);
+    card
 }
 
 /// A submit that did not go through, or a test that was run: the page again with it in place.
@@ -514,7 +553,16 @@ async fn view(
 ) -> Response<Body> {
     let frame = Frame::of(visit, "servers").await;
     let snap = &visit.snap;
-    let cards = snap
+    let configured: Vec<String> = snap
+        .settings
+        .servers
+        .iter()
+        .map(|server| server.name.clone())
+        .collect();
+    let days = visit.app.store().server_days().await.unwrap_or_default();
+    let stats = server_stats(&days, &configured, &Calendar::of(Timestamp::now()));
+    let nothing = ServerDays::default();
+    let cards: Vec<Card> = snap
         .settings
         .servers
         .iter()
@@ -525,15 +573,17 @@ async fn view(
                 &visit.base,
                 index,
                 server,
+                stats.servers.get(&server.name).unwrap_or(&nothing),
                 on_this.map(|e| (&e.values, &e.errors)),
             );
+            card.open = on_this.is_some();
             if let Some(tested) = on_this.and_then(|e| e.tested.clone()) {
                 card.tested = tested;
             }
             card
         })
         .collect();
-    let new = match edited.as_ref().filter(|e| e.target == Target::New) {
+    let mut new = match edited.as_ref().filter(|e| e.target == Target::New) {
         Some(e) => {
             let mut card = card(
                 &visit.base,
@@ -559,6 +609,7 @@ async fn view(
             None,
         ),
     };
+    new.open = edited.as_ref().is_some_and(|e| e.target == Target::New) || cards.is_empty();
     reply::html(
         status,
         render(&Page {
@@ -652,10 +703,10 @@ async fn save(
                 .map(|()| Ok(()))
         })
         .await;
-    let anchor = match index {
-        Some(i) => format!("server-{i}"),
-        None => "servers".to_owned(),
-    };
+    let anchor = format!(
+        "server-{}",
+        index.unwrap_or(visit.snap.settings.servers.len())
+    );
     finish(visit, chrome, target, values, answer, &scope, &anchor).await
 }
 

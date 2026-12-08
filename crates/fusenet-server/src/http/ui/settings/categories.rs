@@ -12,7 +12,7 @@ use axum::http::{Response, StatusCode};
 use fusenet_config::toml_edit::{DocumentMut, Table, Value};
 use fusenet_config::{Category, Pp, Priority};
 
-use super::form::{Errors, Field, NO_ERRORS, Rejected, Saved, entries, settle};
+use super::form::{Errors, Fact, Field, NO_ERRORS, Rejected, Saved, entries, settle};
 use super::{Frame, Who, plain, saved_at};
 use crate::add::choice::output_dir;
 use crate::category_dir::{CategoryDir, OwnFolders, Refusal};
@@ -306,6 +306,10 @@ pub struct Card {
     pub save: String,
     pub delete: String,
     pub changed: bool,
+    /// Whether the form is open: it is the one a submit came back to.
+    pub open: bool,
+    /// What the row says without the form, from what is saved.
+    pub facts: Vec<Fact>,
 }
 
 const PP_LEVELS: [(&str, &str); 5] = [
@@ -397,7 +401,33 @@ fn card(
         save: at("save"),
         delete: at("delete"),
         changed: errors.changed,
+        open: false,
+        facts: Vec::new(),
     }
+}
+
+/// The words of the choice `value` of a select, or the value when the list does not have it.
+fn label_of(choices: &[(&str, &str)], value: &str) -> String {
+    choices
+        .iter()
+        .find(|(choice, _)| *choice == value)
+        .map_or_else(|| value.to_owned(), |(_, label)| (*label).to_owned())
+}
+
+/// What the row of a category says: where its files land, what is done after the download, how
+/// urgent it is and which indexer categories it covers.
+fn facts(own: &Values, lands_in: &str) -> Vec<Fact> {
+    let newznab = if own.newznab.trim().is_empty() {
+        "None".to_owned()
+    } else {
+        own.newznab.clone()
+    };
+    vec![
+        Fact::code("Files land in", lands_in),
+        Fact::text("After downloading", label_of(&PP_LEVELS, &own.pp)),
+        Fact::text("Priority", label_of(&priorities(), &own.priority)),
+        Fact::text("Newznab categories", newznab),
+    ]
 }
 
 pub struct Edited {
@@ -435,32 +465,33 @@ async fn view(
             .as_ref()
             .filter(|e| e.target == Target::New && e.values.name == DEFAULT);
         let (values, errors) = on_this.map_or((&own, &NO_ERRORS), |e| (&e.values, &e.errors));
-        let lands_in = output_dir(&visit.snap.dirs.complete, None);
-        cards.push(card(
-            base,
-            Target::New,
-            DEFAULT,
-            values,
-            errors,
-            true,
-            lands_in.display().to_string(),
-        ));
+        let lands_in = output_dir(&visit.snap.dirs.complete, None)
+            .display()
+            .to_string();
+        let mut card = card(base, Target::New, DEFAULT, values, errors, true, lands_in);
+        card.open = on_this.is_some();
+        card.facts = facts(&own, &card.lands_in);
+        cards.push(card);
     }
     for (index, category) in categories.iter().enumerate() {
         let own = Values::of(category);
         let on_this = edited.as_ref().filter(|e| e.target == Target::Index(index));
         let (values, errors) = on_this.map_or((&own, &NO_ERRORS), |e| (&e.values, &e.errors));
-        cards.push(card(
+        let lands_in = output_dir(&visit.snap.dirs.complete, Some(category))
+            .display()
+            .to_string();
+        let mut card = card(
             base,
             Target::Index(index),
             &category.name,
             values,
             errors,
             false,
-            output_dir(&visit.snap.dirs.complete, Some(category))
-                .display()
-                .to_string(),
-        ));
+            lands_in,
+        );
+        card.open = on_this.is_some();
+        card.facts = facts(&own, &card.lands_in);
+        cards.push(card);
     }
     // The default category goes first, whether the file has it or not.
     if let Some(at) = default_at {
@@ -472,7 +503,8 @@ async fn view(
         .as_ref()
         .filter(|e| e.target == Target::New && e.values.name != DEFAULT);
     let (values, errors) = new_edit.map_or((&blank, &NO_ERRORS), |e| (&e.values, &e.errors));
-    let new = card(base, Target::New, "", values, errors, false, String::new());
+    let mut new = card(base, Target::New, "", values, errors, false, String::new());
+    new.open = new_edit.is_some();
     reply::html(
         status,
         render(&Page {
@@ -588,7 +620,7 @@ async fn save(
         Saved::Done => saved_at(
             visit,
             "/settings/categories",
-            &index.map_or_else(|| "categories".to_owned(), |i| format!("category-{i}")),
+            &format!("category-{}", index.unwrap_or(categories.len())),
         ),
         Saved::Stale => stale(visit, chrome).await,
         Saved::Failed(errors) => failed(errors).await,

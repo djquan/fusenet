@@ -26,7 +26,8 @@ pub struct Row {
     pub look: &'static str,
     /// What went wrong at the last request that did.
     pub error: String,
-    /// `Searches 3 of 100 a day. Grabs 0 of 10 a day.`, or `No limits`.
+    /// `Searches 3 of 100 a day. Grabs 0 a day, no limit.` What was asked of it in the window of its
+    /// limits, with the limit when there is one.
     pub limits: String,
     pub enabled: bool,
     pub priority: String,
@@ -114,7 +115,7 @@ mod tests {
             status: "Working".to_owned(),
             look: "done",
             error: HOSTILE.to_owned(),
-            limits: "No limits".to_owned(),
+            limits: "Searches 0 a day, no limit. Grabs 0 a day, no limit.".to_owned(),
             enabled: true,
             priority: "25".to_owned(),
             query_limit: String::new(),

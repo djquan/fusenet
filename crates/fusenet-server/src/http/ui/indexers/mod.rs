@@ -181,19 +181,20 @@ fn row_of(cfg: &Indexer, overview: Option<&Overview>, tested: Option<Tested>, no
         fusenet_config::LimitsUnit::Day => "a day",
     };
     let used = |used: Option<u32>, limit: Option<u32>, what: &str| {
-        limit.map(|limit| format!("{what} {} of {limit} {unit}", used.unwrap_or(0)))
+        let used = used.unwrap_or(0);
+        match limit {
+            Some(limit) => format!("{what} {used} of {limit} {unit}"),
+            None => format!("{what} {used} {unit}, no limit"),
+        }
     };
-    let limits: Vec<String> = [
+    let limits = [
         used(
             overview.map(|o| o.queries_used),
             cfg.query_limit,
             "Searches",
         ),
         used(overview.map(|o| o.grabs_used), cfg.grab_limit, "Grabs"),
-    ]
-    .into_iter()
-    .flatten()
-    .collect();
+    ];
     Row {
         id: cfg.id.get(),
         name: cfg.name.clone(),
@@ -203,11 +204,7 @@ fn row_of(cfg: &Indexer, overview: Option<&Overview>, tested: Option<Tested>, no
         status,
         look,
         error: last_error,
-        limits: if limits.is_empty() {
-            "No limits".to_owned()
-        } else {
-            format!("{}.", limits.join(". "))
-        },
+        limits: format!("{}.", limits.join(". ")),
         enabled: cfg.enabled,
         priority: cfg.priority.to_string(),
         query_limit: cfg.query_limit.map(|n| n.to_string()).unwrap_or_default(),
