@@ -5,6 +5,8 @@
 
 use std::collections::HashMap;
 
+use rusqlite::Connection;
+
 use super::{Store, StoreError};
 use crate::domain::NzoId;
 
@@ -45,57 +47,58 @@ impl Store {
         ids: &[i64],
     ) -> Result<HashMap<i64, ReleaseMark>, StoreError> {
         let ids = serde_json::to_string(ids).unwrap_or_default();
-        self.inner
-            .readers
-            .read(move |conn| {
-                let mut statement = conn.prepare(
-                    "SELECT r.id, j.nzo_id, j.phase, j.outcome, \
-                        COALESCE(j.release_id = r.id, 0), r.indexer_id, j.category \
-                     FROM release r \
-                     JOIN job j ON j.release_id = r.id \
-                        OR (r.content IS NOT NULL AND j.content = r.content) \
-                        OR j.name = r.title COLLATE NOCASE \
-                     WHERE r.id IN (SELECT value FROM json_each(?1)) \
-                     ORDER BY r.id, \
-                        CASE WHEN j.phase != 'finished' THEN 0 \
-                             WHEN j.outcome = 'completed' THEN 1 ELSE 2 END, \
-                        COALESCE(j.release_id = r.id, 0) DESC, \
-                        j.id DESC",
-                )?;
-                let rows = statement.query_map([ids], |row| {
-                    Ok((
-                        row.get::<_, i64>(0)?,
-                        row.get::<_, String>(1)?,
-                        row.get::<_, String>(2)?,
-                        row.get::<_, Option<String>>(3)?,
-                        row.get::<_, bool>(4)?,
-                        row.get::<_, u16>(5)?,
-                        row.get::<_, String>(6)?,
-                    ))
-                })?;
-                let mut marks = HashMap::new();
-                for row in rows {
-                    let (release, nzo, phase, outcome, linked, indexer, category) = row?;
-                    let Some(job) = NzoId::parse(&nzo) else {
-                        continue;
-                    };
-                    let standing = match (phase.as_str(), outcome.as_deref()) {
-                        ("finished", Some("completed")) => Standing::Completed,
-                        ("finished", _) => Standing::Failed,
-                        _ => Standing::Open,
-                    };
-                    marks.entry(release).or_insert(ReleaseMark {
-                        job,
-                        standing,
-                        linked,
-                        indexer,
-                        category,
-                    });
-                }
-                Ok(marks)
-            })
-            .await
+        self.inner.readers.read(move |conn| marks(conn, &ids)).await
     }
+}
+
+/// The mark of each release of `ids`, a JSON list, that a job has, as
+/// [`Store::release_marks`] says.
+fn marks(conn: &Connection, ids: &str) -> Result<HashMap<i64, ReleaseMark>, StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT r.id, j.nzo_id, j.phase, j.outcome, \
+            COALESCE(j.release_id = r.id, 0), r.indexer_id, j.category \
+         FROM release r \
+         JOIN job j ON j.release_id = r.id \
+            OR (r.content IS NOT NULL AND j.content = r.content) \
+            OR j.name = r.title COLLATE NOCASE \
+         WHERE r.id IN (SELECT value FROM json_each(?1)) \
+         ORDER BY r.id, \
+            CASE WHEN j.phase != 'finished' THEN 0 \
+                 WHEN j.outcome = 'completed' THEN 1 ELSE 2 END, \
+            COALESCE(j.release_id = r.id, 0) DESC, \
+            j.id DESC",
+    )?;
+    let rows = statement.query_map([ids], |row| {
+        Ok((
+            row.get::<_, i64>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, String>(2)?,
+            row.get::<_, Option<String>>(3)?,
+            row.get::<_, bool>(4)?,
+            row.get::<_, u16>(5)?,
+            row.get::<_, String>(6)?,
+        ))
+    })?;
+    let mut marks = HashMap::new();
+    for row in rows {
+        let (release, nzo, phase, outcome, linked, indexer, category) = row?;
+        let Some(job) = NzoId::parse(&nzo) else {
+            continue;
+        };
+        let standing = match (phase.as_str(), outcome.as_deref()) {
+            ("finished", Some("completed")) => Standing::Completed,
+            ("finished", _) => Standing::Failed,
+            _ => Standing::Open,
+        };
+        marks.entry(release).or_insert(ReleaseMark {
+            job,
+            standing,
+            linked,
+            indexer,
+            category,
+        });
+    }
+    Ok(marks)
 }
 
 #[cfg(test)]
@@ -104,7 +107,7 @@ mod tests {
 
     use super::*;
     use crate::domain::Timestamp;
-    use crate::store::testing::TempDir;
+    use crate::store::testing::{TempDir, job_scans, with_history};
     use crate::store::{DataDirLock, EventKind, NewEvent, NewRelease};
 
     struct Rig {
@@ -204,6 +207,43 @@ mod tests {
                 .await
                 .unwrap();
         }
+    }
+
+    #[test]
+    fn the_marks_of_a_page_of_releases_find_each_job_by_an_index_and_not_by_walking_history() {
+        let (mut conn, _dir) = with_history(10_000);
+        conn.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 2000) \
+             INSERT INTO release (id, indexer_id, guid, title, upstream_url, last_seen) \
+             SELECT i, 1, 'g' || i, 'Nobody.' || i, 'http://x.example/get', 1 FROM n; \
+             UPDATE job SET release_id = 1, release_indexer = 'one', release_title = 't' \
+               WHERE nzo_id = 'SABnzbd_nzo_00000011'; \
+             UPDATE release SET content = \
+               (SELECT content FROM job WHERE nzo_id = 'SABnzbd_nzo_00000022') WHERE id = 2; \
+             UPDATE release SET title = 'SHOW.33' WHERE id = 3;",
+        )
+        .unwrap();
+        let ids = serde_json::to_string(&(1..=16).collect::<Vec<i64>>()).unwrap();
+        let scans = job_scans(&mut conn, |conn| {
+            let found = marks(conn, &ids).unwrap();
+            let jobs: Vec<(i64, String)> = {
+                let mut jobs: Vec<_> = found
+                    .iter()
+                    .map(|(release, mark)| (*release, mark.job.as_str().to_owned()))
+                    .collect();
+                jobs.sort();
+                jobs
+            };
+            assert_eq!(
+                jobs,
+                [
+                    (1, "SABnzbd_nzo_00000011".to_owned()),
+                    (2, "SABnzbd_nzo_00000022".to_owned()),
+                    (3, "SABnzbd_nzo_00000033".to_owned())
+                ]
+            );
+        });
+        assert!(scans.is_empty(), "{scans:#?}");
     }
 
     fn nzo(n: u32) -> NzoId {
