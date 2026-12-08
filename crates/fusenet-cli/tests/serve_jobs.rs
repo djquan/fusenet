@@ -146,3 +146,132 @@ async fn a_name_an_archived_row_holds_is_numbered_and_deleting_the_archived_job_
         "the folder of the job that took the next number is untouched"
     );
 }
+
+/// The lines of the log that are about `id`, in the order they were written.
+fn log_of_job(stack: &Stack, id: &str) -> Vec<String> {
+    stack
+        .serve
+        .log()
+        .lines()
+        .filter(|line| line.contains(&format!("job={id}")))
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_jobs_life_is_in_the_log_one_line_for_each_event_and_none_for_an_article() {
+    let stack = Stack::start("job-log", make()).await;
+    let id = stack.add("Life.Story").await;
+    let done = stack.completed(&id).await;
+    let folder = done.get("storage").str().to_owned();
+    let answer = stack
+        .call(&format!("mode=history&name=delete&value={id}&del_files=1"))
+        .await;
+    assert!(answer.get("status").bool(), "{answer:?}");
+    support::eventually("the delete is in the log", || {
+        log_of_job(&stack, &id)
+            .iter()
+            .any(|line| line.contains("job deleted"))
+    })
+    .await;
+
+    let lines = log_of_job(&stack, &id);
+    let said: Vec<&str> = [
+        "job added",
+        "job started",
+        "download: Downloaded",
+        "job completed",
+        "job deleted",
+    ]
+    .into_iter()
+    .collect();
+    let mut after = 0;
+    for event in &said {
+        let at = lines[after..]
+            .iter()
+            .position(|line| line.contains(event))
+            .unwrap_or_else(|| panic!("no {event:?} after line {after} of {lines:#?}"));
+        after += at + 1;
+    }
+    for line in &lines {
+        assert!(line.contains("name=Life.Story"), "{line}");
+        assert!(line.contains(" INFO "), "{line}");
+    }
+    let find = |event: &str| lines.iter().find(|line| line.contains(event)).unwrap();
+    assert!(
+        find("job added").contains("category=tv"),
+        "{}",
+        find("job added")
+    );
+    assert!(
+        find("job added").contains("from=upload"),
+        "{}",
+        find("job added")
+    );
+    assert!(
+        find("download: Downloaded").contains("name=Life.Story"),
+        "{}",
+        find("download: Downloaded")
+    );
+    assert!(
+        find("job completed").contains(&format!("folder={folder}")),
+        "{}",
+        find("job completed")
+    );
+    assert!(
+        find("job deleted").contains("from=history")
+            && find("job deleted").contains("files=deleted"),
+        "{}",
+        find("job deleted")
+    );
+    assert!(
+        lines.len() <= 10,
+        "a few lines for a job, none for each of its articles: {}",
+        lines.len()
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_queued_job_that_is_deleted_says_so_with_what_became_of_its_files() {
+    let stack = Stack::start("job-log-queue", make()).await;
+    assert!(stack.call("mode=pause").await.get("status").bool());
+    let id = stack.add("Never.Started").await;
+    let answer = stack
+        .call(&format!("mode=queue&name=delete&value={id}&del_files=1"))
+        .await;
+    assert!(answer.get("status").bool(), "{answer:?}");
+    support::eventually("the delete is in the log", || {
+        log_of_job(&stack, &id)
+            .iter()
+            .any(|line| line.contains("job deleted"))
+    })
+    .await;
+    let lines = log_of_job(&stack, &id);
+    assert!(lines[0].contains("job added"), "{lines:#?}");
+    let deleted = lines.last().unwrap();
+    assert!(
+        deleted.contains("from=the queue") && deleted.contains("files=deleted"),
+        "{deleted}"
+    );
+    assert!(
+        !lines.iter().any(|line| line.contains("job started")),
+        "a paused job never started: {lines:#?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_in_a_jobs_name_is_not_in_the_line_that_names_the_job() {
+    let stack = Stack::start("job-log-redact", make()).await;
+    assert!(stack.call("mode=pause").await.get("status").bool());
+    let key = stack.key();
+    let id = stack.add(&format!("Leaky.{key}")).await;
+    let lines = log_of_job(&stack, &id);
+    assert!(
+        lines[0].contains("job added") && lines[0].contains("Leaky."),
+        "{lines:#?}"
+    );
+    assert!(
+        !stack.serve.log().contains(&key),
+        "the log's redaction sees each line of a job's life"
+    );
+}

@@ -12,7 +12,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params_from_iter};
 
 use fusenet_config::NoDupes;
 
-use super::{StagedNzb, StoreError, dupes, history, target};
+use super::{StagedNzb, StoreError, dupes, history, narrate, target};
 use crate::domain::{
     CategoryName, DUPLICATE_MESSAGE, FailKind, Failure, FetchUrl, Fetched, HoldKind, JobColumns,
     JobRow, NzoId, Phase, PhaseKind, Pp, Priority, QueueState, ScriptName, Source, Target,
@@ -372,6 +372,7 @@ pub(super) fn add(conn: &Connection, job: &NewJob) -> Result<Added, StoreError> 
     let mut row = job.row(target.clone());
     mark(&mut row, verdict);
     insert(conn, &row)?;
+    narrate::added(&row);
     if verdict == Verdict::Fail {
         apply(conn, &row.nzo_id, |row| {
             row.fail(duplicate_failure(job.added))
@@ -382,7 +383,10 @@ pub(super) fn add(conn: &Connection, job: &NewJob) -> Result<Added, StoreError> 
 }
 
 pub(super) fn add_grab(conn: &Connection, grab: &NewGrab) -> Result<(), StoreError> {
-    insert(conn, &grab.row())
+    let row = grab.row();
+    insert(conn, &row)?;
+    narrate::added(&row);
+    Ok(())
 }
 
 fn update(conn: &Connection, row: &JobRow) -> Result<(), StoreError> {
@@ -406,8 +410,10 @@ pub(super) fn apply<T>(
 ) -> Result<T, StoreError> {
     let mut row = by_nzo_id(conn, id)?.ok_or_else(|| StoreError::NoSuchJob(id.clone()))?;
     let was_in_history = row.in_history();
+    let before = row.phase.clone();
     let value = change(&mut row).map_err(|wrong| moved(id, wrong))?;
     update(conn, &row)?;
+    narrate::changed(&before, &row);
     if was_in_history || row.in_history() {
         history::touch(conn)?;
     }

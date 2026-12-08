@@ -12,6 +12,7 @@ use std::path::{Path, PathBuf};
 use fusenet_config::{AppKind, LimitsUnit, WebSecret};
 use fusenet_import::{
     AppIntent, Found, ImportError, IndexerIntent, Intent, Kind, What, read_prowlarr,
+    read_prowlarr_in,
 };
 use rusqlite::Connection;
 use support::{Scratch, fixtures};
@@ -508,4 +509,36 @@ fn a_database_with_a_hostile_view_in_its_schema_is_read_and_the_original_is_not_
         before,
         "the original is never opened"
     );
+}
+
+#[test]
+fn a_backup_read_with_the_callers_temporary_folder_reads_the_same_and_leaves_nothing_in_it() {
+    let scratch = Scratch::new("own-temp");
+    let temp = scratch.path("temp");
+    fs::create_dir(&temp).unwrap();
+    let found = read_prowlarr_in(&backup_zip(), &temp).unwrap();
+    let plain = read_prowlarr(&backup_zip()).unwrap();
+    let named = |found: &[Found]| -> Vec<(Kind, String)> {
+        found
+            .iter()
+            .map(|item| (item.kind, item.name.clone()))
+            .collect()
+    };
+    assert!(!found.is_empty());
+    assert_eq!(named(&found), named(&plain));
+    assert_eq!(
+        fs::read_dir(&temp).unwrap().count(),
+        0,
+        "the private folder of the copy is gone"
+    );
+}
+
+#[test]
+fn a_temporary_folder_that_is_not_there_is_an_error_that_names_it() {
+    let scratch = Scratch::new("no-temp");
+    let temp = scratch.path("nothing-here");
+    match read_prowlarr_in(&backup_zip(), &temp) {
+        Err(ImportError::Io { path, .. }) => assert!(path.contains("nothing-here"), "{path}"),
+        other => panic!("{other:?}"),
+    }
 }

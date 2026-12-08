@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use fusenet_config::{AppKind, LimitsUnit, Secret, Settings, WebSecret};
 use fusenet_import::{
     AppIntent, Destination, Found, IndexerIntent, Intent, Kind, Line, Plan, Verdict, apply,
-    read_sabnzbd,
+    apply_to, read_sabnzbd,
 };
 use support::{Scratch, ServerPasswords, config_file, make_plan, settings, target};
 
@@ -1027,4 +1027,102 @@ fn a_thousand_indexers_and_a_hundred_categories_are_planned_in_a_few_seconds() {
     assert_eq!(settings(&plan).indexers.len(), 999);
     assert!(took < std::time::Duration::from_secs(30), "{took:?}");
     eprintln!("999 indexers planned in {took:?}");
+}
+
+#[test]
+fn a_plan_applied_to_a_file_the_caller_holds_changes_that_file_and_leaves_it_with_the_caller() {
+    let scratch = Scratch::new("in-place");
+    let mut file = config_file(&scratch, BASE);
+    let ini = format!(
+        "{TWO_SERVERS}[misc]\napi_key = {}\nusername = admin\npassword = a long enough password\n",
+        "1".repeat(32)
+    );
+    let plan = make_plan(
+        sab(&scratch, &ini),
+        &fusenet_import::Target::existing(&file).unwrap(),
+        false,
+    );
+    let said: Vec<String> = plan.lines.iter().map(|line| line.name.clone()).collect();
+    let applied = apply_to(plan, &mut file, &ServerPasswords).unwrap();
+    assert_eq!(
+        applied
+            .lines
+            .iter()
+            .map(|line| line.name.clone())
+            .collect::<Vec<_>>(),
+        said,
+        "the report is the plan's, one line for each item"
+    );
+    assert!(!applied.secrets_file);
+    assert_eq!(
+        file.settings().servers.len(),
+        2,
+        "the file the caller holds has them"
+    );
+    assert_eq!(
+        file.web_secret(WebSecret::ApiKey)
+            .unwrap()
+            .unwrap()
+            .expose(),
+        "1".repeat(32)
+    );
+    let hash = file.web_secret(WebSecret::PasswordHash).unwrap().unwrap();
+    assert!(fusenet_server::admin::password_matches(
+        "a long enough password",
+        hash.expose()
+    ));
+    let on_disk = std::fs::read_to_string(scratch.path("config.toml")).unwrap();
+    assert!(on_disk.contains("name = \"Alpha\"") && on_disk.contains("name = \"Beta\""));
+    file.edit(|document| {
+        document["rate_limit"] = fusenet_config::toml_edit::value("5MB/s");
+    })
+    .expect("the caller can go on with the file, which is still what it read last");
+}
+
+#[test]
+fn a_plan_that_changes_nothing_leaves_a_file_the_caller_holds_untouched() {
+    let scratch = Scratch::new("in-place-nothing");
+    let mut file = config_file(&scratch, BASE);
+    let before = std::fs::read(file.path()).unwrap();
+    let plan = make_plan(
+        sab(&scratch, "[misc]\nhost = 0.0.0.0\n"),
+        &fusenet_import::Target::existing(&file).unwrap(),
+        false,
+    );
+    let applied = apply_to(plan, &mut file, &ServerPasswords).unwrap();
+    assert_eq!(std::fs::read(file.path()).unwrap(), before);
+    assert!(applied.lines.iter().all(|line| !line.verdict.is_imported()));
+}
+
+#[test]
+fn a_key_that_cannot_be_kept_where_it_must_go_is_said_and_the_others_still_go_when_applied_in_place()
+ {
+    let scratch = Scratch::new("in-place-secrets");
+    let mut file = config_file(
+        &scratch,
+        &format!("{BASE}api_key_env = \"FUSENET_IMPORT_TEST_UNSET_VARIABLE\"\n"),
+    );
+    let ini = format!("{TWO_SERVERS}[misc]\napi_key = {}\n", "3".repeat(32));
+    let plan = make_plan(
+        sab(&scratch, &ini),
+        &fusenet_import::Target::existing(&file).unwrap(),
+        false,
+    );
+    let applied = apply_to(plan, &mut file, &ServerPasswords).unwrap();
+    assert!(
+        applied.secrets_file,
+        "an unset variable gives the key to secrets.toml"
+    );
+    let key = applied.lines.iter().find(|l| l.name == "api_key").unwrap();
+    assert!(
+        key.detail.contains("kept in secrets.toml"),
+        "{}",
+        key.detail
+    );
+    assert_eq!(file.settings().servers.len(), 2);
+    assert!(
+        !std::fs::read_to_string(scratch.path("config.toml"))
+            .unwrap()
+            .contains(&"3".repeat(32))
+    );
 }

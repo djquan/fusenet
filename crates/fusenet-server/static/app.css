@@ -2718,3 +2718,59 @@ input:disabled {
   gap: 0.5rem;
   margin-bottom: 1rem;
 }
+
+/* System, Log: the lines of the log, one to a row, in the colour of their level. */
+
+.panel-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem;
+  margin-left: auto;
+}
+
+.log {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 0.8125rem;
+  line-height: 1.45;
+}
+
+.log-line {
+  padding: 0.15rem 0.25rem;
+  border-top: 1px solid var(--rule);
+  white-space: pre-wrap;
+  overflow-wrap: break-word;
+}
+
+.log-line[data-level="error"] {
+  color: var(--red);
+}
+
+.log-line[data-level="warn"] {
+  color: var(--amber);
+}
+
+.log-line[data-level="debug"],
+.log-line[data-level="trace"] {
+  color: var(--ink-soft);
+}
+
+.log-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.75rem;
+}
+
+.log-tools label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 600;
+}
+
+.log-tools[hidden] {
+  display: none;
+}

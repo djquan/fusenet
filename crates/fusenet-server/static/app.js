@@ -816,3 +816,40 @@
     }
   });
 })();
+
+// System, Log: the page holds the newest lines, and the two controls hide the ones that do not
+// match. The server sends every line with its level, and this only sets `hidden` on each <li>.
+(() => {
+  'use strict';
+
+  const tools = document.getElementById('log-tools');
+  if (!tools) return;
+  const level = document.getElementById('log-level');
+  const find = document.getElementById('log-find');
+
+  const apply = () => {
+    const count = document.getElementById('log-count');
+    const text = find.value.trim().toLowerCase();
+    const lines = document.querySelectorAll('#log-lines li');
+    let shown = 0;
+    for (const line of lines) {
+      const at = line.dataset.level;
+      const wanted = level.value === '' || at === 'error' || (level.value === 'warn' && at === 'warn');
+      line.hidden = !(wanted && (text === '' || line.textContent.toLowerCase().includes(text)));
+      if (!line.hidden) shown += 1;
+    }
+    if (!count) return;
+    count.dataset.all ??= count.textContent;
+    count.textContent = level.value === '' && text === ''
+      ? count.dataset.all
+      : `${shown} of ${lines.length} lines match.`;
+  };
+
+  tools.hidden = false;
+  level.addEventListener('change', apply);
+  find.addEventListener('input', apply);
+  // Refresh swaps the lines in, and the filters are still the visitor's.
+  document.body.addEventListener('htmx:load', (event) => {
+    if (event.target.id === 'log-body') apply();
+  });
+})();

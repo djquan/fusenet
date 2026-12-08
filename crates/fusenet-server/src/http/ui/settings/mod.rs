@@ -18,6 +18,7 @@ mod apps;
 mod categories;
 mod downloads;
 mod form;
+pub mod import;
 mod security;
 mod servers;
 
@@ -37,15 +38,17 @@ pub enum Which {
     Downloads,
     Apps,
     Security,
+    Import,
 }
 
 impl Which {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Servers,
         Self::Categories,
         Self::Downloads,
         Self::Apps,
         Self::Security,
+        Self::Import,
     ];
 
     pub const fn name(self) -> &'static str {
@@ -55,6 +58,7 @@ impl Which {
             Self::Downloads => "downloads",
             Self::Apps => "apps",
             Self::Security => "security",
+            Self::Import => "import",
         }
     }
 
@@ -122,10 +126,10 @@ pub struct Tab {
 }
 
 /// The links of a section's sub-pages, `current` marked.
-pub fn tabs(base: &str, section: &str, table: &[(&str, &str)], current: &str) -> Vec<Tab> {
+pub fn tabs(base: &str, section: &str, table: &[&str], current: &str) -> Vec<Tab> {
     table
         .iter()
-        .map(|(name, _)| {
+        .map(|name| {
             let mut label = (*name).to_owned();
             if let Some(first) = label.get_mut(..1) {
                 first.make_ascii_uppercase();
@@ -190,6 +194,7 @@ pub async fn page(which: Which, visit: &Visit, chrome: &Chrome) -> Response<Body
         Which::Downloads => downloads::page(visit, chrome).await,
         Which::Apps => apps::page(visit, chrome).await,
         Which::Security => security::page(visit, chrome).await,
+        Which::Import => import::page(visit, chrome).await,
     }
 }
 
@@ -290,7 +295,6 @@ mod tests {
             "/settings/downloads",
             "/settings/downloads/save/x",
             "/settings/reload/nothing",
-            "/settings/reload/import",
             "/settings/nothing/save",
             "/queue/pause",
         ] {
@@ -303,7 +307,7 @@ mod tests {
         for which in Which::ALL {
             assert_eq!(Which::named(which.name()), Some(which));
         }
-        assert_eq!(Which::named("import"), None);
+        assert_eq!(Which::named("advanced"), None);
     }
 
     #[test]

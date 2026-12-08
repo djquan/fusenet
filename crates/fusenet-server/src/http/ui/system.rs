@@ -9,6 +9,9 @@
 //! The page answers when the system is unwell: a disk or a database that cannot be read shows as
 //! empty, as it does in `fullstatus`. Nothing here prints a secret.
 
+pub mod log;
+pub mod orphans;
+
 use askama::Template;
 use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode};
@@ -32,6 +35,7 @@ const WARNINGS: u32 = 100;
 pub enum Action {
     ClearWarnings,
     Reload,
+    Orphans(orphans::Action),
 }
 
 /// The action a path under `/system/` names, if it names one.
@@ -39,7 +43,7 @@ pub fn parse(path: &str) -> Option<Action> {
     match path.strip_prefix("/system/")? {
         "warnings/clear" => Some(Action::ClearWarnings),
         "reload" => Some(Action::Reload),
-        _ => None,
+        other => orphans::parse(other.strip_prefix("orphans/")?).map(Action::Orphans),
     }
 }
 
@@ -305,8 +309,9 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     )
 }
 
-pub async fn run(visit: &Visit, action: Action) -> Response<Body> {
+pub async fn run(visit: &Visit, chrome: &Chrome, action: Action) -> Response<Body> {
     match action {
+        Action::Orphans(action) => orphans::run(visit, chrome, action).await,
         Action::ClearWarnings => match visit.app.store().clear_warnings().await {
             Ok(count) => {
                 tracing::info!(count, "the warnings were cleared from the System page");

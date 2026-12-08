@@ -260,6 +260,20 @@ impl Actor {
     /// Does what removing the job leaves to do on the disk. A failure is logged and goes no
     /// further: the row is gone, and a folder nothing points at is the safe way to be wrong.
     pub(super) async fn clean(&self, removed: &Removed, gone: Gone, files: Files) {
+        tracing::info!(
+            job = %removed.row.nzo_id,
+            name = %removed.row.name,
+            from = %match gone {
+                Gone::History => "history",
+                _ => "the queue",
+            },
+            files = %match files {
+                Files::Keep => "kept",
+                Files::Delete => "deleted",
+                Files::Leftovers => "leftovers deleted",
+            },
+            "job deleted"
+        );
         let rules = (self.rules)();
         let roots: Vec<&Path> = std::iter::once(rules.complete_dir.as_path())
             .chain(rules.category_dirs.iter().map(PathBuf::as_path))

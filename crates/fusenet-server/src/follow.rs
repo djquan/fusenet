@@ -191,6 +191,7 @@ pub(crate) async fn follow(job: Follow) -> Followed {
         engine: &engine,
         board: &board,
         nzo: &nzo,
+        name: &row.name,
         content,
         target: &target,
         permissions: downloads.permissions,

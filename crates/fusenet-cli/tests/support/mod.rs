@@ -19,6 +19,7 @@ pub mod sab;
 pub mod serve;
 pub mod sse;
 pub mod stack;
+pub mod stored_zip;
 pub mod tls;
 pub mod ui;
 

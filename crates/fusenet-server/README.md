@@ -541,7 +541,7 @@ Decisions the plan left open: a slot's `script` is the job's script, or `None` (
 
 ## The UI
 
-The UI is server-rendered: askama pages, [htmx](static/VENDOR.md) 2.0.11 with its SSE extension, one stylesheet, and a page script of about 300 lines. There is no Node at build or run time, no web font, no framework CSS and no inline script or style, so the CSP `default-src 'self'; script-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'` holds on every page. Spike S6 chose it ([`docs/web-server/spikes.md`](../../docs/web-server/spikes.md#s6-ui-bake-off)). It is M8's foundation: the shell, the assets, sessions and CSRF, the live stream, and the Queue page as the first page that uses them all. History, Search and Indexers are built ([below](#the-search-and-indexers-pages)), and so are [Settings and System](#settings-and-system); the other pages (Settings' Import and Advanced, System's Log and Orphans) are stubs that say so, for the page lanes.
+The UI is server-rendered: askama pages, [htmx](static/VENDOR.md) 2.0.11 with its SSE extension, one stylesheet, and a page script of about 300 lines. There is no Node at build or run time, no web font, no framework CSS and no inline script or style, so the CSP `default-src 'self'; script-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'` holds on every page. Spike S6 chose it ([`docs/web-server/spikes.md`](../../docs/web-server/spikes.md#s6-ui-bake-off)). It is M8's foundation: the shell, the assets, sessions and CSRF, the live stream, and the Queue page as the first page that uses them all. History, Search and Indexers are built ([below](#the-search-and-indexers-pages)), and so are [Settings and System](#settings-and-system); Settings' Import and System's Log and Orphans are [there too](#import-log-and-orphans).
 
 ```mermaid
 flowchart LR
@@ -564,9 +564,11 @@ flowchart LR
 | `http/ui/chrome.rs` | `Chrome`: what every template reads of the site around its page (links' prefix, the file names, the navigation with the current entry marked, the token) |
 | `http/ui/notice.rs`, `http/ui/fmt.rs` | [The kit](#the-kit-what-a-page-applies): `with_notice` and `Kind` for a notice from a handler, and `category_label` and `path_breaks` with the formatting of sizes and times |
 | `http/ui/csrf.rs`, `http/ctx.rs` | The token, and `Ctx::guarded_post`, the one gate of a state change |
-| `http/ui/pages.rs`, `mod.rs` | Which page a path is (`pages::of`; `/settings` and `/system` are redirects to their first page), `Visit` (what a page needs of its request, owned, so that it can wait), and the stubs. A trailing slash is taken off with a 308, and an address that is no page is the styled Not found in the frame for a signed-in browser (a GET that accepts HTML; the router sends it to the UI), and the router's plain 404 for anything else |
+| `http/ui/pages.rs`, `mod.rs` | Which page a path is (`pages::of`; `/settings` and `/system` are redirects to their first page), and `Visit` (what a page needs of its request, owned, so that it can wait). A trailing slash is taken off with a 308, and an address that is no page is the styled Not found in the frame for a signed-in browser (a GET that accepts HTML; the router sends it to the UI), and the router's plain 404 for anything else |
 | `http/ui/search/`, `http/ui/indexers/` | The Search and Indexers pages: [below](#the-search-and-indexers-pages) |
-| `http/ui/settings/`, `http/ui/system.rs` | [Settings and System](#settings-and-system): the forms of News servers, Categories, Downloads and Security, and the System page |
+| `http/ui/settings/`, `http/ui/system.rs`, `http/ui/system/` | [Settings and System](#settings-and-system): the forms of News servers, Categories, Downloads and Security, the System page, and [Import, Log and Orphans](#import-log-and-orphans) |
+| `import.rs` | The server's side of Import: where an uploaded file waits, how it is read, and what the config writer does with it |
+| `store/narrate.rs` | The INFO line of each event in a job's life, written where the store changes the job's stage |
 | `http/ui/queue/` | The Queue page: `model.rs` (the state, `build`, `diff`, pure), `view.rs` (askama), `mod.rs` (the page and the buttons) |
 | `http/ui/history/` | The History page: `model.rs` (`Filter`, `Entry`, `Listing`, pure), `view.rs` (askama), `mod.rs` (the page and the buttons) |
 | `http/ui/hub.rs`, `events.rs` | The live queue for every browser, and `GET /native/v1/events` |
@@ -644,7 +646,23 @@ Times are `<time datetime data-ts>` with the server's UTC text, which `app.js` w
 
 ### Settings and System
 
-Settings has five built pages (`/settings/servers`, `categories`, `downloads`, `apps`, `security`); Import and Advanced are still stubs, and the Indexers page owns `[[indexer]]` (Settings only links to it). The Apps page is [its own section](#connecting-apps-m10). System is one page, `/system/status`, with Log and Orphans still stubs: health, warnings and about are sections of it, not pages.
+Settings has six pages (`/settings/servers`, `categories`, `downloads`, `apps`, `security`, `import`), and the Indexers page owns `[[indexer]]` (Settings only links to it). The Apps page is [its own section](#connecting-apps-m10). System has three: `/system/status` (health, warnings and about are sections of it), `/system/log` and `/system/orphans`. A tab is a page that exists: there is no stub.
+
+#### Import, Log and Orphans
+
+```mermaid
+flowchart LR
+  f["a file"] -->|POST /settings/import/upload| w["import/&lt;token&gt;, private, one use"]
+  w --> r["zip: Prowlarr backup, else sabnzbd.ini"] --> p["plan against the writer's file: the two lists"]
+  p -->|Import| a["claim the file, plan again, apply_to on the writer's thread, remove it"]
+  log["GET /system/log"] --> t["Logs::tail, setup token out, redacted: the newest 500 lines, a level on each"]
+  orph["GET /system/orphans"] --> d["Dispatcher::orphans, each folder measured and named by its NZB"]
+```
+
+- **Import** uses `fusenet-import`, the crate of `fusenet import`. The upload is a multipart form that htmx sends with the visitor's token in a header, so the gate checks it before a byte of the file is read; `http::body::stage_form_file` streams the first file part into `<data_dir>/import/` (mode 700, the file 600, named by 32 random hex digits, 100 MiB at most). A file that starts with `PK` is read as a Prowlarr backup, the database copy made under `import/` too, and any other as a `sabnzbd.ini`. The page shows the importer's own two lists (`Would import N`, `Not imported N`), a box that re-plans with `replace`, and **Import**, which claims the file by renaming it (a second use finds nothing), plans again against the settings file as the writer holds it and writes it with `fusenet_import::apply_to`, then removes the file. A file is removed too when cancelled or an hour old. A password or key the import changes ends every session, and this browser gets a new one. Needs the page's script.
+- **Log** reads the end of `logs/fusenet.log` (`Logs::tail`), drops the setup token's line and passes the text through the log's redactor. The page holds the newest 500 lines, a level on each (a line with none has its parent's); the level and text filters run in the browser. **Refresh** swaps the lines in place; **Download log** is the text of `showlog`. Times are UTC.
+- **Orphans** lists what `Dispatcher::orphans` says no job owns, each with the name its NZB gives, its size on disk and when it was last written, and deletes one or all through `discard_orphans`, which refuses a folder a job owns.
+- **The log of a job** holds one INFO line for each event, with `name` and `job` fields: `job added`, `job started`, `download:` and the steps after it, `job held`, `job released`, `job completed` (with the folder), `job failed` (with the reason), `job retried` and `job deleted`. None is written for an article.
 
 ```mermaid
 flowchart LR
@@ -671,7 +689,7 @@ The Settings and System pages print every value through askama; no `|safe`.
 ### Adding a page
 
 1. A template that `{% extends "app.html" %}` with a `chrome: &Chrome` field on its struct. Put it in `templates/`, and its struct beside the page's module in `http/ui/<page>/`.
-2. In `ui/pages.rs`: a `Page` variant and the arm of `of` that sends the path to it (replacing its `Stub`). In `ui/mod.rs::page`: the arm that renders it. The page takes `&Visit` and a `Chrome`, not the `Ctx`: a page that waits cannot hold the request.
+2. In `ui/pages.rs`: a `Page` variant and the arm of `of` that sends the path to it. In `ui/mod.rs::page`: the arm that renders it. The page takes `&Visit` and a `Chrome`, not the `Ctx`: a page that waits cannot hold the request.
 3. Buttons: each posts under the page's path (the router already sends every `POST` under `/history/*`, `/search/*`, `/indexers/*`, `/settings/*` and `/system/*` to `ui::handle`). Add a variant to `ui::Button`, the arm of `ui::button` that parses your paths into it, and the arm of `ui::post` that runs it, as `queue::Action` and `queue::run` are. `guarded_post` has done the origin and token checks by then, and gives you the form's fields.
 4. A button that should change one part of the page answers with that part (`hx-target`, `hx-swap="outerHTML"`), and a part a stream replaces carries an `id` and `hx-swap-oob="true"` when sent that way. A list of more than a few dozen rows uses `data-post` and one shared menu, as the Queue does.
 5. The tests: the pages' headers and navigation are in `tests/serve_ui.rs` (add the page to `PAGES`), and what a real browser makes of it goes in `tests/serve_ui_browser.rs` (a page that loads with a CSP violation or a script error fails there).
