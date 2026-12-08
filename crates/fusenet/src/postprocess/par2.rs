@@ -100,20 +100,37 @@ pub(super) fn scan_file(path: &Path) -> Result<Scan, JobError> {
     scan(&mut file).map_err(|error| par2_error(path, "scanning a PAR2 file", error))
 }
 
-/// The recovery set the scans describe, or `None` when they hold no usable one.
+/// What the scans say of the post's recovery set.
+pub(super) enum Described {
+    Set(RecoverySet),
+    /// No usable set yet: no Main packet, or a file with no description or checksums. Another
+    /// volume may hold the packets these lack.
+    Incomplete,
+    /// A set of more slices than the format numbers. Every volume repeats the packets that fix
+    /// the count, so none can make it usable.
+    Unusable,
+}
+
+/// The recovery set the scans describe. When it is not one the engine can use, the post is
+/// judged on its articles alone.
 ///
 /// # Errors
 ///
 /// A set the engine cannot trust: several sets in one post, or packets that contradict each
 /// other.
-pub(super) fn build_set(scans: &[Scanned]) -> Result<Option<RecoverySet>, JobError> {
+pub(super) fn build_set(scans: &[Scanned]) -> Result<Described, JobError> {
     use fusenet_par2::Inconsistency as Gap;
-    match RecoverySet::from_scans(scans.iter().map(|scanned| scanned.scan.clone())) {
-        Ok(set) => Ok(Some(set)),
-        Err(Par2Error::NoMainPacket) => Ok(None),
+    match RecoverySet::from_scans(scans.iter().map(|scanned| &scanned.scan)) {
+        Ok(set) => Ok(Described::Set(set)),
+        Err(
+            Par2Error::NoMainPacket
+            | Par2Error::Inconsistent {
+                reason: Gap::MissingDescription(_) | Gap::MissingChecksums(_),
+            },
+        ) => Ok(Described::Incomplete),
         Err(Par2Error::Inconsistent {
-            reason: Gap::MissingDescription(_) | Gap::MissingChecksums(_),
-        }) => Ok(None),
+            reason: Gap::TooManySlices,
+        }) => Ok(Described::Unusable),
         Err(Par2Error::MultipleRecoverySets(ids)) => Err(JobError::RepairFailed {
             reason: RepairFailure::MultipleRecoverySets {
                 sets: u32::try_from(ids.len()).unwrap_or(u32::MAX),

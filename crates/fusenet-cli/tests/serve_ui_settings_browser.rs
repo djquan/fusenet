@@ -1288,6 +1288,29 @@ async fn the_import_page_reads_a_file_shows_what_would_come_in_and_imports_it() 
             15,
         )
         .await;
+    let config = std::fs::read(&stack.serve.config).unwrap();
+    browser.click("#import-preview button.btn--primary").await;
+    let question = browser.question().await;
+    assert!(
+        question.starts_with("Replace the settings that differ"),
+        "{question}"
+    );
+    browser
+        .eval("window.__closed = false; document.getElementById('confirm').addEventListener('close', () => { window.__closed = true; }, { once: true }); true")
+        .await;
+    browser.decline().await;
+    browser.wait_for("window.__closed === true", 10).await;
+    assert_eq!(
+        std::fs::read(&stack.serve.config).unwrap(),
+        config,
+        "No imports nothing"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#import-preview') !== null && document.querySelector('#import-done') === null")
+            .await,
+        true
+    );
     browser.click("#import-replace").await;
     browser
         .wait_for(

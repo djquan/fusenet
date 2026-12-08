@@ -3,12 +3,13 @@
 //! nothing.
 //!
 //! ```text
-//!   active, following ─▶ removing = true ─▶ cancel() ─▶ await the follower
+//!   active, following ─▶ removing = true ─▶ cancel() ─▶ Then::Remove on the run; the task goes
+//!                        on, and when the run ends:
 //!                          Cancelled ─▶ row ─▶ nothing (the engine deleted its work dir)
 //!                          finished anyway ─▶ row ─▶ acknowledge, and the folder with del_files
 //!                          already Completed ─▶ a row in history ─▶ as a history delete
 //!   waiting, held ─▶ row ─▶ the work dir with del_files
-//!   history row ─▶ row ─▶ the folder of a completed job, the work dir of a failed one
+//!   history row ─▶ row ─▶ the published folder with del_files, a failed one's work dir
 //! ```
 
 use std::path::{Path, PathBuf};
@@ -16,14 +17,16 @@ use std::path::{Path, PathBuf};
 use fusenet::JobId;
 use fusenet_config::HistoryRetention;
 
-use super::{Actor, Run};
+use super::owed::Then;
+use super::{Actor, Done, Run};
 use crate::domain::dispatch::{Cleanup, Files, Gone, Shared, cleanup};
 use crate::domain::{JobRow, LiveStage, NzoId, Outcome, Phase, PostStep, QueueState, Timestamp};
 use crate::follow::Followed;
 use crate::store::{Removal, Removed, StoreError};
 
 /// What came of stopping the job that was running a row.
-enum Down {
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Down {
     /// The engine cancelled it and removed its work directory.
     Cancelled,
     /// Nothing ran it in this process, or the engine's job failed on its own: whatever work
@@ -33,6 +36,24 @@ enum Down {
     Finished,
     /// The server step ran to its end, or failed: the row is in history.
     Done,
+}
+
+/// What the end of a run that a delete stopped came to.
+pub(super) fn down(nzo: &NzoId, done: Done) -> Down {
+    match done {
+        Done::Followed(Ok(Followed::Ended {
+            error: fusenet::JobError::Cancelled,
+            ..
+        })) => Down::Cancelled,
+        Done::Followed(Ok(Followed::Finished)) => Down::Finished,
+        Done::Followed(Ok(Followed::Completed | Followed::RowGone))
+        | Done::Finished(Ok(Ok(()) | Err(crate::post::PostError::RowGone))) => Down::Done,
+        Done::Followed(Ok(Followed::PostFailed(error))) => {
+            tracing::warn!(%error, job = %nzo, "a job being deleted failed in its server step");
+            Down::Idle
+        }
+        Done::Followed(Ok(Followed::Ended { .. }) | Err(_)) | Done::Finished(_) => Down::Idle,
+    }
 }
 
 fn is_active(row: &JobRow) -> bool {
@@ -58,50 +79,62 @@ pub(super) fn in_server_step(row: &JobRow) -> bool {
 }
 
 impl Actor {
-    /// Queue delete.
+    /// Queue delete, for the answer `owed`.
     pub(super) async fn delete_queued(
         &mut self,
         ids: Vec<NzoId>,
         files: Files,
-    ) -> Result<Vec<Removed>, StoreError> {
-        let mut gone = Vec::new();
-        for id in ids {
+        owed: u64,
+    ) -> Result<(), StoreError> {
+        for (at, id) in ids.into_iter().enumerate() {
             let Some(row) = self.store.job(&id).await? else {
                 continue;
             };
             if row.is_finished() || in_server_step(&row) {
                 continue;
             }
-            gone.extend(self.remove_unfinished(&row, files).await?);
+            self.remove_unfinished(&row, files, (owed, at)).await?;
         }
-        Ok(gone)
+        Ok(())
     }
 
-    /// History delete.
+    /// History delete, for the answer `owed`.
     pub(super) async fn delete_history(
         &mut self,
         ids: Vec<NzoId>,
         how: Removal,
         files: Files,
-    ) -> Result<Vec<Removed>, StoreError> {
-        let mut gone = Vec::new();
-        for id in ids {
+        owed: u64,
+    ) -> Result<(), StoreError> {
+        for (at, id) in ids.into_iter().enumerate() {
             let Some(row) = self.store.job(&id).await? else {
                 continue;
             };
             if row.is_finished() {
-                gone.extend(self.remove_finished(&row, how, files).await?);
+                let gone = self.remove_finished(&row, how, files).await?;
+                self.removed_now((owed, at), gone);
             } else if in_server_step(&row) || self.after_download(&row) {
-                gone.extend(self.remove_unfinished(&row, files).await?);
+                self.remove_unfinished(&row, files, (owed, at)).await?;
             }
         }
-        Ok(gone)
+        Ok(())
+    }
+
+    /// What the `at`th id of the delete `owed` took.
+    fn removed_now(&mut self, (owed, at): (u64, usize), gone: Vec<Removed>) {
+        if let Some(taken) = self
+            .removals
+            .answer_mut(owed)
+            .and_then(|answer| answer.get_mut(at))
+        {
+            taken.extend(gone);
+        }
     }
 
     /// `mark_as_completed`: a failed row that history lists is archived with its leftovers
-    /// discarded. A completed row would promise files in its folder that a failed one does not
-    /// have, so it is the archive, as a history delete makes it, that takes the failure off the
-    /// list.
+    /// discarded, and a folder its server step published to kept. A completed row would promise
+    /// files in its folder that a failed one does not have, so it is the archive, as a history
+    /// delete makes it, that takes the failure off the list.
     pub(super) async fn mark_completed(
         &mut self,
         ids: Vec<NzoId>,
@@ -113,7 +146,7 @@ impl Actor {
             };
             if matches!(row.phase, Phase::Finished(Outcome::Failed { .. })) && !row.archived {
                 gone.extend(
-                    self.remove_finished(&row, Removal::Archive, Files::Delete)
+                    self.remove_finished(&row, Removal::Archive, Files::Leftovers)
                         .await?,
                 );
             }
@@ -135,20 +168,74 @@ impl Actor {
             })
     }
 
+    /// Removes a row that is not finished. One that a run of this process runs is stopped, and
+    /// the rest waits for that run to end, in [`removed_at_end`](Self::removed_at_end): the task
+    /// does not wait for a follower or a script.
     async fn remove_unfinished(
         &mut self,
         row: &JobRow,
         files: Files,
-    ) -> Result<Vec<Removed>, StoreError> {
-        let down = if is_active(row) {
-            self.take_down(&row.nzo_id).await?
-        } else {
-            Down::Idle
+        (owed, at): (u64, usize),
+    ) -> Result<(), StoreError> {
+        let nzo = &row.nzo_id;
+        if is_active(row) {
+            if self.questions.forget(nzo) {
+                self.ask_next();
+            } else if let Some(run) = self.runs.iter_mut().find(|run| run.nzo() == nzo) {
+                if let Run::Following(run) = &mut *run {
+                    run.removing
+                        .store(true, std::sync::atomic::Ordering::SeqCst);
+                    run.control.cancel().await;
+                }
+                run.thens_mut().push(Then::Remove { files, owed, at });
+                self.removals.wait(owed);
+                return Ok(());
+            }
+        }
+        let gone = self.remove_stopped(row, Down::Idle, files).await?;
+        self.removed_now((owed, at), gone);
+        Ok(())
+    }
+
+    /// The end of a run that a delete waits for, which came to `down`: the row goes as that
+    /// says, and the delete's answer has it.
+    pub(super) async fn removed_at_end(
+        &mut self,
+        nzo: &NzoId,
+        down: Down,
+        files: Files,
+        (owed, at): (u64, usize),
+    ) {
+        let gone = match self.store.job(nzo).await {
+            Ok(Some(row)) => self.remove_stopped(&row, down, files).await,
+            Ok(None) => Ok(Vec::new()),
+            Err(error) => Err(error),
         };
-        if matches!(down, Down::Done) {
+        match gone {
+            Ok(gone) => {
+                self.removed_now((owed, at), gone);
+                self.removals.ended(owed);
+            }
+            Err(error) => {
+                self.store_failed(&error);
+                self.removals.fail(owed, error);
+            }
+        }
+    }
+
+    /// Removes a row that nothing in this process runs any more, `down` being how it stopped.
+    async fn remove_stopped(
+        &mut self,
+        row: &JobRow,
+        down: Down,
+        files: Files,
+    ) -> Result<Vec<Removed>, StoreError> {
+        if row.is_finished() || matches!(down, Down::Done) {
             return match self.store.job(&row.nzo_id).await? {
-                Some(done) => self.remove_finished(&done, Removal::Delete, files).await,
-                None => Ok(Vec::new()),
+                Some(done) if done.is_finished() => {
+                    self.remove_finished(&done, Removal::Delete, files).await
+                }
+                _ => Ok(Vec::new()),
             };
         }
         let gone = match down {
@@ -188,42 +275,6 @@ impl Actor {
             self.clean(one, Gone::History, files).await;
         }
         Ok(removed)
-    }
-
-    /// Stops whatever runs the active row in this process and waits for it to end.
-    async fn take_down(&mut self, nzo: &NzoId) -> Result<Down, StoreError> {
-        if self.questions.forget(nzo) {
-            self.ask_next();
-            return Ok(Down::Idle);
-        }
-        let Some(run) = self.take_run(nzo, false) else {
-            return Ok(Down::Idle);
-        };
-        self.board.end(nzo);
-        match run {
-            Run::Following(mut run) => {
-                run.removing
-                    .store(true, std::sync::atomic::Ordering::SeqCst);
-                run.control.cancel().await;
-                match (&mut run.task).await {
-                    Ok(Followed::Ended {
-                        error: fusenet::JobError::Cancelled,
-                        ..
-                    }) => Ok(Down::Cancelled),
-                    Ok(Followed::Finished) => Ok(Down::Finished),
-                    Ok(Followed::Completed | Followed::RowGone) => Ok(Down::Done),
-                    Ok(Followed::PostFailed(error)) => {
-                        tracing::warn!(%error, job = %nzo, "a job being deleted failed in its server step");
-                        Ok(Down::Idle)
-                    }
-                    Ok(Followed::Ended { .. }) | Err(_) => Ok(Down::Idle),
-                }
-            }
-            Run::Finishing(run) => match run.task.await {
-                Ok(Ok(()) | Err(crate::post::PostError::RowGone)) => Ok(Down::Done),
-                _ => Ok(Down::Idle),
-            },
-        }
     }
 
     /// Prunes history to `history_retention` when it is due: when a job has just ended (`force`),

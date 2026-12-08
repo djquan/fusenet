@@ -25,6 +25,10 @@ pub const RELEASE_KEEP_SECS: i64 = 30 * 86_400;
 /// How long `indexer_event` rows are kept, in seconds.
 pub const EVENT_KEEP_SECS: i64 = 90 * 86_400;
 
+/// How long `grab` rows are kept, in seconds: as long as the events, and longer than a release
+/// nothing points at, so an upload still finds the release its grab was for.
+pub const GRAB_KEEP_SECS: i64 = 90 * 86_400;
+
 /// How many `warning` rows are kept.
 pub const WARNING_KEEP: i64 = 1000;
 
@@ -98,6 +102,8 @@ pub struct NewRelease {
     pub upstream_url: String,
     /// A web page about it.
     pub info_url: Option<String>,
+    /// The url the indexer had when it listed it.
+    pub indexer_url: String,
 }
 
 /// A `release` row.
@@ -125,6 +131,8 @@ pub struct ReleaseRow {
     pub category: Option<u32>,
     /// A web page about it.
     pub info_url: Option<String>,
+    /// The url the indexer had when it listed it, if fusenet kept it.
+    pub indexer_url: Option<String>,
 }
 
 /// What `indexer_state` holds of one indexer.
@@ -197,6 +205,8 @@ pub struct Pruned {
     pub releases: u64,
     /// Events older than 90 days.
     pub events: u64,
+    /// Grabs older than 90 days.
+    pub grabs: u64,
     /// Warnings past the newest 1,000.
     pub warnings: u64,
 }
@@ -231,11 +241,11 @@ fn upsert_releases(
 ) -> Result<Vec<i64>, StoreError> {
     let mut statement = conn.prepare(
         "INSERT INTO release (indexer_id, guid, title, size, posted, category, upstream_url, \
-         info_url, last_seen) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
+         info_url, last_seen, indexer_url) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
          ON CONFLICT (indexer_id, guid) DO UPDATE SET title = excluded.title, \
          size = excluded.size, posted = excluded.posted, category = excluded.category, \
          upstream_url = excluded.upstream_url, info_url = excluded.info_url, \
-         last_seen = excluded.last_seen RETURNING id",
+         last_seen = excluded.last_seen, indexer_url = excluded.indexer_url RETURNING id",
     )?;
     let mut ids = Vec::with_capacity(releases.len());
     for release in releases {
@@ -250,6 +260,7 @@ fn upsert_releases(
                 release.upstream_url,
                 release.info_url,
                 now.secs(),
+                release.indexer_url,
             ],
             |row| row.get(0),
         )?);
@@ -257,7 +268,7 @@ fn upsert_releases(
     Ok(ids)
 }
 
-const RELEASE_COLUMNS: &str = "id, indexer_id, guid, title, upstream_url, content, content_at, size, posted, category, info_url";
+const RELEASE_COLUMNS: &str = "id, indexer_id, guid, title, upstream_url, content, content_at, size, posted, category, info_url, indexer_url";
 
 fn read_release(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReleaseRow> {
     let content: Option<Vec<u8>> = row.get(5)?;
@@ -281,6 +292,7 @@ fn read_release(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReleaseRow> {
             .get::<_, Option<i64>>(9)?
             .and_then(|number| u32::try_from(number).ok()),
         info_url: row.get(10)?,
+        indexer_url: row.get(11)?,
     })
 }
 
@@ -552,7 +564,8 @@ impl Store {
 
     /// The hourly prune, run by the writer after every other command of its batch, so a file an
     /// add published a moment ago has its row. It removes the NZB files nothing needs, the old
-    /// releases, events and warnings, and says how many of each.
+    /// releases, events, grabs and warnings, and says how many of each. A removed grab that
+    /// served an app is still counted in `grab_pruned`.
     ///
     /// An NZB file in `nzb/` stays while a job that is not finished or that failed has its
     /// content (a failed job can be retried), and while a grab of it is under a day old. Any
@@ -591,6 +604,16 @@ impl Store {
                         "DELETE FROM indexer_event WHERE at < ?1",
                         [now.secs() - EVENT_KEEP_SECS],
                     )?);
+                    let grabs_before = now.secs() - GRAB_KEEP_SECS;
+                    conn.execute(
+                        "INSERT INTO grab_pruned (indexer_id, served) \
+                         SELECT indexer_id, COUNT(*) FROM grab WHERE at < ?1 AND ok = 1 \
+                         GROUP BY indexer_id \
+                         ON CONFLICT (indexer_id) DO UPDATE SET served = served + excluded.served",
+                        [grabs_before],
+                    )?;
+                    pruned.grabs =
+                        deleted(conn.execute("DELETE FROM grab WHERE at < ?1", [grabs_before])?);
                     pruned.warnings = deleted(conn.execute(
                         "DELETE FROM warning WHERE id NOT IN \
                          (SELECT id FROM warning ORDER BY id DESC LIMIT ?1)",

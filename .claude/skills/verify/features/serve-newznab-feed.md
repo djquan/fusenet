@@ -4,7 +4,7 @@ An app reads one indexer through `fusenet serve` at `/{id}/api` (or `/api/v1/ind
 
 ## Sub-features
 
-- `snf-caps` `t=caps` gives the indexer's caps under `<server title="fusenet"/>`: its search functions and their `supportedParams`, its categories and its limits, as it sent them. They are fetched once and kept in `indexer_state`, and again after a day. Sonarr caches them for 7 days and builds its requests from them.
+- `snf-caps` `t=caps` gives the indexer's caps under `<server title="fusenet"/>`: its search functions and their `supportedParams`, its categories as it sent them, and its limits held to the pages fusenet serves: a max of at most 100, and a default no larger than the max. They are fetched once and kept in `indexer_state`, and again after a day. Sonarr caches them for 7 days and builds its requests from them.
 - `snf-sonarr` Sonarr's test is `t=caps`, then an id-less `t=tvsearch&cat=...&extended=1&offset=0&limit=100`, which must return an item. Its rule on the caps is `q` in `search`, or `q`, `tvdbid` or `rid` in `tv-search` with `season` and `ep`.
 - `snf-links` every `<link>` and `<enclosure>` is `http://<host the app used>/3/download?apikey=<feed key>&link=<38 character token>&file=<title>`. The token is a MAC over the indexer and the release, so it is no use under another indexer's number. The full key is never in a link.
 - `snf-nokey` no response, log, process output or database page holds the indexer's key. `release.upstream_url` holds `{{indexer_key}}` where it was, found by value (`apikey=`, `r=`, `/fetch/<key>/`).

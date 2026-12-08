@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use common::TempDir;
 use fusenet_config::{ConfigFile, Env, toml_edit::value};
-use fusenet_server::add::{Adder, Wake, Wanted};
+use fusenet_server::add::{AddError, Adder, Wake, Wanted};
 use fusenet_server::domain::{JobRow, PhaseKind, Source};
 use fusenet_server::redact::Redactor;
 use fusenet_server::settings::Live;
@@ -442,6 +442,105 @@ async fn a_file_that_cannot_be_moved_is_added_once_and_said() {
     std::fs::set_permissions(&added, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+/// An operator may keep `added/` elsewhere with a link of their own. A link that whoever owns the
+/// watched folder made, in a folder no one else may write, is followed; the test runs as one
+/// user, so it owns both, and the rule for a link another user planted is held by the unit test
+/// of `may_follow` in `src/watch.rs`.
+#[tokio::test]
+async fn an_added_folder_linked_by_the_watched_folders_owner_is_followed() {
+    let rig = Rig::new("");
+    std::fs::set_permissions(rig.watch(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    let elsewhere = rig.dir.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, rig.watch().join("added")).unwrap();
+    std::fs::write(rig.watch().join("Linked.nzb"), nzb("linked")).unwrap();
+    let watcher = rig.watcher().spawn();
+    rig.until("the file is added, then moved or said", async |rig| {
+        !rig.watch().join("Linked.nzb").exists() || !rig.warnings().await.is_empty()
+    })
+    .await;
+    watcher.abort();
+    assert_eq!(rig.warnings().await, Vec::new());
+    assert_eq!(names(&elsewhere), ["Linked.nzb"]);
+    assert_eq!(rig.jobs().await.len(), 1);
+    assert!(
+        std::fs::symlink_metadata(rig.watch().join("added"))
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the link is left as it is"
+    );
+}
+
+/// In a watched folder that others may write, and without the sticky bit, another user can swap
+/// the owner's link at `added/` for one of their own between the check of its owner and the open
+/// that follows it. So no link there is followed, whoever made it.
+#[tokio::test]
+async fn an_added_folder_linked_in_a_watched_folder_others_may_write_is_not_followed() {
+    let rig = Rig::new("");
+    let elsewhere = rig.dir.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, rig.watch().join("added")).unwrap();
+    std::fs::set_permissions(rig.watch(), std::fs::Permissions::from_mode(0o777)).unwrap();
+    std::fs::write(rig.watch().join("Linked.nzb"), nzb("linked")).unwrap();
+    let watcher = rig.watcher().spawn();
+    rig.until("the file is added, then moved or said", async |rig| {
+        !rig.watch().join("Linked.nzb").exists() || !rig.warnings().await.is_empty()
+    })
+    .await;
+    watcher.abort();
+    std::fs::set_permissions(rig.watch(), std::fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(
+        names(&elsewhere),
+        Vec::<String>::new(),
+        "the link was followed"
+    );
+    assert!(rig.warnings().await[0].1.contains("could not be moved"));
+    assert!(rig.watch().join("Linked.nzb").exists());
+}
+
+#[tokio::test]
+async fn a_watched_file_that_is_a_fifo_or_a_link_is_refused_without_waiting() {
+    let rig = Rig::new("");
+    let fifo = rig.watch().join("Pipe.nzb");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let got = tokio::time::timeout(
+        Duration::from_secs(20),
+        rig.adder.watched(&rig.live.snapshot(), &fifo, "Pipe.nzb"),
+    )
+    .await;
+    let Ok(got) = got else {
+        // Lets the open that waits for a writer return, so the test process can end.
+        drop(std::fs::OpenOptions::new().write(true).open(&fifo));
+        panic!("the add waited on a FIFO with nobody writing to it");
+    };
+    assert!(matches!(got, Err(AddError::Invalid(_))), "{got:?}");
+
+    let target = rig.dir.path().join("target.nzb");
+    std::fs::write(&target, nzb("target")).unwrap();
+    let link = rig.watch().join("Link.nzb");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let got = rig
+        .adder
+        .watched(&rig.live.snapshot(), &link, "Link.nzb")
+        .await;
+    assert!(matches!(got, Err(AddError::Invalid(_))), "{got:?}");
+    assert!(rig.jobs().await.is_empty());
+
+    // A plain file still gets a parse place.
+    let plain = rig.watch().join("Plain.nzb");
+    std::fs::write(&plain, nzb("plain")).unwrap();
+    let got = rig
+        .adder
+        .watched(&rig.live.snapshot(), &plain, "Plain.nzb")
+        .await;
+    assert!(got.is_ok(), "{got:?}");
+}
+
 #[tokio::test]
 async fn a_poll_looks_at_a_bounded_number_of_files_and_the_rest_wait_their_turn() {
     let rig = Rig::new("");
@@ -460,6 +559,38 @@ async fn a_poll_looks_at_a_bounded_number_of_files_and_the_rest_wait_their_turn(
     watcher.abort();
     assert_eq!(rig.jobs().await.len(), 9);
     assert_eq!(names(&rig.watch().join("added")).len(), 9);
+}
+
+#[tokio::test]
+async fn files_that_are_no_nzb_do_not_count_toward_the_bound_so_the_rest_are_still_seen() {
+    let rig = Rig::new("");
+    // Twice as many files that are no NZB as a poll looks at, in whatever order the folder
+    // lists them.
+    for n in 0..8 {
+        std::fs::write(rig.watch().join(format!("Bad.{n}.nzb")), b"<html>no</html>").unwrap();
+    }
+    let mut watcher = rig.watcher().looking_at(4).stepped();
+    // A file is taken at the second poll that sees it; four polls see each batch twice.
+    for _ in 0..4 {
+        assert!(watcher.poll().await);
+    }
+    assert_eq!(
+        rig.warnings().await.len(),
+        8,
+        "each file that is no NZB is read and said once, however many sit in the folder"
+    );
+
+    let good = rig.watch().join("Good.nzb");
+    std::fs::write(&good, nzb("good")).unwrap();
+    for _ in 0..2 {
+        assert!(watcher.poll().await);
+    }
+    assert_eq!(rig.jobs().await.len(), 1, "a new NZB is still seen");
+    assert!(!good.exists());
+    for _ in 0..3 {
+        assert!(watcher.poll().await);
+    }
+    assert_eq!(rig.warnings().await.len(), 8, "nothing is said twice");
 }
 
 #[tokio::test]

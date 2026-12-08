@@ -80,25 +80,45 @@ impl Counter {
 
     /// How many requests are inside the window that ends at `now`.
     pub fn count(&mut self, now: i64, unit: LimitsUnit) -> usize {
-        let start = now.saturating_sub(window(unit));
-        while self.stamps.front().is_some_and(|stamp| *stamp <= start) {
+        self.forget_older_than_a_day(now);
+        self.stamps.len() - self.first_inside(now, unit)
+    }
+
+    /// Forgets the requests older than a day, the longest window a limit counts over: one
+    /// counted by the hour today may be counted by the day once the settings change.
+    fn forget_older_than_a_day(&mut self, now: i64) {
+        let day = now.saturating_sub(window(LimitsUnit::Day));
+        while self.stamps.front().is_some_and(|stamp| *stamp <= day) {
             self.stamps.pop_front();
         }
-        self.stamps.len()
+    }
+
+    /// Where the requests inside the window that ends at `now` start.
+    fn first_inside(&self, now: i64, unit: LimitsUnit) -> usize {
+        let start = now.saturating_sub(window(unit));
+        self.stamps.partition_point(|stamp| *stamp <= start)
     }
 
     /// Notes what the indexer says its count is. It holds until the oldest counted request ages
-    /// out of a day, or for an hour when the indexer gave no time.
+    /// out of a day, or for an hour when the indexer gave no time, and never more than a day, so
+    /// a date in the future cannot hold the indexer for good.
     pub fn report(&mut self, current: u32, max: u32, oldest: Option<i64>, now: i64) {
+        let day = now.saturating_add(86_400);
         self.reported = Some(Reported {
             current,
             max,
-            until: oldest.map_or(now + 3600, |oldest| oldest.saturating_add(86_400)),
+            until: oldest.map_or(now + 3600, |oldest| oldest.saturating_add(86_400).min(day)),
         });
     }
 
+    /// Forgets what the indexer reported: an edit or a test lifts every hold.
+    pub fn forget_report(&mut self) {
+        self.reported = None;
+    }
+
     /// Whether one more request may be made at `now`, or why not. `limit` is the configured
-    /// count per window; the indexer's own report can close the door as well.
+    /// count per window; the indexer's own report can close the door as well. What is older than a
+    /// day is forgotten, with a limit or without one.
     pub fn check(&mut self, limit: Option<u32>, now: i64, unit: LimitsUnit) -> Result<(), Full> {
         let wait = |until: i64| u64::try_from(until - now).unwrap_or(1).max(1);
         if let Some(reported) = self.reported {
@@ -112,18 +132,81 @@ impl Counter {
                 });
             }
         }
+        self.forget_older_than_a_day(now);
+        let first = self.first_inside(now, unit);
+        let used = self.stamps.len() - first;
         let Some(limit) = limit else {
             return Ok(());
         };
-        let used = self.count(now, unit);
         if used < limit as usize {
             return Ok(());
         }
-        let oldest = self.stamps.front().copied().unwrap_or(now);
+        let oldest = self.stamps.get(first).copied().unwrap_or(now);
         Err(Full::Own {
             used: u32::try_from(used).unwrap_or(u32::MAX),
             limit,
             wait: wait(oldest.saturating_add(window(unit))),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn with_no_limit_set_a_counter_holds_one_window_of_requests() {
+        let mut counter = Counter::default();
+        for now in 0..200_000 {
+            assert_eq!(counter.check(None, now, LimitsUnit::Day), Ok(()));
+            counter.record(now);
+        }
+        assert!(
+            counter.stamps.len() <= 86_401,
+            "{} requests held",
+            counter.stamps.len()
+        );
+    }
+
+    /// A day is the longest window a limit can count over, so a limit set later, or a unit changed
+    /// later, counts every request of the day before it, whatever was checked until then.
+    #[test]
+    fn a_limit_set_later_counts_a_day_of_requests_whatever_unit_was_checked_before() {
+        for limit in [None, Some(1000)] {
+            let mut counter = Counter::default();
+            for minute in 0..120 {
+                let now = minute * 60;
+                assert_eq!(counter.check(limit, now, LimitsUnit::Hour), Ok(()));
+                counter.record(now);
+            }
+            let now = 120 * 60;
+            assert_eq!(
+                counter.check(Some(100), now, LimitsUnit::Day),
+                Err(Full::Own {
+                    used: 120,
+                    limit: 100,
+                    wait: 86_400 - now as u64
+                }),
+                "checked with {limit:?} before"
+            );
+            assert_eq!(
+                counter.check(Some(59), now, LimitsUnit::Hour),
+                Err(Full::Own {
+                    used: 59,
+                    limit: 59,
+                    wait: 60
+                }),
+                "an hour counts only its own requests, and waits for the oldest of them"
+            );
+        }
+    }
+
+    #[test]
+    fn a_reported_limit_holds_a_day_at_most_whatever_date_the_indexer_gives() {
+        let now = 1_700_000_000;
+        let mut counter = Counter::default();
+        counter.report(1, 1, Some(now + 10 * 365 * 86_400), now);
+        assert!(counter.check(None, now + 86_399, LimitsUnit::Day).is_err());
+        assert_eq!(counter.check(None, now + 86_400, LimitsUnit::Day), Ok(()));
     }
 }

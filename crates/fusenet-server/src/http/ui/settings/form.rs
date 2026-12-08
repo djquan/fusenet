@@ -5,6 +5,7 @@ use fusenet_config::{ConfigError, WriteError};
 
 use crate::config_writer::ConfigWriterError;
 use crate::domain::Timestamp;
+use crate::http::ctx::field;
 use crate::http::date::iso8601;
 
 /// How a field is drawn.
@@ -45,6 +46,9 @@ pub struct Field {
     /// Hints that depend on what another select of the form is set to, each with the value it is
     /// for. The page shows the one the select holds and no script runs.
     pub by_kind: Vec<KindHint>,
+    /// What the field sent when its page was loaded, which the form sends back beside it as
+    /// `was_<name>` ([`Unchanged`]).
+    pub was: Option<String>,
 }
 
 /// A hint for one choice of a select, which the stylesheet shows while that choice is made.
@@ -69,6 +73,26 @@ impl Field {
             placeholder: String::new(),
             disabled: false,
             by_kind: Vec::new(),
+            was: None,
+        }
+    }
+
+    /// What a browser sends for the field as it is drawn: a select's choice, a ticked box's `on`,
+    /// and nothing for a field that is turned off.
+    fn sends(&self) -> &str {
+        if self.disabled {
+            return "";
+        }
+        match self.kind {
+            Kind::Select => self
+                .choices
+                .iter()
+                .find(|choice| choice.selected)
+                .or(self.choices.first())
+                .map_or("", |choice| choice.value.as_str()),
+            Kind::Check if self.checked => "on",
+            Kind::Check => "",
+            _ => &self.value,
         }
     }
 
@@ -192,6 +216,41 @@ impl Field {
         } else {
             "text"
         }
+    }
+}
+
+/// Gives each field what its twin in `shown`, the same form drawn from the values the page was
+/// loaded with, sends.
+pub fn remember(fields: &mut [Field], shown: &[Field]) {
+    for (field, shown) in fields.iter_mut().zip(shown) {
+        field.was = Some(shown.sends().to_owned());
+    }
+}
+
+/// The fields a submit sent back as its page showed them: each whose `was_<name>` is its value.
+/// A save leaves the keys of these fields as the file has them, so that what another route set
+/// after the page was loaded stays. A field sent with no `was_`, as a client other than the page
+/// sends it, is not one of them.
+#[derive(Debug, Clone, Default)]
+pub struct Unchanged(Vec<String>);
+
+impl Unchanged {
+    pub fn of(form: &[(String, String)]) -> Self {
+        Self(
+            form.iter()
+                .filter_map(|(key, was)| {
+                    let name = key.strip_prefix("was_")?;
+                    (was.trim() == field(form, name).trim()).then(|| name.to_owned())
+                })
+                .collect(),
+        )
+    }
+
+    /// Whether every field of `names` came back as the page showed it.
+    pub fn all(&self, names: &[&str]) -> bool {
+        names
+            .iter()
+            .all(|name| self.0.iter().any(|kept| kept == name))
     }
 }
 
@@ -497,6 +556,65 @@ mod tests {
         assert!(errors.of("connections").is_none());
         assert_eq!(errors.general.len(), 2, "{errors:?}");
         assert!(errors.general[0].contains("another table"));
+    }
+
+    fn form(fields: &[(&str, &str)]) -> Vec<(String, String)> {
+        fields
+            .iter()
+            .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+            .collect()
+    }
+
+    #[test]
+    fn a_field_is_unchanged_only_when_it_comes_back_as_its_page_showed_it() {
+        let unchanged = Unchanged::of(&form(&[
+            ("a", "1"),
+            ("was_a", "1"),
+            ("b", "2"),
+            ("was_b", "1"),
+            ("c", "3"),
+            ("was_d", " "),
+            ("was_e", "5"),
+            ("f", " 6 "),
+            ("was_f", "6"),
+        ]));
+        assert!(unchanged.all(&["a"]));
+        assert!(!unchanged.all(&["b"]), "changed");
+        assert!(!unchanged.all(&["c"]), "sent with no was_");
+        assert!(
+            unchanged.all(&["d"]),
+            "empty, and not sent, as a field turned off"
+        );
+        assert!(!unchanged.all(&["e"]), "emptied, or turned off");
+        assert!(
+            unchanged.all(&["f"]),
+            "compared as the form reads it, trimmed"
+        );
+        assert!(unchanged.all(&["a", "d"]) && !unchanged.all(&["a", "b"]));
+        assert!(!Unchanged::default().all(&["a"]));
+    }
+
+    #[test]
+    fn a_field_remembers_what_its_twin_sends() {
+        let choices = [("x", "X"), ("y", "Y")];
+        let mut fields = vec![
+            Field::text("p", "t", "T", "now"),
+            Field::select("p", "s", "S", "y", &choices),
+            Field::check("p", "c", "C", false),
+        ];
+        let mut off = Field::text("p", "o", "O", "hidden");
+        off.disabled = true;
+        let shown = [
+            Field::text("p", "t", "T", "then"),
+            Field::select("p", "s", "S", "x", &choices),
+            Field::check("p", "c", "C", true),
+        ];
+        remember(&mut fields, &shown);
+        let was: Vec<_> = fields.iter().map(|f| f.was.clone().unwrap()).collect();
+        assert_eq!(was, ["then", "x", "on"]);
+        let mut twin = [Field::text("p", "o", "O", "")];
+        remember(&mut twin, &[off]);
+        assert_eq!(twin[0].was.as_deref(), Some(""));
     }
 
     #[test]

@@ -95,6 +95,7 @@ mod serve_ui_frame_browser;
 mod serve_ui_history;
 mod serve_ui_indexers;
 mod serve_ui_load;
+mod serve_ui_prose;
 mod serve_ui_queue;
 mod serve_ui_search;
 mod serve_ui_search_sort;

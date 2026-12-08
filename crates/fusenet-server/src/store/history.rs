@@ -6,7 +6,7 @@ use rusqlite::types::Value;
 
 use super::meta::{self, MetaKey};
 use super::{StoreError, job};
-use crate::domain::{CategoryName, JobRow, NzoId, PhaseKind};
+use crate::domain::{CategoryName, JobRow, NzoId, PhaseKind, Timestamp};
 
 /// The most rows one history read returns, whatever the caller asked for. `limit=0`, which
 /// means "all", gets this many.
@@ -114,6 +114,55 @@ pub(super) fn page(conn: &Connection, query: &HistoryQuery) -> Result<HistoryPag
     })
 }
 
+/// How many jobs history holds: those outside the archive that completed and that failed, and
+/// those in the archive.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct HistoryTotals {
+    /// The jobs that completed, not archived.
+    pub completed: u64,
+    /// The jobs that failed, not archived.
+    pub failed: u64,
+    /// The jobs in the archive, whatever their outcome.
+    pub archived: u64,
+}
+
+/// The totals of history, counted from the index of finished jobs in one read.
+pub(super) fn totals(conn: &Connection) -> Result<HistoryTotals, StoreError> {
+    let mut totals = HistoryTotals::default();
+    let mut statement = conn.prepare(
+        "SELECT archived, outcome, COUNT(*) FROM job WHERE phase = 'finished' \
+         GROUP BY archived, outcome",
+    )?;
+    let rows = statement.query_map([], |row| {
+        Ok((
+            row.get::<_, bool>(0)?,
+            row.get::<_, String>(1)?,
+            row.get::<_, i64>(2)?,
+        ))
+    })?;
+    for row in rows {
+        let (archived, outcome, count) = row?;
+        let count = u64::try_from(count).unwrap_or(0);
+        match (archived, outcome.as_str()) {
+            (true, _) => totals.archived += count,
+            (false, "completed") => totals.completed = count,
+            (false, _) => totals.failed += count,
+        }
+    }
+    Ok(totals)
+}
+
+/// How many jobs outside the archive failed at `since` or later.
+pub(super) fn failed_since(conn: &Connection, since: Timestamp) -> Result<u64, StoreError> {
+    let count: i64 = conn
+        .prepare(
+            "SELECT COUNT(*) FROM job WHERE phase = 'finished' AND archived = 0 \
+             AND outcome = 'failed' AND finished >= ?1",
+        )?
+        .query_row([since.secs()], |row| row.get(0))?;
+    Ok(u64::try_from(count).unwrap_or(0))
+}
+
 /// SABnzbd's `last_history_update`: how many times history changed. A client that holds the
 /// current value has seen the current history.
 pub(super) fn counter(conn: &Connection) -> Result<u64, StoreError> {
@@ -128,4 +177,78 @@ pub(super) fn counter(conn: &Connection) -> Result<u64, StoreError> {
 pub(super) fn touch(conn: &Connection) -> Result<(), StoreError> {
     let next = counter(conn)?.saturating_add(1);
     meta::set(conn, MetaKey::HistoryCounter, next.to_string().as_bytes())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::metrics;
+    use crate::store::testing::{job_scans, with_history};
+
+    #[test]
+    fn a_history_read_and_a_scrape_count_history_from_an_index_and_not_row_by_row() {
+        let (mut conn, _dir) = with_history(10_000);
+        let tv = CategoryName::new("tv").unwrap();
+        let scans = job_scans(&mut conn, |conn| {
+            let read = |query: HistoryQuery| page(conn, &query).unwrap();
+            let all = read(HistoryQuery {
+                limit: 60,
+                ..HistoryQuery::default()
+            });
+            assert_eq!((all.total, all.jobs.len()), (9_800, 60));
+            let tv = read(HistoryQuery {
+                limit: 60,
+                categories: vec![tv.clone()],
+                ..HistoryQuery::default()
+            });
+            assert_eq!(tv.total, 3_267);
+            let failed = read(HistoryQuery {
+                limit: 60,
+                failed_only: true,
+                ..HistoryQuery::default()
+            });
+            assert_eq!(failed.total, 800);
+            let completed = read(HistoryQuery {
+                limit: 1,
+                completed_only: true,
+                ..HistoryQuery::default()
+            });
+            assert_eq!(completed.total, 9_000);
+            let archived = read(HistoryQuery {
+                limit: 60,
+                archived: true,
+                ..HistoryQuery::default()
+            });
+            assert_eq!(archived.total, 200);
+            let scrape = metrics::scrape(conn).unwrap();
+            assert_eq!((scrape.completed, scrape.failed), (9_000, 1_000));
+        });
+        assert!(scans.is_empty(), "{scans:#?}");
+    }
+
+    #[test]
+    fn the_totals_and_the_failures_of_a_day_are_counted_past_any_page_from_an_index() {
+        let (mut conn, _dir) = with_history(10_000);
+        let scans = job_scans(&mut conn, |conn| {
+            assert_eq!(
+                totals(conn).unwrap(),
+                HistoryTotals {
+                    completed: 9_000,
+                    failed: 800,
+                    archived: 200
+                }
+            );
+            let since = |seconds_after_the_first: i64| {
+                failed_since(
+                    conn,
+                    Timestamp::from_secs(1_700_000_000 + seconds_after_the_first),
+                )
+                .unwrap()
+            };
+            assert_eq!(since(0), 800, "every failure outside the archive");
+            assert_eq!(since(9_000), 80, "those of the last 1,000 seconds");
+            assert_eq!(since(9_991), 0, "the last failure was archived");
+        });
+        assert!(scans.is_empty(), "{scans:#?}");
+    }
 }

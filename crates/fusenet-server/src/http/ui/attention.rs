@@ -10,8 +10,7 @@
 //! ```
 
 use super::Visit;
-use crate::domain::{Outcome, PauseReason, Phase, Timestamp};
-use crate::store::HistoryQuery;
+use crate::domain::{PauseReason, Timestamp};
 
 /// How far back a failed job still counts.
 const FAILED_FOR: i64 = 24 * 3600;
@@ -173,27 +172,8 @@ pub async fn notices(visit: &Visit) -> Vec<Notice> {
 
 /// "3 jobs failed in the last 24 hours", when some did.
 async fn failed_jobs(visit: &Visit) -> Option<String> {
-    let page = visit
-        .app
-        .store()
-        .history(HistoryQuery {
-            failed_only: true,
-            limit: 100,
-            ..HistoryQuery::default()
-        })
-        .await
-        .ok()?;
-    let since = Timestamp::now().secs() - FAILED_FOR;
-    let count = page
-        .jobs
-        .iter()
-        .filter(|job| {
-            matches!(
-                &job.phase,
-                Phase::Finished(Outcome::Failed { finished, .. }) if finished.secs() >= since
-            )
-        })
-        .count();
+    let since = Timestamp::from_secs(Timestamp::now().secs() - FAILED_FOR);
+    let count = visit.app.store().failed_since(since).await.ok()?;
     match count {
         0 => None,
         1 => Some("1 job failed in the last 24 hours.".to_owned()),

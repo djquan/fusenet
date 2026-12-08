@@ -16,9 +16,11 @@ use std::path::PathBuf;
 use std::process::Stdio;
 
 use common::{TempDir, new_job, nzo, rerun_as_child};
-use fusenet_server::store::Store;
+use fusenet_server::dispatch::begin_run;
+use fusenet_server::store::{MetaKey, Store};
 
 const ENTRY: &str = "crash_points::crash_child";
+const START_ENTRY: &str = "crash_points::begin_run_child";
 const DIR: &str = "FUSENET_TEST_CHILD_DIR";
 const BYTES: &[u8] = b"<nzb>crash point</nzb>";
 
@@ -131,4 +133,47 @@ async fn a_crash_after_the_commit_leaves_a_waiting_row_the_client_never_heard_of
         1,
         "the row is in the queue"
     );
+}
+
+/// The process that dies as it records its start, booted as `B`. A plain `cargo test` runs it
+/// with no environment and it returns.
+#[test]
+fn begin_run_child() {
+    let Some(dir) = std::env::var_os(DIR) else {
+        return;
+    };
+    let store = Store::open(crate::common::lock(&PathBuf::from(dir))).unwrap();
+    let runtime = tokio::runtime::Runtime::new().unwrap();
+    runtime.block_on(async {
+        begin_run(&store, Some("B")).await.unwrap();
+        println!("started");
+    });
+}
+
+#[tokio::test]
+async fn a_start_that_dies_while_it_records_itself_leaves_the_clean_stop_before_it_as_it_was() {
+    let dir = TempDir::new("mid-begin-run");
+    let store = Store::open(crate::common::lock(dir.path())).unwrap();
+    begin_run(&store, Some("A")).await.unwrap();
+    store.set_meta(MetaKey::CleanExit, "1").await.unwrap();
+    store.shutdown().await.unwrap();
+
+    let output = rerun_as_child(START_ENTRY)
+        .env(DIR, dir.path())
+        .env("FUSENET_CRASH_AT", "mid_begin_run")
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+        .unwrap();
+    assert_eq!(output.status.signal(), Some(6), "aborted");
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("started"));
+
+    let store = Store::open(crate::common::lock(dir.path())).unwrap();
+    let start = begin_run(&store, Some("B")).await.unwrap();
+    store.shutdown().await.unwrap();
+    assert!(
+        !start.power_loss,
+        "a clean stop, a reboot and a start that died before it ran anything are no power loss"
+    );
+    assert!(!start.unclean);
 }

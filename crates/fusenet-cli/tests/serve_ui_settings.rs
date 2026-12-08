@@ -1092,6 +1092,59 @@ async fn a_news_servers_password_is_never_printed_and_one_from_the_environment_c
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_server_whose_password_is_in_the_environment_is_moved_in_the_config_file_and_the_page_says_so()
+ {
+    let stack = Stack::start(
+        "settings-env-move",
+        support::stack::Make {
+            files: vec![("a.bin", 300_000)],
+            part_size: 100_000,
+            env: vec![(
+                "FILL_PASSWORD".to_owned(),
+                "from-the-environment".to_owned(),
+            )],
+            ..support::stack::Make::default()
+        },
+    )
+    .await;
+    support::ui::set_password(&stack);
+    let mut text = config(&stack);
+    text.push_str(
+        "\n[[server]]\nname = \"fill\"\nhost = \"fill.example\"\nusername = \"u\"\npassword_env = \"FILL_PASSWORD\"\n",
+    );
+    std::fs::write(&stack.serve.config, &text).unwrap();
+    stack.serve.reload().await;
+    let visit = Visit::another(&stack, "/settings/servers").await;
+    let before = config(&stack);
+    let moved = post(
+        &stack,
+        &visit,
+        "/settings/servers/1/save",
+        &[
+            ("was", "fill"),
+            ("name", "fill"),
+            ("host", "fill.example.net"),
+            ("username", "u"),
+            ("connections", "10"),
+            ("priority", "0"),
+            ("enabled", "on"),
+            ("tls", "on"),
+        ],
+    )
+    .await;
+    assert_eq!(moved.status, 422, "{}", moved.text());
+    assert_eq!(
+        error_of(&moved.text(), "s1-password").as_deref(),
+        Some(
+            "This password comes from the environment variable FILL_PASSWORD, so the address is changed in the config file."
+        ),
+        "{}",
+        moved.text()
+    );
+    assert_eq!(config(&stack), before, "nothing was written");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_server_logs_in_with_what_the_form_holds_and_with_the_stored_password_for_the_mask() {
     let (stack, visit) = signed_in("settings-test-server", false, "").await;
     let port = stack.news.addr().port().to_string();
@@ -1207,6 +1260,65 @@ async fn test_server_logs_in_with_what_the_form_holds_and_with_the_stored_passwo
         "127.0.0.1"
     );
     assert!(!html.contains(NEWS_PASSWORD));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mask_is_no_password_at_an_address_the_password_was_not_stored_for() {
+    use fusenet_testserver::{ServerConfig, TestServer};
+
+    let (stack, visit) = signed_in("settings-mask-elsewhere", false, "").await;
+    let elsewhere = TestServer::start(ServerConfig {
+        credentials: Some((USER.into(), NEWS_PASSWORD.into())),
+        ..ServerConfig::new(support::files_source(&[("a.bin", 1000)], 500))
+    })
+    .await
+    .unwrap();
+    let port = elsewhere.addr().port().to_string();
+    let form = [
+        ("was", "news"),
+        ("name", "news"),
+        ("host", "127.0.0.1"),
+        ("port", port.as_str()),
+        ("username", USER),
+        ("password", MASK),
+        ("connections", "4"),
+        ("priority", "0"),
+        ("enabled", "on"),
+    ];
+
+    let tested = press(&stack, &visit, "/settings/servers/0/test", &form).await;
+    assert!(
+        tested
+            .text()
+            .contains("Type the password again for the new address."),
+        "{}",
+        tested.text()
+    );
+    assert_eq!(
+        elsewhere.stats().connections_opened,
+        0,
+        "a test at another address neither logs in with the stored password nor connects without it"
+    );
+
+    let before = config(&stack);
+    let refused = post(&stack, &visit, "/settings/servers/0/save", &form).await;
+    assert_eq!(refused.status, 422, "{}", refused.text());
+    assert_eq!(
+        error_of(&refused.text(), "s0-password").as_deref(),
+        Some("Type the password again for the new address.")
+    );
+    assert_eq!(config(&stack), before, "nothing was written");
+    assert_eq!(elsewhere.stats().auth_attempts, 0);
+
+    let mut typed = form.to_vec();
+    typed.retain(|(name, _)| *name != "password");
+    typed.push(("password", NEWS_PASSWORD));
+    let moved = post(&stack, &visit, "/settings/servers/0/save", &typed).await;
+    assert_eq!(moved.status, 303, "{}", moved.text());
+    assert_eq!(
+        table(&stack)["server"][0]["port"].as_integer(),
+        Some(i64::from(elsewhere.addr().port()))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1360,8 +1472,8 @@ async fn the_default_category_is_called_default_and_a_level_has_words_and_no_num
     let star = section(&html, "category-default");
     assert_eq!(name_of(&html, "category-default"), "Default");
     assert!(
-        star.contains("For jobs with no category (<code>*</code> in config.toml)"),
-        "{star}"
+        !star.contains("item-sub"),
+        "its name says what it is, and the row says no more: {star}"
     );
     for gone in [
         ">0 Download only<",
@@ -2040,6 +2152,144 @@ async fn a_file_with_no_downloads_table_gains_none_from_a_save_of_the_untouched_
     let saved = post_shown(&stack, &visit, &downloads_as_shown(&html)).await;
     assert_eq!(saved.status, 303, "{}", saved.text());
     assert_eq!(config(&stack), bare);
+}
+
+/// Every field a browser posts from the form whose action ends in `action`, hidden ones
+/// included, with the value the page gave it: no field that is turned off, no box left unticked,
+/// and no `csrf`, which [`post`] adds.
+fn form_as_sent(html: &str, action: &str) -> Vec<(String, String)> {
+    let start = html
+        .match_indices("<form ")
+        .map(|(at, _)| at)
+        .find(|at| {
+            let tag = &html[*at..*at + html[*at..].find('>').unwrap()];
+            tag.contains(&format!("{action}\""))
+        })
+        .unwrap_or_else(|| panic!("no form posts to {action}"));
+    let form = &html[start..start + html[start..].find("</form>").unwrap()];
+    let mut fields = Vec::new();
+    for (at, _) in form.match_indices('<') {
+        let rest = &form[at + 1..];
+        let tag = &rest[..rest.find('>').unwrap()];
+        let Some(kind) = ["input ", "select ", "textarea "]
+            .into_iter()
+            .find(|kind| tag.starts_with(kind))
+        else {
+            continue;
+        };
+        let Some(name) = support::markup::attr(tag, "name") else {
+            continue;
+        };
+        if tag.contains(" disabled")
+            || name == "csrf"
+            || (tag.contains("type=\"checkbox\"") && !tag.contains(" checked"))
+        {
+            continue;
+        }
+        let value = match kind {
+            "input " => support::markup::attr(tag, "value").unwrap_or_default(),
+            "select " => {
+                let options = &rest[..rest.find("</select>").unwrap()];
+                support::markup::attr(
+                    options
+                        .split("<option")
+                        .find(|option| option.split_once('>').unwrap().0.contains(" selected"))
+                        .unwrap_or_else(|| panic!("nothing is chosen in {name}")),
+                    "value",
+                )
+                .unwrap()
+            }
+            _ => {
+                let body = &rest[rest.find('>').unwrap() + 1..];
+                body[..body.find("</textarea>").unwrap()].to_owned()
+            }
+        };
+        fields.push((
+            support::markup::unescape(&name),
+            support::markup::unescape(&value),
+        ));
+    }
+    fields
+}
+
+fn set(fields: &mut [(String, String)], name: &str, value: &str) {
+    let field = fields
+        .iter_mut()
+        .find(|(key, _)| key == name)
+        .unwrap_or_else(|| panic!("no field {name}"));
+    value.clone_into(&mut field.1);
+}
+
+async fn post_sent(stack: &Stack, visit: &Visit, path: &str, fields: &[(String, String)]) -> Resp {
+    let fields: Vec<(&str, &str)> = fields
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    post(stack, visit, path, &fields).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_downloads_save_keeps_a_speed_limit_set_elsewhere_after_the_page_was_loaded() {
+    let (stack, visit) = signed_in("settings-downloads-lost-update", true, "").await;
+    let html = page(&stack, &visit, "/settings/downloads").await;
+    let mut fields = form_as_sent(&html, "/settings/downloads/save");
+    assert!(
+        !table(&stack).contains_key("rate_limit"),
+        "the page was loaded with no limit"
+    );
+
+    let speed = stack
+        .serve
+        .send(&visit.htmx(&stack, "/queue/speed").form(&[("value", "5M")]))
+        .await;
+    assert!(speed.status < 400, "{}", speed.text());
+    let limit = table(&stack)["rate_limit"].clone();
+
+    set(&mut fields, "permissions", "0775");
+    let saved = post_sent(&stack, &visit, "/settings/downloads/save", &fields).await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    let table = table(&stack);
+    assert_eq!(
+        table["downloads"]["permissions"].as_str(),
+        Some("0775"),
+        "the field that was changed is saved"
+    );
+    assert_eq!(
+        table.get("rate_limit"),
+        Some(&limit),
+        "the limit the Queue page set after the Downloads page was loaded stays"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_category_save_keeps_what_the_api_set_after_the_page_was_loaded() {
+    let (stack, visit) = signed_in("settings-categories-lost-update", true, "").await;
+    let html = page(&stack, &visit, "/settings/categories").await;
+    let mut fields = form_as_sent(&html, "/settings/categories/0/save");
+    assert!(fields.contains(&("was".to_owned(), "tv".to_owned())));
+
+    stack
+        .call("mode=set_config&section=categories&name=tv&dir=shows/elsewhere&priority=1&pp=1")
+        .await;
+    let before = table(&stack)["category"][0].clone();
+    assert_eq!(before["pp"].as_integer(), Some(1), "{before:?}");
+
+    set(&mut fields, "newznab", "5030");
+    let saved = post_sent(&stack, &visit, "/settings/categories/0/save", &fields).await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    let after = table(&stack)["category"][0].clone();
+    assert_eq!(
+        after["newznab"].as_array().map(Vec::len),
+        Some(1),
+        "the field that was changed is saved: {after:?}"
+    );
+    for key in ["dir", "pp", "priority"] {
+        assert_eq!(
+            after.get(key),
+            before.get(key),
+            "{key}, which the API set after the page was loaded, stays"
+        );
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -3506,6 +3756,29 @@ fn sorted(mut lines: Vec<(String, String)>) -> Vec<(String, String)> {
     lines
 }
 
+/// What the CLI imports from the fixture `sabnzbd.ini` and the page does not: `scripts_dir` and a
+/// category's script are set only in `config.toml`, and `watch_dir` and the category `software`
+/// name a folder that is not there.
+const CLI_ONLY: [(&str, &str); 3] = [
+    ("setting", "scripts_dir"),
+    ("setting", "watch_dir"),
+    ("category", "software"),
+];
+
+/// The CLI's two lists as the page shows them.
+fn as_the_page(
+    would: Vec<(String, String)>,
+    mut not: Vec<(String, String)>,
+) -> [Vec<(String, String)>; 2] {
+    let cli_only = |line: &(String, String)| CLI_ONLY.contains(&(line.0.as_str(), line.1.as_str()));
+    not.extend(would.iter().filter(|line| cli_only(line)).cloned());
+    for category in ["audio", "movies"] {
+        not.push(("setting".to_owned(), format!("script of {category}")));
+    }
+    let would = would.into_iter().filter(|line| !cli_only(line)).collect();
+    [sorted(would), sorted(not)]
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_import_page_has_the_upload_form_and_its_tab_and_no_stub() {
     let (stack, visit) = signed_in("import-page", false, "").await;
@@ -3528,12 +3801,13 @@ async fn a_sabnzbd_ini_shows_the_lists_the_cli_dry_run_prints_and_writes_nothing
     let before = config(&stack);
     let DryRun { would, not, .. } = cli_dry_run(&stack, "sabnzbd", INI, false);
     assert!(!would.is_empty() && !not.is_empty());
+    let [would, not] = as_the_page(would, not);
 
     let answer = upload(&stack, &visit, "sabnzbd.ini", &fixture(INI)).await;
     assert_eq!(answer.status, 200, "{}", answer.text());
     let html = answer.text();
-    assert_eq!(sorted(listed(&html, "Would import")), sorted(would));
-    assert_eq!(sorted(listed(&html, "Not imported")), sorted(not));
+    assert_eq!(sorted(listed(&html, "Would import")), would);
+    assert_eq!(sorted(listed(&html, "Not imported")), not);
     assert!(html.contains(&format!(
         "<h3>Would import {}",
         listed(&html, "Would import").len()
@@ -3609,10 +3883,23 @@ async fn import_writes_the_config_the_cli_writes_and_removes_the_upload_and_a_se
         }
         table
     };
+    let mut theirs = strip(theirs);
+    for key in ["scripts_dir", "watch_dir"] {
+        theirs["downloads"]
+            .as_table_mut()
+            .unwrap()
+            .remove(key)
+            .unwrap_or_else(|| panic!("the CLI imports {key}"));
+    }
+    let categories = theirs["category"].as_array_mut().unwrap();
+    categories.retain(|category| category["name"].as_str() != Some("software"));
+    for category in categories.iter_mut() {
+        category.as_table_mut().unwrap().remove("script");
+    }
     assert_eq!(
         strip(ours),
-        strip(theirs),
-        "the page and the CLI make the same file"
+        theirs,
+        "the page and the CLI make the same file, but for what the CLI alone imports"
     );
     let servers = page(&stack, &visit, "/settings/servers").await;
     assert!(servers.contains("Primary"), "the imported server is live");
@@ -3634,6 +3921,242 @@ async fn import_writes_the_config_the_cli_writes_and_removes_the_upload_and_a_se
     )
     .await;
     assert_eq!(after.status, 422);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_imports_no_script_and_checks_a_category_folder_as_settings_categories_does() {
+    let (stack, visit) = signed_in("import-scripts", false, "").await;
+    let data = stack.serve.data_dir().display().to_string();
+    let ini = format!(
+        "[misc]\nscript_dir = /usr/bin\n[categories]\n[[pwn]]\nname = pwn\ndir = pwn\nscript = python3\n[[own]]\nname = own\ndir = {data}\n"
+    );
+    let preview = upload(&stack, &visit, "sabnzbd.ini", ini.as_bytes()).await;
+    assert_eq!(preview.status, 200, "{}", preview.text());
+    let html = preview.text();
+    let done = press(
+        &stack,
+        &visit,
+        "/settings/import/apply",
+        &[("upload", &token_of(&html))],
+    )
+    .await;
+    assert_eq!(done.status, 200, "{}", done.text());
+
+    let written = table(&stack);
+    let downloads = written.get("downloads").and_then(|d| d.as_table());
+    assert!(
+        downloads.is_none_or(|d| !d.contains_key("scripts_dir")),
+        "scripts_dir is set only in config.toml: {written:?}"
+    );
+    let categories = written["category"].as_array().unwrap();
+    let named = |name: &str| {
+        categories
+            .iter()
+            .find(|category| category["name"].as_str() == Some(name))
+    };
+    let pwn = named("pwn").expect("the category is imported");
+    assert!(
+        pwn.get("script").is_none(),
+        "a category's script is set only in config.toml: {pwn:?}"
+    );
+    assert!(
+        named("own").is_none(),
+        "a folder in the data directory is refused as Settings, Categories refuses it"
+    );
+
+    let not_imported = [
+        ("setting".to_owned(), "scripts_dir".to_owned()),
+        ("setting".to_owned(), "script of pwn".to_owned()),
+        ("category".to_owned(), "own".to_owned()),
+    ];
+    for report in [&html, &done.text()] {
+        let not = listed(report, "Not imported");
+        for item in &not_imported {
+            assert!(not.contains(item), "{item:?} not in {not:?}");
+        }
+        let text = unescaped(report);
+        assert!(text.contains("set only in config.toml"), "{text}");
+        assert!(text.contains("fusenet's own data folder"), "{text}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn without_replace_a_category_folder_that_would_not_be_written_is_not_checked() {
+    let (stack, visit) = signed_in(
+        "import-kept-folder",
+        false,
+        "\n[[category]]\nname = \"tv\"\ndir = \"shows\"\n",
+    )
+    .await;
+    let data = stack.serve.data_dir().display().to_string();
+    let ini = format!("[categories]\n[[tv]]\nname = tv\ndir = {data}\n");
+    let uploaded = upload(&stack, &visit, "sabnzbd.ini", ini.as_bytes()).await;
+    assert_eq!(uploaded.status, 200, "{}", uploaded.text());
+    let token = token_of(&uploaded.text());
+    let keeping = press(
+        &stack,
+        &visit,
+        "/settings/import/preview",
+        &[("upload", token.as_str())],
+    )
+    .await;
+    let replacing = press(
+        &stack,
+        &visit,
+        "/settings/import/preview",
+        &[("upload", token.as_str()), ("replace", "on")],
+    )
+    .await;
+    for (preview, why, not) in [
+        (&keeping, "differs in dir", "fusenet's own data folder"),
+        (&replacing, "fusenet's own data folder", "differs in dir"),
+    ] {
+        assert_eq!(preview.status, 200, "{}", preview.text());
+        let html = preview.text();
+        let not_imported = listed(&html, "Not imported");
+        assert!(
+            not_imported.contains(&("category".to_owned(), "tv".to_owned())),
+            "{not_imported:?}"
+        );
+        let text = unescaped(&html);
+        assert!(text.contains(why) && !text.contains(not), "{why}: {text}");
+    }
+}
+
+/// A category folder is checked, by a file made in it and removed, only when the import would
+/// write it. One the config already has, and one that differs without Replace, are not touched:
+/// their modification time stays where the test put it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_import_looks_into_no_category_folder_it_would_not_write() {
+    let (stack, visit) = signed_in(
+        "import-untouched-folders",
+        false,
+        "\n[[category]]\nname = \"movies\"\ndir = \"films\"\n",
+    )
+    .await;
+    let kept = stack.serve.scratch.root.join("kept-shows");
+    let other = stack.serve.scratch.root.join("other-films");
+    std::fs::create_dir(&kept).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let (kept, other) = (kept.to_str().unwrap(), other.to_str().unwrap());
+    let first = format!("[categories]\n[[shows]]\nname = shows\ndir = {kept}\n");
+    let uploaded = upload(&stack, &visit, "sabnzbd.ini", first.as_bytes()).await;
+    assert_eq!(uploaded.status, 200, "{}", uploaded.text());
+    let done = press(
+        &stack,
+        &visit,
+        "/settings/import/apply",
+        &[("upload", &token_of(&uploaded.text()))],
+    )
+    .await;
+    assert_eq!(done.status, 200, "{}", done.text());
+    let written = table(&stack);
+    let shows = written["category"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|category| category["name"].as_str() == Some("shows"))
+        .expect("the category is imported");
+    assert_eq!(shows["dir"].as_str(), Some(kept));
+
+    let long_ago =
+        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    for dir in [kept, other] {
+        std::fs::File::open(dir)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+    }
+    let before = config(&stack);
+    let second = format!(
+        "[categories]\n[[shows]]\nname = shows\ndir = {kept}\n[[movies]]\nname = movies\ndir = {other}\n"
+    );
+    let uploaded = upload(&stack, &visit, "sabnzbd.ini", second.as_bytes()).await;
+    assert_eq!(uploaded.status, 200, "{}", uploaded.text());
+    let token = token_of(&uploaded.text());
+    let preview = press(
+        &stack,
+        &visit,
+        "/settings/import/preview",
+        &[("upload", token.as_str())],
+    )
+    .await;
+    assert_eq!(preview.status, 200, "{}", preview.text());
+    let done = press(
+        &stack,
+        &visit,
+        "/settings/import/apply",
+        &[("upload", token.as_str())],
+    )
+    .await;
+    assert_eq!(done.status, 200, "{}", done.text());
+    assert_eq!(config(&stack), before, "nothing is written");
+    for dir in [kept, other] {
+        let modified = std::fs::metadata(dir).unwrap().modified().unwrap();
+        assert_eq!(modified, long_ago, "{dir} was written into");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_page_checks_the_work_and_watched_folders_as_settings_downloads_does() {
+    let (stack, visit) = signed_in("import-folders", false, "").await;
+    let work = stack.serve.scratch.root.join("other-work");
+    let work = work.to_str().unwrap();
+    let missing = stack.serve.scratch.root.join("no/such/watch");
+    let missing = missing.to_str().unwrap();
+    stack.call("mode=pause").await;
+    stack.add("Waiting.Job").await;
+    let before = config(&stack);
+
+    let refused = post(
+        &stack,
+        &visit,
+        "/settings/downloads/save",
+        &[
+            ("work_dir", work),
+            ("watch_dir", missing),
+            ("no_dupes", "off"),
+            ("retention", "all"),
+        ],
+    )
+    .await;
+    assert_eq!(refused.status, 422);
+    let said = |id: &str| unescaped(&error_of(&refused.text(), id).unwrap());
+    let (said_work, said_watch) = (said("d-work_dir"), said("d-watch_dir"));
+
+    let ini = format!("[misc]\ndownload_dir = {work}\ndirscan_dir = {missing}\n");
+    let uploaded = upload(&stack, &visit, "sabnzbd.ini", ini.as_bytes()).await;
+    assert_eq!(uploaded.status, 200, "{}", uploaded.text());
+    let token = token_of(&uploaded.text());
+    // Replace what differs: the config has a work_dir of its own.
+    let replacing = [("upload", token.as_str()), ("replace", "on")];
+    let preview = press(&stack, &visit, "/settings/import/preview", &replacing).await;
+    assert_eq!(preview.status, 200, "{}", preview.text());
+    let html = preview.text();
+    let done = press(&stack, &visit, "/settings/import/apply", &replacing).await;
+    assert_eq!(done.status, 200, "{}", done.text());
+    let after = config(&stack);
+    assert!(
+        after == before,
+        "what Settings, Downloads refuses is not written: {}",
+        after
+            .lines()
+            .filter(|line| line.contains("_dir"))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    );
+    for report in [&html, &done.text()] {
+        let not = listed(report, "Not imported");
+        for key in ["work_dir", "watch_dir"] {
+            assert!(
+                not.contains(&("setting".to_owned(), key.to_owned())),
+                "{key} not in {not:?}"
+            );
+        }
+        let text = unescaped(report);
+        assert!(text.contains(&said_work), "{said_work}: {text}");
+        assert!(text.contains(&said_watch), "{said_watch}: {text}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -43,6 +43,8 @@ tracing-subscriber.workspace = true
 [dev-dependencies]
 fusenet-testserver.workspace = true
 quick-xml.workspace = true
+# The tests read the plan of each statement a store read runs (`store::testing::job_scans`).
+rusqlite = { workspace = true, features = ["trace"] }
 toml.workspace = true
 tokio = { workspace = true, features = ["macros", "rt-multi-thread", "time"] }
 

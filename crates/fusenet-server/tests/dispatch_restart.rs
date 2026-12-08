@@ -15,6 +15,7 @@ use common::TempDir;
 use dispatch_kit::*;
 use fusenet::JobId;
 use fusenet_server::dispatch::begin_run;
+use fusenet_server::domain::Storage;
 use fusenet_server::domain::{FailKind, Outcome, Phase, PostInput, Progress, Rename};
 use fusenet_server::store::{MetaKey, Store};
 use fusenet_testserver::Faults;
@@ -221,7 +222,11 @@ async fn a_step_that_would_replace_a_file_or_lose_one_fails_the_job_with_the_rea
             "is missing"
         };
         assert!(message.contains(wanted), "{name}: {message}");
-        assert_eq!(storage.as_deref(), Some(folder.as_path()), "{name}");
+        assert_eq!(
+            storage.as_ref(),
+            Some(&Storage::Published(folder.clone())),
+            "{name}"
+        );
         assert_eq!(
             std::fs::read(folder.join("a.bin")).unwrap(),
             b"one",

@@ -61,16 +61,30 @@ pub(crate) fn reaches_end(placed: &[Placed], winner: FactsId, size: u64) -> bool
 /// lies: that article may have committed first, so its bytes, not theirs, may be in their place.
 pub(crate) fn displaced(placed: &[Placed], winner: FactsId) -> Vec<SegmentIndex> {
     let end = |article: &Placed| article.offset.saturating_add(u64::from(article.len));
+    // The other claims' articles by offset, each with the furthest any of them up to it
+    // reaches: an article overlaps one of them when one that starts before its end reaches
+    // past its start.
+    let mut others: Vec<(u64, u64)> = placed
+        .iter()
+        .filter(|other| other.claim != winner)
+        .map(|other| (other.offset, end(other)))
+        .collect();
+    others.sort_unstable();
+    let mut reach = 0;
+    for other in &mut others {
+        reach = reach.max(other.1);
+        other.1 = reach;
+    }
     placed
         .iter()
         .filter(|article| {
+            let before = others.partition_point(|&(offset, _)| offset < end(article));
             article.crowded
                 && article.claim == winner
-                && placed.iter().any(|other| {
-                    other.claim != winner
-                        && other.offset < end(article)
-                        && article.offset < end(other)
-                })
+                && before
+                    .checked_sub(1)
+                    .and_then(|last| others.get(last))
+                    .is_some_and(|&(_, reach)| reach > article.offset)
         })
         .map(|article| article.segment)
         .collect()
@@ -261,6 +275,75 @@ mod tests {
             [SegmentIndex::new(2)],
             "whichever claim wins"
         );
+    }
+
+    /// The definition: a crowded article of the winning claim that shares a byte with any
+    /// article of another claim, found by comparing every pair.
+    fn displaced_by_definition(placed: &[Placed], winner: FactsId) -> Vec<SegmentIndex> {
+        let end = |article: &Placed| article.offset + u64::from(article.len);
+        placed
+            .iter()
+            .filter(|article| {
+                article.crowded
+                    && article.claim == winner
+                    && placed.iter().any(|other| {
+                        other.claim != winner
+                            && other.offset < end(article)
+                            && article.offset < end(other)
+                    })
+            })
+            .map(|article| article.segment)
+            .collect()
+    }
+
+    #[test]
+    fn the_displaced_are_the_crowded_winners_that_share_a_byte_with_another_claim() {
+        for seed in 0..2_000u64 {
+            let roll = |n: u64| crate::tuning::mix(seed << 16 | n);
+            let count = 1 + roll(0) % 12;
+            let mut parts: Vec<Placed> = (0..count)
+                .map(|n| {
+                    let dice = roll(n + 1);
+                    Placed {
+                        segment: SegmentIndex::new(n as u32),
+                        offset: dice % 40,
+                        len: (dice >> 8) as u32 % 12,
+                        claim: FactsId((dice >> 16) as u8 % 3),
+                        crowded: (dice >> 24) % 2 == 0,
+                    }
+                })
+                .collect();
+            for _ in 0..2 {
+                for winner in [WIN, LOSE, FactsId(2)] {
+                    assert_eq!(
+                        displaced(&parts, winner),
+                        displaced_by_definition(&parts, winner),
+                        "seed {seed}, {parts:?}"
+                    );
+                }
+                parts.reverse();
+            }
+        }
+    }
+
+    /// A post whose 100,000 articles all claim the first byte lands every article but the first
+    /// crowded, and one article of another claim lies there too. Comparing each crowded article
+    /// with every other is 10^10 steps, minutes of an async worker.
+    #[test]
+    fn finding_the_displaced_among_many_crowded_articles_is_not_quadratic() {
+        let mut claims = vec![(0, 1, WIN); 100_000];
+        claims.push((0, 1, LOSE));
+        let mut parts = placed(&claims);
+        for part in &mut parts[1..100_000] {
+            part.crowded = true;
+        }
+        let started = std::time::Instant::now();
+        let found = displaced(&parts, WIN);
+        let took = started.elapsed();
+        assert_eq!(found.len(), 99_999);
+        // timing: a ceiling far beyond the work: sorting and searching 10^5 articles takes
+        // milliseconds, and only the 10^10 steps of a quadratic scan reach it.
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
     }
 
     #[test]

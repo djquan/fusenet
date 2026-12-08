@@ -41,7 +41,8 @@ const MASKED: &str = "Password masked in ******, please re-enter";
 pub enum Password {
     /// What the request gave, which may be empty.
     Given(String),
-    /// Only stars, which stand for the password stored for the server `server` names.
+    /// Only stars, which stand for the password stored for the server `server` names, at the
+    /// address it was stored for.
     Masked { server: String },
 }
 
@@ -156,6 +157,7 @@ impl ServerTest {
             Outcome::Busy => {
                 "Two server tests are running already, try again in a moment.".to_owned()
             }
+            Outcome::Masked => MASKED.to_owned(),
         };
         tested(accepted, &message)
     }
@@ -190,6 +192,9 @@ pub enum Outcome {
     NotPublic,
     /// Two tests are running already.
     Busy,
+    /// The password is the mask, at an address the server's password was not stored for, so
+    /// nothing was connected to.
+    Masked,
 }
 
 impl Outcome {

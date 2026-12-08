@@ -5,9 +5,11 @@
 //! ```text
 //!   body ──► metered stream ──► multer / urlencoded parser
 //!               │  counts every byte, framing included; no valid key yet: 64 KiB in all
-//!               │  with no key, a read that stalls for `keyless_stall` ends
+//!               │  with no key, a read not done `keyless_time` after its slot was taken ends
+//!               │  multipart: one chunk at a time, and at most 64 KiB held that is not a
+//!               │  field's or a file's bytes (boundaries, part headers, a preamble)
 //!               ▼
-//!        413 (cap)   408 (stall)        a valid key lifts both
+//!        413 (cap)   408 (stall)        a valid key lifts the 64 KiB to the body's ceiling
 //! ```
 
 use std::fmt::Display;
@@ -23,6 +25,7 @@ use futures_util::{Stream, StreamExt};
 use thiserror::Error;
 use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::Instant;
 
 use super::key::{Credentials, Presented};
 
@@ -44,15 +47,20 @@ pub struct BodyLimits {
     pub urlencoded: usize,
     /// Everything read from a body, framing included, until a valid key has been seen.
     pub prekey_total: u64,
-    /// The file parts of one request, after a valid key.
+    /// The file bytes of one request, after a valid key.
     pub file: u64,
-    /// Bodies from callers with no valid key, read at once.
+    /// The file parts of one request. `addfile` reads one.
+    pub file_parts: usize,
+    /// Bodies from callers with no valid key, read at once. As many more callers may wait for a
+    /// slot, and the next one gets a 503 at once, so that what a caller with no key holds in
+    /// flight is bounded.
     pub keyless_slots: usize,
-    /// How long one more caller waits for a slot before it gets a 503.
+    /// How long a caller waits for a slot before it gets a 503.
     pub keyless_wait: Duration,
-    /// How long a caller with no valid key may go without sending a byte of its body. Without
-    /// it, four stalled bodies would hold every slot until their sockets closed.
-    pub keyless_stall: Duration,
+    /// How long a caller with no valid key has to send its whole body, from when it takes its
+    /// slot. Without it, four bodies stalled or sent a byte at a time would hold every slot until
+    /// their sockets closed.
+    pub keyless_time: Duration,
 }
 
 impl Default for BodyLimits {
@@ -63,9 +71,10 @@ impl Default for BodyLimits {
             urlencoded: 64 * 1024,
             prekey_total: 64 * 1024,
             file: UPLOAD_CAP,
+            file_parts: 4,
             keyless_slots: 4,
             keyless_wait: Duration::from_secs(2),
-            keyless_stall: Duration::from_secs(10),
+            keyless_time: Duration::from_secs(10),
         }
     }
 }
@@ -189,10 +198,11 @@ pub enum Refusal {
     /// A field, a urlencoded body, the file parts or the body before a key went over its cap: 413.
     #[error("the request body is over its limit")]
     TooLarge,
-    /// Four other callers with no key are being read, and this one waited its turn: 503.
+    /// Four other callers with no key are being read, and this one waited its turn or found
+    /// four others waiting: 503.
     #[error("too many request bodies are being read")]
     Busy,
-    /// A caller with no key stopped sending: 408.
+    /// A caller with no key did not send its body in time: 408.
     #[error("the request body stalled")]
     Stalled,
     /// The body is not what its `Content-Type` says, or the connection ended in it: 400.
@@ -216,30 +226,52 @@ enum BodyError {
 
 /// The bytes read so far against the most that may be, and whether the reader is still a
 /// caller with no valid key. Shared between the stream and the code that parses it.
+///
+/// `handed` counts the bytes a parser gave back as a field's value or a file's data. The rest of
+/// what was read, `used - handed`, is framing the parser holds or has dropped, and may not pass
+/// `framing`.
 #[derive(Debug)]
 struct Budget {
     used: AtomicU64,
+    handed: AtomicU64,
     limit: AtomicU64,
+    framing: u64,
+    deadline: Option<Instant>,
     keyless: AtomicBool,
     over: AtomicBool,
     stalled: AtomicBool,
 }
 
 impl Budget {
-    fn new(limit: u64, keyless: bool) -> Arc<Self> {
+    /// `deadline` is when a caller with no valid key must have sent its body; `None` for one
+    /// with a key.
+    fn new(limit: u64, framing: u64, deadline: Option<Instant>) -> Arc<Self> {
         Arc::new(Self {
             used: AtomicU64::new(0),
+            handed: AtomicU64::new(0),
             limit: AtomicU64::new(limit),
-            keyless: AtomicBool::new(keyless),
+            framing,
+            deadline,
+            keyless: AtomicBool::new(deadline.is_some()),
             over: AtomicBool::new(false),
             stalled: AtomicBool::new(false),
         })
     }
 
-    /// A valid key arrived: no total cap and no stall clock from here on.
-    fn lift(&self) {
-        self.limit.store(u64::MAX, Ordering::Relaxed);
+    /// A valid key arrived: the body's ceiling in place of the cap before a key, and no deadline
+    /// from here on.
+    fn lift(&self, ceiling: u64) {
+        self.limit.store(ceiling, Ordering::Relaxed);
         self.keyless.store(false, Ordering::Relaxed);
+    }
+
+    fn hand(&self, bytes: usize) {
+        self.handed.fetch_add(bytes as u64, Ordering::Relaxed);
+    }
+
+    fn framing_over(&self) -> bool {
+        let used = self.used.load(Ordering::Relaxed);
+        used.saturating_sub(self.handed.load(Ordering::Relaxed)) > self.framing
     }
 
     /// The refusal for an error a parser reports: the stream's own reason if it had one.
@@ -255,19 +287,30 @@ impl Budget {
 }
 
 /// The request body as a stream that counts every byte before a parser sees it, ends with an
-/// error when the budget is spent, and, while the caller has no valid key, when it stalls.
+/// error when the budget is spent, and, while the caller has no valid key, at its deadline.
+///
+/// It yields before each chunk, so multer, which pulls a stream for as long as it is ready, takes
+/// one chunk at a time and hands its fields' bytes back out before it asks for more. The framing
+/// it holds then is `used - handed`, checked before each pull.
 fn metered(
     body: Body,
     budget: Arc<Budget>,
-    stall: Duration,
 ) -> impl Stream<Item = Result<Bytes, BodyError>> + Send + 'static {
     let state = (body.into_data_stream(), budget, false);
     futures_util::stream::unfold(state, move |(mut data, budget, failed)| async move {
         if failed {
             return None;
         }
-        let next = if budget.keyless.load(Ordering::Relaxed) {
-            match tokio::time::timeout(stall, data.next()).await {
+        tokio::task::yield_now().await;
+        if budget.framing_over() {
+            budget.over.store(true, Ordering::Relaxed);
+            return Some((Err(BodyError::Over), (data, budget, true)));
+        }
+        let deadline = budget
+            .deadline
+            .filter(|_| budget.keyless.load(Ordering::Relaxed));
+        let next = if let Some(deadline) = deadline {
+            match tokio::time::timeout_at(deadline, data.next()).await {
                 Ok(next) => next,
                 Err(_) => {
                     budget.stalled.store(true, Ordering::Relaxed);
@@ -341,12 +384,14 @@ pub struct ApiReader {
     limits: BodyLimits,
     upload_dir: PathBuf,
     keyless: Arc<Semaphore>,
+    waiting: Arc<Semaphore>,
 }
 
 impl ApiReader {
     pub fn new(limits: BodyLimits, upload_dir: PathBuf) -> Self {
         Self {
             keyless: Arc::new(Semaphore::new(limits.keyless_slots)),
+            waiting: Arc::new(Semaphore::new(limits.keyless_slots)),
             limits,
             upload_dir,
         }
@@ -379,6 +424,11 @@ impl ApiReader {
         }
     }
 
+    /// When a caller with no valid key, which has just taken its slot, must have sent its body.
+    fn deadline(&self, keyless: bool) -> Option<Instant> {
+        keyless.then(|| Instant::now() + self.limits.keyless_time)
+    }
+
     /// How many keyless slots requests hold right now.
     pub fn keyless_slots_taken(&self) -> usize {
         self.limits.keyless_slots - self.keyless.available_permits()
@@ -392,6 +442,12 @@ impl ApiReader {
         if presented.may_upload() {
             return Ok(None);
         }
+        if let Ok(slot) = self.keyless.clone().try_acquire_owned() {
+            return Ok(Some(slot));
+        }
+        let Ok(_waiting) = self.waiting.try_acquire() else {
+            return Err(Refusal::Busy);
+        };
         let wait = self.keyless.clone().acquire_owned();
         match tokio::time::timeout(self.limits.keyless_wait, wait).await {
             Ok(Ok(permit)) => Ok(Some(permit)),
@@ -418,8 +474,8 @@ impl ApiReader {
         } else {
             cap
         };
-        let budget = Budget::new(limit, keyless);
-        let mut stream = pin!(metered(body, budget.clone(), self.limits.keyless_stall));
+        let budget = Budget::new(limit, u64::MAX, self.deadline(keyless));
+        let mut stream = pin!(metered(body, budget.clone()));
         let mut bytes = Vec::new();
         while let Some(chunk) = stream.next().await {
             match chunk {
@@ -445,15 +501,19 @@ impl ApiReader {
         mut presented: Presented,
         body: Body,
     ) -> Result<Parsed, Refusal> {
+        let ceiling = self.limits.file + self.limits.fields_total as u64 + FORM_ENVELOPE;
+        if declared_length(headers).is_some_and(|declared| declared > ceiling) {
+            return Err(Refusal::TooLarge);
+        }
         let mut slot = self.keyless_slot(presented).await?;
         let keyless = !presented.may_upload();
         let limit = if keyless {
             self.limits.prekey_total
         } else {
-            u64::MAX
+            ceiling
         };
-        let budget = Budget::new(limit, keyless);
-        let stream = metered(body, budget.clone(), self.limits.keyless_stall);
+        let budget = Budget::new(limit, FORM_ENVELOPE, self.deadline(keyless));
+        let stream = metered(body, budget.clone());
         let mut multipart = multer::Multipart::new(stream, boundary);
         let mut files = Vec::new();
         let mut file_bytes = 0u64;
@@ -471,6 +531,9 @@ impl ApiReader {
                         shown: presented != Presented::Nothing,
                     });
                 }
+                if files.len() == self.limits.file_parts {
+                    return Err(Refusal::TooLarge);
+                }
                 let staged = self
                     .stage(&mut field, name, filename, &mut file_bytes, &budget)
                     .await?;
@@ -481,6 +544,7 @@ impl ApiReader {
             loop {
                 match field.chunk().await {
                     Ok(Some(chunk)) => {
+                        budget.hand(chunk.len());
                         value.extend_from_slice(&chunk);
                         if value.len() > self.limits.field {
                             return Err(Refusal::TooLarge);
@@ -499,7 +563,7 @@ impl ApiReader {
                 presented = Presented::of(credentials, params.get("apikey"), headers);
                 if presented.may_upload() {
                     slot = None;
-                    budget.lift();
+                    budget.lift(ceiling);
                 }
             }
         }
@@ -547,8 +611,8 @@ pub async fn stage_body(
     if declared_length(headers).is_some_and(|declared| declared > cap) {
         return Err(Refusal::TooLarge);
     }
-    let budget = Budget::new(cap, false);
-    let mut stream = Box::pin(metered(body, budget.clone(), Duration::MAX));
+    let budget = Budget::new(cap, u64::MAX, None);
+    let mut stream = Box::pin(metered(body, budget.clone()));
     let mut total = 0;
     stage_stream(
         dir,
@@ -562,14 +626,14 @@ pub async fn stage_body(
     .await
 }
 
-/// What a multipart form may hold besides its file, and the boundaries: the most of the body
-/// that is not file.
+/// What a multipart form may hold besides its fields' and files' bytes: boundaries, part headers
+/// and a preamble, and in a form the UI uploads, its other fields.
 const FORM_ENVELOPE: u64 = 64 * 1024;
 
 /// Streams the first file part of a multipart form into a new file of `dir`, as [`stage_body`]
 /// does a whole body. For a caller whose session is already checked: the bytes of the body are
 /// held to `cap` and the envelope, and a file over `cap` leaves nothing behind. The parts before
-/// the file are read and dropped, and the body after it is not read.
+/// the file are dropped, and count to the envelope; the body after the file is not read.
 pub async fn stage_form_file(
     dir: &Path,
     headers: &HeaderMap,
@@ -585,8 +649,8 @@ pub async fn stage_form_file(
     if declared_length(headers).is_some_and(|declared| declared > limit) {
         return Err(Refusal::TooLarge);
     }
-    let budget = Budget::new(limit, false);
-    let stream = metered(body, budget.clone(), Duration::MAX);
+    let budget = Budget::new(limit, FORM_ENVELOPE, None);
+    let stream = metered(body, budget.clone());
     let mut multipart = multer::Multipart::new(stream, boundary);
     let mut total = 0;
     loop {
@@ -625,6 +689,7 @@ async fn stage_stream<E: Display>(
     let mut out = BufWriter::with_capacity(256 * 1024, file);
     while let Some(chunk) = chunks.next().await {
         let chunk = chunk.map_err(|error| budget.refusal(error))?;
+        budget.hand(chunk.len());
         *total += chunk.len() as u64;
         if *total > cap {
             return Err(Refusal::TooLarge);
@@ -663,7 +728,7 @@ mod tests {
 
     use axum::http::HeaderValue;
 
-    use super::super::key::testing::{FULL, Keys};
+    use super::super::key::testing::{FULL, Keys, NZB};
     use super::*;
 
     const B: &str = "XfusenetBoundaryX";
@@ -804,6 +869,89 @@ mod tests {
     }
 
     #[tokio::test]
+    async fn the_framing_of_a_keyed_body_is_pulled_to_its_envelope_and_no_further() {
+        let endless_header = format!("--{B}\r\nX-Junk: ");
+        let after_a_file = format!(
+            "{}<nzb/>\r\n--{B}\r\nX-Junk: ",
+            part_head("name", Some("a.nzb"))
+        );
+        let cases = [
+            ("a part header that never ends", endless_header.as_str()),
+            ("a preamble with no boundary", ""),
+            ("a part header after a file part", after_a_file.as_str()),
+        ];
+        for key in [NZB, FULL] {
+            for (label, prefix) in cases {
+                let (reader, _dir) = reader(BodyLimits::default());
+                let (body, pulled) = body_of(prefix, "a");
+                let query = format!("mode=addfile&apikey={key}");
+                let got = reader
+                    .read(&Keys, &multipart(), Some(&query), body)
+                    .await
+                    .unwrap_err();
+                let pulled = pulled.load(Ordering::Relaxed);
+                assert_eq!(got, Refusal::TooLarge, "{label}");
+                assert!(
+                    pulled <= AT_MOST,
+                    "{label}: pulled {pulled} bytes of {TOTAL}"
+                );
+            }
+        }
+
+        let scratch = Scratch::new();
+        let (body, pulled) = body_of(&endless_header, "a");
+        let got = stage_form_file(&scratch.0, &multipart(), body, UPLOAD_CAP)
+            .await
+            .unwrap_err();
+        let pulled = pulled.load(Ordering::Relaxed);
+        assert_eq!(
+            got,
+            Refusal::TooLarge,
+            "a form whose part header never ends"
+        );
+        assert!(
+            pulled <= AT_MOST,
+            "the form: pulled {pulled} bytes of {TOTAL}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_keyed_body_that_says_it_is_over_the_ceiling_is_not_read() {
+        let (reader, _dir) = reader(BodyLimits::default());
+        let (body, pulled) = body_of(&part_head("name", Some("a.nzb")), "a");
+        let head = head_of(
+            &format!("multipart/form-data; boundary={B}"),
+            Some(UPLOAD_CAP + 2 * 1024 * 1024),
+        );
+        let query = format!("mode=addfile&apikey={NZB}");
+        let got = reader.read(&Keys, &head, Some(&query), body).await;
+        assert_eq!(got.map(|p| p.files.len()), Err(Refusal::TooLarge));
+        assert_eq!(pulled.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn a_keyed_body_stages_at_most_its_file_parts_and_leaves_nothing_past_them() {
+        let one = format!("{}\r\n", part_head("f", Some("a.nzb")));
+        let query = format!("mode=addfile&apikey={NZB}");
+        for parts in [5, 5_000] {
+            let (reader, dir) = reader(BodyLimits::default());
+            let body = Body::from(format!("{}--{B}--\r\n", one.repeat(parts)));
+            let got = reader.read(&Keys, &multipart(), Some(&query), body).await;
+            assert_eq!(
+                got.map(|p| p.files.len()),
+                Err(Refusal::TooLarge),
+                "{parts} file parts"
+            );
+            assert_eq!(files_in(&dir), 0, "{parts} file parts left files behind");
+        }
+        let (reader, _dir) = reader(BodyLimits::default());
+        let parts = 4;
+        let body = Body::from(format!("{}--{B}--\r\n", one.repeat(parts)));
+        let got = reader.read(&Keys, &multipart(), Some(&query), body).await;
+        assert_eq!(got.map(|p| p.files.len()), Ok(parts));
+    }
+
+    #[tokio::test]
     async fn a_urlencoded_body_is_pulled_to_the_cap_and_no_further() {
         let (reader, _dir) = reader(BodyLimits::default());
         let (body, pulled) = body_of("mode=addurl&junk=", "a");
@@ -841,7 +989,7 @@ mod tests {
     #[tokio::test]
     async fn a_keyless_body_that_stops_sending_is_stalled_and_a_keyed_one_is_not() {
         let limits = BodyLimits {
-            keyless_stall: Duration::from_millis(100),
+            keyless_time: Duration::from_millis(100),
             ..BodyLimits::default()
         };
         let (reader, _dir) = reader(limits);
@@ -866,6 +1014,36 @@ mod tests {
         )
         .await;
         assert!(waited.is_err(), "a keyed body was given up on");
+    }
+
+    #[tokio::test]
+    async fn a_keyless_body_sent_a_byte_at_a_time_has_one_deadline_for_all_of_it() {
+        let stall = Duration::from_millis(200);
+        let (reader, _dir) = reader(BodyLimits {
+            keyless_time: stall,
+            ..BodyLimits::default()
+        });
+        let drip = || {
+            let bytes = futures_util::stream::iter(0..1000).then(move |_| async move {
+                tokio::time::sleep(stall / 2).await;
+                Ok::<_, Infallible>(Bytes::from_static(b"a"))
+            });
+            Body::from_stream(bytes)
+        };
+        let urlencoded = head_of("application/x-www-form-urlencoded", Some(1000));
+        for (label, headers) in [("urlencoded", urlencoded), ("multipart", multipart())] {
+            let got = tokio::time::timeout(
+                Duration::from_secs(20),
+                reader.read(&Keys, &headers, None, drip()),
+            )
+            .await;
+            assert_eq!(
+                got.map(|r| r.map(|_| ())),
+                Ok(Err(Refusal::Stalled)),
+                "{label}"
+            );
+            assert_eq!(reader.keyless_slots_taken(), 0, "{label}");
+        }
     }
 
     #[test]

@@ -340,7 +340,7 @@ impl Task {
         };
         let to = Destination {
             segment: head.assignment.segment,
-            multi_segment: head.assignment.multi_segment,
+            articles: head.assignment.articles,
             writer,
         };
         let waited = WriterWait::default();
@@ -730,7 +730,7 @@ mod tests {
                 segment,
                 article: ArticleId::parse(&id).unwrap(),
                 group: None,
-                multi_segment: false,
+                articles: 1,
                 deadline,
                 generation: 0,
             })

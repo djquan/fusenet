@@ -222,7 +222,7 @@ mod a_key_that_comes_from_outside_the_file {
         );
         assert_eq!(rig.key(Key::Api), ENV_KEY);
         rig.store
-            .create_session([5; 32], Timestamp::now())
+            .create_session([5; 32], Timestamp::now(), [0; 32])
             .await
             .unwrap();
         let before = rig.text();
@@ -304,7 +304,7 @@ mod what_a_rotation_ends_and_hides {
             let rig = rig(HEADER);
             for n in 1..=3u8 {
                 rig.store
-                    .create_session([n; 32], Timestamp::now())
+                    .create_session([n; 32], Timestamp::now(), [0; 32])
                     .await
                     .unwrap();
             }
@@ -319,7 +319,7 @@ mod what_a_rotation_ends_and_hides {
                 "{which:?}"
             );
             rig.store
-                .create_session([9; 32], Timestamp::now())
+                .create_session([9; 32], Timestamp::now(), [0; 32])
                 .await
                 .unwrap();
             assert!(rig.store.session([9; 32]).await.unwrap().is_some());
@@ -439,7 +439,7 @@ mod a_file_changed_behind_the_writers_back {
     async fn a_key_the_command_line_rotated_and_a_reload_took_up_ends_the_sessions_once() {
         let rig = rig(HEADER);
         rig.store
-            .create_session([4; 32], Timestamp::now())
+            .create_session([4; 32], Timestamp::now(), [0; 32])
             .await
             .unwrap();
         let mut other = ConfigFile::open(&rig.path, rig.env.clone()).unwrap();

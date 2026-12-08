@@ -945,6 +945,38 @@ mod links {
     }
 
     #[tokio::test]
+    async fn a_link_with_control_characters_names_its_job_without_them_as_any_other_name() {
+        let rig = rig("", &[0]);
+        for (url, name) in [
+            ("ftp://127.0.0.1/Bad%0AName%1B[2J.nzb", "Bad Name [2J"),
+            ("not\ta\nurl\x07", "not a url"),
+        ] {
+            let id = rig.add_url(url, &wanted(), Credential::Full).await;
+            let row = rig.until(&id, PhaseKind::Finished).await;
+            assert_eq!(row.name, name, "{url:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_link_whose_name_is_only_control_characters_or_spaces_names_its_job_as_a_nameless_one()
+     {
+        let rig = rig("", &[0]);
+        let nameless = format!(
+            "job-{}",
+            &JobId::from_nzb_bytes(b"\x01\x02").to_string()[..12]
+        );
+        for (url, name) in [
+            ("ftp://127.0.0.1/%01.nzb", "ftp://127.0.0.1/%01.nzb"),
+            ("ftp://127.0.0.1/%20.nzb", "ftp://127.0.0.1/%20.nzb"),
+            ("\x01\x02", nameless.as_str()),
+        ] {
+            let id = rig.add_url(url, &wanted(), Credential::Full).await;
+            let row = rig.until(&id, PhaseKind::Finished).await;
+            assert_eq!(row.name, name, "{url:?}");
+        }
+    }
+
+    #[tokio::test]
     async fn rows_left_grabbing_by_a_restart_are_fetched_when_resumed() {
         let origin = serving(nzb("resume", None, None));
         let rig = rig("addurl_allowed_hosts = [\"127.0.0.1\"]\n", &[]);

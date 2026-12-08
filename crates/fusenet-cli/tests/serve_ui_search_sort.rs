@@ -548,10 +548,10 @@ async fn a_sort_covers_the_newest_three_hundred_and_says_so_whatever_the_indexer
         "a sort reads on to 300 releases, from what the first page had read: three pages of the indexer"
     );
     assert_eq!(field(&first, "count"), "1 to 50 of 300 releases");
-    let note = field(&first, "sort-note");
-    assert!(
-        note.contains("newest 300") && note.contains("older"),
-        "the page says what the sort covers: {note:?}"
+    assert_eq!(
+        field(&first, "sort-note"),
+        "Sorted among the newest 300 releases.",
+        "the page says what the sort covers"
     );
 
     let mut sorted = Vec::new();

@@ -20,6 +20,7 @@ use axum::http::{HeaderMap, Response, StatusCode};
 use fusenet_import::{Kind, Line};
 
 use super::{Frame, Who};
+use crate::download_dirs::work_dir_in_use;
 use crate::http::auth::session;
 use crate::http::body::{Refusal, UPLOAD_CAP, stage_form_file};
 use crate::http::ctx::{Entry, field};
@@ -297,7 +298,14 @@ async fn preview(
         Ok(read) => read,
         Err(sentence) => return reply::message(StatusCode::UNPROCESSABLE_ENTITY, sentence),
     };
-    let planned = match import::preview(visit.app.writer(), found, replace).await {
+    let planned = match import::preview(
+        visit.app.writer(),
+        found,
+        replace,
+        work_dir_in_use(visit.app.store()).await,
+    )
+    .await
+    {
         Ok(planned) => planned,
         Err(sentence) => return reply::message(StatusCode::UNPROCESSABLE_ENTITY, sentence),
     };
@@ -336,7 +344,14 @@ async fn apply(
         Err(sentence) => return reply::message(StatusCode::UNPROCESSABLE_ENTITY, sentence),
     };
     let before = visit.app.live().snapshot().credentials_digest();
-    let written = match import::import(visit.app.writer(), found, replace).await {
+    let written = match import::import(
+        visit.app.writer(),
+        found,
+        replace,
+        work_dir_in_use(visit.app.store()).await,
+    )
+    .await
+    {
         Ok(written) => written,
         Err(sentence) => return reply::message(StatusCode::UNPROCESSABLE_ENTITY, sentence),
     };
@@ -390,7 +405,11 @@ async fn renewed(visit: &Visit, who: &Who) -> Response<Body> {
     if !matches!(who.entry, Entry::Session(_)) {
         return response;
     }
-    match visit.app.begin_session().await {
+    match visit
+        .app
+        .begin_session(visit.app.snapshot().credentials_digest())
+        .await
+    {
         Ok(token) => reply::with_cookie(
             response,
             &session::set_cookie(&token, &who.cookie_path, who.secure),

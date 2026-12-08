@@ -23,12 +23,14 @@ mod report;
 mod sabnzbd;
 
 pub use apply::{Applied, Destination, InPlace, apply, apply_to};
-pub use backup::{MAX_DB_BYTES, MAX_ENTRIES, MAX_XML_BYTES};
+pub use backup::{COPY_DIR_PREFIX, MAX_DB_BYTES, MAX_ENTRIES, MAX_XML_BYTES};
 pub use error::ImportError;
 pub use model::{
     AppIntent, CategoryIntent, Found, IndexerIntent, Intent, Kind, ServerIntent, Setting, What,
 };
-pub use plan::{Line, Options, Passwords, Plan, Target, Verdict, plan};
+pub use plan::{
+    Line, Options, Origin, Passwords, Plan, Target, Verdict, WebChecks, plan, writes_category_dir,
+};
 pub use report::render;
 pub use sabnzbd::decode_password;
 

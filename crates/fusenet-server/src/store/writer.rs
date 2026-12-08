@@ -53,6 +53,7 @@ pub(super) enum Command {
     CreateSession {
         token_hash: [u8; 32],
         now: Timestamp,
+        credentials: [u8; 32],
         reply: Reply<()>,
     },
     TouchSession {
@@ -198,8 +199,9 @@ impl Command {
             Self::CreateSession {
                 token_hash,
                 now,
+                credentials,
                 reply,
-            } => Settled::new(reply, session::create(conn, &token_hash, now)),
+            } => Settled::new(reply, session::create(conn, &token_hash, now, &credentials)),
             Self::TouchSession {
                 token_hash,
                 now,

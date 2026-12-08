@@ -34,10 +34,12 @@
 //! is for.
 
 use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::add::local::Named;
 use crate::add::name::without_nzb_extension;
 use crate::add::{AddError, Adder};
 use tokio::sync::Notify;
@@ -49,8 +51,10 @@ use crate::store::{Store, StoreError};
 /// How often the folder is read: the plan's 5 s.
 pub const POLL: Duration = Duration::from_secs(5);
 
-/// The most candidates one poll looks at, so a folder with a million names is not held in memory.
-/// What it leaves is looked at once the files before it have gone.
+/// The most candidates one poll takes up besides the files it has handled already, so a folder
+/// with a million new names is not held in memory. What it leaves is looked at once the files
+/// before it have gone. A handled file that stays, one that is no NZB, does not count, so however
+/// many sit in the folder the files after them are still seen.
 pub const MOST_FILES: usize = 4096;
 
 /// How long a file must have been unchanged for the look that `watched_now` asks for to take it.
@@ -147,6 +151,13 @@ impl Tracker {
         }
     }
 
+    /// Whether `path` was handled at `stamp`, so a look has nothing to do with it.
+    pub fn is_handled(&self, path: &Path, stamp: Stamp) -> bool {
+        self.files
+            .get(path)
+            .is_some_and(|seen| seen.state == State::Handled && seen.stamp == stamp)
+    }
+
     /// Forgets every file, as when the folder is not watched.
     pub fn clear(&mut self) {
         self.files.clear();
@@ -160,10 +171,17 @@ pub fn is_nzb_name(name: &str) -> bool {
     !name.starts_with('.') && !stem.is_empty() && stem.len() < name.len()
 }
 
-/// The files of `dir` that may be NZBs, with what they look like now, at most `most` of them. A
-/// link, a directory and any file that is not a plain one is no candidate.
-pub fn list(dir: &Path, most: usize) -> std::io::Result<Vec<(PathBuf, Stamp)>> {
+/// The files of `dir` that may be NZBs, with what they look like now: each that `handled` says was
+/// dealt with as it is, and at most `most` others. A link, a directory and any file that is not a
+/// plain one is no candidate. The cost: every handled file still in the folder is kept in the
+/// listing and looked at on each poll, so a poll's memory and work grow with the files that stay.
+pub fn list(
+    dir: &Path,
+    most: usize,
+    handled: impl Fn(&Path, Stamp) -> bool,
+) -> std::io::Result<Vec<(PathBuf, Stamp)>> {
     let mut found = Vec::new();
+    let mut fresh = 0;
     for entry in std::fs::read_dir(dir)? {
         let Ok(entry) = entry else { continue };
         if !is_nzb_name(&entry.file_name().to_string_lossy()) {
@@ -173,14 +191,18 @@ pub fn list(dir: &Path, most: usize) -> std::io::Result<Vec<(PathBuf, Stamp)>> {
             continue;
         }
         let Ok(meta) = entry.metadata() else { continue };
-        found.push((
+        let (path, stamp) = (
             entry.path(),
             Stamp {
                 len: meta.len(),
                 modified: meta.modified().ok(),
             },
-        ));
-        if found.len() >= most {
+        );
+        if !handled(&path, stamp) {
+            fresh += 1;
+        }
+        found.push((path, stamp));
+        if fresh >= most {
             break;
         }
     }
@@ -209,7 +231,9 @@ pub fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
     unreachable!("a u32 of names were taken")
 }
 
-/// Moves `path` into `dir/added/`, which it makes, under a name nothing has there.
+/// Moves `path` into `dir/added/`, which it makes, under a name nothing has there. The move goes
+/// through the [`Named`] of `added/`, so where that is a descriptor, a link put in its place after
+/// it was opened is not followed.
 fn shelve(dir: &Path, path: &Path, name: &str) -> std::io::Result<PathBuf> {
     let added = dir.join(ADDED);
     match std::fs::create_dir(&added) {
@@ -217,11 +241,53 @@ fn shelve(dir: &Path, path: &Path, name: &str) -> std::io::Result<PathBuf> {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error),
     }
-    let target = added.join(free_name(name, |candidate| {
-        added.join(candidate).symlink_metadata().is_ok()
-    }));
-    std::fs::rename(path, &target)?;
-    Ok(target)
+    let folder = open_added(dir, &added)?;
+    let inside = folder.path();
+    let free = free_name(name, |candidate| {
+        inside.join(candidate).symlink_metadata().is_ok()
+    });
+    std::fs::rename(path, inside.join(&free))?;
+    Ok(added.join(free))
+}
+
+/// `added/` of the watched folder `dir`, a folder, or the folder a link there names when
+/// [`may_follow`] says the link's owner may choose it and no one else may replace it. The owner is
+/// the link's own, read from what was opened, not from what it names. The link is opened again to
+/// follow it, so a link swapped in between would be followed; the rule on the folder's mode leaves
+/// that to its owner and root.
+fn open_added(dir: &Path, added: &Path) -> std::io::Result<Named> {
+    let entry = Named::open(added)?;
+    let found = entry.metadata()?;
+    let folder = if found.file_type().is_symlink() {
+        let watched = std::fs::metadata(dir)?;
+        if !may_follow(found.uid(), watched.uid(), watched.mode()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "it is a link that someone other than the watched folder's owner made or may replace",
+            ));
+        }
+        Named::open_followed(added)?
+    } else {
+        entry
+    };
+    if !folder.metadata()?.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotADirectory,
+            "it is not a folder",
+        ));
+    }
+    Ok(folder)
+}
+
+/// Whether a link at `added/` is followed, by the owner of the link, and the owner and mode of the
+/// watched folder: when the link is the folder owner's or root's, and no one else may rename in
+/// the folder (no write bit for group or others, or the sticky bit). Whoever owns the watched
+/// folder could do worse than link `added/` elsewhere, and so could root. Another user who may
+/// write the folder would be choosing where the watched NZBs go, by a link of their own or by one
+/// swapped in for the owner's.
+fn may_follow(link_owner: u32, folder_owner: u32, folder_mode: u32) -> bool {
+    let only_owners_rename = folder_mode & 0o022 == 0 || folder_mode & 0o1000 != 0;
+    (link_owner == folder_owner || link_owner == 0) && only_owners_rename
 }
 
 /// How often the process polls: the plan's 5 s, and 200 ms in a build with `crash-points` that
@@ -390,12 +456,17 @@ impl Watcher {
             return Ok(());
         };
         let most = self.most;
-        let listing = {
+        let (known, listing) = {
             let dir = dir.clone();
-            tokio::task::spawn_blocking(move || list(&dir, most))
-                .await
-                .map_err(|_| Stopped)?
+            let known = std::mem::take(tracker);
+            tokio::task::spawn_blocking(move || {
+                let listing = list(&dir, most, |path, stamp| known.is_handled(path, stamp));
+                (known, listing)
+            })
+            .await
+            .map_err(|_| Stopped)?
         };
+        *tracker = known;
         let listing = match listing {
             Ok(listing) => {
                 *said = None;
@@ -508,6 +579,42 @@ fn shown(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The side a test that runs as one user cannot make: a link at `added/` that another user
+    /// planted, or could swap in, in a folder they may write.
+    #[test]
+    fn a_link_at_added_is_followed_only_when_the_watched_folders_owner_or_root_made_it() {
+        assert!(may_follow(1000, 1000, 0o755));
+        assert!(may_follow(99, 99, 0o700));
+        assert!(may_follow(0, 99, 0o755), "root's link");
+        assert!(may_follow(0, 0, 0o755));
+        assert!(!may_follow(1001, 1000, 0o755), "another user's link");
+        assert!(
+            !may_follow(1000, 0, 0o755),
+            "a user's link in root's folder"
+        );
+        assert!(!may_follow(99, 1000, 0o700));
+        assert!(
+            !may_follow(1001, 1000, 0o1777),
+            "the sticky bit does not make it the owner's"
+        );
+    }
+
+    /// Where group or others may write and the sticky bit is not set, anyone who may write can
+    /// rename the owner's link away and put their own in its place.
+    #[test]
+    fn a_link_at_added_is_followed_only_when_no_one_else_may_replace_it() {
+        for mode in [
+            0o700, 0o755, 0o750, 0o705, 0o555, 0o1777, 0o1775, 0o1757, 0o41777,
+        ] {
+            assert!(may_follow(1000, 1000, mode), "{mode:o}");
+            assert!(may_follow(0, 1000, mode), "root's link, {mode:o}");
+        }
+        for mode in [0o775, 0o757, 0o777, 0o720, 0o702, 0o2775, 0o4777, 0o40777] {
+            assert!(!may_follow(1000, 1000, mode), "{mode:o}");
+            assert!(!may_follow(0, 1000, mode), "root's link, {mode:o}");
+        }
+    }
 
     /// A tracker looked at every `WINDOW`, as the poll looks at it: what the old rule called two
     /// polls in a row.

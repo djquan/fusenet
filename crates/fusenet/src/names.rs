@@ -160,26 +160,30 @@ pub(crate) fn numbered(name: &str, number: u32) -> String {
     truncated(&numbered, MAX_NAME_BYTES).to_owned()
 }
 
+/// How many of an NZB's `password` metas a job tries. A post names one password; each one tried
+/// costs a key derivation of up to seconds and a run of the whole unpack.
+const NZB_PASSWORDS: usize = 8;
+
 /// The passwords a job tries on an encrypted archive, best first: the caller's in their order,
-/// the NZB's `password` metas in the order they appear, and a `{{password}}` in the NZB's file
-/// name. A password that two of them share is tried once.
+/// the first [`NZB_PASSWORDS`] of the NZB's `password` metas in the order they appear, and a
+/// `{{password}}` in the NZB's file name. A password that two of them share is tried once.
 pub(crate) fn candidate_passwords(
     given: &[String],
     metas: &[String],
     source_name: Option<&str>,
 ) -> Vec<String> {
+    let mut seen = HashSet::new();
+    let mut fresh = |word: &String| !word.is_empty() && seen.insert(word.clone());
+    let mut found: Vec<String> = given.iter().filter(|word| fresh(word)).cloned().collect();
+    found.extend(
+        metas
+            .iter()
+            .filter(|word| fresh(word))
+            .take(NZB_PASSWORDS)
+            .cloned(),
+    );
     let from_name = source_name.and_then(|name| split_filename_password(name).password);
-    let mut found: Vec<String> = Vec::new();
-    for word in given
-        .iter()
-        .cloned()
-        .chain(metas.iter().cloned())
-        .chain(from_name)
-    {
-        if !word.is_empty() && !found.contains(&word) {
-            found.push(word);
-        }
-    }
+    found.extend(from_name.filter(|word| fresh(word)));
     found
 }
 
@@ -442,5 +446,25 @@ mod tests {
             ["from-name"]
         );
         assert!(candidate_passwords(&[String::new()], &[], Some("Post.nzb")).is_empty());
+    }
+
+    #[test]
+    fn an_nzb_adds_a_few_passwords_however_many_it_lists_and_every_given_one_counts() {
+        let given: Vec<String> = (0..50).map(|i| format!("given-{i}")).collect();
+        let metas: Vec<String> = (0..100_000).map(|i| format!("meta-{i}")).collect();
+        let found = candidate_passwords(&given, &metas, Some("Post{{from-name}}.nzb"));
+        assert_eq!(found[..50], given[..]);
+        assert_eq!(found[50], "meta-0");
+        assert_eq!(found.last().map(String::as_str), Some("from-name"));
+        assert!(found.len() <= 50 + 8 + 1, "{} candidates", found.len());
+
+        let repeated: Vec<String> = std::iter::repeat_n("same".to_owned(), 100_000)
+            .chain(["other".to_owned()])
+            .collect();
+        assert_eq!(
+            candidate_passwords(&[], &repeated, None),
+            ["same", "other"],
+            "a repeated meta is one password"
+        );
     }
 }

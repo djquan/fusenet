@@ -689,9 +689,9 @@ impl<'a> Matcher<'a> {
             if !self.step() {
                 return None;
             }
-            let found = self.opens(skipped, 0, &|after_open, open| {
+            let found = self.opens(skipped, &|after_open, open| {
                 let name = |end: usize| {
-                    self.closes(end, 0, &|after_close, close| {
+                    self.closes(end, &|after_close, close| {
                         self.tail(after_close).then(|| Marker {
                             open,
                             name: self.s[after_open..end].iter().collect(),
@@ -711,43 +711,62 @@ impl<'a> Matcher<'a> {
     }
 
     /// `(?:\[\s*)+`, greedy: the position after it and how many `[` it had.
-    fn opens<R>(
-        &self,
-        pos: usize,
-        count: usize,
-        k: &dyn Fn(usize, usize) -> Option<R>,
-    ) -> Option<R> {
-        if self.at(pos) == Some('[') {
-            let after = pos + 1;
-            for spaces in (0..=self.spaces_from(after)).rev() {
-                if !self.step() {
-                    return None;
-                }
-                if let Some(found) = self.opens(after + spaces, count + 1, k) {
+    ///
+    /// The ends are tried in the regex's order without recursing, so a line of thousands of `[`
+    /// needs no more stack than one. Each frame is a `[` of the run, how many came before it, and
+    /// how many of the spaces after it are still to be tried, the most first, plus one.
+    fn opens<R>(&self, pos: usize, k: &dyn Fn(usize, usize) -> Option<R>) -> Option<R> {
+        if self.at(pos) != Some('[') {
+            return None;
+        }
+        let mut frames = vec![(pos, 0, self.spaces_from(pos + 1) + 1)];
+        while let Some(frame) = frames.last_mut() {
+            let (bracket, count, left) = *frame;
+            if left == 0 {
+                frames.pop();
+                if count > 0
+                    && let Some(found) = k(bracket, count)
+                {
                     return Some(found);
                 }
+                continue;
             }
-        }
-        if count > 0 { k(pos, count) } else { None }
-    }
-
-    /// `(?:\s*\])+`, greedy.
-    fn closes<R>(
-        &self,
-        pos: usize,
-        count: usize,
-        k: &dyn Fn(usize, usize) -> Option<R>,
-    ) -> Option<R> {
-        let bracket = pos + self.spaces_from(pos);
-        if self.at(bracket) == Some(']') {
+            frame.2 = left - 1;
             if !self.step() {
-                return None;
+                frames.pop();
+                continue;
             }
-            if let Some(found) = self.closes(bracket + 1, count + 1, k) {
+            let next = bracket + left;
+            if self.at(next) == Some('[') {
+                frames.push((next, count + 1, self.spaces_from(next + 1) + 1));
+            } else if let Some(found) = k(next, count + 1) {
                 return Some(found);
             }
         }
-        if count > 0 { k(pos, count) } else { None }
+        None
+    }
+
+    /// `(?:\s*\])+`, greedy, without recursing, as [`Self::opens`].
+    fn closes<R>(&self, pos: usize, k: &dyn Fn(usize, usize) -> Option<R>) -> Option<R> {
+        // Where the `\s*\]` after each count of `]` starts: the first is `pos`, after none.
+        let mut starts = vec![pos];
+        while let Some(&from) = starts.last() {
+            let bracket = from + self.spaces_from(from);
+            if self.at(bracket) != Some(']') {
+                break;
+            }
+            if !self.step() {
+                starts.pop();
+                break;
+            }
+            starts.push(bracket + 1);
+        }
+        starts
+            .iter()
+            .enumerate()
+            .skip(1)
+            .rev()
+            .find_map(|(count, &end)| k(end, count))
     }
 
     /// `"\s*\S.*?\s*"`: a quoted name with something in it.

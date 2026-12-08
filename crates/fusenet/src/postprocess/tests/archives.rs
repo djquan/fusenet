@@ -75,6 +75,33 @@ fn unpacking_that_is_told_to_stop_ends_with_an_error_and_removes_only_its_own_di
 }
 
 #[test]
+fn unpacking_what_the_disk_cannot_hold_fails_before_it_writes() {
+    // An entry declares 2^50 bytes, more than any disk has free, packed by method 3 into 10. It
+    // comes after the stored set, whose files would otherwise be written first.
+    let mut rig = Rig::new("no-room");
+    rig.add_case(STORED);
+    let mut bomb = b"Rar!\x1a\x07\x01\x00".to_vec();
+    bomb.extend(rar5_block(1, &vint(0), None));
+    bomb.extend(entry("huge.bin", 1 << 50, 3 << 7, b"ten bytes."));
+    bomb.extend(rar5_block(5, &vint(0), None));
+    rig.add_bytes("z.rar", &bomb);
+    let before = rig.listing();
+    let (outcome, recorder) = rig.run(PostProcess::Unpack);
+    let error = failure(outcome);
+    assert!(matches!(error, JobError::DiskFull { .. }), "{error:?}");
+    assert_eq!(rig.written.unpacked_bytes(), 0);
+    assert!(
+        recorder
+            .fractions()
+            .iter()
+            .filter(|(stage, _)| *stage == Stage::Extract)
+            .all(|(_, fractions)| fractions.iter().all(|&fraction| fraction == 0.0)),
+        "nothing was unpacked before the refusal"
+    );
+    assert_untouched(&rig, &before);
+}
+
+#[test]
 fn a_stored_multivolume_set_unpacks_and_its_volumes_and_par2_files_are_deleted() {
     let mut rig = Rig::new("stored");
     rig.add_case(STORED);
@@ -120,6 +147,21 @@ fn repair_mode_does_not_unpack_and_keeps_the_volumes_as_results() {
         ]
     );
     assert_eq!(done.removed.len(), 5, "only the PAR2 files");
+    assert!(!extracted_dir(&rig).exists());
+}
+
+#[test]
+fn a_comic_book_archive_is_a_result_as_it_is_and_is_not_unpacked() {
+    let mut rig = Rig::new("cbr");
+    rig.add_as("rar/rar5-stored", "archive.rar", "Comic 001 (2024).cbr");
+    rig.add_as("rar/rar4-stored", "archive.rar", "Comic 002 (2024).CBR");
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    assert_eq!(
+        names(&done.results),
+        ["Comic 001 (2024).cbr", "Comic 002 (2024).CBR"]
+    );
+    assert!(done.removed.is_empty());
+    assert_eq!(done.report.extracted_files, 0);
     assert!(!extracted_dir(&rig).exists());
 }
 
@@ -990,11 +1032,17 @@ pub(super) fn rar5_block(kind: u64, fields: &[u8], data: Option<&[u8]>) -> Vec<u
 
 /// The RAR 5 header of a stored file and its data, with its CRC32.
 pub(super) fn stored_entry(name: &str, data: &[u8]) -> Vec<u8> {
+    entry(name, data.len() as u64, 0, data)
+}
+
+/// The RAR 5 header of a file that `compression` packs into `data`, which unpacks to `size`
+/// bytes, with the CRC32 of `data`.
+fn entry(name: &str, size: u64, compression: u64, data: &[u8]) -> Vec<u8> {
     let mut fields = vint(0x04);
-    fields.extend(vint(data.len() as u64));
+    fields.extend(vint(size));
     fields.extend(vint(0o644));
     fields.extend(crc32fast::hash(data).to_le_bytes());
-    fields.extend(vint(0));
+    fields.extend(vint(compression));
     fields.extend(vint(1));
     fields.extend(vint(name.len() as u64));
     fields.extend_from_slice(name.as_bytes());

@@ -686,6 +686,7 @@ async fn the_data_directory_is_private() {
         "config.toml",
         "fusenet.db",
         "fusenet.lock",
+        "fusenet.running",
         "logs/fusenet.log",
     ] {
         assert_eq!(mode_of(&data.join(file)), 0o600, "{file}");

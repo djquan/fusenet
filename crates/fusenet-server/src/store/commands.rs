@@ -8,8 +8,8 @@ use fusenet_config::HistoryRetention;
 use super::moves::{self, Place, Removal, Removed};
 use super::writer::{Command, Sql};
 use super::{
-    Fetch, HistoryPage, HistoryQuery, NewGrab, Scrape, Store, StoreError, dupes, history, job,
-    metrics, pause, stats, target,
+    Fetch, HistoryPage, HistoryQuery, HistoryTotals, NewGrab, Scrape, Store, StoreError, dupes,
+    history, job, metrics, pause, stats, target,
 };
 use crate::domain::stats::{Calendar, DayCount, Sums};
 use crate::domain::{
@@ -277,6 +277,19 @@ impl Store {
         self.inner
             .readers
             .read(move |conn| history::page(conn, &query))
+            .await
+    }
+
+    /// How many jobs history holds, by outcome and archive.
+    pub async fn history_totals(&self) -> Result<HistoryTotals, StoreError> {
+        self.inner.readers.read(history::totals).await
+    }
+
+    /// How many jobs outside the archive failed at `since` or later.
+    pub async fn failed_since(&self, since: Timestamp) -> Result<u64, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| history::failed_since(conn, since))
             .await
     }
 

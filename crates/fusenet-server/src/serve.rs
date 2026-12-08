@@ -25,6 +25,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
 use tracing::Level;
 
+use crate::add::choice::output_dir;
 use crate::admin;
 use crate::app::{AppState, Startup};
 use crate::apps::AppSync;
@@ -225,7 +226,7 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
         })?;
     let bound = listener.local_addr().unwrap_or(listen);
     if let Err(error) = record_listen(&data_dir, bound) {
-        tracing::warn!(%error, "could not write where the server listens; fusenet auth asks the address in the config file");
+        tracing::warn!(%error, "could not write where the server listens; fusenet auth cannot ask this server to reload until it restarts");
     }
     let begun = dispatch::begin_run(&store, dispatch::current_boot_id().as_deref()).await?;
     if begun.power_loss {
@@ -424,8 +425,7 @@ async fn start_dispatcher(store: &Store, live: &Arc<Live>) -> Result<Dispatcher,
                     .settings
                     .categories
                     .iter()
-                    .filter(|category| category.dir.is_absolute())
-                    .map(|category| category.dir.clone())
+                    .map(|category| output_dir(&snapshot.dirs.complete, Some(category)))
                     .collect(),
                 permissions: snapshot.settings.downloads.permissions,
                 download_free: snapshot
@@ -526,8 +526,8 @@ async fn announce_setup(app: &AppState, logs: &Logs, listen: SocketAddr) -> Resu
     Ok(())
 }
 
-/// Waits for the listener to stop, then stops the dispatcher from dispatching, stops the engine
-/// (up to 8 s), lets the followers commit what finished (up to 5 s), writes the clean-exit flag
+/// Waits for the listener to stop, then stops the dispatcher from dispatching (up to 2 s), stops
+/// the engine (up to 8 s), lets the followers commit what finished (up to 5 s), writes the clean-exit flag
 /// and closes the store. A job the engine interrupted stays `active` for the next start.
 async fn shut_down(
     serving: tokio::task::JoinHandle<()>,

@@ -246,7 +246,7 @@ flowchart TB
 | Only the dispatcher calls `Engine::submit`. Only the dispatcher sends `pause`, `resume`, `cancel` and `suspend` through a job's `JobControl`. Handlers send it commands. | One owner of "what runs now" ([HP1](#hp1-a-one-job-engine-under-a-live-queue)). |
 | A row is engine-owned from `submit` until its follower sees `wait()` resolve. The dispatcher submits nothing for that content meanwhile. | A resubmit while the engine still owns the job id fails with `AlreadyRunning` or `WorkDirInUse` ([E-F4](reviews/engine-state.md)). |
 | Only the config writer task writes `config.toml` ([HP22](#hp22-the-config-writer)). | Concurrent edits from the UI, app sync and `set_config` would clobber each other. |
-| Graceful stop on SIGTERM: stop the listener, stop the dispatcher, `Engine::shutdown()` with an 8 s deadline, let followers commit what finished, stop the writer last, write the clean-exit flag, exit. A second signal exits at once. The active row stays `active`: a job that ends `JobError::Interrupted` is never held ([V9](reviews/v2-verify.md)). | Docker kills after 10 s, and a cross-filesystem publish can take minutes. Restart handles whatever is left ([E-F21](reviews/engine-state.md)). |
+| Graceful stop on SIGTERM: stop the listener, stop the dispatcher with a 2 s deadline, `Engine::shutdown()` with an 8 s deadline, let followers commit what finished, stop the writer last, write the clean-exit flag, exit. A second signal exits at once. The active row stays `active`: a job that ends `JobError::Interrupted` is never held ([V9](reviews/v2-verify.md)). | Docker kills after 10 s, and a cross-filesystem publish can take minutes. Restart handles whatever is left ([E-F21](reviews/engine-state.md)). |
 
 ### First run and the config file
 
@@ -483,6 +483,7 @@ CREATE TABLE job (
   fail_kind      TEXT,
   fail_message   TEXT,
   storage        TEXT,
+  storage_kind   TEXT CHECK (storage_kind IN ('work','published')), -- a failed job's storage: the engine's, or the folder its server step published to
   finished       INTEGER,
   download_secs  INTEGER,
   postproc_secs  INTEGER,
@@ -579,7 +580,7 @@ Retention ([E-F8](reviews/engine-state.md), [C-m8](reviews/compat.md), [E-F29](r
 - The download proxy keeps each NZB it served for 24 h, for repeat downloads ([HP7](#hp7-grab-links-that-last-days-without-leaking-keys)). The writer's hourly prune lists `nzb/` and deletes `nzb/<content>.nzb` when the newest `grab.at` for that content is over 24 h old, or no grab names it, and no waiting, held, active or retryable Failed row has that content. The same prune removes a file left by a crash at `after_nzb_rename`. Without it, every NZB that Sonarr fetched and then rejected or sent elsewhere would stay forever ([V7](reviews/v2-verify.md)).
 - Pruning a Failed row also calls `Engine::discard` for its work dir unless another row has the same content.
 - `release` rows older than 30 days that no `job` row references are pruned hourly. A referenced release stays. The job row keeps a copy of the indexer name and title in any case, so history never shows a wrong release.
-- `indexer_event` older than 90 days and `warning` beyond 1,000 rows are pruned hourly. History follows `history_retention` (keep all by default).
+- `indexer_event` and `grab` older than 90 days and `warning` beyond 1,000 rows are pruned hourly. A pruned grab that served an app stays counted in `grab_pruned`, for `/metrics`. History follows `history_retention` (keep all by default).
 
 ### Config file additions
 
@@ -710,7 +711,8 @@ Rows 6 and 7 come before row 8, so `/api/v1/indexer/{id}/download` and `/newznab
    - multipart/form-data: parse field by field with multer, in order.
        Each non-file field is capped at 64 KiB, before and after the key.
        Before a valid key: a file part is refused with 403.
-       After a valid key: a file part streams to nzb/tmp/ with the 100 MiB cap.
+       After a valid key: a file part streams to nzb/tmp/ with the 100 MiB cap, at most
+       4 file parts, and at most 64 KiB of framing (boundaries, part headers, a preamble).
    - A field, urlencoded body, file part or pre-key total over its cap is refused with 413.
 3. Merge: query first, then urlencoded body, then multipart fields. For repeated keys the first value wins.
 4. Route on the merged set:
@@ -720,6 +722,8 @@ Rows 6 and 7 come before row 8, so `/api/v1/indexer/{id}/download` and `/newznab
      elif nothing at all     -> Prowlarr API meta (401 without a key)
      else                    -> SABnzbd with no mode: 403 without the full key, "not implemented" with it
 5. At most 4 bodies from callers with no valid key are read at once. A fifth waits, then gets 503.
+   At most 4 wait at once, and one more gets 503 at once: callers with no valid key hold at
+   most 8 requests in flight, which the connection cap never evicts.
 ```
 
 - **Methods and trailing slashes.** A method a row does not list answers 405 (`PUT /api`, `POST /newznab/api`). `{base}/`, `/api/v1/` and `/native/v1/` are routes of their own, because a nested root and a `{*rest}` capture do not match them. Other trailing slashes (`/queue/`) are 404 ([S3](spikes.md#s3-dispatch-table)).
@@ -1079,7 +1083,7 @@ Formatters, one module, each with its own unit tests: `mb2` (`"%.2f"` of MiB), `
 | Numbering | A folder is taken if it exists on disk, or if any row in any phase (archived history included) has the same `output_dir` and `folder`, compared case-insensitively as `NameRegistry` does (`names.rs:112-137`). A taken name gets `.1`, `.2` and so on. The base is cut so that base plus suffix fits `fusenet::MAX_FOLDER_BYTES`, so the engine never cuts the suffix off ([E-F12](reviews/engine-state.md)). |
 | Check | After `submit`, the server asserts `handle.name() == folder`. A mismatch fails the job with an internal error in release builds and panics the test in debug builds. |
 | History `name` | The folder name, so the arr's ancestor match always finds it. |
-| `storage` | Absolute path of the folder for `Completed`. For `Failed`, the engine's work dir `<work_dir>/<content hex>`, where the files are; SABnzbd also reports an incomplete path for failures. `null` for a failed fetch. |
+| `storage` | Absolute path of the folder for `Completed`. For `Failed`, the engine's work dir `<work_dir>/<content hex>`, where the files are, or the final folder when the job failed in its server step (its script, or putting the files in place); SABnzbd also reports an incomplete path for failures. `null` for a failed fetch. |
 | Category changed after first submit | The category label changes at once. The folder moves in the `Moving` step: a rename to the new category's `dir` when both are on one filesystem, else it stays and the stage log says so. `storage` follows the final place. |
 | `misc.complete_dir` | Always absolute, so the arrs never need the `fullstatus` fallback. `fullstatus.completedir` exists anyway. |
 | Category `dir` | Never null, never ending in `*` (a null crashes the arrs' `.TrimEnd`). From an API, only one or more normal relative components. A full path only in `config.toml` or from a signed-in session in Settings, Categories, which checks that it exists, is a folder, is writable and is not the work folder or the data directory ([S-B15](reviews/build-security.md)). |
@@ -1258,7 +1262,7 @@ The systemd unit sets `LimitNOFILE=65536` and the Docker docs set `--ulimit nofi
 
 ### HP9. Caps re-serving
 
-**Decision.** Fetch each indexer's caps on add, on edit and every 24 hours, and store them raw and parsed in `indexer_state`. The per-indexer feed re-emits them with `<server title="fusenet"/>`, keeping the upstream limits (100 and 100 when absent), every `searching` element with its `available`, `supportedParams` and `searchEngine`, `audio-search` duplicated from `music-search`, and the categories, including site categories numbered 100000 and up. The aggregate emits the union of the enabled indexers' params and standard categories, with `limits max="100" default="100"`.
+**Decision.** Fetch each indexer's caps on add, on edit and every 24 hours, and store them raw and parsed in `indexer_state`. The per-indexer feed re-emits them with `<server title="fusenet"/>`, the upstream limits held to the pages it serves (a max of at most 100 and a default no larger than the max; 100 and 100 when absent), every `searching` element with its `available`, `supportedParams` and `searchEngine`, `audio-search` duplicated from `music-search`, and the categories, including site categories numbered 100000 and up. The aggregate emits the union of the enabled indexers' params and standard categories, with `limits max="100" default="100"`.
 
 **Why.** Sonarr caches caps for 7 days and chooses request shapes from them: `searchEngine`, aggregate id search, page size ([prowlarr-api §2.4](research/prowlarr-api.md)). Re-emitting the upstream's truth keeps Sonarr sending each indexer what it supports.
 
@@ -1279,7 +1283,7 @@ The systemd unit sets `LimitNOFILE=65536` and the Docker docs set `--ulimit nofi
 
 The per-indexer feeds keep Prowlarr's behaviour: upstream order, dedup by exact `guid` only, `limit` and `offset` passed through.
 
-7. **The Search page's sort.** The feed has one order, the newest first, and the page keeps it as its default, read a page at a time. A person can sort the page's table by title, indexer, age, size, grabs or category, and those sorts are the page's own: the feed and `GET /api/v1/search` ignore them. A sort by grabs or size cannot be exact over releases that were never read, and the aggregate reads only as far as a page asks, so a sort over "what happens to be read" would reorder as pages were visited. Prowlarr's search page sorts in the client what one fetch returned (`searchLimit` 100 for each indexer, no paging), and NZBHydra2's sorts what it has loaded, which starts as one chunk of results and grows by its Load more and Load all buttons. fusenet sorts a fixed, honest window: the newest 300 releases of the search. The horizon makes what was served final, so the first 300 are the same releases whatever else was read before or after, and every page of a sort is a page of one list. The window is asked for in one answer (`Indexers::search_newest`), costs three pages of one indexer at most (more for several indexers whose dates do not interleave, never past the 30 pages and 3,000 releases of a search), and shares the cached merged list, so the next sort or page asks no one. A search that lists fewer than 300 is sorted whole and says nothing; one that lists more says `Sorted among the newest 300 releases of this search; anything older is left out of the order.` A release with no value in the column is last either way, a tie goes to the newer, and grabs is the sum of what each source of a release reports (the page says so, and the disclosure keeps each source's own).
+7. **The Search page's sort.** The feed has one order, the newest first, and the page keeps it as its default, read a page at a time. A person can sort the page's table by title, indexer, age, size, grabs or category, and those sorts are the page's own: the feed and `GET /api/v1/search` ignore them. A sort by grabs or size cannot be exact over releases that were never read, and the aggregate reads only as far as a page asks, so a sort over "what happens to be read" would reorder as pages were visited. Prowlarr's search page sorts in the client what one fetch returned (`searchLimit` 100 for each indexer, no paging), and NZBHydra2's sorts what it has loaded, which starts as one chunk of results and grows by its Load more and Load all buttons. fusenet sorts a fixed, honest window: the newest 300 releases of the search. The horizon makes what was served final, so the first 300 are the same releases whatever else was read before or after, and every page of a sort is a page of one list. The window is asked for in one answer (`Indexers::search_newest`), costs three pages of one indexer at most (more for several indexers whose dates do not interleave, never past the 30 pages and 3,000 releases of a search), and shares the cached merged list, so the next sort or page asks no one. A search that lists fewer than 300 is sorted whole and says nothing; one that lists more says `Sorted among the newest 300 releases.` A release with no value in the column is last either way, a tie goes to the newer, and grabs is the sum of what each source of a release reports (the page says so, and the disclosure keeps each source's own).
 
 **Why.** The horizon rule means an item served at offset N can never be preceded later by an unseen newer item from a lazily fetched page, so pages have no repeats and no gaps whatever the indexers' date ranges. Exact-guid dedup never matches across indexers, and Hydra's fuzzy rule does ([prowlarr-api §7](research/prowlarr-api.md)).
 
@@ -1412,7 +1416,7 @@ App sync converges: it diffs desired against remote state and changes only what 
 
 | Path | Bound |
 | --- | --- |
-| Request headers and bodies before auth | 64 KiB per field, 4 unauthenticated bodies at once ([URL dispatch](#url-dispatch)) |
+| Request headers and bodies before auth | 64 KiB per field, 4 unauthenticated bodies at once and 4 waiting ([URL dispatch](#url-dispatch)) |
 | Upload | Streamed to `nzb/tmp/` after the key check, 100 MiB after decompression; at most 2 NZB parses at once (a semaphore) |
 | Queue page | Built from rows plus the live snapshot. No parsed NZBs kept for waiting jobs |
 | `get_files` on a waiting job | Parses on demand, one at a time |
@@ -1486,7 +1490,7 @@ S7 prototyped the fix, and it is in the [groundwork](#groundwork-before-the-slic
 
 | Hold | What the dispatcher does | Released when |
 | --- | --- | --- |
-| `servers` | Persists `bytes_done`. Submits nothing while any row is held for `servers`, and raises a warning. Probes with `Engine::check_article` on the first held job's message id after 30 s, 1, 2, 5 and 10 min, then every 10 min. A probe takes at most the connect and read-idle timeouts (10 s and 30 s). | A server answers the probe, with a whole body or with `430`. Every `servers`-held row returns to `waiting` in its old position, and dispatch resumes. |
+| `servers` | Persists `bytes_done`. Submits nothing while any row is held for `servers`, and raises a warning. Probes with `Engine::check_article` on the first held job's message id after 30 s, 1, 2, 5 and 10 min, then every 10 min. A probe is given what a job's connection is given to connect, finish TLS and log in (the connect and TLS timeouts and three read-idle timeouts), then the article deadline for the body. | A server answers the probe, with a whole body or with `430`. Every `servers`-held row returns to `waiting` in its old position, and dispatch resumes. |
 | `disk` | Holds this job only and dispatches the next head that fits. | Free space on the hold's `path` reaches `needed` (M3), or `needed + download_free` (M5 watchdog) ([HP17](#hp17-disk-space)). |
 | `busy` | Holds this job only. Tries again in 30 s. `SubmitError::AlreadyRunning`, `WorkDirInUse` and `Io`, and `JobError::Io` with `EIO`, land here. | The submit succeeds. |
 

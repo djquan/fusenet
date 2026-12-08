@@ -16,6 +16,11 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/003_script_log.sql"),
     include_str!("migrations/004_app_remote_key.sql"),
     include_str!("migrations/005_indexer_hold_kind.sql"),
+    include_str!("migrations/006_release_indexer_url.sql"),
+    include_str!("migrations/007_session_credentials.sql"),
+    include_str!("migrations/008_job_read_indexes.sql"),
+    include_str!("migrations/009_grab_pruned.sql"),
+    include_str!("migrations/010_failed_storage_kind.sql"),
 ];
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
@@ -107,6 +112,30 @@ mod tests {
     }
 
     #[test]
+    fn each_migration_file_is_listed_at_the_place_its_number_says() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store/migrations");
+        let mut files: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        files.sort();
+        assert_eq!(files.len(), MIGRATIONS.len(), "{files:?}");
+        for (index, (file, listed)) in files.iter().zip(MIGRATIONS).enumerate() {
+            assert!(
+                file.starts_with(&format!("{:03}_", index + 1)) && file.ends_with(".sql"),
+                "{file} is file {} of the folder",
+                index + 1
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join(file)).unwrap(),
+                *listed,
+                "{file} is migration {} of the list",
+                index + 1
+            );
+        }
+    }
+
+    #[test]
     fn an_empty_database_is_taken_to_the_latest_version_with_every_table() {
         let dir = TempDir::new("migrate-empty");
         let mut conn = Connection::open_in_memory().unwrap();
@@ -117,6 +146,7 @@ mod tests {
             [
                 "app_remote",
                 "grab",
+                "grab_pruned",
                 "indexer_event",
                 "indexer_state",
                 "job",
@@ -131,11 +161,15 @@ mod tests {
         assert_eq!(
             names(&conn, "index"),
             [
+                "grab_at",
                 "grab_content",
                 "indexer_event_window",
                 "job_content",
+                "job_finished",
                 "job_history",
+                "job_name",
                 "job_queue",
+                "job_release",
                 "job_target"
             ]
         );
@@ -297,6 +331,59 @@ mod tests {
     }
 
     #[test]
+    fn a_failed_jobs_storage_kept_before_its_kind_was_is_its_published_folder_or_the_engines() {
+        let dir = TempDir::new("migrate-storage-kind");
+        let backups = dir.path().join("backups");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        migrate(&mut conn, &MIGRATIONS[..5], &backups).unwrap();
+        let hash = "x'00000000000000000000000000000000000000000000000000000000000000ff'";
+        let failed = |id: &str, output_dir: &str, storage: &str| {
+            job_row(
+                "phase, outcome, content, output_dir, folder, storage",
+                &format!("'finished', 'failed', {hash}, '{output_dir}', 'Show', {storage}"),
+            )
+            .replace("aaaaaaaa", id)
+        };
+        for sql in [
+            failed("aaaaaaa1", "/data/complete/tv", "'/data/complete/tv/Show'"),
+            failed("aaaaaaa2", "/data/complete/tv/", "'/data/complete/tv/Show'"),
+            failed("aaaaaaa3", "/data/complete/tv", "'/data/incomplete/00ff'"),
+            failed("aaaaaaa4", "/data/complete/tv", "NULL"),
+            job_row(
+                "phase, outcome, content, output_dir, folder, storage",
+                &format!("'finished', 'completed', {hash}, '/o', 'Show', '/o/Show'"),
+            )
+            .replace("aaaaaaaa", "aaaaaaa5"),
+        ] {
+            conn.execute(&sql, []).unwrap();
+        }
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+        let kinds: Vec<Option<String>> = conn
+            .prepare("SELECT storage_kind FROM job ORDER BY nzo_id")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let kind = |text: &str| Some(text.to_owned());
+        assert_eq!(
+            kinds,
+            [
+                kind("published"),
+                kind("published"),
+                kind("work"),
+                None,
+                None
+            ]
+        );
+        assert!(
+            conn.execute("UPDATE job SET storage_kind = 'mine'", [])
+                .is_err(),
+            "the column holds the two kinds and nothing else"
+        );
+    }
+
+    #[test]
     fn a_hold_kept_before_its_kind_was_gets_the_kind_that_version_meant_and_every_row_stays() {
         let dir = TempDir::new("migrate-hold-kind");
         let backups = dir.path().join("backups");
@@ -370,6 +457,66 @@ mod tests {
     }
 
     #[test]
+    fn the_indexes_of_the_reads_of_jobs_are_built_over_the_jobs_a_version_5_store_holds() {
+        let dir = TempDir::new("migrate-job-reads");
+        let backups = dir.path().join("backups");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        migrate(&mut conn, &MIGRATIONS[..5], &backups).unwrap();
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300) \
+             INSERT INTO job (nzo_id, content, name, output_dir, folder, category, priority, \
+             position, pp, source, added, phase, outcome, storage, finished, archived) \
+             SELECT printf('SABnzbd_nzo_%08d', i), randomblob(32), 'Show.' || i, '/o', \
+             'f' || i, 'tv', 0, i, 3, 'upload', i, 'finished', \
+             CASE WHEN i % 3 = 0 THEN 'failed' ELSE 'completed' END, '/o/f' || i, i, \
+             i % 10 = 0 FROM n",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            &job_row(
+                "phase, content, output_dir, folder",
+                "'waiting', randomblob(32), '/o', 'w'",
+            ),
+            [],
+        )
+        .unwrap();
+        conn.execute_batch(
+            "INSERT INTO release (id, indexer_id, guid, title, upstream_url, last_seen) \
+             VALUES (7, 1, 'g', 'Show.7', 'http://x.example/get', 1); \
+             UPDATE job SET release_id = 7 WHERE name = 'Show.7';",
+        )
+        .unwrap();
+
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+        assert_eq!(version(&conn), MIGRATIONS.len() as u32);
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(count("SELECT COUNT(*) FROM job"), 301, "every row stays");
+        assert_eq!(
+            count(
+                "SELECT COUNT(*) FROM job INDEXED BY job_finished \
+                 WHERE phase = 'finished' AND archived = 0 AND outcome = 'failed'"
+            ),
+            90,
+            "the index holds the finished jobs that were there"
+        );
+        assert_eq!(
+            count(
+                "SELECT COUNT(*) FROM job INDEXED BY job_name WHERE name = 'SHOW.7' COLLATE NOCASE"
+            ),
+            1
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM job INDEXED BY job_release WHERE release_id = 7"),
+            1
+        );
+        let check: String = conn
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(check, "ok");
+    }
+
+    #[test]
     fn a_current_database_is_left_alone_and_gets_no_backup() {
         let dir = TempDir::new("migrate-reopen");
         let db = dir.path().join("db");
@@ -397,13 +544,14 @@ mod tests {
         let dir = TempDir::new("migrate-newer");
         let db = dir.path().join("db");
         let mut conn = Connection::open(&db).unwrap();
-        conn.pragma_update(None, "user_version", 7).unwrap();
+        let newer = MIGRATIONS.len() as u32 + 1;
+        conn.pragma_update(None, "user_version", newer).unwrap();
         let error = migrate(&mut conn, MIGRATIONS, &dir.path().join("backups")).unwrap_err();
         assert!(
-            matches!(error, StoreError::SchemaTooNew { found: 7, supported } if supported == MIGRATIONS.len() as u32),
+            matches!(error, StoreError::SchemaTooNew { found, supported } if found == newer && supported == MIGRATIONS.len() as u32),
             "{error:?}"
         );
-        assert_eq!(version(&conn), 7);
+        assert_eq!(version(&conn), newer);
         assert!(names(&conn, "table").is_empty());
         assert!(!dir.path().join("backups").exists());
     }

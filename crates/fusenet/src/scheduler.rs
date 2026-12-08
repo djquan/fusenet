@@ -1056,7 +1056,7 @@ impl Scheduler {
             segment,
             article: listed.0,
             group: file.group.clone(),
-            multi_segment: file.is_multi_segment(),
+            articles: file.articles(),
             deadline: self.tuning.article_deadline(listed.1),
         };
         let sent = self

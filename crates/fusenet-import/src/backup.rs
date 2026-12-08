@@ -13,6 +13,10 @@ use std::path::{Path, PathBuf};
 
 use crate::error::ImportError;
 
+/// The start of the name of the private folder a backup's database is copied into while it is
+/// read. A process that stops mid-read leaves it, for whoever owns the parent folder to sweep.
+pub const COPY_DIR_PREFIX: &str = "fusenet-import-";
+
 /// The most a database may hold. A Prowlarr database with years of history is tens of MB.
 pub const MAX_DB_BYTES: u64 = 1024 * 1024 * 1024;
 /// The most `config.xml` may hold. It is a few hundred bytes.
@@ -74,7 +78,7 @@ fn private_dir(root: &Path) -> Result<PathBuf, ImportError> {
     let mut random = [0u8; 8];
     getrandom::fill(&mut random).map_err(|error| refuse(format!("no random numbers: {error}")))?;
     let suffix: String = random.iter().map(|b| format!("{b:02x}")).collect();
-    let dir = root.join(format!("fusenet-import-{suffix}"));
+    let dir = root.join(format!("{COPY_DIR_PREFIX}{suffix}"));
     fs::DirBuilder::new()
         .mode(0o700)
         .create(&dir)

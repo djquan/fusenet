@@ -185,7 +185,13 @@ async fn bytes_that_are_not_the_ones_the_directory_is_named_for_are_refused_and_
             .unwrap()
             .is_empty()
     );
-    assert!(!rig.store.has_content(&named).await.unwrap());
+    assert!(
+        rig.store
+            .held_contents(vec![named])
+            .await
+            .unwrap()
+            .is_empty()
+    );
     assert_eq!(rig.wakes(), 0);
 }
 

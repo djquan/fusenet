@@ -21,6 +21,7 @@ use std::cmp::Ordering;
 use fusenet_newznab::Request;
 
 use super::{Entry, Post, group};
+use crate::indexers::search::buffer;
 
 /// The most pages one indexer gives one search, as Sonarr reads at most 30.
 pub const MAX_PAGES: u32 = 30;
@@ -89,6 +90,17 @@ impl Lane {
         request.offset = Some(self.next_offset);
         request.limit = Some(self.page_size);
         request
+    }
+
+    /// About how many bytes it takes: itself and the text of its request.
+    fn bytes(&self) -> usize {
+        size_of::<Self>()
+            + self
+                .request
+                .to_pairs()
+                .iter()
+                .map(|(_, value)| buffer(value.len()))
+                .sum::<usize>()
     }
 
     fn take(&mut self, entries: &[Entry], in_document: usize) {
@@ -232,7 +244,7 @@ impl Merged {
             .chain(&self.pool)
             .map(Entry::bytes)
             .sum();
-        held + 512 * self.lanes.len() + 64
+        held + self.lanes.iter().map(Lane::bytes).sum::<usize>() + 64
     }
 
     /// Serves what the horizon allows: the fetched releases newer than it, grouped with what

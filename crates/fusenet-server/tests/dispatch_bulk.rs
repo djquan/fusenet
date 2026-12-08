@@ -27,7 +27,8 @@ fn bulk(which: Which) -> HistoryBulk {
         which,
         search: None,
         archive: true,
-        del_files: false,
+        failed_files: Files::Keep,
+        archived_too: true,
     }
 }
 
@@ -266,7 +267,7 @@ async fn del_files_discards_the_work_directories_of_failed_jobs_and_no_other_fol
     let taken = run(
         &rig,
         HistoryBulk {
-            del_files: true,
+            failed_files: Files::Delete,
             ..bulk(Which::All)
         },
     )
@@ -341,7 +342,7 @@ async fn a_failed_job_whose_nzb_another_job_waits_on_keeps_its_work_directory() 
     run(
         &rig,
         HistoryBulk {
-            del_files: true,
+            failed_files: Files::Delete,
             ..bulk(Which::Failed)
         },
     )

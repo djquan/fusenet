@@ -203,7 +203,9 @@ impl<S: VolumeSource> Archive<S> {
     ///
     /// Entries of a solid archive depend on the entries before them. Extracting them in
     /// archive order decodes each once; extracting one out of order first decodes, and
-    /// discards, every earlier entry its dictionary depends on.
+    /// discards, every earlier entry its dictionary depends on. That decode writes nothing to
+    /// `out` but calls its `write` with no bytes for each piece it discards, so a writer that
+    /// refuses writes, as one told to stop does, stops it.
     ///
     /// # Errors
     ///
@@ -215,7 +217,9 @@ impl<S: VolumeSource> Archive<S> {
     /// starts in, because a decoder cannot tell where in a split entry the bad bytes were),
     /// [`RarError::Truncated`] also when the compressed data ends before the entry does (its
     /// `volume` is the one the packed data ran out in), [`RarError::NoSuchEntry`] when the
-    /// archive ends before `index`, and [`RarError::Io`] for read and write failures.
+    /// archive ends before `index`, [`RarError::ChainOutgrown`] for a solid entry that needs a
+    /// larger window than the entries listed before it, and [`RarError::Io`] for read and write
+    /// failures.
     pub fn extract(&mut self, index: usize, out: &mut impl Write) -> Result<(), RarError> {
         let entry = self
             .set
@@ -227,7 +231,7 @@ impl<S: VolumeSource> Archive<S> {
         let (method, unpacked_size) = (entry.method, entry.unpacked_size);
         let compressed = method != Method::Stored;
         if compressed {
-            self.prepare_unpacker(index)?;
+            self.prepare_unpacker(index, out)?;
         }
         let decryptor = self.decryptor(index)?;
 
@@ -434,7 +438,7 @@ impl<S: VolumeSource> Archive<S> {
     /// the chain that starts at `head`. One window and one set of tables serves the whole
     /// chain. An archive that has been listed whole gives the chain's real maximum; one that is
     /// being read as it arrives gives what is known, and an entry that turns out to need more
-    /// starts the chain again ([`prepare_unpacker`](Self::prepare_unpacker)).
+    /// fails ([`prepare_unpacker`](Self::prepare_unpacker)).
     fn chain_parameters(&self, head: usize) -> (u64, u8) {
         let (mut dictionary, mut version) = (0, 0);
         let mut member = Some(head);
@@ -470,25 +474,27 @@ impl<S: VolumeSource> Archive<S> {
 
     /// Brings the unpacker to the state entry `index` starts from. An entry that does not
     /// continue a chain starts a fresh one; a solid entry needs every earlier entry of its
-    /// chain decoded, which this does into a sink unless the unpacker is already there.
-    fn prepare_unpacker(&mut self, index: usize) -> Result<(), RarError> {
+    /// chain decoded, which this does, telling `out` of each piece it discards, unless the
+    /// unpacker is already there.
+    fn prepare_unpacker(&mut self, index: usize, out: &mut dyn Write) -> Result<(), RarError> {
         let previous = self.previous_member(index);
         if !self.set.entries[index].solid || previous.is_none() {
             self.start_chain(index);
             return Ok(());
         }
-        if self.outgrown_by(index) {
-            self.unpacker = None;
+        let head = self.chain_head(index);
+        let reached = self
+            .decoded
+            .filter(|&done| done >= head && done < index && self.unpacker.is_some());
+        if reached.is_some() && self.outgrown_by(index) {
+            return Err(RarError::ChainOutgrown { entry: index });
         }
-        if self.decoded == previous && self.unpacker.is_some() {
+        if reached.is_some() && self.decoded == previous {
             return Ok(());
         }
-        let head = self.chain_head(index);
-        let mut next = match self.decoded {
-            Some(done) if done >= head && done < index && self.unpacker.is_some() => {
-                self.next_member(done)
-            }
-            _ => {
+        let mut next = match reached {
+            Some(done) => self.next_member(done),
+            None => {
                 self.start_chain(head);
                 Some(head)
             }
@@ -496,10 +502,25 @@ impl<S: VolumeSource> Archive<S> {
         while let Some(earlier) = next.filter(|&earlier| earlier < index) {
             let decryptor = self.decryptor(earlier)?;
             self.decoded = None;
-            self.stream_compressed(earlier, decryptor, &mut io::sink())?;
+            self.stream_compressed(earlier, decryptor, &mut Discard(out))?;
             self.decoded = Some(earlier);
             next = self.next_member(earlier);
         }
+        Ok(())
+    }
+}
+
+/// Discards what it is given, and tells the writer it holds of each piece with a write of no
+/// bytes, so a writer that refuses writes stops the decode that feeds it.
+struct Discard<'a>(&'a mut dyn Write);
+
+impl Write for Discard<'_> {
+    fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+        self.0.write(&[])?;
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
 }

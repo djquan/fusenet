@@ -116,10 +116,6 @@ code {
   text-transform: capitalize;
 }
 
-.lede {
-  max-width: 70ch;
-}
-
 /* The site: a rail on the left, the page beside it. On a phone the rail's links are the tab bar. */
 
 .shell {

@@ -5,6 +5,7 @@
 //! `domain::lifecycle` on it, write it back. The writer thread runs a command inside one
 //! transaction, so the row cannot change between the read and the write.
 
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use rusqlite::types::{ToSql, Value};
@@ -253,6 +254,7 @@ job_columns!(
     fail_kind,
     fail_message,
     storage,
+    storage_kind,
     finished,
     download_secs,
     postproc_secs,
@@ -456,7 +458,8 @@ pub(super) fn queue(conn: &Connection, start: u32, limit: u32) -> Result<Vec<Job
     )
 }
 
-/// The jobs in any of `phases`, in dispatch order.
+/// The jobs in any of `phases`, in dispatch order. A read without the finished phase says `phase
+/// != 'finished'`, which lets it walk the queue's index and not the whole history.
 pub(super) fn in_phases(
     conn: &Connection,
     phases: &[PhaseKind],
@@ -465,9 +468,14 @@ pub(super) fn in_phases(
         return Ok(Vec::new());
     }
     let marks = vec!["?"; phases.len()].join(", ");
+    let queue = if phases.contains(&PhaseKind::Finished) {
+        ""
+    } else {
+        "phase != 'finished' AND "
+    };
     rows(
         conn,
-        &format!("WHERE phase IN ({marks}) {DISPATCH_ORDER}"),
+        &format!("WHERE {queue}phase IN ({marks}) {DISPATCH_ORDER}"),
         phases
             .iter()
             .map(|phase| Value::from(phase.as_str().to_owned()))
@@ -479,7 +487,7 @@ pub(super) fn in_phases(
 pub(super) fn held_for(conn: &Connection, cause: HoldKind) -> Result<Vec<JobRow>, StoreError> {
     rows(
         conn,
-        &format!("WHERE phase = 'held' AND hold = ?1 {DISPATCH_ORDER}"),
+        &format!("WHERE phase != 'finished' AND phase = 'held' AND hold = ?1 {DISPATCH_ORDER}"),
         vec![Value::from(cause.as_str().to_owned())],
     )
 }
@@ -519,8 +527,21 @@ pub(super) fn position_range(conn: &Connection) -> Result<(i64, i64), StoreError
         .query_row([], |row| Ok((row.get(0)?, row.get(1)?)))?)
 }
 
+/// Whether a job other than `?1` has the target `?2`, `?3`, or publishes into the folder `?4`.
+///
+/// Both halves search `job_target`. A folder or a path inside it sorts from `?4` up to, but not
+/// including, `?4 || '0'`, since `'0'` is the byte after `'/'`. In that range, the paths that are
+/// neither the folder nor inside it go on with a byte below `'/'`, so they sort before
+/// `?4 || '/'`.
+const TARGET_SHARED: &str = "SELECT \
+     EXISTS (SELECT 1 FROM job WHERE nzo_id != ?1 \
+     AND output_dir = ?2 AND folder = ?3 COLLATE NOCASE) \
+     OR EXISTS (SELECT 1 FROM job WHERE nzo_id != ?1 \
+     AND output_dir >= ?4 AND output_dir < ?4 || '0' \
+     AND (output_dir = ?4 OR output_dir >= ?4 || '/'))";
+
 /// Whether a job other than `row` has its target, with the folder compared without regard to
-/// case, as the engine's name registry does.
+/// case, as the engine's name registry does, or publishes inside its folder.
 pub(super) fn target_shared(conn: &Connection, row: &JobRow) -> Result<bool, StoreError> {
     let Some(nzb) = row.nzb() else {
         return Ok(false);
@@ -528,15 +549,19 @@ pub(super) fn target_shared(conn: &Connection, row: &JobRow) -> Result<bool, Sto
     let Some(output_dir) = nzb.target.output_dir.to_str() else {
         return Ok(false);
     };
-    Ok(conn
-        .prepare(
-            "SELECT EXISTS (SELECT 1 FROM job WHERE nzo_id != ?1 AND output_dir = ?2 \
-             AND folder = ?3 COLLATE NOCASE)",
-        )?
-        .query_row(
-            (row.nzo_id.as_str(), output_dir, nzb.target.folder.as_str()),
-            |found| found.get(0),
-        )?)
+    let path = nzb.target.output_dir.join(&nzb.target.folder);
+    let Some(folder) = path.to_str() else {
+        return Ok(false);
+    };
+    Ok(conn.prepare(TARGET_SHARED)?.query_row(
+        (
+            row.nzo_id.as_str(),
+            output_dir,
+            nzb.target.folder.as_str(),
+            folder,
+        ),
+        |found| found.get(0),
+    )?)
 }
 
 /// Whether a job other than `row` that is not finished has its NZB.
@@ -555,11 +580,22 @@ pub(super) fn content_shared(conn: &Connection, row: &JobRow) -> Result<bool, St
         )?)
 }
 
-/// Whether any job, in any stage and archived or not, has this NZB.
-pub(super) fn has_content(conn: &Connection, content: &fusenet::JobId) -> Result<bool, StoreError> {
-    Ok(conn
-        .prepare("SELECT EXISTS (SELECT 1 FROM job WHERE content = ?1)")?
-        .query_row([content.as_bytes().as_slice()], |found| found.get(0))?)
+/// Which of `contents` a job has, in any stage and archived or not.
+pub(super) fn held_contents(
+    conn: &Connection,
+    contents: &[fusenet::JobId],
+) -> Result<HashSet<fusenet::JobId>, StoreError> {
+    let hex: Vec<String> = contents.iter().map(ToString::to_string).collect();
+    let list = serde_json::to_string(&hex).unwrap_or_default();
+    let mut statement = conn.prepare(
+        "SELECT DISTINCT lower(hex(content)) FROM job \
+         WHERE content IN (SELECT unhex(value) FROM json_each(?1))",
+    )?;
+    let held = statement
+        .query_map([list], |row| row.get::<_, String>(0))?
+        .filter_map(|hex| hex.map(|hex| fusenet::JobId::from_hex(&hex)).transpose())
+        .collect::<Result<_, _>>()?;
+    Ok(held)
 }
 
 /// Writes `columns` as they are, in no order: the unit tests of the table and of the shapes use

@@ -32,6 +32,7 @@ use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
 use crate::http::ui::{Chrome, Visit};
+use crate::masked::{Address, Stored};
 use crate::settings::ensure_category;
 
 const KEYS: [(&str, &str); 7] = [
@@ -876,7 +877,11 @@ async fn stale(visit: &Visit, chrome: &Chrome) -> Response<Body> {
 async fn probe(visit: &Visit, change: &Change, existing: Option<&App>) -> Result<(), Errors> {
     let key = match (&change.key, existing) {
         (KeyChange::Set(key), _) => key.clone(),
-        (KeyChange::Keep, Some(app)) => match visit.snap.app_keys.get(&app.name) {
+        (KeyChange::Keep, Some(app)) => match visit
+            .snap
+            .kept(Stored::App(&app.name), &Address::of_url(&change.url))
+            .secret()
+        {
             Some(key) => key.expose().to_owned(),
             None => return Ok(()),
         },
@@ -920,6 +925,17 @@ async fn save(
         && let Err(Rejected::Message(message)) = refuse_source(app.api_key.as_ref(), &change.key)
     {
         return rejected(visit, chrome, index, values, Errors::one(message)).await;
+    }
+    if let Some(app) = existing
+        && matches!(change.key, KeyChange::Keep)
+        && let Err(text) = visit
+            .snap
+            .kept(Stored::App(&app.name), &Address::of_url(&change.url))
+            .saved("API key")
+    {
+        let mut errors = Errors::default();
+        errors.field("api_key", text);
+        return rejected(visit, chrome, index, values, errors).await;
     }
     let moved =
         existing.is_none_or(|app| app.url != change.url || matches!(change.key, KeyChange::Set(_)));

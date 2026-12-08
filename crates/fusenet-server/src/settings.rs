@@ -147,7 +147,7 @@ pub struct Dirs {
 impl Dirs {
     /// What `file` says. A folder it leaves out, or one that cannot be worked out, is the
     /// setup page's default under the data directory, so the API always has a path to name.
-    fn read(file: &ConfigFile) -> Self {
+    pub(crate) fn read(file: &ConfigFile) -> Self {
         let (default_work, default_complete) = default_folders(file.data_dir());
         let work = file.work_dir().unwrap_or(default_work);
         let complete = file
@@ -210,7 +210,7 @@ pub struct Snapshot {
     pub app_inputs: BTreeMap<String, [u8; 32]>,
     /// Each `[[server]]`'s password by its position in the file, wherever its source puts it. A
     /// server with no password, or one whose source gives nothing, has none. A test of a server
-    /// with a masked password reads it.
+    /// with a masked password reads it through [`Snapshot::kept`].
     pub server_passwords: Vec<Option<Secret>>,
     /// Changes when a key or the password hash does.
     credentials: [u8; 32],
@@ -301,15 +301,6 @@ impl Snapshot {
     pub fn indexer(&self, id: u16) -> Option<(&fusenet_config::Indexer, Option<&str>)> {
         let indexer = self.settings.indexers.iter().find(|i| i.id.get() == id)?;
         Some((indexer, self.indexer_keys.get(&id).map(Secret::expose)))
-    }
-
-    /// The password stored for the news server named `name`, if it has one.
-    pub fn server_password(&self, name: &str) -> Option<&str> {
-        let index = self.settings.servers.iter().position(|s| s.name == name)?;
-        self.server_passwords
-            .get(index)?
-            .as_ref()
-            .map(Secret::expose)
     }
 
     /// Whether the first password has been set. Until then the setup token is the only way in

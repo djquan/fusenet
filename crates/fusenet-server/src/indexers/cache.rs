@@ -5,6 +5,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::search::buffer;
+
 struct Entry<V> {
     value: Arc<V>,
     bytes: usize,
@@ -46,10 +48,12 @@ impl<V> Cache<V> {
         Some(Arc::clone(&entry.value))
     }
 
-    /// Keeps `value`, which takes `bytes`, under `key`. A value bigger than the whole cache is
-    /// not kept. Whatever was used longest ago goes until the new entry fits.
+    /// Keeps `value`, which takes `bytes`, under `key`. The key and the entry count as well. An
+    /// entry bigger than the whole cache is not kept. Whatever was used longest ago goes until
+    /// the new entry fits.
     pub fn put(&mut self, key: String, value: V, bytes: usize, now: i64) -> Arc<V> {
         let value = Arc::new(value);
+        let bytes = bytes + buffer(key.capacity()) + size_of::<(String, Entry<V>)>();
         if let Some(old) = self.entries.remove(&key) {
             self.bytes -= old.bytes;
         }
@@ -96,5 +100,29 @@ impl<V> Cache<V> {
     /// Whether there are none.
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_key_counts_toward_the_bound_as_its_value_does() {
+        let mut cache = Cache::new(1 << 20, 600);
+        for n in 0..100 {
+            cache.put(format!("{n}{}", "k".repeat(102_400)), (), 64, 0);
+        }
+        assert!(
+            cache.len() <= 10,
+            "{} keys of 100 KiB in a cache of 1 MiB",
+            cache.len()
+        );
+        assert!(
+            cache.bytes() >= cache.len() * 102_400,
+            "{} bytes counted for {} keys of 100 KiB",
+            cache.bytes(),
+            cache.len()
+        );
     }
 }

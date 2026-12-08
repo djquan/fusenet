@@ -22,6 +22,11 @@ pub struct IndexerFaults {
     ///
     /// [`IndexerServer::set_faults`]: crate::IndexerServer::set_faults
     pub hold_api: bool,
+    /// Downloads are recorded as they arrive and then not answered until
+    /// [`IndexerServer::set_faults`] gives a set without this, as `hold_api` does for the API.
+    ///
+    /// [`IndexerServer::set_faults`]: crate::IndexerServer::set_faults
+    pub hold_download: bool,
     /// Every request is answered `429` with `Retry-After` of this many seconds and the error
     /// document `500 Request limit reached`, the answer to an account that is out of requests.
     pub rate_limit: Option<u32>,
@@ -43,6 +48,9 @@ pub struct IndexerFaults {
     /// older releases remain. (A page that is short because the releases ran out needs no
     /// fault: any catalog whose size is not a multiple of the page size ends in one.)
     pub page_cap: Option<usize>,
+    /// A page holds every release the search found from `offset` on, whatever `limit` asked for
+    /// and whatever the caps' `limits max` say, as a hostile indexer's does.
+    pub ignore_limit: bool,
     /// `<newznab:response total>` says this whatever the search found, as DOGnzb does with 100.
     pub total: Option<u32>,
     /// Where an item's link carries the indexer's key.

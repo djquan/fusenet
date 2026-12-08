@@ -39,6 +39,16 @@ pub(super) struct Runtime {
     pub page_slot: Arc<tokio::sync::Mutex<()>>,
 }
 
+impl Runtime {
+    /// Lifts every hold, as an edit or a test does: the backoff and what the indexer reported of
+    /// its limits. Says whether the health changed.
+    pub fn lift(&mut self) -> bool {
+        self.queries.forget_report();
+        self.grabs.forget_report();
+        self.health.reset()
+    }
+}
+
 /// An indexer's settings and its key.
 #[derive(Clone, Copy)]
 pub(super) struct View<'a> {
@@ -126,7 +136,7 @@ impl Indexers {
             }
             if runtime.fingerprint != print {
                 runtime.fingerprint = print;
-                runtime.health.reset();
+                runtime.lift();
                 runtime.caps = None;
             }
             false

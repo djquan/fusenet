@@ -14,8 +14,9 @@ use std::path::PathBuf;
 use fusenet::{Engine, JobError, JobId};
 
 use super::handle::{Command, Reply};
+use super::owed::Then;
 use super::remove::in_server_step;
-use super::{Actor, DispatchError, Dispatcher, Files, Run, held_for};
+use super::{Actor, DispatchError, Dispatcher, Done, Files, Run, held_for};
 use crate::domain::dispatch::{Failing, Gone};
 use crate::domain::{FailKind, HoldKind, NzoId, Outcome, Phase, PhaseKind};
 use crate::follow::Followed;
@@ -157,9 +158,14 @@ impl Actor {
                 let _ = reply.send(done.map_err(DispatchError::from));
             }
             Surface::CancelPost { ids, reply } => {
-                let done = self.cancel_posts(ids).await;
+                let said = ids
+                    .iter()
+                    .map(|id| (id.clone(), PostCancel::NotPostProcessing))
+                    .collect();
+                let owed = self.cancels.open(reply, said);
+                let done = self.cancel_posts(ids, owed).await;
                 self.tick().await;
-                let _ = reply.send(done.map_err(DispatchError::from));
+                self.cancels.close(owed, done);
             }
             Surface::UnblockServers { reply } => {
                 let done = self.unblock_servers().await;
@@ -183,13 +189,13 @@ impl Actor {
     /// The ids among `ids` that are orphans: the engine has the directory, and no row has its NZB.
     async fn orphaned(&self, engine: &Engine, ids: &[JobId]) -> Result<HashSet<JobId>, StoreError> {
         let present: HashSet<JobId> = engine.leftovers().await.into_iter().collect();
-        let mut found = HashSet::new();
-        for id in ids {
-            if present.contains(id) && !self.store.has_content(id).await? {
-                found.insert(*id);
-            }
-        }
-        Ok(found)
+        let asked: Vec<JobId> = ids
+            .iter()
+            .filter(|id| present.contains(id))
+            .copied()
+            .collect();
+        let held = self.store.held_contents(asked.clone()).await?;
+        Ok(asked.into_iter().filter(|id| !held.contains(id)).collect())
     }
 
     async fn discard_orphans(&mut self, ids: Vec<JobId>) -> Result<Discarded, StoreError> {
@@ -252,45 +258,96 @@ impl Actor {
 }
 
 impl Actor {
-    async fn cancel_posts(
-        &mut self,
-        ids: Vec<NzoId>,
-    ) -> Result<Vec<(NzoId, PostCancel)>, StoreError> {
-        let mut said = Vec::with_capacity(ids.len());
-        for id in ids {
-            let found = self.cancel_post(&id).await?;
-            said.push((id, found));
+    async fn cancel_posts(&mut self, ids: Vec<NzoId>, owed: u64) -> Result<(), StoreError> {
+        for (at, id) in ids.iter().enumerate() {
+            if let Some(found) = self.cancel_post(id, owed, at).await? {
+                self.cancel_said(owed, at, found);
+            }
         }
-        Ok(said)
+        Ok(())
+    }
+
+    fn cancel_said(&mut self, owed: u64, at: usize, found: PostCancel) {
+        if let Some(said) = self
+            .cancels
+            .answer_mut(owed)
+            .and_then(|answer| answer.get_mut(at))
+        {
+            said.1 = found;
+        }
+    }
+
+    /// The run that the `at`th id of the cancel `owed` waited for has ended, and `found` is what
+    /// the cancel did.
+    pub(super) fn cancel_answered(&mut self, owed: u64, at: usize, found: PostCancel) {
+        self.cancel_said(owed, at, found);
+        self.cancels.ended(owed);
     }
 
     /// The engine's own post-processing is what the live board calls verifying, repairing or
     /// extracting, the stages history lists a job in. The job is stopped as the dispatcher stops
-    /// one that is suspended, which keeps its work directory, and the row is ended here: the
-    /// engine's `cancel` would delete the directory, and a retry could not resume it. A job that
-    /// ends another way meanwhile is handled as the dispatcher handles any job that ended.
-    async fn cancel_post(&mut self, nzo: &NzoId) -> Result<PostCancel, StoreError> {
+    /// one that is suspended, which keeps its work directory, and the row is ended when its run
+    /// ends, in [`cancelled_at_end`](Self::cancelled_at_end): the engine's `cancel` would delete
+    /// the directory, and a retry could not resume it. Says what it found, or `None` when the
+    /// answer, the `at`th of `owed`, waits for the run.
+    async fn cancel_post(
+        &mut self,
+        nzo: &NzoId,
+        owed: u64,
+        at: usize,
+    ) -> Result<Option<PostCancel>, StoreError> {
         let Some(row) = self.store.job(nzo).await? else {
-            return Ok(PostCancel::NotPostProcessing);
+            return Ok(Some(PostCancel::NotPostProcessing));
         };
         if in_server_step(&row) {
-            return Ok(PostCancel::InServerStep);
+            return Ok(Some(PostCancel::InServerStep));
         }
         if !self.after_download(&row) {
-            return Ok(PostCancel::NotPostProcessing);
+            return Ok(Some(PostCancel::NotPostProcessing));
         }
-        let Some(Run::Following(mut run)) = self.take_run(nzo, true) else {
-            return Ok(PostCancel::NotPostProcessing);
+        let Some(Run::Following(run)) = self
+            .runs
+            .iter_mut()
+            .find(|run| run.nzo() == nzo && matches!(run, Run::Following(_)))
+        else {
+            return Ok(Some(PostCancel::NotPostProcessing));
         };
+        if !run.thens.is_empty() {
+            return Ok(Some(PostCancel::NotPostProcessing));
+        }
         run.control.suspend().await;
-        let joined = (&mut run.task).await;
-        self.board.end(nzo);
+        run.thens.push(Then::CancelPost { owed, at });
+        self.cancels.wait(owed);
+        Ok(None)
+    }
+
+    /// The end of a run that `cancel_pp` stopped and nothing else waits on. A job that ended
+    /// another way meanwhile is handled as the dispatcher handles any job that ended.
+    pub(super) async fn cancelled_at_end(&mut self, nzo: &NzoId, done: Done, owed: u64, at: usize) {
+        let said = match done {
+            Done::Followed(joined) => self.post_cancelled(nzo, joined).await,
+            Done::Finished(_) => Ok(PostCancel::NotPostProcessing),
+        };
+        match said {
+            Ok(found) => self.cancel_answered(owed, at, found),
+            Err(error) => {
+                self.store_failed(&error);
+                self.cancels.fail(owed, error);
+            }
+        }
+    }
+
+    async fn post_cancelled(
+        &mut self,
+        nzo: &NzoId,
+        joined: Result<Followed, tokio::task::JoinError>,
+    ) -> Result<PostCancel, StoreError> {
         let Ok(Followed::Ended {
             error: JobError::Suspended { .. },
             bytes_done,
         }) = joined
         else {
-            self.followed(run.nzo, joined).await?;
+            self.followed(nzo.clone(), joined).await?;
             return Ok(PostCancel::NotPostProcessing);
         };
         let Some(row) = self.store.job(nzo).await? else {
@@ -303,5 +360,21 @@ impl Actor {
         };
         self.fail(&row, failing).await?;
         Ok(PostCancel::Cancelled)
+    }
+}
+
+/// What `cancel_pp` did to a run that ended as `done` when a delete takes the run's end:
+/// it stopped the job if the engine suspended it.
+pub(super) fn said_of(done: &Done) -> PostCancel {
+    if matches!(
+        done,
+        Done::Followed(Ok(Followed::Ended {
+            error: JobError::Suspended { .. },
+            ..
+        }))
+    ) {
+        PostCancel::Cancelled
+    } else {
+        PostCancel::NotPostProcessing
     }
 }

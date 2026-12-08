@@ -32,7 +32,7 @@ use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
 use crate::retry::{Retrier, RetryError};
-use crate::store::{HistoryQuery, Removal, Store, StoreError};
+use crate::store::{Removal, Store, StoreError};
 use model::{Filter, Listing, pages_of};
 
 /// What a button of the page asks.
@@ -106,26 +106,7 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         Err(error) => return unread(&error),
     };
     let categories = view::category_options(&visit.snap.settings.categories, &filter.category);
-    let totals = |failed_only: bool| async move {
-        store
-            .history(HistoryQuery {
-                limit: 0,
-                failed_only,
-                completed_only: !failed_only,
-                ..HistoryQuery::default()
-            })
-            .await
-            .map_or(0, |page| page.total)
-    };
-    let (failed_total, completed_total) = (totals(true).await, totals(false).await);
-    let archived_total = store
-        .history(HistoryQuery {
-            limit: 1,
-            archived: true,
-            ..HistoryQuery::default()
-        })
-        .await
-        .map_or(0, |page| page.total);
+    let totals = store.history_totals().await.unwrap_or_default();
     let sizes = store
         .server_sums(crate::domain::stats::Calendar::of(
             crate::domain::Timestamp::now(),
@@ -147,9 +128,9 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
             listing: &listing,
             counter: read_at,
             categories,
-            failed_total,
-            completed_total,
-            archived_total,
+            failed_total: totals.failed,
+            completed_total: totals.completed,
+            archived_total: totals.archived,
             sizes: sizes.map(|sums| {
                 [
                     crate::http::ui::fmt::bytes(sums.day),
@@ -217,15 +198,19 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
     }
 }
 
-/// Every failed job, with what it left in the work folder, or every completed one, with its
-/// files kept: gone from history, as `history` `delete` with `failed` or `completed` makes it.
+/// Every failed job the list shows, with what it left in the work folder, or every completed one,
+/// with its files kept: gone from history, as `history` `delete` with `failed` or `completed`
+/// makes it, except that the archive is left as it is, since the button counts only the list,
+/// and that a folder a failed job's server step published to stays, as its single Delete keeps
+/// it.
 async fn bulk(visit: &Visit, which: Which) -> Response<Body> {
     let failed_ones = which == Which::Failed;
     let bulk = HistoryBulk {
         which,
         search: None,
         archive: false,
-        del_files: failed_ones,
+        failed_files: Files::Leftovers,
+        archived_too: false,
     };
     match delete_history_bulk(visit.app.store(), visit.app.dispatcher(), &bulk).await {
         Ok(taken) => {

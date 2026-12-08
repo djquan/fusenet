@@ -667,9 +667,9 @@ mod prune {
         assert_eq!(rig.count("SELECT COUNT(*) FROM warning"), 1000);
         assert_eq!(pruned.warnings, 200);
         assert_eq!(
-            rig.count("SELECT COUNT(*) FROM grab WHERE release_id IS NOT NULL"),
-            1,
-            "a grab keeps its release only while it lives"
+            rig.count("SELECT COUNT(*) FROM grab"),
+            0,
+            "all older than 90 days"
         );
     }
 
@@ -820,5 +820,367 @@ mod memory_and_ids {
             store.meta(MetaKey::IndexerIdsUsed).await.unwrap().unwrap(),
             b"[1,2,3]"
         );
+    }
+}
+
+mod hostile_answers {
+    use super::*;
+    use fusenet_server::indexers::aggregate::AggregateCall;
+
+    fn every_release_on_each_page() -> IndexerFaults {
+        IndexerFaults {
+            ignore_limit: true,
+            ..IndexerFaults::default()
+        }
+    }
+
+    impl Rig {
+        async fn aggregate(&self, query: &[(&str, &str)]) -> Answer {
+            let snap = self.live.snapshot();
+            let links = Links {
+                base: "http://fusenet.test".into(),
+                feed_key: self.feed_key.clone(),
+            };
+            self.indexers
+                .aggregate(AggregateCall {
+                    snap: &snap,
+                    params: query.to_vec(),
+                    links: &links,
+                    who: Who::default(),
+                })
+                .await
+        }
+    }
+
+    fn titles(answer: &Answer) -> Vec<String> {
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        read_feed(&answer.body)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|item| item.title)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_page_longer_than_was_asked_for_is_cut_before_it_is_kept_or_served() {
+        let rig = rig_of("", 500).await;
+        rig.indexer.set_faults(every_release_on_each_page());
+        let asked = rig
+            .feed(&[("t", "tvsearch"), ("cat", "5000"), ("limit", "100")])
+            .await;
+        assert_eq!(titles(&asked).len(), 100);
+        assert_eq!(rig.count("SELECT COUNT(*) FROM release"), 100);
+        let defaulted = rig.feed(&[("t", "tvsearch"), ("cat", "5040")]).await;
+        assert_eq!(titles(&defaulted).len(), 100, "the caps' default is 100");
+        assert_eq!(rig.count("SELECT COUNT(*) FROM release"), 100);
+    }
+
+    #[tokio::test]
+    async fn the_aggregate_keeps_one_page_of_an_indexer_that_sends_more_and_pages_on_from_it() {
+        let rig = rig_of("", 500).await;
+        rig.indexer.set_faults(every_release_on_each_page());
+        let first = titles(
+            &rig.aggregate(&[("t", "tvsearch"), ("cat", "5000"), ("limit", "100")])
+                .await,
+        );
+        assert_eq!(first.len(), 100);
+        assert_eq!(rig.count("SELECT COUNT(*) FROM release"), 100);
+        let second = titles(
+            &rig.aggregate(&[
+                ("t", "tvsearch"),
+                ("cat", "5000"),
+                ("offset", "100"),
+                ("limit", "100"),
+            ])
+            .await,
+        );
+        assert_eq!(second.len(), 100);
+        assert!(
+            second.iter().all(|title| !first.contains(title)),
+            "the second page follows the first"
+        );
+        assert_eq!(rig.count("SELECT COUNT(*) FROM release"), 200);
+    }
+}
+
+mod cache_keys {
+    use super::*;
+    use fusenet_server::indexers::aggregate::AggregateCall;
+
+    #[tokio::test]
+    async fn the_aggregate_cache_counts_the_keys_a_feed_key_holder_chooses() {
+        let rig = rig("").await;
+        let snap = rig.live.snapshot();
+        let links = Links {
+            base: "http://fusenet.test".into(),
+            feed_key: rig.feed_key.clone(),
+        };
+        let genre = "!".repeat(60_000);
+        for n in 0..100 {
+            let genre = format!("{genre}{n}");
+            let answer = rig
+                .indexers
+                .aggregate(AggregateCall {
+                    snap: &snap,
+                    params: vec![("t", "music"), ("tvdbid", "1"), ("genre", &genre)],
+                    links: &links,
+                    who: Who::default(),
+                })
+                .await;
+            assert_eq!(answer.status, 200, "{}", answer.text());
+        }
+        let searched = rig
+            .indexer
+            .requests()
+            .iter()
+            .filter(|seen| matches!(seen.kind, fusenet_testserver::SeenKind::Search(_)))
+            .count();
+        assert_eq!(searched, 0, "no request was for the indexer");
+        let held = rig.indexers.cached_bytes().searches;
+        assert!(
+            held >= 4 << 20,
+            "100 keys of 180 kB fill the cache, which counts {held} bytes"
+        );
+        assert!(held <= 8 << 20, "the cache holds {held} bytes");
+    }
+}
+
+mod reported_limits {
+    use super::*;
+    use fusenet_newznab::ApiLimits;
+
+    #[tokio::test]
+    async fn a_test_lifts_a_limit_the_indexer_reported() {
+        let rig = rig("").await;
+        rig.indexer.set_faults(IndexerFaults {
+            api_limits: Some(ApiLimits {
+                api_current: Some(1),
+                api_max: Some(1),
+                api_oldest: Some(253_402_214_400),
+                ..ApiLimits::default()
+            }),
+            ..IndexerFaults::default()
+        });
+        let first = rig.feed(&[("t", "tvsearch"), ("cat", "5000")]).await;
+        assert_eq!(first.status, 200, "{}", first.text());
+        let held = rig.feed(&[("t", "tvsearch"), ("cat", "5040")]).await;
+        assert_eq!(held.status, 429, "{}", held.text());
+        rig.indexer.set_faults(IndexerFaults::default());
+        let snap = rig.live.snapshot();
+        rig.indexers.test(&snap, 3, &Who::default()).await.unwrap();
+        let asked = rig.requests_seen();
+        let after = rig.feed(&[("t", "tvsearch"), ("cat", "5040")]).await;
+        assert_eq!(after.status, 200, "{}", after.text());
+        assert_eq!(
+            rig.requests_seen(),
+            asked + 1,
+            "the search reached the indexer"
+        );
+    }
+}
+
+mod one_fetch_per_release {
+    use super::*;
+    use crate::common::poll_once;
+    use fusenet_server::domain::GrabOrigin;
+    use fusenet_testserver::{SeenKind, Takedown};
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn a_grab_of_a_release_being_fetched_waits_for_that_fetch_and_is_served_its_nzb() {
+        let rig = rig("").await;
+        let tokens = rig.tokens().await;
+        let release = rig
+            .store
+            .release_by_guid(3, "tvdb81189s1e1")
+            .await
+            .unwrap()
+            .unwrap();
+        rig.indexer.set_faults(IndexerFaults {
+            hold_download: true,
+            ..IndexerFaults::default()
+        });
+        let first = {
+            let (indexers, live, token) = (
+                rig.indexers.clone(),
+                Arc::clone(&rig.live),
+                tokens[0].clone(),
+            );
+            tokio::spawn(async move {
+                let snap = live.snapshot();
+                indexers
+                    .download(DownloadCall {
+                        snap: &snap,
+                        id: 3,
+                        link: Some(&token),
+                        presented: Presented::Key(KeyLevel::Feed),
+                        who: Who::default(),
+                    })
+                    .await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(90), async {
+            while rig.downloads_seen() == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the first grab reached the indexer");
+        let snap = rig.live.snapshot();
+        let who = Who::default();
+        let mut second = Box::pin(rig.indexers.take(&snap, &release, &who, GrabOrigin::Ui));
+        assert!(poll_once(&mut second).await.is_pending());
+        rig.indexer.set_faults(IndexerFaults::default());
+        let first = first.await.unwrap();
+        assert_eq!(first.status, 200, "{}", first.text());
+        let second = second.await.unwrap();
+        assert_eq!(rig.downloads_seen(), 1, "one fetch for both grabs");
+        assert_eq!(first.body, rig.nzb);
+        assert_eq!(second.bytes, rig.nzb);
+    }
+
+    /// A grab waits its turn behind a fetch of the same release. Meanwhile the indexer moves to
+    /// another address with another key, and a search there lists the same release, which moves
+    /// its row. The waiting grab reads the row again: it must not send the old address's key to
+    /// the new one.
+    #[tokio::test]
+    async fn a_grab_that_waited_while_its_indexer_moved_sends_its_key_to_no_other_address() {
+        const NEW_KEY: &str = "newkey-fedcba9876543210fedcba9876543210";
+        let rig = rig("").await;
+        let tokens = rig.tokens().await;
+        let release = rig
+            .store
+            .release_by_guid(3, "tvdb81189s1e1")
+            .await
+            .unwrap()
+            .unwrap();
+        let moved_to = IndexerServer::start(IndexerConfig::new(
+            NEW_KEY,
+            dated_episodes("Show", 81189, 5, 1_700_000_000, 3600, &rig.nzb),
+        ))
+        .await
+        .unwrap();
+        rig.indexer.set_faults(IndexerFaults {
+            hold_download: true,
+            ..IndexerFaults::default()
+        });
+        let first = {
+            let (indexers, live, token) = (
+                rig.indexers.clone(),
+                Arc::clone(&rig.live),
+                tokens[0].clone(),
+            );
+            tokio::spawn(async move {
+                let snap = live.snapshot();
+                indexers
+                    .download(DownloadCall {
+                        snap: &snap,
+                        id: 3,
+                        link: Some(&token),
+                        presented: Presented::Key(KeyLevel::Feed),
+                        who: Who::default(),
+                    })
+                    .await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(90), async {
+            while rig.downloads_seen() == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the first grab reached the indexer");
+        let before = rig.live.snapshot();
+        let who = Who::default();
+        let mut second = Box::pin(rig.indexers.take(&before, &release, &who, GrabOrigin::Ui));
+        assert!(poll_once(&mut second).await.is_pending());
+
+        let mut file = ConfigFile::open(
+            rig.dir.path().join("config.toml"),
+            Env::fixed(Some(rig.dir.path().to_owned()), None, None),
+        )
+        .unwrap();
+        let url = moved_to.url();
+        file.edit(|document| {
+            let indexer = &mut document["indexer"][0];
+            indexer["url"] = fusenet_config::toml_edit::value(url);
+            indexer["api_key"] = fusenet_config::toml_edit::value(NEW_KEY);
+        })
+        .unwrap();
+        rig.live.apply(&file).unwrap();
+        let listed = rig
+            .feed(&[("t", "tvsearch"), ("cat", "5000"), ("q", "Show")])
+            .await;
+        assert_eq!(listed.status, 200, "{}", listed.text());
+        assert!(
+            moved_to
+                .requests()
+                .iter()
+                .any(|seen| matches!(seen.kind, SeenKind::Search(_))),
+            "the search reached the new address"
+        );
+        let row = rig.store.release_by_id(release.id).await.unwrap().unwrap();
+        assert!(
+            row.upstream_url.starts_with(&moved_to.url()),
+            "{}",
+            row.upstream_url
+        );
+
+        rig.indexer.set_faults(IndexerFaults {
+            takedowns: [("tvdb81189s1e1".to_owned(), Takedown::Gone)].into(),
+            ..IndexerFaults::default()
+        });
+        let first = first.await.unwrap();
+        assert_ne!(first.status, 200, "{}", first.text());
+        let second = second.await;
+        assert!(second.is_err(), "the waiting grab is refused");
+
+        let downloads = |indexer: &IndexerServer| -> Vec<String> {
+            indexer
+                .requests()
+                .into_iter()
+                .filter(|seen| matches!(seen.kind, SeenKind::Download { .. }))
+                .map(|seen| format!("{}?{}", seen.path, seen.query))
+                .collect()
+        };
+        let old = downloads(&rig.indexer);
+        assert_eq!(old.len(), 1, "{old:?}");
+        assert!(old[0].contains(KEY) && !old[0].contains(NEW_KEY), "{old:?}");
+        let new = downloads(&moved_to);
+        assert!(new.is_empty(), "the new address got {new:?}");
+        assert!(
+            moved_to
+                .requests()
+                .iter()
+                .all(|seen| !seen.path.contains(KEY) && !seen.query.contains(KEY)),
+            "the old key reached the new address"
+        );
+    }
+}
+
+mod grab_rows {
+    use super::*;
+
+    #[tokio::test]
+    async fn grabs_go_after_90_days_and_the_count_of_grabs_served_keeps_them() {
+        let rig = rig("").await;
+        let tokens = rig.tokens().await;
+        for _ in 0..3 {
+            let answer = rig.download(&tokens[0]).await;
+            assert_eq!(answer.status, 200, "{}", answer.text());
+        }
+        rig.clock.advance(89 * DAY);
+        let recent = rig.tokens().await;
+        let answer = rig.download(&recent[1]).await;
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        rig.clock.advance(2 * DAY);
+        rig.indexers.prune().await.unwrap();
+        assert_eq!(
+            rig.count("SELECT COUNT(*) FROM grab"),
+            1,
+            "the three grabs of 91 days ago went, the one of 2 days ago stayed"
+        );
+        assert_eq!(rig.store.scrape().await.unwrap().grabs, [(3, 4)]);
     }
 }

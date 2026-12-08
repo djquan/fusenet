@@ -34,14 +34,25 @@ pub fn holding() -> Tuning {
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
-/// A directory under the target directory, removed when dropped.
+/// A scratch directory, removed when dropped.
 pub struct Scratch {
     pub root: PathBuf,
 }
 
 impl Scratch {
     pub fn new(name: &str) -> Self {
-        let root = Path::new(env!("CARGO_TARGET_TMPDIR")).join(format!(
+        Self::under(Path::new(env!("CARGO_TARGET_TMPDIR")), name)
+    }
+
+    /// A directory on a tmpfs when there is one, which no build writes to, so that its free
+    /// space moves only with the tests. It is where `DiskFiller` takes its lock, as the server's
+    /// tests do.
+    pub fn on_tmpfs(name: &str) -> Self {
+        Self::under(&tmpfs(), name)
+    }
+
+    fn under(parent: &Path, name: &str) -> Self {
+        let root = parent.join(format!(
             "{name}-{}-{}",
             std::process::id(),
             COUNTER.fetch_add(1, Ordering::Relaxed)
@@ -57,6 +68,16 @@ impl Scratch {
 
     pub fn out(&self) -> PathBuf {
         self.root.join("out")
+    }
+}
+
+/// `/dev/shm` when it is a writable directory, and the target's temporary directory otherwise.
+pub fn tmpfs() -> PathBuf {
+    let shm = Path::new("/dev/shm");
+    if shm.is_dir() && std::fs::metadata(shm).is_ok_and(|meta| !meta.permissions().readonly()) {
+        shm.to_owned()
+    } else {
+        PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
     }
 }
 
@@ -133,7 +154,26 @@ impl Rig {
         connections: u16,
         tuning: Tuning,
     ) -> Self {
-        let scratch = Scratch::new("rig");
+        Self::start_in(
+            Scratch::new("rig"),
+            source,
+            faults,
+            tls,
+            connections,
+            tuning,
+        )
+        .await
+    }
+
+    /// Like [`start_tuned`](Self::start_tuned), in `scratch`.
+    pub async fn start_in(
+        scratch: Scratch,
+        source: ArticleSource,
+        faults: Faults,
+        tls: bool,
+        connections: u16,
+        tuning: Tuning,
+    ) -> Self {
         let server = TestServer::start(ServerSetup {
             credentials: Some((USER.into(), PASSWORD.into())),
             tls,

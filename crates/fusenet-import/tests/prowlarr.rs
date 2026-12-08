@@ -226,6 +226,30 @@ fn no_secret_is_in_a_name_or_a_note() {
     }
 }
 
+#[test]
+fn an_address_with_a_key_in_it_is_refused_without_quoting_the_key() {
+    let scratch = Scratch::new("key-in-url");
+    let dir = unzipped(&scratch);
+    edit(
+        &dir,
+        "UPDATE Indexers SET Settings = json_set(Settings, '$.baseUrl', 'https://indexer.example/api?apikey=leakme0123456789') WHERE Id = 1; \
+         UPDATE Indexers SET Settings = json_set(Settings, '$.baseUrl', 'https://u:leakme@indexer.example') WHERE Id = 3; \
+         UPDATE Applications SET Settings = json_set(Settings, '$.baseUrl', 'http://u:leakme@sonarr:8989') WHERE Id = 3; \
+         UPDATE Applications SET Settings = json_set(Settings, '$.prowlarrUrl', 'http://prowlarr:9696/?apikey=leakme') WHERE Id = 4;",
+    );
+    let found = read_prowlarr(&dir).unwrap();
+    let plan = support::make_plan(found, &support::target(""), false);
+    let report = fusenet_import::render(&plan.lines, true);
+    assert_eq!(
+        plan.skipped()
+            .filter(|line| line.detail.contains("not usable"))
+            .count(),
+        4,
+        "{report}"
+    );
+    assert!(!report.contains("leakme"), "{report}");
+}
+
 /// The fixture's files in a folder of their own, to be changed.
 fn unzipped(scratch: &Scratch) -> PathBuf {
     let dir = scratch.path("backup");
@@ -509,6 +533,51 @@ fn a_database_with_a_hostile_view_in_its_schema_is_read_and_the_original_is_not_
         before,
         "the original is never opened"
     );
+}
+
+/// How long a read may take before a test calls it stuck. A real backup reads in milliseconds.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[test]
+fn a_table_the_importer_reads_that_is_a_view_that_never_ends_is_refused() {
+    let scratch = Scratch::new("endless-view");
+    // A recursive view that counts for ever and gives no row, so no LIMIT stops it.
+    let endless = |columns: &str| {
+        format!(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT {columns} FROM c WHERE x < 0"
+        )
+    };
+    for (table, columns) in [
+        (
+            "Indexers",
+            "x AS Id, 'n' AS Name, 'Newznab' AS Implementation, NULL AS Settings, 1 AS Enable, 1 AS Priority",
+        ),
+        ("Users", "x AS Id"),
+    ] {
+        let dir = unzipped(&scratch).with_file_name(format!("backup-{table}"));
+        fs::rename(scratch.path("backup"), &dir).unwrap();
+        edit(
+            &dir,
+            &format!(
+                "DROP TABLE {table}; CREATE VIEW {table} AS {};",
+                endless(columns)
+            ),
+        );
+        let (sender, answer) = std::sync::mpsc::channel();
+        let reading = dir.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(read_prowlarr(&reading).map(|found| found.len()));
+        });
+        let error = answer
+            .recv_timeout(PATIENCE)
+            .unwrap_or_else(|_| {
+                panic!("reading a backup whose {table} is an endless view never ends")
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with("not a Prowlarr database:"), "{error}");
+        assert!(error.contains(&format!("{table} is a view")), "{error}");
+    }
 }
 
 #[test]

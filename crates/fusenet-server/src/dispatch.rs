@@ -29,13 +29,15 @@
 //! left does not wait for another job's whole download.
 //!
 //! What a job's end or refusal means is [`domain::dispatch`](crate::domain::dispatch); holds,
-//! probes and the release of holds are in `hold.rs`, deletes in `remove.rs`, and the start of a
-//! run, the power-loss rule and the NZBs that went missing in `reconcile.rs`.
+//! probes and the release of holds are in `hold.rs`, deletes in `remove.rs`, the answers that wait
+//! for a run to end in `owed.rs`, and the start of a run, the power-loss rule and the NZBs that
+//! went missing in `reconcile.rs`.
 
 mod bulk;
 mod edit;
 mod handle;
 mod hold;
+mod owed;
 mod reconcile;
 mod remove;
 mod surface;
@@ -44,7 +46,6 @@ mod tests;
 mod timing;
 
 use std::collections::VecDeque;
-use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
@@ -72,14 +73,15 @@ use crate::domain::dispatch::{
 };
 use crate::domain::{
     FailKind, Failure, Hold, HoldKind, JobRow, NzoId, PauseState, Phase, PhaseKind, PostInput,
-    PostStep, Progress, QueueState, Report, ScriptName, ScriptOutput, StageEntry, Target,
+    PostStep, Progress, QueueState, Report, ScriptName, ScriptOutput, StageEntry, Storage, Target,
     Timestamp,
 };
 use crate::follow::{Follow, Followed, follow};
 use crate::live::Board;
 use crate::post::{PostError, Step, engine_options};
 use crate::settings::EngineSlot;
-use crate::store::{Store, StoreError};
+use crate::store::{Removed, Store, StoreError};
+use owed::{Owing, Then};
 
 /// How long the dispatcher waits to try again after the store failed it.
 const STORE_RETRY: Duration = Duration::from_secs(2);
@@ -114,12 +116,16 @@ struct Following {
     /// Tells the follower to leave a job that finished as the engine made it.
     removing: Arc<AtomicBool>,
     task: JoinHandle<Followed>,
+    /// What commands wait for this run to end to finish, in the order they came.
+    thens: Vec<Then>,
 }
 
 struct Finishing {
     nzo: NzoId,
     content: JobId,
     task: JoinHandle<Result<(), PostError>>,
+    /// What commands wait for this run to end to finish, in the order they came.
+    thens: Vec<Then>,
 }
 
 impl Run {
@@ -136,11 +142,27 @@ impl Run {
             Self::Finishing(run) => run.content,
         }
     }
+
+    fn thens_mut(&mut self) -> &mut Vec<Then> {
+        match self {
+            Self::Following(run) => &mut run.thens,
+            Self::Finishing(run) => &mut run.thens,
+        }
+    }
 }
+
+/// What `cancel_pp` said of each id it was asked for.
+type Said = Vec<(NzoId, PostCancel)>;
 
 enum Done {
     Followed(Result<Followed, JoinError>),
     Finished(Result<Result<(), PostError>, JoinError>),
+}
+
+/// Where a job that failed in its server step has its files: the folder the step publishes to.
+fn published(row: &JobRow) -> Option<Storage> {
+    row.nzb()
+        .map(|nzb| Storage::Published(nzb.target.output_dir.join(&nzb.target.folder)))
 }
 
 /// The first of `runs` to end, with its place in the list. Never, when there are none.
@@ -310,6 +332,10 @@ struct Actor {
     queue_read: Option<(u64, Arc<Vec<JobRow>>)>,
     /// The `history_retention` history was last pruned to, and when.
     retained: Option<(HistoryRetention, Instant)>,
+    /// The answers of deletes that wait for runs to end: what each id took.
+    removals: Owing<Vec<Vec<Removed>>, Vec<Removed>>,
+    /// The answers of `cancel_pp` that wait for runs to end.
+    cancels: Owing<Said, Said>,
     stopped: watch::Sender<bool>,
     broadcaster: JoinHandle<()>,
 }
@@ -617,6 +643,10 @@ impl Actor {
         let Some(Run::Following(mut run)) = self.take_run(nzo, true) else {
             return Ok(false);
         };
+        if !run.thens.is_empty() {
+            self.runs.push(Run::Following(run));
+            return Ok(false);
+        }
         let bytes_done = run.progress.borrow().bytes_done;
         if let Err(error) = self.store.suspend(&run.nzo, bytes_done).await {
             self.runs.push(Run::Following(run));
@@ -776,6 +806,7 @@ impl Actor {
             paused: false,
             removing,
             task,
+            thens: Vec::new(),
         }));
         Ok(())
     }
@@ -818,6 +849,7 @@ impl Actor {
             nzo,
             content: nzb.content,
             task,
+            thens: Vec::new(),
         }));
     }
 
@@ -827,14 +859,37 @@ impl Actor {
         if at >= self.runs.len() {
             return Ok(());
         }
-        let run = self.runs.swap_remove(at);
+        let mut run = self.runs.swap_remove(at);
         let nzo = run.nzo().clone();
-        let result = match (run, done) {
-            (Run::Following(run), Done::Followed(joined)) => self.followed(run.nzo, joined).await,
-            (Run::Finishing(run), Done::Finished(joined)) => {
-                self.finished_moving(&run.nzo, joined).await
+        let thens = std::mem::take(run.thens_mut());
+        let result = if thens.is_empty() {
+            match (run, done) {
+                (Run::Following(run), Done::Followed(joined)) => {
+                    self.followed(run.nzo, joined).await
+                }
+                (Run::Finishing(run), Done::Finished(joined)) => {
+                    self.finished_moving(&run.nzo, joined).await
+                }
+                _ => Ok(()),
             }
-            _ => Ok(()),
+        } else if let [Then::CancelPost { owed, at }] = thens[..] {
+            self.cancelled_at_end(&nzo, done, owed, at).await;
+            Ok(())
+        } else {
+            // A delete on the run takes its end, worked out once for every command that waits
+            // on it: a `cancel_pp` before the delete hears whether the run stopped in
+            // post-processing, and leaves the row to the delete.
+            let said = surface::said_of(&done);
+            let down = remove::down(&nzo, done);
+            for then in thens {
+                match then {
+                    Then::Remove { files, owed, at } => {
+                        self.removed_at_end(&nzo, down, files, (owed, at)).await;
+                    }
+                    Then::CancelPost { owed, at } => self.cancel_answered(owed, at, said),
+                }
+            }
+            Ok(())
         };
         self.board.end(&nzo);
         let retained = self.retain_history(true).await;
@@ -863,13 +918,7 @@ impl Actor {
                     kind: FailKind::Io,
                     message: format!("the finished files could not be put in place: {error}"),
                 };
-                self.fail_in(
-                    &row,
-                    failing,
-                    row.nzb()
-                        .map(|nzb| nzb.target.output_dir.join(&nzb.target.folder)),
-                )
-                .await
+                self.fail_in(&row, failing, published(&row)).await
             }
             Followed::Ended { error, bytes_done } => {
                 let Some(row) = self.store.job(&nzo).await? else {
@@ -925,10 +974,7 @@ impl Actor {
             kind: FailKind::Io,
             message: format!("the finished files could not be put in place: {error}"),
         };
-        let storage = row
-            .nzb()
-            .map(|nzb| nzb.target.output_dir.join(&nzb.target.folder));
-        self.fail_in(&row, failing, storage).await
+        self.fail_in(&row, failing, published(&row)).await
     }
 
     /// Keeps what a job fetched, with its strikes as they were.
@@ -979,7 +1025,7 @@ impl Actor {
     /// crashed while it ran. Whatever the script did is outside what the server can redo or undo,
     /// so it is not run a second time, and history says why the job failed.
     async fn script_cut_short(&self, row: &JobRow) -> Result<(), StoreError> {
-        let Some(nzb) = row.nzb() else {
+        let Some(storage) = published(row) else {
             return Ok(());
         };
         let script = row.script.as_ref().map_or("", ScriptName::as_str);
@@ -991,7 +1037,7 @@ impl Actor {
                 &row.nzo_id,
                 Failure {
                     kind: FailKind::Script,
-                    storage: Some(nzb.target.output_dir.join(&nzb.target.folder)),
+                    storage: Some(storage),
                     finished: Timestamp::now(),
                     report: Some(Report {
                         stage_log: vec![StageEntry {
@@ -1021,7 +1067,7 @@ impl Actor {
                 tokio::fs::try_exists(&dir)
                     .await
                     .unwrap_or(false)
-                    .then_some(dir)
+                    .then_some(Storage::Work(dir))
             }
             _ => None,
         };
@@ -1032,7 +1078,7 @@ impl Actor {
         &self,
         row: &JobRow,
         failing: Failing,
-        storage: Option<PathBuf>,
+        storage: Option<Storage>,
     ) -> Result<(), StoreError> {
         let result = self
             .store
@@ -1195,9 +1241,10 @@ impl Actor {
                 let _ = reply.send(result.map_err(DispatchError::from));
             }
             Command::DeleteQueued { ids, files, reply } => {
-                let result = self.delete_queued(ids, files).await;
+                let owed = self.removals.open(reply, vec![Vec::new(); ids.len()]);
+                let done = self.delete_queued(ids, files, owed).await;
                 self.tick().await;
-                let _ = reply.send(result.map_err(DispatchError::from));
+                self.removals.close(owed, done);
             }
             Command::DeleteHistory {
                 ids,
@@ -1205,9 +1252,10 @@ impl Actor {
                 files,
                 reply,
             } => {
-                let result = self.delete_history(ids, how, files).await;
+                let owed = self.removals.open(reply, vec![Vec::new(); ids.len()]);
+                let done = self.delete_history(ids, how, files, owed).await;
                 self.tick().await;
-                let _ = reply.send(result.map_err(DispatchError::from));
+                self.removals.close(owed, done);
             }
             Command::MarkCompleted { ids, reply } => {
                 let result = self.mark_completed(ids).await;

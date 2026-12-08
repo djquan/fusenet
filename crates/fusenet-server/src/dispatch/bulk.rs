@@ -5,9 +5,10 @@
 //!   for each kind the word names (failed, then completed):
 //!     page of 500 rows that are not archived ─▶ Dispatcher::delete_history ─▶ the next page, from
 //!         the top, since what was taken has left the list (archived, or gone)
-//!     archive=0: the same for the archived rows, which 4.5.4's `remove_with_status` takes too
-//!     archive, failed, del_files: the leftovers of the archived failed rows, which stay in the
-//!         list, so a page at a time from an offset
+//!     archived_too (the API, not the History page's buttons):
+//!       archive=0: the same for the archived rows, which 4.5.4's `remove_with_status` takes too
+//!       archive, failed, del_files: the leftovers of the archived failed rows, which stay in the
+//!           list, so a page at a time from an offset
 //! ```
 //!
 //! The paging is here, in the caller of the dispatcher, so that one command is one page: the
@@ -40,9 +41,15 @@ pub struct HistoryBulk {
     pub search: Option<String>,
     /// Archive the rows, which is the default, or delete them for good.
     pub archive: bool,
-    /// Discard the work directory of each failed job it takes. A completed job's folder is
-    /// never touched by a bulk word.
-    pub del_files: bool,
+    /// What goes with each failed job it takes: [`Files::Delete`] for the API's `del_files`,
+    /// which takes a folder the job's server step published to as well as its work directory,
+    /// [`Files::Leftovers`] for the work directory alone, or [`Files::Keep`]. A completed job's
+    /// folder is never touched by a bulk word.
+    pub failed_files: Files,
+    /// Take the jobs already in the archive too, as 4.5.4 does: deleted for good when `archive`
+    /// is off, and with their files deleted with `del_files` when it is on. The
+    /// History page's buttons take only the jobs its list shows, which are the ones they count.
+    pub archived_too: bool,
 }
 
 /// Rows in one command.
@@ -101,14 +108,17 @@ pub async fn delete_history(
     };
     let mut taken = 0;
     for &kind in bulk.which.kinds() {
-        let files = match (kind, bulk.del_files) {
-            (Kind::Failed, true) => Files::Delete,
-            _ => Files::Keep,
+        let files = match kind {
+            Kind::Failed => bulk.failed_files,
+            Kind::Completed => Files::Keep,
         };
         taken += take(store, dispatcher, bulk, kind, false, how, files).await?;
+        if !bulk.archived_too {
+            continue;
+        }
         if !bulk.archive {
             taken += take(store, dispatcher, bulk, kind, true, how, files).await?;
-        } else if kind == Kind::Failed && bulk.del_files {
+        } else if kind == Kind::Failed && bulk.failed_files == Files::Delete {
             clean(store, dispatcher, bulk).await?;
         }
     }

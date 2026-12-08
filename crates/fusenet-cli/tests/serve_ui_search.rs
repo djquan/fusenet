@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use fusenet_testserver::{ErrorReply, IndexerFaults, Release, Takedown, full_caps};
 use support::fleet::{Fleet, Spec};
-use support::indexers::NEWEST;
+use support::indexers::{NEWEST, World};
 use support::markup::{Result as Row, attrs, field, notes, results, unescape};
 use support::serve::{Req, Resp};
 use support::ui::{HOSTILE, HOSTILE_ESCAPED, Visit, set_password};
@@ -118,9 +118,21 @@ async fn the_page_has_its_form_and_asks_no_indexer_until_a_search_is_made() {
             "{label}"
         );
     }
+    let under_the_form = html
+        .split("<div id=\"search-results\">")
+        .nth(1)
+        .unwrap()
+        .split("</div>")
+        .next()
+        .unwrap();
+    assert_eq!(
+        under_the_form.trim(),
+        "",
+        "before a search the page says nothing under the form: {html}"
+    );
     assert!(
-        html.contains("Search all your indexers. Leave the box empty for the newest releases."),
-        "the empty page says one line: {html}"
+        !html.contains("placeholder="),
+        "the box is a search box, and says no more"
     );
     for gone in ["grab-into", "category-note", "Put a grab in", "Sonarr"] {
         assert!(!html.contains(gone), "{gone} is not in the form");
@@ -568,6 +580,122 @@ async fn a_release_that_cannot_be_had_says_why_adds_no_job_and_keeps_its_button(
     assert!(
         state.contains("data-grab"),
         "the button is still there: {state}"
+    );
+    assert_eq!(fleet.jobs(), 0);
+}
+
+/// Each migration after the fifth, newest first, by its file in the server's migrations directory,
+/// with what undoes it.
+const UNDO_AFTER_VERSION_5: &[(&str, &str)] = &[
+    (
+        "010_failed_storage_kind.sql",
+        "ALTER TABLE job DROP COLUMN storage_kind;",
+    ),
+    (
+        "009_grab_pruned.sql",
+        "DROP INDEX grab_at; DROP TABLE grab_pruned;",
+    ),
+    (
+        "008_job_read_indexes.sql",
+        "DROP INDEX job_name; DROP INDEX job_release; DROP INDEX job_finished;",
+    ),
+    (
+        "007_session_credentials.sql",
+        "ALTER TABLE session DROP COLUMN credentials;",
+    ),
+    (
+        "006_release_indexer_url.sql",
+        "ALTER TABLE release DROP COLUMN indexer_url;",
+    ),
+];
+
+/// The migrations after the fifth, newest first, as the server's migrations directory has them.
+fn migrations_after_version_5() -> Vec<String> {
+    let dir = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../fusenet-server/src/store/migrations");
+    let mut names: Vec<String> = std::fs::read_dir(&dir)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+        .filter(|name| name.ends_with(".sql"))
+        .collect();
+    names.sort();
+    names.split_off(5).into_iter().rev().collect()
+}
+
+/// Stops the server, leaves its database as version 5 kept it (before a release kept its
+/// indexer's url and a session the credentials it was made under) and starts it again, which
+/// migrates it as an upgrade does.
+async fn upgraded_from_version_5(fleet: &mut Fleet) {
+    let undone: Vec<&str> = UNDO_AFTER_VERSION_5.iter().map(|(name, _)| *name).collect();
+    assert_eq!(
+        migrations_after_version_5(),
+        undone,
+        "a new migration needs its undo step in UNDO_AFTER_VERSION_5"
+    );
+    assert!(fleet.stack.serve.stop().await.success());
+    let path = fleet.stack.serve.data_dir().join("fusenet.db");
+    let db = rusqlite::Connection::open(&path).unwrap();
+    for (_, undo) in UNDO_AFTER_VERSION_5 {
+        db.execute_batch(undo).unwrap();
+    }
+    db.pragma_update(None, "user_version", 5).unwrap();
+    drop(db);
+    fleet.stack.serve.restart().await;
+    let db = rusqlite::Connection::open(&path).unwrap();
+    let version: u32 = db
+        .pragma_query_value(None, "user_version", |row| row.get(0))
+        .unwrap();
+    assert_eq!(
+        version as usize,
+        5 + UNDO_AFTER_VERSION_5.len(),
+        "the upgrade migrated"
+    );
+}
+
+#[tokio::test]
+async fn a_release_listed_before_the_upgrade_is_not_grabbed_and_not_said_to_have_moved() {
+    let (mut fleet, visit) = start("ui-search-before-upgrade").await;
+    let html = page(&fleet, &visit, "type=search&q=Beta").await;
+    let id = results(&html)[0].id;
+    upgraded_from_version_5(&mut fleet).await;
+
+    let visit = Visit::of(&fleet.stack).await;
+    let response = grab(&fleet, &visit, id, &[]).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(
+        unescape(&field(&response.text(), "refused")),
+        "Not grabbed: Fake 3: This release was listed before fusenet kept its indexer's address. Search again.",
+        "{}",
+        response.text()
+    );
+    assert_eq!(fleet.jobs(), 0);
+}
+
+#[tokio::test]
+async fn after_an_upgrade_from_version_5_a_session_and_a_feed_link_from_before_it_open_nothing() {
+    let (mut fleet, visit) = start("ui-search-upgrade-rows").await;
+    let listed = fleet.get("/3/api?t=search&q=Beta").await;
+    assert_eq!(listed.status, 200, "{}", listed.text());
+    let feed = fusenet_newznab::read_feed(&listed.body).unwrap();
+    let link = World::local(&feed.items[0].download_url);
+    upgraded_from_version_5(&mut fleet).await;
+
+    let old = fleet.stack.serve.send(&visit.get("/queue")).await;
+    assert_eq!(old.status, 303, "{}", old.text());
+    assert!(
+        old.header("location")
+            .unwrap_or_default()
+            .contains("/login"),
+        "a session from before the upgrade opens nothing: {:?}",
+        old.header("location")
+    );
+    let asked = fleet.indexer(3).requests().len();
+    let grabbed = fleet.stack.serve.get(&link).await;
+    assert_eq!(grabbed.status, 410, "{}", grabbed.text());
+    assert_eq!(
+        fleet.indexer(3).requests().len(),
+        asked,
+        "a link from before the upgrade asks its indexer nothing"
     );
     assert_eq!(fleet.jobs(), 0);
 }
@@ -1044,13 +1172,9 @@ async fn a_search_with_no_match_does_not_blame_the_indexers_that_failed_unless_a
     let html = page(&fleet, &visit, "type=search&q=zzzznotfound").await;
     assert!(results(&html).is_empty());
     let empty = said(&html, "empty");
-    assert!(
-        empty.starts_with("No releases found. Try other words, another type or another category."),
-        "three answered with nothing, so there is just nothing: {empty}"
-    );
-    assert!(
-        empty.contains("2 indexers could not be searched."),
-        "{empty}"
+    assert_eq!(
+        empty, "No releases found. 2 indexers could not be searched.",
+        "three answered with nothing, so there is just nothing"
     );
     assert!(!empty.contains("did not answer"), "{empty}");
     let head = said(&html, "failed-head");

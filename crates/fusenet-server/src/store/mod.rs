@@ -53,13 +53,16 @@ pub use error::StoreError;
 pub use events::{
     EventPage, EventPageQuery, EventRow, EventScope, FailureSpan, GroupBy, KindTotals, Tally,
 };
-pub use history::{HISTORY_LIMIT, HistoryPage, HistoryQuery};
+pub use history::{HISTORY_LIMIT, HistoryPage, HistoryQuery, HistoryTotals};
 pub use indexers::{
     EVENT_KEEP_SECS, EventKind, GrabLink, GrabRecord, NZB_KEEP_SECS, NewEvent, NewRelease, Pruned,
     RELEASE_KEEP_SECS, ReleaseRow, StateRow, WARNING_KEEP,
 };
 pub use job::{Added, Fetch, NewGrab, NewJob};
-pub use lock::{DataDirLock, LOCK_FILE, LockError, record_listen, recorded_listen};
+pub use lock::{
+    DataDirLock, Holder, LOCK_FILE, LockError, RUNNING_FILE, lock_holder, record_listen,
+    recorded_listen,
+};
 pub use marks::{ReleaseMark, Standing};
 pub use meta::MetaKey;
 pub use metrics::Scrape;
@@ -196,13 +199,15 @@ impl Store {
             .await
     }
 
-    /// Whether any job, in any stage and archived or not, has this NZB. A work directory that no
-    /// job has is an orphan.
-    pub async fn has_content(&self, content: &JobId) -> Result<bool, StoreError> {
-        let content = *content;
+    /// Which of `contents` a job has, in any stage and archived or not, in one read. A work
+    /// directory whose NZB no job has is an orphan.
+    pub async fn held_contents(
+        &self,
+        contents: Vec<JobId>,
+    ) -> Result<std::collections::HashSet<JobId>, StoreError> {
         self.inner
             .readers
-            .read(move |conn| job::has_content(conn, &content))
+            .read(move |conn| job::held_contents(conn, &contents))
             .await
     }
 
@@ -243,20 +248,45 @@ impl Store {
             .await
     }
 
+    /// Records the start of a run in one commit: the `PowerLoss` marker when `power_loss`,
+    /// `clean_exit = 0`, and `boot_id` when there is one. A start that dies before the commit
+    /// leaves the record of the last run as it was.
+    pub async fn record_start(
+        &self,
+        power_loss: bool,
+        boot_id: Option<String>,
+    ) -> Result<(), StoreError> {
+        self.sql(move |conn| {
+            if power_loss {
+                meta::set(conn, MetaKey::PowerLoss, b"1")?;
+            }
+            meta::set(conn, MetaKey::CleanExit, b"0")?;
+            crash_point!("mid_begin_run");
+            if let Some(now) = boot_id {
+                meta::set(conn, MetaKey::BootId, now.as_bytes())?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
     /// Removes `key`, if it is there.
     pub async fn delete_meta(&self, key: MetaKey) -> Result<(), StoreError> {
         self.write(|reply| Command::DeleteMeta { key, reply }).await
     }
 
-    /// Records a new UI session by the SHA-256 of its token.
+    /// Records a new UI session by the SHA-256 of its token, made under the credentials whose
+    /// digest is `credentials`.
     pub async fn create_session(
         &self,
         token_hash: [u8; 32],
         now: Timestamp,
+        credentials: [u8; 32],
     ) -> Result<(), StoreError> {
         self.write(|reply| Command::CreateSession {
             token_hash,
             now,
+            credentials,
             reply,
         })
         .await

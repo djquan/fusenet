@@ -30,12 +30,64 @@ pub trait Passwords {
     fn matches(&self, plain: &str, stored: &str) -> bool;
 }
 
+/// The checks of Settings, Categories and Settings, Downloads, which the server owns.
+pub trait WebChecks {
+    /// Why a category may not have the folder `dir`, if it may not.
+    fn category_folder(&self, dir: &str) -> Result<(), String>;
+    /// Why `setting` may not be written now, if it may not.
+    fn setting(&self, setting: &Setting) -> Result<(), String>;
+}
+
+/// Who imports, which decides what the import may write.
+#[derive(Clone, Copy)]
+pub enum Origin<'a> {
+    /// The operator, with `fusenet import` on their own file: everything the source has.
+    Operator,
+    /// A session of the web UI. `scripts_dir` and a category's `script` are set only in
+    /// `config.toml`, so they are not imported, a category's folder that would be written passes
+    /// the checks of Settings, Categories, and a setting that would be written those of Settings,
+    /// Downloads.
+    Web(&'a dyn WebChecks),
+}
+
 /// What the person asked for.
-#[derive(Debug, Clone, Copy, Default)]
-pub struct Options {
+#[derive(Clone, Copy)]
+pub struct Options<'a> {
     /// Use the source's values where the config holds an item with the same name or key, and
     /// other values.
     pub replace: bool,
+    pub origin: Origin<'a>,
+}
+
+/// Why a web session's import leaves a script out.
+const CONFIG_ONLY: &str = "set only in config.toml, not from the web UI";
+
+/// `found` without what `origin` may not write, each such part a line of its own that says why.
+fn allowed(found: Vec<Found>, origin: Origin) -> Vec<Found> {
+    if matches!(origin, Origin::Operator) {
+        return found;
+    }
+    let mut kept = Vec::with_capacity(found.len());
+    for mut item in found {
+        match &mut item.what {
+            What::Take(Intent::Setting(Setting::ScriptsDir(_))) => {
+                item.what = What::Skip(CONFIG_ONLY.to_owned());
+                kept.push(item);
+            }
+            What::Take(Intent::Category(category)) if category.script.is_some() => {
+                category.script = None;
+                let script = Found::skip(
+                    Kind::Setting,
+                    format!("script of {}", category.name),
+                    CONFIG_ONLY,
+                );
+                kept.push(item);
+                kept.push(script);
+            }
+            _ => kept.push(item),
+        }
+    }
+    kept
 }
 
 /// The config an import goes into, as it is now.
@@ -163,7 +215,8 @@ pub fn plan(
     options: &Options,
     passwords: &dyn Passwords,
 ) -> Plan {
-    let mut state = State::new(target, options, passwords, &found);
+    let found = allowed(found, options.origin);
+    let mut state = State::new(target, *options, passwords, &found);
     for item in found {
         let at = state.lines.len();
         let (verdict, mut detail) = match item.what {
@@ -197,7 +250,7 @@ pub fn plan(
 
 struct State<'a> {
     target: &'a Target,
-    options: &'a Options,
+    options: Options<'a>,
     passwords: &'a dyn Passwords,
     doc: DocumentMut,
     settings: Settings,
@@ -223,7 +276,7 @@ type Outcome = (Verdict, String);
 impl<'a> State<'a> {
     fn new(
         target: &'a Target,
-        options: &'a Options,
+        options: Options<'a>,
         passwords: &'a dyn Passwords,
         found: &[Found],
     ) -> Self {
@@ -415,6 +468,12 @@ impl<'a> State<'a> {
             .position(|have| have.name.eq_ignore_ascii_case(&category.name));
         let mut fields = vec![Field::set("name", category.name.as_str())];
         if let Some(dir) = &category.dir {
+            if let Origin::Web(checks) = self.options.origin
+                && writes_category_dir(&self.settings, &category.name, dir, self.options.replace)
+                && let Err(reason) = checks.category_folder(dir)
+            {
+                return (Verdict::Skipped, reason);
+            }
             fields.push(Field::set("dir", dir.as_str()));
         }
         if let Some(pp) = category.pp {
@@ -443,7 +502,7 @@ impl<'a> State<'a> {
             Err(error) => {
                 return (
                     Verdict::Skipped,
-                    format!("its address `{}` is not usable: {error}", indexer.url),
+                    format!("its address is not usable: {error}"),
                 );
             }
         };
@@ -547,17 +606,14 @@ impl<'a> State<'a> {
             Err(error) => {
                 return (
                     Verdict::Skipped,
-                    format!("its address `{}` is not usable: {error}", app.url),
+                    format!("its address is not usable: {error}"),
                 );
             }
         };
-        if app.fusenet_url.parse::<HttpUrl>().is_err() {
+        if let Err(error) = app.fusenet_url.parse::<HttpUrl>() {
             return (
                 Verdict::Skipped,
-                format!(
-                    "the address the app uses for Prowlarr, `{}`, is not usable",
-                    app.fusenet_url
-                ),
+                format!("the address the app uses for Prowlarr is not usable: {error}"),
             );
         }
         let existing = self
@@ -728,6 +784,11 @@ impl<'a> State<'a> {
                 format!("the config has {key} = {have}; run with --replace to use {wanted}"),
             ),
             have => {
+                if let Origin::Web(checks) = self.options.origin
+                    && let Err(reason) = checks.setting(&setting)
+                {
+                    return (Verdict::Skipped, reason);
+                }
                 let result = self.commit(|doc| {
                     match table {
                         Some(name) => {
@@ -746,6 +807,20 @@ impl<'a> State<'a> {
                 }
             }
         }
+    }
+}
+
+/// Whether a plan against `settings` writes `dir` as the folder of the category `name`: when the
+/// settings have no such category, or have it with another folder and `replace` is set. A web
+/// session's import checks a category folder on the disk only then.
+pub fn writes_category_dir(settings: &Settings, name: &str, dir: &str, replace: bool) -> bool {
+    match settings
+        .categories
+        .iter()
+        .find(|have| have.name.eq_ignore_ascii_case(name))
+    {
+        None => true,
+        Some(have) => replace && have.dir != Path::new(dir),
     }
 }
 

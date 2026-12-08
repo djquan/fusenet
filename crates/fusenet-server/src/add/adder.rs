@@ -12,8 +12,8 @@ use super::grab::{Grabber, RetryPolicy};
 use super::intake::{Intake, IntakeError};
 use super::local;
 use super::name::{
-    Named, blank_url_keys, folder_of, grab_placeholder, name_job, password_list,
-    without_nzb_extension,
+    Named, blank_url_keys, folder_of, grab_placeholder, name_job, nameless, password_list,
+    without_nzb_extension, without_password,
 };
 use super::{Parses, Wake};
 use crate::domain::{
@@ -107,7 +107,7 @@ impl Adder {
         wanted: &Wanted,
     ) -> Result<NzoId, AddError> {
         let source = Source::Upload {
-            file_name: file_name.chars().take(256).collect(),
+            file_name: without_password(file_name).chars().take(256).collect(),
         };
         self.add_file(snap, upload, file_name, wanted, source).await
     }
@@ -122,7 +122,7 @@ impl Adder {
         file_name: &str,
     ) -> Result<NzoId, AddError> {
         let source = Source::Watched {
-            file_name: file_name.chars().take(256).collect(),
+            file_name: without_password(file_name).chars().take(256).collect(),
         };
         self.add_file(snap, path, file_name, &Wanted::default(), source)
             .await
@@ -172,7 +172,7 @@ impl Adder {
         let from = path.to_owned();
         let intake = self
             .parses
-            .run(move || Intake::from_file(&from))
+            .run(move || Intake::from_open(local::open_regular(&from).map_err(IntakeError::Read)?))
             .await
             .ok_or(StoreError::Closed)??;
         if JobId::from_nzb_bytes(&intake.bytes) != content {
@@ -202,7 +202,7 @@ impl Adder {
         let path = upload.to_owned();
         let intake = self
             .parses
-            .run(move || Intake::from_file(&path))
+            .run(move || Intake::from_open(local::open_regular(&path).map_err(IntakeError::Read)?))
             .await
             .ok_or_else(|| StoreError::Closed)??;
         self.add_named(snap, intake, file_name, wanted, source)
@@ -263,7 +263,7 @@ impl Adder {
                 .flatten(),
         )
         .unwrap_or_else(|| Named {
-            name: format!("job-{}", &content.to_string()[..12]),
+            name: nameless(content),
             password: None,
         });
         let chosen = choose(

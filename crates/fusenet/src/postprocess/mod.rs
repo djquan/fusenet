@@ -423,19 +423,25 @@ impl PostProcessor {
             par2_added = true;
         }
         if let (true, Par2State::Loaded(recovery)) = (par2_added, &mut self.par2) {
-            recovery.set = par2::build_set(&self.scans)?.ok_or_else(|| {
-                JobError::Internal("the recovery set vanished when a volume arrived".into())
-            })?;
+            let par2::Described::Set(set) = par2::build_set(&self.scans)? else {
+                return Err(JobError::Internal(
+                    "the recovery set vanished when a volume arrived".into(),
+                ));
+            };
+            recovery.set = set;
         }
         Ok(())
     }
 
     /// Finds the set the PAR2 files describe, matches the other files to it, renames the ones a
-    /// poster obfuscated, and verifies. When the PAR2 files describe no set, it asks for the
+    /// poster obfuscated, and verifies. When the PAR2 files describe no set yet, it asks for the
     /// smallest skipped volume to stand in for the index, until none is left.
     fn load(&mut self, observe: &Observe<'_>) -> Result<Option<PostOutcome>, JobError> {
-        let Some(set) = par2::build_set(&self.scans)? else {
-            if let Some(volume) = par2::take_smallest(&mut self.skipped) {
+        let described = par2::build_set(&self.scans)?;
+        let par2::Described::Set(set) = described else {
+            if matches!(described, par2::Described::Incomplete)
+                && let Some(volume) = par2::take_smallest(&mut self.skipped)
+            {
                 return Ok(Some(PostOutcome::NeedRecoveryVolumes {
                     volumes: vec![volume],
                     shortfall: 1,

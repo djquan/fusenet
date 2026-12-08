@@ -10,7 +10,7 @@ use fusenet::JobId;
 use fusenet_server::domain::dispatch::{Cleanup, Files, Gone, Shared, cleanup, inside};
 use fusenet_server::domain::{
     CategoryName, FailKind, Fetched, JobRow, NzoId, Outcome, Phase, Pp, Priority, QueueState,
-    Report, Source, Target, Timestamp,
+    Report, Source, Storage, Target, Timestamp,
 };
 
 fn at(secs: i64) -> Timestamp {
@@ -89,13 +89,17 @@ fn completed(n: u32) -> JobRow {
     })
 }
 
-fn failed(n: u32, storage: &str) -> JobRow {
+fn work(path: &str) -> Storage {
+    Storage::Work(path.into())
+}
+
+fn failed(n: u32, storage: Storage) -> JobRow {
     finished(n, |nzb| Outcome::Failed {
         nzb: Some(nzb),
         fetch_url: None,
         kind: FailKind::Incomplete,
         message: "missing".into(),
-        storage: Some(storage.into()),
+        storage: Some(storage),
         journal_untrusted: false,
         finished: at(10),
         report: None,
@@ -175,6 +179,11 @@ fn a_job_the_engine_finished_while_it_was_deleted_is_acknowledged_and_its_folder
     assert_eq!(
         clean(&row, Gone::Completed, ALONE, Files::Keep),
         acknowledged
+    );
+    assert_eq!(
+        clean(&row, Gone::Completed, ALONE, Files::Leftovers),
+        acknowledged,
+        "a delete that keeps published folders keeps the one the engine filled"
     );
     assert_eq!(
         clean(&row, Gone::Completed, ALONE, Files::Delete),
@@ -278,8 +287,30 @@ fn a_folder_in_a_categorys_full_path_goes_as_one_in_complete_dir_does_and_only_w
 }
 
 #[test]
+fn a_categorys_folder_or_one_that_holds_it_is_never_a_jobs_folder_to_remove() {
+    let roots = [
+        std::path::Path::new(COMPLETE),
+        std::path::Path::new("/data/complete/tv"),
+        std::path::Path::new("/data/complete/media/films"),
+    ];
+    for storage in ["/data/complete/tv", "/data/complete/media"] {
+        let row = finished(1, |nzb| Outcome::Completed {
+            nzb,
+            storage: storage.into(),
+            finished: at(10),
+            report: Report::default(),
+        });
+        assert_eq!(
+            cleanup(&row, Gone::History, ALONE, Files::Delete, &roots).folder,
+            None,
+            "{storage}"
+        );
+    }
+}
+
+#[test]
 fn deleting_a_failed_job_with_files_discards_its_work_dir_unless_another_job_has_the_nzb() {
-    let row = failed(1, "/data/incomplete/abc");
+    let row = failed(1, work("/data/incomplete/abc"));
     assert_eq!(
         clean(&row, Gone::History, ALONE, Files::Keep),
         Cleanup::default()
@@ -302,8 +333,8 @@ fn deleting_a_failed_job_with_files_discards_its_work_dir_unless_another_job_has
 }
 
 #[test]
-fn a_job_that_failed_in_its_server_step_also_loses_the_folder_it_had_published() {
-    let row = failed(1, "/data/complete/tv/Job.1");
+fn a_job_that_failed_in_its_server_step_loses_the_folder_it_had_published_only_with_files() {
+    let row = failed(1, Storage::Published(folder_of(1)));
     assert_eq!(
         clean(&row, Gone::History, ALONE, Files::Delete),
         Cleanup {
@@ -312,11 +343,35 @@ fn a_job_that_failed_in_its_server_step_also_loses_the_folder_it_had_published()
             ..Cleanup::default()
         }
     );
+    assert_eq!(
+        clean(&row, Gone::History, ALONE, Files::Leftovers),
+        Cleanup {
+            discard: Some(content(1)),
+            ..Cleanup::default()
+        },
+        "history keeping fewer jobs, and a delete that does not ask for the files, keep it"
+    );
+}
+
+#[test]
+fn a_failed_jobs_work_dir_is_never_a_folder_to_remove_even_inside_a_root() {
+    let row = failed(1, work("/data/incomplete/abc"));
+    let roots = [std::path::Path::new("/data")];
+    for files in [Files::Delete, Files::Leftovers] {
+        for content in [false, true] {
+            let shared = Shared { content, ..ALONE };
+            assert_eq!(
+                cleanup(&row, Gone::History, shared, files, &roots).folder,
+                None,
+                "{files:?}, shared NZB: {content}"
+            );
+        }
+    }
 }
 
 #[test]
 fn a_job_with_no_nzb_has_nothing_on_the_disk() {
-    let mut row = failed(1, "/data/incomplete/abc");
+    let mut row = failed(1, work("/data/incomplete/abc"));
     row.phase = Phase::Finished(Outcome::Failed {
         nzb: None,
         fetch_url: Some(fusenet_server::domain::FetchUrl::new(
@@ -344,8 +399,7 @@ fn history_keeping_fewer_jobs_leaves_a_completed_folder_and_clears_what_a_failed
         Cleanup::default(),
         "a finished folder is the user's, alone or not"
     );
-    let work = "/data/incomplete/abc";
-    let lost = failed(2, work);
+    let lost = failed(2, work("/data/incomplete/abc"));
     assert_eq!(
         clean(&lost, Gone::History, ALONE, Files::Leftovers),
         Cleanup {

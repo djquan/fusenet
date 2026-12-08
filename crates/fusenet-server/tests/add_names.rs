@@ -7,7 +7,7 @@
 use fusenet::{JobId, MAX_FOLDER_BYTES, folder_name};
 use fusenet_server::add::name::{
     Named, blank_url_keys, disposition_filename, folder_of, grab_placeholder, name_in_url,
-    name_job, scan_password, without_nzb_extension,
+    name_job, scan_password, without_nzb_extension, without_password,
 };
 
 fn scanned(name: &str) -> (String, Option<String>) {
@@ -108,6 +108,20 @@ mod extension {
             ("é.nzb", "é"),
         ] {
             assert_eq!(without_nzb_extension(name), stem, "{name}");
+        }
+    }
+
+    #[test]
+    fn a_file_name_loses_the_password_its_name_carries_and_keeps_its_extension() {
+        for (name, shown) in [
+            ("Show{{pw}}.nzb", "Show.nzb"),
+            ("Show.S01E01 {{pw}}.NZB.gz", "Show.S01E01.NZB.gz"),
+            ("Show password=pw.nzb", "Show.nzb"),
+            ("Show.nzb", "Show.nzb"),
+            ("{{pw}}.nzb", "{{pw}}.nzb"),
+            ("Show{{pw}}", "Show"),
+        ] {
+            assert_eq!(without_password(name), shown, "{name}");
         }
     }
 }

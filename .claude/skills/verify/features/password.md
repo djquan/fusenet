@@ -1,6 +1,6 @@
 # Archive passwords
 
-An encrypted RAR5 set needs its password. `fusenet download` tries the passwords it has in this order: `--password`, then the NZB's `password` meta tags, then the `{{password}}` in the NZB's file name. A job that has none exits 5 with `password_required`; one whose passwords all fail exits 5 with `wrong_password`. Both keep the downloaded files in the work directory, so the next run with the right password resumes instead of downloading again. This is the plan's definition of done item 5.
+An encrypted RAR5 set needs its password. `fusenet download` tries the passwords it has in this order: `--password`, then the NZB's `password` meta tags (the first eight), then the `{{password}}` in the NZB's file name. A job that has none exits 5 with `password_required`; one whose passwords all fail exits 5 with `wrong_password`. Both keep the downloaded files in the work directory, so the next run with the right password resumes instead of downloading again. This is the plan's definition of done item 5.
 
 ## Sub-features
 

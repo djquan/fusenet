@@ -75,6 +75,7 @@ impl Page {
 struct State {
     pages: Mutex<HashMap<String, Page>>,
     requests: Mutex<Vec<String>>,
+    heads: Mutex<Vec<String>>,
     connections: AtomicUsize,
 }
 
@@ -122,6 +123,11 @@ impl Origin {
     pub fn requests(&self) -> Vec<String> {
         self.state.requests.lock().unwrap().clone()
     }
+
+    /// The heads of the requests read so far, the request line and every header.
+    pub fn heads(&self) -> Vec<String> {
+        self.state.heads.lock().unwrap().clone()
+    }
 }
 
 async fn serve(mut stream: TcpStream, state: Arc<State>) {
@@ -134,6 +140,7 @@ async fn serve(mut stream: TcpStream, state: Arc<State>) {
         }
     }
     let text = String::from_utf8_lossy(&head).into_owned();
+    state.heads.lock().unwrap().push(text.clone());
     let line = text.lines().next().unwrap_or_default().to_owned();
     let target = line.split(' ').nth(1).unwrap_or("/");
     let path = target.split('?').next().unwrap_or("/").to_owned();

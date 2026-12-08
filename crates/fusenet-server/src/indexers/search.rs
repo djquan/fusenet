@@ -183,16 +183,26 @@ impl Indexers {
                 Err(failure)
             }
             Ok(feed) => {
-                let in_document = feed.items_in_document();
+                let size = page_size(&shaped, &caps.caps);
+                let in_document = feed.items_in_document().min(size);
                 let Feed {
-                    items, api_limits, ..
+                    mut items,
+                    api_limits,
+                    ..
                 } = feed;
+                items.truncate(size);
                 self.settle(view, Outcome::Good, api_limits.as_ref()).await;
                 let prepared = scrub::prepare(items, view.key.unwrap_or(""));
                 let ids = self
                     .inner
                     .store
-                    .record_search(event(true, None), prepared.iter().map(release_of).collect())
+                    .record_search(
+                        event(true, None),
+                        prepared
+                            .iter()
+                            .map(|prepared| release_of(prepared, view.cfg.url.as_str()))
+                            .collect(),
+                    )
                     .await
                     .map_err(|error| {
                         tracing::warn!(%error, "could not keep the releases of a search");
@@ -249,7 +259,26 @@ impl Indexers {
     }
 }
 
-fn release_of(prepared: &Prepared) -> NewRelease {
+/// How many releases a page of `request` holds: what it asked for, or the served default, within
+/// the served max. An indexer that sends more is cut to it, and the next page starts after what
+/// was kept.
+fn page_size(request: &Request, caps: &fusenet_newznab::Caps) -> usize {
+    let limits = served_limits(caps.limits);
+    let size = request.limit.unwrap_or(limits.default).clamp(1, limits.max);
+    usize::try_from(size).unwrap_or(usize::MAX)
+}
+
+/// The limits the feed serves and keeps to: the indexer's, within HP16's page of 100, and a
+/// default no larger than the max.
+fn served_limits(upstream: fusenet_newznab::Limits) -> fusenet_newznab::Limits {
+    let max = upstream.max.clamp(1, super::aggregate::PAGE);
+    fusenet_newznab::Limits {
+        max,
+        default: upstream.default.clamp(1, max),
+    }
+}
+
+fn release_of(prepared: &Prepared, indexer_url: &str) -> NewRelease {
     NewRelease {
         guid: prepared.item.guid.clone(),
         title: prepared.item.title.clone(),
@@ -258,13 +287,16 @@ fn release_of(prepared: &Prepared) -> NewRelease {
         category: prepared.item.categories.first().copied(),
         upstream_url: prepared.upstream_url.clone(),
         info_url: prepared.info_url.clone(),
+        indexer_url: indexer_url.to_owned(),
     }
 }
 
-/// The caps as fusenet serves them: the indexer's, under fusenet's name.
+/// The caps as fusenet serves them: the indexer's, under fusenet's name, with the limits of the
+/// pages fusenet serves.
 fn caps_as_served(caps: &fusenet_newznab::Caps) -> fusenet_newznab::Caps {
     let mut served = caps.clone();
     served.server_title = Some("fusenet".to_owned());
+    served.limits = served_limits(caps.limits);
     served.problems.clear();
     served
 }
@@ -272,6 +304,38 @@ fn caps_as_served(caps: &fusenet_newznab::Caps) -> fusenet_newznab::Caps {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// What the served caps tell a client is what a page holds: a page of `limits max` when it
+    /// asks for that many, and of `limits default` when it asks for none.
+    #[test]
+    fn the_served_limits_are_the_pages_a_client_gets() {
+        for (max, default) in [
+            (500, 250),
+            (500, 50),
+            (100, 100),
+            (50, 75),
+            (40, 20),
+            (0, 0),
+        ] {
+            let caps = fusenet_newznab::Caps {
+                limits: fusenet_newznab::Limits { max, default },
+                ..fusenet_newznab::Caps::default()
+            };
+            let served = caps_as_served(&caps).limits;
+            let mut request = Request::new(Function::Search);
+            assert_eq!(
+                page_size(&request, &caps),
+                served.default as usize,
+                "upstream {max}/{default}, served {served:?}"
+            );
+            request.limit = Some(served.max);
+            assert_eq!(
+                page_size(&request, &caps),
+                served.max as usize,
+                "upstream {max}/{default}, served {served:?}"
+            );
+        }
+    }
 
     /// The caches are bounded in bytes of memory (HP16), so what a release counts covers the heap
     /// it holds: the item itself, the buffer of each string, and the attribute pairs.

@@ -26,6 +26,7 @@ use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
 use crate::http::ui::{Chrome, Visit, fmt};
+use crate::masked::{Address, Kept, Stored};
 use crate::server_status::{self, Checked, Probe, Problem, Target as Asked};
 use askama::Template;
 
@@ -436,8 +437,7 @@ fn card(
         Field::text(&prefix, "username", "User name", &values.username),
         password,
         Field::number(&prefix, "connections", "Connections", &values.connections),
-        Field::number(&prefix, "priority", "Priority", &values.priority)
-            .hint("0 is asked first. A higher number only fills what lower ones lack."),
+        Field::number(&prefix, "priority", "Priority", &values.priority).hint("0 is asked first."),
         Field::text(&prefix, "name", "Name", &values.name),
     ]
     .into_iter()
@@ -672,7 +672,10 @@ async fn save(
 ) -> Response<Body> {
     let values = Values::from_form(fields);
     let was = field(fields, "was").to_owned();
-    let change = match check(&values, had_password(visit, target)) {
+    let change = match check(&values, had_password(visit, target)).and_then(|change| {
+        kept_here(visit, target, &was, &change)?;
+        Ok(change)
+    }) {
         Ok(change) => change,
         Err(errors) => {
             return view(
@@ -857,7 +860,9 @@ async fn enable(
 }
 
 /// Connects to the server the form describes and logs in, as a job's connections do, and says
-/// what happened. A password the form leaves as the mask is the stored one.
+/// what happened. A password the form leaves as the mask is the stored one, at the address it was
+/// stored for; at another nothing is connected to, and the page asks for the password as a save
+/// does.
 async fn test(
     visit: &Visit,
     chrome: &Chrome,
@@ -865,23 +870,27 @@ async fn test(
     fields: &[(String, String)],
 ) -> Response<Body> {
     let values = Values::from_form(fields);
-    let stored = match target {
-        Target::Index(i) => visit
-            .snap
-            .server_passwords
-            .get(i)
-            .and_then(Option::as_ref)
-            .map(|secret| secret.expose().to_owned()),
-        Target::New => None,
-    };
-    let found = match check(&values, had_password(visit, target)) {
-        Err(errors) => Probe::Failed(Problem {
-            text: format!("Fix the form first. {}", errors.all_messages().join(" ")),
+    let ready = check(&values, had_password(visit, target))
+        .map_err(|errors| format!("Fix the form first. {}", errors.all_messages().join(" ")))
+        .and_then(|change| {
+            let kept = match target {
+                Target::Index(i) => visit.snap.kept(Stored::Server(i), &sent_to(&change)),
+                Target::New => Kept::Here(None),
+            };
+            if change.password == PasswordChange::Keep {
+                kept.saved("password")?;
+            }
+            let stored = kept.secret().map(|secret| secret.expose().to_owned());
+            Ok((change, stored))
+        });
+    let found = match ready {
+        Err(text) => Probe::Failed(Problem {
+            text,
             next: String::new(),
             detail: String::new(),
             login: false,
         }),
-        Ok(change) => {
+        Ok((change, stored)) => {
             let (asked, found) = probe(&change, stored).await;
             if let Target::Index(index) = target {
                 visit
@@ -909,8 +918,38 @@ async fn test(
     .await
 }
 
+fn port(change: &Change) -> u16 {
+    change.port.unwrap_or(if change.tls { 563 } else { 119 })
+}
+
+fn sent_to(change: &Change) -> Address {
+    Address::new(change.tls, &change.host, port(change))
+}
+
+/// Refuses a save that keeps the stored password for an address it was not stored for. A page
+/// made for another server is left to the writer, which says it is out of date.
+fn kept_here(visit: &Visit, target: Target, was: &str, change: &Change) -> Result<(), Errors> {
+    let Target::Index(i) = target else {
+        return Ok(());
+    };
+    if change.password != PasswordChange::Keep
+        || current(&visit.snap.settings.servers, i, was).is_err()
+    {
+        return Ok(());
+    }
+    visit
+        .snap
+        .kept(Stored::Server(i), &sent_to(change))
+        .saved("password")
+        .map_err(|text| {
+            let mut errors = Errors::default();
+            errors.field("password", text);
+            errors
+        })
+}
+
 async fn probe(change: &Change, stored: Option<String>) -> (Asked, Probe) {
-    let port = change.port.unwrap_or(if change.tls { 563 } else { 119 });
+    let port = port(change);
     let password = match &change.password {
         PasswordChange::Keep => stored,
         PasswordChange::Clear => None,

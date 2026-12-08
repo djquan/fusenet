@@ -220,16 +220,40 @@ impl HttpUrl {
     }
 }
 
+/// `text` as a refusal may quote it: without a user part, which may hold a password, and without
+/// a query or a fragment, which may hold a key.
+///
+/// A password may hold `/`, `?` or `#`, and a path or a query may hold `@`, so the user part is
+/// taken to run to the last `@` and the query from the first `?` or `#`. What lies between is
+/// quoted; where the two overlap, nothing after the scheme is. A scheme is RFC 3986's, at the
+/// start of the text; any other `://` is part of the rest.
+fn without_secrets(text: &str) -> String {
+    let is_scheme = |name: &str| {
+        name.starts_with(|c: char| c.is_ascii_alphabetic())
+            && name
+                .chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'))
+    };
+    let (scheme, rest) = match text.find("://") {
+        Some(at) if is_scheme(&text[..at]) => text.split_at(at + "://".len()),
+        _ => ("", text),
+    };
+    let start = rest.rfind('@').map_or(0, |at| at + 1);
+    let end = rest.find(['?', '#']).unwrap_or(rest.len());
+    format!("{scheme}{}", rest.get(start..end).unwrap_or_default())
+}
+
 impl FromStr for HttpUrl {
     type Err = ValueError;
 
     fn from_str(text: &str) -> Result<Self, ValueError> {
+        let text = text.trim();
+        let shown = without_secrets(text);
         let bad = || {
             ValueError::new(format!(
-                "`{text}` is not an http or https URL like http://sonarr:8989"
+                "`{shown}` is not an http or https URL like http://sonarr:8989"
             ))
         };
-        let text = text.trim();
         if text.chars().any(|c| c.is_control() || c.is_whitespace()) {
             return Err(bad());
         }
@@ -243,13 +267,13 @@ impl FromStr for HttpUrl {
         };
         if rest.contains(['?', '#']) {
             return Err(ValueError::new(format!(
-                "`{text}` has a query or a fragment; give the address without one"
+                "`{shown}` has a query or a fragment; give the address without one"
             )));
         }
         let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
         if authority.contains('@') {
             return Err(ValueError::new(format!(
-                "`{text}` holds a user name or password; put the key in the key setting instead"
+                "`{shown}` holds a user name or password; put the key in the key setting instead"
             )));
         }
         let (host, port) = if let Some(bracketed) = authority.strip_prefix('[') {
@@ -584,6 +608,52 @@ mod tests {
         assert!(error.contains("user name or password"), "{error}");
         let error = "https://x?k=1".parse::<HttpUrl>().unwrap_err().to_string();
         assert!(error.contains("query"), "{error}");
+    }
+
+    #[test]
+    fn a_refused_url_is_never_quoted_with_its_user_part_or_query() {
+        for bad in [
+            "https://u:leakme@x",
+            "https://leakme@x/api",
+            "https://x/api?apikey=leakme",
+            "https://x/api#leakme",
+            "https://u:leakme@x/api?apikey=leakme",
+            "ftp://u:leakme@x",
+            "ftp://x/?apikey=leakme",
+            "http://u:leakme@x y",
+            "http://x y/?apikey=leakme",
+            "http://u:leakme@[::1",
+            "u:leakme@x:8989",
+            "x:8989/?apikey=leakme",
+            "https://u:leakme#x@indexer.example",
+            "https://u:leakme?x@indexer.example",
+            "https://u:pa/leakme@indexer.example",
+            "https://leakme#x@indexer.example/api?apikey=leakme",
+            "https://x/api?a@b&apikey=leakme",
+            "https://x/api#a@b&leakme",
+            "https://x/a@b?apikey=leakme",
+            "admin:leakme@http://sonarr:8989",
+            "sonarr:8989/?apikey=leakme&r=http://x",
+            "u:leakme://x@sonarr:8989",
+        ] {
+            let error = bad.parse::<HttpUrl>().unwrap_err().to_string();
+            assert!(!error.contains("leakme"), "{bad:?}: {error}");
+        }
+        let error = "https://u:leakme@indexer.example/api"
+            .parse::<HttpUrl>()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("`https://indexer.example/api`"), "{error}");
+        let error = "https://indexer.example/api?apikey=leakme"
+            .parse::<HttpUrl>()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("`https://indexer.example/api`"), "{error}");
+        let error = "https://u:pa/ss@indexer.example/api"
+            .parse::<HttpUrl>()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("`https://indexer.example/api`"), "{error}");
     }
 
     #[test]

@@ -9,6 +9,8 @@ use crate::common;
 use std::fs;
 use std::os::unix::fs::{PermissionsExt, symlink};
 use std::path::Path;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 
 use common::TempDir;
 use fusenet_config::FileMode;
@@ -122,4 +124,156 @@ fn a_file_given_for_the_folder_is_changed_as_a_file() {
     write(&file, 0o600);
     assert_eq!(apply(&file, mode("0775")), Refused::default());
     assert_eq!(bits(&file), 0o664);
+}
+
+/// Swaps names between real things and links to the outside, with real renames, until it is
+/// dropped.
+struct Swapper {
+    stop: Arc<AtomicBool>,
+    swaps: Arc<AtomicU64>,
+    thread: Option<std::thread::JoinHandle<()>>,
+}
+
+impl Swapper {
+    fn start(mut step: impl FnMut() + Send + 'static) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let swaps = Arc::new(AtomicU64::new(0));
+        let thread = {
+            let (stop, swaps) = (Arc::clone(&stop), Arc::clone(&swaps));
+            std::thread::spawn(move || {
+                while !stop.load(Ordering::Relaxed) {
+                    step();
+                    swaps.fetch_add(1, Ordering::Relaxed);
+                }
+            })
+        };
+        Self {
+            stop,
+            swaps,
+            thread: Some(thread),
+        }
+    }
+}
+
+impl Drop for Swapper {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Relaxed);
+        if let Some(thread) = self.thread.take() {
+            let _ = thread.join();
+        }
+    }
+}
+
+/// Another user who can write the job's folder once it is 0777 swaps its files and a folder for
+/// links to a secret file and a secret folder while the walk runs. Whatever lands between the
+/// walk's look at an entry and what it does to it, the secrets keep their modes.
+#[test]
+fn entries_swapped_for_links_during_the_walk_never_pass_the_mode_to_what_the_links_name() {
+    const FILES: usize = 200;
+    const RUNS: u64 = 200;
+    const SWAPS: u64 = 20_000;
+    let dir = TempDir::new("permissions-race");
+    let folder = dir.path().join("Job.1");
+    let staging = dir.path().join("staging");
+    let outside = dir.path().join("outside");
+    write(&outside.join("secret.toml"), 0o600);
+    fs::set_permissions(&outside, fs::Permissions::from_mode(0o700)).unwrap();
+    for i in 0..FILES {
+        write(&folder.join(format!("f{i}")), 0o600);
+    }
+    write(&folder.join("d/inner"), 0o600);
+    fs::create_dir_all(&staging).unwrap();
+
+    let swapper = {
+        let (folder, staging, outside) = (folder.clone(), staging.clone(), outside.clone());
+        let mut next = 0usize;
+        Swapper::start(move || {
+            let name = folder.join(format!("f{}", next % FILES));
+            let (link, file) = (staging.join("link"), staging.join("file"));
+            let _ = symlink(outside.join("secret.toml"), &link);
+            let _ = fs::rename(&link, &name);
+            let _ = fs::write(&file, b"x");
+            let _ = fs::rename(&file, &name);
+            if next.is_multiple_of(16) {
+                let (real, parked) = (folder.join("d"), staging.join("d"));
+                if fs::rename(&real, &parked).is_ok() {
+                    let _ = symlink(&outside, &real);
+                    let _ = fs::remove_file(&real);
+                    let _ = fs::rename(&parked, &real);
+                }
+            }
+            next += 1;
+        })
+    };
+    let mut runs = 0u64;
+    while runs < RUNS || swapper.swaps.load(Ordering::Relaxed) < SWAPS {
+        let _ = apply(&folder, mode("0777"));
+        runs += 1;
+        let modes = format!(
+            "{:o} {:o}",
+            bits(&outside),
+            bits(&outside.join("secret.toml"))
+        );
+        assert_eq!(modes, "700 600", "the walk followed a link on run {runs}");
+    }
+}
+
+const CHILD_ENV: &str = "FUSENET_TEST_PERMISSIONS_CHILD";
+const DEEP: usize = 300;
+
+/// A folder `DEEP` levels deep where every level holds two folders and the one its listing gives
+/// last goes on: the walk takes the last first, so a walk that kept a folder open while any of
+/// its entries waited would keep one open on every level.
+fn comb(root: &Path) -> std::path::PathBuf {
+    let folder = root.join("Job.1");
+    let mut level = folder.clone();
+    for _ in 0..DEEP {
+        fs::create_dir_all(level.join("a")).unwrap();
+        fs::create_dir(level.join("b")).unwrap();
+        let last = fs::read_dir(&level)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .last()
+            .unwrap();
+        level = level.join(last);
+    }
+    folder
+}
+
+/// The walk holds a bounded number of descriptors however deep the tree, so a job unpacked from a
+/// crafted archive cannot use up the process's own. Its child runs with 64 at most.
+#[test]
+fn a_deep_tree_gets_every_mode_with_few_descriptors_to_spare() {
+    let mut command = std::process::Command::new("prlimit");
+    command
+        .arg("--nofile=64")
+        .args(common::child_invocation(
+            "post_permissions::child_walks_a_deep_tree",
+        ))
+        .env(CHILD_ENV, "1");
+    let run = command.output().unwrap();
+    let out = String::from_utf8_lossy(&run.stdout);
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{out}\n{err}");
+    assert!(out.contains("1 passed"), "the child ran no test: {out}");
+}
+
+#[test]
+fn child_walks_a_deep_tree() {
+    if std::env::var_os(CHILD_ENV).is_none() {
+        return;
+    }
+    let dir = TempDir::new("permissions-deep");
+    let folder = comb(dir.path());
+    assert_eq!(apply(&folder, mode("0705")), Refused::default());
+    let mut folders = vec![folder];
+    let mut seen = 0;
+    while let Some(next) = folders.pop() {
+        assert_eq!(bits(&next), 0o705, "{}", next.display());
+        seen += 1;
+        for entry in fs::read_dir(&next).unwrap() {
+            folders.push(entry.unwrap().path());
+        }
+    }
+    assert_eq!(seen, 2 * DEEP + 1);
 }

@@ -15,6 +15,10 @@ use crate::live::Board;
 use crate::settings::EngineSlot;
 use crate::store::{MetaKey, Removal, Removed, Store, StoreError};
 
+/// How long [`Dispatcher::stop`] waits for the dispatcher's task to take the stop, as the stop of
+/// `fusenet serve` waits for the engine and the followers no longer than their own deadlines.
+const STOP_DEADLINE: Duration = Duration::from_secs(2);
+
 /// The settings the dispatcher reads each time it needs one, because the file can change while
 /// the server runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -22,9 +26,10 @@ pub struct DownloadRules {
     /// `[downloads] complete_dir`: a folder is deleted only from inside it or from inside one of
     /// `category_dirs`.
     pub complete_dir: PathBuf,
-    /// The `dir` of each `[[category]]` that is a full path, which only a session or the file
-    /// can say. A job added to such a category is published there, so its folder is the
-    /// server's to delete as one in `complete_dir` is.
+    /// The folder of each `[[category]]`, below `complete_dir` or a full path, which only a
+    /// session or the file can say. A job added to a category is published there, so its folder
+    /// is the server's to delete as one in `complete_dir` is; the category's folder itself, and
+    /// any that holds it, never is.
     pub category_dirs: Vec<PathBuf>,
     /// `[downloads] permissions`, for the folder of a finished job and everything in it.
     pub permissions: Option<FileMode>,
@@ -197,6 +202,10 @@ impl Dispatcher {
             disks_looked_at: None,
             queue_read: None,
             retained: None,
+            removals: super::Owing::new(|taken: Vec<Vec<Removed>>| {
+                taken.into_iter().flatten().collect()
+            }),
+            cancels: super::Owing::new(|said| said),
             stopped: stopped_tx,
             broadcaster,
         };
@@ -306,8 +315,9 @@ impl Dispatcher {
     }
 
     /// History delete: deletes or archives finished jobs, and with [`Files::Delete`] removes the
-    /// folder of a completed one (when it is inside `complete_dir` and no other row names it) or
-    /// the work directory of a failed one (unless another job has the same NZB). A job still in
+    /// folder a job published to, completed or failed in its server step (when it is inside
+    /// `complete_dir` and no other row names it), and the engine discards the work directory of
+    /// a failed one (unless another job has the same NZB). A job still in
     /// its server step is waited for first; one the engine is verifying, repairing or unpacking is
     /// cancelled.
     pub async fn delete_history(
@@ -327,7 +337,7 @@ impl Dispatcher {
 
     /// `mark_as_completed`: each failed job that history lists leaves the list as an archived
     /// row, and its work directory is discarded as a history delete with files discards it (not
-    /// while another job has the same NZB). A job that is not failed, or has left the list
+    /// while another job has the same NZB). A folder its server step published to stays. A job that is not failed, or has left the list
     /// already, is not touched. Gives back the rows it archived.
     pub async fn mark_completed(&self, ids: Vec<NzoId>) -> Result<Vec<Removed>, DispatchError> {
         self.ask(|reply| Command::MarkCompleted { ids, reply })
@@ -342,17 +352,23 @@ impl Dispatcher {
 
     /// Stops dispatching: nothing more is submitted, held or released. What the engine runs goes
     /// on until it ends, and a job that ends `Interrupted` stays `active` for the next start. Call
-    /// it before `Engine::shutdown`, and [`stopped`](Self::stopped) after.
+    /// it before `Engine::shutdown`, and [`stopped`](Self::stopped) after. A task that has not
+    /// taken the stop within two seconds is left to take it when it can, and this returns.
     pub async fn stop(&self) {
-        let (reply, answer) = oneshot::channel();
-        if self
-            .shared
-            .commands
-            .send(Command::Stop { reply })
-            .await
-            .is_ok()
-        {
-            let _ = answer.await;
+        let stop = async {
+            let (reply, answer) = oneshot::channel();
+            if self
+                .shared
+                .commands
+                .send(Command::Stop { reply })
+                .await
+                .is_ok()
+            {
+                let _ = answer.await;
+            }
+        };
+        if tokio::time::timeout(STOP_DEADLINE, stop).await.is_err() {
+            tracing::warn!("the dispatcher did not take the stop in time");
         }
     }
 

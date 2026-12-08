@@ -3,7 +3,7 @@
 //! that is not active cannot be written down.
 
 use std::fmt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 
 use fusenet::JobId;
 use serde::{Deserialize, Serialize};
@@ -341,8 +341,8 @@ pub enum Outcome {
         kind: FailKind,
         /// What history shows as the fail message.
         message: String,
-        /// Where the files are: the engine's work directory. `None` for a failed fetch.
-        storage: Option<PathBuf>,
+        /// Where the files are. `None` for a failed fetch, and for a job that never ran.
+        storage: Option<Storage>,
         /// Set by the power-loss rule: the engine's journal may trust data pages that never
         /// reached the disk, so a retry discards the work directory first.
         journal_untrusted: bool,
@@ -351,6 +351,26 @@ pub enum Outcome {
         /// How it went, if the job ran.
         report: Option<Report>,
     },
+}
+
+/// Where a failed job's files are, which says who may delete them.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Storage {
+    /// The engine's work directory for the job's NZB. Only the engine's discard removes it, and
+    /// not while another job has the same NZB.
+    Work(PathBuf),
+    /// The folder the job's server step published to before it failed: the user's, as a
+    /// completed job's folder is.
+    Published(PathBuf),
+}
+
+impl Storage {
+    /// The folder.
+    pub fn path(&self) -> &Path {
+        match self {
+            Self::Work(path) | Self::Published(path) => path,
+        }
+    }
 }
 
 /// What the live snapshot says about an active job. Never stored, so none outlives a restart.

@@ -62,7 +62,8 @@ impl Archives {
     }
 }
 
-/// Finds the archives among the job's files by reading their first bytes, never their names.
+/// Finds the archives among the job's files by their first bytes, and by their names only where
+/// [`Signature`] says a name decides.
 ///
 /// # Errors
 ///
@@ -176,6 +177,9 @@ fn rar_error(error: RarError, archive: &str, path: &Path, entries: &[Entry]) -> 
         RarError::NoSuchEntry { index } => {
             JobError::Internal(format!("{archive} has no entry {index}"))
         }
+        RarError::ChainOutgrown { entry } => JobError::Internal(format!(
+            "{archive} was extracted at entry {entry} before it was listed whole"
+        )),
         RarError::Io(source) => JobError::from_io(path, source),
     }
 }
@@ -185,17 +189,26 @@ fn rar_error(error: RarError, archive: &str, path: &Path, entries: &[Entry]) -> 
 /// refused.
 #[derive(Debug, Default, Clone)]
 pub(super) struct Claims {
-    files: HashSet<String>,
-    dirs: HashSet<String>,
+    /// Each directory handed out, by its parent and its name in lower case, so a path costs
+    /// what its names do however deep it is. The staging directory is [`ROOT`].
+    dirs: HashMap<(Dir, String), Dir>,
+    /// Each file handed out, by its directory and its name in lower case.
+    files: HashSet<(Dir, String)>,
     /// For each path asked for, the number to try first when it is asked for again. Every lower
     /// one was taken when it was counted, and nothing is ever given back.
-    next: HashMap<String, u32>,
+    next: HashMap<(Dir, String), u32>,
 }
 
-/// The directories a path runs through, as the keys [`Claims`] keeps them under.
+/// A directory of [`Claims`]: [`ROOT`], or one more than the directories made before it.
+type Dir = usize;
+
+const ROOT: Dir = 0;
+
+/// The directories a path runs through: the deepest one that exists, and the names of the ones
+/// below it that do not yet, in lower case.
 struct Parents {
-    keys: Vec<String>,
-    prefix: String,
+    deepest: Dir,
+    missing: Vec<String>,
 }
 
 impl Claims {
@@ -212,41 +225,48 @@ impl Claims {
 
     /// A name that results will have, to keep unpacked files off it.
     fn reserve(&mut self, name: &str) {
-        self.files.insert(name.to_lowercase());
+        self.files.insert((ROOT, name.to_lowercase()));
     }
 
-    /// The directories above `parts`' last name, or `None` when one of them is a file.
+    /// The directories above a path's last name, or `None` when one of them is a file.
     fn parents(&self, parents: &[&str]) -> Option<Parents> {
-        let mut prefix = String::new();
-        let mut keys = Vec::with_capacity(parents.len());
+        let mut deepest = ROOT;
+        let mut missing = Vec::new();
         for part in parents {
-            if !prefix.is_empty() {
-                prefix.push('/');
-            }
-            prefix.push_str(&part.to_lowercase());
-            if self.files.contains(&prefix) {
+            let key = (deepest, part.to_lowercase());
+            if !missing.is_empty() {
+                missing.push(key.1);
+            } else if self.files.contains(&key) {
                 return None;
+            } else if let Some(&dir) = self.dirs.get(&key) {
+                deepest = dir;
+            } else {
+                missing.push(key.1);
             }
-            keys.push(prefix.clone());
         }
-        Some(Parents { keys, prefix })
+        Some(Parents { deepest, missing })
     }
 
-    fn key(parents: &Parents, name: &str) -> String {
-        if parents.prefix.is_empty() {
-            name.to_lowercase()
-        } else {
-            format!("{}/{}", parents.prefix, name.to_lowercase())
+    /// Whether a file or a directory has `name` in the directory `parents` lead to.
+    fn taken(&self, parents: &Parents, name: &str) -> bool {
+        if !parents.missing.is_empty() {
+            return false;
         }
+        let key = (parents.deepest, name.to_lowercase());
+        self.files.contains(&key) || self.dirs.contains_key(&key)
     }
 
-    fn taken(&self, key: &str) -> bool {
-        self.files.contains(key) || self.dirs.contains(key)
-    }
-
-    fn take(&mut self, parents: Parents, key: String) {
-        self.dirs.extend(parents.keys);
-        self.files.insert(key);
+    /// Makes the directories `parents` lack and gives `name` in the last of them to a file.
+    /// Returns that directory.
+    fn take(&mut self, parents: Parents, name: &str) -> Dir {
+        let mut dir = parents.deepest;
+        for part in parents.missing {
+            let made = self.dirs.len() + 1;
+            self.dirs.insert((dir, part), made);
+            dir = made;
+        }
+        self.files.insert((dir, name.to_lowercase()));
+        dir
     }
 
     /// The path under the staging directory for `entry`. The comparison ignores case, as a
@@ -257,24 +277,39 @@ impl Claims {
             return Err(entry.to_string());
         };
         let parents = self.parents(above).ok_or_else(|| entry.to_string())?;
-        let asked = Self::key(&parents, last);
-        let mut number = self.next.get(&asked).copied().unwrap_or(0);
+        let asked = last.to_lowercase();
+        let mut number = if parents.missing.is_empty() {
+            let key = (parents.deepest, asked.clone());
+            self.next.get(&key).copied().unwrap_or(0)
+        } else {
+            0
+        };
         loop {
             let name = match number {
                 0 => (*last).to_owned(),
                 _ => numbered(last, number),
             };
             number += 1;
-            let key = Self::key(&parents, &name);
-            if !self.taken(&key) {
-                self.next.insert(asked, number);
-                self.take(parents, key);
+            if !self.taken(&parents, &name) {
+                let dir = self.take(parents, &name);
+                self.next.insert((dir, asked), number);
                 return Ok(above
                     .iter()
                     .fold(PathBuf::new(), |path, part| path.join(part))
                     .join(name));
             }
         }
+    }
+
+    /// The bytes of the names the claims keep.
+    #[cfg(test)]
+    fn held_bytes(&self) -> usize {
+        self.files
+            .iter()
+            .chain(self.dirs.keys())
+            .chain(self.next.keys())
+            .map(|(_, name)| name.len())
+            .sum()
     }
 
     /// Gives `relative`, a path that an unpacking made under another directory, to the file that
@@ -292,11 +327,10 @@ impl Claims {
         let Some(parents) = self.parents(&above) else {
             return false;
         };
-        let key = Self::key(&parents, last);
-        if self.taken(&key) {
+        if self.taken(&parents, last) {
             return false;
         }
-        self.take(parents, key);
+        self.take(parents, last);
         true
     }
 }
@@ -495,6 +529,20 @@ impl Unpack<'_> {
             .map_err(|error| rar_error(error, &set.name, first, &[]))
     }
 
+    /// Refuses to unpack `total` bytes when the staging directory's filesystem does not have them
+    /// free. Each entry writes at most what it declares, so `total` is all the run can write.
+    /// What other jobs are promised is not set against it: the job downloading beside this one
+    /// holds on its own full disk and goes on once this one has published. A filesystem whose
+    /// free space is unknown is not refused.
+    fn check_room(&self, total: u64) -> Result<(), JobError> {
+        match fs4::available_space(self.staging) {
+            Ok(free) if free < total => Err(JobError::DiskFull {
+                path: self.staging.to_owned(),
+            }),
+            _ => Ok(()),
+        }
+    }
+
     /// Lists every set before it writes a file, so that a set that cannot be unpacked fails the
     /// run first, and closes each set again before it opens the next.
     fn unpack_all(&self, made: &AtomicU64) -> Result<Unpacked, JobError> {
@@ -518,6 +566,7 @@ impl Unpack<'_> {
             }
             ordered.push((paths, labels));
         }
+        self.check_room(total)?;
 
         let meter = Meter::new(self.observe, total);
         let written = |bytes| {
@@ -651,6 +700,22 @@ mod tests {
         let mut claims = Claims::default();
         claims.reserve("movie.mkv");
         assert!(claims.claim(&path("movie.mkv/part")).is_err());
+    }
+
+    #[test]
+    fn claims_keep_memory_linear_in_the_bytes_of_the_paths_they_were_given() {
+        let mut claims = Claims::default();
+        let mut given = 0;
+        for i in 0..64 {
+            let name = format!("e{i}/{}f", "a/".repeat(200));
+            given += name.len();
+            claims.claim(&path(&name)).unwrap();
+        }
+        let held = claims.held_bytes();
+        assert!(
+            held <= given,
+            "{held} bytes held for {given} bytes of paths"
+        );
     }
 
     #[test]

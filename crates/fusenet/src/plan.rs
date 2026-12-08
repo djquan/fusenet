@@ -29,9 +29,9 @@ pub(crate) struct FilePlan {
 }
 
 impl FilePlan {
-    /// Whether the file's segments can be told apart without a `=ypart` line.
-    pub(crate) fn is_multi_segment(&self) -> bool {
-        self.segments.saturating_add(self.gaps) > 1
+    /// The articles the NZB says the file is in: its listed segments and its gaps.
+    pub(crate) fn articles(&self) -> u32 {
+        self.segments.saturating_add(self.gaps)
     }
 }
 
@@ -364,7 +364,7 @@ mod tests {
         .unwrap();
         assert_eq!(plan.files[0].gaps, 2);
         assert_eq!(plan.segments_total, 4);
-        assert!(plan.files[0].is_multi_segment());
+        assert_eq!(plan.files[0].articles(), 4);
     }
 
     #[test]

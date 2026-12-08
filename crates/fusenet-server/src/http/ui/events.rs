@@ -20,18 +20,20 @@
 //! state. The numbers are encoded once for every client. A client that is not at the frame the
 //! delta is from gets the whole state instead, which is also what a client that connects gets.
 //!
-//! A stream ends when its credential does: the session is deleted or expired, or a key or the
-//! password changes. It checks every few seconds, so Log out everywhere takes the streams with it,
+//! A stream ends when its credential does: the session is deleted or expired, a key or the
+//! password changes, or the settings no longer let in the address or the proxy's user that let it
+//! in. It checks every few seconds, so Log out everywhere takes the streams with it,
 //! and a stream with nothing to say sends a comment now and then, which keeps a proxy from closing
 //! it.
 
 use std::collections::VecDeque;
 use std::convert::Infallible;
+use std::net::SocketAddr;
 use std::sync::{Arc, LazyLock};
 use std::time::Duration;
 
 use axum::body::{Body, Bytes};
-use axum::http::{HeaderValue, Response, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Response, StatusCode, header};
 use futures_util::stream::unfold;
 use tokio::sync::watch;
 use tokio::time::{Instant, Interval, interval_at};
@@ -41,8 +43,9 @@ use super::queue::model::Structure;
 use super::queue::view;
 use crate::app::AppState;
 use crate::domain::NzoId;
+use crate::http::auth::proxy;
 use crate::http::body::Params;
-use crate::http::ctx::{Ctx, Entry, lookup_session};
+use crate::http::ctx::{Ctx, Entry, early_entry, lookup_session};
 
 /// How often a stream sends a comment when it has nothing else to say.
 const KEEPALIVE: Duration = Duration::from_secs(15);
@@ -66,18 +69,23 @@ fn on_the_beat(period: Duration) -> Interval {
     interval_at(now + until, period)
 }
 
-/// One event, as the bytes to send.
+/// One event, as the bytes to send. Each line of `data`, ended by CRLF, LF or a lone CR as the
+/// stream's own lines are, is a `data:` line of its own, so no text in it ends the event.
 fn event(name: &str, data: &str) -> Bytes {
     // Sized once: the markup of a queue can be a megabyte, and growing to it by doubling leaves
     // each smaller copy behind.
-    let lines = data.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    let breaks = data.bytes().filter(|byte| matches!(byte, b'\n' | b'\r'));
+    let lines = breaks.count() + 1;
     let mut text = String::with_capacity(name.len() + data.len() + lines * "data: \n".len() + 9);
     text.push_str("event: ");
     text.push_str(name);
     text.push('\n');
-    for line in data.split('\n') {
+    let split = data
+        .split('\n')
+        .flat_map(|line| line.strip_suffix('\r').unwrap_or(line).split('\r'));
+    for line in split {
         text.push_str("data: ");
-        text.push_str(line.trim_end_matches('\r'));
+        text.push_str(line);
         text.push('\n');
     }
     text.push('\n');
@@ -182,6 +190,9 @@ fn history_event(counter: u64) -> Bytes {
 /// What a stream was let in by, and so when it must end.
 pub struct Gate {
     session: Option<[u8; 32]>,
+    /// For a stream let in by its address or by a proxy's header: that way in, and the request's
+    /// peer and headers to judge it by again.
+    early: Option<(Entry, SocketAddr, HeaderMap)>,
     /// Changes when a key or the password does.
     digest: Vec<u8>,
     /// How many sessions had been deleted when the session was last read.
@@ -196,6 +207,13 @@ impl Gate {
                 Entry::Session(hash) => Some(*hash),
                 _ => None,
             },
+            early: matches!(entry, Entry::Bypass | Entry::External(_)).then(|| {
+                (
+                    entry.clone(),
+                    ctx.request.peer,
+                    ctx.request.head.headers.clone(),
+                )
+            }),
             digest: ctx.snap.credentials_digest().to_vec(),
             // Zero, so that the first look at the count reads the session once: one deleted
             // between the request's check and now is not missed.
@@ -207,8 +225,13 @@ impl Gate {
     /// Whether the credential is as good as it was. The session is read again when one was
     /// deleted, and now and then.
     async fn holds(&mut self, app: &AppState) -> bool {
-        if app.snapshot().credentials_digest().as_slice() != self.digest.as_slice() {
+        let snap = app.snapshot();
+        if snap.credentials_digest().as_slice() != self.digest.as_slice() {
             return false;
+        }
+        if let Some((entry, peer, headers)) = &self.early {
+            let client = proxy::Client::of(*peer, headers, &snap.settings.web.trusted_proxies);
+            return early_entry(&snap, &client, headers).as_ref() == Some(entry);
         }
         let Some(hash) = self.session else {
             return true;
@@ -345,6 +368,23 @@ mod tests {
             b"event: queue\ndata: one\ndata: two\ndata: three\n\n"
         );
         assert_eq!(&event("queue", "")[..], b"event: queue\ndata: \n\n");
+    }
+
+    /// An event stream ends a line at CRLF, at LF and at a lone CR (WHATWG HTML, "Parsing an event
+    /// stream"). A job's name is hostile text and may hold any of them, and none may end the
+    /// event early or start a field of its own.
+    #[test]
+    fn every_line_break_of_the_data_is_a_data_line_of_its_own() {
+        let sent = event("queue", "<li>x\revent: gone\r</li>\r\r<li>y\r\n</li>");
+        assert!(
+            !sent.contains(&b'\r'),
+            "{:?}",
+            String::from_utf8_lossy(&sent)
+        );
+        assert_eq!(
+            &sent[..],
+            b"event: queue\ndata: <li>x\ndata: event: gone\ndata: </li>\ndata: \ndata: <li>y\ndata: </li>\n\n"
+        );
     }
 
     #[tokio::test]

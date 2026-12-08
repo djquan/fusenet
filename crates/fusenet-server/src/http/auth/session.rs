@@ -145,6 +145,7 @@ mod tests {
         let row = |created, seen| SessionRow {
             created: Timestamp::from_secs(created),
             last_seen: Timestamp::from_secs(seen),
+            credentials: None,
         };
         let now = Timestamp::from_secs(100 * day);
         assert_eq!(standing(&row(99 * day, 100 * day), now), Standing::Fresh);

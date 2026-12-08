@@ -239,6 +239,32 @@ mod answer {
     }
 
     #[test]
+    fn a_date_at_either_end_of_the_range_is_no_age_and_no_panic() {
+        let bytes = nzb(
+            "extremes",
+            &[
+                File {
+                    subject: "x - &quot;first.bin&quot; yEnc (1/1)",
+                    date: Some(i64::MIN),
+                    articles: &[10],
+                },
+                File {
+                    subject: "x - &quot;last.bin&quot; yEnc (1/1)",
+                    date: Some(i64::MAX),
+                    articles: &[10],
+                },
+            ],
+        );
+        let ages: Vec<String> = answer_of(&bytes)["files"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|entry| entry["age"].as_str().unwrap().to_owned())
+            .collect();
+        assert_eq!(ages, ["0m", "0m"]);
+    }
+
+    #[test]
     fn a_subject_with_no_name_in_it_is_the_filename_as_it_stands() {
         let bytes = nzb(
             "nameless",

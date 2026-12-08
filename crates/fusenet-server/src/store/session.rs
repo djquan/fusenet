@@ -14,6 +14,9 @@ pub struct SessionRow {
     /// The last time it was used, as far as the server bothered to record. A session ends 30
     /// days after this.
     pub last_seen: Timestamp,
+    /// The digest of the credentials it was made under (`Snapshot::credentials_digest`), if it
+    /// was made since fusenet kept one.
+    pub credentials: Option<[u8; 32]>,
 }
 
 /// A row of the `warning` table, which the System page and `fullstatus` list.
@@ -29,9 +32,12 @@ pub(super) fn create(
     conn: &Connection,
     token_hash: &[u8; 32],
     now: Timestamp,
+    credentials: &[u8; 32],
 ) -> Result<(), StoreError> {
-    conn.prepare("INSERT INTO session (token_hash, created, last_seen) VALUES (?1, ?2, ?2)")?
-        .execute((token_hash.as_slice(), now.secs()))?;
+    conn.prepare(
+        "INSERT INTO session (token_hash, created, last_seen, credentials) VALUES (?1, ?2, ?2, ?3)",
+    )?
+    .execute((token_hash.as_slice(), now.secs(), credentials.as_slice()))?;
     Ok(())
 }
 
@@ -40,11 +46,14 @@ pub(super) fn get(
     token_hash: &[u8; 32],
 ) -> Result<Option<SessionRow>, StoreError> {
     Ok(conn
-        .prepare("SELECT created, last_seen FROM session WHERE token_hash = ?1")?
+        .prepare("SELECT created, last_seen, credentials FROM session WHERE token_hash = ?1")?
         .query_row([token_hash.as_slice()], |row| {
             Ok(SessionRow {
                 created: Timestamp::from_secs(row.get(0)?),
                 last_seen: Timestamp::from_secs(row.get(1)?),
+                credentials: row
+                    .get::<_, Option<Vec<u8>>>(2)?
+                    .and_then(|bytes| <[u8; 32]>::try_from(bytes).ok()),
             })
         })
         .optional()?)

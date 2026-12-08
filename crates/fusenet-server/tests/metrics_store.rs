@@ -239,6 +239,7 @@ async fn an_indexers_grabs_are_the_ones_that_gave_an_app_its_nzb() {
         category: Some(5040),
         upstream_url: "http://indexer.test/get/{{indexer_key}}".into(),
         info_url: None,
+        indexer_url: "http://indexer.test".into(),
     };
     let at = Timestamp::from_secs(1_800_000_000);
     let mut ids = std::collections::HashMap::new();

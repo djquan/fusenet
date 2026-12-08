@@ -14,6 +14,7 @@
 //! the importer's own limits hold. Every file is removed when it is used, cancelled or an hour old.
 //! No secret is in a line of a plan.
 
+use std::collections::HashMap;
 use std::fs::{self, File};
 use std::io::Read;
 use std::os::unix::fs::DirBuilderExt;
@@ -22,12 +23,15 @@ use std::time::{Duration, SystemTime};
 
 use fusenet_config::ConfigFile;
 use fusenet_import::{
-    Found, ImportError, InPlace, Line, Options, Passwords, Target, apply_to, plan,
-    read_prowlarr_in, read_sabnzbd_bytes,
+    COPY_DIR_PREFIX, CategoryIntent, Found, ImportError, InPlace, Intent, Line, Options, Origin,
+    Passwords, Plan, Setting, Target, WebChecks, What, apply_to, plan, read_prowlarr_in,
+    read_sabnzbd_bytes, writes_category_dir,
 };
 
 use crate::admin;
+use crate::category_dir::{CategoryDir, OwnFolders};
 use crate::config_writer::{ConfigWriter, ConfigWriterError};
+use crate::download_dirs::{WORK_DIR_IN_USE, watch_dir_problem};
 
 /// How long an upload waits for the person to press Import.
 const STALE: Duration = Duration::from_secs(3600);
@@ -81,13 +85,26 @@ impl Staging {
             return;
         };
         for entry in entries.flatten() {
-            let old = entry
-                .metadata()
-                .and_then(|meta| meta.modified())
+            // Not followed: a link is old or not by its own time, and is removed, not its target.
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let old = meta
+                .modified()
                 .ok()
                 .and_then(|modified| SystemTime::now().duration_since(modified).ok())
                 .is_some_and(|age| age >= STALE);
-            if old {
+            if !old {
+                continue;
+            }
+            let copy = meta.is_dir()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with(COPY_DIR_PREFIX));
+            if copy {
+                remove_copy(&entry.path());
+            } else {
                 remove(&entry.path());
             }
         }
@@ -123,6 +140,16 @@ impl Staging {
     /// The folder a backup is copied under while it is read.
     pub fn temp(&self) -> &Path {
         &self.dir
+    }
+}
+
+/// Removes the folder of a backup's copy that a read left: one the process stopped in, before the
+/// read could remove it.
+fn remove_copy(path: &Path) {
+    if let Err(error) = fs::remove_dir_all(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, "an import file could not be removed");
     }
 }
 
@@ -209,19 +236,20 @@ pub struct Planned {
     pub changes: bool,
 }
 
+/// Plans `found` against the file as the writer holds it. `work_dir_in_use` says that jobs have
+/// their files in the work folder, so a new one is refused as Settings, Downloads refuses it.
 pub async fn preview(
     writer: &ConfigWriter,
     found: Vec<Found>,
     replace: bool,
+    work_dir_in_use: bool,
 ) -> Result<Planned, String> {
+    let looked = look(writer, &found, replace).await?;
     let planned = writer
         .inspect(move |file| {
-            Target::existing(file).map(|target| {
-                let plan = plan(found, &target, &Options { replace }, &ServerPasswords);
-                Planned {
-                    changes: plan.changes_anything(),
-                    lines: plan.lines,
-                }
+            planned(file, found, replace, work_dir_in_use, &looked).map(|plan| Planned {
+                changes: plan.changes_anything(),
+                lines: plan.lines,
             })
         })
         .await
@@ -234,22 +262,136 @@ pub async fn import(
     writer: &ConfigWriter,
     found: Vec<Found>,
     replace: bool,
+    work_dir_in_use: bool,
 ) -> Result<InPlace, String> {
+    let looked = look(writer, &found, replace).await?;
     let done = writer
-        .run(move |file| Ok(import_into(file, found, replace)))
+        .run(move |file| {
+            Ok(planned(file, found, replace, work_dir_in_use, &looked)
+                .and_then(|plan| apply_to(plan, file, &ServerPasswords)))
+        })
         .await
         .map_err(writer_said)?;
     done.map_err(|error| error.to_string())
 }
 
-fn import_into(
-    file: &mut ConfigFile,
+/// The plan of a web session's import: what `config.toml` alone may set is left out, a
+/// category's folder is checked as Settings, Categories checks it, and the work and watched
+/// folders as Settings, Downloads checks them.
+fn planned(
+    file: &ConfigFile,
     found: Vec<Found>,
     replace: bool,
-) -> Result<InPlace, ImportError> {
+    work_dir_in_use: bool,
+    looked: &Looked,
+) -> Result<Plan, ImportError> {
     let target = Target::existing(file)?;
-    let plan = plan(found, &target, &Options { replace }, &ServerPasswords);
-    apply_to(plan, file, &ServerPasswords)
+    let checks = SessionChecks {
+        looked,
+        work_dir_in_use,
+    };
+    let options = Options {
+        replace,
+        origin: Origin::Web(&checks),
+    };
+    Ok(plan(found, &target, &options, &ServerPasswords))
+}
+
+/// What the disk says of each category folder the import would write and each watched folder it
+/// names. The plan runs on the writer's thread, which every write of the config waits on, so the
+/// disk is looked at before it, away from that thread: a mount that hangs holds this request only.
+/// A full folder is probed by a file made in it and removed, so a folder the plan keeps, or does
+/// not write without Replace, is not probed.
+#[derive(Default)]
+struct Looked {
+    categories: HashMap<String, Result<(), String>>,
+    watch: HashMap<String, Option<String>>,
+}
+
+async fn look(writer: &ConfigWriter, found: &[Found], replace: bool) -> Result<Looked, String> {
+    let mut looked = Looked::default();
+    let mut absolute = Vec::new();
+    for item in found {
+        match &item.what {
+            What::Take(Intent::Category(CategoryIntent {
+                name,
+                dir: Some(dir),
+                ..
+            })) => match CategoryDir::parse(dir) {
+                Ok(CategoryDir::Absolute(path)) => {
+                    absolute.push((name.clone(), dir.clone(), path));
+                }
+                parsed => {
+                    let verdict = parsed.map(|_| ()).map_err(|refusal| refusal.to_string());
+                    looked.categories.insert(dir.clone(), verdict);
+                }
+            },
+            What::Take(Intent::Setting(Setting::WatchDir(dir))) => {
+                let problem = watch_dir_problem(writer, dir).await;
+                looked.watch.insert(dir.clone(), problem);
+            }
+            _ => {}
+        }
+    }
+    if absolute.is_empty() {
+        return Ok(looked);
+    }
+    let (own, written) = writer
+        .inspect(move |file| {
+            let dirs = crate::settings::Dirs::read(file);
+            let own = OwnFolders {
+                work: dirs.work,
+                data: file.data_dir().to_owned(),
+                complete: dirs.complete,
+            };
+            absolute
+                .retain(|(name, dir, _)| writes_category_dir(file.settings(), name, dir, replace));
+            (own, absolute)
+        })
+        .await
+        .map_err(writer_said)?;
+    let probed = tokio::task::spawn_blocking(move || {
+        written
+            .into_iter()
+            .map(|(_, dir, path)| (dir, path.probe(&own).map_err(|refusal| refusal.to_string())))
+            .collect::<Vec<_>>()
+    })
+    .await
+    .map_err(|_| "fusenet could not look at the folders the file names.".to_owned())?;
+    looked.categories.extend(probed);
+    Ok(looked)
+}
+
+/// The checks of Settings, Categories and Settings, Downloads, answered from what was looked at.
+struct SessionChecks<'a> {
+    looked: &'a Looked,
+    work_dir_in_use: bool,
+}
+
+fn unlooked(dir: &str) -> String {
+    format!("fusenet cannot look at the folder {dir}.")
+}
+
+impl WebChecks for SessionChecks<'_> {
+    fn category_folder(&self, dir: &str) -> Result<(), String> {
+        self.looked
+            .categories
+            .get(dir)
+            .cloned()
+            .unwrap_or_else(|| Err(unlooked(dir)))
+    }
+
+    fn setting(&self, setting: &Setting) -> Result<(), String> {
+        match setting {
+            Setting::WorkDir(_) if self.work_dir_in_use => Err(WORK_DIR_IN_USE.to_owned()),
+            Setting::WatchDir(dir) => match self.looked.watch.get(dir) {
+                Some(None) => Ok(()),
+                Some(Some(problem)) => Err(problem.clone()),
+                None => Err(unlooked(dir)),
+            },
+            _ => Ok(()),
+        }
+    }
 }
 
 fn writer_said(error: ConfigWriterError) -> String {
@@ -336,6 +478,28 @@ mod tests {
             .unwrap();
         staging.ready().unwrap();
         assert!(!old.exists() && new.exists());
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn a_backup_copy_left_by_a_read_that_never_finished_is_swept_when_an_hour_old() {
+        let data = scratch("sweep-copy");
+        let staging = Staging::new(&data);
+        let dir = staging.ready().unwrap().to_owned();
+        let left = dir.join("fusenet-import-0123456789abcdef");
+        fs::create_dir(&left).unwrap();
+        fs::write(left.join("prowlarr.db"), b"every key of the backup").unwrap();
+        let fresh = dir.join("fusenet-import-fedcba9876543210");
+        fs::create_dir(&fresh).unwrap();
+        fs::write(fresh.join("prowlarr.db"), b"a read under way").unwrap();
+        let hours_ago = SystemTime::now() - Duration::from_secs(2 * 3600);
+        File::open(&left).unwrap().set_modified(hours_ago).unwrap();
+        staging.ready().unwrap();
+        assert!(!left.exists(), "the stale copy and the keys in it are gone");
+        assert!(
+            fresh.join("prowlarr.db").exists(),
+            "a read under way keeps its copy"
+        );
         fs::remove_dir_all(&data).unwrap();
     }
 }
