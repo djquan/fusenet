@@ -60,7 +60,8 @@ pub use indexers::{
 };
 pub use job::{Added, Fetch, NewGrab, NewJob};
 pub use lock::{
-    DataDirLock, Holder, LOCK_FILE, LockError, lock_holder, record_listen, recorded_listen,
+    DataDirLock, Holder, LOCK_FILE, LockError, RUNNING_FILE, lock_holder, record_listen,
+    recorded_listen,
 };
 pub use marks::{ReleaseMark, Standing};
 pub use meta::MetaKey;

@@ -53,7 +53,7 @@ flowchart TB
 | `http/auth/` | `Keys` and their levels, the `Host` list (`host.rs`), the client behind a proxy and whether it is local (`proxy.rs`), PBKDF2 hashing behind a semaphore of 1 (`password.rs`), the session cookie (`session.rs`), the login and failure limits (`throttle.rs`) |
 | `http/ctx.rs`, `handlers.rs`, `setup.rs`, `login.rs`, `native.rs`, `pages.rs`, `reply.rs`, `logged.rs` | A request as a handler sees it (who it is, whether its `Host` is checked, its form body, the same-origin check and the CSRF gate), the answer of each route of the table, the pages with no visitor (askama templates in `templates/`), the request log |
 | `http/ui/`, `static/`, `templates/` | [The UI](#the-ui): the assets (row 12), the shell, the pages, the Queue page and its buttons, the live hub and the stream (`/native/v1/events`) |
-| `admin.rs`, `reload.rs` | `fusenet auth set-password` and `rotate-key`, `fusenet health`, and the blocking requests they make of a running server: `ask_to_reload` and `ping`. A reload is asked only of a server that holds the `flock` on `fusenet.lock`, at the address it recorded there, so the full key goes to no other program on the port; with no holder the answer is "not running" and nothing is sent. `health` sends no key and goes to the recorded address while its pid is alive, else to the file's `listen`. Both speak TLS to a server that has its own certificate |
+| `admin.rs`, `reload.rs` | `fusenet auth set-password` and `rotate-key`, `fusenet health`, and the blocking requests they make of a running server: `ask_to_reload` and `ping`. A reload is asked only of a server that holds the data directory (its shared `flock` on `fusenet.running`), at the address it recorded in `fusenet.lock`, so the full key goes to no other program on the port; with no holder the answer is "not running" and nothing is sent. `health` sends no key and goes to the recorded address while its pid is alive, else to the file's `listen`. Both speak TLS to a server that has its own certificate |
 | `tls.rs` | The server's own HTTPS: `acceptor` reads `tls_cert_file` and `tls_key_file`, and `TlsListener` gives the accept loop connections whose handshake runs in their own tasks ([HTTPS](#https)) |
 | `crash.rs` | `crash_point!`, from the `crash-points` feature |
 
@@ -1001,7 +1001,8 @@ An add is three fsyncs: the staged file (the handler's), `nzb/` after the rename
 
 | Item | Role |
 | --- | --- |
-| `DataDirLock::acquire(dir)` | The first step of `run`. An exclusive `flock` on `<dir>/fusenet.lock` (creating `dir` at 0700), with this process's pid written in. A second opener gets `LockError::Held`, whose message names the holder's pid |
+| `DataDirLock::acquire(dir)` | The first step of `run`. An exclusive `flock` on `<dir>/fusenet.lock` (creating `dir` at 0700), with this process's pid written in. A second opener gets `LockError::Held`, whose message names the holder's pid. The holder then keeps a shared `flock` on `<dir>/fusenet.running`, which it waits for while a `lock_holder` holds it |
+| `lock_holder(dir)` | Whether a server runs on `dir`, and the address it recorded: an exclusive `flock` on `fusenet.running` for a moment, granted when no server holds its shared one. It never touches the lock of `fusenet.lock`, so a server that starts while `fusenet auth` looks is not refused |
 | `record_listen(dir, address)`, `recorded_listen(dir)` | The server writes the address it bound after its pid, once its listener is up. A reader gets it only while the pid on the first line is alive, and none from a file that is cut or garbled. A new holder rewrites the file with its pid alone |
 | `Store::open(lock)` | Opens and migrates the database, sweeps `nzb/tmp/`, starts the writer thread, which keeps the lock until it stops. Blocking: call it at startup |
 | `Store::stage(bytes)` | Writes a decompressed, validated NZB to `nzb/tmp/` and syncs it. Returns a `StagedNzb` that knows its content id (`JobId`). Dropping one that was never added deletes the file |
@@ -1054,7 +1055,7 @@ Startup order, as the plan has it: lock, `Store::open` (creates the database at 
 
 | Path | Mode | Written by |
 | --- | --- | --- |
-| `<data_dir>/fusenet.lock` | 0600 | `DataDirLock` |
+| `<data_dir>/fusenet.lock`, `<data_dir>/fusenet.running` | 0600 | `DataDirLock` |
 | `fusenet.db`, `fusenet.db-wal`, `fusenet.db-shm` | 0600 | the writer's connection. The database is created empty at 0600 first, because SQLite gives the other two its mode |
 | `nzb/`, `nzb/tmp/` | 0700 | `Store::open` |
 | `nzb/tmp/<random>` | 0600 | `Store::stage`; swept at every open |

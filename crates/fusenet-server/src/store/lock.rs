@@ -9,6 +9,13 @@ use super::files;
 /// The lock file's name inside the data directory.
 pub const LOCK_FILE: &str = "fusenet.lock";
 
+/// The file a server holds a shared lock on for as long as it runs, and that [`lock_holder`] tries
+/// an exclusive lock on to see whether one does. Only a look ever locks it exclusively, and only
+/// for a moment, so a server that starts during a look waits that moment out. A look at
+/// [`LOCK_FILE`] itself would conflict with the exclusive lock a starting server tries, and refuse
+/// it the data directory.
+pub const RUNNING_FILE: &str = "fusenet.running";
+
 /// How much of the lock file is read: a pid and an address are a few dozen bytes.
 const LOCK_TEXT_LIMIT: u64 = 256;
 
@@ -20,6 +27,7 @@ const LOCK_TEXT_LIMIT: u64 = 256;
 #[derive(Debug)]
 pub struct DataDirLock {
     _file: std::fs::File,
+    _running: std::fs::File,
     data_dir: PathBuf,
 }
 
@@ -58,7 +66,8 @@ impl DataDirLock {
     /// into the lock file so the next opener can name the holder.
     ///
     /// The id is best effort: a holder that locked a moment ago may not have written it yet, and
-    /// then the error names no pid.
+    /// then the error names no pid. Once it holds the directory it takes its shared lock on
+    /// [`RUNNING_FILE`], waiting while a look holds that file.
     pub fn acquire(data_dir: &Path) -> Result<Self, LockError> {
         let io_error = |source| LockError::Io {
             dir: data_dir.to_owned(),
@@ -87,8 +96,19 @@ impl DataDirLock {
         }
 
         write_pid(&mut file).map_err(io_error)?;
+        let running = files::private(
+            OpenOptions::new()
+                .read(true)
+                .write(true)
+                .create(true)
+                .truncate(false),
+        )
+        .open(data_dir.join(RUNNING_FILE))
+        .map_err(io_error)?;
+        fs4::FileExt::lock_shared(&running).map_err(io_error)?;
         Ok(Self {
             _file: file,
+            _running: running,
             data_dir: data_dir.to_owned(),
         })
     }
@@ -144,21 +164,28 @@ pub enum Holder {
 /// Who holds `data_dir`'s lock. The kernel's lock is the only sure sign that a server runs: a
 /// pid in the file may be another process's by now, and a port may be another program's.
 ///
-/// It takes a shared lock for a moment, so a server that starts in that moment is refused the
-/// data directory, as if another server held it.
+/// It locks [`RUNNING_FILE`] exclusively for a moment: granted, no server runs. A server that
+/// starts in that moment waits for it, and is not refused. The file is opened for writing because
+/// an exclusive lock on NFS needs it.
 pub fn lock_holder(data_dir: &Path) -> io::Result<Holder> {
-    let file = match std::fs::File::open(data_dir.join(LOCK_FILE)) {
+    let running = match OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(data_dir.join(RUNNING_FILE))
+    {
         Ok(file) => file,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Holder::Nobody),
         Err(error) => return Err(error),
     };
-    match fs4::FileExt::try_lock_shared(&file) {
+    match fs4::FileExt::try_lock(&running) {
         Ok(()) => return Ok(Holder::Nobody),
         Err(fs4::TryLockError::WouldBlock) => {}
         Err(fs4::TryLockError::Error(error)) => return Err(error),
     }
     let mut text = String::new();
-    file.take(LOCK_TEXT_LIMIT).read_to_string(&mut text)?;
+    std::fs::File::open(data_dir.join(LOCK_FILE))?
+        .take(LOCK_TEXT_LIMIT)
+        .read_to_string(&mut text)?;
     Ok(text
         .lines()
         .nth(1)

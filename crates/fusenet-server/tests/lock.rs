@@ -12,7 +12,8 @@ use common::{TempDir, rerun_as_child};
 use fusenet_config::{ConfigFile, Env};
 use fusenet_server::admin::reload_running;
 use fusenet_server::store::{
-    DataDirLock, Holder, LOCK_FILE, LockError, lock_holder, record_listen, recorded_listen,
+    DataDirLock, Holder, LOCK_FILE, LockError, RUNNING_FILE, lock_holder, record_listen,
+    recorded_listen,
 };
 
 const CHILD_DIR: &str = "FUSENET_TEST_LOCK_DIR";
@@ -288,8 +289,12 @@ fn fusenet_auth_tells_of_a_holder_that_recorded_no_address_that_nothing_was_sent
 
 /// Takes the lock `lock_holder` takes while it looks for a server, and holds it.
 fn look_and_hold(dir: &std::path::Path) -> std::fs::File {
-    let file = std::fs::File::open(dir.join(LOCK_FILE)).unwrap();
-    fs4::FileExt::try_lock_shared(&file).unwrap();
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dir.join(RUNNING_FILE))
+        .unwrap();
+    fs4::FileExt::try_lock(&file).unwrap();
     file
 }
 
