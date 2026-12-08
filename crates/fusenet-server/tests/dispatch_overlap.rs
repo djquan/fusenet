@@ -144,12 +144,19 @@ async fn the_next_job_is_submitted_while_the_last_fetches_its_recovery_volumes()
         heads.iter().any(|id| stats.body_count(id) > 0)
     })
     .await;
-    rig.eventually("the second job is with the engine", async || {
-        rig.dispatcher.board().view().job(&second).is_some()
-    })
+    // The heads can be read before the first job reaches Fetching (it is Waiting for its turn
+    // in between), so wait for the stage itself: the held recovery fetch keeps it there.
+    rig.eventually(
+        "the first job fetches and the second is with the engine",
+        async || {
+            let view = rig.dispatcher.board().view();
+            view.job(&first)
+                .is_some_and(|job| job.stage == LiveStage::Fetching)
+                && view.job(&second).is_some()
+        },
+    )
     .await;
     let view = rig.dispatcher.board().view();
-    assert_eq!(view.job(&first).unwrap().stage, LiveStage::Fetching);
     assert_eq!(
         view.job(&second).unwrap().stage,
         LiveStage::Submitted,
