@@ -275,7 +275,7 @@ async fn a_grab_in_a_sorted_table_leaves_the_rows_where_they_are() {
         return;
     };
     let (fleet, visit) = fleet("sort-browser-grab").await;
-    open(&browser, &fleet, &visit, "&sort=grabs").await;
+    open(&browser, &fleet, &visit, "&sort=grabs&order=desc").await;
     sorted_by(&browser, "grabs", "desc").await;
     let order = titles(&browser).await;
     browser

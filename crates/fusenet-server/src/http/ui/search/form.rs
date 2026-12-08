@@ -1,10 +1,11 @@
 //! What the Search form asks, read from its query string: the type, the text, the season and
-//! episode of a TV search, the category filter, the indexer, and the page. Pure, so that every
+//! episode of a TV search, the category filter, the indexer, the table's order, and the page. Pure, so that every
 //! way a person (or a link someone made up) can get it wrong has a test.
 
 use fusenet_config::Settings;
 use fusenet_newznab::{Episode, Function, Request, Season};
 
+use super::order::Order;
 use crate::http::body::Params;
 
 /// How many releases a page of results lists.
@@ -88,6 +89,8 @@ pub struct Asked {
     pub category: String,
     /// The indexer to ask, or none for every one.
     pub indexer: Option<u16>,
+    /// How the table is ordered. It is the page's: the indexers are asked the same either way.
+    pub order: Order,
     /// How many releases come before the page.
     pub offset: u32,
 }
@@ -114,8 +117,17 @@ impl Asked {
         request
     }
 
-    /// The query string of the same search at another `offset`.
+    /// The query string of the same search at another `offset`, in the same order.
     pub fn query(&self, offset: u32) -> String {
+        self.query_in(self.order, offset)
+    }
+
+    /// The query string of the same search in another `order`, from its first page.
+    pub fn query_ordered(&self, order: Order) -> String {
+        self.query_in(order, 0)
+    }
+
+    fn query_in(&self, order: Order, offset: u32) -> String {
         let mut pairs = vec![("type", self.kind.value()), ("q", self.text.as_str())];
         let indexer = self.indexer.map(|id| id.to_string());
         if self.kind == Kind::Tv {
@@ -125,6 +137,10 @@ impl Asked {
         pairs.push(("cat", &self.category));
         if let Some(indexer) = &indexer {
             pairs.push(("indexer", indexer));
+        }
+        if !order.is_default() {
+            pairs.push(("sort", order.column.value()));
+            pairs.push(("order", order.dir.value()));
         }
         let offset = offset.to_string();
         if offset != "0" {
@@ -154,6 +170,8 @@ pub struct Typed {
     pub episode: String,
     pub category: String,
     pub indexer: String,
+    /// The order the address names, or the default when it names none or a wrong one.
+    pub order: Order,
 }
 
 /// Reads the query string of `GET /search`. A visit with neither a `q` nor a `type` is no search.
@@ -162,6 +180,7 @@ pub fn read(params: &Params, settings: &Settings) -> Visit {
         return Visit::Blank;
     }
     let get = |name: &str| params.get(name).map_or("", str::trim);
+    let order = Order::read(get("sort"), get("order"));
     let typed = Typed {
         kind: Kind::parse(get("type")),
         text: get("q").to_owned(),
@@ -169,14 +188,21 @@ pub fn read(params: &Params, settings: &Settings) -> Visit {
         episode: get("ep").to_owned(),
         category: get("cat").to_owned(),
         indexer: get("indexer").to_owned(),
+        order: order.clone().unwrap_or_default(),
     };
-    match check(&typed, get("type"), get("offset"), settings) {
+    match order.and_then(|order| check(&typed, get("type"), get("offset"), order, settings)) {
         Ok(asked) => Visit::Search(asked),
         Err(problem) => Visit::Wrong(typed, problem),
     }
 }
 
-fn check(typed: &Typed, kind: &str, offset: &str, settings: &Settings) -> Result<Asked, String> {
+fn check(
+    typed: &Typed,
+    kind: &str,
+    offset: &str,
+    order: Order,
+    settings: &Settings,
+) -> Result<Asked, String> {
     let kind = if kind.is_empty() {
         Kind::Any
     } else {
@@ -233,6 +259,7 @@ fn check(typed: &Typed, kind: &str, offset: &str, settings: &Settings) -> Result
         episode: typed.episode.clone(),
         category: typed.category.clone(),
         indexer,
+        order,
         offset,
     })
 }

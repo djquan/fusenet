@@ -66,6 +66,8 @@ pub struct Result {
     pub indexer: String,
     pub size: String,
     pub age: String,
+    /// How often it was downloaded, summed over its sources.
+    pub grabs: String,
     pub category: String,
     /// The category a grab would put the job in.
     pub lands: String,
@@ -90,12 +92,20 @@ pub struct Result {
     pub html: String,
 }
 
-/// The rows of the results list, in the page's order.
+/// The rows of the results table, in the page's order. A row is its `<tr class="release">` to the
+/// next one (the last, to what follows the table), so the copies' own rows are inside it.
 pub fn results(page: &str) -> Vec<Result> {
-    page.split("<li class=\"result\"")
+    page.split("<tr class=\"release\"")
         .skip(1)
         .map(|chunk| {
-            let html = chunk.split("</li>").next().unwrap().to_owned();
+            let html = chunk
+                .split("<p class=\"result-note\" data-f=\"grabs-note\"")
+                .next()
+                .unwrap()
+                .split("<nav class=\"pages\"")
+                .next()
+                .unwrap()
+                .to_owned();
             let id = html
                 .split("id=\"release-")
                 .nth(1)
@@ -105,13 +115,18 @@ pub fn results(page: &str) -> Vec<Result> {
                 .unwrap()
                 .parse()
                 .unwrap();
-            let (main, sources) = html.split_once("<details").unwrap_or((&html, ""));
+            let (before, sources) = html.split_once("<details").unwrap_or((&html, ""));
+            let after = sources
+                .split_once("</details>")
+                .map_or("", |(_, after)| after);
+            let main = format!("{before}{after}");
             Result {
                 id,
                 title: field(&html, "title"),
                 indexer: field(&html, "indexer"),
                 size: field(&html, "size"),
                 age: field(&html, "age"),
+                grabs: field(&html, "grabs"),
                 category: field(&html, "category"),
                 lands: field(&html, "lands"),
                 button: html.contains("data-grab"),
@@ -124,7 +139,7 @@ pub fn results(page: &str) -> Vec<Result> {
                     .split('>')
                     .next()
                     .is_some_and(|tag| tag.contains("open")),
-                grab: attr(main, "hx-post").map(|url| unescape(&url)),
+                grab: attr(&main, "hx-post").map(|url| unescape(&url)),
                 copies: copies(sources),
                 html,
             }

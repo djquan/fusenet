@@ -176,6 +176,12 @@ impl Merged {
             .max()
     }
 
+    /// Whether no indexer may have anything more: every lane has given its last page or failed,
+    /// so what can be served is every release found.
+    pub fn complete(&self) -> bool {
+        self.horizon().is_none()
+    }
+
     /// The indexers to ask next so that `wanted` releases can be served: every one that has
     /// given nothing yet, or else the one whose page sets the horizon, because only a deeper
     /// page of that indexer lowers it. Empty when `wanted` can be served or nothing is left.

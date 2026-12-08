@@ -26,6 +26,7 @@
 //! copy.
 
 mod form;
+mod order;
 mod sources;
 mod view;
 
@@ -46,8 +47,9 @@ use crate::indexers::aggregate::{Entry, Post, Scope, Search};
 use crate::release::{self, GrabError};
 use crate::store::{ReleaseMark, ReleaseRow, Standing};
 use form::{Asked, Kind, PAGE_SIZE, Typed};
+use order::{Column, WINDOW};
 use sources::{MAX_COPIES, Sources};
-use view::{Choice, CopyRow, FormView, Found, Mark, Note, Outcome, ResultRow};
+use view::{Choice, CopyRow, FormView, Found, Head, Mark, Note, Outcome, ResultRow};
 
 /// What the Search page's buttons and fragments ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -109,6 +111,7 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
                     episode: asked.episode,
                     category: asked.category,
                     indexer: asked.indexer.map(|id| id.to_string()).unwrap_or_default(),
+                    order: asked.order,
                 },
                 Outcome::Found(found),
             )
@@ -166,8 +169,18 @@ fn form_view(settings: &Settings, typed: Typed) -> FormView {
             selected,
         }
     }));
+    let (sort, order) = if typed.order.is_default() {
+        (String::new(), String::new())
+    } else {
+        (
+            typed.order.column.value().to_owned(),
+            typed.order.dir.value().to_owned(),
+        )
+    };
     FormView {
         text: typed.text,
+        sort,
+        order,
         season: typed.season,
         episode: typed.episode,
         kinds: Kind::ALL
@@ -195,7 +208,8 @@ fn grab_into(settings: &Settings) -> Vec<Choice> {
 }
 
 /// The search of one page: the aggregate's answer, each failure by name, and each release with
-/// its mark.
+/// its mark. In the default order the page is a page of the aggregate's list. In any other the
+/// newest [`WINDOW`] releases are read and sorted, and the page is a page of that.
 async fn search(visit: &Visit, asked: &Asked) -> Found {
     let settings = &visit.snap.settings;
     let request = asked.request(settings);
@@ -203,14 +217,17 @@ async fn search(visit: &Visit, asked: &Asked) -> Found {
     let scope = only.as_ref().map_or(Scope::All, |ids| Scope::Only(ids));
     let who = who();
     let indexers = visit.app.indexers();
-    let searched = indexers
-        .search(Search {
-            snap: &visit.snap,
-            request: &request,
-            scope,
-            who: &who,
-        })
-        .await;
+    let search = Search {
+        snap: &visit.snap,
+        request: &request,
+        scope,
+        who: &who,
+    };
+    let searched = if asked.order.is_default() {
+        indexers.search(search).await
+    } else {
+        indexers.search_newest(search, WINDOW).await
+    };
     let notes = searched
         .failed
         .iter()
@@ -219,23 +236,82 @@ async fn search(visit: &Visit, asked: &Asked) -> Found {
             text: failure_text(settings, *id, failure),
         })
         .collect();
-    let (posts, total) = match searched.found {
-        Ok(found) => (found.posts, found.total),
-        Err(_) => (Vec::new(), 0),
+    let (posts, total, complete) = match searched.found {
+        Ok(found) => (found.posts, found.total, found.complete),
+        Err(_) => (Vec::new(), 0, true),
     };
     let now = indexers.clock().now().secs();
-    let rows = rows_of(visit, &posts, now).await;
     let from = asked.offset;
+    let (page, total, sort_note) = if asked.order.is_default() {
+        (adjacent(&posts), total, String::new())
+    } else {
+        let covered = u32::try_from(posts.len()).unwrap_or(u32::MAX);
+        let mut ordered: Vec<&Post> = posts.iter().collect();
+        asked.order.sort(&mut ordered, settings);
+        let page = ordered
+            .into_iter()
+            .skip(usize::try_from(from).unwrap_or(usize::MAX))
+            .take(PAGE_SIZE as usize)
+            .collect();
+        let whole = complete && total == covered;
+        (page, covered, sort_note(whole, covered))
+    };
+    let rows = rows_of(visit, page, now).await;
     let shown = u32::try_from(rows.len()).unwrap_or(u32::MAX);
     let next_at = from.saturating_add(shown);
+    let grabs_note = if rows.iter().any(|row| !row.sources.is_empty()) {
+        "Grabs is what each indexer reports. A release that several indexers list shows the sum of its sources.".to_owned()
+    } else {
+        String::new()
+    };
     Found {
         count: count_text(from, shown, total),
         empty: empty_text(settings, asked, !searched.failed.is_empty()),
         prev: (from > 0).then(|| asked.query(from.saturating_sub(PAGE_SIZE))),
         next: (shown == PAGE_SIZE && next_at < total).then(|| asked.query(next_at)),
+        heads: heads(asked),
+        sort_note,
+        grabs_note,
         rows,
         notes,
     }
+}
+
+/// What a sort covered, when it did not cover the whole search: a sort cannot order releases that
+/// were never read, and the page says so instead of pretending.
+fn sort_note(whole: bool, covered: u32) -> String {
+    if whole {
+        String::new()
+    } else {
+        format!(
+            "Sorted among the newest {covered} releases of this search; anything older is left out of the order."
+        )
+    }
+}
+
+/// The table's headers: each sortable column links to the search in the order a click on it asks
+/// for, and the column in use says which way it is sorted.
+fn heads(asked: &Asked) -> Vec<Head> {
+    let sortable = Column::ALL.map(|column| Head {
+        key: column.value(),
+        label: column.label(),
+        link: Some(asked.query_ordered(asked.order.after_click(column))),
+        aria: if asked.order.column == column {
+            asked.order.dir.aria()
+        } else {
+            ""
+        },
+    });
+    let mut heads = sortable.to_vec();
+    for (key, label) in [("lands", "Goes in"), ("state", "Grab")] {
+        heads.push(Head {
+            key,
+            label,
+            link: None,
+            aria: "",
+        });
+    }
+    heads
 }
 
 fn count_text(from: u32, shown: u32, total: u32) -> String {
@@ -292,11 +368,10 @@ fn failure_text(
 }
 
 /// The rows of a page, each with the mark of the job that has any copy of its release.
-async fn rows_of(visit: &Visit, posts: &[Post], now: i64) -> Vec<ResultRow> {
+async fn rows_of(visit: &Visit, posts: Vec<&Post>, now: i64) -> Vec<ResultRow> {
     if posts.is_empty() {
         return Vec::new();
     }
-    let posts = adjacent(posts);
     let ids: Vec<i64> = posts
         .iter()
         .flat_map(|post| shown(post))
@@ -320,6 +395,15 @@ async fn rows_of(visit: &Visit, posts: &[Post], now: i64) -> Vec<ResultRow> {
 /// The copies of a post that its row lists: the best, then the others, at most [`MAX_COPIES`].
 fn shown(post: &Post) -> impl Iterator<Item = &Entry> {
     post.copies().take(MAX_COPIES)
+}
+
+/// How often the indexers say a release was downloaded: the sum over the copies the row lists,
+/// each indexer counting its own, or none when no copy says. The best copy's number alone would
+/// say little of a release that three indexers list.
+fn grabs_of(post: &Post) -> Option<u64> {
+    shown(post)
+        .filter_map(|copy| copy.item.grabs)
+        .fold(None, |sum, grabs| Some(sum.unwrap_or(0) + u64::from(grabs)))
 }
 
 /// The posts of a page with those of one title together: a title takes the place of its first
@@ -369,6 +453,9 @@ fn row_of(
         age: item
             .posted
             .map(|posted| age(now, posted))
+            .unwrap_or_default(),
+        grabs: grabs_of(post)
+            .map(|grabs| grabs.to_string())
             .unwrap_or_default(),
         category: number.map(category_text).unwrap_or_default(),
         lands: lands_in(settings, number),

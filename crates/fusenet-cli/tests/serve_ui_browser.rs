@@ -1513,13 +1513,13 @@ async fn files_chosen_in_the_picker_or_dropped_on_the_page_are_added_and_each_an
 /// the markup the template writes.
 const SEARCH_DOM: &str = "JSON.stringify({
   titles: Array.from(document.querySelectorAll('#results .result-title')).map((e) => e.textContent),
-  rows: document.querySelectorAll('#results li.result').length,
+  rows: document.querySelectorAll('#results tr.release').length,
   images: document.querySelectorAll('img').length,
   svgs: document.querySelectorAll('svg').length,
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload') || e.hasAttribute('onmouseover')).length,
   jslinks: Array.from(document.querySelectorAll('a')).filter((a) => a.href.toLowerCase().startsWith('javascript:')).length,
-  foreign: Array.from(document.querySelectorAll('#results *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'B', 'A', 'BUTTON', 'P'].includes(t)),
+  foreign: Array.from(document.querySelectorAll('#results *')).map((e) => e.tagName).filter((t) => !['DIV', 'SPAN', 'B', 'A', 'BUTTON', 'P', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD'].includes(t)),
   xss: window.__xss ?? null,
 })";
 
@@ -1562,7 +1562,7 @@ async fn wait_ready(browser: &Browser, selector: &str) {
 /// The row of the Search page titled `title`, as an expression.
 fn result_of(title: &str) -> String {
     format!(
-        "Array.from(document.querySelectorAll('#results li.result')).find((li) => li.querySelector('.result-title').textContent === {})",
+        "Array.from(document.querySelectorAll('#results tr.release')).find((li) => li.querySelector('.result-title').textContent === {})",
         serde_json::to_string(title).unwrap()
     )
 }
@@ -1618,7 +1618,7 @@ async fn hostile_titles_and_comments_an_indexer_sends_are_text_on_the_search_pag
         .await;
     browser
         .wait_for(
-            "document.querySelectorAll('#results li.result').length >= 10",
+            "document.querySelectorAll('#results tr.release').length >= 10",
             20,
         )
         .await;
