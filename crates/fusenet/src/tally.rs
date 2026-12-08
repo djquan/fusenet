@@ -1,14 +1,18 @@
-//! The vote on what a file is called and how big it is.
+//! The vote on how big a file is, and the name it gets.
 //!
-//! Every article repeats the file's name and size in its `=ybegin` line, and posts exist whose
-//! articles disagree. Each decoded segment votes; when the file is complete the claim with the
-//! most votes is the file, and the segments that voted otherwise are rejected.
+//! Every article repeats the file's size in its `=ybegin` line, and posts exist whose articles
+//! disagree. Each decoded segment votes; when the file is complete the size with the most votes
+//! is the file's, and the segments that voted otherwise are rejected.
+//!
+//! The `name` of `=ybegin` is no vote: posters hide a file by giving each of its articles a
+//! random name of its own, and an article's name says nothing about where its bytes go. A claim
+//! takes the name of its earliest article in the file, whatever order the articles arrive in.
 
 use crate::ids::SegmentIndex;
 use crate::messages::FileFacts;
 use crate::segments::FactsId;
 
-/// More distinct claims than this are not tallied; their voters are rejected on the spot. A
+/// More distinct sizes than this are not tallied; their voters are rejected on the spot. A
 /// server cannot make the tally grow with the file.
 const MAX_CLAIMS: usize = 16;
 
@@ -17,6 +21,7 @@ pub(crate) const OVERFLOW: FactsId = FactsId(u8::MAX);
 
 #[derive(Debug)]
 pub(crate) struct Claim {
+    /// The size voted for, and the name of the earliest article that voted for it.
     pub(crate) facts: FileFacts,
     pub(crate) votes: u32,
     /// The lowest segment that voted for it, to break ties the same way on every run.
@@ -29,12 +34,19 @@ pub(crate) struct Tally {
 }
 
 impl Tally {
-    /// Records a vote and says which claim it went to, or [`OVERFLOW`].
+    /// Records a vote for the size in `facts` and says which claim it went to, or [`OVERFLOW`].
     pub(crate) fn vote(&mut self, facts: FileFacts, segment: SegmentIndex) -> FactsId {
-        if let Some(position) = self.claims.iter().position(|claim| claim.facts == facts) {
+        if let Some(position) = self
+            .claims
+            .iter()
+            .position(|claim| claim.facts.size == facts.size)
+        {
             let claim = &mut self.claims[position];
             claim.votes += 1;
-            claim.first = claim.first.min(segment);
+            if segment < claim.first {
+                claim.first = segment;
+                claim.facts.name = facts.name;
+            }
             return FactsId(position as u8);
         }
         if self.claims.len() >= MAX_CLAIMS {
@@ -103,32 +115,54 @@ mod tests {
     }
 
     #[test]
-    fn name_and_size_are_voted_on_together() {
+    fn only_the_size_is_voted_on() {
         let mut tally = Tally::default();
         let a = tally.vote(facts("a.bin", 100), at(0));
         let b = tally.vote(facts("b.bin", 100), at(1));
-        let c = tally.vote(facts("a.bin", 200), at(2));
-        assert!(a != b && b != c && a != c);
         let none = FileFacts {
             name: None,
             size: 100,
         };
-        let d = tally.vote(none, at(3));
-        assert!(![a, b, c].contains(&d));
+        assert_eq!(tally.vote(none, at(2)), a);
+        assert_eq!(a, b, "posters give each article a name of its own");
+        assert_ne!(tally.vote(facts("a.bin", 200), at(3)), a);
+        let (id, claim) = tally.leader().unwrap();
+        assert_eq!((id, claim.facts.size, claim.votes), (a, 100, 3));
     }
 
     #[test]
-    fn a_tie_goes_to_the_claim_that_starts_earlier_in_the_file_not_the_one_that_arrived_first() {
+    fn a_claim_is_named_by_its_earliest_article_whatever_order_they_came_in() {
         let mut tally = Tally::default();
-        tally.vote(facts("late", 1), at(7));
-        let early = tally.vote(facts("early", 1), at(2));
-        let (id, claim) = tally.leader().unwrap();
-        assert_eq!(id, early);
-        assert_eq!(claim.facts.name.as_deref(), Some("early"));
-        tally.vote(facts("late", 1), at(1));
-        tally.vote(facts("early", 1), at(9));
-        let (_, claim) = tally.leader().unwrap();
-        assert_eq!(claim.facts.name.as_deref(), Some("late"));
+        tally.vote(facts("seventh", 1), at(7));
+        tally.vote(facts("second", 1), at(2));
+        tally.vote(facts("ninth", 1), at(9));
+        assert_eq!(
+            tally.leader().unwrap().1.facts.name.as_deref(),
+            Some("second")
+        );
+        tally.vote(
+            FileFacts {
+                name: None,
+                size: 1,
+            },
+            at(0),
+        );
+        assert_eq!(
+            tally.leader().unwrap().1.facts.name,
+            None,
+            "an unsafe name in the first article gets the file a generated one"
+        );
+    }
+
+    #[test]
+    fn a_tie_goes_to_the_size_whose_earliest_article_is_first_in_the_file() {
+        let mut tally = Tally::default();
+        tally.vote(facts("x", 70), at(7));
+        let early = tally.vote(facts("x", 20), at(2));
+        assert_eq!(tally.leader().unwrap().0, early);
+        tally.vote(facts("x", 70), at(1));
+        tally.vote(facts("x", 20), at(9));
+        assert_eq!(tally.leader().unwrap().1.facts.size, 70);
     }
 
     #[test]

@@ -517,14 +517,14 @@ async fn an_article_lost_from_a_volume_being_read_discards_the_set_and_the_outpu
 
 #[tokio::test]
 async fn bytes_another_server_writes_again_after_they_were_read_discard_the_set() {
-    // The primary server's article names another file, so the article is the odd one out when
-    // its volume is whole, and the backup's copy is written over it. Its bytes are the same, but
-    // the unpacker cannot know that.
+    // The primary server's article gives its file another size, so the article is the odd one
+    // out when its volume is whole, and the backup's copy is written over it. Its bytes are the
+    // same, but the unpacker cannot know that.
     let case = "dod4-stored-multivolume";
     let source = in_small_parts(case);
     let odd = ids(&source, "archive.part1.rar")[1].clone();
     let primary = Faults {
-        wrong_name: [(odd.clone(), "other.bin".to_owned())].into(),
+        wrong_file_size: [(odd.clone(), 61_441)].into(),
         ..slow()
     };
     let farm = Farm::start(source, vec![primary, slow()], 4, Tuning::quick()).await;

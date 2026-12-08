@@ -651,7 +651,7 @@ pub fn warning_text(warning: &JobWarning) -> String {
             file,
             rejected_segments,
         } => format!(
-            "the articles of file {file} disagree about its name or size; {} {} outvoted and rejected",
+            "the articles of file {file} disagree about its size; {} {} outvoted and rejected",
             plural(*rejected_segments as usize, "segment"),
             agree(*rejected_segments as usize, "was", "were")
         ),

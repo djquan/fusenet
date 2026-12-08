@@ -21,8 +21,8 @@ use crate::segments::SegRef;
 /// Which connection task. Dense, so the scheduler indexes a vector with it.
 pub(crate) type ConnId = usize;
 
-/// What the articles of a file claim about it. Segments of one file vote on these, and the
-/// majority decides.
+/// What an article's `=ybegin` line says about its file. Segments of one file vote on the size,
+/// and the majority decides; the earliest article's name names the file.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FileFacts {
     /// `None` when the name is not one safe path component.

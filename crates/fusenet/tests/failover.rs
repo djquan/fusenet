@@ -839,7 +839,7 @@ async fn an_outvoted_article_is_fetched_again_from_the_backup() {
         source,
         vec![
             Faults {
-                wrong_name: [(liar.clone(), "other.bin".to_owned())].into(),
+                wrong_file_size: [(liar.clone(), 600_000)].into(),
                 ..Faults::default()
             },
             Faults::default(),
@@ -869,7 +869,7 @@ async fn an_outvoted_article_that_the_backup_also_gets_wrong_is_missing_once() {
     let liar = probe.every_id()[2].clone();
     drop(probe);
     let lying = || Faults {
-        wrong_name: [(liar.clone(), "other.bin".to_owned())].into(),
+        wrong_file_size: [(liar.clone(), 600_000)].into(),
         ..Faults::default()
     };
     let farm = Farm::start(source, vec![lying(), lying()], 3, steady()).await;
