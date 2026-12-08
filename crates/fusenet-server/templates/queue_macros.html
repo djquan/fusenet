@@ -78,7 +78,7 @@
 <p class="alert">{{ disk.sentence() }} <a class="btn" href="{{ base }}/settings/downloads#download_free">Edit limit</a></p>
 {%- endif -%}
 {%- if !c.engine -%}
-<p class="alert alert--info">There is no news server. <a class="btn btn--primary" href="{{ base }}/settings/servers">Add a news server</a></p>
+<p class="alert alert--info">There is no news server. <a class="btn btn--primary" href="{{ base }}/settings/servers">Add server</a></p>
 {%- endif -%}
 {%- for held in c.holds -%}
 <p class="alert">{{ held.jobs }} held: {{ held.why }}.</p>
