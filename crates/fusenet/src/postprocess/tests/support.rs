@@ -25,7 +25,7 @@ use crate::postprocess::{
 };
 use crate::report::SkippedFile;
 use crate::segments::SegRef;
-use crate::space::{Reservation, SpaceReservations, Writes};
+use crate::space::{Reservation, Share, SpaceReservations, Writes};
 use crate::workdir::WorkDir;
 use crate::writer;
 
@@ -513,7 +513,11 @@ impl Rig {
             dictionary_cap: self.dictionary_cap,
             total_segments: 100,
             direct: Vec::new(),
-            written: self.written.clone(),
+            space: Share::new(
+                Arc::clone(&self.reservations),
+                self.job,
+                Arc::clone(&self.written),
+            ),
         }
     }
 

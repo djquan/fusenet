@@ -194,7 +194,7 @@ impl Scheduler {
             dictionary_cap: self.resources.dictionary_cap,
             total_segments: plan.segments_total,
             direct,
-            written: self.job.reservation.written(),
+            space: self.job.reservation.share(),
         }
     }
 

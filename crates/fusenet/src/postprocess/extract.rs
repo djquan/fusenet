@@ -18,7 +18,7 @@ use crate::error::{ExtractFailure, JobError};
 use crate::fsutil::move_file;
 use crate::names::numbered;
 use crate::report::{ArchiveFormat, PackedArchive};
-use crate::space::Writes;
+use crate::space::Share;
 
 /// Where entries are written under a temporary name until their checksum has passed. It is
 /// inside the staging directory, so a rename out of it never crosses a filesystem, and no
@@ -428,8 +428,8 @@ pub(super) struct Unpack<'a> {
     pub(super) claims: &'a Claims,
     pub(super) observe: &'a Observe<'a>,
     /// Counts what is unpacked while it is on the disk: a run that fails takes back its count
-    /// with its files.
-    pub(super) written: &'a Writes,
+    /// with its files. It also says what the other jobs are promised on the disk.
+    pub(super) space: &'a Share,
 }
 
 impl Unpack<'_> {
@@ -445,7 +445,7 @@ impl Unpack<'_> {
         let outcome = self.unpack_all(&made);
         if outcome.is_err() {
             let _ = fs::remove_dir_all(self.staging);
-            self.written.removed(made.load(Ordering::Relaxed));
+            self.space.written().removed(made.load(Ordering::Relaxed));
         }
         outcome
     }
@@ -496,6 +496,20 @@ impl Unpack<'_> {
             .map_err(|error| rar_error(error, &set.name, first, &[]))
     }
 
+    /// Refuses to unpack `total` bytes when the staging directory's filesystem does not have them
+    /// free beside what the other jobs are promised there. Each entry writes at most what it
+    /// declares, so `total` is all the run can write. A filesystem whose free space is unknown is
+    /// not refused.
+    fn check_room(&self, total: u64) -> Result<(), JobError> {
+        let promised = self.space.promised_to_others_at(self.staging);
+        match fs4::available_space(self.staging) {
+            Ok(free) if free < total.saturating_add(promised) => Err(JobError::DiskFull {
+                path: self.staging.to_owned(),
+            }),
+            _ => Ok(()),
+        }
+    }
+
     /// Lists every set before it writes a file, so that a set that cannot be unpacked fails the
     /// run first, and closes each set again before it opens the next.
     fn unpack_all(&self, made: &AtomicU64) -> Result<Unpacked, JobError> {
@@ -519,11 +533,12 @@ impl Unpack<'_> {
             }
             ordered.push((paths, labels));
         }
+        self.check_room(total)?;
 
         let meter = Meter::new(self.observe, total);
         let written = |bytes| {
             made.fetch_add(bytes, Ordering::Relaxed);
-            self.written.unpacked(bytes);
+            self.space.written().unpacked(bytes);
             meter.add(bytes)
         };
         let mut extraction = Extraction::new(self.staging, self.claims.clone(), &written);

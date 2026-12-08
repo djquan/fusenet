@@ -260,11 +260,12 @@ fn refusal(short: Shortfall, work_dir: &Path, output_dir: &Path) -> SubmitError 
 }
 
 /// The room promised to every job of an engine that has not ended.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub(crate) struct SpaceReservations {
     promises: Mutex<HashMap<JobId, Promise>>,
 }
 
+#[derive(Debug)]
 struct Promise {
     demand: Demand,
     disks: Disks,
@@ -328,24 +329,35 @@ impl Promise {
 }
 
 impl SpaceReservations {
-    /// What the jobs that hold a promise still need on `device`.
-    fn promised_on(promises: &HashMap<JobId, Promise>, device: Option<&Device>) -> u64 {
+    /// What the jobs of `promises` still need on `device`.
+    fn promised_on<'a>(
+        promises: impl Iterator<Item = &'a Promise>,
+        device: Option<&Device>,
+    ) -> u64 {
         device.map_or(0, |device| {
-            promises
-                .values()
-                .fold(0, |sum, promise| sum.saturating_add(promise.on(device)))
+            promises.fold(0, |sum, promise| sum.saturating_add(promise.on(device)))
         })
     }
 
-    /// What the jobs that have not ended still need on the filesystem of `path`, or of the
-    /// nearest directory above it that exists. Blocks on the disk.
-    pub(crate) fn promised_at(&self, path: &Path) -> u64 {
+    /// What the jobs that have not ended, but `except`, still need on the filesystem of `path`,
+    /// or of the nearest directory above it that exists. Blocks on the disk.
+    fn promised_at_except(&self, path: &Path, except: Option<JobId>) -> u64 {
         let device = path
             .ancestors()
             .find(|ancestor| ancestor.exists())
             .and_then(Device::of);
         let promises = self.promises.lock().unwrap_or_else(PoisonError::into_inner);
-        Self::promised_on(&promises, device.as_ref())
+        let others = promises
+            .iter()
+            .filter(|(job, _)| Some(**job) != except)
+            .map(|(_, promise)| promise);
+        Self::promised_on(others, device.as_ref())
+    }
+
+    /// What the jobs that have not ended still need on the filesystem of `path`, or of the
+    /// nearest directory above it that exists. Blocks on the disk.
+    pub(crate) fn promised_at(&self, path: &Path) -> u64 {
+        self.promised_at_except(path, None)
     }
 
     /// Refuses the job when a filesystem it needs lacks room for `demand` beside what the other
@@ -363,8 +375,8 @@ impl SpaceReservations {
         let mut promises = self.promises.lock().unwrap_or_else(PoisonError::into_inner);
         let (room, disks) = measure(work_dir, output_dir, scratch);
         let promised = Promised {
-            work: Self::promised_on(&promises, disks.work.as_ref()),
-            output: Self::promised_on(&promises, disks.copy.as_ref()),
+            work: Self::promised_on(promises.values(), disks.work.as_ref()),
+            output: Self::promised_on(promises.values(), disks.copy.as_ref()),
         };
         if let Some(short) = shortfall(demand, room, promised) {
             return Err(refusal(short, work_dir, output_dir));
@@ -379,9 +391,11 @@ impl SpaceReservations {
             },
         );
         Ok(Reservation {
-            reservations: Arc::clone(self),
-            job,
-            written,
+            share: Share {
+                reservations: Arc::clone(self),
+                job,
+                written,
+            },
         })
     }
 }
@@ -407,40 +421,75 @@ impl SpaceReservations {
                 },
             );
         Reservation {
-            reservations: Arc::clone(self),
-            job,
-            written,
+            share: Share {
+                reservations: Arc::clone(self),
+                job,
+                written,
+            },
         }
     }
 }
 
 /// A job's promise of room, which lasts until it is dropped with the job.
 pub(crate) struct Reservation {
-    reservations: Arc<SpaceReservations>,
-    job: JobId,
-    written: Arc<Writes>,
+    share: Share,
 }
 
 impl Reservation {
     /// The job has written `bytes` of its download in this run.
     pub(crate) fn wrote(&self, bytes: u64) {
-        self.written.download.store(bytes, Ordering::Relaxed);
+        self.share.written.download.store(bytes, Ordering::Relaxed);
     }
 
-    /// What counts the files the job's unpacking makes, which take the room it was promised for
-    /// them.
-    pub(crate) fn written(&self) -> Arc<Writes> {
-        Arc::clone(&self.written)
+    /// What the job's post-processing sees of the promises.
+    pub(crate) fn share(&self) -> Share {
+        self.share.clone()
     }
 }
 
 impl Drop for Reservation {
     fn drop(&mut self) {
-        self.reservations
+        self.share
+            .reservations
             .promises
             .lock()
             .unwrap_or_else(PoisonError::into_inner)
-            .remove(&self.job);
+            .remove(&self.share.job);
+    }
+}
+
+/// One job's side of the promises: what counts the files its unpacking makes, which take the
+/// room it was promised for them, and what the other jobs are promised.
+#[derive(Debug, Clone)]
+pub(crate) struct Share {
+    reservations: Arc<SpaceReservations>,
+    job: JobId,
+    written: Arc<Writes>,
+}
+
+impl Share {
+    /// A share of `reservations` for `job`, which holds no promise in them.
+    #[cfg(test)]
+    pub(crate) fn new(
+        reservations: Arc<SpaceReservations>,
+        job: JobId,
+        written: Arc<Writes>,
+    ) -> Self {
+        Self {
+            reservations,
+            job,
+            written,
+        }
+    }
+
+    pub(crate) fn written(&self) -> &Writes {
+        &self.written
+    }
+
+    /// What the other jobs that have not ended still need on the filesystem of `path`, or of
+    /// the nearest directory above it that exists. Blocks on the disk.
+    pub(crate) fn promised_to_others_at(&self, path: &Path) -> u64 {
+        self.reservations.promised_at_except(path, Some(self.job))
     }
 }
 
@@ -530,8 +579,10 @@ mod tests {
         assert_eq!(promised(), 110);
         a.wrote(30);
         assert_eq!(promised(), 80);
-        a.written().unpacked(20);
+        a.share().written().unpacked(20);
         assert_eq!(promised(), 60, "what its unpacking made takes the room");
+        assert_eq!(a.share().promised_to_others_at(&scratch), 10);
+        assert_eq!(b.share().promised_to_others_at(&scratch), 50);
         a.wrote(500);
         assert_eq!(promised(), 10, "a promise never goes below nothing");
         drop(a);
