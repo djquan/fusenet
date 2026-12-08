@@ -281,3 +281,37 @@ async fn tick(shared: Weak<Shared>) {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::domain::{PauseState, Timestamp, shapes};
+    use crate::http::sab::slot::Status;
+    use crate::http::ui::queue::model::{Inputs, build};
+    use crate::live::View;
+
+    #[test]
+    fn the_numbers_of_a_row_in_a_server_step_name_a_bar_with_no_end_as_null() {
+        let rows = [shapes::active(1)];
+        let mut state = build(&Inputs {
+            rows: &rows,
+            pause: &PauseState::running(),
+            now: Timestamp::from_secs(1),
+            view: &View::default(),
+            engine: true,
+            free: 1,
+            limit: None,
+            history: 0,
+        });
+        state.rows[0].fixed.status = Status::Verifying;
+        state.rows[0].live.stage = None;
+        let message: serde_json::Value =
+            serde_json::from_slice(&numbers(&state, &[0])).unwrap();
+        assert_eq!(message["rows"][0][1], serde_json::Value::Null, "{message}");
+        state.rows[0].live.stage = Some(300);
+        let message: serde_json::Value =
+            serde_json::from_slice(&numbers(&state, &[0])).unwrap();
+        assert_eq!(message["rows"][0][1], 300);
+        assert_eq!(message["rows"][0][2], "30.0%");
+    }
+}

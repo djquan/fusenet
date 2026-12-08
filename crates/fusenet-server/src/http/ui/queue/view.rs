@@ -192,6 +192,25 @@ mod tests {
     }
 
     #[test]
+    fn a_step_with_no_known_end_has_a_bar_with_no_value_and_one_with_an_end_has_it() {
+        use crate::http::sab::slot::Status;
+        let mut state = state_of(&["A"]);
+        state.rows[0].fixed.status = Status::Repairing;
+        state.rows[0].live.stage = None;
+        let html = row("", &state.rows[0], false);
+        assert!(
+            html.contains("<progress max=\"1000\" data-f=\"bar\">") && html.contains(">Repairing<"),
+            "{html}"
+        );
+        state.rows[0].live.stage = Some(450);
+        let html = row("", &state.rows[0], false);
+        assert!(html.contains("value=\"450\""), "{html}");
+        assert!(html.contains(">45.0%<"), "{html}");
+        state.rows[0].fixed.status = Status::Running;
+        assert!(row("", &state.rows[0], false).contains(">Running script<"));
+    }
+
+    #[test]
     fn a_list_has_no_whitespace_between_its_rows_so_an_empty_one_is_empty() {
         let state = state_of(&["A", "B"]);
         let html = list("", &state);

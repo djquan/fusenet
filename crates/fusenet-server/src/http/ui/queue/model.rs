@@ -719,6 +719,113 @@ mod tests {
         assert_eq!(queue.header.size_left, 17_500, "what every job has left");
     }
 
+    fn at_stage(n: u32, stage: crate::domain::LiveStage, fraction: Option<f32>) -> View {
+        View {
+            speed: 0,
+            jobs: vec![JobLive {
+                nzo_id: id(n),
+                stage,
+                bytes_done: 10_000,
+                bytes_total: 10_000,
+                bytes_per_sec: 0,
+                stage_fraction: fraction,
+                segments_missing: 0,
+            }],
+            holds: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_header_says_how_long_everything_in_the_queue_takes_at_the_speed_it_has_now() {
+        let rows = [active(1, 10_000), waiting(2, 6_000), waiting(3, 4_000)];
+        let queue = state(&rows, &running(1, 2_000, 500), true);
+        assert_eq!(queue.header.size_left, 18_000);
+        assert_eq!(
+            queue.header.left_secs,
+            Some(36),
+            "18,000 left at 500 a second: the time beside To download, not the one job's 16"
+        );
+        assert_eq!(queue.header.left_text(), "0:00:36");
+        let idle = state(&rows, &View::default(), true);
+        assert_eq!(idle.header.left_secs, None, "nothing downloads: no time");
+    }
+
+    #[test]
+    fn a_job_the_paused_queue_holds_is_queued_and_says_why_while_one_paused_alone_stays_paused() {
+        let mut pause = PauseState::running();
+        pause.pause_user(None);
+        let mut alone = waiting(2, 1000);
+        alone.paused = true;
+        let rows = [active(1, 10_000), alone];
+        let view = at_stage(1, crate::domain::LiveStage::PausedInPlace, None);
+        let queue = build(&Inputs {
+            rows: &rows,
+            pause: &pause,
+            now: Timestamp::from_secs(1_000),
+            view: &view,
+            engine: true,
+            free: 1,
+            limit: None,
+            history: 0,
+        });
+        let held = &queue.rows[0];
+        assert_eq!(held.fixed.status, Status::Queued);
+        assert_eq!(held.note(), "queue paused");
+        assert_eq!(held.look(), "wait", "a neutral colour, not the amber of Paused");
+        assert!(held.can_pause(), "the button matches the chip");
+        let own = &queue.rows[1];
+        assert_eq!(own.fixed.status, Status::Paused);
+        assert_eq!(own.look(), "paused");
+        assert_eq!(own.note(), "");
+    }
+
+    #[test]
+    fn a_job_in_its_server_steps_shows_how_far_the_step_has_come_and_a_bar_with_no_end_when_it_is_not_known()
+     {
+        use crate::domain::LiveStage::{Extracting, Repairing, Running, Verifying};
+        let rows = [active(1, 10_000)];
+        for (stage, label) in [
+            (Verifying, "Verifying"),
+            (Repairing, "Repairing"),
+            (Extracting, "Extracting"),
+        ] {
+            let with = state(&rows, &at_stage(1, stage, Some(0.45)), true);
+            let row = &with.rows[0];
+            assert_eq!(row.status_label(), label);
+            assert_eq!(row.bar(), Some(450), "{label}: the step's own bar");
+            assert_eq!(row.percent(), "45.0%");
+            let without = state(&rows, &at_stage(1, stage, None), true);
+            assert_eq!(without.rows[0].bar(), None, "{label}: no fraction, no end");
+            assert_eq!(without.rows[0].percent(), "");
+        }
+        let script = state(&rows, &at_stage(1, Running, None), true);
+        assert_eq!(script.rows[0].status_label(), "Running script");
+        let fetching = state(
+            &rows,
+            &at_stage(1, crate::domain::LiveStage::Fetching, None),
+            true,
+        );
+        assert_eq!(fetching.rows[0].status_label(), "Fetching repair data");
+        assert!(
+            fetching.rows[0].bar().is_some(),
+            "fetching recovery volumes counts bytes"
+        );
+        let download = state(&rows, &running(1, 2_500, 500), true);
+        assert_eq!(download.rows[0].bar(), Some(250));
+    }
+
+    #[test]
+    fn a_job_that_has_not_started_shows_its_size_and_no_percent() {
+        let queue = state(&[waiting(1, 1000)], &View::default(), true);
+        let row = &queue.rows[0];
+        assert_eq!((row.percent().as_str(), row.done_text().as_str()), ("", ""));
+        assert_eq!(row.size_text(), "1000 B");
+        let mut begun = waiting(2, 1000);
+        begun.bytes_done = 250;
+        let queue = state(&[begun], &View::default(), true);
+        assert_eq!(queue.rows[0].percent(), "25.0%");
+    }
+
     #[test]
     fn progress_never_goes_back_to_the_bytes_the_row_stored() {
         let mut stored = active(1, 10_000);
