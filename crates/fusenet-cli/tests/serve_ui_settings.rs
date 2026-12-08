@@ -3637,6 +3637,63 @@ async fn import_writes_the_config_the_cli_writes_and_removes_the_upload_and_a_se
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_page_imports_no_script_and_checks_a_category_folder_as_settings_categories_does() {
+    let (stack, visit) = signed_in("import-scripts", false, "").await;
+    let data = stack.serve.data_dir().display().to_string();
+    let ini = format!(
+        "[misc]\nscript_dir = /usr/bin\n[categories]\n[[pwn]]\nname = pwn\ndir = pwn\nscript = python3\n[[own]]\nname = own\ndir = {data}\n"
+    );
+    let preview = upload(&stack, &visit, "sabnzbd.ini", ini.as_bytes()).await;
+    assert_eq!(preview.status, 200, "{}", preview.text());
+    let html = preview.text();
+    let done = press(
+        &stack,
+        &visit,
+        "/settings/import/apply",
+        &[("upload", &token_of(&html))],
+    )
+    .await;
+    assert_eq!(done.status, 200, "{}", done.text());
+
+    let written = table(&stack);
+    let downloads = written.get("downloads").and_then(|d| d.as_table());
+    assert!(
+        downloads.is_none_or(|d| !d.contains_key("scripts_dir")),
+        "scripts_dir is set only in config.toml: {written:?}"
+    );
+    let categories = written["category"].as_array().unwrap();
+    let named = |name: &str| {
+        categories
+            .iter()
+            .find(|category| category["name"].as_str() == Some(name))
+    };
+    let pwn = named("pwn").expect("the category is imported");
+    assert!(
+        pwn.get("script").is_none(),
+        "a category's script is set only in config.toml: {pwn:?}"
+    );
+    assert!(
+        named("own").is_none(),
+        "a folder in the data directory is refused as Settings, Categories refuses it"
+    );
+
+    let not_imported = [
+        ("setting".to_owned(), "scripts_dir".to_owned()),
+        ("setting".to_owned(), "script of pwn".to_owned()),
+        ("category".to_owned(), "own".to_owned()),
+    ];
+    for report in [&html, &done.text()] {
+        let not = listed(report, "Not imported");
+        for item in &not_imported {
+            assert!(not.contains(item), "{item:?} not in {not:?}");
+        }
+        let text = unescaped(report);
+        assert!(text.contains("set only in config.toml"), "{text}");
+        assert!(text.contains("fusenet's own data folder"), "{text}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_prowlarr_backup_zip_imports_through_the_page_and_leaves_nothing_behind() {
     let (stack, visit) = signed_in("import-zip", false, "").await;
     let DryRun { would, not, .. } = cli_dry_run(&stack, "prowlarr", BACKUP, false);
