@@ -2805,6 +2805,9 @@ async fn two_passwords_that_differ_are_caught_before_the_form_is_posted() {
     };
     let first = FirstRun::start("browser-setup-mismatch").await;
     first.type_into(&browser).await;
+    // A click in the second password's field is a click in a field: the frame's confirmation
+    // dialog shares its id and is not on this page.
+    browser.click("[name=confirm]").await;
     browser
         .eval("document.querySelector('[name=confirm]').value = 'not the same one'; document.querySelector('[name=confirm]').dispatchEvent(new Event('input', { bubbles: true })); true")
         .await;
