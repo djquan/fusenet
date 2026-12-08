@@ -19,7 +19,7 @@
 /queue p: There is no news server. Add server
 /queue small: starts now, even when paused
 /queue title: Waiting.Job
-/search empty: No indexer yet. Add an indexer
+/search empty: No indexer yet. Add indexer
 /search?q=Show p: Grab into
 /search?q=Show p: Searching N indexer…
 /search?q=Show title: Fake

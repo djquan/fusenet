@@ -174,7 +174,7 @@ fn closed(settings: &Settings) -> Option<Sentence> {
     if settings.indexers.iter().any(|indexer| indexer.enabled) {
         None
     } else if settings.indexers.is_empty() {
-        Some(Sentence::linked("No indexer yet. ", "Add an indexer", ""))
+        Some(Sentence::linked("No indexer yet. ", "Add indexer", ""))
     } else {
         Some(Sentence::linked(
             "Every indexer is turned off. ",
