@@ -8,7 +8,7 @@ fusenet is at version 0.1.0.
 
 - **Usable today:** the `fusenet` command line (`download`, `inspect`, `config check` and `import`) and `fusenet serve`. Each feature below has an end-to-end test that runs the real binary against a real NNTP test server.
 - **`fusenet serve`:** one process that downloads like SABnzbd, searches indexers like Prowlarr, and speaks both APIs, so that Sonarr and Radarr can use it. Its web UI has Queue, History, Search, Settings and System pages. A first run makes the config file and its keys, `/setup` and a login set the password, and `fusenet auth` manages both. It takes jobs by upload, by link and from a watched folder, queues them by priority and category, and runs them through the engine, with a pause, a speed limit and `no_dupes`. It lists your Newznab indexers, serves their feeds and one merged feed, and grabs a release as a job. Sonarr, Radarr, Lidarr, Prowlarr and NZBHydra2 use it as a download client, and dashboards such as Home Assistant and Homepage use the SABnzbd and Prowlarr reads, `set_config` and `/metrics` of the second tier. Settings, Apps connects Sonarr, Radarr and Lidarr to it in one step. [`docs/web-server/plan.md`](docs/web-server/plan.md) is its build plan, and [`crates/fusenet-server/README.md`](crates/fusenet-server/README.md) says what exists and what is not built yet.
-- **Platforms:** CI builds and tests on Linux only. The benchmarks ran on Linux and macOS.
+- **Platforms:** Unix only (Linux, macOS, the BSDs). CI builds and tests on Linux only. The benchmarks ran on Linux and macOS.
 - **Releases:** none yet. Build from source.
 
 ## What it does
@@ -37,7 +37,7 @@ Each link goes to the feature's page in the verification map, which says exactly
 
 ## Build and install
 
-You need Rust 1.100 or later. `rust-toolchain.toml` pins 1.100.1. From the root of a clone, `rustup toolchain install` installs it, and this installs `fusenet`:
+fusenet builds on Unix only (Linux, macOS, the BSDs). You need Rust 1.100 or later. `rust-toolchain.toml` pins 1.100.1. From the root of a clone, `rustup toolchain install` installs it, and this installs `fusenet`:
 
 ```sh
 cargo install --locked --path crates/fusenet-cli

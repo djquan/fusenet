@@ -172,4 +172,4 @@ A directory this process cannot write in, or a file that is a mount point (a sin
 - A secret's `Debug` prints `**********`, and so does everything that holds one: `Settings`, `ConfigFile`, `SecretSource`. An error that quotes a value never quotes a secret.
 - The file and `secrets.toml` are read with a 16 MiB limit.
 - A change made by someone else after the last check and before the rename is still lost. The window is the few microseconds between them, and no lock closes it, because an editor would not honour a lock.
-- Only Unix keeps the mode and owner of the file. Elsewhere the file is still replaced atomically, with the platform's default mode.
+- The crate is Unix only (Linux, macOS, the BSDs), as `fusenet` is: the writer keeps the file's mode, owner and inode.
