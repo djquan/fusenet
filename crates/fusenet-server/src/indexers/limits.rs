@@ -140,6 +140,20 @@ mod tests {
     use super::*;
 
     #[test]
+    fn with_no_limit_set_a_counter_holds_one_window_of_requests() {
+        let mut counter = Counter::default();
+        for now in 0..200_000 {
+            assert_eq!(counter.check(None, now, LimitsUnit::Day), Ok(()));
+            counter.record(now);
+        }
+        assert!(
+            counter.stamps.len() <= 86_401,
+            "{} requests held",
+            counter.stamps.len()
+        );
+    }
+
+    #[test]
     fn a_reported_limit_holds_a_day_at_most_whatever_date_the_indexer_gives() {
         let now = 1_700_000_000;
         let mut counter = Counter::default();
