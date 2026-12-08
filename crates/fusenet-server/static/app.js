@@ -243,12 +243,14 @@
   });
 
   // The dialog that renames a job and sets its password: its form posts for the row it was opened
-  // from, and the answer replaces the row.
+  // from, and the answer replaces the row. The password goes only when it was changed, so a job
+  // keeps every password it has, not only the first the dialog shows.
   const editJob = document.getElementById('edit-job');
   const openEdit = (row) => {
     editJob.dataset.row = row.id;
+    editJob.dataset.password = row.querySelector('[data-menu]')?.dataset.password ?? '';
     document.getElementById('edit-name').value = row.querySelector('[data-f="name"]')?.textContent ?? '';
-    document.getElementById('edit-password').value = row.querySelector('[data-menu]')?.dataset.password ?? '';
+    document.getElementById('edit-password').value = editJob.dataset.password;
     editJob.showModal();
     document.getElementById('edit-name').select();
   };
@@ -259,7 +261,9 @@
     event.preventDefault();
     const row = document.getElementById(editJob.dataset.row);
     if (row) {
-      const values = { name: document.getElementById('edit-name').value, password: document.getElementById('edit-password').value };
+      const values = { name: document.getElementById('edit-name').value };
+      const password = document.getElementById('edit-password').value;
+      if (password !== editJob.dataset.password) values.password = password;
       act(`${base}/queue/${row.id.slice(4)}/rename`, null, row, null, values);
     }
     editJob.close();
