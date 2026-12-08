@@ -964,11 +964,12 @@
     setTimeout(look, 500);
   }
 
-  // The first-run page: the two passwords are checked against each other before anything is
-  // posted, so a typo costs no round trip.
-  const confirmField = document.getElementById('password-again');
-  const firstPassword = document.getElementById('password');
-  if (confirmField && firstPassword) {
+  // The first-run page and Security: the two new passwords are checked against each other
+  // before anything is posted, so a typo costs no round trip.
+  for (const [first, again] of [['password', 'password-again'], ['pw-new', 'pw-confirm']]) {
+    const firstPassword = document.getElementById(first);
+    const confirmField = document.getElementById(again);
+    if (!firstPassword || !confirmField) continue;
     const same = () => confirmField.setCustomValidity(
       confirmField.value === firstPassword.value ? '' : 'The two passwords are not the same.',
     );

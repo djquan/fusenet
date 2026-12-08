@@ -44,7 +44,7 @@
 {%- else if f.is_lines() -%}
 <textarea id="{{ f.id }}" name="{{ f.name }}" rows="3" spellcheck="false"{% if !f.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ f.id }}-note">{{ f.value }}</textarea>
 {%- else -%}
-<input id="{{ f.id }}" type="{{ f.input_type() }}" name="{{ f.name }}" value="{{ f.value }}" inputmode="{{ f.input_mode() }}" autocomplete="{% if f.input_type() == "password" %}new-password{% else %}off{% endif %}" spellcheck="false"{% if f.disabled %} disabled{% endif %}{% if !f.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ f.id }}-note">
+<input id="{{ f.id }}" type="{{ f.input_type() }}" name="{{ f.name }}" value="{{ f.value }}" inputmode="{{ f.input_mode() }}" autocomplete="{% if f.input_type() == "password" %}new-password{% else %}off{% endif %}" spellcheck="false"{% if f.min_length > 0 %} minlength="{{ f.min_length }}"{% endif %}{% if f.disabled %} disabled{% endif %}{% if !f.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ f.id }}-note">
 {%- endif -%}
 {%- endif -%}
 {%- if !f.error.is_empty() %}<span class="field-error" id="{{ f.id }}-note">{{ f.error }}</span>

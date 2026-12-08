@@ -257,6 +257,7 @@ async fn view(
     }
     password_fields.push(
         Field::secret("pw", "new", "New password", "")
+            .min_length(password::MIN_LEN)
             .hint(&format!("At least {} characters.", password::MIN_LEN)),
     );
     password_fields.push(Field::secret("pw", "confirm", "New password again", ""));
@@ -493,9 +494,9 @@ async fn change_password(
         {
             attempt.failed("a password change with a wrong current password failed");
             errors.field("current", "That is not the current password.");
-            return failed(errors).await;
+        } else {
+            attempt.succeeded();
         }
-        attempt.succeeded();
     }
     let new = field(fields, "new");
     if let Err(message) = password::check_new_sentence(new) {

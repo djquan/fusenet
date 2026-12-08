@@ -41,6 +41,8 @@ pub struct Field {
     pub choices: Vec<Choice>,
     pub hint: String,
     pub error: String,
+    /// The fewest characters the browser lets through, 0 for no such check.
+    pub min_length: usize,
     pub disabled: bool,
     /// Hints that depend on what another select of the form is set to, each with the value it is
     /// for. The page shows the one the select holds and no script runs.
@@ -69,6 +71,7 @@ impl Field {
             choices: Vec::new(),
             hint: String::new(),
             error: String::new(),
+            min_length: 0,
             disabled: false,
             by_kind: Vec::new(),
             was: None,
@@ -161,6 +164,12 @@ impl Field {
             .into_iter()
             .map(|(kind, text)| KindHint { kind, text })
             .collect();
+        self
+    }
+
+    #[must_use]
+    pub fn min_length(mut self, min: usize) -> Self {
+        self.min_length = min;
         self
     }
 

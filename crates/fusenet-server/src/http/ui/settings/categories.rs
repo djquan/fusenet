@@ -160,6 +160,17 @@ fn bad_name(name: &str) -> Option<&'static str> {
 /// `values` as a change. `now` is the category as the file has it, if it has it, so that a folder
 /// the form does not touch is kept. `default_pp` is the level `[downloads]` gives a job that no
 /// category says anything about.
+/// The folder the form asks for, or why it cannot be one.
+fn dir_of(values: &Values, now: Option<&Category>) -> Result<Dir, String> {
+    match now {
+        Some(category) if category.dir.display().to_string() == values.dir => Ok(Dir::Keep),
+        _ if values.dir.is_empty() => Ok(Dir::Clear),
+        _ => CategoryDir::parse(&values.dir)
+            .map(Dir::Set)
+            .map_err(|refusal| refusal.to_string()),
+    }
+}
+
 fn check(values: &Values, now: Option<&Category>, default_pp: Pp) -> Result<Change, Errors> {
     let mut errors = Errors::default();
     let name = now.map_or_else(|| values.name.clone(), |category| category.name.clone());
@@ -168,17 +179,10 @@ fn check(values: &Values, now: Option<&Category>, default_pp: Pp) -> Result<Chan
     {
         errors.field("name", message);
     }
-    let dir = match now {
-        Some(category) if category.dir.display().to_string() == values.dir => Dir::Keep,
-        _ if values.dir.is_empty() => Dir::Clear,
-        _ => match CategoryDir::parse(&values.dir) {
-            Ok(dir) => Dir::Set(dir),
-            Err(refusal) => {
-                errors.field("dir", refusal.to_string());
-                Dir::Clear
-            }
-        },
-    };
+    let dir = dir_of(values, now).unwrap_or_else(|refusal| {
+        errors.field("dir", refusal);
+        Dir::Clear
+    });
     let pp = match values.pp.as_str() {
         "" => None,
         level => match level.parse::<u8>().ok().and_then(Pp::from_number) {
@@ -233,7 +237,7 @@ fn check(values: &Values, now: Option<&Category>, default_pp: Pp) -> Result<Chan
 
 /// Looks at the disk for a full path, away from the thread that serves the page. A relative
 /// folder, and one the form leaves as it is, have nothing to look at.
-async fn probe(visit: &Visit, dir: &Dir) -> Result<(), Errors> {
+async fn probe(visit: &Visit, dir: &Dir) -> Result<(), String> {
     let Dir::Set(CategoryDir::Absolute(dir)) = dir else {
         return Ok(());
     };
@@ -253,11 +257,7 @@ async fn probe(visit: &Visit, dir: &Dir) -> Result<(), Errors> {
                 error: "the check did not finish".to_owned(),
             })
         });
-    looked.map_err(|refusal| {
-        let mut errors = Errors::default();
-        errors.field("dir", refusal.to_string());
-        errors
-    })
+    looked.map_err(|refusal| refusal.to_string())
 }
 
 /// Writes the fields the visitor changed, and leaves the rest as the file has them.
@@ -814,15 +814,22 @@ async fn save(
             .await
         }
     };
-    let change = match check(&values, now, visit.snap.settings.downloads.default_pp) {
-        Ok(change) => change,
-        Err(errors) => return failed(errors).await,
+    // Every mistake in one answer: the folder is looked at even when another field is wrong.
+    let checked = check(&values, now, visit.snap.settings.downloads.default_pp);
+    let looked = match dir_of(&values, now) {
+        Ok(dir) if !unchanged.all(&["dir"]) => probe(visit, &dir).await,
+        _ => Ok(()),
     };
-    if !unchanged.all(&["dir"])
-        && let Err(errors) = probe(visit, &change.dir).await
-    {
-        return failed(errors).await;
-    }
+    let change = match (checked, looked) {
+        (Ok(change), Ok(())) => change,
+        (checked, looked) => {
+            let mut errors = checked.err().unwrap_or_default();
+            if let Err(refusal) = looked {
+                errors.field("dir", refusal);
+            }
+            return failed(errors).await;
+        }
+    };
     let index = match target {
         Target::Index(i) => Some(i),
         Target::New => None,
