@@ -1029,8 +1029,7 @@ async fn a_news_servers_password_is_never_printed_and_one_from_the_environment_c
     let own = section(&html, "server-0");
     assert_eq!(input_value(own, "s0-password"), MASK);
     let fill = section(&html, "server-1");
-    assert!(fill.contains("FILL_PASSWORD"), "{fill}");
-    assert!(fill.contains("Change it there."));
+    assert!(fill.contains("FILL_PASSWORD is not set."), "{fill}");
     assert!(
         fill.contains("disabled"),
         "the field is not the form's to change"
@@ -1922,21 +1921,33 @@ async fn a_downloads_value_the_file_refuses_is_shown_on_its_field_with_the_files
     let before = config(&stack);
     let base = [("no_dupes", "off"), ("retention", "all")];
     for (what, key, value, id, wanted) in [
-        ("a size", "download_free", "ten", "d-download_free", "size"),
-        ("a rate", "rate_limit", "50Mbps", "d-rate_limit", "bits"),
+        (
+            "a size",
+            "download_free",
+            "ten",
+            "d-download_free",
+            "Write a size like 10GB.",
+        ),
+        (
+            "a rate in bits",
+            "rate_limit",
+            "50Mbps",
+            "d-rate_limit",
+            "50Mbps is megabits; rates are in bytes, so write 6.25MB/s.",
+        ),
         (
             "a rate in the full speed field",
             "bandwidth_max",
             "fast",
             "d-bandwidth_max",
-            "rate",
+            "Write a speed like 50MB/s.",
         ),
         (
             "a mode",
             "permissions",
             "rwx",
             "d-permissions",
-            "permission bits",
+            "Write permissions as three digits from 0 to 7, like 775.",
         ),
     ] {
         let mut fields = base.to_vec();
@@ -1945,7 +1956,7 @@ async fn a_downloads_value_the_file_refuses_is_shown_on_its_field_with_the_files
         assert_eq!(response.status, 422, "{what}");
         let html = response.text();
         let message = error_of(&html, id).unwrap_or_else(|| panic!("{what}: none at {id}"));
-        assert!(message.contains(wanted), "{what}: {message}");
+        assert_eq!(message, wanted, "{what}");
         assert_eq!(
             input_value(&html, id),
             value,
@@ -2061,6 +2072,115 @@ async fn a_save_that_adds_no_restart_cause_says_saved_while_another_cause_waits(
             "The folder for downloads in progress changes to {other} after a restart."
         )),
         "the waiting cause is still named: {html}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_settings_lists_hold_no_example_say_tls_both_ways_and_name_when_a_server_failed() {
+    let (stack, visit) = signed_in("settings-plain-words", false, "").await;
+    let mut text = config(&stack);
+    text.push_str(
+        "\n[[server]]\nname = \"secure\"\nhost = \"127.0.0.1\"\nport = 1\ntls = true\nconnections = 2\n",
+    );
+    std::fs::write(&stack.serve.config, &text).unwrap();
+    stack.serve.reload().await;
+    let html = page(&stack, &visit, "/settings/servers").await;
+    assert!(
+        html.contains("<title>Servers - Settings - fusenet</title>"),
+        "the tab's own name"
+    );
+    for placeholder in html.split("placeholder=\"").skip(1) {
+        assert!(
+            placeholder.starts_with('"'),
+            "a placeholder holds no example: {}",
+            &placeholder[..placeholder.len().min(40)]
+        );
+    }
+    assert!(
+        section(&html, "server-0").contains(", no TLS</span>"),
+        "{}",
+        section(&html, "server-0")
+    );
+    assert!(
+        section(&html, "server-1").contains("127.0.0.1:1, TLS</span>"),
+        "{}",
+        section(&html, "server-1")
+    );
+
+    let tested = press(
+        &stack,
+        &visit,
+        "/settings/servers/1/test",
+        &[
+            ("was", "secure"),
+            ("name", "secure"),
+            ("host", "127.0.0.1"),
+            ("port", "1"),
+            ("tls", "on"),
+            ("connections", "2"),
+            ("priority", "0"),
+            ("where", "row"),
+        ],
+    )
+    .await;
+    assert_eq!(tested.status, 200);
+    let row = tested.text();
+    assert!(row.starts_with("<li class=\"item\" id=\"server-1\">"), "{row}");
+    assert!(row.contains("Nothing answers at 127.0.0.1:1"), "{row}");
+    let html = page(&stack, &visit, "/settings/servers").await;
+    let health = section(&html, "server-1")
+        .split("data-f=\"health\">")
+        .nth(1)
+        .unwrap()
+        .split("</span>")
+        .next()
+        .unwrap()
+        .to_owned();
+    assert!(health.starts_with("Cannot connect, <time "), "{health}");
+    assert!(
+        health.contains("</time>: Nothing answers at 127.0.0.1:1."),
+        "the time, then the problem: {health}"
+    );
+
+    let html = page(&stack, &visit, "/settings/categories").await;
+    assert!(
+        !section(&html, "category-0").contains("id=\"c0-name\""),
+        "the row names the category; its form has no name box to grey out"
+    );
+
+    let html = page(&stack, &visit, "/settings/downloads").await;
+    assert!(html.contains("data-when=\"days\">days</span>"), "{html}");
+    assert!(html.contains("data-when=\"number\">jobs</span>"), "{html}");
+
+    let html = page(&stack, &visit, "/settings/apps").await;
+    assert!(
+        html.contains("data-kind=\"sonarr\">Empty: Sonarr.</span>")
+            && html.contains("data-kind=\"lidarr\">Empty: Lidarr.</span>"),
+        "the Name hint is the chosen kind's name"
+    );
+    assert!(!html.contains("Empty: the kind of app."));
+
+    let other = stack.serve.scratch.root.join("other-work");
+    let saved = post(
+        &stack,
+        &visit,
+        "/settings/downloads/save",
+        &[
+            ("no_dupes", "off"),
+            ("retention", "all"),
+            ("work_dir", other.to_str().unwrap()),
+        ],
+    )
+    .await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    let html = page(&stack, &visit, "/settings/servers").await;
+    let notice = html
+        .split("<div class=\"alert alert--info\" role=\"status\">")
+        .nth(1)
+        .unwrap();
+    assert!(
+        notice.contains("other-work") && notice.contains("/<wbr>"),
+        "a long folder may break after each slash: {notice}"
     );
 }
 

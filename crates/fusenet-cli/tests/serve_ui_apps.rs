@@ -494,7 +494,7 @@ async fn a_connected_app_shows_a_mask_a_key_from_the_environment_is_not_the_form
     assert!(env.contains("disabled"), "{env}");
     assert!(
         env.contains(
-            "The key comes from the environment variable LIDARR_KEY_FOR_TEST. Change it there."
+            "From the environment variable LIDARR_KEY_FOR_TEST. Change it there."
         ),
         "{env}"
     );
