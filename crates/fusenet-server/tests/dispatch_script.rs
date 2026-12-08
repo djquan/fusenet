@@ -13,10 +13,13 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dispatch_kit::*;
+use fusenet_config::HistoryRetention;
+use fusenet_server::dispatch::Files;
 use fusenet_server::domain::{
     FailKind, JobRow, LiveStage, NzoId, Outcome, Phase, PostStep, QueueState, Report, ScriptName,
 };
 use fusenet_server::post::script;
+use fusenet_server::store::Removal;
 
 fn write_script(path: &Path, body: &str) {
     crate::common::write_executable(path, body, 0o755);
@@ -243,5 +246,77 @@ async fn a_job_with_no_script_completes_with_no_script_stage() {
             .stage_log
             .iter()
             .all(|stage| stage.name != "Script")
+    );
+}
+
+/// A rig with two files and jobs that look for scripts in its own folder, and the folder, with a
+/// script `fail.sh` that exits 1, as a notifier that is down does.
+async fn rig_with_a_failing_script(retention: HistoryRetention) -> (Rig, PathBuf) {
+    let rig = Rig::with(Setup {
+        history_retention: retention,
+        ..Setup::new(&[("a.bin", 120_000), ("b.bin", 120_000)])
+    })
+    .await;
+    let dir = rig.scripts_dir();
+    rig.set_scripts(Some(dir.clone()), Duration::from_secs(60));
+    write_script(
+        &dir.join("fail.sh"),
+        "#!/bin/sh\necho 'the notifier is down'\nexit 1\n",
+    );
+    (rig, dir)
+}
+
+/// Job `n` for `file`, failed by its script after its folder was published whole.
+async fn failed_in_its_script(rig: &Rig, n: u32, file: usize) -> NzoId {
+    let script = ScriptName::new("fail.sh").unwrap();
+    let id = rig.add_with(n, file, |job| job.script = Some(script)).await;
+    let row = rig.failed(&id).await;
+    let Phase::Finished(Outcome::Failed { kind, .. }) = &row.phase else {
+        panic!();
+    };
+    assert_eq!(*kind, FailKind::Script);
+    rig.assert_delivered(n, file);
+    id
+}
+
+#[tokio::test]
+async fn history_keeping_fewer_jobs_leaves_the_folder_a_failed_script_ran_on() {
+    let (rig, _dir) = rig_with_a_failing_script(HistoryRetention::Number(1)).await;
+    let failed = failed_in_its_script(&rig, 1, 0).await;
+    let next = rig.add(2, 1).await;
+    rig.completed(&next).await;
+    rig.eventually("the failed job has left history", async || {
+        rig.store.job(&failed).await.unwrap().is_none()
+    })
+    .await;
+    rig.assert_delivered(1, 0);
+}
+
+#[tokio::test]
+async fn a_delete_without_files_and_mark_as_completed_leave_the_folder_a_failed_script_ran_on() {
+    let (rig, _dir) = rig_with_a_failing_script(HistoryRetention::All).await;
+    let deleted = failed_in_its_script(&rig, 1, 0).await;
+    let marked = failed_in_its_script(&rig, 2, 1).await;
+    let removed = rig
+        .dispatcher
+        .delete_history(vec![deleted.clone()], Removal::Delete, Files::Leftovers)
+        .await
+        .unwrap();
+    assert_eq!(removed.len(), 1);
+    rig.assert_delivered(1, 0);
+    let removed = rig
+        .dispatcher
+        .mark_completed(vec![marked.clone()])
+        .await
+        .unwrap();
+    assert_eq!(removed.len(), 1);
+    rig.assert_delivered(2, 1);
+    rig.dispatcher
+        .delete_history(vec![marked], Removal::Delete, Files::Delete)
+        .await
+        .unwrap();
+    assert!(
+        !rig.folder(2).exists(),
+        "a delete with files takes the folder, as it does a completed job's"
     );
 }
