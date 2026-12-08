@@ -633,7 +633,7 @@ mod tests {
     use fusenet_par2::{FileHashes, SliceHasher};
 
     use super::*;
-    use crate::buffers::Chunk;
+    use crate::buffers::{CHUNK, Chunk};
     use crate::growth::GrowingReader;
     use crate::ids::SegmentIndex;
 
@@ -1284,6 +1284,71 @@ mod tests {
             assert!(file.hashes.is_none(), "{case}: bytes claimed twice");
             std::fs::remove_dir_all(&dir).unwrap();
         }
+    }
+
+    /// Bytes of article data that the arriving articles of the writer's files keep in memory.
+    fn held_in_memory(writer: &Writer) -> usize {
+        writer
+            .open
+            .values()
+            .flat_map(|open| open.arriving.values())
+            .flat_map(|arriving| &arriving.held)
+            .map(|(_, bytes)| bytes.len())
+            .sum()
+    }
+
+    /// Hands a piece to the writer; what it says of the article if the piece commits it.
+    fn tell(writer: &mut Writer, command: WriterCommand) -> Option<Landed> {
+        let WriterCommand::Write(job) = command else {
+            panic!("not a piece");
+        };
+        writer.write(job).map(|report| report.result.unwrap())
+    }
+
+    /// Every connection may be bringing an article over bytes another committed, and each such
+    /// article may be 16 MiB: what the writer keeps of one in memory until it commits is a
+    /// piece at most. Its bytes still reach the file when it commits: here the wrong article
+    /// that got there first is disowned meanwhile, so all of them do.
+    #[test]
+    fn an_article_over_committed_bytes_is_not_kept_in_memory_until_it_commits() {
+        let len = 4 << 20;
+        let truth = data(len);
+        let size = len as u64;
+        let dir = scratch("held-in-memory");
+        let mut writer = Writer {
+            open: HashMap::new(),
+            following: HashMap::new(),
+            kept: HashMap::new(),
+            failed: HashMap::new(),
+            partial_dir: dir.join("partial"),
+            files_dir: dir.join("files"),
+            hasher: Hasher::new(pool()),
+            moves: Moves::unrecorded(),
+        };
+        for command in article(9, size, 0, &vec![0xEE; len], CHUNK) {
+            tell(&mut writer, command);
+        }
+        let mut most = 0;
+        let mut commands = article(0, size, 0, &truth, CHUNK);
+        let last = commands.pop().unwrap();
+        for command in commands {
+            tell(&mut writer, command);
+            most = most.max(held_in_memory(&writer));
+        }
+        writer
+            .open
+            .get_mut(&FileIndex::new(0))
+            .unwrap()
+            .disown(segment(0, 9), 0, size);
+        let landed = tell(&mut writer, last);
+        assert!(most <= CHUNK, "{most} bytes of one article in memory");
+        assert_eq!(landed, Some(Landed::Whole));
+        let path = partial_path(&writer.partial_dir, FileIndex::new(0));
+        assert!(
+            std::fs::read(path).unwrap() == truth,
+            "the file holds its bytes"
+        );
+        std::fs::remove_dir_all(&dir).unwrap();
     }
 
     /// A wrong article, 9, commits first over bytes of article 0, which lands crowded around
