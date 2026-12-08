@@ -441,3 +441,68 @@ async fn logging_out_says_so_on_the_login_page() {
         );
     }
 }
+
+#[tokio::test]
+async fn a_request_that_carries_a_session_that_has_ended_writes_no_warning_and_a_keyless_one_does()
+{
+    let serve = Serve::start("frame-expired", with_password("")).await;
+    let viewer = sign_in(&serve).await;
+    let ended = sign_in(&serve).await;
+    let page = serve.send(&Req::get("/queue").cookie(&ended)).await.text();
+    let at = page.find("name=\"csrf\" value=\"").unwrap() + "name=\"csrf\" value=\"".len();
+    let out = serve
+        .send(
+            &Req::post("/logout")
+                .cookie(&ended)
+                .header("Origin", &origin(&serve))
+                .form(&[("csrf", &page[at..at + 64])]),
+        )
+        .await;
+    assert_eq!(out.status, 303);
+
+    // What the page's script asks when its stream stops, with the cookie the browser still has.
+    for _ in 0..3 {
+        let response = serve
+            .send(&Req::get("/native/v1/status").cookie(&ended))
+            .await;
+        assert_eq!(response.status, 401);
+    }
+    // Said as the request is handled, so a short wait is a long time for a line that is coming.
+    let warning = "a /native/v1 request without a key or a session was refused";
+    let log = || serve.log() + &serve.stderr_text();
+    let started = std::time::Instant::now();
+    while started.elapsed() < std::time::Duration::from_millis(300) {
+        assert!(
+            !log().contains(warning),
+            "an old cookie is the user's own browser, not a stranger: {}",
+            log()
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+    }
+
+    // A request with no cookie and no key is what the warning is for, and the slot of one a
+    // minute for this address was not used up by the others.
+    let response = serve.send(&Req::get("/native/v1/status")).await;
+    assert_eq!(response.status, 401);
+    let started = std::time::Instant::now();
+    while !log().contains(warning) {
+        assert!(started.elapsed() < support::PATIENCE, "never said");
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    let started = std::time::Instant::now();
+    loop {
+        let html = serve
+            .send(&Req::get("/system/status").cookie(&viewer))
+            .await
+            .text();
+        if html.contains(warning) {
+            assert_eq!(html.matches(warning).count(), 1);
+            break;
+        }
+        assert!(
+            started.elapsed() < support::PATIENCE,
+            "the keyless request was never written down"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
