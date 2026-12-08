@@ -316,6 +316,20 @@ mod tests {
             "abc from 127.0.0.1:9"
         );
         assert_eq!(
+            grab_title("http://127.0.0.1:9/Dead.Link.S01E01.nzb"),
+            "Dead.Link.S01E01 from 127.0.0.1:9",
+            "the whole name of the file, not its part before the first dot"
+        );
+        assert_eq!(
+            grab_title("http://127.0.0.1:9/nzb/Show.S01E01.NZB.GZ?apikey="),
+            "Show.S01E01 from 127.0.0.1:9"
+        );
+        assert_eq!(
+            grab_title("http://127.0.0.1:9/download/Show.S01E01"),
+            "Show.S01E01 from 127.0.0.1:9",
+            "a dot in a name is not an extension"
+        );
+        assert_eq!(
             grab_title("https://indexer.example/api?t=get&id=tvdb81189s1e7&apikey="),
             "tvdb81189s1e7 from indexer.example",
             "an indexer's link asks for an id"

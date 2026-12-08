@@ -950,6 +950,105 @@ async fn on_a_phone_every_settings_and_system_tab_is_on_the_screen() {
     browser.assert_clean("the tabs on a phone").await;
 }
 
+/// Every tab of Settings and System, read from the page so that a new tab is measured too, and
+/// the first run: a form's fieldset must not make a page wider than a phone.
+#[tokio::test]
+async fn on_a_phone_no_settings_or_system_page_and_not_the_first_run_is_wider_than_the_screen() {
+    use support::serve::{Opts, Serve};
+
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    browser
+        .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
+        .await;
+    let width = "document.documentElement.scrollWidth";
+    let mut wide = Vec::new();
+
+    let setup = Serve::start("frame-width-setup", Opts::default()).await;
+    browser.goto(&format!("http://{}/setup", setup.addr)).await;
+    let got = browser.eval(width).await.as_u64().unwrap();
+    if got > 390 {
+        wide.push(("/setup".to_owned(), got));
+    }
+    browser.assert_clean("the first run on a phone").await;
+
+    let (_fleet, visit, url) = fleet("frame-width").await;
+    browser.sign_in(&url, &visit.session).await;
+    let mut pages = Vec::new();
+    for first in ["/settings/servers", "/system/status"] {
+        browser.goto(&format!("{url}{first}")).await;
+        let tabs = browser
+            .eval("JSON.stringify(Array.from(document.querySelectorAll('.tabs a')).map((a) => a.pathname))")
+            .await;
+        let tabs: Vec<String> = serde_json::from_str(tabs.as_str().unwrap()).unwrap();
+        assert!(tabs.len() >= 2, "{first}: {tabs:?}");
+        pages.extend(tabs);
+    }
+    assert!(
+        pages.iter().any(|page| page == "/settings/downloads"),
+        "{pages:?}"
+    );
+    for page in &pages {
+        browser.goto(&format!("{url}{page}")).await;
+        assert_eq!(browser.eval("location.pathname").await, page.as_str());
+        let got = browser.eval(width).await.as_u64().unwrap();
+        if got > 390 {
+            wide.push((page.clone(), got));
+        }
+    }
+    assert!(
+        wide.is_empty(),
+        "pages wider than the 390 px screen: {wide:?}"
+    );
+    browser.assert_clean("Settings and System on a phone").await;
+    browser.goto(&format!("{url}/settings/downloads")).await;
+    photograph(&browser, "downloads", 390, 844).await;
+}
+
+/// An element whose style a script set through the CSSOM, as the row menu is placed, carries a
+/// `style` attribute, empty once the property is cleared. htmx's settle used to copy it onto the
+/// element that replaces it with `setAttribute`, which the page's CSP refuses as an inline style.
+/// Chrome refused it from the second swap of a page on, so there are three.
+#[tokio::test]
+async fn a_swap_of_elements_that_carry_a_style_writes_no_inline_style() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let (_fleet, visit, url) = fleet("frame-settle").await;
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/settings/indexers")).await;
+    browser.assert_clean("the Indexers page").await;
+    for (row, act) in [
+        ("indexer-1", "disable"),
+        ("indexer-1", "enable"),
+        ("indexer-2", "test"),
+    ] {
+        let styled = browser
+            .eval(&format!(
+                "(() => {{ const row = document.getElementById('{row}'); window.__before = row; \
+                 const all = [row, ...row.querySelectorAll('[id]')]; \
+                 for (const e of all) {{ e.style.left = '1px'; e.style.left = ''; }} \
+                 return all.filter((e) => e.hasAttribute('style')).length; }})()"
+            ))
+            .await;
+        assert!(styled.as_u64().unwrap() >= 2, "{row}: {styled}");
+        browser
+            .click(&format!("#{row} button[data-act={act}]"))
+            .await;
+        browser
+            .wait_for(
+                &format!(
+                    "document.getElementById('{row}') !== window.__before \
+                     && !document.querySelector('.htmx-swapping, .htmx-settling')"
+                ),
+                10,
+            )
+            .await;
+        browser.assert_clean(&format!("{act} on {row}")).await;
+    }
+}
+
 #[tokio::test]
 async fn a_word_in_code_breaks_only_when_it_does_not_fit_and_not_between_any_two_letters() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {
