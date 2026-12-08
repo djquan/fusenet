@@ -44,8 +44,9 @@ pub enum Origin<'a> {
     /// The operator, with `fusenet import` on their own file: everything the source has.
     Operator,
     /// A session of the web UI. `scripts_dir` and a category's `script` are set only in
-    /// `config.toml`, so they are not imported, a category's folder passes the checks of
-    /// Settings, Categories, and a setting that would be written those of Settings, Downloads.
+    /// `config.toml`, so they are not imported, a category's folder that would be written passes
+    /// the checks of Settings, Categories, and a setting that would be written those of Settings,
+    /// Downloads.
     Web(&'a dyn WebChecks),
 }
 
@@ -470,8 +471,9 @@ impl<'a> State<'a> {
             let kept = existing
                 .and_then(|index| self.settings.categories.get(index))
                 .is_some_and(|have| have.dir == Path::new(dir));
+            let written = !kept && (existing.is_none() || self.options.replace);
             if let Origin::Web(checks) = self.options.origin
-                && !kept
+                && written
                 && let Err(reason) = checks.category_folder(dir)
             {
                 return (Verdict::Skipped, reason);
