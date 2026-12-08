@@ -17,7 +17,8 @@ use crate::redact::Redactor;
 
 /// The log file's name in `<data_dir>/logs/`.
 pub const LOG_FILE: &str = "fusenet.log";
-/// A log file this big is moved to `fusenet.log.1` when the server starts.
+/// A log file this big is moved to `fusenet.log.1`, when the server starts and before the next
+/// line while it runs.
 const ROTATE_AT: u64 = 10 * 1024 * 1024;
 /// What the line that shows the setup token starts with, and the token follows.
 pub const SETUP_TOKEN_LINE: &str = "fusenet: setup token: ";
@@ -71,24 +72,12 @@ impl Logs {
     }
 
     /// Opens `<data_dir>/logs/fusenet.log` for appending, with the directory 0700 and the file
-    /// 0600, and from then on writes to it too. A file over 10 MiB is moved aside first.
+    /// 0600, and from then on writes to it too. A file of 10 MiB or more is moved aside first.
     pub fn attach_file(&self, data_dir: &Path) -> io::Result<PathBuf> {
         let dir = data_dir.join("logs");
         create_private_dir(&dir)?;
         let path = dir.join(LOG_FILE);
-        if fs::metadata(&path).is_ok_and(|meta| meta.len() >= ROTATE_AT) {
-            fs::rename(&path, dir.join(format!("{LOG_FILE}.1")))?;
-        }
-        let mut options = OpenOptions::new();
-        options.create(true).append(true);
-        #[cfg(unix)]
-        std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
-        let file = options.open(&path)?;
-        #[cfg(unix)]
-        {
-            use std::os::unix::fs::PermissionsExt;
-            fs::set_permissions(&path, fs::Permissions::from_mode(0o600))?;
-        }
+        let file = open(&path)?;
         *self.file() = Some(Attached {
             file,
             path: path.clone(),
@@ -131,7 +120,7 @@ impl Logs {
     }
 
     /// Empties the log file and removes every `fusenet.log.<n>` beside it, which is what 4.5.4's
-    /// `purge_log_files` comes to for a log that rolls over once, at the start. The file is emptied
+    /// `purge_log_files` comes to for a log that keeps one file aside. The file is emptied
     /// through the handle the server writes to, which appends: a line written meanwhile goes after
     /// the last byte, which is the first, and not after a hole. A link in the directory is removed
     /// and never followed, and nothing but those files is touched. With no file attached it does
@@ -160,9 +149,44 @@ impl Logs {
         let _ = stdout.write_all(text.as_bytes());
         let _ = stdout.flush();
         if let Some(attached) = self.file().as_mut() {
-            let _ = attached.file.write_all(text.as_bytes());
+            attached.write(text.as_bytes());
         }
     }
+}
+
+impl Attached {
+    /// Appends `bytes`, after moving a file that has grown to [`ROTATE_AT`] aside. A file that
+    /// cannot be moved or opened again is written to as it is.
+    fn write(&mut self, bytes: &[u8]) {
+        if self
+            .file
+            .metadata()
+            .is_ok_and(|meta| meta.len() >= ROTATE_AT)
+            && let Ok(file) = open(&self.path)
+        {
+            self.file = file;
+        }
+        let _ = self.file.write_all(bytes);
+    }
+}
+
+/// Opens the log file at `path` for appending, private to its owner, after moving it to
+/// `fusenet.log.1` when it is [`ROTATE_AT`] or bigger.
+fn open(path: &Path) -> io::Result<File> {
+    if fs::metadata(path).is_ok_and(|meta| meta.len() >= ROTATE_AT) {
+        fs::rename(path, path.with_file_name(format!("{LOG_FILE}.1")))?;
+    }
+    let mut options = OpenOptions::new();
+    options.create(true).append(true);
+    #[cfg(unix)]
+    std::os::unix::fs::OpenOptionsExt::mode(&mut options, 0o600);
+    let file = options.open(path)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        fs::set_permissions(path, fs::Permissions::from_mode(0o600))?;
+    }
+    Ok(file)
 }
 
 /// Removes `fusenet.log.<digits>` files and links in `dir`, whatever else is there, and says the
@@ -213,7 +237,7 @@ impl Write for LineWriter {
         let text = self.logs.inner.redactor.redact(&text);
         let _ = io::stderr().lock().write_all(text.as_bytes());
         if let Some(attached) = self.logs.file().as_mut() {
-            let _ = attached.file.write_all(text.as_bytes());
+            attached.write(text.as_bytes());
         }
         Ok(buf.len())
     }
