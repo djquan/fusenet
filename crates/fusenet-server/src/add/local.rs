@@ -38,11 +38,12 @@ impl LocalNzb {
     }
 }
 
-/// `O_NOFOLLOW | O_NONBLOCK`, which `std` has no names for and the workspace has no `libc` to take
-/// them from. The first refuses a last component that is a link. The second lets the open of a
-/// FIFO that nobody writes to return, so that its type is judged and not waited on. `std` adds
-/// `O_CLOEXEC` itself. Where there is no `/proc/self/fd`, every path is refused, so the flags do
-/// not matter.
+/// `O_NOFOLLOW`, `O_NONBLOCK` and `O_PATH`, which `std` has no names for and the workspace has no
+/// `libc` to take them from. The first refuses a last component that is a link. The second lets
+/// the open of a FIFO that nobody writes to return, so that its type is judged and not waited on.
+/// The third opens a descriptor that only names the file, so one that its mode lets nobody read
+/// is opened too. `std` adds `O_CLOEXEC` itself. Where there is no `/proc/self/fd`, every path is
+/// refused, so the flags do not matter.
 #[cfg(all(
     target_os = "linux",
     any(
@@ -52,7 +53,7 @@ impl LocalNzb {
         target_arch = "powerpc64"
     )
 ))]
-const OPEN_FLAGS: i32 = 0o100_000 | 0o4_000;
+const O_NOFOLLOW: i32 = 0o100_000;
 #[cfg(all(
     target_os = "linux",
     not(any(
@@ -62,9 +63,19 @@ const OPEN_FLAGS: i32 = 0o100_000 | 0o4_000;
         target_arch = "powerpc64"
     ))
 ))]
-const OPEN_FLAGS: i32 = 0o400_000 | 0o4_000;
+const O_NOFOLLOW: i32 = 0o400_000;
+#[cfg(target_os = "linux")]
+const O_NONBLOCK: i32 = 0o4_000;
+#[cfg(target_os = "linux")]
+const O_PATH: i32 = 0o10_000_000;
 #[cfg(not(target_os = "linux"))]
-const OPEN_FLAGS: i32 = 0;
+const O_NOFOLLOW: i32 = 0;
+#[cfg(not(target_os = "linux"))]
+const O_NONBLOCK: i32 = 0;
+#[cfg(not(target_os = "linux"))]
+const O_PATH: i32 = 0;
+
+const OPEN_FLAGS: i32 = O_NOFOLLOW | O_NONBLOCK;
 
 /// Opens `path` for reading with [`OPEN_FLAGS`]: a last component that is a link is refused, and
 /// a FIFO opens at once. What it opened is for the caller to judge by the descriptor.
@@ -72,6 +83,16 @@ pub fn open_unfollowed(path: &Path) -> std::io::Result<File> {
     OpenOptions::new()
         .read(true)
         .custom_flags(OPEN_FLAGS)
+        .open(path)
+}
+
+/// Opens a descriptor that only names `path`, with `O_PATH | O_NOFOLLOW`: a link is itself, not
+/// what it names, and the mode of what it opens does not matter. It can be judged by its
+/// metadata, and changed or listed through [`through`].
+pub fn open_unfollowed_path(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(O_PATH | O_NOFOLLOW)
         .open(path)
 }
 
@@ -146,7 +167,7 @@ pub fn check(file: File, roots: &[PathBuf]) -> Result<File, Refused> {
 #[cfg(all(test, target_os = "linux"))]
 mod tests {
     use std::io::Read;
-    use std::os::unix::fs::symlink;
+    use std::os::unix::fs::{PermissionsExt, symlink};
     use std::process::Command;
 
     use super::*;
@@ -199,5 +220,27 @@ mod tests {
             open_with_the_flags(&fifo).is_ok(),
             "a FIFO with no writer must not block"
         );
+    }
+
+    #[test]
+    fn a_path_descriptor_is_the_link_itself_and_opens_what_nobody_may_read() {
+        let dir = TempDir::new("local-path-flags");
+        let file = dir.path().join("closed");
+        std::fs::write(&file, b"x").unwrap();
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o000)).unwrap();
+        let link = dir.path().join("link");
+        symlink(&file, &link).unwrap();
+
+        let named = open_unfollowed_path(&link).unwrap();
+        assert!(named.metadata().unwrap().file_type().is_symlink());
+
+        let named = open_unfollowed_path(&file).unwrap();
+        assert!(named.metadata().unwrap().is_file());
+        std::fs::set_permissions(through(&named), std::fs::Permissions::from_mode(0o640)).unwrap();
+        let mode = std::fs::symlink_metadata(&file)
+            .unwrap()
+            .permissions()
+            .mode();
+        assert_eq!(mode & 0o7777, 0o640);
     }
 }
