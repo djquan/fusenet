@@ -253,17 +253,23 @@ impl Indexers {
     }
 }
 
-/// How many releases a page of `request` holds: what it asked for, or the indexer's default,
-/// within the indexer's max and HP16's page. An indexer that sends more is cut to it, and the
-/// next page starts after what was kept.
+/// How many releases a page of `request` holds: what it asked for, or the served default, within
+/// the served max. An indexer that sends more is cut to it, and the next page starts after what
+/// was kept.
 fn page_size(request: &Request, caps: &fusenet_newznab::Caps) -> usize {
-    let limits = caps.limits;
-    let size = request
-        .limit
-        .unwrap_or(limits.default)
-        .min(limits.max)
-        .clamp(1, super::aggregate::PAGE);
+    let limits = served_limits(caps.limits);
+    let size = request.limit.unwrap_or(limits.default).clamp(1, limits.max);
     usize::try_from(size).unwrap_or(usize::MAX)
+}
+
+/// The limits the feed serves and keeps to: the indexer's, within HP16's page of 100, and a
+/// default no larger than the max.
+fn served_limits(upstream: fusenet_newznab::Limits) -> fusenet_newznab::Limits {
+    let max = upstream.max.clamp(1, super::aggregate::PAGE);
+    fusenet_newznab::Limits {
+        max,
+        default: upstream.default.clamp(1, max),
+    }
 }
 
 fn release_of(prepared: &Prepared) -> NewRelease {
@@ -278,10 +284,12 @@ fn release_of(prepared: &Prepared) -> NewRelease {
     }
 }
 
-/// The caps as fusenet serves them: the indexer's, under fusenet's name.
+/// The caps as fusenet serves them: the indexer's, under fusenet's name, with the limits of the
+/// pages fusenet serves.
 fn caps_as_served(caps: &fusenet_newznab::Caps) -> fusenet_newznab::Caps {
     let mut served = caps.clone();
     served.server_title = Some("fusenet".to_owned());
+    served.limits = served_limits(caps.limits);
     served.problems.clear();
     served
 }
