@@ -9,6 +9,7 @@
 
 use crate::domain::{
     CategoryName, FailKind, JobRow, NzoId, Outcome, Phase, ScriptOutput, Source, StageEntry,
+    Storage,
 };
 use crate::http::body::Params;
 use crate::http::date::iso8601;
@@ -256,7 +257,7 @@ impl Entry {
             } => (
                 How::Completed,
                 *finished,
-                Some(storage),
+                Some(storage.as_path()),
                 String::new(),
                 Some(report),
                 None,
@@ -271,7 +272,7 @@ impl Entry {
             } => (
                 How::Failed,
                 *finished,
-                storage.as_ref(),
+                storage.as_ref().map(Storage::path),
                 message.clone(),
                 report.as_ref(),
                 Some(*kind),

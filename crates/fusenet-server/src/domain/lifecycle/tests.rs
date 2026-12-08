@@ -5,7 +5,7 @@ use crate::domain::row::shapes::{
     active, at, busy_hold, completed, disk_hold, failed, failed_fetch, fetched, grabbing, held,
     legal, moving, nzo, post_input, report, servers_hold, target, waiting,
 };
-use crate::domain::{Credential, FailKind, FetchUrl, ScriptName};
+use crate::domain::{Credential, FailKind, FetchUrl, ScriptName, Storage};
 
 fn progress() -> Progress {
     Progress {
@@ -35,7 +35,7 @@ fn failure(kind: FailKind) -> Failure {
     Failure {
         kind,
         message: "it did not work".into(),
-        storage: Some(PathBuf::from("/data/incomplete/abc")),
+        storage: Some(Storage::Work(PathBuf::from("/data/incomplete/abc"))),
         finished: at(600),
         report: Some(report()),
     }
@@ -497,7 +497,7 @@ fn failing_a_fetching_job_keeps_its_url_and_failing_a_queued_one_keeps_its_nzb()
         assert_eq!(*fetch_url, None);
         assert!(!journal_untrusted);
         assert_eq!(
-            storage.as_deref(),
+            storage.as_ref().map(Storage::path),
             Some(std::path::Path::new("/data/incomplete/abc"))
         );
     }

@@ -21,6 +21,7 @@ use axum::http::HeaderMap;
 use common::TempDir;
 use fusenet_config::{ConfigFile, Env};
 use fusenet_server::add::{Adder, Credential, RetryPolicy, Wake};
+use fusenet_server::domain::Storage;
 use fusenet_server::domain::{
     CategoryName, Completion, FailKind, Failure, FetchUrl, NzoId, Pp, Priority, Progress, Report,
     Source, StageEntry, Target, Timestamp,
@@ -226,8 +227,9 @@ impl Rig {
                         Failure {
                             kind: FailKind::Incomplete,
                             message: message.into(),
-                            storage: with_files
-                                .then(|| PathBuf::from("/tmp/sabrun/dl/incomplete/x")),
+                            storage: with_files.then(|| {
+                                Storage::Work(PathBuf::from("/tmp/sabrun/dl/incomplete/x"))
+                            }),
                             finished: now,
                             report: Some(report),
                         },

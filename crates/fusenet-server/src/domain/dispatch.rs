@@ -24,7 +24,7 @@ use fusenet::{JobError, JobId, SubmitError};
 
 use super::{
     FailKind, Hold, JobRow, NzoId, Outcome, PauseState, Phase, Priority, Progress, QueueState,
-    Timestamp,
+    Storage, Timestamp,
 };
 
 /// How many ends in a row with no new bytes a job gets before it is failed (HP20).
@@ -569,9 +569,10 @@ pub enum Files {
     Keep,
     /// Delete them.
     Delete,
-    /// Delete what the engine left for a failed job, and leave the folder of a completed one: what
-    /// history keeping fewer jobs asks for. The folder is the user's, and the engine's work
-    /// directory is not.
+    /// Delete what the engine left in its work directory, and leave every published folder: a
+    /// completed job's, a failed one's, or the one the engine filled while the job was being
+    /// deleted. It is what history keeping fewer jobs asks for. The folder is the user's, and the
+    /// engine's work directory is not.
     Leftovers,
 }
 
@@ -594,7 +595,8 @@ pub enum Gone {
 /// work directory not the removed job's alone.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Shared {
-    /// Another row, in any stage and archived or not, has the same output directory and folder.
+    /// Another row, in any stage and archived or not, has the same output directory and folder,
+    /// or an output directory inside that folder.
     pub target: bool,
     /// Another job that is not finished has the same NZB.
     pub content: bool,
@@ -625,11 +627,14 @@ pub fn inside(root: &Path, path: &Path) -> bool {
 }
 
 /// What to remove from the disk for a job that was removed from its list (HP4's `del_files` row
-/// and HP1's rows for deleting a live job). A finished job's folder goes only when it is inside
-/// one of `roots` (`complete_dir` and the full path of each category) and no other row names it;
-/// a failed job's work directory goes unless another job
-/// that is not finished has its NZB. A job the engine finished while it was removed is
-/// acknowledged whatever `files` says, so the engine's record does not outlive the row.
+/// and HP1's rows for deleting a live job). A published folder, a completed job's or the one a
+/// failed job's server step filled, goes only with [`Files::Delete`], when it is inside one of
+/// `roots` (`complete_dir` and the folder of each category), is not one of them nor holds one,
+/// and no other row names it or publishes inside it. A
+/// failed job's work directory is the engine's to discard, never a folder removed by path, and
+/// is kept while another job that is not finished has its NZB. A job the engine finished while
+/// it was removed is acknowledged whatever `files` says, so the engine's record does not outlive
+/// the row.
 pub fn cleanup(row: &JobRow, gone: Gone, shared: Shared, files: Files, roots: &[&Path]) -> Cleanup {
     let Some(nzb) = row.nzb() else {
         return Cleanup::default();
@@ -647,17 +652,25 @@ pub fn cleanup(row: &JobRow, gone: Gone, shared: Shared, files: Files, roots: &[
             None
         }
         (Gone::Cancelled, _) => None,
-        (Gone::Completed, _) => Some(nzb.target.output_dir.join(&nzb.target.folder)),
+        (Gone::Completed, _) => {
+            (files == Files::Delete).then(|| nzb.target.output_dir.join(&nzb.target.folder))
+        }
         (Gone::History, Phase::Finished(Outcome::Completed { storage, .. })) => {
             (files == Files::Delete).then(|| storage.clone())
         }
         (Gone::History, Phase::Finished(Outcome::Failed { storage, .. })) => {
             out.discard = (!shared.content).then_some(nzb.content);
-            storage.clone()
+            match storage {
+                Some(Storage::Published(folder)) if files == Files::Delete => Some(folder.clone()),
+                Some(Storage::Published(_) | Storage::Work(_)) | None => None,
+            }
         }
         (Gone::History, _) => None,
     };
-    out.folder =
-        folder.filter(|folder| roots.iter().any(|root| inside(root, folder)) && !shared.target);
+    out.folder = folder.filter(|folder| {
+        roots.iter().any(|root| inside(root, folder))
+            && !roots.iter().any(|root| root.starts_with(folder))
+            && !shared.target
+    });
     out
 }

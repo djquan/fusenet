@@ -153,6 +153,19 @@ struct Inner {
     sender: broadcast::Sender<Arc<View>>,
     #[cfg(test)]
     after_end: Mutex<Option<AfterEnd>>,
+    #[cfg(test)]
+    finished: Mutex<Option<Arc<Gate>>>,
+}
+
+/// Where a unit test holds each follower once the engine has finished its job, before the
+/// follower reads whether the job is being removed.
+#[cfg(test)]
+#[derive(Debug)]
+pub(crate) struct Gate {
+    /// Told when a follower comes to the gate.
+    pub(crate) reached: tokio::sync::Notify,
+    /// A follower goes on with a permit.
+    pub(crate) open: tokio::sync::Semaphore,
 }
 
 /// What a unit test runs after the board lets a job go, before the caller of [`Board::end`]
@@ -193,6 +206,8 @@ impl Board {
                 sender,
                 #[cfg(test)]
                 after_end: Mutex::default(),
+                #[cfg(test)]
+                finished: Mutex::default(),
             }),
         }
     }
@@ -330,6 +345,38 @@ impl Board {
             .after_end
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = Some(AfterEnd(Box::new(hook)));
+    }
+
+    /// Holds each follower at a [`Gate`] once the engine has finished its job, from now on.
+    #[cfg(test)]
+    pub(crate) fn hold_finished(&self) -> Arc<Gate> {
+        let gate = Arc::new(Gate {
+            reached: tokio::sync::Notify::new(),
+            open: tokio::sync::Semaphore::new(0),
+        });
+        *self
+            .inner
+            .finished
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = Some(Arc::clone(&gate));
+        gate
+    }
+
+    /// Waits at the gate of [`hold_finished`](Self::hold_finished), if there is one.
+    #[cfg(test)]
+    pub(crate) async fn at_finished(&self) {
+        let gate = self
+            .inner
+            .finished
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone();
+        if let Some(gate) = gate {
+            gate.reached.notify_one();
+            if let Ok(permit) = gate.open.acquire().await {
+                permit.forget();
+            }
+        }
     }
 
     pub(crate) fn holds(&self, holds: Vec<(NzoId, HoldKind)>) {

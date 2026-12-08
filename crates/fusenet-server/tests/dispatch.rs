@@ -13,6 +13,7 @@ use std::time::Duration;
 use dispatch_kit::*;
 use fusenet::Tuning;
 use fusenet_server::dispatch::Files;
+use fusenet_server::domain::Storage;
 use fusenet_server::domain::{FailKind, LiveStage, Outcome, Phase, Priority, Timestamp};
 use fusenet_server::store::Removal;
 use fusenet_testserver::Faults;
@@ -426,7 +427,7 @@ async fn a_failed_job_keeps_its_work_dir_and_a_history_delete_with_files_removes
     let work = rig.work_dir_of(&id).await;
     assert_eq!(
         storage.as_ref(),
-        Some(&work),
+        Some(&Storage::Work(work.clone())),
         "history points at where the files are"
     );
     assert!(work.is_dir(), "a failed job keeps its files");
@@ -447,6 +448,36 @@ async fn a_failed_job_keeps_its_work_dir_and_a_history_delete_with_files_removes
         "del_files discards the work directory of a failed job"
     );
     assert!(rig.store.job(&id).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn a_failed_jobs_work_dir_inside_complete_dir_is_kept_while_another_job_has_its_nzb() {
+    let probe = source(&[("a.bin", 200_000)], 50_000);
+    let rig = Rig::with(Setup {
+        faults: Faults {
+            missing: [all_ids(&probe)[2].clone()].into(),
+            ..Faults::default()
+        },
+        ..Setup::new(&[("a.bin", 200_000)])
+    })
+    .await;
+    rig.rules.lock().unwrap().complete_dir = rig.places.path().to_owned();
+    assert!(rig.work.starts_with(rig.places.path()));
+    let failed = rig.add(1, 0).await;
+    rig.failed(&failed).await;
+    let work = rig.work_dir_of(&failed).await;
+    rig.dispatcher.pause_all(None).await.unwrap();
+    rig.add_nzb(2, nzb_of(&rig.source, 0), |job| job.paused = true)
+        .await;
+    rig.dispatcher
+        .delete_history(vec![failed.clone()], Removal::Delete, Files::Delete)
+        .await
+        .unwrap();
+    assert!(rig.store.job(&failed).await.unwrap().is_none());
+    assert!(
+        work.join("journal").is_file(),
+        "the other job has this NZB, and its work directory is the same directory"
+    );
 }
 
 #[tokio::test]
@@ -482,6 +513,28 @@ async fn a_history_delete_of_a_completed_job_removes_its_folder_with_files_and_a
     assert_eq!(removed.len(), 1);
     assert!(!rig.folder(1).exists());
     assert!(rig.store.job(&one).await.unwrap().is_none());
+}
+
+#[tokio::test]
+async fn deleting_a_job_with_files_never_removes_a_folder_other_jobs_published_into() {
+    let rig = Rig::start(&[("a.bin", 60_000), ("b.bin", 60_000)]).await;
+    let stray = rig
+        .add_with(1, 0, |job| {
+            job.target.output_dir = rig.complete.clone();
+            job.target.folder = "tv".into();
+        })
+        .await;
+    rig.completed(&stray).await;
+    let show = rig.add(2, 1).await;
+    rig.completed(&show).await;
+    rig.assert_delivered(2, 1);
+    let removed = rig
+        .dispatcher
+        .delete_history(vec![stray.clone()], Removal::Delete, Files::Delete)
+        .await
+        .unwrap();
+    assert_eq!(removed.len(), 1);
+    rig.assert_delivered(2, 1);
 }
 
 #[tokio::test]

@@ -193,3 +193,93 @@ fn which_nzbs_jobs_have_is_one_search_of_the_index_of_nzbs_for_each() {
     });
     assert!(scans.is_empty(), "{scans:#?}");
 }
+
+fn aimed_at(n: u32, output_dir: &str, folder: &str) -> JobRow {
+    let mut row = waiting(n);
+    let Phase::Queued { nzb, .. } = &mut row.phase else {
+        unreachable!()
+    };
+    nzb.target = Target {
+        output_dir: output_dir.into(),
+        folder: folder.into(),
+    };
+    row
+}
+
+#[test]
+fn a_target_is_shared_by_another_job_of_its_folder_in_any_case_or_one_publishing_inside_it() {
+    let (conn, _dir) = database("job-target-shared");
+    let tv = "/data/complete/tv";
+    let path = "/data/complete/tv/Show_%.1";
+    let cases = [
+        (tv, "Show_%.1", true),
+        (tv, "SHOW_%.1", true),
+        (path, "Inner", true),
+        ("/data/complete/tv/Show_%.1/", "Inner", true),
+        ("/data/complete/tv/Show_%.1/deeper", "Inner", true),
+        (tv, "Show_%.2", false),
+        (tv, "ShowXY.1", false),
+        ("/data/complete/tv/SHOW_%.1/deeper", "Inner", false),
+        ("/data/complete/tv/Show_%.1-2", "Inner", false),
+        ("/data/complete/tv/Show_%.1 2/deeper", "Inner", false),
+        ("/data/complete/tv/Show_%.10/deeper", "Inner", false),
+        ("/data/complete/tv/Show_%.1\u{e9}/deeper", "Inner", false),
+        ("/data/complete/tv/ShowXY.1/deeper", "Inner", false),
+        ("/data/complete", "tv", false),
+    ];
+    let mine = aimed_at(1, tv, "Show_%.1");
+    insert(&conn, &mine).unwrap();
+    assert!(!target_shared(&conn, &mine).unwrap(), "a job alone");
+    for (output_dir, folder, shared) in cases {
+        conn.execute("DELETE FROM job WHERE nzo_id != ?1", [mine.nzo_id.as_str()])
+            .unwrap();
+        insert(&conn, &aimed_at(2, output_dir, folder)).unwrap();
+        assert_eq!(
+            target_shared(&conn, &mine).unwrap(),
+            shared,
+            "another job in {output_dir} as {folder}"
+        );
+    }
+}
+
+#[test]
+fn the_check_for_a_shared_target_searches_the_target_index_and_never_scans_the_jobs() {
+    let (conn, _dir) = database("job-target-plan");
+    for n in 1..=3_000 {
+        let output_dir = if n % 10 == 0 {
+            "/data/complete/movies"
+        } else {
+            "/data/complete/tv"
+        };
+        insert(&conn, &aimed_at(n, output_dir, &format!("Show.{n}"))).unwrap();
+    }
+    let plan = |conn: &Connection| -> Vec<String> {
+        conn.prepare(&format!("EXPLAIN QUERY PLAN {TARGET_SHARED}"))
+            .unwrap()
+            .query_map(
+                (
+                    "SABnzbd_nzo_00000007",
+                    "/data/complete/tv",
+                    "Show.7",
+                    "/data/complete/tv/Show.7",
+                ),
+                |row| row.get(3),
+            )
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap()
+    };
+    for analyzed in [false, true] {
+        if analyzed {
+            conn.execute_batch("ANALYZE").unwrap();
+        }
+        let steps = plan(&conn);
+        assert!(
+            steps
+                .iter()
+                .any(|step| step.contains("USING INDEX job_target"))
+                && !steps.iter().any(|step| step.starts_with("SCAN job")),
+            "analyzed: {analyzed}, plan: {steps:?}"
+        );
+    }
+}

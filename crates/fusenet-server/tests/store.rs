@@ -236,7 +236,7 @@ async fn a_database_from_a_newer_fusenet_is_not_opened_and_does_not_keep_the_loc
             error,
             StoreError::SchemaTooNew {
                 found: 99,
-                supported: 7
+                supported: 9
             }
         ),
         "{error:?}"

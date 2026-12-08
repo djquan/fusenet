@@ -8,6 +8,8 @@ use fusenet::{Config, Engine, ServerConfig, TlsMode, Tuning};
 use fusenet_testserver::{ArticleSource, Faults, ServerConfig as NewsConfig, TestServer};
 
 use super::{Dispatcher, DownloadRules, Inputs, PostCancel, Rules, ScriptRules, Timing, begin_run};
+use crate::domain::Storage;
+use crate::domain::dispatch::Files;
 use crate::domain::{
     CategoryName, FailKind, LiveStage, NzoId, Outcome, Phase, PhaseKind, Pp, Priority, Source,
     Target, Timestamp,
@@ -17,7 +19,7 @@ use crate::http::sab::{JobProgress, LiveProgress};
 use crate::live::Board;
 use crate::settings::EngineSlot;
 use crate::store::testing::TempDir;
-use crate::store::{DataDirLock, NewJob, Store};
+use crate::store::{DataDirLock, NewJob, Removal, Store};
 
 /// What the API handler reads of the board for a request.
 fn live_of(board: &Board) -> LiveProgress {
@@ -340,8 +342,8 @@ async fn a_cancel_of_post_processing_stops_the_job_fails_it_cancelled_and_a_retr
         "what the directory holds is to be trusted"
     );
     assert_eq!(
-        storage.as_deref(),
-        Some(work.as_path()),
+        storage.as_ref(),
+        Some(&Storage::Work(work.clone())),
         "history says where the files are"
     );
     assert!(work.is_dir(), "the work directory is kept for a retry");
@@ -388,6 +390,114 @@ async fn a_cancel_of_post_processing_stops_the_job_fails_it_cancelled_and_a_retr
         total <= ARTICLES + 4,
         "{total} articles for a post of {ARTICLES}, {fetched} of them fetched before the cancel: \
          the retry did not resume the directory"
+    );
+
+    dispatcher.stop().await;
+    engine.shutdown().await;
+    dispatcher.stopped().await;
+    store.shutdown().await.unwrap();
+    server.shutdown().await;
+}
+
+/// Polls `future` once, so that a command it sends is sent, and says whether it is done.
+async fn poll_once<F: std::future::Future + Unpin>(future: &mut F) -> bool {
+    std::future::poll_fn(|cx| {
+        std::task::Poll::Ready(std::pin::Pin::new(&mut *future).poll(cx).is_ready())
+    })
+    .await
+}
+
+/// A `cancel_pp` and then a delete with files wait on one run, and the engine finishes the job
+/// before either stops it: the follower is held once the engine has finished, and both commands
+/// are taken while it is. The delete gets what the run came to, a job the engine finished, as
+/// it would alone: its published folder goes and the cancel stopped nothing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_delete_after_a_cancel_of_post_processing_takes_the_folder_of_a_job_the_engine_finished()
+{
+    const PATIENCE: Duration = Duration::from_secs(60);
+    let data = TempDir::new("dispatch-cancel-then-delete");
+    let places = TempDir::new("dispatch-cancel-then-delete-places");
+    let store = Store::open(DataDirLock::acquire(data.path()).unwrap()).unwrap();
+    begin_run(&store, Some("boot-1")).await.unwrap();
+    let source = ArticleSource::Files {
+        files: vec![("a.bin".into(), vec![0x5a; 40_000])],
+        part_size: 20_000,
+    };
+    let text = source.nzb("news.test");
+    let server = TestServer::start(NewsConfig::new(source.clone()))
+        .await
+        .unwrap();
+    let mut news = ServerConfig::new("127.0.0.1", server.addr().port());
+    news.tls = TlsMode::None;
+    let mut config = Config::new(vec![news], places.path().join("work"));
+    config.tuning = Tuning::quick();
+    let engine = Engine::new(config).unwrap();
+    let slot = EngineSlot::default();
+    assert!(slot.fill(engine.clone()));
+    let complete = places.path().join("complete");
+    let rules: Rules = {
+        let complete = complete.clone();
+        Arc::new(move || DownloadRules {
+            complete_dir: complete.clone(),
+            category_dirs: Vec::new(),
+            permissions: None,
+            download_free: None,
+            servers: Vec::new(),
+            history_retention: fusenet_config::HistoryRetention::All,
+            scripts: ScriptRules {
+                dir: None,
+                timeout: Duration::from_secs(60),
+            },
+        })
+    };
+    let dispatcher = Dispatcher::start(Inputs {
+        store: store.clone(),
+        engine: slot,
+        rules,
+        timing: Timing::quick(),
+    })
+    .await
+    .unwrap();
+    let gate = dispatcher.board().hold_finished();
+    let nzb = store.stage(text.into_bytes()).await.unwrap();
+    let mut job = waiting_job(1, nzb, &complete);
+    job.bytes_total = 40_000;
+    let id = job.nzo_id.clone();
+    let folder = complete.join("tv").join(&job.target.folder);
+    store.add_job(job).await.unwrap();
+    dispatcher.wake();
+    tokio::time::timeout(PATIENCE, gate.reached.notified())
+        .await
+        .expect("the engine finishes the job");
+    assert!(folder.join("a.bin").is_file(), "the engine published it");
+
+    dispatcher.board().stage(&id, LiveStage::Verifying);
+    let mut cancel = Box::pin(dispatcher.cancel_post(vec![id.clone()]));
+    assert!(!poll_once(&mut cancel).await);
+    let mut delete =
+        Box::pin(dispatcher.delete_history(vec![id.clone()], Removal::Delete, Files::Delete));
+    assert!(!poll_once(&mut delete).await);
+    tokio::time::timeout(PATIENCE, dispatcher.orphans())
+        .await
+        .expect("both are taken, and wait for the run")
+        .unwrap();
+    assert!(!poll_once(&mut cancel).await && !poll_once(&mut delete).await);
+
+    gate.open.add_permits(1);
+    let said = tokio::time::timeout(PATIENCE, cancel)
+        .await
+        .expect("the cancel is answered when the run ends")
+        .unwrap();
+    let removed = tokio::time::timeout(PATIENCE, delete)
+        .await
+        .expect("the delete is answered when the run ends")
+        .unwrap();
+    assert_eq!(said, [(id.clone(), PostCancel::NotPostProcessing)]);
+    assert_eq!(removed.len(), 1);
+    assert!(store.job(&id).await.unwrap().is_none());
+    assert!(
+        !folder.exists(),
+        "a delete with files takes the folder of a job the engine finished"
     );
 
     dispatcher.stop().await;

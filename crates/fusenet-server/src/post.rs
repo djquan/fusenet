@@ -30,7 +30,7 @@ use fusenet_config::FileMode;
 use crate::dispatch::ScriptRules;
 use crate::domain::{
     Completion, FailKind, Failure, JobRow, LiveStage, NzoId, PostInput, Pp, Rename, Report,
-    ScriptName, Source, StageEntry, Target, Timestamp,
+    ScriptName, Source, StageEntry, Storage, Target, Timestamp,
 };
 use crate::live::Board;
 use crate::store::{Store, StoreError};
@@ -516,7 +516,7 @@ impl Step<'_> {
                         Failure {
                             kind: FailKind::Script,
                             message: output.line,
-                            storage: Some(folder),
+                            storage: Some(Storage::Published(folder)),
                             finished: Timestamp::now(),
                             report: Some(report),
                         },

@@ -5,6 +5,7 @@
 
 use std::path::PathBuf;
 
+use fusenet_server::domain::Storage;
 use fusenet_server::domain::{
     CategoryName, Credential, FailKind, Failure, FetchUrl, Hold, JobRow, NzoId, PhaseKind,
     PostInput, Pp, Priority, Progress, Report, Target, Timestamp,
@@ -82,7 +83,7 @@ pub fn failure(kind: FailKind) -> Failure {
     Failure {
         kind,
         message: "it did not work".into(),
-        storage: Some(PathBuf::from("/data/incomplete/abc")),
+        storage: Some(Storage::Work(PathBuf::from("/data/incomplete/abc"))),
         finished: at(400),
         report: Some(report()),
     }

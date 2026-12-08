@@ -22,7 +22,7 @@ use common::{TempDir, nzo, rerun_as_child};
 use dispatch_kit::*;
 use fusenet_server::dispatch::Files;
 use fusenet_server::domain::{
-    FailKind, JobRow, Outcome, Phase, PostInput, PostStep, QueueState, Rename, ScriptName,
+    FailKind, JobRow, Outcome, Phase, PostInput, PostStep, QueueState, Rename, ScriptName, Storage,
 };
 use fusenet_server::store::{MetaKey, Removal, Store};
 use fusenet_testserver::Faults;
@@ -620,7 +620,7 @@ async fn a_crash_while_the_script_runs_fails_the_job_at_the_start_and_never_runs
         message,
         "The script post.sh was stopped by a restart; it is not run again"
     );
-    assert_eq!(storage.as_deref(), Some(scene.folder().as_path()));
+    assert_eq!(storage.as_ref(), Some(&Storage::Published(scene.folder())));
     assert_eq!(report.script.as_ref().unwrap().line, *message);
     assert_eq!(
         starts(&scene),

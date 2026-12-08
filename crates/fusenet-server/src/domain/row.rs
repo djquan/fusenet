@@ -14,7 +14,7 @@ use fusenet::JobId;
 use super::{
     CategoryName, Credential, FailKind, FetchUrl, Fetched, Hold, HoldKind, Label, NzoId, Outcome,
     Phase, PhaseKind, PostInput, PostStep, Pp, Priority, QueueState, ReleaseLink, Report,
-    ScriptName, ScriptOutput, Source, Target, Timestamp,
+    ScriptName, ScriptOutput, Source, Storage, Target, Timestamp,
 };
 
 /// Why the columns of a stored job are not a job.
@@ -260,6 +260,7 @@ pub struct JobColumns {
     pub fail_kind: Option<String>,
     pub fail_message: Option<String>,
     pub storage: Option<String>,
+    pub storage_kind: Option<String>,
     pub finished: Option<i64>,
     pub download_secs: Option<i64>,
     pub postproc_secs: Option<i64>,
@@ -515,13 +516,26 @@ fn outcome(c: &JobColumns) -> Result<Outcome, RowError> {
                     .fail_message
                     .clone()
                     .ok_or(RowError("a failed job has no message"))?,
-                storage: c.storage.clone().map(PathBuf::from),
+                storage: failed_storage(c)?,
                 journal_untrusted: c.journal_untrusted,
                 finished,
                 report: report(c)?,
             })
         }
         _ => Err(RowError("the outcome is not one we write")),
+    }
+}
+
+/// Where a failed job's files are, and whose they are.
+fn failed_storage(c: &JobColumns) -> Result<Option<Storage>, RowError> {
+    let Some(path) = c.storage.clone().map(PathBuf::from) else {
+        return Ok(None);
+    };
+    match c.storage_kind.as_deref() {
+        Some("work") => Ok(Some(Storage::Work(path))),
+        Some("published") => Ok(Some(Storage::Published(path))),
+        Some(_) => Err(RowError("the kind of storage is not one we write")),
+        None => Err(RowError("a failed job's storage has no kind")),
     }
 }
 
@@ -607,7 +621,12 @@ fn write_outcome(columns: &mut JobColumns, outcome: &Outcome) -> Result<(), Unre
             columns.fail_kind = Some(kind.as_str().to_owned());
             columns.fail_message = Some(message.clone());
             if let Some(storage) = storage {
-                columns.storage = Some(path_text(storage, "the storage path")?);
+                let (kind, path) = match storage {
+                    Storage::Work(path) => ("work", path),
+                    Storage::Published(path) => ("published", path),
+                };
+                columns.storage = Some(path_text(path, "the storage path")?);
+                columns.storage_kind = Some(kind.to_owned());
             }
             columns.journal_untrusted = *journal_untrusted;
             columns.finished = Some(finished.secs());

@@ -13,10 +13,14 @@ use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dispatch_kit::*;
+use fusenet_config::HistoryRetention;
+use fusenet_server::dispatch::Files;
 use fusenet_server::domain::{
     FailKind, JobRow, LiveStage, NzoId, Outcome, Phase, PostStep, QueueState, Report, ScriptName,
+    Storage,
 };
 use fusenet_server::post::script;
+use fusenet_server::store::Removal;
 
 fn write_script(path: &Path, body: &str) {
     crate::common::write_executable(path, body, 0o755);
@@ -112,7 +116,7 @@ async fn an_exit_code_that_is_not_0_fails_the_job_with_the_scripts_last_line() {
     };
     assert_eq!(*kind, FailKind::Script);
     assert_eq!(message, "Exit(3): no such show");
-    assert_eq!(storage.as_deref(), Some(rig.folder(1).as_path()));
+    assert_eq!(storage.as_ref(), Some(&Storage::Published(rig.folder(1))));
     rig.assert_delivered(1, 0);
     let output = report_of(&row).script.clone().unwrap();
     assert_eq!(output.line, "Exit(3): no such show");
@@ -244,4 +248,171 @@ async fn a_job_with_no_script_completes_with_no_script_stage() {
             .iter()
             .all(|stage| stage.name != "Script")
     );
+}
+
+/// A rig with two files and jobs that look for scripts in its own folder, and the folder, with a
+/// script `fail.sh` that exits 1, as a notifier that is down does.
+async fn rig_with_a_failing_script(retention: HistoryRetention) -> (Rig, PathBuf) {
+    let rig = Rig::with(Setup {
+        history_retention: retention,
+        ..Setup::new(&[("a.bin", 120_000), ("b.bin", 120_000)])
+    })
+    .await;
+    let dir = rig.scripts_dir();
+    rig.set_scripts(Some(dir.clone()), Duration::from_secs(60));
+    write_script(
+        &dir.join("fail.sh"),
+        "#!/bin/sh\necho 'the notifier is down'\nexit 1\n",
+    );
+    (rig, dir)
+}
+
+/// Job `n` for `file`, failed by its script after its folder was published whole.
+async fn failed_in_its_script(rig: &Rig, n: u32, file: usize) -> NzoId {
+    let script = ScriptName::new("fail.sh").unwrap();
+    let id = rig.add_with(n, file, |job| job.script = Some(script)).await;
+    let row = rig.failed(&id).await;
+    let Phase::Finished(Outcome::Failed { kind, .. }) = &row.phase else {
+        panic!();
+    };
+    assert_eq!(*kind, FailKind::Script);
+    rig.assert_delivered(n, file);
+    id
+}
+
+#[tokio::test]
+async fn history_keeping_fewer_jobs_leaves_the_folder_a_failed_script_ran_on() {
+    let (rig, _dir) = rig_with_a_failing_script(HistoryRetention::Number(1)).await;
+    let failed = failed_in_its_script(&rig, 1, 0).await;
+    let next = rig.add(2, 1).await;
+    rig.completed(&next).await;
+    rig.eventually("the failed job has left history", async || {
+        rig.store.job(&failed).await.unwrap().is_none()
+    })
+    .await;
+    rig.assert_delivered(1, 0);
+}
+
+#[tokio::test]
+async fn a_delete_without_files_and_mark_as_completed_leave_the_folder_a_failed_script_ran_on() {
+    let (rig, _dir) = rig_with_a_failing_script(HistoryRetention::All).await;
+    let deleted = failed_in_its_script(&rig, 1, 0).await;
+    let marked = failed_in_its_script(&rig, 2, 1).await;
+    let removed = rig
+        .dispatcher
+        .delete_history(vec![deleted.clone()], Removal::Delete, Files::Leftovers)
+        .await
+        .unwrap();
+    assert_eq!(removed.len(), 1);
+    rig.assert_delivered(1, 0);
+    let removed = rig
+        .dispatcher
+        .mark_completed(vec![marked.clone()])
+        .await
+        .unwrap();
+    assert_eq!(removed.len(), 1);
+    rig.assert_delivered(2, 1);
+    rig.dispatcher
+        .delete_history(vec![marked], Removal::Delete, Files::Delete)
+        .await
+        .unwrap();
+    assert!(
+        !rig.folder(2).exists(),
+        "a delete with files takes the folder, as it does a completed job's"
+    );
+}
+
+/// A rig with two files, and its job 1 in its `Running` step on `hold.sh`, which waits for the
+/// file `go` that the test makes; with that file's path.
+async fn held_in_its_script() -> (Rig, NzoId, PathBuf) {
+    let rig = Rig::start(&[("a.bin", 120_000), ("b.bin", 120_000)]).await;
+    let dir = rig.scripts_dir();
+    rig.set_scripts(Some(dir.clone()), Duration::from_secs(600));
+    let go = rig.places.path().join("go");
+    write_script(
+        &dir.join("hold.sh"),
+        &format!(
+            "#!/bin/sh\nwhile [ ! -e '{go}' ]; do sleep 0.05; done\necho released\n",
+            go = go.display()
+        ),
+    );
+    let held = add_running(&rig, 1, "hold.sh").await;
+    rig.until(&held, "ran its script", |row| {
+        matches!(
+            row.phase,
+            Phase::Queued {
+                state: QueueState::Active {
+                    post: Some(PostStep::Running { .. })
+                },
+                ..
+            }
+        )
+    })
+    .await;
+    (rig, held, go)
+}
+
+#[tokio::test]
+async fn a_history_delete_of_a_job_whose_script_runs_waits_for_the_script_and_the_queue_goes_on() {
+    let (rig, held, go) = held_in_its_script().await;
+    let mut delete = Box::pin(rig.dispatcher.delete_history(
+        vec![held.clone()],
+        Removal::Delete,
+        Files::Keep,
+    ));
+    assert!(crate::common::poll_once(&mut delete).await.is_pending());
+    let next = rig.add(2, 1).await;
+    tokio::time::timeout(PATIENCE, rig.dispatcher.orphans())
+        .await
+        .expect("another command is answered while the script runs")
+        .unwrap();
+    rig.completed(&next).await;
+    rig.assert_delivered(2, 1);
+    assert!(
+        crate::common::poll_once(&mut delete).await.is_pending(),
+        "the delete waits for the script"
+    );
+    assert!(rig.store.job(&held).await.unwrap().is_some());
+
+    fs::write(&go, b"").unwrap();
+    let removed = tokio::time::timeout(PATIENCE, delete)
+        .await
+        .expect("the delete is answered once the script ends")
+        .unwrap();
+    assert_eq!(removed.len(), 1);
+    assert!(rig.store.job(&held).await.unwrap().is_none());
+    rig.assert_delivered(1, 0);
+}
+
+#[tokio::test]
+async fn the_dispatcher_stops_while_a_delete_waits_for_a_script() {
+    let (rig, held, go) = held_in_its_script().await;
+    let mut delete = Box::pin(rig.dispatcher.delete_history(
+        vec![held.clone()],
+        Removal::Delete,
+        Files::Keep,
+    ));
+    assert!(crate::common::poll_once(&mut delete).await.is_pending());
+    tokio::time::timeout(PATIENCE, rig.dispatcher.stop())
+        .await
+        .expect("the stop is answered while the script runs");
+    tokio::time::timeout(PATIENCE, rig.dispatcher.orphans())
+        .await
+        .expect("the task took the stop: a command sent after it is answered while the script runs")
+        .unwrap();
+    assert!(
+        crate::common::poll_once(&mut delete).await.is_pending(),
+        "the delete waits for the script"
+    );
+
+    fs::write(&go, b"").unwrap();
+    let removed = tokio::time::timeout(PATIENCE, delete)
+        .await
+        .expect("the delete is answered once the script ends")
+        .unwrap();
+    assert_eq!(removed.len(), 1);
+    assert!(rig.store.job(&held).await.unwrap().is_none());
+    tokio::time::timeout(PATIENCE, rig.dispatcher.stopped())
+        .await
+        .expect("the dispatcher stops once the script has ended");
 }

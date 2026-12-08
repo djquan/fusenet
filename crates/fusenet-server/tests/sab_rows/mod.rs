@@ -7,6 +7,7 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 
 use fusenet::JobId;
+use fusenet_server::domain::Storage;
 use fusenet_server::domain::{
     CategoryName, Credential, FailKind, FetchUrl, Fetched, Hold, JobRow, LiveStage, NzoId, Outcome,
     Phase, PostInput, PostStep, Pp, Priority, QueueState, Report, Source, StageEntry, Target,
@@ -153,7 +154,10 @@ pub fn failed(n: u32, message: &str) -> JobRow {
         fetch_url: None,
         kind: FailKind::Incomplete,
         message: message.to_owned(),
-        storage: Some(PathBuf::from(format!("/data/incomplete/{}", content(n)))),
+        storage: Some(Storage::Work(PathBuf::from(format!(
+            "/data/incomplete/{}",
+            content(n)
+        )))),
         journal_untrusted: false,
         finished: at(1000 + i64::from(n)),
         report: Some(report()),
