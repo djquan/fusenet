@@ -169,10 +169,7 @@ async fn a_disk_hold_while_a_job_downloads_names_the_setting_and_the_folder_and_
                 .contains(&format!("free on {folder}, below Keep disk free (8.0 PB)."))),
         "the alert names the folder it judged and the setting: {page}"
     );
-    assert!(
-        page.contains("href=\"/settings/downloads#download_free\""),
-        "{page}"
-    );
+    support::ui::assert_edit_limit_lands_on_keep_disk_free(&stack, &visit, &page).await;
     let row = page
         .split(&format!("id=\"job-{running}\""))
         .nth(1)

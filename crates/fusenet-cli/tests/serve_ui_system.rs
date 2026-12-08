@@ -1255,4 +1255,5 @@ async fn a_disk_hold_is_said_with_the_folder_its_room_and_keep_disk_free() {
         queue.ends_with(", below Keep disk free (8.0 PB)."),
         "{queue}"
     );
+    support::ui::assert_edit_limit_lands_on_keep_disk_free(&stack, &visit, &html).await;
 }
