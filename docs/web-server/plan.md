@@ -1490,7 +1490,7 @@ S7 prototyped the fix, and it is in the [groundwork](#groundwork-before-the-slic
 
 | Hold | What the dispatcher does | Released when |
 | --- | --- | --- |
-| `servers` | Persists `bytes_done`. Submits nothing while any row is held for `servers`, and raises a warning. Probes with `Engine::check_article` on the first held job's message id after 30 s, 1, 2, 5 and 10 min, then every 10 min. A probe takes at most the connect and read-idle timeouts (10 s and 30 s). | A server answers the probe, with a whole body or with `430`. Every `servers`-held row returns to `waiting` in its old position, and dispatch resumes. |
+| `servers` | Persists `bytes_done`. Submits nothing while any row is held for `servers`, and raises a warning. Probes with `Engine::check_article` on the first held job's message id after 30 s, 1, 2, 5 and 10 min, then every 10 min. A probe is given what a job's connection is given to connect, finish TLS and log in (the connect and TLS timeouts and three read-idle timeouts), then the article deadline for the body. | A server answers the probe, with a whole body or with `430`. Every `servers`-held row returns to `waiting` in its old position, and dispatch resumes. |
 | `disk` | Holds this job only and dispatches the next head that fits. | Free space on the hold's `path` reaches `needed` (M3), or `needed + download_free` (M5 watchdog) ([HP17](#hp17-disk-space)). |
 | `busy` | Holds this job only. Tries again in 30 s. `SubmitError::AlreadyRunning`, `WorkDirInUse` and `Io`, and `JobError::Io` with `EIO`, land here. | The submit succeeds. |
 
