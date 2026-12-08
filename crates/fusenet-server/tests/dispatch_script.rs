@@ -321,3 +321,80 @@ async fn a_delete_without_files_and_mark_as_completed_leave_the_folder_a_failed_
         "a delete with files takes the folder, as it does a completed job's"
     );
 }
+
+/// A rig with two files, and its job 1 in its `Running` step on `hold.sh`, which waits for the
+/// file `go` that the test makes; with that file's path.
+async fn held_in_its_script() -> (Rig, NzoId, PathBuf) {
+    let rig = Rig::start(&[("a.bin", 120_000), ("b.bin", 120_000)]).await;
+    let dir = rig.scripts_dir();
+    rig.set_scripts(Some(dir.clone()), Duration::from_secs(600));
+    let go = rig.places.path().join("go");
+    write_script(
+        &dir.join("hold.sh"),
+        &format!(
+            "#!/bin/sh\nwhile [ ! -e '{go}' ]; do sleep 0.05; done\necho released\n",
+            go = go.display()
+        ),
+    );
+    let held = add_running(&rig, 1, "hold.sh").await;
+    rig.until(&held, "ran its script", |row| {
+        matches!(
+            row.phase,
+            Phase::Queued {
+                state: QueueState::Active {
+                    post: Some(PostStep::Running { .. })
+                },
+                ..
+            }
+        )
+    })
+    .await;
+    (rig, held, go)
+}
+
+#[tokio::test]
+async fn a_history_delete_of_a_job_whose_script_runs_waits_for_the_script_and_the_queue_goes_on() {
+    let (rig, held, go) = held_in_its_script().await;
+    let mut delete = Box::pin(rig.dispatcher.delete_history(
+        vec![held.clone()],
+        Removal::Delete,
+        Files::Keep,
+    ));
+    assert!(crate::common::poll_once(&mut delete).await.is_pending());
+    let next = rig.add(2, 1).await;
+    tokio::time::timeout(PATIENCE, rig.dispatcher.orphans())
+        .await
+        .expect("another command is answered while the script runs")
+        .unwrap();
+    rig.completed(&next).await;
+    rig.assert_delivered(2, 1);
+    assert!(
+        crate::common::poll_once(&mut delete).await.is_pending(),
+        "the delete waits for the script"
+    );
+    assert!(rig.store.job(&held).await.unwrap().is_some());
+
+    fs::write(&go, b"").unwrap();
+    let removed = tokio::time::timeout(PATIENCE, delete)
+        .await
+        .expect("the delete is answered once the script ends")
+        .unwrap();
+    assert_eq!(removed.len(), 1);
+    assert!(rig.store.job(&held).await.unwrap().is_none());
+    rig.assert_delivered(1, 0);
+}
+
+#[tokio::test]
+async fn the_dispatcher_stops_while_a_delete_waits_for_a_script() {
+    let (rig, held, go) = held_in_its_script().await;
+    let mut delete = Box::pin(rig.dispatcher.delete_history(
+        vec![held],
+        Removal::Delete,
+        Files::Keep,
+    ));
+    assert!(crate::common::poll_once(&mut delete).await.is_pending());
+    tokio::time::timeout(PATIENCE, rig.dispatcher.stop())
+        .await
+        .expect("the stop is answered while the script runs");
+    fs::write(&go, b"").unwrap();
+}
