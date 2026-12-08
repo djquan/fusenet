@@ -2336,12 +2336,12 @@ a.chip:hover {
   white-space: nowrap;
 }
 
-
-
-
 .entry-message {
-  color: var(--red);
-  overflow-wrap: break-word;
+  display: block;
+  margin-top: 0.15rem;
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
 }
 
 .entry-storage {

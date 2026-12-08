@@ -7,6 +7,7 @@
 //!   the rows of the page, how many match in all ───────────────► Listing { entries, page, pages }
 //! ```
 
+use crate::add::name::blank_url_keys;
 use crate::domain::{
     CategoryName, FailKind, JobRow, NzoId, Outcome, Phase, ScriptOutput, Source, StageEntry,
     Storage,
@@ -237,6 +238,63 @@ pub fn headline(kind: FailKind) -> &'static str {
     }
 }
 
+/// Why a job failed, as one sentence in the words the person uses (D24). The engine's message
+/// stays as it is, for the API's `fail_message` and for the panel, where it shows once under this.
+/// A count is said only where the failure carries it as data: the script's exit code, which its
+/// line holds in the form `post::script::verdict` writes.
+pub fn reason(kind: FailKind, message: &str) -> String {
+    let fixed = match kind {
+        FailKind::Incomplete => "Articles are missing and the repair data cannot cover them.",
+        FailKind::Damaged => "Files are damaged and were not repaired.",
+        FailKind::Unrepairable => "There is too little repair data to fix the damage.",
+        FailKind::RepairFailed => "The repair failed.",
+        FailKind::ExtractFailed => "The archive could not be unpacked.",
+        FailKind::PasswordRequired => "The archive needs a password.",
+        FailKind::WrongPassword => "The password does not open the archive.",
+        FailKind::UnsupportedArchive => "The archive is of a kind fusenet cannot unpack.",
+        FailKind::ServerFailure => "The news servers could not deliver the articles.",
+        FailKind::DiskFull => "The disk is full.",
+        FailKind::Io => "A file could not be read or written.",
+        FailKind::Cancelled => "The job was cancelled.",
+        FailKind::Internal => "fusenet hit an internal error.",
+        FailKind::InvalidNzb => "The file is not a usable NZB.",
+        FailKind::NothingToDownload => "The NZB lists only repair files.",
+        FailKind::OutputExists => "The job's folder already holds files.",
+        FailKind::WorkDirMismatch => "The work folder belongs to another job.",
+        FailKind::AddressRefused => "fusenet does not fetch from the link's address.",
+        FailKind::NzbLost => "The NZB file is gone.",
+        FailKind::Duplicate => "A job with this NZB or name has already completed.",
+        FailKind::FetchFailed => {
+            let why = message.trim().trim_end_matches('.');
+            return if why.is_empty() {
+                "Could not fetch the NZB.".to_owned()
+            } else {
+                format!("Could not fetch the NZB: {why}.")
+            };
+        }
+        FailKind::Script => return script_reason(message),
+    };
+    fixed.to_owned()
+}
+
+/// Why a script failed its job, from the line history keeps of it.
+fn script_reason(line: &str) -> String {
+    let code = line
+        .strip_prefix("Exit(")
+        .and_then(|rest| rest.split_once("):"))
+        .map(|(code, _)| code)
+        .or_else(|| line.strip_prefix("Script exit code is "))
+        .and_then(|code| code.parse::<i32>().ok());
+    match code {
+        Some(code) => format!("The script ended with exit code {code}."),
+        None if line.starts_with("Timed out after ") => {
+            "The script ran out of time and was stopped.".to_owned()
+        }
+        None if line.starts_with("Killed by signal ") => "The script was killed.".to_owned(),
+        None => "The script failed.".to_owned(),
+    }
+}
+
 /// Where a job came from, as a phrase.
 fn source_phrase(row: &JobRow) -> String {
     if let Some(release) = &row.release {
@@ -335,9 +393,17 @@ impl Entry {
             ),
         };
         let source = source_phrase(row);
+        let name = match outcome {
+            Outcome::Failed {
+                nzb: None,
+                fetch_url: Some(url),
+                ..
+            } if row.release.is_none() => fmt::grab_title(&blank_url_keys(url.expose())),
+            _ => row.name.clone(),
+        };
         Some(Self {
             id: row.nzo_id.clone(),
-            name: row.name.clone(),
+            name,
             category: row.category.as_str().to_owned(),
             how,
             size: row.bytes_total,
@@ -407,6 +473,45 @@ impl Entry {
     /// What went wrong, in a few words, for a failed job.
     pub fn headline(&self) -> Option<&'static str> {
         self.kind.map(headline)
+    }
+
+    /// Why it failed, as a sentence, for a failed job.
+    pub fn reason(&self) -> Option<String> {
+        self.kind.map(|kind| reason(kind, &self.message))
+    }
+
+    /// The engine's message, for the panel to show once under the reason: not when the script's
+    /// own row shows the same line.
+    pub fn raw_message(&self) -> Option<&str> {
+        let shown_by_script = self
+            .script
+            .as_ref()
+            .is_some_and(|script| script.line == self.message);
+        (!self.message.is_empty() && !shown_by_script).then_some(self.message.as_str())
+    }
+
+    /// The stage log as the panel shows it: no Source stage, which the facts above say, no line
+    /// that repeats the failure's message, and no stage that is left with no line.
+    pub fn shown_stages(&self) -> Vec<StageEntry> {
+        self.stages
+            .iter()
+            .filter(|stage| stage.name != "Source")
+            .map(|stage| StageEntry {
+                name: stage.name.clone(),
+                actions: stage
+                    .actions
+                    .iter()
+                    .filter(|action| self.message.is_empty() || **action != self.message)
+                    .cloned()
+                    .collect(),
+            })
+            .filter(|stage| !stage.actions.is_empty())
+            .collect()
+    }
+
+    /// The name as markup that may break after each `.`, `_` and `-`.
+    pub fn name_breaks(&self) -> fmt::NameBreaks<'_> {
+        fmt::name_breaks(&self.name)
     }
 
     /// The folder to offer: a published one, and a work folder only when the servers sent
@@ -532,6 +637,161 @@ mod tests {
         ] {
             assert_eq!(headline(kind), words);
         }
+    }
+
+    #[test]
+    fn every_kind_of_failure_has_a_sentence_and_a_missing_article_names_no_folder() {
+        for kind in FailKind::ALL {
+            let said = reason(
+                kind,
+                "15 of 15 segments are missing; the partial files are in /w/x",
+            );
+            assert!(said.ends_with('.'), "{kind:?}: {said}");
+            assert!(
+                kind == FailKind::FetchFailed
+                    || (!said.contains('/') && !said.contains("segments")),
+                "the engine's words stay out of the sentence, but for a fetch's answer: {kind:?}: {said}"
+            );
+            let first = said.chars().next().unwrap();
+            assert!(
+                first.is_uppercase() || said.starts_with("fusenet "),
+                "{kind:?}: {said}"
+            );
+        }
+        for (kind, message, said) in [
+            (
+                FailKind::Incomplete,
+                "76 of 76 segments are missing and no PAR2 data covers the loss, so it cannot be repaired; the partial files are in /home/u/work/5f22",
+                "Articles are missing and the repair data cannot cover them.",
+            ),
+            (
+                FailKind::FetchFailed,
+                "the server answered 404 Not Found",
+                "Could not fetch the NZB: the server answered 404 Not Found.",
+            ),
+            (FailKind::FetchFailed, "", "Could not fetch the NZB."),
+            (
+                FailKind::PasswordRequired,
+                "a password is required",
+                "The archive needs a password.",
+            ),
+            (
+                FailKind::WrongPassword,
+                "the password is wrong",
+                "The password does not open the archive.",
+            ),
+            (
+                FailKind::Script,
+                "Exit(2): HTTP 401: the token was refused",
+                "The script ended with exit code 2.",
+            ),
+            (
+                FailKind::Script,
+                "Script exit code is 255",
+                "The script ended with exit code 255.",
+            ),
+            (
+                FailKind::Script,
+                "Timed out after 2 s: waiting",
+                "The script ran out of time and was stopped.",
+            ),
+            (
+                FailKind::Script,
+                "Killed by signal 9: x",
+                "The script was killed.",
+            ),
+            (
+                FailKind::Script,
+                "The script post.sh was stopped by a restart; it is not run again",
+                "The script failed.",
+            ),
+        ] {
+            assert_eq!(reason(kind, message), said, "{kind:?}: {message}");
+        }
+    }
+
+    #[test]
+    fn the_exit_code_is_read_from_the_line_the_script_runner_writes() {
+        use crate::post::script::{Ended, Ran, verdict};
+        use std::os::unix::process::ExitStatusExt;
+        let name = crate::domain::ScriptName::new("post.sh").unwrap();
+        for (code, output) in [(2, "the token was refused\n"), (7, "")] {
+            let ran = Ran {
+                ended: Ended::Exited(std::process::ExitStatus::from_raw(code << 8)),
+                tail: output.as_bytes().to_vec(),
+                dropped: 0,
+            };
+            let line = verdict(&name, Ok(ran)).output().line.clone();
+            assert_eq!(
+                reason(FailKind::Script, &line),
+                format!("The script ended with exit code {code}."),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_panel_shows_the_engines_message_once_and_one_source() {
+        let mut failed = Entry::of(&shapes::failed(1, FailKind::Incomplete)).unwrap();
+        failed.stages = vec![
+            StageEntry {
+                name: "Source".into(),
+                actions: vec!["Show.nzb".into()],
+            },
+            StageEntry {
+                name: "Download".into(),
+                actions: vec![failed.message.clone()],
+            },
+            StageEntry {
+                name: "Servers".into(),
+                actions: vec!["news: 1 KB".into(), failed.message.clone()],
+            },
+        ];
+        assert_eq!(failed.raw_message(), Some("15 articles are missing"));
+        assert_eq!(
+            failed.shown_stages(),
+            [StageEntry {
+                name: "Servers".into(),
+                actions: vec!["news: 1 KB".into()],
+            }]
+        );
+        let mut script = failed.clone();
+        script.script = Some(ScriptOutput {
+            line: script.message.clone(),
+            log: String::new(),
+        });
+        assert_eq!(
+            script.raw_message(),
+            None,
+            "the script's row shows the line already"
+        );
+        let done = Entry::of(&shapes::completed(2)).unwrap();
+        assert_eq!(done.raw_message(), None);
+        assert_eq!(done.reason(), None);
+    }
+
+    #[test]
+    fn a_failed_link_is_named_by_what_it_asks_for_and_where_from() {
+        let fetch = Entry::of(&shapes::failed_fetch(4)).unwrap();
+        assert_eq!(fetch.name, "7 from indexer.example");
+        assert!(!fetch.name.contains("s3cret") && !fetch.name.contains("apikey"));
+        let mut grabbed = shapes::failed_fetch(5);
+        grabbed.name = "Some.Show.S01E01.1080p".into();
+        grabbed.release = Some(crate::domain::ReleaseLink {
+            id: None,
+            indexer: "NZBgeek".into(),
+            title: "Some.Show.S01E01.1080p".into(),
+        });
+        assert_eq!(
+            Entry::of(&grabbed).unwrap().name,
+            "Some.Show.S01E01.1080p",
+            "a release keeps its title"
+        );
+        let done = Entry::of(&shapes::completed(6)).unwrap();
+        assert_eq!(
+            done.name_breaks().to_string(),
+            done.name.replace('.', ".<wbr>")
+        );
     }
 
     fn params(query: &str) -> Params {
