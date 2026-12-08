@@ -3,9 +3,9 @@
 {%- macro list(list, csrf) -%}
 <section class="panel" id="orphans">
 {%- if !list.engine %}
-<p class="muted">fusenet cannot tell which folders are left over while the downloader is not running. <a href="{{ list.servers }}">Turn a news server on</a> first.</p>
+<p class="muted">The downloader is not running. <a href="{{ list.servers }}">Turn a news server on.</a></p>
 {%- else if list.rows.is_empty() %}
-<p class="muted">No leftover folders. Every folder in <code>{{ list.work_breaks() }}</code> belongs to a job.</p>
+<p class="muted">No leftover folders.</p>
 {%- else %}
 <header class="panel-head"><h2>{{ list.total }} leftover {% if list.total == 1 %}folder{% else %}folders{% endif %}</h2>
 {%- if list.total > 1 %}
@@ -21,7 +21,7 @@
 {%- endfor %}
 </ul>
 {%- if list.total > list.rows.len() %}
-<p class="hint">The first {{ list.rows.len() }} of {{ list.total }} folders are listed.</p>
+<p class="muted">Showing {{ list.rows.len() }} of {{ list.total }}.</p>
 {%- endif %}
 {%- endif %}
 </section>

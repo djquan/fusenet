@@ -87,16 +87,9 @@ pub struct List {
     pub rows: Vec<Row>,
     /// How many orphans there are, which may be more than the rows.
     pub total: usize,
-    pub work: String,
     pub servers: String,
     pub delete_all: String,
     pub delete_all_confirm: String,
-}
-
-impl List {
-    pub fn work_breaks(&self) -> fmt::PathBreaks<'_> {
-        fmt::path_breaks(&self.work)
-    }
 }
 
 /// What the page knows of one folder before it is a [`Row`].
@@ -234,7 +227,6 @@ async fn list(visit: &Visit) -> List {
         engine,
         rows,
         total,
-        work: visit.snap.dirs.work.display().to_string(),
         servers: visit.at("/settings/servers"),
         delete_all: visit.at("/system/orphans/delete-all"),
         delete_all_confirm,

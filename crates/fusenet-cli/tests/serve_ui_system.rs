@@ -670,15 +670,6 @@ async fn the_log_page_shows_the_newest_lines_first_with_the_level_of_each() {
     );
     assert!(!html.contains("<img"), "a log line is text");
     assert!(html.contains(HOSTILE_ESCAPED));
-    assert!(
-        html.contains(
-            &log_file(&serve)
-                .display()
-                .to_string()
-                .replace('/', "/<wbr>")
-        ),
-        "the page says where the file is"
-    );
 }
 
 #[tokio::test]

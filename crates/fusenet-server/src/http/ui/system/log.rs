@@ -21,8 +21,7 @@ use crate::http::reply;
 use crate::http::sab::showlog::{FILE_NAME, visible_log};
 use crate::http::ui::pages::SYSTEM;
 use crate::http::ui::settings::{Tab, tabs};
-use crate::http::ui::{Chrome, Visit, fmt};
-use crate::logging::LOG_FILE;
+use crate::http::ui::{Chrome, Visit};
 
 /// How many lines the page holds.
 const LINES: usize = 500;
@@ -82,26 +81,13 @@ struct Page<'a> {
     tabs: Vec<Tab>,
     /// `None`: there is no log file.
     lines: Option<Vec<Line>>,
-    file: String,
     refresh: String,
     download: String,
-}
-
-impl Page<'_> {
-    fn file_breaks(&self) -> fmt::PathBreaks<'_> {
-        fmt::path_breaks(&self.file)
-    }
 }
 
 pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     let startup = visit.app.startup();
     let logs = startup.logs.clone();
-    let file = startup
-        .data_dir
-        .join("logs")
-        .join(LOG_FILE)
-        .display()
-        .to_string();
     let redactor = visit.app.live().redactor().clone();
     let read = tokio::task::spawn_blocking(move || {
         logs.tail(TAIL).unwrap_or_else(|error| {
@@ -120,7 +106,6 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
             chrome,
             tabs: tabs(&visit.base, "system", &SYSTEM, "log"),
             lines: read.map(|text| lines(&visible_log(&text, &redactor), LINES)),
-            file,
             refresh: visit.at("/system/log"),
             download: visit.at("/system/log/download"),
         }),

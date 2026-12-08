@@ -5,7 +5,6 @@
 <h1>System</h1>
 {% call m::tabs(tabs, "System") %}{% endcall %}
 <h2>Log</h2>
-<p class="lede">The newest lines of fusenet's log, with every key and password taken out. Times are UTC.</p>
 <section class="panel" id="log">
 <header class="panel-head"><h3>Lines</h3>
 <span class="panel-actions"><a class="btn" href="{{ refresh }}" hx-get="{{ refresh }}" hx-target="#log-body" hx-select="#log-body" hx-swap="outerHTML" data-busy="Refreshing…">Refresh</a> <a class="btn" href="{{ download }}">Download log</a></span></header>
@@ -19,7 +18,7 @@
 {%- if lines.is_empty() %}
 <p class="muted" id="log-count">The log is empty.</p>
 {%- else %}
-<p class="hint" id="log-count">The newest {{ lines.len() }} lines, newest first. The file is <code>{{ file_breaks() }}</code>.</p>
+<p class="muted" id="log-count">The newest {{ lines.len() }} lines, newest first. Times are UTC.</p>
 {%- endif %}
 <ol class="log" id="log-lines">
 {%- for line in lines %}
@@ -27,7 +26,7 @@
 {%- endfor %}
 </ol>
 {%- when None %}
-<p class="muted" id="log-count">There is no log file. fusenet writes one to <code>{{ file_breaks() }}</code> when logging to a file is on.</p>
+<p class="muted" id="log-count">There is no log file.</p>
 <ol class="log" id="log-lines"></ol>
 {%- endmatch %}
 </div>
