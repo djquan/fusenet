@@ -456,7 +456,8 @@ pub(super) fn queue(conn: &Connection, start: u32, limit: u32) -> Result<Vec<Job
     )
 }
 
-/// The jobs in any of `phases`, in dispatch order.
+/// The jobs in any of `phases` that are not finished, in dispatch order. Saying `phase !=
+/// 'finished'` is what lets the read walk the queue's index and not the whole history.
 pub(super) fn in_phases(
     conn: &Connection,
     phases: &[PhaseKind],
@@ -467,7 +468,7 @@ pub(super) fn in_phases(
     let marks = vec!["?"; phases.len()].join(", ");
     rows(
         conn,
-        &format!("WHERE phase IN ({marks}) {DISPATCH_ORDER}"),
+        &format!("WHERE phase != 'finished' AND phase IN ({marks}) {DISPATCH_ORDER}"),
         phases
             .iter()
             .map(|phase| Value::from(phase.as_str().to_owned()))
@@ -479,7 +480,7 @@ pub(super) fn in_phases(
 pub(super) fn held_for(conn: &Connection, cause: HoldKind) -> Result<Vec<JobRow>, StoreError> {
     rows(
         conn,
-        &format!("WHERE phase = 'held' AND hold = ?1 {DISPATCH_ORDER}"),
+        &format!("WHERE phase != 'finished' AND phase = 'held' AND hold = ?1 {DISPATCH_ORDER}"),
         vec![Value::from(cause.as_str().to_owned())],
     )
 }

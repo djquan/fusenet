@@ -262,7 +262,7 @@ impl Store {
         self.sql(moves::distrust_journals).await
     }
 
-    /// The jobs in any of `phases`, in dispatch order.
+    /// The jobs in any of `phases` that are not finished, in dispatch order.
     pub async fn jobs_in(&self, phases: &[PhaseKind]) -> Result<Vec<JobRow>, StoreError> {
         let phases = phases.to_vec();
         self.inner
