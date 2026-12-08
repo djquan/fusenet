@@ -140,14 +140,16 @@ Decisions the plan left open:
 | `translate&value=<text>` | `{"value":"<text>"}` |
 | `warnings`, `warnings&name=show` | `{"warnings":[{type,text,time,origin}]}`, oldest first. Any other `name` but `clear` is `not implemented` |
 | `warnings&name=clear` | Deletes them and answers `{"status":true}` |
-| `retry&value=<id>[&password=<pw>]` | `{"status":true,"nzo_id":"<new id>"}`, or `{"status":false,"error":"item does not exist"}` |
-| `retry_all` | `{"status":["<new id>",...]}`, `{"status":[]}` when nothing is failed |
+| `retry&value=<id>[&password=<pw>]` | `{"status":true,"nzo_id":"<new id>"}`, the job's own id when its script runs again, or `{"status":false,"error":"item does not exist"}` |
+| `retry_all` | `{"status":["<id>",...]}`, a new id for each job downloaded again and its own for each script run again; `{"status":[]}` when nothing is failed |
 | `history&name=mark_as_completed&value=<ids>` | `{"status":true}` for any ids; no id is `expects one parameter` |
 
 ```mermaid
 flowchart TB
   r["retry id"] --> f{"a failed job?"}
   f -->|"no, or its NZB file is gone"| none["item does not exist"]
+  f -->|"its script failed, its folder is there"| s["Store::run_script_again: Moving, same id"]
+  s --> sw["Dispatcher::wake: the server step runs the script"]
   f -->|"yes, with an NZB"| u{"journal_untrusted?"}
   u -->|"yes, and no unfinished job has the NZB"| d["Engine::discard"]
   d -->|"refused, or no engine"| keep["the old row stays, an error"]
@@ -166,6 +168,7 @@ Decisions the plan left open:
 - **`translate`** gives the text back, an empty or missing one as `""`: `T()` in English is the identity.
 - **`warnings`** lists every row of the `warning` table (the hourly prune keeps 1,000), where `fullstatus` shows the newest 20 and 4.5.4 keeps 20. `name=clear` answers `{"status":true}`: `GUIHandler.clear()` hands `report()` no data, so the answer is a bare status, not the empty list that the research table had.
 - **`retry_all` answers a list.** The research table and the unit brief had `{"status":true}`, and no recording has it; `_api_retry_all` of 4.5.4 is `report(keyword="status", data=nzo_ids)`, which is the list of the new ids under `status` (SABnzbd puts `null` there for a retry that failed, and this build leaves it out). It retries every failed row that history lists, newest first, in pages of the history's cap, and passes over a job a retry refuses.
+- **A retry of a failed script runs the script again.** A job whose script failed it has its files whole in its published folder. While that folder is there, a retry keeps the job's id, puts it back in its server step with nothing to rename (it sets the permissions again) and runs the category's script on the folder once more: exit 0 completes the job, anything else fails it again with the new line. Nothing is downloaded, and no second copy is published beside the first, which a new job would make (the folder name is taken, so it would get `.1`). The answer's `nzo_id` is the job's own id, which a client that reads the id finds as before, and `password` is not used, since nothing is unpacked. The arrs never call `retry` ([the plan](../../../docs/web-server/plan.md)). The server step's stage log is new: the Moving and Script lines of this run, without the download's. With the folder gone, the retry downloads the job again as any other failure does. A job whose script runs again is in the queue, as any job in its server step is, and the Web UI says "Running the script again for {name}."
 - **A retry keeps the job as it was.** The new job has the old NZB and target (a folder the engine already numbered is not picked again), category, priority, `pp` and passwords, is not paused, has no strikes and no label, is last in the queue and is not judged by `no_dupes` again. A failed fetch re-enters Grabbing with the link and the key it was added with, so a retry never reaches further than the add did. `password` goes first in the list, once.
 - **A discard that cannot happen leaves the old row.** The engine discards the work directory of a `journal_untrusted` job before the new row exists. With no engine, or a directory the engine will not discard (another process holds its journal), the answer is an error of fusenet's own (`the work folder of the job could not be discarded, so it was not retried`) and nothing changes, so the retry can be asked for again. A job whose NZB another unfinished job has keeps its directory: the power-loss rule discarded that job's directory too, and what is in it now is that job's own.
 - **A retry of an archived failed job works** and comes back unarchived; 4.5.4 answers `item does not exist` for a job `mark_as_completed` marked, because its folder is gone. An NZB uploaded with a retry (`nzbfile`) is not built, since no surveyed client sends one, and is `not implemented`.
@@ -180,6 +183,7 @@ Decisions the plan left open:
 | `tests/sab_retry.rs`, `tests/sab_mark_completed.rs` | What `retry`, `retry_all` and `mark_as_completed` read of a request, and their answers |
 | `tests/retry.rs` | A real engine and news server: a failed download retried under a new id with its NZB and target that completes by fetching only what was missing; the queue place, the password list; an untrusted journal discarded first (the marker file gone, every article fetched again), a discard that fails or has no engine leaving the old row, a directory another job shares kept; a failed fetch back to Grabbing with its link and key, again and again, and with the key it had; a job that is not failed, an NZB that is gone, an archived row; a retry racing a delete; `retry_all` over six failures, with three it must pass over, with a failed fetch, and over 1,005 rows |
 | `tests/mark_completed.rs` | A failed job archived with its work directory gone, a completed job and a job in the queue untouched, a mix of ids, a failed fetch, a directory another job shares kept, one the engine will not discard |
+| `fusenet-cli`: `serve_scripts.rs` | A real script that fails, retried from History and through `mode=retry`: it runs again on the published folder, fails again with its new line, then completes, under the job's own id; the news server's BODY count does not move and `tv/` holds one folder |
 | `fusenet-cli`: `serve_files_warnings.rs`, `serve_retry.rs`, `sab_conformance.rs` | The binary: warnings listed and cleared (one a refused key wrote), `translate`, `get_scripts`, `get_files` of a queued, a completed and a missing job and ids that survive a restart; `retry` of a failed download, a failed fetch and a duplicate `no_dupes` failed, a job that is not failed, an NZB that is gone, an upload; `retry_all` and `mark_as_completed`; and the 8 recordings of this unit replayed |
 
 ## `addlocalfile`

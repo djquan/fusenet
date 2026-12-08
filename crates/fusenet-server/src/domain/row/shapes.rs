@@ -332,6 +332,17 @@ pub(crate) fn legal() -> Vec<(&'static str, JobRow)> {
             }
             row
         }),
+        ("a job whose script failed it in its published folder", {
+            let mut row = failed(22, FailKind::Script);
+            row.script = ScriptName::new("post.sh");
+            row.archived = true;
+            if let Phase::Finished(Outcome::Failed { storage, .. }) = &mut row.phase {
+                *storage = Some(Storage::Published(PathBuf::from(
+                    "/data/complete/tv/Some.Show.S01E01",
+                )));
+            }
+            row
+        }),
         (
             "a job moving its files before its script",
             JobRow {

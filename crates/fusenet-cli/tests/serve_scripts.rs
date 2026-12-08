@@ -405,3 +405,185 @@ async fn a_script_that_hangs_is_killed_at_script_timeout() {
         "Timed out after 1 s: waiting on the app"
     );
 }
+
+/// The history slot of the NZB `name` once it has an outcome, whatever id and folder it has by
+/// then: a retry that made a new job is found as well as one that kept the job.
+async fn ended_named(stack: &Stack, name: &str) -> Json {
+    let nzb_name = format!("{name}.nzb");
+    let started = std::time::Instant::now();
+    loop {
+        let history = stack.call("mode=history&limit=0").await;
+        if let Some(slot) = history
+            .get("history")
+            .get("slots")
+            .arr()
+            .iter()
+            .find(|slot| {
+                slot.get("nzb_name").str() == nzb_name
+                    && matches!(slot.get("status").str(), "Completed" | "Failed")
+            })
+        {
+            return slot.clone();
+        }
+        assert!(
+            started.elapsed() < support::PATIENCE,
+            "{name} never ended: {history:?}"
+        );
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+}
+
+/// The folders of category `tv`, by name.
+fn tv_folders(stack: &Stack) -> Vec<String> {
+    let mut names: Vec<String> = fs::read_dir(stack.complete.join("tv"))
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    names.sort();
+    names
+}
+
+/// A script that writes the folder it was given to `out/ran`, and `line`, then exits `code`.
+fn recording_script(out: &Path, line: &str, code: u8) -> String {
+    format!(
+        "#!/bin/sh\nprintf '%s\\n' \"$1\" >> '{out}/ran'\necho '{line}'\nexit {code}\n",
+        out = out.display()
+    )
+}
+
+#[tokio::test]
+async fn retrying_a_failed_script_from_history_runs_it_again_on_the_folder_and_downloads_nothing() {
+    let (stack, dir) = stack("scripts-again-ui", "1m").await;
+    support::ui::set_password(&stack);
+    let out = dir.parent().unwrap().join("probe-out");
+    fs::create_dir_all(&out).unwrap();
+    let script = dir.join("probe.sh");
+    write_script(
+        &script,
+        &recording_script(&out, "the token was refused", 2),
+        0o755,
+    );
+    let id = stack.add("Show.S01E05").await;
+    stack.failed(&id).await;
+    let folder = stack.folder("Show.S01E05");
+    let bodies = stack.news.stats().bodies_read;
+    assert!(bodies > 0);
+
+    let visit = support::ui::Visit::of(&stack).await;
+    let page = stack.serve.send(&visit.get("/history")).await.text();
+    let row = page
+        .split("<li class=\"entry")
+        .find(|row| row.contains(&id))
+        .unwrap()
+        .split("<details")
+        .next()
+        .unwrap()
+        .to_owned();
+
+    // Still broken: the script runs again on the same folder, and the job fails again.
+    write_script(&script, &recording_script(&out, "still down", 3), 0o755);
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{id}/retry")))
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let slot = ended_named(&stack, "Show.S01E05").await;
+    assert_eq!(
+        stack.news.stats().bodies_read,
+        bodies,
+        "the news server sent nothing more"
+    );
+    assert_eq!(tv_folders(&stack), ["Show.S01E05"], "no second copy");
+    assert_eq!(slot.get("nzo_id").str(), id, "the same job, not a new one");
+    assert_eq!(slot.get("status").str(), "Failed");
+    assert_eq!(slot.get("fail_message").str(), "Exit(3): still down");
+    assert!(
+        row.contains(&format!("data-post=\"/history/{id}/retry\""))
+            && row.contains(">Run script again</button>")
+            && !row.contains(">Retry</button>"),
+        "a failed script is run again, not downloaded again: {row}"
+    );
+    assert!(
+        answer
+            .header("hx-trigger")
+            .is_some_and(|trigger| trigger.contains("Running the script again for Show.S01E05.")),
+        "{:?}",
+        answer.header("hx-trigger")
+    );
+
+    // Fixed: the script passes and the job completes in the folder it had.
+    write_script(&script, &recording_script(&out, "told the app", 0), 0o755);
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{id}/retry")))
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let slot = ended_named(&stack, "Show.S01E05").await;
+    assert_eq!(slot.get("nzo_id").str(), id);
+    assert_eq!(slot.get("status").str(), "Completed", "{slot:?}");
+    assert_eq!(slot.get("script_line").str(), "told the app");
+    assert_eq!(slot.get("storage").str(), folder.to_str().unwrap());
+    let stages = slot.get("stage_log").arr().to_vec();
+    assert_eq!(
+        stages
+            .iter()
+            .map(|stage| stage.get("name").str().to_owned())
+            .collect::<Vec<_>>(),
+        ["Moving", "Script"],
+        "{stages:?}"
+    );
+    let moving = stages[0].get("actions").arr()[0].str().to_owned();
+    assert!(
+        moving.starts_with("Finished in ") && !moving.contains("restart"),
+        "a rerun is no restart: {moving}"
+    );
+
+    assert_eq!(
+        stack.news.stats().bodies_read,
+        bodies,
+        "the news server sent nothing more"
+    );
+    assert_eq!(tv_folders(&stack), ["Show.S01E05"], "no second copy");
+    assert!(folder.join("episode.mkv").is_file());
+    let ran = fs::read_to_string(out.join("ran")).unwrap();
+    let folder_line = folder.to_str().unwrap();
+    assert_eq!(
+        ran.lines().collect::<Vec<_>>(),
+        [folder_line, folder_line, folder_line],
+        "each run was given the published folder"
+    );
+}
+
+#[tokio::test]
+async fn mode_retry_of_a_failed_script_runs_it_again_and_answers_the_jobs_own_id() {
+    let (stack, dir) = stack("scripts-again-api", "1m").await;
+    let out = dir.parent().unwrap().join("probe-out");
+    fs::create_dir_all(&out).unwrap();
+    let script = dir.join("probe.sh");
+    write_script(
+        &script,
+        &recording_script(&out, "the token was refused", 2),
+        0o755,
+    );
+    let id = stack.add("Show.S01E06").await;
+    stack.failed(&id).await;
+    let bodies = stack.news.stats().bodies_read;
+
+    write_script(&script, &recording_script(&out, "told the app", 0), 0o755);
+    let answer = stack.call(&format!("mode=retry&value={id}")).await;
+    assert!(answer.get("status").bool(), "{answer:?}");
+    let slot = ended_named(&stack, "Show.S01E06").await;
+    assert_eq!(
+        stack.news.stats().bodies_read,
+        bodies,
+        "the news server sent nothing more"
+    );
+    assert_eq!(tv_folders(&stack), ["Show.S01E06"], "no second copy");
+    assert_eq!(slot.get("status").str(), "Completed", "{slot:?}");
+    assert_eq!(
+        answer.get("nzo_id").str(),
+        id,
+        "the job is the same one, so a client that reads the id finds it: {answer:?}"
+    );
+    assert_eq!(slot.get("nzo_id").str(), id);
+}

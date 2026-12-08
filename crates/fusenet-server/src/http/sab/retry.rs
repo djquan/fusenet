@@ -39,8 +39,8 @@ struct Retried<'a> {
     nzo_id: &'a str,
 }
 
-/// `{"status":true,"nzo_id":"<the new id>"}`: a retry replaces the job with another that has an
-/// id of its own.
+/// `{"status":true,"nzo_id":"<id>"}`: the id of the job that runs now, a new one when a retry
+/// downloads the job again, and its own when its script runs again.
 pub fn retried(id: &NzoId) -> SabAnswer {
     SabAnswer::json(&Retried {
         status: true,

@@ -192,15 +192,26 @@ pub async fn notices(visit: &Visit) -> Vec<Notice> {
     notices
 }
 
-/// "3 jobs failed in the last 24 hours", when some did.
+/// "3 jobs failed in the last 24 hours", when some did that the History page has not shown since:
+/// a failure counts until History is opened (cross-07). "1 more job" when some of the day's
+/// failures were shown already.
 async fn failed_jobs(visit: &Visit) -> Option<String> {
-    let since = Timestamp::from_secs(Timestamp::now().secs() - FAILED_FOR);
-    let count = visit.app.store().failed_since(since).await.ok()?;
-    match count {
+    let failed = visit.app.store().failed_since(failed_from()).await.ok()?;
+    let more = if failed.unseen < failed.total {
+        " more"
+    } else {
+        ""
+    };
+    match failed.unseen {
         0 => None,
-        1 => Some("1 job failed in the last 24 hours.".to_owned()),
-        n => Some(format!("{n} jobs failed in the last 24 hours.")),
+        1 => Some(format!("1{more} job failed in the last 24 hours.")),
+        n => Some(format!("{n}{more} jobs failed in the last 24 hours.")),
     }
+}
+
+/// Since when a failed job counts.
+pub fn failed_from() -> Timestamp {
+    Timestamp::from_secs(Timestamp::now().secs() - FAILED_FOR)
 }
 
 /// How many things need attention, for the rail.

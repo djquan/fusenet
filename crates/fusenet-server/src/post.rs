@@ -386,15 +386,21 @@ impl Step<'_> {
         }
     }
 
-    /// The step for a job the engine finished in an earlier run, from the input that run stored.
+    /// The step for a job the engine finished earlier, from the input stored then: after a
+    /// restart, or for a job whose script runs again ([`PostInput::script_again`]).
     pub async fn resume(&self, input: PostInput) -> Result<(), PostError> {
         let renames = input.renames.clone();
+        let restarted = !input.is_script_again();
         self.run(input, Instant::now(), |moving| Report {
             stage_log: vec![StageEntry {
                 name: "Moving".into(),
                 actions: moving_actions(
                     &renames,
-                    format!("Finished after a restart in {}", seconds(moving)),
+                    if restarted {
+                        format!("Finished after a restart in {}", seconds(moving))
+                    } else {
+                        format!("Finished in {}", seconds(moving))
+                    },
                 ),
             }],
             ..Report::default()

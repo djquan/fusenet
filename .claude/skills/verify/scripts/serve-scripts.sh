@@ -15,6 +15,9 @@
 #   - a job added with script=fail.sh fails, and history's fail_message is the script's
 #     Exit(2): <last line>, with the folder kept whole;
 #   - a job whose script hangs is killed at script_timeout and fails with Timed out after 2 s;
+#   - a job whose script failed is retried once the script is fixed: retry answers the job's own
+#     id, the script runs again on the published folder and the job completes there, with no BODY
+#     request to the news server and no second folder;
 #   - the History page, in headless Chrome, has a row of each finished script job with the script's
 #     output as text behind a "Script: <line>" summary, in the order the script wrote it, closed
 #     until the summary is clicked (a machine with no Chrome or Node 22 says SKIP for this step).
@@ -167,6 +170,31 @@ slot_of "$id" > "$d/hang-slot.json"
 expect "scripts-timeout: history says Failed, \"Timed out after 2 s: waiting on the app\"" \
   test "$(jq -r '[.status, .fail_message] | join("|")' "$d/hang-slot.json")" = "Failed|Timed out after 2 s: waiting on the app"
 expect "the link out of the folder never ran" test ! -e "$RUN/elsewhere/evil-ran"
+
+# --- scripts-again: a retry of a failed script runs it again on the folder and downloads nothing
+printf '#!/bin/sh\nif [ -e "%s/token-renewed" ]; then echo "told the app"; exit 0; fi\necho "the token was refused"\nexit 2\n' "$probe" > "$scripts/flaky.sh"
+chmod 755 "$scripts/flaky.sh"
+id=$(add Script.Again '&cat=movies&script=flaky.sh')
+expect "a job added with script=flaky.sh gets an id" test -n "$id"
+expect "scripts-again: the job ends in history" wait_until 60 settled "$id"
+expect "scripts-again: it failed on the script" \
+  test "$(slot_of "$id" | jq -r '[.status, .fail_message] | join("|")')" = "Failed|Exit(2): the token was refused"
+stats_fresh
+fetched=$(counter bodies)
+touch "$probe/token-renewed"
+answer=$(sab "mode=retry&value=$id" | tee "$d/again-retry.json")
+expect "scripts-again: retry answers {\"status\":true} with the job's own id" \
+  test "$(jq -c '[.status, .nzo_id]' <<< "$answer")" = "[true,\"$id\"]"
+expect "scripts-again: the same job completes" wait_until 60 state_is "$id" history:Completed
+slot_of "$id" > "$d/again-slot.json"
+expect "scripts-again: its script_line is the fixed script's, and its storage the folder it had" \
+  test "$(jq -r '[.script_line, .storage] | join("|")' "$d/again-slot.json")" = "told the app|$WEB_COMPLETE/movies/Script.Again"
+stats_fresh
+expect "scripts-again: the news server was asked for no article again ($fetched BODY requests before the retry, $(counter bodies) after)" \
+  test "$(counter bodies)" = "$fetched"
+expect "scripts-again: movies holds one folder of the job, no Script.Again.1" \
+  test "$(cd "$WEB_COMPLETE/movies" && ls -d Script.Again*)" = Script.Again
+expect "scripts-again: the folder holds the post's files, byte for byte" tree_equals_expected "$WEB_COMPLETE/movies/Script.Again"
 
 # --- scripts-ui: the History page shows what the scripts wrote
 ran=$(jq -r .nzo_id "$d/run-slot.json")

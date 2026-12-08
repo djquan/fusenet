@@ -5,7 +5,7 @@ use askama::Template;
 use fusenet_config::Category;
 
 use super::model::{Filter, Listing};
-use crate::domain::NzoId;
+use crate::domain::{CategoryName, NzoId};
 use crate::http::ui::Chrome;
 
 /// One entry of the category menu.
@@ -46,11 +46,13 @@ pub struct SizeChoice {
 }
 
 /// What a Retry answers with, besides taking the row away: a line in the list's own place that
-/// says where the job went.
+/// says where the job went, until the new job's row is in the list.
 #[derive(Template)]
 #[template(path = "history_retrying.html")]
 pub struct Retrying<'a> {
     pub id: &'a NzoId,
+    /// The id of the job the retry made.
+    pub new: &'a NzoId,
     pub base: &'a str,
     pub name: &'a str,
 }
@@ -106,6 +108,39 @@ impl Page<'_> {
         }
     }
 
+    /// The word of the menu's removal: the archive is not history's list, so a job leaves it by a
+    /// Delete.
+    pub fn remove_word(&self) -> &'static str {
+        if self.filter.archived {
+            "Delete"
+        } else {
+            "Remove from history"
+        }
+    }
+
+    /// The question before a removal, with `then`, what becomes of the job's files.
+    pub fn remove_question(&self, then: &str) -> String {
+        let asked = if self.filter.archived {
+            "Delete {name}?"
+        } else {
+            "Remove {name} from history?"
+        };
+        if then.is_empty() {
+            asked.to_owned()
+        } else {
+            format!("{asked} {then}")
+        }
+    }
+
+    /// The tab's title.
+    pub fn title(&self) -> &'static str {
+        if self.filter.archived {
+            "Archive - History - fusenet"
+        } else {
+            "History - fusenet"
+        }
+    }
+
     /// The question before every completed job leaves the list.
     pub fn completed_question(&self) -> String {
         match self.completed_total {
@@ -131,17 +166,24 @@ impl Page<'_> {
     }
 }
 
-/// The categories the menu offers: the ones the settings have, and the one the address asks for
-/// when it is not among them (a category that was removed, or any text the address holds).
+/// The categories the menu offers: Default first, whether or not the settings have a `*`
+/// category, then the ones the settings have, and the one the address asks for when it is not
+/// among them (a category that was removed, or any text the address holds).
 pub fn category_options(configured: &[Category], chosen: &str) -> Vec<CategoryOption> {
     let option = |name: &str| CategoryOption {
         name: name.to_owned(),
         label: crate::http::ui::fmt::category_label(name).to_owned(),
         selected: name == chosen,
     };
-    let mut options: Vec<CategoryOption> = configured
-        .iter()
-        .map(|category| option(&category.name))
+    let default = CategoryName::none();
+    let mut options: Vec<CategoryOption> = std::iter::once(default.as_str())
+        .chain(
+            configured
+                .iter()
+                .map(|category| category.name.as_str())
+                .filter(|name| *name != default.as_str()),
+        )
+        .map(option)
         .collect();
     if !chosen.is_empty() && !options.iter().any(|known| known.name == chosen) {
         options.push(option(chosen));
@@ -375,5 +417,34 @@ mod tests {
         let removed = category_options(&configured, "old");
         assert_eq!(removed.len(), 3);
         assert!(removed[2].selected && removed[2].name == "old");
+    }
+
+    #[test]
+    fn the_menu_always_holds_default_first_even_with_no_star_category() {
+        let category = |name: &str| Category {
+            name: name.to_owned(),
+            dir: std::path::PathBuf::new(),
+            pp: None,
+            priority: fusenet_config::Priority::Default,
+            script: None,
+            newznab: Vec::new(),
+        };
+        for configured in [
+            vec![category("tv"), category("movies")],
+            vec![category("tv"), category("*")],
+            vec![],
+        ] {
+            let options = category_options(&configured, "");
+            assert_eq!(
+                (options[0].name.as_str(), options[0].label.as_str()),
+                ("*", "Default")
+            );
+            assert_eq!(
+                options.iter().filter(|option| option.name == "*").count(),
+                1,
+                "{configured:?}"
+            );
+        }
+        assert!(category_options(&[category("tv")], "*")[0].selected);
     }
 }

@@ -93,6 +93,7 @@ mod serve_ui_browser;
 mod serve_ui_frame;
 mod serve_ui_frame_browser;
 mod serve_ui_history;
+mod serve_ui_history_browser;
 mod serve_ui_import;
 mod serve_ui_indexers;
 mod serve_ui_load;
