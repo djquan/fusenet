@@ -217,3 +217,63 @@ fn entries_swapped_for_links_during_the_walk_never_pass_the_mode_to_what_the_lin
         assert_eq!(modes, "700 600", "the walk followed a link on run {runs}");
     }
 }
+
+const CHILD_ENV: &str = "FUSENET_TEST_PERMISSIONS_CHILD";
+const DEEP: usize = 300;
+
+/// A folder `DEEP` levels deep where every level holds two folders and the one its listing gives
+/// last goes on: the walk takes the last first, so a walk that kept a folder open while any of
+/// its entries waited would keep one open on every level.
+fn comb(root: &Path) -> std::path::PathBuf {
+    let folder = root.join("Job.1");
+    let mut level = folder.clone();
+    for _ in 0..DEEP {
+        fs::create_dir_all(level.join("a")).unwrap();
+        fs::create_dir(level.join("b")).unwrap();
+        let last = fs::read_dir(&level)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .last()
+            .unwrap();
+        level = level.join(last);
+    }
+    folder
+}
+
+/// The walk holds a bounded number of descriptors however deep the tree, so a job unpacked from a
+/// crafted archive cannot use up the process's own. Its child runs with 64 at most.
+#[test]
+fn a_deep_tree_gets_every_mode_with_few_descriptors_to_spare() {
+    let mut command = std::process::Command::new("prlimit");
+    command
+        .arg("--nofile=64")
+        .args(common::child_invocation(
+            "post_permissions::child_walks_a_deep_tree",
+        ))
+        .env(CHILD_ENV, "1");
+    let run = command.output().unwrap();
+    let out = String::from_utf8_lossy(&run.stdout);
+    let err = String::from_utf8_lossy(&run.stderr);
+    assert!(run.status.success(), "{out}\n{err}");
+    assert!(out.contains("1 passed"), "the child ran no test: {out}");
+}
+
+#[test]
+fn child_walks_a_deep_tree() {
+    if std::env::var_os(CHILD_ENV).is_none() {
+        return;
+    }
+    let dir = TempDir::new("permissions-deep");
+    let folder = comb(dir.path());
+    assert_eq!(apply(&folder, mode("0705")), Refused::default());
+    let mut folders = vec![folder];
+    let mut seen = 0;
+    while let Some(next) = folders.pop() {
+        assert_eq!(bits(&next), 0o705, "{}", next.display());
+        seen += 1;
+        for entry in fs::read_dir(&next).unwrap() {
+            folders.push(entry.unwrap().path());
+        }
+    }
+    assert_eq!(seen, 2 * DEEP + 1);
+}
