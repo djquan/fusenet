@@ -108,7 +108,7 @@ pub(super) fn scan_file(path: &Path) -> Result<Scan, JobError> {
 /// other.
 pub(super) fn build_set(scans: &[Scanned]) -> Result<Option<RecoverySet>, JobError> {
     use fusenet_par2::Inconsistency as Gap;
-    match RecoverySet::from_scans(scans.iter().map(|scanned| scanned.scan.clone())) {
+    match RecoverySet::from_scans(scans.iter().map(|scanned| &scanned.scan)) {
         Ok(set) => Ok(Some(set)),
         Err(Par2Error::NoMainPacket) => Ok(None),
         Err(Par2Error::Inconsistent {
