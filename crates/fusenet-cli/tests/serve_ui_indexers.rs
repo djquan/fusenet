@@ -953,8 +953,10 @@ async fn a_key_that_lives_in_the_environment_is_shown_as_such_and_an_edit_of_it_
     assert!(!html.contains(key));
     let found = row(&html, 1);
     assert!(
-        found.html.contains("IDX_KEY"),
-        "the row says where the key is: {}",
+        found
+            .html
+            .contains("From the environment variable IDX_KEY. Change it there."),
+        "the row says where the key is, in Settings' words: {}",
         found.html
     );
     assert!(
