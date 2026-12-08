@@ -11,7 +11,7 @@ use fusenet_newznab::{Caps, read_caps};
 
 use super::answer::Who;
 use super::classify::{Failure, Verdict, Why};
-use super::run::{Asked, CapsEntry, Counted, Outcome, View};
+use super::run::{Asked, CapsEntry, Counted, Outcome, Runtime, View};
 use super::{Indexers, upstream};
 use crate::outbound::BodyCap;
 use crate::settings::Snapshot;
@@ -114,7 +114,7 @@ impl Indexers {
         };
         let view = View { cfg, key };
         self.ready(&view).await;
-        if self.with(id, |runtime| runtime.health.reset())
+        if self.with(id, Runtime::lift)
             && let Err(error) = self.inner.store.save_health(id, 0, None, None, None).await
         {
             tracing::warn!(%error, "could not keep the lifting of an indexer's hold");

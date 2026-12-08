@@ -88,13 +88,20 @@ impl Counter {
     }
 
     /// Notes what the indexer says its count is. It holds until the oldest counted request ages
-    /// out of a day, or for an hour when the indexer gave no time.
+    /// out of a day, or for an hour when the indexer gave no time, and never more than a day, so
+    /// a date in the future cannot hold the indexer for good.
     pub fn report(&mut self, current: u32, max: u32, oldest: Option<i64>, now: i64) {
+        let day = now.saturating_add(86_400);
         self.reported = Some(Reported {
             current,
             max,
-            until: oldest.map_or(now + 3600, |oldest| oldest.saturating_add(86_400)),
+            until: oldest.map_or(now + 3600, |oldest| oldest.saturating_add(86_400).min(day)),
         });
+    }
+
+    /// Forgets what the indexer reported: an edit or a test lifts every hold.
+    pub fn forget_report(&mut self) {
+        self.reported = None;
     }
 
     /// Whether one more request may be made at `now`, or why not. `limit` is the configured
