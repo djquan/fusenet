@@ -153,13 +153,17 @@
   };
 
   // One menu serves every row: the More button of a row puts it beside itself, and its items
-  // post for that row.
+  // post for that row. A keyboard opens it on its first item, walks it with the arrows, Home and
+  // End, and leaves it with Escape or Tab, back on More.
   const menu = document.getElementById('row-menu');
   let menuRow = null;
-  const closeMenu = () => {
-    if (!menu) return;
+  const items = () => (menu ? [...menu.querySelectorAll('[role="menuitem"]')].filter((item) => !item.hidden) : []);
+  const closeMenu = (refocus = false) => {
+    if (!menu || menu.hidden) return;
     menu.hidden = true;
-    if (menuRow) menuRow.querySelector('[data-menu]')?.setAttribute('aria-expanded', 'false');
+    const more = menuRow?.querySelector('[data-menu]');
+    more?.setAttribute('aria-expanded', 'false');
+    if (refocus) more?.focus();
     menuRow = null;
   };
   const openMenu = (button) => {
@@ -172,7 +176,24 @@
     const room = window.innerHeight - at.bottom;
     menu.style.left = `${left}px`;
     menu.style.top = `${room > menu.offsetHeight + 8 ? at.bottom + 4 : Math.max(8, at.top - menu.offsetHeight - 4)}px`;
+    items()[0]?.focus();
   };
+  menu?.addEventListener('keydown', (event) => {
+    const all = items();
+    const at = all.indexOf(document.activeElement);
+    const to = {
+      ArrowDown: all[(at + 1) % all.length],
+      ArrowUp: all[(at - 1 + all.length) % all.length],
+      Home: all[0],
+      End: all[all.length - 1],
+    }[event.key];
+    if (to) {
+      event.preventDefault();
+      to.focus();
+    } else if (event.key === 'Tab') {
+      closeMenu(true);
+    }
+  });
 
   body.addEventListener('click', (event) => {
     const target = event.target;
@@ -201,7 +222,7 @@
   // The menus of a page that open with a click (Pause for, Add by link, Account) close when you
   // press anywhere else, and with Escape, which puts the focus back on what opened them.
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') closeMenu();
+    if (event.key === 'Escape') closeMenu(true);
   });
   document.addEventListener('click', (event) => {
     for (const details of document.querySelectorAll('details.menu[open]')) {
