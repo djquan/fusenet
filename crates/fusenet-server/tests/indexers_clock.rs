@@ -979,3 +979,63 @@ mod reported_limits {
         );
     }
 }
+
+mod one_fetch_per_release {
+    use super::*;
+    use crate::common::poll_once;
+    use fusenet_server::domain::GrabOrigin;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn a_grab_of_a_release_being_fetched_waits_for_that_fetch_and_is_served_its_nzb() {
+        let rig = rig("").await;
+        let tokens = rig.tokens().await;
+        let release = rig
+            .store
+            .release_by_guid(3, "tvdb81189s1e1")
+            .await
+            .unwrap()
+            .unwrap();
+        rig.indexer.set_faults(IndexerFaults {
+            hold_download: true,
+            ..IndexerFaults::default()
+        });
+        let first = {
+            let (indexers, live, token) = (
+                rig.indexers.clone(),
+                Arc::clone(&rig.live),
+                tokens[0].clone(),
+            );
+            tokio::spawn(async move {
+                let snap = live.snapshot();
+                indexers
+                    .download(DownloadCall {
+                        snap: &snap,
+                        id: 3,
+                        link: Some(&token),
+                        presented: Presented::Key(KeyLevel::Feed),
+                        who: Who::default(),
+                    })
+                    .await
+            })
+        };
+        tokio::time::timeout(Duration::from_secs(90), async {
+            while rig.downloads_seen() == 0 {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("the first grab reached the indexer");
+        let snap = rig.live.snapshot();
+        let who = Who::default();
+        let mut second = Box::pin(rig.indexers.take(&snap, &release, &who, GrabOrigin::Ui));
+        assert!(poll_once(&mut second).await.is_pending());
+        rig.indexer.set_faults(IndexerFaults::default());
+        let first = first.await.unwrap();
+        assert_eq!(first.status, 200, "{}", first.text());
+        let second = second.await.unwrap();
+        assert_eq!(rig.downloads_seen(), 1, "one fetch for both grabs");
+        assert_eq!(first.body, rig.nzb);
+        assert_eq!(second.bytes, rig.nzb);
+    }
+}

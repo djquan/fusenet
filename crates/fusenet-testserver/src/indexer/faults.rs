@@ -22,6 +22,11 @@ pub struct IndexerFaults {
     ///
     /// [`IndexerServer::set_faults`]: crate::IndexerServer::set_faults
     pub hold_api: bool,
+    /// Downloads are recorded as they arrive and then not answered until
+    /// [`IndexerServer::set_faults`] gives a set without this, as `hold_api` does for the API.
+    ///
+    /// [`IndexerServer::set_faults`]: crate::IndexerServer::set_faults
+    pub hold_download: bool,
     /// Every request is answered `429` with `Retry-After` of this many seconds and the error
     /// document `500 Request limit reached`, the answer to an account that is out of requests.
     pub rate_limit: Option<u32>,
