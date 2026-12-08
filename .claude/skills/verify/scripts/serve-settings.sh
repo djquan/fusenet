@@ -17,7 +17,9 @@
 #     with the file's words;
 #   - Security: a new feed key replaces the old one and the browser stays signed in; a new password
 #     works for a new login and the old one does not; no password, hash or key is on any other page;
-#   - System: version, folders, disks and the news server's statistics.
+#   - System: version, folders, disks and the news server's statistics; Log (the server's own lines
+#     and the line of a job's life, the level filter, Download log as a file) and Orphans;
+#   - Import: a sabnzbd.ini chosen in the file picker, the two lists, Import, and the server it brought.
 # A machine with no Chrome or no Node 22 says SKIP. Needs:
 #   scripts/launch.sh --serve --serve-news
 # Writes evidence/serve-settings/ in the run directory (result.txt, browser.txt, the screenshots
@@ -69,7 +71,7 @@ b_eval "document.querySelector('#password').value = '$password'; document.queryS
 expect "the right password lands on the Queue page" b_wait "location.pathname === '/'" 15
 
 # --- every page, with its tabs
-for path in /settings/servers /settings/categories /settings/downloads /settings/security /settings/apps /system/status; do
+for path in /settings/servers /settings/categories /settings/downloads /settings/security /settings/apps /settings/import /system/status /system/log /system/orphans; do
   expect "$path loads in the browser" b_goto "$WEB_URL$path"
   expect "$path has its tabs, one of them the current page" \
     test "$(b_eval "document.querySelectorAll('.tabs a').length >= 3 && document.querySelectorAll('.tabs a[aria-current=page]').length === 1")" = true
@@ -179,7 +181,9 @@ expect "its name is the heading's text and no element" \
   test "$(b_eval "Array.from(document.querySelectorAll('#categories .item-name')).map((e) => e.textContent).includes($(jq -nc --arg n "$HOSTILE" '$n')) && document.querySelectorAll('img').length === 0 && window.__xss === undefined")" = true
 last=$(python3 -I -c 'import sys, tomllib; print(len(tomllib.load(open(sys.argv[1], "rb"))["category"]) - 1)' "$config")
 b_click "#category-$last button[hx-post\$='/delete']" > /dev/null
-expect "Delete (the browser says yes) takes it away" \
+b_wait "document.getElementById('confirm').open === true" 10 > /dev/null
+b_click "#confirm button[value=yes]" > /dev/null
+expect "Delete (the page's dialog says yes) takes it away" \
   b_wait "document.querySelectorAll('#categories .item').length === $((last + 1))" 15
 
 # --- Downloads
@@ -206,7 +210,9 @@ expect "the page shows the feed key" test "$(b_eval "document.querySelector('#ke
 expect "no other page shows a key, the password or its hash" \
   test "$(for p in /settings/servers /settings/categories /settings/downloads /system/status; do page "$session" "$p"; done | grep -c -E "$feed|$key|verify-pw|$password|pbkdf2-sha256")" = 0
 b_click "#keys form[action\$='/rotate/feed'] button" > /dev/null
-expect "a new feed key (the browser says yes) is shown, and the browser is still signed in" \
+b_wait "document.getElementById('confirm').open === true" 10 > /dev/null
+b_click "#confirm button[value=yes]" > /dev/null
+expect "a new feed key (the page's dialog says yes) is shown, and the browser is still signed in" \
   b_wait "!document.querySelector('#keys').textContent.includes('$feed') && location.pathname === '/settings/security'" 15
 expect "config.toml has another feed key" test "$(web_value feed_key)" != "$feed"
 expect "the old session of curl ended with it" test "$(curl -s -m 20 -o /dev/null -w '%{http_code}' -b "fusenet_session=$session" "$WEB_URL/queue")" = 303
@@ -227,6 +233,36 @@ expect "it says where the data folder and the config file are" \
   test "$(b_eval "document.querySelector('#status').textContent.includes('$WEB_DIR') && document.querySelector('#status').textContent.includes('$config')")" = true
 expect "it shows both disks" test "$(b_eval "document.querySelectorAll('#status progress').length")" = 2
 expect "it lists the news server" test "$(b_eval "document.querySelectorAll('#servers tbody tr').length")" = 1
+
+# --- Log, Orphans and Import
+expect "the log page loads" b_goto "$WEB_URL/system/log"
+expect "it shows the server's own start line" \
+  test "$(b_eval "document.querySelector('#log-lines').textContent.includes('listening')")" = true
+expect "it shows a job's life: the lines the dispatcher wrote for a job that completed" \
+  test "$(b_eval "document.querySelector('#log-lines').textContent.includes('job completed')")" = true
+b_eval "const s = document.getElementById('log-level'); s.value = 'error'; s.dispatchEvent(new Event('change', { bubbles: true })); true" > /dev/null
+expect "the level filter hides every line that is not an error" \
+  test "$(b_eval "Array.from(document.querySelectorAll('#log-lines li:not([hidden])')).every((li) => li.dataset.level === 'error')")" = true
+curl -s -m 20 -D "$d/log-download.headers" -o "$d/log-download.txt" -b "fusenet_session=$session" "$WEB_URL/system/log/download"
+expect "Download log is the file fusenet.log" grep -qi '^content-disposition: attachment; filename="fusenet.log"' "$d/log-download.headers"
+expect "the download holds no key or password" \
+  test "$(grep -c -E "$feed|$key|$password|$new_password|pbkdf2-sha256" "$d/log-download.txt")" = 0
+expect "the orphans page says there is none" b_goto "$WEB_URL/system/orphans"
+expect "no folder is left over after the jobs of this journey" \
+  test "$(b_eval "document.querySelector('#orphans').textContent.includes('No leftover folders')")" = true
+
+expect "the import page loads" b_goto "$WEB_URL/settings/import"
+b_files "#import-file" "[\"$ROOT/fixtures/import/sabnzbd/sabnzbd.ini\"]" > /dev/null
+b_click "#import-form button[type=submit]" > /dev/null
+expect "the ini is read and its two lists are shown" \
+  b_wait "document.querySelector('#import-preview h3 ~ h3') !== null && document.querySelector('#import-preview').textContent.includes('Would import')" 20
+expect "nothing is written by the preview" test "$(grep -c 'news.primary.example.com' "$config")" = 0
+b_shot "$d/import-preview.png" > /dev/null
+b_click "#import-preview button.btn--primary" > /dev/null
+expect "Import says what it brought" \
+  b_wait "document.querySelector('#import-done h3')?.textContent.startsWith('Imported ')" 30
+expect "the server of the ini is in config.toml and the upload is gone" \
+  test "$(grep -c 'news.primary.example.com' "$config")" = 1 -a "$(ls "$WEB_DIR/import" | wc -l)" = 0
 
 # --- the screenshots: every page, desktop and phone, light and dark
 shots=$d
