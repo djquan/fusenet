@@ -16,7 +16,7 @@ use super::{ok, respond};
 use crate::http::ctx::Ctx;
 use crate::http::date::{UNSET, iso8601};
 use crate::http::newznab::who;
-use crate::indexers::{Overview, health::Blocked};
+use crate::indexers::Overview;
 
 /// The date a hold that only an edit lifts is told as ending on: the last day .NET can write.
 const FOREVER: i64 = 253_402_300_799;
@@ -199,10 +199,7 @@ pub(super) struct Status {
 impl Status {
     /// `None` for an indexer that is not held.
     fn of(overview: &Overview) -> Option<Self> {
-        let till = match overview.hold? {
-            Blocked::Until(until) => until,
-            Blocked::Auth => FOREVER,
-        };
+        let till = overview.hold?.until().unwrap_or(FOREVER);
         Some(Self {
             id: overview.id,
             indexer_id: overview.id,

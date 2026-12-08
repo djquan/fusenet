@@ -559,11 +559,106 @@ async fn an_indexer_that_fails_is_named_with_its_error_and_the_others_are_listed
     let notes = notes(&html);
     assert_eq!(notes.len(), 1, "{notes:?}");
     assert_eq!(notes[0].0, "3");
-    assert!(notes[0].1.contains("Fake 3"), "{}", notes[0].1);
+    assert_eq!(
+        unescape(&notes[0].1),
+        "Fake 3 says its request limit is reached. Try again in 1 minute."
+    );
+}
+
+/// The note of indexer 2 on the page of a search, among one indexer that answers and one with
+/// these faults and these settings.
+async fn note_of_failing(name: &str, faults: IndexerFaults, config: &str) -> String {
+    let fleet = Fleet::start(
+        name,
+        vec![
+            Spec::new(1, "Alpha", 1001),
+            Spec::new(2, "Beta", 1002).faults(faults).config(config),
+        ],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let html = page(&fleet, &visit, "type=search&q=").await;
+    assert_eq!(results(&html).len(), 5, "the one that answered is listed");
+    for raw in ["error sending request", "os error", "Request limit reached"] {
+        assert!(!html.contains(raw), "{raw:?} is shown: {html}");
+    }
+    let said = notes(&html);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0].0, "2");
+    let first = unescape(&said[0].1);
+    let again = page(&fleet, &visit, "type=search&q=Beta").await;
+    assert_eq!(
+        notes(&again)
+            .first()
+            .map(|(_, text)| unescape(text))
+            .as_deref(),
+        Some(first.as_str()),
+        "a search while it is held says the same as the one that held it"
+    );
+    first
+}
+
+#[tokio::test]
+async fn an_indexer_that_answers_with_a_server_error_is_paused_and_its_own_words_are_shown() {
+    let note = note_of_failing(
+        "ui-search-500",
+        IndexerFaults {
+            error: Some(ErrorReply {
+                status: 500,
+                code: 900,
+                description: "Internal error, the database is down".to_owned(),
+            }),
+            ..IndexerFaults::default()
+        },
+        "",
+    )
+    .await;
+    assert_eq!(
+        note,
+        "Fake 2 is paused for 5 minutes. \
+         The indexer answered with an error: Internal error, the database is down."
+    );
+}
+
+#[tokio::test]
+async fn an_indexer_that_does_not_answer_in_time_is_paused_and_not_called_limited() {
+    let note = note_of_failing(
+        "ui-search-timeout",
+        IndexerFaults {
+            api_delay: Some(Duration::from_secs(5)),
+            ..IndexerFaults::default()
+        },
+        "timeout = \"1s\"",
+    )
+    .await;
+    assert_eq!(note, "Fake 2 is paused for 5 minutes. No answer in 1 s.");
+}
+
+#[tokio::test]
+async fn an_indexer_whose_own_limit_is_used_up_says_whose_limit_and_when_it_resets() {
+    let fleet = Fleet::start(
+        "ui-search-own-limit",
+        vec![
+            Spec::new(1, "Alpha", 1001),
+            Spec::new(2, "Beta", 1002).config("query_limit = 2\nlimits_unit = \"hour\""),
+        ],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    for query in ["a", "b"] {
+        let html = page(&fleet, &visit, &format!("type=search&q={query}")).await;
+        assert!(notes(&html).is_empty(), "{query}: {:?}", notes(&html));
+    }
+    let html = page(&fleet, &visit, "type=search&q=c").await;
+    let notes = notes(&html);
+    assert_eq!(notes.len(), 1, "{notes:?}");
+    let note = unescape(&notes[0].1);
     assert!(
-        notes[0].1.to_lowercase().contains("limit"),
-        "{}",
-        notes[0].1
+        note.starts_with("Fake 2: your limit of 2 searches an hour is used up. It resets in ")
+            && (note.ends_with(" in 1 hour.") || note.ends_with(" minutes.")),
+        "{note}"
     );
 }
 

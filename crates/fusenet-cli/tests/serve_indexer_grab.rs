@@ -317,6 +317,25 @@ mod status {
             .unwrap();
         assert_eq!(failures, 1);
         assert!(until.is_some());
+
+        // What an app is told while the backoff holds is the answer apps already match: a 429
+        // with Retry-After and Newznab's "Request limit reached", whatever the web UI says.
+        let seen = world.indexer.requests().len();
+        let held = world.get("/3/api?t=tvsearch&cat=5040").await;
+        assert_eq!(held.status, 429, "{}", held.text());
+        assert_eq!(error_code(&held.text()), "500");
+        assert!(
+            held.text().contains("Request limit reached"),
+            "{}",
+            held.text()
+        );
+        let wait: u64 = held.header("retry-after").unwrap().parse().unwrap();
+        assert!((1..=300).contains(&wait), "{wait}");
+        assert_eq!(
+            world.indexer.requests().len(),
+            seen,
+            "a held indexer is not asked"
+        );
     }
 
     #[tokio::test]

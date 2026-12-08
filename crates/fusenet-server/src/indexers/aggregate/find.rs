@@ -12,7 +12,7 @@ use futures_util::future::join_all;
 
 use super::{Entry, Lane, Merged, Post, route};
 use crate::indexers::answer::Who;
-use crate::indexers::classify::Failure;
+use crate::indexers::classify::{Failure, Why};
 use crate::indexers::run::View;
 use crate::indexers::{Indexers, lock, upstream};
 use crate::settings::Snapshot;
@@ -261,6 +261,7 @@ impl Indexers {
                 status: 503,
                 error: ApiError::new(code::API_DISABLED, "The indexer is disabled"),
                 retry_after: None,
+                why: Why::Off,
             });
         };
         let view = View { cfg, key };

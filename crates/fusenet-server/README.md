@@ -306,8 +306,9 @@ flowchart TB
 | --- | --- |
 | `token.rs` | The link token: `base64url(release: u64 \| issued: u32 \| mac[..16])`, 38 characters, HMAC-SHA256 over `"fusenet-dl-2" \| indexer \| release \| issued` with `meta.link_secret`, compared in constant time. A text that is not the canonical form of its bytes is refused |
 | `scrub.rs` | The indexer's key found by value (raw and percent-encoded, in `r=`, `apikey=` and a `/fetch/<key>/` path) and replaced by `{{indexer_key}}`; `prepare` makes a release of an item with the key out of every field; `content_disposition` builds the file name from the stored title |
-| `classify.rs` | One function from the status, `Retry-After` and what the body read as to a `Verdict`, and `Failure::of`, the table of HP7 of what the app is told |
-| `health.rs`, `limits.rs`, `cache.rs` | The backoff (5, 15, 30, 60, 180 minutes), the rolling counts of `query_limit` and `grab_limit` and what `<newznab:apilimits>` says, and the byte-bounded cache |
+| `classify.rs` | One function from the status, `Retry-After` and what the body read as to a `Verdict`; `Failure::of`, the table of HP7 of what the app is told; and `Why`, what the web UI is told of the same failure |
+| `health.rs`, `limits.rs`, `cache.rs` | The backoff (5, 15, 30, 60, 180 minutes) and each `Hold` with its cause, the rolling counts of `query_limit` and `grab_limit` and what `<newznab:apilimits>` says (`Counter::check` says which is `Full`), and the byte-bounded cache |
+| `overview.rs` | What the Prowlarr API and the Indexers page read of each indexer without asking it, and `Overview::standing`, the Indexers row's chip and lines |
 | `upstream.rs` | The request that goes out for the request that came in, its URL and the key a cached answer is stored under |
 | `ids.rs`, `presets.rs`, `clock.rs` | The ids ever used (`meta.indexer_ids_used`), the hand-typed preset list, and the clock the client reads (a test holds a manual one) |
 | `run.rs`, `search.rs`, `caps.rs`, `grab.rs` | The state of each indexer and the checks around a request; the feed; the caps; the download proxy, and `Indexers::take`, which gives the add path the NZB of a release |
@@ -344,10 +345,76 @@ Decisions the plan left open:
 - **The prune.** `Store::prune` runs on the writer after every other command of its batch, so a file an add published a moment ago has its row. It deletes `nzb/<content>.nzb` when no job that is not completed has the content and no grab of it is under a day old, releases older than 30 days that no job points at, events older than 90 days and warnings past 1,000. `Indexers::spawn_upkeep` runs it a minute after start and every hour, and refreshes the caps that are a day old.
 - **Where the table is written.** The `[[indexer]]` table is written by the Indexers page ([the Search and Indexers pages](#the-search-and-indexers-pages)) through the config writer, and by hand; Prowlarr's `/api/v1/indexer` is a read of it ([Tier 2](#prowlarrs-tier-2)).
 
+### Hold causes and plain words
+
+The web UI says why an indexer gave nothing, in words a person reads (D4 of the UX plan); the APIs keep the texts apps match. Lanes that word a page use these and nothing else.
+
+```mermaid
+flowchart LR
+  out["outbound::Error"] -->|"plain(what)"| phrase["plain::Phrase"]
+  answer["status + error document"] -->|"run.rs plain_answer"| phrase
+  phrase -->|"last_error"| health["Health { failures, hold, last_error }"]
+  health -->|"blocked()"| why["Failure.why: Why"]
+  reserve["reserve: Counter::check is Full"] --> why
+  why -->|"sentence(name)"| search["Search notes, an app's sync line"]
+  why -->|"cause()"| test["Indexers: Test failed: ..."]
+  health --> standing["Overview::standing: chip, line, limits"]
+  failure["Failure.status, .error, .retry_after"] --> api["Newznab and Prowlarr answers, unchanged"]
+```
+
+**`src/plain.rs`**, one `Phrase` per kind; `Display` is the sentence, and the caller adds the next step ("Is Sonarr running?"):
+
+| `Phrase` | Sentence |
+| --- | --- |
+| `NothingAnswers { host, port }` | Nothing answers at {host}:{port}. |
+| `NoSuchName { host }` | The name {host} does not resolve. |
+| `NoAnswer { secs }` | No answer in {secs} s. |
+| `NotTls { host, port }` | {host}:{port} does not speak TLS. |
+| `Untrusted { host }` | The TLS certificate of {host} is not trusted. |
+| `KeyRefused { text }` | The API key was refused. / The API key was refused: {text}. (any 1xx but 100 keeps the indexer's words) |
+| `Answered { what, text, status }` | {what} answered with an error: {text}. / {what} answered with an error (HTTP {status}). |
+| `IndexerLimit` | The indexer says its request limit is reached. |
+| `Removed` | The indexer has removed this release. (a 404, 410 or error 300 to a grab) |
+| `NoApiAtPath { status }` | The indexer has no API at this path (HTTP {status}). Check the API path. (the same to caps or a search) |
+| `RequestRefused { text }` | The indexer refused the request: {text}. (errors 200 to 203) |
+| `NotNewznab { status }` | The answer is not Newznab (HTTP {status}). Check the address and the API path. |
+| `PrivateAddress { subject }` | {subject} is on your own network. Tick Allow private address to reach it. |
+| `PrivateForNzbKey`, `NeverReached`, `NotHttp`, `NotAnAddress` | The other refusals of HP12, each with no setting's name |
+| `Unreachable`, `TooLarge`, `Unreadable`, `TooManyRedirects` | Could not reach {what}. / {what} sent an answer that is too large. / ... cannot be read. / ... redirected more than 5 times. |
+| `WrongLogin`, `TooManyConnections` | Wrong user name or password. / The server refused: too many connections. (NNTP 481/482 and 502, for the news server pages) |
+
+`plain::wait(secs)` says a wait: "1 minute", "5 minutes", "1 hour", "90 minutes", "2 hours". An indexer's phrases say "The indexer" and never its name, so `last_error` stays right after a rename; an app's say its kind ("Sonarr").
+
+**The hold and its cause.** `Health { failures, hold: Option<Hold>, last_error }`, kept in `indexer_state` as `failures`, `disabled_until`, `hold_kind` (migration 005, which reads the holds an older version kept: the largest integer is `auth`, a hold with failures `backoff`, one without `limit`) and `last_error`, which is the plain sentence. The event row and the log keep the raw text.
+
+| `Hold` | Set by | Indexers chip (look) | Line under it |
+| --- | --- | --- | --- |
+| `Backoff { until }` | no answer, a 5xx, error 900, a page that is no Newznab | `Paused` (bad) | {last_error} fusenet asks it again in {wait}. |
+| `Limit { until }` | a 429 or the limit error | `Limit reached` (wait) | The indexer says its request limit is reached. fusenet asks it again in {wait}. |
+| `Auth` | 401, 403, an error 100 to 199; lifted by an edit, a test or a restart | `Key refused` (bad) | {last_error} |
+
+With no hold, `Overview::standing` says `Off` (off), `Limit reached` (wait) when a search or grab limit is used up (its limits line then ends `: none for {wait}`, or `; the indexer counts 100 of 100: none for {wait}` for what `apilimits` reported), `Working` (done) for an indexer with caps, `Test failed` (bad) for one without caps whose last request failed, and `Not tested yet` (wait). A caps request that finds the indexer set up wrong (no API at its path, a parameter refused, a private address) keeps its words in `last_error` and holds nothing (`Health::note`), so the row says `Test failed` and never tests itself again.
+
+**`Why`**, on every `Failure` (`failure.why`), is what the web UI says of a failure; `sentence(name)` is the whole sentence and `cause()` the reason alone:
+
+| `Why` | `sentence("altHUB")` |
+| --- | --- |
+| `Backoff { wait, failures, error }` | altHUB is paused for 5 minutes. {error} |
+| `IndexerLimit { wait }` | altHUB says its request limit is reached. Try again in 10 minutes. |
+| `KeyRefused { error }` | altHUB: {error} Change the key on the Indexers page. |
+| `Own { counted, used, limit, unit, wait }` | altHUB: your limit of 13 searches an hour is used up. It resets in 53 minutes. |
+| `Reported { counted, current, max, wait }` | altHUB says your account has used 100 of its 100 searches. It resets in 1 hour. |
+| `Off` | altHUB is turned off. |
+| `Failed(sentence)` | altHUB: {sentence} (a request that failed and holds nothing: a takedown, a refused parameter, a private address, no NZB) |
+
+A request that fails and sets a hold returns the hold's `Why`, so the search that paused an indexer and the next one say the same. `failure_text` on Search and the note of an app's sync (`category_ids`) use `sentence`; the Indexers Test uses `cause`.
+
+**A refused grab** is `GrabError::Failed(Refused)`: `Refused::Sources(Vec<Source { indexer, failure }>)`, each copy tried with its `Failure` (and so its `Why`), or `Refused::NotAdded(text)` from the add path. Its `Display` is the text `/api/v1/search` and the UI's 409 have always said.
+
 ### Tests
 
-- `tests/indexer_rules.rs` holds the rules that need no socket: every flipped bit and every changed character of a token, base64url in its one spelling, the key found raw and percent-encoded, what each upstream answer means, the backoff steps, the limits' windows and what `apilimits` reports, the cache's bound and the ids never given out again.
-- `tests/indexers_clock.rs` runs `Indexers` in the test's process on a real store and a real fake indexer, with a manual clock: the backoff at 5, 15, 30, 60 and 180 minutes, a limit's window, the 24 hour copy of an NZB, the 30 day life of a link, the caps refreshed after a day, and the prune (grab through a link, never add, move the clock past a day, and `nzb/` has no file; a file a job needs stays; the prune and an add in one batch). The fake indexer, the HTTP client and the files are real.
+- `tests/indexer_rules.rs` holds the rules that need no socket: every flipped bit and every changed character of a token, base64url in its one spelling, the key found raw and percent-encoded, what each upstream answer means, the backoff steps and each hold's cause and columns, the limits' windows and what `apilimits` reports (which `Full`), each `Why` sentence, the cache's bound and the ids never given out again.
+- `tests/indexers_clock.rs` runs `Indexers` in the test's process on a real store and a real fake indexer, with a manual clock: the backoff at 5, 15, 30, 60 and 180 minutes, a limit's window, the 24 hour copy of an NZB, the 30 day life of a link, the caps refreshed after a day, the prune (grab through a link, never add, move the clock past a day, and `nzb/` has no file; a file a job needs stays; the prune and an add in one batch), and each hold's cause, words and chip across a restart. The fake indexer, the HTTP client and the files are real.
 - `fusenet-cli`'s `tests/serve_indexer_*.rs` run the whole server as a process against the fake indexer; the README of `fusenet-cli` lists them.
 
 ## The aggregate feed and the search
@@ -692,7 +759,7 @@ Decisions the plan left open:
 - **The comments link** is shown as Page only when it is an http or https address with no key in it (`scrub::prepare` has already dropped one that had); an item's NZB link is never on the page.
 - **The forms that add an indexer are behind one button.** `#indexer-new` is a `<details class="add-box">` around both forms (from the list, by its address), open only when the list is empty. A refusal is a sentence in the notice and the form stays as it was typed, still open. An add answers with the list, whose box is shut again, and the page script puts the focus on the button that opened it (`htmx:load` of `#indexers-panel`), where the notice says what was added. Each row counts the searches and grabs it was asked in its limits' window, with the limit when there is one (`Searches 3 of 100 a day. Grabs 0 a day, no limit.`).
 - **An indexer's row is its own piece.** Test, Turn on and off and Save answer with the row; Add answers with the list; Delete answers with nothing, and the row goes. A refusal is a sentence the script shows in its notice, and the form keeps what was typed.
-- **An indexer nobody has asked tests itself** when the page loads it (`hx-trigger="load"`), which fetches its caps. One that was never asked, is on and has no error or hold is the only kind; a failed test holds it, so it does not test itself again. Test lifts a hold first, as Prowlarr's `testall` does.
+- **An indexer nobody has asked tests itself** when the page loads it (`hx-trigger="load"`), which fetches its caps. One that was never asked, is on and has no error or hold is the only kind; a failed test holds it or keeps its error ("Test failed"), so it does not test itself again. Test lifts a hold first, as Prowlarr's `testall` does.
 - **Keys.** A key is typed only for a new indexer or to replace one. The field of an existing one holds `**********`, and that or an empty field keeps the stored key. A key that comes from `api_key_env` or `api_key_file` is not edited here: its field is disabled and says where it is, and a typed one is 422.
 - **What the form can change** is the name, the address, the API path, the key, the priority, the search and grab limits with their unit, and `allow_private`. `timeout`, `additional_parameters` and `download` stay as the file has them. A new indexer's table has only what is not the default.
 - **An id is never given twice**: the page makes the client record the ids in the settings before it picks the next free one and before every write, so a delete followed at once by an add gets a new number.
@@ -701,8 +768,8 @@ Decisions the plan left open:
 
 | File | What it proves |
 | --- | --- |
-| `fusenet-cli`'s `tests/serve_ui_search.rs` | Three fake indexers behind the real server: the form, no indexer asked before a search, the rows against `GET /api/v1/search`, each row's size, age, category and landing category, the type, season and category as the request each indexer gets, paging, a grab and the state that follows it to Completed, a category picked, marks by release, NZB and name, a release that cannot be had, an indexer that fails and all of them, hostile titles and errors and no key on the page, the token, the same site and a signed-out visitor |
-| `fusenet-cli`'s `tests/serve_ui_indexers.rs` | The list and its health, a hold and Test, a refused key, adding by address and from a preset (the file differs by one table, live at once), ids never reused, an edit that keeps the key and applies at once, a private address and its warning, a key from the environment, off and on, every sentence of what is wrong and that nothing was written, an indexer that is not there, the token on every button, hostile names and a valid file, no key in any answer |
+| `fusenet-cli`'s `tests/serve_ui_search.rs` | Three fake indexers behind the real server: the form, no indexer asked before a search, the rows against `GET /api/v1/search`, each row's size, age, category and landing category, the type, season and category as the request each indexer gets, paging, a grab and the state that follows it to Completed, a category picked, marks by release, NZB and name, a release that cannot be had, an indexer that fails and all of them, the note of each hold's cause (a server error, a timeout, the indexer's own limit, the user's own limit) the same on the search that held it and the next, hostile titles and errors and no key on the page, the token, the same site and a signed-out visitor |
+| `fusenet-cli`'s `tests/serve_ui_indexers.rs` | The list and its health, a hold and Test, a refused key, each hold's chip and plain words (a server error in the indexer's own words, a port nothing answers at on every page, the user's own limit used up, no API at the path leaving Test failed), adding by address and from a preset (the file differs by one table, live at once), ids never reused, an edit that keeps the key and applies at once, a private address and its warning, a key from the environment, off and on, every sentence of what is wrong and that nothing was written, an indexer that is not there, the token on every button, hostile names and a valid file, no key in any answer |
 | `fusenet-cli`'s `tests/serve_ui_sources.rs` | A release that three indexers list, through the binary: one row with a badge that counts and names them, the disclosure's copies (indexer, age, size, grabs) and their Grab addresses, the feed, `/api/v1/search` and the page agreeing on each release's best copy and the API having no field for the others, same-title posts that are not the same post next to each other, hostile titles and indexer names as text, the marks of a job and the source it came from; a grab that takes the best copy, one whose best copy was taken down (the job linked to the copy used, the history naming its indexer, each try written down), a page that is no NZB, every copy refused (a line for each source and its reason, no job), an indexer that is held skipped without a request, the grab limit counted for each try, a copy grabbed alone and not replaced, fusenet's own failure ending the grab, a category picked, links that name copies wrongly, and a row with one source as it was |
 | `fusenet-cli`'s `tests/serve_ui_browser.rs` | Hostile titles from an indexer as text in the DOM, and a grab from the browser to Completed; the Indexers page testing itself, adding, editing (a refusal in the notice), switching and deleting |
 | `fusenet-cli`'s `tests/serve_ui_search_sort.rs` | The table's sort through the binary: every column both ways with a tie, a missing value and a zero among the grabs, the way a column starts, the header links (the column in use reversed, the others at their first way, the whole search kept, the first page), the form carrying the sort, a 120-release indexer paged through once with Newer and Older keeping the sort, a 400-release indexer whose oldest 100 have the most grabs and are not in the sort (the note, the three pages the indexer was asked for, none for the next sort), a search the window covers whole, a bad sort or order as a sentence and no request, grabs as the sum over a release's sources with each source's own in the disclosure, hostile titles, and the feed and `/api/v1/search` unchanged |
@@ -765,7 +832,7 @@ flowchart TB
 | `Purpose` | `Indexer { allow_private }`, `App`, `AddUrlFullKey`, `AddUrlNzbKey { allowed_hosts }`: the rows of HP12's opt-in table. An `App` follows no redirect, the others at most 5 |
 | `Refusal`, `Setting` | Why a call was not made. `Private` carries the `Setting` to change (`allow_private`, `addurl_allowed_hosts`) and its message names it. `Never` and `Scheme` name none, because none helps |
 | `BodyCap` | `Nzb` 100 MiB, `Rss` 16 MiB, `App` 16 MiB, `Caps` 1 MiB, all counted after decompression |
-| `Error` | `Refused`, `BadUrl`, `TooManyRedirects`, `TooLarge`, `Decompress`, `TimedOut`, `Failed`. No variant holds a URL and every message has been through the redactor |
+| `Error` | `Refused`, `BadUrl`, `TooManyRedirects`, `TooLarge`, `Decompress`, `TimedOut { after }`, `Failed { cause, at, text }`. No variant holds a URL and every message has been through the redactor. `Failed` keeps what the chain of causes comes to (`Cause`: `ConnectionRefused`, `NoSuchName` from the resolver, `NotTls` and `Untrusted` from rustls, `Other`) and the host and port. `Error::plain(what)` is the web UI's sentence for it ([below](#hold-causes-and-plain-words)); `Display` is the raw text, for the log |
 | `classify(IpAddr) -> Class`, `host_address(&Url)` | The classifier: `Never`, `Private` or `Public`, after unwrapping an IPv4 address embedded in an IPv6 one, and the address a URL's host is (the URL parser has already read `2130706433`, `0x7f.1` and `0177.0.0.1` as `127.0.0.1`) |
 
 `address.rs` is the classifier, `access.rs` the opt-ins and the resolver, `body.rs` the caps and the gunzip.
@@ -787,7 +854,7 @@ Decisions the plan left open:
 ### Tests
 
 - `tests/outbound_address.rs`: one test per row of HP12's class table, each with the addresses just outside the row, one per embedded-IPv4 form (mapped, compatible, NAT64 `/96` and `/48`, 6to4), and the spellings of `127.0.0.1` and `169.254.169.254` the URL parser reads.
-- `tests/outbound.rs` runs against real listeners (`tests/outbound_support/`, which counts connections, not only requests): an NZB-key `addurl` to `127.0.0.1`, `[::1]`, `[::ffff:127.0.0.1]`, `2130706433`, `0x7f.1`, `0177.0.0.1`, `localhost` and `0.0.0.0` is refused and the listener is never connected to, and the same spellings reach it with the full key. It also holds the opt-in table, a redirect to `169.254.169.254` however its `Location` is spelled, no `Referer` and the second hop's query being the `Location`'s, 5 hops and not 6, no redirect for an app, and a child process with `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` set that refuses and never contacts the proxy.
+- `tests/outbound.rs` runs against real listeners (`tests/outbound_support/`, which counts connections, not only requests): an NZB-key `addurl` to `127.0.0.1`, `[::1]`, `[::ffff:127.0.0.1]`, `2130706433`, `0x7f.1`, `0177.0.0.1`, `localhost` and `0.0.0.0` is refused and the listener is never connected to, and the same spellings reach it with the full key. It also holds the opt-in table, a redirect to `169.254.169.254` however its `Location` is spelled, no `Referer` and the second hop's query being the `Location`'s, 5 hops and not 6, no redirect for an app, and a child process with `HTTP_PROXY`, `HTTPS_PROXY` and `ALL_PROXY` set that refuses and never contacts the proxy. The words of `Error::plain` are each made from a real failure: a port nothing listens at, a `.invalid` name, `https` to a plain HTTP port, the fake indexer's certificate, an idle clock that runs out, and a private address.
 - `tests/outbound_bodies.rs`: each cap at its last byte and one over, with a length and without; `.nzb.gz` and `Content-Encoding` both ways; a gigabyte of zeros as gzip stopping at the cap for each kind of body, an endless gzip stream the client walks away from, and a child that reads its own peak resident set (under 400 MiB over a 100 MiB cap, where decoding it whole is over a gigabyte); the idle and the total clock.
 - `tests/outbound_logs.rs`: every shape of failure, with keys in the path, in the query by value and by name, and in the user name, and no line logged and no error returned holds one.
 - Unit tests in `src/outbound/access.rs` cover the checks that need no socket: a mixed answer, a name judged by its own spelling, a list that does not open `Never`, and the resolver given a numeric host as `getaddrinfo` reads it.

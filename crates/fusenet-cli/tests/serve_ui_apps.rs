@@ -258,9 +258,17 @@ async fn an_app_that_cannot_be_reached_is_not_the_app_asked_for_or_refuses_the_k
         }
     };
 
-    let html = connect(nobody(), APP_KEY).await;
+    let dead = nobody();
+    let html = connect(dead.clone(), APP_KEY).await;
     let error = error_of(&html, "anew-url").unwrap();
-    assert!(error.contains("Could not reach Sonarr"), "{error}");
+    assert_eq!(
+        error,
+        format!(
+            "Nothing answers at {}. Is Sonarr running?",
+            dead.trim_start_matches("http://")
+        ),
+        "the words of a person, not of the HTTP library"
+    );
 
     let radarr = Origin::start().await;
     radarr.set(
