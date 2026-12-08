@@ -140,14 +140,16 @@ Decisions the plan left open:
 | `translate&value=<text>` | `{"value":"<text>"}` |
 | `warnings`, `warnings&name=show` | `{"warnings":[{type,text,time,origin}]}`, oldest first. Any other `name` but `clear` is `not implemented` |
 | `warnings&name=clear` | Deletes them and answers `{"status":true}` |
-| `retry&value=<id>[&password=<pw>]` | `{"status":true,"nzo_id":"<new id>"}`, or `{"status":false,"error":"item does not exist"}` |
-| `retry_all` | `{"status":["<new id>",...]}`, `{"status":[]}` when nothing is failed |
+| `retry&value=<id>[&password=<pw>]` | `{"status":true,"nzo_id":"<new id>"}`, the job's own id when its script runs again, or `{"status":false,"error":"item does not exist"}` |
+| `retry_all` | `{"status":["<id>",...]}`, a new id for each job downloaded again and its own for each script run again; `{"status":[]}` when nothing is failed |
 | `history&name=mark_as_completed&value=<ids>` | `{"status":true}` for any ids; no id is `expects one parameter` |
 
 ```mermaid
 flowchart TB
   r["retry id"] --> f{"a failed job?"}
   f -->|"no, or its NZB file is gone"| none["item does not exist"]
+  f -->|"its script failed, its folder is there"| s["Store::run_script_again: Moving, same id"]
+  s --> sw["Dispatcher::wake: the server step runs the script"]
   f -->|"yes, with an NZB"| u{"journal_untrusted?"}
   u -->|"yes, and no unfinished job has the NZB"| d["Engine::discard"]
   d -->|"refused, or no engine"| keep["the old row stays, an error"]
@@ -166,6 +168,7 @@ Decisions the plan left open:
 - **`translate`** gives the text back, an empty or missing one as `""`: `T()` in English is the identity.
 - **`warnings`** lists every row of the `warning` table (the hourly prune keeps 1,000), where `fullstatus` shows the newest 20 and 4.5.4 keeps 20. `name=clear` answers `{"status":true}`: `GUIHandler.clear()` hands `report()` no data, so the answer is a bare status, not the empty list that the research table had.
 - **`retry_all` answers a list.** The research table and the unit brief had `{"status":true}`, and no recording has it; `_api_retry_all` of 4.5.4 is `report(keyword="status", data=nzo_ids)`, which is the list of the new ids under `status` (SABnzbd puts `null` there for a retry that failed, and this build leaves it out). It retries every failed row that history lists, newest first, in pages of the history's cap, and passes over a job a retry refuses.
+- **A retry of a failed script runs the script again.** A job whose script failed it has its files whole in its published folder. While that folder is there, a retry keeps the job's id, puts it back in its server step with nothing to rename (it sets the permissions again) and runs the category's script on the folder once more: exit 0 completes the job, anything else fails it again with the new line. Nothing is downloaded, and no second copy is published beside the first, which a new job would make (the folder name is taken, so it would get `.1`). The answer's `nzo_id` is the job's own id, which a client that reads the id finds as before, and `password` is not used, since nothing is unpacked. The arrs never call `retry` ([the plan](../../../docs/web-server/plan.md)). The server step's stage log is new: the Moving and Script lines of this run, without the download's. With the folder gone, the retry downloads the job again as any other failure does. A job whose script runs again is in the queue, as any job in its server step is, and the Web UI says "Running the script again for {name}."
 - **A retry keeps the job as it was.** The new job has the old NZB and target (a folder the engine already numbered is not picked again), category, priority, `pp` and passwords, is not paused, has no strikes and no label, is last in the queue and is not judged by `no_dupes` again. A failed fetch re-enters Grabbing with the link and the key it was added with, so a retry never reaches further than the add did. `password` goes first in the list, once.
 - **A discard that cannot happen leaves the old row.** The engine discards the work directory of a `journal_untrusted` job before the new row exists. With no engine, or a directory the engine will not discard (another process holds its journal), the answer is an error of fusenet's own (`the work folder of the job could not be discarded, so it was not retried`) and nothing changes, so the retry can be asked for again. A job whose NZB another unfinished job has keeps its directory: the power-loss rule discarded that job's directory too, and what is in it now is that job's own.
 - **A retry of an archived failed job works** and comes back unarchived; 4.5.4 answers `item does not exist` for a job `mark_as_completed` marked, because its folder is gone. An NZB uploaded with a retry (`nzbfile`) is not built, since no surveyed client sends one, and is `not implemented`.
@@ -180,11 +183,12 @@ Decisions the plan left open:
 | `tests/sab_retry.rs`, `tests/sab_mark_completed.rs` | What `retry`, `retry_all` and `mark_as_completed` read of a request, and their answers |
 | `tests/retry.rs` | A real engine and news server: a failed download retried under a new id with its NZB and target that completes by fetching only what was missing; the queue place, the password list; an untrusted journal discarded first (the marker file gone, every article fetched again), a discard that fails or has no engine leaving the old row, a directory another job shares kept; a failed fetch back to Grabbing with its link and key, again and again, and with the key it had; a job that is not failed, an NZB that is gone, an archived row; a retry racing a delete; `retry_all` over six failures, with three it must pass over, with a failed fetch, and over 1,005 rows |
 | `tests/mark_completed.rs` | A failed job archived with its work directory gone, a completed job and a job in the queue untouched, a mix of ids, a failed fetch, a directory another job shares kept, one the engine will not discard |
+| `fusenet-cli`: `serve_scripts.rs` | A real script that fails, retried from History and through `mode=retry`: it runs again on the published folder, fails again with its new line, then completes, under the job's own id; the news server's BODY count does not move and `tv/` holds one folder |
 | `fusenet-cli`: `serve_files_warnings.rs`, `serve_retry.rs`, `sab_conformance.rs` | The binary: warnings listed and cleared (one a refused key wrote), `translate`, `get_scripts`, `get_files` of a queued, a completed and a missing job and ids that survive a restart; `retry` of a failed download, a failed fetch and a duplicate `no_dupes` failed, a job that is not failed, an NZB that is gone, an upload; `retry_all` and `mark_as_completed`; and the 8 recordings of this unit replayed |
 
 ## `addlocalfile`
 
-`mode=addlocalfile&name=<path>` adds an NZB that is a file on the server's disk, as an upload does, and leaves the file where it is. It is the full key's, where 4.5.4 gives it level 1, because it reads a path the caller chose (plan S-B15), and it reads only under `[downloads] local_roots`, which is empty until the file lists a root. `http/sab/request.rs` reads the request, `http/sab/add.rs` writes the answers, `Adder::local` adds, and `add/local.rs` (`open`, `check`, `is_under`, `Refused`) says which paths may be read.
+`mode=addlocalfile&name=<path>` adds an NZB that is a file on the server's disk, as an upload does, and leaves the file where it is. It is the full key's, where 4.5.4 gives it level 1, because it reads a path the caller chose (plan S-B15), and it reads only under `[downloads] local_roots`, which is empty until the file lists a root. `http/sab/request.rs` reads the request, `http/sab/add.rs` writes the answers, `Adder::local` adds, and `add/local.rs` (`open`, `is_under`, `Refused`) says which paths may be read.
 
 ```mermaid
 flowchart TB
@@ -194,11 +198,11 @@ flowchart TB
   roots -->|"no"| ref["file does not exist"]
   roots -->|"yes"| real["canonicalize the path"]
   real -->|"fails, or not under a root"| ref
-  real --> open["open the real path: O_NOFOLLOW, O_NONBLOCK"]
-  open -->|"fails"| ref
-  open --> again["read /proc/self/fd/n, under a root again? a regular file?"]
-  again -->|"no"| ref
-  again -->|"yes"| add["Adder::local: gunzip, parse, add the job"]
+  real --> walk["open the root, then each folder on the way in the one before it: O_NOFOLLOW"]
+  walk -->|"fails"| ref
+  walk --> open["open the last name in its folder: O_NOFOLLOW, O_NONBLOCK"]
+  open -->|"fails, or not a regular file"| ref
+  open -->|"a regular file"| add["Adder::local: gunzip, parse, add the job"]
 ```
 
 | Request | Answer |
@@ -212,7 +216,7 @@ flowchart TB
 Decisions the plan left open:
 
 - **The canonical path decides.** The full key, a non-empty `[downloads] local_roots`, and a path that is absolute and canonicalizes under a root; so a link that ends under a root is as good as its target, and one that ends outside is refused.
-- **The descriptor is judged again.** The file is opened on its real path with `O_NOFOLLOW | O_NONBLOCK` (the numbers are Linux's per architecture, because the workspace has no `libc` and a new crate needs sign-off), the real path of the open descriptor is read through `/proc/self/fd` and judged again, and the descriptor must be a regular file. That second look is what a directory swapped between the first two steps cannot get past: the race tests in `tests/add_local.rs` read the outside file within a few hundred tries when it is removed. Without `/proc` every path is refused.
+- **The file is reached from its root.** The real path is not opened as a path: the root is opened, then each folder on the way in the one before it, and the file in the last, all with `O_NOFOLLOW` (through `rustix`), and the descriptor must be a regular file. A folder swapped for a link after the path was judged is not walked through, which the race tests in `tests/add_local.rs` hold with real renames. A folder moved out of the root once the walk has opened it is still walked: what opens was reached from the root without a link, not kept below it, as a hard link to a file outside would be. Each root the path is under is tried in turn. On Linux a folder on the way is opened with `O_PATH`, so one that fusenet may search but not list is passed through, as a path would be.
 - **One refusal, whatever the reason.** `{"status":false,"error":"file does not exist"}` is 4.5.4's text for a path that is not there. It comes with one `auth` warning row for the source address a minute and no path in it or in the log.
 - **The extension is not looked at.** A file that is no NZB is `{"status":false,"nzo_ids":[]}`, as an upload is.
 - **Naming.** The job is named by `nzbname`, else by the name that was asked for (a link's own name, not its target's), else by the title, and its source is the real path.
@@ -221,7 +225,7 @@ Decisions the plan left open:
 
 | File | What it proves |
 | --- | --- |
-| `tests/add_local.rs` | `addlocalfile`'s rules against real trees: the table of paths against roots, links that leave and stay, a root that is a link or a file, a FIFO, a socket, a directory, devices and files of `/proc`, the descriptor check on a file whose directory moved out after it was opened, the add (source, name, options, gzip, the cap, no NZB), and two race tests that swap a directory and a file for a link to an outside file with real renames while the files are opened. The unit test in `src/add/local.rs` holds the two flags to their names |
+| `tests/add_local.rs` | `addlocalfile`'s rules against real trees: the table of paths against roots, links that leave and stay, a root that is a link or a file, a FIFO, a socket, a directory, devices and files of `/proc`, the add (source, name, options, gzip, the cap, no NZB), and two race tests that swap a directory and a file for a link to an outside file with real renames while the files are opened. The unit test in `src/unfollowed.rs` holds the flags to their names, and the one in `src/add/local.rs` a folder moved out of the root once the walk opened it |
 | `tests/sab_add_local.rs` | The mapping of the mode: the full key only, the path as given, the answers |
 | `fusenet-cli`: `serve_addlocalfile.rs` | The binary: a local NZB downloads and stays untouched, the options of an upload apply, only the full key adds, twelve kinds of refused path answer the same bytes and none is named by the answer, the log or a warning row, and a folder swapped for a link under 300 requests never adds the outside file |
 

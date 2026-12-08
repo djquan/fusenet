@@ -76,6 +76,12 @@ impl Visit {
         Req::get(path).cookie(&self.session)
     }
 
+    /// A GET as htmx sends it from the page: what a page that loads its slow part after itself
+    /// (Search's results) asks for that part with.
+    pub fn htmx_get(&self, path: &str) -> Req {
+        self.get(path).header("HX-Request", "true")
+    }
+
     /// What htmx sends from the page: the cookie, the token, the same origin and `HX-Request`.
     pub fn htmx(&self, stack: &Stack, path: &str) -> Req {
         Req::post(path)
@@ -84,4 +90,28 @@ impl Visit {
             .header("X-CSRF-Token", &self.token)
             .header("HX-Request", "true")
     }
+}
+
+/// Follows the Edit limit link of a disk hold on `page` and asserts that it lands on the Keep disk
+/// free field of the Downloads page.
+pub async fn assert_edit_limit_lands_on_keep_disk_free(stack: &Stack, visit: &Visit, page: &str) {
+    let before = page
+        .split(">Edit limit")
+        .next()
+        .filter(|before| before.len() < page.len())
+        .unwrap_or_else(|| panic!("no Edit limit: {page}"));
+    let link = before.rsplit("href=\"").next().unwrap();
+    let link = link.split('"').next().unwrap();
+    let (path, field) = link.split_once('#').unwrap();
+    assert_eq!(path, "/settings/downloads", "{link}");
+    let downloads = stack.serve.send(&visit.get(path)).await.text();
+    let target = downloads
+        .split(&format!(" id=\"{field}\""))
+        .nth(1)
+        .unwrap_or_else(|| panic!("nothing on the Downloads page has the id {field}"));
+    let target = target.split('>').next().unwrap();
+    assert!(
+        target.contains("name=\"download_free\""),
+        "#{field} is not the Keep disk free field: {target}"
+    );
 }

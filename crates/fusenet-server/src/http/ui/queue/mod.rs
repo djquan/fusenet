@@ -22,6 +22,7 @@ use axum::http::{HeaderMap, Response, StatusCode};
 use fusenet::ByteRate;
 use fusenet::nzb::ParseError;
 
+use super::hub::host_of;
 use super::notice::{Kind, with_notice};
 use super::{Chrome, Visit};
 use crate::add::{AddError, IntakeError, Wanted};
@@ -186,15 +187,21 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     )
 }
 
+/// A row whose job has left the queue: nothing, which the swap puts in the row's place, and a
+/// notice that says why (D27).
 fn gone() -> Response<Body> {
-    reply::text(StatusCode::NOT_FOUND, "that job is not in the queue")
+    with_notice(
+        reply::html(StatusCode::OK, String::new()),
+        Kind::Ok,
+        "That job has already left the queue.",
+    )
 }
 
 fn failed(error: &dyn std::fmt::Display) -> Response<Body> {
     tracing::warn!(%error, "the queue page could not change the queue");
     reply::text(
         StatusCode::INTERNAL_SERVER_ERROR,
-        "the queue could not be changed",
+        "The queue could not be changed. Try again.",
     )
 }
 
@@ -206,16 +213,43 @@ fn is_gone(error: &DispatchError) -> bool {
     )
 }
 
-/// The row of `id` as it is now, or nothing when it has left the queue: an htmx swap of nothing
-/// takes the old row away.
+/// The row of `id` as it is now, or nothing and a notice when it has left the queue: an htmx swap
+/// of nothing takes the old row away.
 async fn row_now(visit: &Visit, id: &NzoId) -> Response<Body> {
     let frame = visit.app.hub().refresh().await;
-    let markup = frame
-        .state
-        .row(id)
-        .map(|row| view::row(&visit.base, row, false))
-        .unwrap_or_default();
-    reply::html(StatusCode::OK, markup)
+    match frame.state.row(id) {
+        Some(row) => reply::html(StatusCode::OK, view::row(&visit.base, row, false)),
+        None => gone(),
+    }
+}
+
+/// Where Move to the top put a job below higher priorities, which the queue keeps above it:
+/// `Up.Next is first among Normal jobs; High jobs stay above it.` Nothing when it is on top.
+fn landed(state: &model::QueueState, id: &NzoId) -> Option<String> {
+    let row = state.row(id)?;
+    let mut above: Vec<Priority> = state
+        .rows
+        .iter()
+        .map(|other| other.fixed.priority)
+        .filter(|priority| *priority > row.fixed.priority)
+        .collect();
+    above.sort_by_key(|priority| std::cmp::Reverse(*priority));
+    above.dedup();
+    let names: Vec<&str> = above
+        .into_iter()
+        .map(crate::http::sab::slot::priority_name)
+        .collect();
+    let (last, rest) = names.split_last()?;
+    let higher = if rest.is_empty() {
+        (*last).to_owned()
+    } else {
+        format!("{} and {last}", rest.join(", "))
+    };
+    Some(format!(
+        "{} is first among {} jobs; {higher} jobs stay above it.",
+        row.fixed.name,
+        row.priority_name()
+    ))
 }
 
 /// The pause button and the notices as they are now.
@@ -301,6 +335,17 @@ pub async fn run(
                 }
             };
             match done {
+                Ok(()) if visit.htmx && job == JobAction::Delete => {
+                    reply::html(StatusCode::OK, String::new())
+                }
+                Ok(()) if visit.htmx && job == JobAction::Move(Place::First) => {
+                    let row = row_now(visit, &id).await;
+                    let frame = visit.app.hub().latest();
+                    match landed(&frame.state, &id) {
+                        Some(text) => with_notice(row, Kind::Ok, &text),
+                        None => row,
+                    }
+                }
                 Ok(()) if visit.htmx => row_now(visit, &id).await,
                 Ok(()) => back(visit),
                 Err(error) if is_gone(&error) => gone(),
@@ -480,7 +525,12 @@ async fn edit(
             if name.is_empty() {
                 return reply::text(StatusCode::BAD_REQUEST, "Enter a name for the job.");
             }
-            edits::rename(&call, id.as_str(), name, Some(field(fields, "password"))).await
+            // A form with no password field keeps the job's passwords; an empty one clears them.
+            let password = fields
+                .iter()
+                .find(|(key, _)| key == "password")
+                .map(|(_, value)| value.as_str());
+            edits::rename(&call, id.as_str(), name, password).await
         }
     };
     match done {
@@ -595,11 +645,14 @@ async fn add(visit: &Visit, fields: &[(String, String)]) -> Response<Body> {
         .url(&visit.snap, link, &wanted, Credential::Full)
         .await
     {
-        Ok(_) if visit.htmx => with_notice(
-            reply::html(StatusCode::OK, String::new()),
-            Kind::Ok,
-            "Link added to the queue.",
-        ),
+        Ok(id) if visit.htmx => {
+            visit.app.hub().follow_link(id, link);
+            with_notice(
+                reply::html(StatusCode::OK, String::new()),
+                Kind::Ok,
+                &format!("Fetching the NZB from {}.", host_of(link)),
+            )
+        }
         Ok(_) => back(visit),
         Err(error) => failed(&error),
     }

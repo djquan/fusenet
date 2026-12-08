@@ -234,6 +234,59 @@ pub struct PostInput {
     pub files: Vec<PathBuf>,
     /// The renames to make.
     pub renames: Vec<Rename>,
+    /// For a step run again for its script, what history had of the job's download, which the
+    /// step keeps.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub earlier: Option<Earlier>,
+}
+
+/// What history had of a job whose script runs again: the download's time and bytes, the time its
+/// steps took, and the stages before `Moving`. The rerun writes its own `Moving` and `Script`.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Earlier {
+    /// [`Report::download_secs`].
+    pub download_secs: u64,
+    /// [`Report::postproc_secs`].
+    pub postproc_secs: u64,
+    /// [`Report::bytes_fetched`].
+    pub bytes_fetched: u64,
+    /// [`Report::stage_log`] without its `Moving` and `Script`.
+    pub stage_log: Vec<StageEntry>,
+}
+
+impl Earlier {
+    fn of(report: &Report) -> Self {
+        Self {
+            download_secs: report.download_secs,
+            postproc_secs: report.postproc_secs,
+            bytes_fetched: report.bytes_fetched,
+            stage_log: report
+                .stage_log
+                .iter()
+                .filter(|entry| !matches!(entry.name.as_str(), "Moving" | "Script"))
+                .cloned()
+                .collect(),
+        }
+    }
+}
+
+impl PostInput {
+    /// The input of the step a job runs again because its script failed, with what history had
+    /// of it: its files are in their folder already, so there is nothing to look for or rename.
+    /// The step the engine's end stores always lists the files the engine published, so it is
+    /// never this.
+    pub fn script_again(report: Option<&Report>) -> Self {
+        Self {
+            earlier: report.map(Earlier::of),
+            ..Self::default()
+        }
+    }
+
+    /// Whether this is the input of a step run again for its script.
+    pub fn is_script_again(&self) -> bool {
+        self.files.is_empty() && self.renames.is_empty()
+    }
 }
 
 /// A step the server does after the engine finished a job, with the input it stored first. The

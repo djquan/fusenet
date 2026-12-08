@@ -29,6 +29,7 @@ multer.workspace = true
 pbkdf2.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
+rustix.workspace = true
 rustls.workspace = true
 serde.workspace = true
 serde_json.workspace = true

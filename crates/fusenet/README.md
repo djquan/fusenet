@@ -4,6 +4,8 @@ The download engine, and the crate applications depend on. It takes an NZB, fetc
 
 It does not read config files, print anything, or decide exit codes. Those belong to the caller.
 
+It is Unix only (Linux, macOS, the BSDs): it places a job's files through folder descriptors (`rustix`).
+
 ## Entry points
 
 | Item | Role |

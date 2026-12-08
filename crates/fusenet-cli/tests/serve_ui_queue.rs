@@ -33,7 +33,9 @@ struct Row {
 /// The text of the element with `data-f="key"` in `html`, as the page escaped it.
 fn field(html: &str, key: &str) -> String {
     let marker = format!("data-f=\"{key}\">");
-    html.split(&marker)
+    // A name may break after its dots (`<wbr>`), which is no part of its text.
+    html.replace("<wbr>", "")
+        .split(&marker)
         .nth(1)
         .map(|rest| rest.split('<').next().unwrap().to_owned())
         .unwrap_or_default()
@@ -228,11 +230,37 @@ async fn an_action_on_a_job_that_is_not_there_or_that_is_no_action_is_a_404_and_
     let stack = stack("queue-actions-404", true, "").await;
     let a = add(&stack, "Alpha", "alpha").await;
     let visit = Visit::of(&stack).await;
+    // A row whose job has left: the answer is nothing, which takes the row away, and a notice.
     for path in [
-        "/queue/SABnzbd_nzo_zzzzzzzz/pause".to_owned(),
-        "/queue/SABnzbd_nzo_zzzzzzzz/resume".to_owned(),
-        "/queue/SABnzbd_nzo_zzzzzzzz/priority/1".to_owned(),
-        "/queue/SABnzbd_nzo_zzzzzzzz/move/first".to_owned(),
+        "/queue/SABnzbd_nzo_zzzzzzzz/pause",
+        "/queue/SABnzbd_nzo_zzzzzzzz/resume",
+        "/queue/SABnzbd_nzo_zzzzzzzz/priority/1",
+        "/queue/SABnzbd_nzo_zzzzzzzz/move/first",
+        "/queue/SABnzbd_nzo_zzzzzzzz/move/up",
+        "/queue/SABnzbd_nzo_zzzzzzzz/category",
+        "/queue/SABnzbd_nzo_zzzzzzzz/rename",
+    ] {
+        let response = stack
+            .serve
+            .send(
+                &visit
+                    .htmx(&stack, path)
+                    .form(&[("value", "*"), ("name", "Gone")]),
+            )
+            .await;
+        assert_eq!(
+            (response.status, response.text().as_str()),
+            (200, ""),
+            "{path}"
+        );
+        let notice = response.header("hx-trigger").unwrap_or_default();
+        assert!(
+            notice.contains("\"kind\":\"ok\"")
+                && notice.contains("That job has already left the queue."),
+            "{path}: {notice}"
+        );
+    }
+    for path in [
         "/queue/not-an-id/pause".to_owned(),
         format!("/queue/{a}/priority/9"),
         format!("/queue/{a}/priority/high"),
@@ -354,9 +382,11 @@ async fn a_link_added_from_the_queue_page_takes_the_priority_the_password_and_th
         .await;
     assert_eq!(answer.status, 200, "{}", answer.text());
     let notice = answer.header("hx-trigger").unwrap_or_default();
+    let host = origin.url("/").split('/').nth(2).unwrap().to_owned();
     assert!(
-        notice.contains("\"kind\":\"ok\"") && notice.contains("Link added"),
-        "the answer is a notice, not a line in the page: {notice:?}"
+        notice.contains("\"kind\":\"ok\"")
+            && notice.contains(&format!("Fetching the NZB from {host}.")),
+        "the answer is a notice, not a line in the page, and says what happens: {notice:?}"
     );
     assert!(
         !answer.text().contains("add-result"),
@@ -1233,8 +1263,7 @@ async fn the_speed_menu_sets_the_limit_with_a_human_value_in_the_file_and_the_pa
     let answer = post(&[("value", "2M")]).await;
     assert_eq!(answer.status, 200, "{}", answer.text());
     assert!(
-        answer.text().contains("id=\"queue-controls\"")
-            && answer.text().contains("Speed: 2.00 MB/s"),
+        answer.text().contains("id=\"queue-controls\"") && answer.text().contains("Speed: 2 MB/s"),
         "the answer is the controls as they are now: {}",
         answer.text()
     );
@@ -1242,7 +1271,7 @@ async fn the_speed_menu_sets_the_limit_with_a_human_value_in_the_file_and_the_pa
     assert_eq!(limit().await, "2097152", "the API agrees");
     let page = stack.serve.send(&visit.get("/queue")).await.text();
     assert!(
-        page.contains("of 2.00 MB/s limit"),
+        page.contains("of 2 MB/s limit"),
         "the speed readout says it: {page}"
     );
 
@@ -1392,7 +1421,12 @@ async fn the_row_menu_edits_a_job_as_the_api_does_and_names_each_choice_with_wha
         &[("value", "movies")],
     )
     .await;
-    assert_eq!(gone.status, 404);
+    assert_eq!((gone.status, gone.text().as_str()), (200, ""));
+    assert!(
+        gone.header("hx-trigger")
+            .unwrap_or_default()
+            .contains("That job has already left the queue.")
+    );
     assert_eq!(
         api_slot(&stack, &id).await.unwrap().get("filename").str(),
         HOSTILE,
@@ -1555,7 +1589,8 @@ async fn move_up_and_move_down_step_a_job_one_place_and_the_page_has_a_toolbar_a
     let page = stack.serve.send(&visit.get("/queue")).await.text();
     for part in [
         "id=\"queue-count\"",
-        "3 jobs, ",
+        ">3 jobs<",
+        ">Find</label>",
         "id=\"queue-search\"",
         "id=\"queue-cat\"",
         "id=\"pick-all\"",
@@ -1577,9 +1612,8 @@ async fn move_up_and_move_down_step_a_job_one_place_and_the_page_has_a_toolbar_a
 async fn a_link_that_cannot_be_reached_is_a_row_that_says_so_and_has_no_bar() {
     let stack = stack("queue-grabbing", true, "").await;
     let visit = Visit::of(&stack).await;
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = closed.local_addr().unwrap().port();
-    drop(closed);
+    let closed = support::ClosedPort::new();
+    let port = closed.port;
     let link = format!("http://127.0.0.1:{port}/get/abc.nzb");
     let answer = stack
         .serve
@@ -1628,6 +1662,41 @@ async fn a_link_that_cannot_be_reached_is_a_row_that_says_so_and_has_no_bar() {
 }
 
 #[tokio::test]
+async fn a_grabbing_row_never_shows_the_key_of_a_link_whose_key_follows_an_ampersand() {
+    const KEY: &str = "SECRETKEY";
+    let stack = stack("queue-grabbing-key", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let closed = support::ClosedPort::new();
+    let port = closed.port;
+    let link = format!("http://127.0.0.1:{port}/getnzb/abc.nzb&i=42&r={KEY}");
+    let answer = stack
+        .serve
+        .send(
+            &visit
+                .htmx(&stack, "/queue/add")
+                .form(&[("url", link.as_str())]),
+        )
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+
+    let started = std::time::Instant::now();
+    let page = loop {
+        let page = stack.serve.send(&visit.get("/queue")).await.text();
+        if rows(&page)
+            .iter()
+            .any(|row| row.status == "Grabbing" && row.note.contains("Tried 1 of 6"))
+        {
+            break page;
+        }
+        assert!(started.elapsed() < support::PATIENCE, "{page}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert!(!page.contains(KEY), "{page}");
+    let queue = stack.call("mode=queue").await;
+    assert!(!format!("{queue:?}").contains(KEY), "{queue:?}");
+}
+
+#[tokio::test]
 async fn a_row_names_its_buttons_and_its_bar_for_a_screen_reader_and_the_free_space_says_whose() {
     let stack = stack("queue-names", true, "").await;
     let visit = Visit::of(&stack).await;
@@ -1652,7 +1721,7 @@ async fn an_empty_instance_says_what_to_do_next_and_a_queue_with_no_server_says_
     for link in ["/settings/indexers", "/settings/apps", "/settings/import"] {
         assert!(page.contains(&format!("href=\"{link}\"")), "{link}: {page}");
     }
-    assert!(page.contains("Add a news server"), "{page}");
+    assert!(page.contains("Add server"), "{page}");
     assert!(page.contains("href=\"/settings/servers\""), "{page}");
     assert!(
         !page.contains("class=\"done\""),
@@ -1665,5 +1734,164 @@ async fn an_empty_instance_says_what_to_do_next_and_a_queue_with_no_server_says_
         !busy.contains("Next steps"),
         "a queue with a job needs no welcome: {busy}"
     );
-    assert!(busy.contains("Add a news server"), "{busy}");
+    assert!(busy.contains("Add server"), "{busy}");
+}
+
+/// A job that downloads and does not finish: the news server holds its last article and paces the
+/// rest, so the engine measures a speed while the test looks.
+async fn downloading_stack(name: &str) -> (Stack, String) {
+    let files = vec![("a.bin", 1_000_000)];
+    let last = support::last_article(&support::files_source(&files, 20_000), 0);
+    let stack = Stack::start(
+        name,
+        Make {
+            files,
+            part_size: 20_000,
+            faults: Faults {
+                slow_bytes_per_sec: Some(20_000),
+                hold: [last].into(),
+                ..Faults::default()
+            },
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    let id = stack.add("Alpha").await;
+    (stack, id)
+}
+
+/// The Queue page as it is now, once its header shows a speed.
+async fn page_with_a_speed(stack: &Stack, visit: &Visit) -> String {
+    let started = std::time::Instant::now();
+    loop {
+        let page = stack.serve.send(&visit.get("/queue")).await.text();
+        if field(&page, "speed") != "0 B/s" {
+            return page;
+        }
+        assert!(
+            started.elapsed() < support::PATIENCE,
+            "the header never showed a speed: {page}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test]
+async fn after_pause_the_next_render_shows_no_speed_and_no_time_left() {
+    let (stack, _) = downloading_stack("queue-pause-zero").await;
+    let visit = Visit::of(&stack).await;
+    let _ = page_with_a_speed(&stack, &visit).await;
+    let paused = stack.serve.send(&visit.htmx(&stack, "/queue/pause")).await;
+    assert_eq!(paused.status, 200, "{}", paused.text());
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    assert_eq!(field(&page, "speed"), "0 B/s", "{page}");
+    assert_eq!(field(&page, "left"), "-", "{page}");
+    let row = &rows(&page)[0];
+    assert_eq!(field(&row.html, "speed"), "", "{}", row.html);
+    assert_eq!(field(&row.html, "eta"), "", "{}", row.html);
+}
+
+#[tokio::test]
+async fn a_rename_keeps_the_password_unless_the_form_sends_one() {
+    let stack = stack("queue-rename-password", true, "").await;
+    let id = stack
+        .add_nzb("Alpha", &nzb("alpha", None), "&password=hunter22")
+        .await;
+    let visit = Visit::of(&stack).await;
+    let rename = |fields: Vec<(&'static str, &'static str)>| {
+        let request = visit
+            .htmx(&stack, &format!("/queue/{id}/rename"))
+            .form(&fields);
+        let serve = &stack.serve;
+        async move { serve.send(&request).await }
+    };
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    assert!(
+        page.contains("data-password=\"hunter22\""),
+        "the dialog opens with the password the job has: {page}"
+    );
+
+    let renamed = rename(vec![("name", "Alpha.Renamed")]).await;
+    assert_eq!(renamed.status, 200, "{}", renamed.text());
+    let slot = api_slot(&stack, &id).await.unwrap();
+    assert_eq!(
+        (slot.get("filename").str(), slot.get("password").str()),
+        ("Alpha.Renamed", "hunter22")
+    );
+    let same = rename(vec![("name", "Alpha.Again"), ("password", "hunter22")]).await;
+    assert_eq!(same.status, 200);
+    assert_eq!(
+        api_slot(&stack, &id).await.unwrap().get("password").str(),
+        "hunter22"
+    );
+    let cleared = rename(vec![("name", "Alpha.Again"), ("password", "")]).await;
+    assert_eq!(cleared.status, 200);
+    assert_eq!(
+        api_slot(&stack, &id).await.unwrap().get("password").str(),
+        "",
+        "an emptied field takes the password away"
+    );
+}
+
+#[tokio::test]
+async fn move_to_the_top_under_a_higher_priority_says_where_the_job_landed() {
+    let stack = stack("queue-move-top", true, "").await;
+    let high = stack
+        .add_nzb("Up.High", &nzb("uphigh", None), "&priority=1")
+        .await;
+    let _normal = add(&stack, "Bravo", "bravo").await;
+    let last = add(&stack, "Charlie.Last", "charlie").await;
+    let visit = Visit::of(&stack).await;
+    let moved = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/queue/{last}/move/first")))
+        .await;
+    assert_eq!(moved.status, 200, "{}", moved.text());
+    assert_eq!(api_order(&stack).await[..2], [high.clone(), last.clone()]);
+    let notice = moved.header("hx-trigger").unwrap_or_default();
+    assert!(
+        notice.contains("Charlie.Last is first among Normal jobs; High jobs stay above it."),
+        "{notice}"
+    );
+
+    let top = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/queue/{high}/move/first")))
+        .await;
+    assert_eq!(
+        top.header("hx-trigger"),
+        None,
+        "it is on top: nothing to say"
+    );
+}
+
+#[tokio::test]
+async fn a_link_that_answers_404_is_an_error_notice_on_the_stream() {
+    let stack = stack("queue-link-404", true, "").await;
+    let origin = Origin::start().await;
+    origin.set("/dead.nzb", Page::status(404));
+    let visit = Visit::of(&stack).await;
+    let mut sse = stream(&stack, &visit).await;
+    let _ = sse.event_named("queue", within()).await.expect("the list");
+    let answer = stack
+        .serve
+        .send(
+            &visit
+                .htmx(&stack, "/queue/add")
+                .form(&[("url", &origin.url("/dead.nzb"))]),
+        )
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let notice = sse
+        .event_named("notice", support::PATIENCE)
+        .await
+        .expect("a notice of the failure");
+    let notice = json_of(&notice);
+    let host = origin.url("/").split('/').nth(2).unwrap().to_owned();
+    assert_eq!(notice.get("kind").str(), "error");
+    assert_eq!(
+        notice.get("text").str(),
+        format!("Could not fetch the NZB from {host}: the server answered 404 Not Found.")
+    );
 }

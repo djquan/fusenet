@@ -65,6 +65,7 @@ pub(crate) fn post_input() -> PostInput {
             from: PathBuf::from("/data/complete/tv/Some.Show.S01E01/a1b2c3.mkv"),
             to: PathBuf::from("/data/complete/tv/Some.Show.S01E01/a.mkv"),
         }],
+        earlier: None,
     }
 }
 
@@ -329,6 +330,17 @@ pub(crate) fn legal() -> Vec<(&'static str, JobRow)> {
             }) = &mut row.phase
             {
                 report.script = Some(script_output());
+            }
+            row
+        }),
+        ("a job whose script failed it in its published folder", {
+            let mut row = failed(22, FailKind::Script);
+            row.script = ScriptName::new("post.sh");
+            row.archived = true;
+            if let Phase::Finished(Outcome::Failed { storage, .. }) = &mut row.phase {
+                *storage = Some(Storage::Published(PathBuf::from(
+                    "/data/complete/tv/Some.Show.S01E01",
+                )));
             }
             row
         }),

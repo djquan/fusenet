@@ -114,7 +114,6 @@ struct Page<'a> {
     version: &'static str,
     uptime: String,
     started: i64,
-    pid: u32,
     engine: String,
     queue: String,
     listen: String,
@@ -188,7 +187,7 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         (false, None) => "Not started: no news server is turned on".to_owned(),
     };
     let queue = if pause.has(PauseReason::Disk) {
-        "Paused, the disk is nearly full".to_owned()
+        super::hub::disk_room(snap).await.sentence()
     } else if status.paused {
         match status.pause_left {
             Some(left) => format!("Paused, {} left", fmt::duration(left.as_secs())),
@@ -221,7 +220,6 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
             version: env!("CARGO_PKG_VERSION"),
             uptime: fmt::duration(status.uptime.as_secs()),
             started: app.startup().started_at.secs(),
-            pid: status.pid,
             engine,
             queue,
             listen: startup.listen.to_string(),
@@ -281,6 +279,12 @@ pub async fn run(visit: &Visit, chrome: &Chrome, action: Action) -> Response<Bod
             Ok(()) => back(visit),
             Err(error) => {
                 tracing::warn!(%error, "the settings could not be reloaded; the old ones stay");
+                if error.is_not_reloaded() {
+                    return super::settings::plain(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        error.to_string(),
+                    );
+                }
                 reply::text(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     "The settings file could not be read, so the old settings stay. Its error is in the log.",

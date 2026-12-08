@@ -135,6 +135,8 @@ mod tests {
             line: None,
             grabs: &HashMap::new(),
             history: 0,
+            servers_down: None,
+            disk: None,
         })
     }
 

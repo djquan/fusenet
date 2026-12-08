@@ -140,10 +140,21 @@ pub(crate) fn write(table: &mut Table, fields: &[Field]) {
             }
             value = Value::Array(merged);
         }
-        if let Some(old) = table.get(field.key).and_then(Item::as_value) {
+        set(table, field.key, value);
+    }
+}
+
+/// Gives `key` of `table` the value `value`. A value it replaces keeps its place, the comment
+/// above its key and the one beside it.
+pub(crate) fn set(table: &mut Table, key: &str, mut value: Value) {
+    match table.get_mut(key) {
+        Some(Item::Value(old)) => {
             *value.decor_mut() = old.decor().clone();
+            *old = value;
         }
-        table.insert(field.key, Item::Value(value));
+        _ => {
+            table.insert(key, Item::Value(value));
+        }
     }
 }
 

@@ -331,6 +331,7 @@ dependencies = [
  "fusenet-yenc",
  "md-5",
  "rayon",
+ "rustix",
  "sha2",
  "thiserror",
  "tokio",

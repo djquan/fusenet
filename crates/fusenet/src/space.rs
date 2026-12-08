@@ -219,30 +219,14 @@ impl Probe {
     }
 }
 
-#[cfg(unix)]
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Device(u64);
 
-#[cfg(unix)]
 impl Device {
     /// The filesystem of `path`, which must exist.
     fn of(path: &Path) -> Option<Self> {
         use std::os::unix::fs::MetadataExt;
         std::fs::metadata(path).ok().map(|meta| Self(meta.dev()))
-    }
-}
-
-/// Without device ids, two paths are on one filesystem when they start at the same drive.
-#[cfg(not(unix))]
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Device(Option<std::ffi::OsString>);
-
-#[cfg(not(unix))]
-impl Device {
-    fn of(path: &Path) -> Option<Self> {
-        let absolute = std::path::absolute(path).ok()?;
-        let first = absolute.components().next()?;
-        Some(Self(Some(first.as_os_str().to_owned())))
     }
 }
 
@@ -519,11 +503,7 @@ mod tests {
     }
 
     fn device(id: u64) -> Option<Device> {
-        #[cfg(unix)]
-        let device = Device(id);
-        #[cfg(not(unix))]
-        let device = Device(Some(id.to_string().into()));
-        Some(device)
+        Some(Device(id))
     }
 
     #[test]

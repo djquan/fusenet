@@ -19,7 +19,7 @@ The one settings file of fusenet, read by `fusenet download` and `fusenet serve`
 | `ConfigFile::store_secrets(..)`, `ensure_keys()` | Puts `[web]` secrets where their sources let them go, and makes the three keys fusenet generates |
 | `ConfigFile::create(path, env, text)` | Makes a missing file for a first run, with mode 0600 in a 0700 directory |
 | `ConfigFile::check_unchanged()` | Whether the file is still what was read: `WriteError::Changed` if someone changed it since, the refusal every edit would give, and nothing written |
-| `ConfigFile::reload()` | Reads both files again. Until then a file that changed on disk refuses every write |
+| `ConfigFile::reload()` | Reads both files again. Until then a file that changed on disk refuses every write. A file in which a secret's variable is not set, or its file is missing or empty, and nothing else holds it, is refused (`WriteError::NotReloaded`), and the old state stays. A source that already gave nothing in the running settings, or one of a turned-off server or indexer, does not stop a reload |
 | `generate_key()` | 32 hexadecimal characters from the system's random source |
 | `parse_rate`, `parse_size`, `parse_duration` | `50MB/s`, `10GB`, `15s` |
 | `Secret`, `MASK` | A secret whose `Debug` prints `**********` |
@@ -172,4 +172,4 @@ A directory this process cannot write in, or a file that is a mount point (a sin
 - A secret's `Debug` prints `**********`, and so does everything that holds one: `Settings`, `ConfigFile`, `SecretSource`. An error that quotes a value never quotes a secret.
 - The file and `secrets.toml` are read with a 16 MiB limit.
 - A change made by someone else after the last check and before the rename is still lost. The window is the few microseconds between them, and no lock closes it, because an editor would not honour a lock.
-- Only Unix keeps the mode and owner of the file. Elsewhere the file is still replaced atomically, with the platform's default mode.
+- The crate is Unix only (Linux, macOS, the BSDs), as `fusenet` is: the writer keeps the file's mode, owner and inode.

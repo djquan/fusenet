@@ -75,9 +75,9 @@ impl World {
         world
     }
 
-    /// Polls the queue header until `check` holds of its `speed`: the engine's measure falls to
-    /// nothing a moment after the last job ends, and rises a moment after one starts.
-    async fn until_speed(&self, check: impl Fn(&str) -> bool) {
+    /// Polls the queue header until `check` holds of its `speed`: the measure falls to nothing at
+    /// a pause and two seconds after the last body, and rises a moment after a job fetches.
+    pub async fn until_speed(&self, check: impl Fn(&str) -> bool) {
         let started = Instant::now();
         loop {
             let queue = self.call("mode=queue").await;

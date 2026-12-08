@@ -1,10 +1,14 @@
 //! Putting a finished job's files where the user asked for them.
 
+use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufRead, BufReader};
+use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
 
-use crate::fsutil::link_or_copy_unless;
+use rustix::fs::{AtFlags, FileType, Mode, OFlags};
+
+use crate::fsutil::{FOLDER, PASSAGE, is_empty, link_or_copy_unless, make_dir_at};
 use crate::messages::WriteFailure;
 use crate::postprocess::ResultFile;
 use crate::workdir::{Published, WorkDir};
@@ -48,6 +52,11 @@ pub(crate) enum PublishError {
 /// removed if this call made it, so a cancelled job leaves no half-filled output. The job's
 /// files are the ones this call placed and the ones taken as placed by an earlier run. The work
 /// directory is left for the caller, who is about to delete it.
+///
+/// `target` is opened once it is known to be a real directory, never through a link, and every
+/// directory below it and every file is made and placed through descriptors from there: a
+/// directory swapped for a link after it was checked, `target` included, passes nothing to where
+/// the link points.
 pub(crate) fn publish_results(
     work: &WorkDir,
     target: &Path,
@@ -72,57 +81,60 @@ pub(crate) fn publish_results(
             )));
         }
     }
-    if let Some(parent) = target.parent() {
-        fs::create_dir_all(parent).map_err(fail(parent))?;
-    }
+    let (Some(parent), Some(name)) = (target.parent(), target.file_name()) else {
+        return Err(fail(target)(io::ErrorKind::InvalidInput.into()));
+    };
+    fs::create_dir_all(parent).map_err(fail(parent))?;
+    let parent = rustix::fs::open(parent, PASSAGE, Mode::empty())
+        .map_err(|error| fail(parent)(error.into()))?;
     let continuing = WorkDir::was_publishing(&work.root, target);
-    let made = make_dir(target).map_err(fail(target))?;
-    if !made && !continuing {
-        let empty = fs::read_dir(target).map_err(fail(target))?.next().is_none();
-        if !empty {
-            return Err(fail(target)(io::ErrorKind::AlreadyExists.into()));
-        }
+    let (folder, made) = make_dir_at(parent.as_fd(), name).map_err(fail(target))?;
+    let taken_back = Made {
+        parent: parent.as_fd(),
+        name,
+        folder: folder.as_fd(),
+        made,
+    };
+    if !made && !continuing && !is_empty(folder.as_fd()).map_err(fail(target))? {
+        return Err(fail(target)(io::ErrorKind::AlreadyExists.into()));
     }
     if !continuing && let Err(error) = work.mark_publishing(target) {
-        if made {
-            let _ = fs::remove_dir(target);
-        }
+        taken_back.take_back(&[]);
         return Err(fail(&work.root)(error));
     }
     let recorded = work.placed();
     let mut placed: Vec<(PathBuf, u64)> = Vec::with_capacity(results.len());
-    let mut ours: Vec<PathBuf> = Vec::with_capacity(results.len());
+    let mut ours: Vec<&Path> = Vec::with_capacity(results.len());
     for result in results {
         let to = target.join(&result.relative);
-        let found = if cancelled() {
+        let moved = if cancelled() {
             Err(io::ErrorKind::Interrupted.into())
-        } else if continuing {
-            let listed = recorded.contains(result.relative.as_os_str().as_encoded_bytes());
-            already_placed(&result.path, &to, listed, cancelled)
         } else {
-            Ok(false)
-        };
-        if let Ok(false) = found
-            && let Err((dir, error)) = make_dirs(target, &result.relative)
-        {
-            return Err(fail(&dir)(error));
-        }
-        let moved = found.and_then(|found| {
-            if !found {
-                link_or_copy_unless(&result.path, &to, cancelled)?;
-                if let Err(error) = work.record_placed(&result.relative) {
-                    tracing::warn!(dir = %work.root.display(), %error, "could not record a published file");
+            let (dir, name) = make_dirs(folder.as_fd(), target, &result.relative)
+                .map_err(|(dir, error)| fail(&dir)(error))?;
+            let listed = recorded.contains(result.relative.as_os_str().as_encoded_bytes());
+            let found = if continuing {
+                already_placed(&result.path, dir.as_fd(), name, listed, cancelled)
+            } else {
+                Ok(false)
+            };
+            found.and_then(|found| {
+                if !found {
+                    link_or_copy_unless(&result.path, dir.as_fd(), name, cancelled)?;
+                    if let Err(error) = work.record_placed(&result.relative) {
+                        tracing::warn!(dir = %work.root.display(), %error, "could not record a published file");
+                    }
+                    crash_point!("mid_publish");
+                    crate::hold::at(&work.root, crate::hold::Point::Publishing, cancelled);
                 }
-                crash_point!("mid_publish");
-                crate::hold::at(&work.root, crate::hold::Point::Publishing, cancelled);
-            }
-            ours.push(to.clone());
-            Ok(())
-        });
-        match moved.and_then(|()| fs::metadata(&to)) {
-            Ok(meta) => placed.push((to, meta.len())),
+                ours.push(&result.relative);
+                size_of(dir.as_fd(), name)
+            })
+        };
+        match moved {
+            Ok(size) => placed.push((to, size)),
             Err(error) if error.kind() == io::ErrorKind::Interrupted && cancelled() => {
-                take_back(target, &ours, made);
+                taken_back.take_back(&ours);
                 return Err(PublishError::Cancelled);
             }
             Err(error) => return Err(fail(&to)(error)),
@@ -148,27 +160,47 @@ pub(crate) fn publish_results(
     Ok(placed)
 }
 
-/// Whether an earlier run of the job put the result `from` in place at `to`: `to` is a file of
+/// The size of the file `name` in `dir`, which is not a link.
+fn size_of(dir: BorrowedFd<'_>, name: &OsStr) -> io::Result<u64> {
+    let found = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
+    u64::try_from(found.st_size).map_err(io::Error::other)
+}
+
+/// Whether an earlier run of the job put the result `from` in place as `name` in `dir`: a file of
 /// its size that the run `recorded` placing, or one that holds its bytes.
 fn already_placed(
     from: &Path,
-    to: &Path,
+    dir: BorrowedFd<'_>,
+    name: &OsStr,
     recorded: bool,
     cancelled: &dyn Fn() -> bool,
 ) -> io::Result<bool> {
-    match (fs::metadata(from), fs::metadata(to)) {
-        (Ok(source), Ok(placed)) if placed.is_file() && placed.len() == source.len() => {
-            Ok(recorded || same_bytes(from, to, cancelled)?)
+    let placed = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW);
+    match (fs::metadata(from), placed) {
+        (Ok(source), Ok(placed))
+            if FileType::from_raw_mode(placed.st_mode) == FileType::RegularFile
+                && u64::try_from(placed.st_size).ok() == Some(source.len()) =>
+        {
+            if recorded {
+                return Ok(true);
+            }
+            let to = rustix::fs::openat(
+                dir,
+                name,
+                OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+                Mode::empty(),
+            )?;
+            same_bytes(fs::File::open(from)?, fs::File::from(to), cancelled)
         }
         _ => Ok(false),
     }
 }
 
 /// Whether two files hold the same bytes, asking `cancelled` between chunks.
-fn same_bytes(one: &Path, other: &Path, cancelled: &dyn Fn() -> bool) -> io::Result<bool> {
+fn same_bytes(one: fs::File, other: fs::File, cancelled: &dyn Fn() -> bool) -> io::Result<bool> {
     const CHUNK: usize = 1 << 20;
-    let mut one = BufReader::with_capacity(CHUNK, fs::File::open(one)?);
-    let mut other = BufReader::with_capacity(CHUNK, fs::File::open(other)?);
+    let mut one = BufReader::with_capacity(CHUNK, one);
+    let mut other = BufReader::with_capacity(CHUNK, other);
     loop {
         if cancelled() {
             return Err(io::ErrorKind::Interrupted.into());
@@ -186,53 +218,79 @@ fn same_bytes(one: &Path, other: &Path, cancelled: &dyn Fn() -> bool) -> io::Res
     }
 }
 
-/// Deletes what a cancelled publish put in `target`: the files, the directories they needed,
-/// and `target` itself if the publish made it. A directory goes only once it is empty, so what
-/// another job put there meanwhile stays.
-fn take_back(target: &Path, placed: &[PathBuf], made: bool) {
-    for path in placed {
-        let _ = fs::remove_file(path);
-    }
-    for path in placed {
-        for directory in path.ancestors().skip(1) {
-            if directory == target || fs::remove_dir(directory).is_err() {
-                break;
+/// The job's folder as a cancelled publish takes it back: `folder`, open, is `name` in `parent`,
+/// and `made` says whether the publish made it.
+struct Made<'a> {
+    parent: BorrowedFd<'a>,
+    name: &'a OsStr,
+    folder: BorrowedFd<'a>,
+    made: bool,
+}
+
+impl Made<'_> {
+    /// Deletes what a cancelled publish put in the folder: the files at `placed`, relative to it,
+    /// the directories they needed, and the folder itself if the publish made it. A directory goes
+    /// only once it is empty, so what another job put there meanwhile stays.
+    fn take_back(&self, placed: &[&Path]) {
+        for relative in placed {
+            if let Ok((dir, name)) = reach(self.folder, relative) {
+                let _ = rustix::fs::unlinkat(&dir, name, AtFlags::empty());
             }
         }
-    }
-    if made {
-        let _ = fs::remove_dir(target);
+        for relative in placed {
+            for directory in relative.ancestors().skip(1) {
+                if directory.as_os_str().is_empty() {
+                    break;
+                }
+                let removed = reach(self.folder, directory).and_then(|(dir, name)| {
+                    Ok(rustix::fs::unlinkat(&dir, name, AtFlags::REMOVEDIR)?)
+                });
+                if removed.is_err() {
+                    break;
+                }
+            }
+        }
+        if self.made {
+            let _ = rustix::fs::unlinkat(self.parent, self.name, AtFlags::REMOVEDIR);
+        }
     }
 }
 
-/// Makes `dir`, or finds it there as a real directory, not a link to one. Says whether it made
-/// it.
-fn make_dir(dir: &Path) -> io::Result<bool> {
-    match fs::create_dir(dir) {
-        Ok(()) => Ok(true),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            if fs::symlink_metadata(dir)?.is_dir() {
-                Ok(false)
-            } else {
-                Err(error)
-            }
-        }
-        Err(error) => Err(error),
+/// The directory that holds `relative` under `folder`, opened one name at a time, none through
+/// a link, and the last name of `relative`.
+fn reach<'a>(folder: BorrowedFd<'_>, relative: &'a Path) -> io::Result<(OwnedFd, &'a OsStr)> {
+    let name = relative
+        .file_name()
+        .ok_or_else(|| io::Error::from(io::ErrorKind::InvalidInput))?;
+    let mut dir = rustix::io::dup(folder)?;
+    for part in relative.parent().into_iter().flat_map(Path::iter) {
+        dir = rustix::fs::openat(&dir, part, FOLDER, Mode::empty())?;
     }
+    Ok((dir, name))
 }
 
-/// Makes the directories under `target` that the result at `relative` goes in, one at a time,
-/// so none of them is a link that would place the result somewhere else. On failure, names the
-/// directory.
-fn make_dirs(target: &Path, relative: &Path) -> Result<(), (PathBuf, io::Error)> {
-    let mut dir = target.to_owned();
-    for part in relative.parent().into_iter().flat_map(Path::components) {
-        dir.push(part);
-        if let Err(error) = make_dir(&dir) {
-            return Err((dir, error));
-        }
+/// Makes the directories under the open `folder`, which is `target`, that the result at
+/// `relative` goes in, one at a time, each in the one before it and none of them a link that
+/// would place the result somewhere else. Gives the last, open, and the result's name. On
+/// failure, names the directory.
+fn make_dirs<'a>(
+    folder: BorrowedFd<'_>,
+    target: &Path,
+    relative: &'a Path,
+) -> Result<(OwnedFd, &'a OsStr), (PathBuf, io::Error)> {
+    let name = relative
+        .file_name()
+        .ok_or_else(|| (target.join(relative), io::ErrorKind::InvalidInput.into()))?;
+    let mut dir = rustix::io::dup(folder).map_err(|error| (target.to_owned(), error.into()))?;
+    let mut shown = target.to_owned();
+    for part in relative.parent().into_iter().flat_map(Path::iter) {
+        shown.push(part);
+        dir = match make_dir_at(dir.as_fd(), part) {
+            Ok((next, _)) => next,
+            Err(error) => return Err((shown, error)),
+        };
     }
-    Ok(())
+    Ok((dir, name))
 }
 
 #[cfg(test)]
@@ -344,6 +402,76 @@ mod tests {
         };
         assert_eq!(failure.path, target.join("sub"));
         assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// The job's folder itself is moved away once the first file is placed, and a link to
+    /// another folder put at its name. What follows goes on into the job's folder, wherever it
+    /// went, and nothing lands where the link points.
+    #[test]
+    fn a_job_folder_swapped_for_a_link_mid_publish_passes_nothing_through_the_link() {
+        let base = scratch("linked-target");
+        let (work, sources) = job(&base, &[("a", b"1"), ("b", b"2"), ("c", b"3")]);
+        let elsewhere = base.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let target = base.join("out/release");
+        let moved = base.join("out/moved");
+        let results = [
+            ResultFile {
+                file: None,
+                path: sources[0].clone(),
+                relative: PathBuf::from("a"),
+            },
+            ResultFile {
+                file: None,
+                path: sources[1].clone(),
+                relative: PathBuf::from("b"),
+            },
+            ResultFile {
+                file: None,
+                path: sources[2].clone(),
+                relative: PathBuf::from("sub/c"),
+            },
+        ];
+        let swap = || {
+            if !moved.exists() && target.join("a").exists() {
+                fs::rename(&target, &moved).unwrap();
+                std::os::unix::fs::symlink(&elsewhere, &target).unwrap();
+            }
+            false
+        };
+        let outcome = publish_results(&work, &target, &results, true, &swap);
+        assert_eq!(
+            fs::read_dir(&elsewhere).unwrap().count(),
+            0,
+            "the link was followed: {outcome:?}"
+        );
+        assert_eq!(fs::read(moved.join("b")).unwrap(), b"2", "{outcome:?}");
+        assert_eq!(fs::read(moved.join("sub/c")).unwrap(), b"3", "{outcome:?}");
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A folder fusenet may write in and search but not list, such as a drop box, still takes
+    /// the job's folder: it is only passed through.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_parent_that_may_be_searched_but_not_listed_takes_the_job() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = scratch("search-only");
+        let (work, sources) = job(&base, &[("a", b"1")]);
+        let drop_box = base.join("out");
+        fs::create_dir_all(&drop_box).unwrap();
+        fs::set_permissions(&drop_box, fs::Permissions::from_mode(0o311)).unwrap();
+        let listed = fs::read_dir(&drop_box).is_ok();
+        let target = drop_box.join("release");
+        let outcome = publish(&work, &target, &sources, &|| false);
+        fs::set_permissions(&drop_box, fs::Permissions::from_mode(0o755)).unwrap();
+        if listed {
+            eprintln!("skipped: this user lists folders whatever their mode");
+        } else {
+            assert_eq!(outcome.unwrap(), [target.join("a")]);
+            assert_eq!(fs::read(target.join("a")).unwrap(), b"1");
+        }
         fs::remove_dir_all(&base).unwrap();
     }
 

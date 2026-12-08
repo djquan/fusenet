@@ -12,6 +12,7 @@ use super::surface::Surface;
 use super::{Actor, Files, JobChange, Timing, reconcile};
 use crate::domain::{NzoId, PauseState, Timestamp};
 use crate::live::Board;
+use crate::server_status::ServerStatus;
 use crate::settings::EngineSlot;
 use crate::store::{MetaKey, Removal, Removed, Store, StoreError};
 
@@ -142,6 +143,7 @@ struct Shared {
     commands: mpsc::Sender<Command>,
     wake: Arc<Notify>,
     board: Board,
+    status: ServerStatus,
     stopped: watch::Receiver<bool>,
 }
 
@@ -175,6 +177,7 @@ impl Dispatcher {
         }
         reconcile::lose_nzbs(&store).await?;
         let board = Board::new();
+        let status = ServerStatus::default();
         let wake = Arc::new(Notify::new());
         let (commands, inbox) = mpsc::channel(64);
         let (stopped_tx, stopped) = watch::channel(false);
@@ -187,12 +190,14 @@ impl Dispatcher {
             rules,
             timing,
             board: board.clone(),
+            status: status.clone(),
             wake: Arc::clone(&wake),
             commands: inbox,
             runs: Vec::new(),
             questions: super::Questions::default(),
             failed_probes: 0,
             probe_now: false,
+            servers_changed: false,
             deadline: None,
             woken: None,
             commands_open: true,
@@ -216,6 +221,7 @@ impl Dispatcher {
                 commands,
                 wake,
                 board,
+                status,
                 stopped,
             }),
         })
@@ -230,6 +236,12 @@ impl Dispatcher {
     /// The live snapshot: what the engine is doing now, and the holds.
     pub fn board(&self) -> &Board {
         &self.shared.board
+    }
+
+    /// What each news server's health is: the last probe of it, and what the engine said of it
+    /// while it ran a job.
+    pub fn server_status(&self) -> &ServerStatus {
+        &self.shared.status
     }
 
     pub(super) async fn ask<T>(

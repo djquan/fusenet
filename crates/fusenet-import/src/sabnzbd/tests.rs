@@ -31,7 +31,7 @@ fn reason<'a>(found: &'a [Found], kind: Kind, name: &str) -> &'a str {
     }
 }
 
-fn notes<'a>(found: &'a [Found], kind: Kind, name: &str) -> &'a [String] {
+fn notes<'a>(found: &'a [Found], kind: Kind, name: &str) -> &'a [Said] {
     &found
         .iter()
         .find(|item| item.kind == kind && item.name == name)

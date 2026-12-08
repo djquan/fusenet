@@ -37,6 +37,31 @@ pub const PASSWORD: &str = "correct horse battery staple";
 
 static COUNTER: AtomicU32 = AtomicU32::new(0);
 
+/// A loopback port that nothing listens on, for as long as this lives. A port a listener gave
+/// back could be given to the next socket in the test binary that binds `127.0.0.1:0`, a fake
+/// indexer or app say, and would answer. This one is the local end of a connection the test keeps
+/// open: a bind to it is refused (`EADDRINUSE`, with `SO_REUSEADDR` too), and so is a connection.
+pub struct ClosedPort {
+    pub port: u16,
+    _held: (std::net::TcpListener, std::net::TcpStream),
+}
+
+impl ClosedPort {
+    pub fn new() -> Self {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let held = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        Self {
+            port: held.local_addr().unwrap().port(),
+            _held: (listener, held),
+        }
+    }
+
+    /// `http://127.0.0.1:{port}`.
+    pub fn url(&self) -> String {
+        format!("http://127.0.0.1:{}", self.port)
+    }
+}
+
 pub struct Scratch {
     pub root: PathBuf,
 }

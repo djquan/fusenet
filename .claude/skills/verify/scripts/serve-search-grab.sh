@@ -241,8 +241,8 @@ all_synced
 b_goto "$WEB_URL/search?type=search&q=S01E03" > /dev/null
 b_wait "document.querySelectorAll('#search-notes li').length === 1" 30 > /dev/null
 b_goto "$WEB_URL/settings/indexers" > /dev/null
-expect "each indexer says what it was asked as a label over a number, and has Edit first of its buttons" \
-  test "$(b_eval "Array.from(document.querySelectorAll('#indexer-3 .indexer-stats dt')).map((e) => e.textContent).join('|') + '|' + document.querySelector('#indexer-3 .indexer-actions button').textContent")" = 'Searches, last 24 h|Grabs, last 24 h|Edit'
+expect "each indexer says what it was asked as a label over a number, and has Test, Edit and Turn off in that order" \
+  test "$(b_eval "Array.from(document.querySelectorAll('#indexer-3 .indexer-stats dt, #indexer-3 .indexer-actions > button, #indexer-3 .indexer-actions > details > summary .edit-word')).map((e) => e.textContent).join('|')")" = 'Searches, last 24 h|Grabs, last 24 h|Test|Edit|Turn off'
 expect "the Indexers page lists the three indexers in the order of the file" \
   test "$(b_eval "Array.from(document.querySelectorAll('#indexers li.indexer')).map((li) => li.id).join(' ')")" = 'indexer-3 indexer-4 indexer-5'
 expect "Fake and Dup are Working" \
@@ -265,7 +265,7 @@ indexer_list_shots() {
     b_viewport 1280 800 false > /dev/null
     b_goto "$WEB_URL/settings/indexers" > /dev/null
     if [ "$state" = open ]; then
-      b_click "#indexer-3 button[data-act=edit]" > /dev/null
+      b_click "#indexer-3 [data-act=edit]" > /dev/null
       b_click "#indexer-new > summary" > /dev/null
     fi
     for scheme in light dark; do
@@ -289,19 +289,19 @@ expect "the twelve screenshots of the Indexers list were written" \
 : > "$RUN/indexer-4.faults"
 all_synced
 b_click "#indexer-4 button[data-act=test]" > /dev/null
-expect "Test lifts the hold: Other is Working, and the row says what it offers" \
-  b_wait "document.querySelector('#indexer-4 [data-f=status]').textContent === 'Working' && document.querySelector('#indexer-4 [data-f=result]').textContent.includes('offers')" 30
+expect "Test lifts the hold: Other is Working, and the row says the test passed" \
+  b_wait "document.querySelector('#indexer-4 [data-f=status]').textContent === 'Working' && document.querySelector('#indexer-4 [data-f=result]').textContent === 'Test passed.'" 30
 
-# --- an indexer that answers with a server error is paused, in its own words
+# --- an indexer that answers with a server error is failing, in its own words
 echo '--error 500:900:Internal error, the database is down' > "$RUN/indexer-4.faults"
 all_synced
 b_goto "$WEB_URL/search?type=search&q=S01E04" > /dev/null
 b_wait "document.querySelectorAll('#search-notes li').length === 1" 30 > /dev/null
-expect "the note says Other is paused and gives what it said, not a request limit" \
-  test "$(b_eval "document.querySelector('#search-notes li[data-indexer=\"4\"]')?.firstChild.textContent.trim() ?? ''")" = 'Other is paused for 5 minutes. The indexer answered with an error: Internal error, the database is down.'
+expect "the note says Other is failing and gives what it said, not a request limit" \
+  test "$(b_eval "document.querySelector('#search-notes li[data-indexer=\"4\"]')?.firstChild.textContent.trim() ?? ''")" = 'Other is failing: The indexer answered with an error: Internal error, the database is down. fusenet tries again in 5 minutes.'
 b_goto "$WEB_URL/settings/indexers" > /dev/null
-expect "on Indexers, Other is Paused with the same words and when it is asked again" \
-  test "$(b_eval "document.querySelector('#indexer-4 [data-f=status]').textContent + '|' + document.querySelector('#indexer-4 [data-f=error]').textContent")" = 'Paused|The indexer answered with an error: Internal error, the database is down. fusenet asks it again in 5 minutes.'
+expect "on Indexers, Other is Failing with the same words and when it is asked again" \
+  test "$(b_eval "document.querySelector('#indexer-4 [data-f=status]').textContent + '|' + document.querySelector('#indexer-4 [data-f=error]').textContent")" = 'Failing|The indexer answered with an error: Internal error, the database is down. fusenet asks it again in 5 minutes.'
 expect "no page shows the HTTP library's text or an OS error" \
   test "$(b_eval "/error sending request|os error|tcp connect/.test(document.body.textContent)")" = false
 : > "$RUN/indexer-4.faults"

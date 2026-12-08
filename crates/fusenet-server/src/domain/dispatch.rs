@@ -96,6 +96,8 @@ pub struct World<'a> {
     pub running: &'a [(NzoId, Running)],
     /// When a higher priority takes the slot.
     pub preemption: Preemption,
+    /// The settings gave the engine other servers since the job that downloads was submitted.
+    pub servers_changed: bool,
 }
 
 /// What the dispatcher does about the head of the queue.
@@ -118,6 +120,9 @@ pub enum Suspend {
     Preempted,
     /// A `Force` job is waiting under the global pause.
     Forced,
+    /// The settings gave the engine other servers: the job is submitted again, with them, and
+    /// resumes what it fetched.
+    ServersChanged,
 }
 
 /// Why nothing is submitted.
@@ -238,6 +243,8 @@ pub fn downloading<'a>(world: &World<'a>) -> Option<(&'a JobRow, Option<Running>
 /// pass is suspended: past it a suspend throws away the slice hashes and the stage's work.
 ///
 /// - Its user paused it: suspended at once, with no timing rule.
+/// - The settings gave the engine other servers: suspended at once, so that the next submit takes
+///   them (D13 of the second UX sprint). `Engine::set_servers` reaches later submits only.
 /// - A `Force` job waits under the global pause: suspended at once, because the job is paused in
 ///   place and has nothing to lose by it.
 /// - A job of a strictly higher priority waits: suspended once the job has run for
@@ -258,6 +265,9 @@ fn suspending(
     };
     if active.paused {
         return Next::Suspend(Suspend::Paused);
+    }
+    if world.servers_changed {
+        return Next::Suspend(Suspend::ServersChanged);
     }
     let outranked = head.is_some_and(|head| head.priority > active.priority);
     if !outranked || held_for_servers {

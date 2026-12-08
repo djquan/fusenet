@@ -54,6 +54,14 @@ pub enum ConfigWriterError {
     Stopped,
 }
 
+impl ConfigWriterError {
+    /// Whether a reload refused a file that names a secret whose source gives nothing. Its
+    /// sentence says what to do, so a page shows it as it is.
+    pub fn is_not_reloaded(&self) -> bool {
+        matches!(self, Self::Write(WriteError::NotReloaded(_)))
+    }
+}
+
 type Job = Box<dyn FnOnce(&mut ConfigFile, &Live) + Send>;
 
 /// A handle to the writer. Cloning shares it; the thread ends when the last handle is dropped.
@@ -191,10 +199,12 @@ impl ConfigWriter {
     }
 
     /// Reads both files again. The way to take up a change someone made by hand, and to write
-    /// again after one.
+    /// again after one. A file in which a secret's variable is not set, or its file is missing or
+    /// empty, for a `[web]` key or an entry that is turned on, is refused
+    /// (`WriteError::NotReloaded`) unless that source gave nothing in the running settings too,
+    /// and the running settings stay.
     pub async fn reload(&self) -> Result<(), ConfigWriterError> {
-        self.run(|file| file.reload().map_err(WriteError::Read))
-            .await
+        self.run(ConfigFile::reload).await
     }
 
     /// What a changed file asks of the rest of the server.

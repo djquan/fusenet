@@ -1,7 +1,7 @@
 //! `GET /native/v1/events`: the Queue page's live stream, as server-sent events (HP18).
 //!
 //! A stream starts with the whole queue (or, for a page that has the list it would send, only the
-//! numbers), then sends each frame the hub makes, and only what changed in it. Six kinds of event:
+//! numbers), then sends each frame the hub makes, and only what changed in it. Seven kinds of event:
 //!
 //! | `event:` | `data:` | The page does |
 //! | --- | --- | --- |
@@ -10,9 +10,10 @@
 //! | `place` | JSON: `[[id, after], ...]`, rows that changed place, each after the row `after` (`null`: first) | `app.js` moves each row, in order |
 //! | `controls` | the pause button and the notices, to replace `#queue-controls` | htmx swaps it in |
 //! | `numbers` | JSON: the speed, the time and sizes left, the free space, and the rows whose numbers moved | `app.js` writes each with `textContent` |
+//! | `notice` | JSON: `{"kind": "error", "text": ...}`, a link that could not be fetched | `app.js` shows the notice |
 //! | `history` | text: the number of times history has changed | the History page fetches its list again |
 //!
-//! The first five are the Queue page's. A stream of the History page (`?page=history&seen=N`, the
+//! All but the last are the Queue page's. A stream of the History page (`?page=history&seen=N`, the
 //! counter its list was read at) is sent `history` events and nothing else: one at once when `N`
 //! is not the counter now (or there is none), and one each time the counter moves.
 //!
@@ -152,6 +153,10 @@ fn messages(frame: &Frame, last: u64, base: &str) -> VecDeque<Bytes> {
             &view::controls(base, &frame.state.controls, true),
         ));
         out.push_back(numbers_event(&frame.header_numbers()));
+    }
+    for text in &frame.failed_links {
+        let notice = serde_json::json!({"kind": "error", "text": text});
+        out.push_back(event("notice", &notice.to_string()));
     }
     out
 }

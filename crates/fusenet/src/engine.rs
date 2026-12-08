@@ -3,6 +3,7 @@
 use std::collections::HashSet;
 use std::fs;
 use std::io;
+use std::os::fd::AsFd;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
@@ -16,6 +17,7 @@ use crate::config::{ByteRate, Config, ConfigError, ServerConfig, validate_server
 use crate::connection::failure_from;
 use crate::error::{DiscardError, SubmitError};
 use crate::events::{JobEvent, JobWarning, Progress, ServerFailure};
+use crate::fsutil::{FOLDER, is_empty};
 use crate::gate::DownloadGate;
 use crate::ids::{JobId, ServerId};
 use crate::job::{JobControl, JobHandle, Suspension};
@@ -755,7 +757,9 @@ async fn blocking<T: Send + 'static>(
 }
 
 /// `OutputExists` for anything there but an empty directory: a file, a link (to a directory
-/// too, whose target the job's files would land in), or a directory with something in it.
+/// too, whose target the job's files would land in), or a directory with something in it. The
+/// directory is listed through a descriptor opened without following a link, so one swapped for
+/// a link after it was looked at is not listed in its place.
 fn refuse_occupied(target: &Path) -> Result<(), SubmitError> {
     let failed = |source| SubmitError::Io {
         path: target.to_owned(),
@@ -765,7 +769,13 @@ fn refuse_occupied(target: &Path) -> Result<(), SubmitError> {
         Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
         Err(source) => return Err(failed(source)),
         Ok(meta) if !meta.is_dir() => true,
-        Ok(_) => fs::read_dir(target).map_err(failed)?.next().is_some(),
+        Ok(_) => match rustix::fs::open(target, FOLDER, rustix::fs::Mode::empty()) {
+            Ok(folder) => !is_empty(folder.as_fd()).map_err(failed)?,
+            Err(rustix::io::Errno::LOOP | rustix::io::Errno::MLINK | rustix::io::Errno::NOTDIR) => {
+                true
+            }
+            Err(error) => return Err(failed(error.into())),
+        },
     };
     if occupied {
         return Err(SubmitError::OutputExists {

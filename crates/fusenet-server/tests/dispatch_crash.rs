@@ -82,6 +82,7 @@ fn renames(folder: &Path) -> PostInput {
                 to: folder.join("second.bin"),
             },
         ],
+        earlier: None,
     }
 }
 

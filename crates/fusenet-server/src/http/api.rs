@@ -397,9 +397,10 @@ async fn retry_all(call: &Call<'_>) -> SabAnswer {
     }
 }
 
-/// `retry`: the failed job becomes a new job and the answer is its id. A job that is not a
-/// failure, is gone, or has lost its NZB is `item does not exist`, as SABnzbd says of one it
-/// cannot repair. An NZB sent to replace the job's own is not built.
+/// `retry`: the failed job becomes a new job, or runs its failed script again, and the answer is
+/// the id of the job that runs. A job that is not a failure, is gone, or has lost its NZB is
+/// `item does not exist`, as SABnzbd says of one it cannot repair. An NZB sent to replace the
+/// job's own is not built.
 async fn retry(call: &Call<'_>, id: &str, password: Option<&str>) -> SabAnswer {
     let uploaded = call
         .files
@@ -413,7 +414,7 @@ async fn retry(call: &Call<'_>, id: &str, password: Option<&str>) -> SabAnswer {
     };
     let retrier = retrier(call);
     match retrier.retry(&id, password).await {
-        Ok(new) => sab::retry::retried(&new),
+        Ok(retried) => sab::retry::retried(retried.id()),
         Err(RetryError::NothingToRetry(_)) => SabAnswer::error(SabError::NoItem),
         Err(error @ (RetryError::NoEngine(_) | RetryError::Discard { .. })) => {
             tracing::warn!(%error, "a job could not be retried");

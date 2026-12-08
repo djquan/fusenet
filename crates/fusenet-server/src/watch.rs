@@ -34,19 +34,21 @@
 //! is for.
 
 use std::collections::HashMap;
-use std::os::unix::fs::MetadataExt;
+use std::os::fd::OwnedFd;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
-use crate::add::local::Named;
 use crate::add::name::without_nzb_extension;
 use crate::add::{AddError, Adder};
+use rustix::fs::{AtFlags, FileType, Mode};
+use rustix::io::Errno;
 use tokio::sync::Notify;
 
 use crate::domain::Timestamp;
 use crate::settings::Live;
 use crate::store::{Store, StoreError};
+use crate::unfollowed::{NAMED_PASSAGE, PASSAGE, only_owners_replace};
 
 /// How often the folder is read: the plan's 5 s.
 pub const POLL: Duration = Duration::from_secs(5);
@@ -231,63 +233,53 @@ pub fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
     unreachable!("a u32 of names were taken")
 }
 
-/// Moves `path` into `dir/added/`, which it makes, under a name nothing has there. The move goes
-/// through the [`Named`] of `added/`, so where that is a descriptor, a link put in its place after
-/// it was opened is not followed.
+/// Moves `path`, a file of the watched folder `dir`, into `dir/added/`, which it makes, under a
+/// name nothing has there. The file is moved from the watched folder's descriptor into the
+/// descriptor of the folder [`open_added`] opened, so nothing renamed or swapped at either name
+/// meanwhile changes where it goes.
 fn shelve(dir: &Path, path: &Path, name: &str) -> std::io::Result<PathBuf> {
-    let added = dir.join(ADDED);
-    match std::fs::create_dir(&added) {
-        Ok(()) => {}
-        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-        Err(error) => return Err(error),
+    let file = path.file_name().ok_or_else(|| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, "the file has no name")
+    })?;
+    let watched = rustix::fs::open(dir, NAMED_PASSAGE, Mode::empty())?;
+    match rustix::fs::mkdirat(&watched, ADDED, Mode::from_raw_mode(0o777)) {
+        Ok(()) | Err(Errno::EXIST) => {}
+        Err(error) => return Err(error.into()),
     }
-    let folder = open_added(dir, &added)?;
-    let inside = folder.path();
+    let added = open_added(&watched)?;
     let free = free_name(name, |candidate| {
-        inside.join(candidate).symlink_metadata().is_ok()
+        rustix::fs::statat(&added, candidate, AtFlags::SYMLINK_NOFOLLOW).is_ok()
     });
-    std::fs::rename(path, inside.join(&free))?;
-    Ok(added.join(free))
+    rustix::fs::renameat(&watched, file, &added, free.as_str())?;
+    Ok(dir.join(ADDED).join(free))
 }
 
-/// `added/` of the watched folder `dir`, a folder, or the folder a link there names when
-/// [`may_follow`] says the link's owner may choose it and no one else may replace it. The owner is
-/// the link's own, read from what was opened, not from what it names. The link is opened again to
-/// follow it, so a link swapped in between would be followed; the rule on the folder's mode leaves
-/// that to its owner and root.
-fn open_added(dir: &Path, added: &Path) -> std::io::Result<Named> {
-    let entry = Named::open(added)?;
-    let found = entry.metadata()?;
-    let folder = if found.file_type().is_symlink() {
-        let watched = std::fs::metadata(dir)?;
-        if !may_follow(found.uid(), watched.uid(), watched.mode()) {
-            return Err(std::io::Error::new(
-                std::io::ErrorKind::PermissionDenied,
-                "it is a link that someone other than the watched folder's owner made or may replace",
-            ));
-        }
-        Named::open_followed(added)?
-    } else {
-        entry
-    };
-    if !folder.metadata()?.is_dir() {
+/// `added/` of the watched folder `watched`: a folder, or the folder a link there names when
+/// [`only_owners_replace`] says the link is the watched folder's owner's or root's and no one else
+/// may replace an entry of the folder. Only they could then swap the link between that look and
+/// the open that follows it, and they could do worse. The link's text is resolved, following
+/// links, when the folder is opened.
+fn open_added(watched: &OwnedFd) -> std::io::Result<OwnedFd> {
+    let entry = rustix::fs::statat(watched, ADDED, AtFlags::SYMLINK_NOFOLLOW)?;
+    if FileType::from_raw_mode(entry.st_mode) != FileType::Symlink {
+        return rustix::fs::openat(watched, ADDED, PASSAGE, Mode::empty()).map_err(not_a_folder);
+    }
+    if !only_owners_replace(entry.st_uid, &rustix::fs::fstat(watched)?) {
         return Err(std::io::Error::new(
-            std::io::ErrorKind::NotADirectory,
-            "it is not a folder",
+            std::io::ErrorKind::PermissionDenied,
+            "it is a link that someone other than the watched folder's owner made or may replace",
         ));
     }
-    Ok(folder)
+    rustix::fs::openat(watched, ADDED, NAMED_PASSAGE, Mode::empty()).map_err(not_a_folder)
 }
 
-/// Whether a link at `added/` is followed, by the owner of the link, and the owner and mode of the
-/// watched folder: when the link is the folder owner's or root's, and no one else may rename in
-/// the folder (no write bit for group or others, or the sticky bit). Whoever owns the watched
-/// folder could do worse than link `added/` elsewhere, and so could root. Another user who may
-/// write the folder would be choosing where the watched NZBs go, by a link of their own or by one
-/// swapped in for the owner's.
-fn may_follow(link_owner: u32, folder_owner: u32, folder_mode: u32) -> bool {
-    let only_owners_rename = folder_mode & 0o022 == 0 || folder_mode & 0o1000 != 0;
-    (link_owner == folder_owner || link_owner == 0) && only_owners_rename
+fn not_a_folder(error: Errno) -> std::io::Error {
+    match error {
+        Errno::NOTDIR | Errno::LOOP | Errno::MLINK => {
+            std::io::Error::new(std::io::ErrorKind::NotADirectory, "it is not a folder")
+        }
+        other => other.into(),
+    }
 }
 
 /// How often the process polls: the plan's 5 s, and 200 ms in a build with `crash-points` that
@@ -579,42 +571,6 @@ fn shown(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    /// The side a test that runs as one user cannot make: a link at `added/` that another user
-    /// planted, or could swap in, in a folder they may write.
-    #[test]
-    fn a_link_at_added_is_followed_only_when_the_watched_folders_owner_or_root_made_it() {
-        assert!(may_follow(1000, 1000, 0o755));
-        assert!(may_follow(99, 99, 0o700));
-        assert!(may_follow(0, 99, 0o755), "root's link");
-        assert!(may_follow(0, 0, 0o755));
-        assert!(!may_follow(1001, 1000, 0o755), "another user's link");
-        assert!(
-            !may_follow(1000, 0, 0o755),
-            "a user's link in root's folder"
-        );
-        assert!(!may_follow(99, 1000, 0o700));
-        assert!(
-            !may_follow(1001, 1000, 0o1777),
-            "the sticky bit does not make it the owner's"
-        );
-    }
-
-    /// Where group or others may write and the sticky bit is not set, anyone who may write can
-    /// rename the owner's link away and put their own in its place.
-    #[test]
-    fn a_link_at_added_is_followed_only_when_no_one_else_may_replace_it() {
-        for mode in [
-            0o700, 0o755, 0o750, 0o705, 0o555, 0o1777, 0o1775, 0o1757, 0o41777,
-        ] {
-            assert!(may_follow(1000, 1000, mode), "{mode:o}");
-            assert!(may_follow(0, 1000, mode), "root's link, {mode:o}");
-        }
-        for mode in [0o775, 0o757, 0o777, 0o720, 0o702, 0o2775, 0o4777, 0o40777] {
-            assert!(!may_follow(1000, 1000, mode), "{mode:o}");
-            assert!(!may_follow(0, 1000, mode), "root's link, {mode:o}");
-        }
-    }
 
     /// A tracker looked at every `WINDOW`, as the poll looks at it: what the old rule called two
     /// polls in a row.

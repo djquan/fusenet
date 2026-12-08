@@ -214,8 +214,9 @@ pub fn disposition_filename(value: &str) -> Option<String> {
 }
 
 /// `url` as the queue and history may show it: the password of a user name taken out, and the
-/// value of each key-bearing query parameter blanked (HP21). Text that is no URL passes through
-/// the same two rules, so the copy never holds more than the original.
+/// value of each key-bearing parameter blanked (HP21), after a `?` or an `&`: a newznab-classic
+/// link carries its key in its path, as `/getnzb/abc.nzb&i=42&r=KEY`. Text that is no URL passes
+/// through the same two rules, so the copy never holds more than the original.
 pub fn blank_url_keys(url: &str) -> String {
     let (head, fragment) = match url.split_once('#') {
         Some((head, fragment)) => (head, Some(fragment)),
@@ -225,23 +226,28 @@ pub fn blank_url_keys(url: &str) -> String {
         Some((location, query)) => (location, Some(query)),
         None => (head, None),
     };
-    let mut shown = blank_userinfo(location);
+    let mut shown = blank_pairs(&blank_userinfo(location));
     if let Some(query) = query {
         shown.push('?');
-        let pairs: Vec<String> = query
-            .split('&')
-            .map(|pair| match pair.split_once('=') {
-                Some((key, _)) if is_key_parameter(key) => format!("{key}="),
-                _ => pair.to_owned(),
-            })
-            .collect();
-        shown.push_str(&pairs.join("&"));
+        shown.push_str(&blank_pairs(query));
     }
     if let Some(fragment) = fragment {
         shown.push('#');
         shown.push_str(fragment);
     }
     shown
+}
+
+/// `text` with the value of each `&`-separated key-bearing pair blanked.
+fn blank_pairs(text: &str) -> String {
+    let pairs: Vec<String> = text
+        .split('&')
+        .map(|pair| match pair.split_once('=') {
+            Some((key, _)) if is_key_parameter(key) => format!("{key}="),
+            _ => pair.to_owned(),
+        })
+        .collect();
+    pairs.join("&")
 }
 
 fn is_key_parameter(key: &str) -> bool {

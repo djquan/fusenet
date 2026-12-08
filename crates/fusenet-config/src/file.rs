@@ -9,7 +9,7 @@ use fusenet::{Config, Credentials, ServerConfig, TlsMode, TlsRoots};
 use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::env::Env;
-use crate::error::{ConfigError, FileKind, WriteError};
+use crate::error::{ConfigError, FileKind, Unresolved, WriteError};
 use crate::raw::parse_secrets;
 use crate::secret::{Secret, SecretSource, WebSecret, check_password_hash, generate_key};
 use crate::settings::{Settings, WebTls};
@@ -65,6 +65,9 @@ pub struct ConfigFile {
     secrets_path: PathBuf,
     secrets_disk: Option<Disk>,
     secrets: BTreeMap<WebSecret, Secret>,
+    /// The secret sources that gave nothing when the files were last read or written: what the
+    /// running settings never had, so a reload may keep lacking them.
+    gave_nothing: Vec<Unresolved>,
     warnings: Vec<String>,
 }
 
@@ -106,9 +109,11 @@ impl ConfigFile {
             secrets_path,
             secrets_disk,
             secrets,
+            gave_nothing: Vec::new(),
             warnings: Vec::new(),
         };
         file.warnings = file.warn_about_modes();
+        file.note_unresolved();
         Ok(file)
     }
 
@@ -122,11 +127,89 @@ impl ConfigFile {
         Self::open(path, env).map_err(WriteError::Read)
     }
 
-    /// Reads both files again. Until it succeeds the old state stays, and writes stay refused if
-    /// the file changed.
-    pub fn reload(&mut self) -> Result<(), ConfigError> {
-        *self = Self::open(self.path.clone(), self.env.clone())?;
+    /// Reads both files again, and takes them unless a secret source gives nothing in them, for a
+    /// `[web]` key or an entry that is turned on: a reload never trades a key that opens the API
+    /// for none. A source that gave nothing in the running settings too, or one of a turned-off
+    /// server or indexer, does not stop it. Until it succeeds the old state stays, and writes stay
+    /// refused if the file changed.
+    pub fn reload(&mut self) -> Result<(), WriteError> {
+        let next = Self::open(self.path.clone(), self.env.clone()).map_err(WriteError::Read)?;
+        let lost = next
+            .unresolved()
+            .map_err(WriteError::Read)?
+            .into_iter()
+            .find(|(missing, on)| *on && !self.gave_nothing.contains(missing));
+        if let Some((missing, _)) = lost {
+            return Err(WriteError::NotReloaded(missing));
+        }
+        *self = next;
         Ok(())
+    }
+
+    /// Remembers which sources give nothing now. When one cannot be read none is remembered, so a
+    /// reload asks about each again.
+    fn note_unresolved(&mut self) {
+        self.gave_nothing = self
+            .unresolved()
+            .map(|all| all.into_iter().map(|(missing, _)| missing).collect())
+            .unwrap_or_default();
+    }
+
+    /// Each `_env` or `_file` source that gives nothing where nothing else gives the secret, and
+    /// whether its entry is turned on: a `[web]` key that `secrets.toml` does not hold either, or
+    /// the secret of a server, an indexer or an app.
+    fn unresolved(&self) -> Result<Vec<(Unresolved, bool)>, ConfigError> {
+        let mut found = Vec::new();
+        for which in WebSecret::ALL {
+            if self.web_secret(which)?.is_none()
+                && let Some(missing) = self.settings.web.secret(which).and_then(|s| self.named(s))
+            {
+                found.push((missing, true));
+            }
+        }
+        let settings = &self.settings;
+        let named = settings
+            .servers
+            .iter()
+            .map(|s| ("[[server]]", "password", &s.password, s.enabled))
+            .chain(
+                settings
+                    .indexers
+                    .iter()
+                    .map(|i| ("[[indexer]]", "api_key", &i.api_key, i.enabled)),
+            )
+            .chain(
+                settings
+                    .apps
+                    .iter()
+                    .map(|a| ("[[app]]", "api_key", &a.api_key, true)),
+            );
+        for (at, key, source, on) in named {
+            let Some(source) = source else { continue };
+            let gives = match source {
+                SecretSource::Inline(_) => true,
+                SecretSource::Env(name) => self.env.var(name).is_some(),
+                SecretSource::File(file) => self
+                    .read_secret_file(key, file)
+                    .map_err(|reason| self.invalid(at, reason))?
+                    .is_some(),
+            };
+            if !gives && let Some(missing) = self.named(source) {
+                found.push((missing, on));
+            }
+        }
+        Ok(found)
+    }
+
+    /// The variable or the file `source` names.
+    fn named(&self, source: &SecretSource) -> Option<Unresolved> {
+        match source {
+            SecretSource::Inline(_) => None,
+            SecretSource::Env(name) => Some(Unresolved::Env(name.clone())),
+            SecretSource::File(file) => Some(Unresolved::File(
+                self.path_in_file(file).unwrap_or_else(|_| file.clone()),
+            )),
+        }
     }
 
     /// Whether `config.toml` is still what was read. It refuses with [`WriteError::Changed`] when
@@ -351,6 +434,7 @@ impl ConfigFile {
         let stamp = write::replace(&self.path, text.as_bytes(), Some(&self.config.stamp))?;
         self.config = Disk { text, stamp };
         self.settings = settings;
+        self.note_unresolved();
         Ok(())
     }
 
@@ -480,6 +564,7 @@ impl ConfigFile {
         )?;
         self.secrets_disk = Some(Disk { text, stamp });
         self.secrets = secrets;
+        self.note_unresolved();
         Ok(())
     }
 
@@ -569,12 +654,21 @@ fn in_config_dir(env: &Env, config: &Path, path: &Path) -> Result<PathBuf, Strin
 }
 
 /// Sets `[table] key = "text"` in `document`, making the table if it is missing and keeping
-/// whatever else is in it.
+/// whatever else is in it. A value it replaces keeps the comment above its key and beside it.
 fn set_in_table(document: &mut DocumentMut, table: &str, key: &str, text: &str) {
     let entry = document
         .entry(table)
         .or_insert_with(|| Item::Table(Table::new()));
     if let Some(table) = entry.as_table_like_mut() {
-        table.insert(key, value(text));
+        match table.get_mut(key) {
+            Some(Item::Value(old)) => {
+                let decor = old.decor().clone();
+                *old = text.into();
+                *old.decor_mut() = decor;
+            }
+            _ => {
+                table.insert(key, value(text));
+            }
+        }
     }
 }

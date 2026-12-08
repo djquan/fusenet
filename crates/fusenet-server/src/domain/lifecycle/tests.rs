@@ -204,6 +204,22 @@ fn every_move() -> Vec<Case> {
             run: JobRow::archive,
             from: JobRow::is_finished,
         },
+        Case {
+            name: "run_script_again",
+            run: JobRow::run_script_again,
+            from: |row| {
+                row.script.is_some()
+                    && matches!(
+                        &row.phase,
+                        Phase::Finished(Outcome::Failed {
+                            nzb: Some(_),
+                            kind: FailKind::Script,
+                            storage: Some(Storage::Published(_)),
+                            ..
+                        })
+                    )
+            },
+        },
     ]
 }
 
@@ -729,4 +745,63 @@ fn a_running_job_completes_or_fails_and_a_retry_keeps_its_script() {
     let again = broke.retried(nzo(9), at(50)).unwrap();
     assert_eq!(again.script, ScriptName::new("post.sh"));
     assert_eq!(again.kind(), PhaseKind::Waiting);
+}
+
+#[test]
+fn a_job_its_script_failed_goes_back_to_its_server_step_with_its_id_nzb_and_target() {
+    let (_, row) = legal()
+        .into_iter()
+        .find(|(what, _)| *what == "a job whose script failed it in its published folder")
+        .unwrap();
+    assert_eq!(
+        row.script_folder(),
+        Some(std::path::Path::new("/data/complete/tv/Some.Show.S01E01"))
+    );
+    let Phase::Finished(Outcome::Failed {
+        report: Some(report),
+        ..
+    }) = &row.phase
+    else {
+        panic!("the failed row has no report: {row:?}");
+    };
+    let mut again = row.clone();
+    again.run_script_again().unwrap();
+    assert_eq!(
+        again,
+        JobRow {
+            archived: false,
+            phase: Phase::Queued {
+                nzb: fetched(),
+                state: QueueState::Active {
+                    post: Some(PostStep::Moving(PostInput::script_again(Some(report)))),
+                },
+            },
+            ..row.clone()
+        },
+        "the same id, the same NZB and target, out of the archive, nothing to rename, and what \
+         history had of the download"
+    );
+    assert!(again.in_history() && again.script.is_some());
+    assert!(
+        PostInput::script_again(None).is_script_again()
+            && PostInput::script_again(Some(report)).is_script_again()
+            && !post_input().is_script_again()
+    );
+    assert!(
+        again.run_script_again().is_err(),
+        "a job whose script runs again is not run again a second time"
+    );
+
+    let mut gone = row.clone();
+    gone.script = None;
+    assert_eq!(gone.script_folder(), None, "no script to run");
+    assert!(gone.run_script_again().is_err());
+    let in_work = failed(30, FailKind::Script);
+    assert_eq!(
+        in_work.script_folder(),
+        None,
+        "a script failure with no published folder has nothing to run again on"
+    );
+    let other = failed(31, FailKind::Incomplete);
+    assert_eq!(other.script_folder(), None);
 }

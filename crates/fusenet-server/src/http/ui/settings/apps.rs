@@ -21,9 +21,9 @@ use axum::http::{Response, StatusCode};
 use fusenet_config::toml_edit::{DocumentMut, Table, Value};
 use fusenet_config::{App, AppKind, HttpUrl, MASK, SecretSource, SyncMode, WriteError};
 
-use super::form::{Errors, Field, NO_ERRORS, Rejected, Saved, Stamp, settle};
+use super::form::{Errors, Field, NO_ERRORS, Rejected, Saved, Stamp, secret_note, settle};
 use super::{Done, Frame, Who, done_at};
-use crate::apps::{Outcome, Report, Runs, Task};
+use crate::apps::{Effect, Outcome, Report, Runs, Task, missing_category};
 use crate::config_edit::{put, tables};
 use crate::domain::CategoryName;
 use crate::domain::Timestamp;
@@ -358,6 +358,8 @@ fn refuse_source(source: Option<&SecretSource>, change: &KeyChange) -> Result<()
 pub struct Step {
     pub subject: String,
     pub text: String,
+    /// What the app said, when `text` puts it in fusenet's words. Empty otherwise.
+    pub raw: String,
     pub bad: bool,
 }
 
@@ -513,6 +515,30 @@ fn blank_standing(chip: &'static str, label: &str, say: Option<&str>) -> Standin
     }
 }
 
+/// What the app said when it refused, in fusenet's words when fusenet knows the refusal: Sonarr,
+/// Radarr and Lidarr refuse a download client whose category (`TvCategory`, `MovieCategory`,
+/// `MusicCategory`) fusenet does not have.
+fn told(effect: &Effect, app: &App) -> (String, String) {
+    let Effect::Failed(said) = effect else {
+        return (effect.describe(), String::new());
+    };
+    let missing = said.split("; ").any(|part| {
+        part.split_once(": ").is_some_and(|(field, message)| {
+            field.ends_with("Category") && message == "Category does not exist"
+        })
+    });
+    if missing {
+        let text = format!(
+            "{}'s download client asks for the category {}, which fusenet does not have. Add it in Categories.",
+            facts(app.kind).app_name,
+            app.category
+        );
+        (text, said.clone())
+    } else {
+        (effect.describe(), String::new())
+    }
+}
+
 fn standing(app: Option<&App>, runs: Option<&Runs>) -> Standing {
     let Some(app) = app else {
         return blank_standing("off", "", None);
@@ -572,10 +598,14 @@ fn standing(app: Option<&App>, runs: Option<&Runs>) -> Standing {
             .lines
             .iter()
             .filter(|line| prefix.is_empty() || line.effect.is_failure())
-            .map(|line| Step {
-                subject: format!("{prefix}{}", line.subject),
-                text: line.effect.describe(),
-                bad: line.effect.is_failure(),
+            .map(|line| {
+                let (text, raw) = told(&line.effect, app);
+                Step {
+                    subject: format!("{prefix}{}", line.subject),
+                    text,
+                    raw,
+                    bad: line.effect.is_failure(),
+                }
             })
             .collect()
     };
@@ -619,19 +649,6 @@ pub struct Card {
     pub forget: String,
     pub standing: Standing,
     pub can_forget: bool,
-}
-
-fn key_note(app: &App) -> Option<String> {
-    match &app.api_key {
-        Some(SecretSource::Env(variable)) => Some(format!(
-            "The key comes from the environment variable {variable}. Change it there."
-        )),
-        Some(SecretSource::File(path)) => Some(format!(
-            "The key comes from the file {}. Change it there.",
-            path.display()
-        )),
-        _ => None,
-    }
 }
 
 /// Where an app reaches fusenet, as far as the address this browser used says: that address
@@ -687,7 +704,13 @@ fn card(
             .unwrap_or(""),
     );
     if values.api_key.is_none() {
-        key = key.disabled(&app.and_then(key_note).unwrap_or_default());
+        let note = app.and_then(|app| {
+            secret_note(
+                app.api_key.as_ref(),
+                visit.snap.app_keys.contains_key(&app.name),
+            )
+        });
+        key = key.disabled(&note.unwrap_or_default());
     }
     let by_kind = |text: &dyn Fn(AppKind) -> String| -> Vec<(&'static str, String)> {
         AppKind::ALL
@@ -699,7 +722,9 @@ fn card(
     if app.is_none() {
         fields.push(Field::select(&prefix, "kind", "App", &values.kind, &KINDS));
         fields.push(
-            Field::text(&prefix, "name", "Name", &values.name).hint("Empty: the kind of app."),
+            Field::text(&prefix, "name", "Name", &values.name).by_kind(by_kind(&|kind| {
+                format!("Empty: {}.", facts_of(kind).app_name)
+            })),
         );
     }
     fields.push(Field::text(
@@ -737,10 +762,25 @@ fn card(
     fields.push(category);
     fields.push(Field::check(&prefix, "sync", "Keep in step", values.sync));
     let fields = fields.into_iter().map(|f| f.with_error(errors)).collect();
-    let standing = standing(app, runs);
+    let mut standing = standing(app, runs);
+    if let Some(why) = app.and_then(|app| missing_category(app, &visit.snap.settings.categories)) {
+        standing.chip = "bad";
+        "Needs attention".clone_into(&mut standing.label);
+        standing.says.insert(
+            0,
+            Say {
+                kind: "category",
+                bad: true,
+                lead: why,
+                at: None,
+                text: String::new(),
+                then: None,
+            },
+        );
+    }
     let title = match app {
         Some(app) => app.name.clone(),
-        None => "Connect an app".to_owned(),
+        None => "Connect app".to_owned(),
     };
     Card {
         anchor,
@@ -1098,6 +1138,7 @@ mod tests {
     use fusenet_config::Settings;
 
     use super::*;
+    use crate::apps::Line;
 
     fn values() -> Values {
         Values {
@@ -1274,6 +1315,24 @@ mod tests {
             "[[app]]\nname = \"tv\"\nkind = \"sonarr\"\nurl = \"http://s:1\"\napi_key = \"k\"\nfusenet_url = \"http://f:1\"\ncategory = \"tv\"\n",
         );
         apps_of(&doc).remove(0)
+    }
+
+    #[test]
+    fn a_test_refused_for_a_missing_category_says_so_in_fusenets_words_and_keeps_the_apps_below() {
+        let mut runs = Runs::first(report(Task::Sync, 100, Outcome::Done));
+        let mut test = report(Task::Test, 150, Outcome::Done);
+        test.lines.push(Line {
+            subject: "Download client fusenet".into(),
+            effect: Effect::Failed("TvCategory: Category does not exist".into()),
+        });
+        runs.record(test);
+        let stood = standing(Some(&app()), Some(&runs));
+        let step = stood.steps.iter().find(|step| step.bad).unwrap();
+        assert_eq!(
+            step.text,
+            "Sonarr's download client asks for the category tv, which fusenet does not have. Add it in Categories."
+        );
+        assert_eq!(step.raw, "TvCategory: Category does not exist");
     }
 
     #[test]

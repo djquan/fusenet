@@ -31,7 +31,7 @@ pub async fn login(mut ctx: Ctx) -> Response<Body> {
         }
         let notice = if ctx.request.params.has("bye") {
             Some("You are logged out.")
-        } else if next.is_some() {
+        } else if next.is_some() && ctx.carries_a_session_cookie() {
             Some("Your login ended. Log in again to continue.")
         } else {
             None
@@ -81,7 +81,9 @@ pub async fn login(mut ctx: Ctx) -> Response<Body> {
                 &Chrome::bare(&ctx),
                 &action,
                 LoginNote {
-                    message: Some("That is not the password."),
+                    message: Some(
+                        "That is not the password. If you forgot it, run fusenet auth set-password on the server.",
+                    ),
                     next: next.as_deref(),
                     ..LoginNote::default()
                 },

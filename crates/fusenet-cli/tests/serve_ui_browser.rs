@@ -51,7 +51,7 @@ const QUEUE_DOM: &str = "JSON.stringify({
   svgs: document.querySelectorAll('svg').length,
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload')).length,
-  foreign: Array.from(document.querySelectorAll('#queue *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'PROGRESS', 'B', 'DETAILS', 'SUMMARY', 'BUTTON', 'P', 'INPUT'].includes(t)),
+  foreign: Array.from(document.querySelectorAll('#queue *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'PROGRESS', 'B', 'DETAILS', 'SUMMARY', 'BUTTON', 'P', 'INPUT', 'WBR'].includes(t)),
   xss: window.__xss ?? null,
 })";
 
@@ -397,11 +397,11 @@ async fn the_login_form_signs_in_and_log_out_everywhere_ends_this_browsers_sessi
     );
     browser.assert_clean("after the login").await;
 
-    // The account menu logs this browser out and nothing else. Log out everywhere is on Security.
-    browser.click(".account summary").await;
+    // The rail's one Log out button logs this browser out and nothing else. Log out everywhere is
+    // on Security.
     assert_eq!(
         browser
-            .eval("document.querySelectorAll('.account-menu form').length")
+            .eval("document.querySelectorAll('.rail form[action$=\"/logout\"]').length")
             .await,
         1
     );
@@ -1196,7 +1196,7 @@ async fn the_buttons_of_the_page_act_with_the_token_htmx_sends() {
         .await;
     browser
         .wait_for(
-            "document.getElementById('notice-text').textContent.startsWith('Link added')",
+            "document.getElementById('notice-text').textContent.startsWith('Fetching the NZB from ')",
             10,
         )
         .await;
@@ -1526,7 +1526,7 @@ async fn files_chosen_in_the_picker_or_dropped_on_the_page_are_added_and_each_an
         .await;
     browser
         .wait_for(
-            "document.getElementById('notice-text').textContent.startsWith('Link added')",
+            "document.getElementById('notice-text').textContent.startsWith('Fetching the NZB from ')",
             10,
         )
         .await;
@@ -1556,7 +1556,7 @@ const SEARCH_DOM: &str = "JSON.stringify({
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload') || e.hasAttribute('onmouseover')).length,
   jslinks: Array.from(document.querySelectorAll('a')).filter((a) => a.href.toLowerCase().startsWith('javascript:')).length,
-  foreign: Array.from(document.querySelectorAll('#results *')).map((e) => e.tagName).filter((t) => !['DIV', 'SPAN', 'B', 'A', 'BUTTON', 'P', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'DETAILS', 'SUMMARY'].includes(t)),
+  foreign: Array.from(document.querySelectorAll('#results *')).map((e) => e.tagName).filter((t) => !['DIV', 'SPAN', 'B', 'A', 'BUTTON', 'P', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'DETAILS', 'SUMMARY', 'WBR'].includes(t)),
   xss: window.__xss ?? null,
 })";
 
@@ -1866,7 +1866,7 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
 
     // A bad edit says what is wrong on the field and keeps the form as it was typed.
     wait_ready(&browser, "#indexer-3 form.indexer-edit").await;
-    browser.click("#indexer-3 button[data-act=edit]").await;
+    browser.click("#indexer-3 summary[data-act=edit]").await;
     browser
         .eval("(() => { const f = document.querySelector('#indexer-3 form.indexer-edit'); f.querySelector('[name=priority]').value = '0'; f.requestSubmit(); return true; })()")
         .await;
@@ -1899,7 +1899,7 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
     assert!(file.contains("priority = 7"), "{file}");
 
     // Delete asks in the page's own dialog, and the answer is yes.
-    browser.click("#indexer-3 button[data-act=edit]").await;
+    browser.click("#indexer-3 summary[data-act=edit]").await;
     browser.click("#indexer-3 button[data-act=delete]").await;
     browser.confirm().await;
     browser
@@ -2315,21 +2315,21 @@ async fn a_link_and_a_file_take_the_options_beside_them_and_the_link_says_so_in_
 
     assert_eq!(
         browser
-            .eval("document.getElementById('add-password').value + document.getElementById('add-name').value")
+            .eval("document.getElementById('add-priority').value + document.getElementById('add-password').value + document.getElementById('add-name').value")
             .await,
         "",
-        "a password and a name are for one add, a priority stays"
+        "the options are for one add: the next one, out of sight behind Options, does not take them"
     );
     browser.click("details.add-link > summary").await;
     browser
         .eval(&format!(
-            "(() => {{ document.getElementById('add-password').value = 'hunter2'; const f = document.getElementById('add-form'); f.querySelector('[name=url]').value = {}; f.requestSubmit(); return true; }})()",
+            "(() => {{ document.getElementById('add-priority').value = '1'; document.getElementById('add-password').value = 'hunter2'; const f = document.getElementById('add-form'); f.querySelector('[name=url]').value = {}; f.requestSubmit(); return true; }})()",
             serde_json::to_string(&origin.url("/opts.nzb")).unwrap()
         ))
         .await;
     browser
         .wait_for(
-            "document.getElementById('notice').hidden === false && document.getElementById('notice-text').textContent.startsWith('Link added')",
+            "document.getElementById('notice').hidden === false && document.getElementById('notice-text').textContent.startsWith('Fetching the NZB from ')",
             10,
         )
         .await;
@@ -2352,7 +2352,95 @@ async fn a_link_and_a_file_take_the_options_beside_them_and_the_link_says_so_in_
         .unwrap();
     assert_eq!(linked.get("priority").str(), "High", "{queue:?}");
     assert_eq!(linked.get("password").str(), "hunter2");
+
+    // A link that answers 404 is not in the queue: the notice says so.
+    origin.set("/dead.nzb", Page::status(404));
+    browser
+        .eval(&format!(
+            "(() => {{ const f = document.getElementById('add-form'); f.closest('details').open = true; f.querySelector('[name=url]').value = {}; f.requestSubmit(); return true; }})()",
+            serde_json::to_string(&origin.url("/dead.nzb")).unwrap()
+        ))
+        .await;
+    browser
+        .wait_for(
+            "document.getElementById('notice-text').textContent.startsWith('Could not fetch the NZB from ') && document.getElementById('notice-text').textContent.endsWith('404 Not Found.')",
+            20,
+        )
+        .await;
     browser.assert_clean("the add options").await;
+}
+
+#[tokio::test]
+async fn a_rename_from_the_queue_keeps_every_password_the_job_has() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("browser-rename-passwords", true, "").await;
+    let id = stack
+        .add_nzb(
+            "Two.Passwords {{second}}",
+            &nzb("twopasswords", None),
+            "&password=first",
+        )
+        .await;
+    let stored = || -> String {
+        let conn = rusqlite::Connection::open(stack.serve.data_dir().join("fusenet.db")).unwrap();
+        conn.query_row(
+            "SELECT passwords FROM job WHERE nzo_id = ?1",
+            [&id],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(stored(), "[\"first\",\"second\"]");
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for(&format!("{} !== null", row_of(&id)), 15)
+        .await;
+
+    browser.click(&format!("#job-{id} button[data-menu]")).await;
+    browser.click("#row-menu [data-open=edit-job]").await;
+    browser
+        .wait_for("document.getElementById('edit-job').open === true", 5)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('edit-password').value")
+            .await,
+        "first"
+    );
+    browser
+        .eval("(() => { document.getElementById('edit-name').value = 'Renamed.Keeps.Both'; return true; })()")
+        .await;
+    browser.click("#edit-job button[type=submit]").await;
+    browser
+        .wait_for(
+            &format!(
+                "{}.querySelector('[data-f=name]').textContent === 'Renamed.Keeps.Both'",
+                row_of(&id)
+            ),
+            10,
+        )
+        .await;
+    let slot = stack
+        .call("mode=queue")
+        .await
+        .get("queue")
+        .get("slots")
+        .arr()[0]
+        .clone();
+    assert_eq!(slot.get("password").str(), "first");
+    assert_eq!(
+        stored(),
+        "[\"first\",\"second\"]",
+        "a rename that left the password alone keeps both"
+    );
+    browser
+        .assert_clean("a rename that keeps the passwords")
+        .await;
 }
 
 #[tokio::test]
@@ -2455,6 +2543,77 @@ async fn a_job_is_recategorised_renamed_and_given_a_password_from_its_row_menu()
     assert_eq!(slot.get("filename").str(), "Renamed.S01E01");
     assert_eq!(slot.get("password").str(), "hunter2");
 
+    // The dialog opens with the password the job has, so a new name alone keeps it.
+    browser.click(&more).await;
+    browser.click("#row-menu [data-open=edit-job]").await;
+    browser
+        .wait_for("document.getElementById('edit-job').open === true", 5)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('edit-password').value")
+            .await,
+        "hunter2"
+    );
+    browser
+        .eval("(() => { document.getElementById('edit-name').value = 'Again.S01E01'; return true; })()")
+        .await;
+    browser.click("#edit-job button[type=submit]").await;
+    browser
+        .wait_for(
+            &format!(
+                "{}.querySelector('[data-f=name]').textContent === 'Again.S01E01'",
+                row_of(&id)
+            ),
+            10,
+        )
+        .await;
+    let queue = stack.call("mode=queue").await;
+    assert_eq!(
+        queue.get("queue").get("slots").arr()[0]
+            .get("password")
+            .str(),
+        "hunter2",
+        "renaming kept the password"
+    );
+
+    // The arrows walk past a closed submenu to the last item.
+    browser
+        .eval(&format!(
+            "document.querySelector({}).focus(); true",
+            serde_json::to_string(&more).unwrap()
+        ))
+        .await;
+    browser.press("Enter").await;
+    browser
+        .wait_for("document.getElementById('row-menu').hidden === false", 5)
+        .await;
+    let mut walked = Vec::new();
+    for _ in 0..20 {
+        browser.press("ArrowDown").await;
+        let at = browser
+            .eval("document.activeElement.textContent.trim()")
+            .await;
+        let at = at.as_str().unwrap_or_default().to_owned();
+        let done = at == "Delete…";
+        walked.push(at);
+        if done {
+            break;
+        }
+    }
+    assert_eq!(
+        walked.last().map(String::as_str),
+        Some("Delete…"),
+        "{walked:?}"
+    );
+    assert!(
+        !walked
+            .iter()
+            .any(|item| item == "Default" || item == "Repair"),
+        "an item of a closed submenu is not walked: {walked:?}"
+    );
+    browser.press("Escape").await;
+
     // Post-processing is another submenu.
     browser.click(&more).await;
     browser
@@ -2506,14 +2665,10 @@ async fn the_queue_counts_its_jobs_filters_them_and_acts_on_a_selection() {
         .await;
     let count = || "document.getElementById('queue-count').textContent";
     let visible = "Array.from(document.querySelectorAll('#queue > li')).filter((li) => !li.hidden).map((li) => li.querySelector('[data-f=name]').textContent).join(',')";
-    assert!(
-        browser
-            .eval(count())
-            .await
-            .as_str()
-            .unwrap()
-            .starts_with("4 jobs, "),
-        "the count and what is left to download"
+    assert_eq!(
+        browser.eval(count()).await,
+        "4 jobs",
+        "the count, and no size beside the header's"
     );
     assert_eq!(
         browser.eval("document.getElementById('bulk').hidden").await,
@@ -2615,7 +2770,7 @@ async fn the_queue_counts_its_jobs_filters_them_and_acts_on_a_selection() {
     browser.click("#bulk [data-bulk=delete]").await;
     assert_eq!(
         browser.question().await,
-        "Delete 2 jobs? What they downloaded so far is deleted too."
+        "Delete Charlie.S01E03 and Delta.S01E04? What they downloaded so far is deleted too."
     );
     browser.decline().await;
     assert!(stack.find(&ids[2]).await.is_some());
@@ -2634,20 +2789,19 @@ async fn the_queue_counts_its_jobs_filters_them_and_acts_on_a_selection() {
 }
 
 #[tokio::test]
-async fn retrying_a_failed_job_says_so_in_a_line_with_a_link_and_can_carry_a_password() {
+async fn retrying_a_failed_job_says_so_in_a_line_with_a_link() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {
         return;
     };
     let stack = stack("browser-retry", false, "").await;
     let first = failed_from(&stack, "Retry.One", "retryone").await;
-    let second = failed_from(&stack, "Retry.Two", "retrytwo").await;
     let visit = Visit::of(&stack).await;
     let url = base(&stack);
     browser.sign_in(&url, &visit.session).await;
     browser.goto(&format!("{url}/history")).await;
     browser
         .wait_for(
-            "document.querySelectorAll('#history > li').length === 2",
+            "document.querySelectorAll('#history > li').length === 1",
             15,
         )
         .await;
@@ -2669,30 +2823,6 @@ async fn retrying_a_failed_job_says_so_in_a_line_with_a_link_and_can_carry_a_pas
     assert!(
         browser.eval(&row_of(&first)).await.is_null(),
         "the failed row left the list"
-    );
-    // The password way.
-    browser
-        .click(&format!("#job-{second} button[data-menu]"))
-        .await;
-    browser.click("#row-menu button[data-open=retry-job]").await;
-    browser
-        .wait_for("document.getElementById('retry-job').open === true", 5)
-        .await;
-    browser
-        .eval("document.getElementById('retry-password').value = 'hunter2'; true")
-        .await;
-    browser.click("#retry-job button[type=submit]").await;
-    browser
-        .wait_for(
-            "Array.from(document.querySelectorAll('#retrying li')).some((li) => li.textContent.startsWith('Retrying Retry.Two'))",
-            10,
-        )
-        .await;
-    assert_eq!(
-        browser
-            .eval("document.getElementById('retry-job').open")
-            .await,
-        false
     );
     browser
         .wait_for("document.querySelectorAll('#retrying li').length === 0", 20)
@@ -2852,4 +2982,118 @@ async fn two_passwords_that_differ_are_caught_before_the_form_is_posted() {
     browser
         .assert_clean("a mismatch on the first-run page")
         .await;
+}
+
+#[tokio::test]
+async fn the_selection_is_what_the_filters_show_and_the_filters_live_in_the_address() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("browser-queue-selection", true, "").await;
+    let mut ids = Vec::new();
+    for name in [
+        "Amber.Signal.S01E01",
+        "Brass.and.Thunder.S01E02",
+        "Copper.Harbor.S01E03",
+        "Dusk.Harbor.S01E04",
+        "Ember.Road.S01E05",
+    ] {
+        ids.push(stack.add_nzb(name, &nzb(name, None), "").await);
+    }
+    stack
+        .call(&format!("mode=change_cat&value={}&value2=movies", ids[3]))
+        .await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 5", 15)
+        .await;
+    let bulk_count = "document.getElementById('bulk-count').textContent";
+    let type_find = |text: &str| {
+        format!(
+            "(() => {{ const box = document.getElementById('queue-search'); box.value = {}; box.dispatchEvent(new Event('input', {{ bubbles: true }})); return true; }})()",
+            serde_json::to_string(text).unwrap()
+        )
+    };
+
+    // Three ticked, then a filter that shows one other: the three leave the selection.
+    for id in &ids[..3] {
+        browser.click(&format!("#job-{id} .pick")).await;
+    }
+    assert_eq!(browser.eval(bulk_count).await, "3 selected");
+    browser.eval(&type_find("Dusk")).await;
+    browser
+        .wait_for("document.getElementById('bulk').hidden === true", 5)
+        .await;
+    browser.click("#pick-all").await;
+    assert_eq!(browser.eval(bulk_count).await, "1 selected");
+    browser.click("#bulk [data-bulk=delete]").await;
+    assert_eq!(
+        browser.question().await,
+        "Delete Dusk.Harbor.S01E04? What it downloaded so far is deleted too."
+    );
+    browser.decline().await;
+    browser.eval(&type_find("")).await;
+
+    // Clear and Escape empty the selection; Select all with some ticked clears them.
+    browser.click(&format!("#job-{} .pick", ids[0])).await;
+    browser.click("#bulk [data-bulk=clear]").await;
+    assert_eq!(
+        browser.eval("document.getElementById('bulk').hidden").await,
+        true
+    );
+    browser.click(&format!("#job-{} .pick", ids[0])).await;
+    browser.press("Escape").await;
+    assert_eq!(
+        browser.eval("document.getElementById('bulk').hidden").await,
+        true
+    );
+    browser.click(&format!("#job-{} .pick", ids[0])).await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('pick-all').indeterminate")
+            .await,
+        true
+    );
+    browser.click("#pick-all").await;
+    assert_eq!(
+        browser.eval("document.getElementById('bulk').hidden").await,
+        true
+    );
+
+    // Four named in a question: three, and how many more.
+    browser.click("#pick-all").await;
+    assert_eq!(browser.eval(bulk_count).await, "5 selected");
+    browser.click("#bulk [data-bulk=delete]").await;
+    assert_eq!(
+        browser.question().await,
+        "Delete Amber.Signal.S01E01, Brass.and.Thunder.S01E02, Copper.Harbor.S01E03 and 2 more? What they downloaded so far is deleted too."
+    );
+    browser.decline().await;
+    browser.click("#bulk [data-bulk=clear]").await;
+
+    // Find and the category are in the address, and a reload keeps them.
+    browser.eval(&type_find("harbor")).await;
+    browser
+        .eval("(() => { const pick = document.getElementById('queue-cat'); pick.value = 'tv'; pick.dispatchEvent(new Event('change', { bubbles: true })); return true; })()")
+        .await;
+    assert_eq!(
+        browser.eval("location.search").await,
+        "?search=harbor&category=tv"
+    );
+    browser
+        .goto(&format!("{url}/queue?search=harbor&category=tv"))
+        .await;
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 5", 15)
+        .await;
+    assert_eq!(
+        browser
+            .eval("[document.getElementById('queue-search').value, document.getElementById('queue-cat').value, document.getElementById('queue-count').textContent].join('|')")
+            .await,
+        "harbor|tv|1 of 5 jobs"
+    );
+    browser.assert_clean("the selection and the filters").await;
 }

@@ -26,6 +26,9 @@ pub struct Mark {
     pub via: String,
     /// Why a grab of the release was refused, for a row whose Grab did not take.
     pub refused: Option<Refusal>,
+    /// Why no grab is offered though no job has the release: every source's grab limit is used
+    /// up (`Fake 1: grab limit reached`). Empty when a grab may be made.
+    pub blocked: String,
     /// Where the job is, in a person's words (`movies-4k`, `Default`), or empty when not known.
     pub category: String,
     /// The job, for the chip's link.
@@ -53,6 +56,7 @@ impl Mark {
             again: false,
             via: String::new(),
             refused: None,
+            blocked: String::new(),
             category: String::new(),
             job: String::new(),
         }
@@ -72,6 +76,13 @@ impl Mark {
             refused: Some(Refusal { head, lines }),
             ..Self::none()
         }
+    }
+
+    /// No grab, because every source named has used up its grab limit.
+    pub fn blocked(mut self, names: &str) -> Self {
+        self.offer = false;
+        self.blocked = format!("{names}: grab limit reached");
+        self
     }
 
     /// The same, said to have come from the indexer `name`.
@@ -149,6 +160,14 @@ pub struct ResultRow {
     pub copies: Vec<CopyRow>,
 }
 
+impl ResultRow {
+    /// The title, with a break after each dot, underscore and dash: a scene name has no space for
+    /// a line to break at.
+    pub fn title_breaks(&self) -> crate::http::ui::fmt::NameBreaks<'_> {
+        crate::http::ui::fmt::name_breaks(&self.title)
+    }
+}
+
 /// A choice of a `<select>`.
 #[derive(Debug, Clone)]
 pub struct Choice {
@@ -215,8 +234,9 @@ impl Sentence {
 pub struct Note {
     pub indexer: u16,
     pub text: String,
-    /// The words of the link to the indexer's row: `Fix the key`, `Test now`.
-    pub fix: &'static str,
+    /// The words of the link to the indexer's row (`Fix the key`, `Open Indexers`), or none when
+    /// nothing on that page mends it.
+    pub fix: Option<&'static str>,
 }
 
 /// The indexers that could not be searched, as one alert.
@@ -243,6 +263,10 @@ pub struct Head {
 /// A search that was made.
 #[derive(Debug, Clone, Default)]
 pub struct Found {
+    /// The words of the Find box, which every title listed has.
+    pub find: String,
+    /// What the Find box sends with its words: the search, in its order, from its first page.
+    pub keep: Vec<(&'static str, String)>,
     pub heads: Vec<Head>,
     /// What a sort left out, when it did not cover the whole search, else empty.
     pub sort_note: String,
@@ -268,8 +292,19 @@ pub enum Outcome {
     Blank,
     /// A search that cannot be made.
     Problem(String),
+    /// A search the results region asks for once the page is shown.
+    Pending(Pending),
     /// A search that was.
     Found(Box<Found>),
+}
+
+/// A search that the page loads after itself.
+#[derive(Debug, Clone)]
+pub struct Pending {
+    /// The query string of the search, which the results region asks for.
+    pub query: String,
+    /// `Searching 3 indexers…`
+    pub text: String,
 }
 
 /// What the form holds.
@@ -382,7 +417,7 @@ mod tests {
                 notes: vec![Note {
                     indexer: 2,
                     text: HOSTILE.to_owned(),
-                    fix: "Test now",
+                    fix: Some("Open Indexers"),
                 }],
             }),
             count: "1 release".to_owned(),

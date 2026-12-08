@@ -21,6 +21,7 @@ use crate::domain::{
 };
 use crate::settings::{Live, Snapshot};
 use crate::store::{Added, NewGrab, NewJob, Store, StoreError};
+use crate::unfollowed::open_regular;
 
 /// Why a job was not added.
 #[derive(Debug, thiserror::Error)]
@@ -172,7 +173,7 @@ impl Adder {
         let from = path.to_owned();
         let intake = self
             .parses
-            .run(move || Intake::from_open(local::open_regular(&from).map_err(IntakeError::Read)?))
+            .run(move || Intake::from_open(open_regular(&from).map_err(IntakeError::Read)?))
             .await
             .ok_or(StoreError::Closed)??;
         if JobId::from_nzb_bytes(&intake.bytes) != content {
@@ -202,7 +203,7 @@ impl Adder {
         let path = upload.to_owned();
         let intake = self
             .parses
-            .run(move || Intake::from_open(local::open_regular(&path).map_err(IntakeError::Read)?))
+            .run(move || Intake::from_open(open_regular(&path).map_err(IntakeError::Read)?))
             .await
             .ok_or_else(|| StoreError::Closed)??;
         self.add_named(snap, intake, file_name, wanted, source)

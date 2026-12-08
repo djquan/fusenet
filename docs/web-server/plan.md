@@ -10,7 +10,7 @@ This plan describes `fusenet serve`: one process that downloads like SABnzbd, se
 | Reviews of v1 | [`reviews/compat.md`](reviews/compat.md) (finding ids `C-`), [`reviews/engine-state.md`](reviews/engine-state.md) (`E-`), [`reviews/build-security.md`](reviews/build-security.md) (`S-`). Every BLOCKER and MAJOR finding has a row in [`reviews/disposition.md`](reviews/disposition.md). |
 | Verification of v2 | [`reviews/v2-verify.md`](reviews/v2-verify.md) (finding ids `V1` to `V21`). Every finding has a row in [`reviews/disposition.md`](reviews/disposition.md#v2-verification). |
 | Spikes | S1 (suspend) and S7 (outage hold) ran against the engine at `b4dd295`. Their numbers and the engine API they settled are in [`spikes.md`](spikes.md). |
-| Gates | One hard gate: the operator signs off every new crate before any milestone that links one ([Dependency sign-off](#dependency-sign-off)). Engine work needs no new crate and can start before it ([M0](#m0-engine-groundwork-and-crate-free-spikes)). The operator signed off every crate in the table on 2026-12-04. |
+| Gates | One hard gate: the operator signs off every new crate before any milestone that links one ([Dependency sign-off](#dependency-sign-off)). Engine work needs no new crate and can start before it ([M0](#m0-engine-groundwork-and-crate-free-spikes)). The operator signed off every crate in the table on 2026-12-04, and `rustix` on 2026-12-08. |
 | Open questions | Collected in [Open questions for the operator](#open-questions-for-the-operator), the ten that most need the operator first. Apart from the dependency gate, the build proceeds on each default. |
 | Labels | **read** (seen in code or a spec), **measured** (run), **inferred** (reasoned, not run), **guess**. |
 
@@ -422,6 +422,7 @@ stateDiagram-v2
   Waiting --> Failed: duplicate policy "fail"
   Held --> Failed: Fail now
   Failed --> Waiting: retry (new nzo_id, same NZB, same target)
+  Failed --> Moving: retry of a failed script while its folder is there (same nzo_id)
   Failed --> Grabbing: retry of a failed fetch
   Completed --> [*]
   Failed --> [*]
@@ -1105,7 +1106,7 @@ Formatters, one module, each with its own unit tests: `mb2` (`"%.2f"` of MiB), `
 **Decision.**
 
 - `nzo_id` is `SABnzbd_nzo_` plus 8 random characters from `[a-z0-9]`, unique by a database constraint. Input parsing accepts `[a-z0-9_]`, the alphabet SABnzbd emits (`SABnzbd_nzo__kfizp0n`, [S-A14](reviews/build-security.md)). It survives restarts and stays the same from queue to history, and through a hold ([sabnzbd-api §1.7, H4](research/sabnzbd-api.md)).
-- Retry issues a new `nzo_id` and replaces the old row, as SABnzbd does. The arrs never call retry; LunaSea reads the new id from the reply.
+- A retry that downloads the job again issues a new `nzo_id` and replaces the old row, as SABnzbd does. A retry of a job whose script failed, while its folder is there, runs the script again and keeps the job's id ([sabnzbd-tier2.md](../../crates/fusenet-server/docs/sabnzbd-tier2.md)). The arrs never call retry; LunaSea reads the id from the reply.
 - `JobId` (SHA-256 of the decompressed NZB, `crates/fusenet/src/ids.rs:7-21`) is the `content` column. It names the stored NZB file and the work dir, detects duplicates ([HP14](#hp14-duplicate-handling)), and links an upload to the release it was grabbed as ([HP7](#hp7-grab-links-that-last-days-without-leaking-keys)).
 - Two rows with the same content never run at once: the dispatcher skips a head whose content is engine-owned. The engine would refuse it anyway (`AlreadyRunning`).
 
@@ -1342,7 +1343,7 @@ Opt-ins for private addresses:
 | `addurl` with the full key | Always. Prowlarr's and NZBHydra2's own links point at their LAN host. |
 | `addurl` with the NZB key | The host is in `addurl_allowed_hosts`. A refusal fails the job at once, with a message that names `addurl_allowed_hosts` ([C-m5](reviews/compat.md)). |
 
-Inbound payloads: uploads are capped the same way and gunzipped with a cap. `fusenet-nzb` refuses custom entities and ignores DOCTYPE, so XXE and entity expansion cannot happen on NZBs; `fusenet-newznab` follows the same rule ([Indexers](#indexers-presets-and-the-newznab-client)). NZB file names are made safe by the engine (`names.rs:46-95`). `addlocalfile` needs the full key ([S-B15](reviews/build-security.md)): the path must canonicalize under `local_roots`; the server opens it, reads the real path of the open descriptor through `/proc/self/fd`, checks it again under `local_roots`, and returns one uniform error for every refusal. It is refused when `local_roots` is empty.
+Inbound payloads: uploads are capped the same way and gunzipped with a cap. `fusenet-nzb` refuses custom entities and ignores DOCTYPE, so XXE and entity expansion cannot happen on NZBs; `fusenet-newznab` follows the same rule ([Indexers](#indexers-presets-and-the-newznab-client)). NZB file names are made safe by the engine (`names.rs:46-95`). `addlocalfile` needs the full key ([S-B15](reviews/build-security.md)): the path must canonicalize under `local_roots`; the server reaches it from that root one name at a time, each folder opened in the one before it and none through a link, and returns one uniform error for every refusal. It is refused when `local_roots` is empty.
 
 **Why.** `addurl` is open to anyone with the NZB key, and indexer links come from servers fusenet does not control ([web-stack A5](research/web-stack-and-features.md)).
 
@@ -1847,12 +1848,14 @@ The spikes found two engine problems that `fusenet download` has today, with no 
 | Indexer keys | Reach apps through redirects, sit in the database and backups | Proxy by default; redirect mode opt-in with a warning; placeholders at rest; 0600 backups ([HP21](#hp21-secrets-at-rest-and-in-logs)) | The value-level secret test |
 | Server | SSRF through `addurl`, indexer links and app URLs | [HP12](#hp12-ssrf-and-the-outbound-client) | [HP12](#hp12-ssrf-and-the-outbound-client) |
 | Server | Gzip bombs, huge NZBs, hostile XML | Caps; no DTD entities in `fusenet-nzb` or `fusenet-newznab` | [HP12](#hp12-ssrf-and-the-outbound-client), the billion-laughs test |
-| Filesystem | Path traversal through names, `addlocalfile`, category `dir`, scripts | Engine name sanitizing; `local_roots` with the descriptor check; API-set `dir` limited to relative normal components; script names only from a listing of `scripts_dir` (M11) | e2e with `../` names, a symlink under `local_roots`, and `script=../../bin/sh` |
+| Filesystem | Path traversal through names, `addlocalfile`, category `dir`, scripts | Engine name sanitizing; `local_roots`, with the file reached from its root through folder descriptors and no link; API-set `dir` limited to relative normal components; script names only from a listing of `scripts_dir` (M11) | e2e with `../` names, a symlink under `local_roots`, and `script=../../bin/sh` |
 | Filesystem | Archive passwords on disk and in the arrs' databases through the folder name | Password forms stripped before the folder name is chosen ([HP4](#hp4-folder-layout-and-the-completed-download-handoff)) | Unit |
 | Code execution | The API key becomes code execution through scripts | Until M11 no script runs: `get_scripts` answers `["None"]` and `change_script` accepts only `None`. From M11: a script is a plain file name found in a fresh listing of `scripts_dir`, run with `execve` and no shell, arguments as argv, the environment cleared and then given a documented allowlist (no `*_KEY`, no `*_PASSWORD`), a timeout, output capped. `scripts_dir` and a category's `script` are set only in `config.toml` ([S-B12](reviews/build-security.md)) | M11 tests for each rule |
 | Config | A secrets file left world-readable, a replaced symlink, a lost rename | The config writer ([HP22](#hp22-the-config-writer)) | Its unit tests |
 | Secrets at rest | Readable config, DB, backups, NZB store | 0600 files in 0700 directories; the existing world-readable warning kept; secrets by `_env` and `_file` too | Unit, and a mode check in the e2e suite |
 | Process | Privilege | Never needs root; Docker runs as a numeric user; the systemd unit uses `ProtectSystem=strict`, `NoNewPrivileges` | Packaging smoke test |
+
+Files in folders others may write are reached through the descriptor of the folder they are in and never through a link, with three windows left. Publish holds descriptors from the job folder's parent down, and resolves that parent (`complete_dir` or a category folder) by name once, following links. The steps after publish (the deobfuscate renames of `post.rs`, the scripts, the app's import) act by path. A link at `watch_dir/added/` is followed only when its owner is the watched folder's owner or root and the watched folder lets no one else replace an entry (no write bit for group or others, or the sticky bit), so only they could swap it between the check and the open; its target is then opened by name.
 
 TLS: terminate at a reverse proxy by default. Built-in HTTPS from cert and key files comes at M12, because rustls is already linked ([Q27](#open-questions-for-the-operator)).
 
@@ -2227,6 +2230,7 @@ Each new crate needs the operator's approval, and no milestone that links one st
 | flate2 | `rust_backend` | M3 | Gunzip `.nzb.gz` uploads with a cap | reqwest's `gzip` already pulls it in (inferred) | none extra | `fusenet-nzb` learns gzip ([Q19](#open-questions-for-the-operator)) |
 | getrandom 0.4 | default | M2 | `nzo_id`, keys, the setup token, session tokens, salts, `link_secret` | Already in `Cargo.lock` (0.4.3) | none extra | aws-lc-rs's `SystemRandom` |
 | htmx 2 and its SSE extension (vendored files, not crates) | | M8 | Server-rendered UI with live rows and no Node | 675 k npm downloads a week; BSD-0 licence | about 16 KB gzipped | Preact as a vendored ESM file (S6 decides) |
+| rustix 1 | `fs`, `std`; no default features | The audit pass after M14 | Reaches files and folders where others may write through the descriptor of the folder they are in (`openat`, `mkdirat`, `linkat`, `renameat`, `fchmod`, `O_NOFOLLOW`, `O_PATH`), with no `libc` and no `unsafe` in fusenet | Already in `Cargo.lock` (1.1.6) through `fs4`. Approved by the operator on 2026-12-08 | none extra | `std` paths, and the window between a check and the act that follows it |
 | zip | read only | M14 | Read a Prowlarr backup zip directly | 48 releases in 12 months, 120 M in 90 days | not measured | ask the user to extract the zip |
 
 Already in the workspace and reused: tokio (adds the `net`, `signal`, `fs` features; `process` at M11), rustls, quick-xml, serde, toml, hmac, sha2, pbkdf2, fs4, thiserror, tracing, tracing-subscriber.
@@ -2242,7 +2246,6 @@ All together, the sample measured +4.84 MB binary and 8.8 MB RSS after 200 reque
 | CIDR lists (`trusted_proxies`, `local_networks`) and the address classifier | Hand-written over `std::net`, about 40 lines plus the class table |
 | Raising `RLIMIT_NOFILE`, sending signals | Not done: the unit file and Docker docs set the limit; the CLI asks the server to reload over HTTP |
 | File safety in the config writer | `std`: `create_new`, `OpenOptionsExt::mode`, `std::os::unix::fs::fchown`, `File::sync_all` on the directory |
-| `addlocalfile` symlink check | `std::fs::read_link` on `/proc/self/fd/<n>` |
 | Boot detection | Read `/proc/sys/kernel/random/boot_id` |
 | Migrations, rate limits, metrics text, CSP and security headers | Hand-written, each under 50 lines |
 | `tower-http`, an OpenAPI generator, argon2 ([Q26](#open-questions-for-the-operator)), `rand`, `url` (reqwest re-exports `Url`) | Not needed |

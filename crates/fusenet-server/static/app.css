@@ -20,7 +20,7 @@
   --on-signal: #ffffff;
   --amber: #93590a;
   --red: #b42318;
-  --green: #1a7f37;
+  --green: #177233;
   --on-red: #ffffff;
   --violet: #5b4fc7;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -181,31 +181,22 @@ code {
   font-weight: 600;
 }
 
-.account {
-  position: relative;
-  margin-top: auto;
+.nav-badge {
+  display: inline-block;
+  min-width: 1.25rem;
+  margin-left: 0.4rem;
+  padding: 0 0.35rem;
+  border-radius: 0.65rem;
+  background: var(--red);
+  color: var(--on-red);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.25rem;
+  text-align: center;
 }
 
-.account summary {
-  padding: 0.4rem 0.5rem;
-  color: var(--ink-soft);
-  cursor: pointer;
-}
-
-.account-menu {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 0.25rem;
-  padding: 0.25rem 0.5rem;
-}
-
-.account-menu form {
-  margin: 0;
-}
-
-.account-menu .btn {
-  text-align: left;
+.logout {
+  margin: auto 0 0;
 }
 
 .page {
@@ -352,6 +343,7 @@ textarea:focus-visible {
 }
 
 .group {
+  min-inline-size: 0;
   margin: 0 0 1rem;
   padding: 0.75rem 0 0.25rem;
   border: 0;
@@ -564,20 +556,8 @@ body:has(.offline:not([hidden])) .page {
     border-top-color: var(--signal);
   }
 
-  .account {
+  .logout {
     margin-top: 0;
-  }
-
-  .account-menu {
-    position: absolute;
-    top: 100%;
-    right: 0;
-    z-index: 6;
-    width: 14rem;
-    padding: 0.5rem;
-    border: 1px solid var(--rule);
-    border-radius: 4px;
-    background: var(--panel);
   }
 
   .page {
@@ -923,6 +903,11 @@ body:has(.offline:not([hidden])) .page {
   white-space: nowrap;
 }
 
+/* "Completed in tv": a chip that lays out its words as flex items drops the space between them. */
+.result-job > .chip {
+  column-gap: 0.25em;
+}
+
 a.chip {
   text-decoration: none;
 }
@@ -1086,13 +1071,17 @@ a.chip:hover {
   margin: 0;
 }
 
-.release[hidden] {
-  display: none;
+.result-find {
+  max-width: 24rem;
+  margin: 0.75rem 0 0.6rem;
 }
 
-.result-filter {
-  max-width: 24rem;
-  margin: 0 0 0.6rem;
+.search-notes > summary {
+  cursor: pointer;
+}
+
+.search-notes > ul {
+  margin: 0.4rem 0 0;
 }
 
 .copies .copy-act .btn {
@@ -1139,10 +1128,6 @@ a.chip:hover {
   margin-top: 0.4rem;
 }
 
-.indexer-edit-box[hidden] {
-  display: none;
-}
-
 .indexers {
   margin: 0 0 2rem;
   padding: 0;
@@ -1150,17 +1135,79 @@ a.chip:hover {
   border-top: 1px solid var(--rule);
 }
 
+/* An indexer's row, as every list of Settings has it (D14):
+
+     | name, address, priority | chip, error | counts | Test | Edit | Turn off |
+     | what the last test found                                            |
+     | the form behind Edit                                                |
+
+   The actions and the Edit details are display: contents, so Edit's summary is a cell of the first
+   line and keeps its place when it opens, and the details' content takes the whole width below. */
+
 .indexer {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) 12rem minmax(0, 15rem) auto;
-  gap: 0.3rem 1.25rem;
+  grid-template-columns: minmax(0, 1fr) 12rem minmax(0, 15rem) repeat(3, auto);
+  gap: 0.3rem 0.5rem;
   align-items: center;
   padding: 0.75rem 0;
   border-bottom: 1px solid var(--rule);
 }
 
+.indexer > .indexer-id,
+.indexer > .indexer-health,
+.indexer > .indexer-stats {
+  grid-row: 1;
+  margin-right: 0.75rem;
+}
+
 .indexer-id {
   min-width: 0;
+}
+
+.indexer > .indexer-actions,
+.indexer .indexer-edit-box {
+  display: contents;
+}
+
+.indexer-actions > .btn,
+.indexer .indexer-edit-box > summary {
+  grid-row: 1;
+}
+
+.indexer .indexer-edit-box > summary {
+  display: inline-grid;
+  justify-items: center;
+  cursor: pointer;
+}
+
+.indexer .indexer-edit-box > summary::-webkit-details-marker {
+  display: none;
+}
+
+.indexer .indexer-edit-box > summary .edit-word,
+.indexer .indexer-edit-box > summary .close-word,
+.indexer .indexer-edit-box[open] > summary .edit-word {
+  grid-area: 1 / 1;
+  font-size: inherit;
+}
+
+.indexer .indexer-edit-box > summary .edit-word::after,
+.indexer .indexer-edit-box[open] > summary .edit-word::after {
+  content: none;
+}
+
+.indexer .indexer-edit-box[open] > summary .edit-word,
+.indexer .indexer-edit-box:not([open]) > summary .close-word {
+  visibility: hidden;
+}
+
+.indexer > .indexer-result {
+  grid-row: 2;
+}
+
+.indexer .indexer-edit-box::details-content {
+  grid-row: 3;
+  grid-column: 1 / -1;
 }
 
 .indexer-name {
@@ -1220,14 +1267,7 @@ a.chip:hover {
   font-size: 0.8125rem;
 }
 
-.indexer-actions {
-  display: flex;
-  flex-wrap: wrap;
-  justify-content: flex-end;
-}
-
-.indexer-result,
-.indexer-edit-box {
+.indexer-result {
   grid-column: 1 / -1;
 }
 
@@ -1406,40 +1446,59 @@ a.chip:hover {
     justify-content: flex-start;
   }
 
+  /* | name, address, priority  | chip              |
+     | error                                         |
+     | counts                                        |
+     |                  | Test | Edit | Turn off     |
+     | what the last test found                      |
+     | the form behind Edit                          | */
   .indexer {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas:
-      "id health"
-      "error error"
-      "limits limits"
-      "actions actions";
+    grid-template-columns: minmax(0, 1fr) repeat(3, auto);
   }
 
-  .indexer-id {
-    grid-area: id;
+  .indexer > .indexer-id {
+    grid-row: 1;
+    grid-column: 1;
+    margin-right: 0;
   }
 
-  .indexer-health {
+  .indexer > .indexer-health {
     display: contents;
   }
 
   .indexer-health .chip {
-    grid-area: health;
+    grid-row: 1;
+    grid-column: 2 / -1;
     justify-self: end;
   }
 
   .indexer-error {
-    grid-area: error;
+    grid-row: 2;
+    grid-column: 1 / -1;
     display: block;
   }
 
-  .indexer-stats {
-    grid-area: limits;
+  .indexer > .indexer-stats {
+    grid-row: 3;
+    grid-column: 1 / -1;
+    margin-right: 0;
   }
 
-  .indexer-actions {
-    grid-area: actions;
-    justify-content: flex-start;
+  .indexer-actions > .btn,
+  .indexer .indexer-edit-box > summary {
+    grid-row: 4;
+  }
+
+  .indexer-actions > .btn:first-child {
+    grid-column: 2;
+  }
+
+  .indexer > .indexer-result {
+    grid-row: 5;
+  }
+
+  .indexer .indexer-edit-box::details-content {
+    grid-row: 6;
   }
 }
 
@@ -1621,10 +1680,27 @@ a.chip:hover {
   display: none;
 }
 
-.row-menu .submenu > summary {
+.row-menu {
+  max-height: calc(100vh - 1rem);
+  overflow-y: auto;
+}
+
+/* Every item of the row menu starts on one left edge, with room for the check of the current
+   choice; a submenu's items are one indent further, one under the other. */
+.row-menu .btn {
   display: block;
+  width: 100%;
+  padding-left: 1.4rem;
+  text-align: left;
+}
+
+.row-menu .submenu > summary {
   cursor: pointer;
   list-style: none;
+}
+
+.row-menu .submenu > summary::-webkit-details-marker {
+  display: none;
 }
 
 .row-menu .submenu > summary::after {
@@ -1635,12 +1711,14 @@ a.chip:hover {
   content: " ▾";
 }
 
-.row-menu .submenu > .btn {
-  padding-left: 1.5rem;
+.row-menu .submenu > button.btn {
+  padding-left: 2.4rem;
 }
 
 .row-menu [aria-checked="true"]::before {
-  content: "✓ ";
+  content: "✓";
+  display: inline-block;
+  width: 1.1rem;
   margin-left: -1.1rem;
 }
 
@@ -1750,9 +1828,18 @@ a.chip:hover {
   font-size: 0.875rem;
 }
 
+.listbar .find {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
 .listbar input[type="search"] {
   width: min(16rem, 100%);
   padding-block: 0.4rem;
+}
+
+.controls .alert {
+  overflow-wrap: anywhere;
 }
 
 .listbar select {
@@ -1926,12 +2013,11 @@ a.chip:hover {
   grid-area: actions;
 }
 
+/* A name breaks after its dots, underscores and dashes (D26), so it is never cut. */
 .job-name {
   display: block;
-  overflow: hidden;
   font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .job-meta {
@@ -2058,6 +2144,7 @@ a.chip:hover {
 
 .row-menu {
   position: fixed;
+  right: auto;
   z-index: 8;
 }
 
@@ -2160,9 +2247,69 @@ a.chip:hover {
     gap: 0.6rem;
   }
 
-  .job-name {
-    white-space: normal;
-    overflow-wrap: break-word;
+  /* The four readouts are one line: 307 KB/s · 0:00:52 · 15.7 MB left (D30). */
+  .readouts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 0.4rem;
+    padding: 0.4rem 0;
+  }
+
+  .readout,
+  .readout:first-child,
+  .readout--speed,
+  .readout:nth-child(2) {
+    padding: 0;
+    border: 0;
+  }
+
+  .readout dt {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .readout dd,
+  .readout--speed dd {
+    font-size: 1rem;
+    font-weight: 500;
+    letter-spacing: 0;
+    line-height: 1.4;
+  }
+
+  .readout + .readout dd::before {
+    content: "· ";
+    color: var(--ink-soft);
+  }
+
+  .readout:nth-child(3) dd::after {
+    content: " left";
+  }
+
+  .readout:nth-child(4) {
+    display: none;
+  }
+
+  .controls-row {
+    gap: 0.5rem;
+  }
+
+  /* Two lines: the box and the count, then Find and the category. */
+  .listbar {
+    gap: 0.4rem 0.5rem;
+  }
+
+  .listbar .count {
+    flex: 1 0 calc(100% - 2rem);
+  }
+
+  .listbar input[type="search"] {
+    flex: 1 1 6rem;
+    width: auto;
+    min-width: 0;
   }
 }
 
@@ -2321,12 +2468,12 @@ a.chip:hover {
   white-space: nowrap;
 }
 
-
-
-
 .entry-message {
-  color: var(--red);
-  overflow-wrap: break-word;
+  display: block;
+  margin-top: 0.15rem;
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
 }
 
 .entry-storage {
@@ -2364,6 +2511,56 @@ a.chip:hover {
   gap: 1rem;
   margin: 1rem 0 0;
   color: var(--ink-soft);
+}
+
+/* Details ends the row's second line, where it stays when it opens, and its panel spans the
+   row under it. The panel's box (::details-content) takes a place in the row's grid through a
+   subgrid; a browser without it, and a phone, keep Details on a line of its own.
+
+     name ........................................ | actions
+     meta | Details |                              | actions
+     panel ...................................................... */
+@supports selector(::details-content) {
+  @media (width > 47.5rem) {
+    .entry {
+      grid-template-columns: minmax(0, max-content) auto minmax(0, 1fr) auto;
+    }
+
+    .entry-id {
+      display: contents;
+    }
+
+    .entry-name {
+      grid-area: 1 / 1 / 2 / 4;
+    }
+
+    .entry-meta {
+      grid-area: 2 / 1 / 3 / 2;
+    }
+
+    .entry-actions {
+      grid-area: 1 / 4 / 3 / 5;
+    }
+
+    .entry-panel {
+      display: grid;
+      grid-area: 2 / 1 / 4 / 5;
+      grid-template-columns: subgrid;
+      grid-template-rows: subgrid;
+      pointer-events: none;
+    }
+
+    .entry-panel > summary {
+      grid-area: 1 / 2;
+      align-self: baseline;
+      pointer-events: auto;
+    }
+
+    .entry-panel::details-content {
+      grid-area: 2 / 1 / 3 / -1;
+      pointer-events: auto;
+    }
+  }
 }
 
 @media (max-width: 47.5rem) {
@@ -2434,9 +2631,19 @@ a.chip:hover {
   margin-bottom: 0;
 }
 
-/* The lists of Settings and Indexers: each item is a row of what it is, with its form behind Edit,
-   and the form that adds one is behind a button of its own. Both are native disclosures, so
-   they open and close with no script. */
+/* The lists of Settings: each item is a row of what it is, with its form behind Edit, and the
+   form that adds one is behind a button of its own, above the list. Both are native disclosures,
+   so they open and close with no script.
+
+     | name, address, health | facts or what it last did | Sync now | Test | Edit | Turn off |
+     | what the last run did to each entry (Apps)                                         |
+     | what the row's Test found (Servers)                                                |
+     | the form behind Edit                                                               |
+
+   The actions are one group on the right, in that order, as each list has them. Edit keeps its
+   place when it opens: .item-actions and the details are display: contents, so the summary is a
+   cell of the first line and the details' content takes the row's whole width below. A list sets
+   how many actions its rows have in --acts. */
 
 .items {
   margin: 0 0 1.25rem;
@@ -2446,12 +2653,50 @@ a.chip:hover {
 }
 
 .item {
+  --acts: 3;
   display: grid;
-  grid-template-columns: minmax(0, 15rem) minmax(0, 1fr) auto;
-  gap: 0.3rem 1.5rem;
+  grid-template-columns: minmax(0, 15rem) minmax(0, 1fr) repeat(var(--acts), auto);
+  column-gap: 0.5rem;
   align-items: center;
   padding: 0.75rem 0;
   border-bottom: 1px solid var(--rule);
+}
+
+#categories > .item {
+  --acts: 1;
+}
+
+.item > .item-id,
+.item > .item-facts,
+.item > .item-says {
+  grid-row: 1;
+  margin-right: 1rem;
+}
+
+.item-actions,
+.item-edit-box {
+  display: contents;
+}
+
+.item-actions > *,
+.item-edit-box > summary {
+  grid-row: 1;
+}
+
+.item > .steps {
+  grid-row: 2;
+  grid-column: 1 / -1;
+  margin: 0.5rem 0 0;
+}
+
+.item > .item-result {
+  grid-row: 3;
+  grid-column: 1 / -1;
+}
+
+.item-edit-box::details-content {
+  grid-row: 4;
+  grid-column: 1 / -1;
 }
 
 .item:target {
@@ -2511,10 +2756,6 @@ a.chip:hover {
   overflow-wrap: anywhere;
 }
 
-.item-edit-box {
-  grid-column: 1 / -1;
-}
-
 .add-box {
   margin: 0 0 1.5rem;
 }
@@ -2541,28 +2782,26 @@ a.chip:hover {
 
 @media (max-width: 47.5rem) {
   .item {
-    grid-template-columns: minmax(0, 1fr) auto;
-    grid-template-areas:
-      "id actions"
-      "facts facts"
-      "steps steps"
-      "edit edit";
+    grid-template-columns: minmax(0, 1fr) repeat(var(--acts), auto);
   }
 
-  .item > .item-id {
-    grid-area: id;
+  .item > .item-facts,
+  .item > .item-says {
+    grid-row: 2;
+    grid-column: 1 / -1;
+    margin: 0.4rem 0 0;
   }
 
-  .item > .item-facts {
-    grid-area: facts;
+  .item > .steps {
+    grid-row: 3;
   }
 
-  .item > .item-actions {
-    grid-area: actions;
+  .item > .item-result {
+    grid-row: 4;
   }
 
-  .item > .item-edit-box {
-    grid-area: edit;
+  .item-edit-box::details-content {
+    grid-row: 5;
   }
 
   .item-edit-box > summary,
@@ -2899,6 +3138,21 @@ input:disabled {
   width: 6rem;
 }
 
+/* The unit after the number, which follows the choice. */
+.pair {
+  align-items: center;
+}
+
+.pair .unit {
+  display: none;
+  color: var(--ink-soft);
+}
+
+.pair:has(option[value="days"]:checked) .unit[data-when="days"],
+.pair:has(option[value="number"]:checked) .unit[data-when="number"] {
+  display: inline;
+}
+
 /* Categories: a table on a wide page, whose header names the columns and whose rows are the list
    items of the other pages. Below 47.5rem the rows are the stacked items again, and each fact
    names itself. An open Edit reads Close, and its form takes the row below. */
@@ -2912,13 +3166,20 @@ input:disabled {
   overflow-wrap: break-word;
 }
 
-.item-edit-box[open] > summary .edit-word {
-  font-size: 0;
+/* Edit and Close share one cell, so the button keeps its width and its place when it opens. */
+.item-edit-box > summary {
+  display: inline-grid;
+  justify-items: center;
 }
 
-.item-edit-box[open] > summary .edit-word::after {
-  content: "Close";
-  font-size: 1rem;
+.item-edit-box > summary .edit-word,
+.item-edit-box > summary .close-word {
+  grid-area: 1 / 1;
+}
+
+.item-edit-box[open] > summary .edit-word,
+.item-edit-box:not([open]) > summary .close-word {
+  visibility: hidden;
 }
 
 @media (min-width: 47.51rem) {
@@ -2956,13 +3217,16 @@ input:disabled {
     white-space: nowrap;
   }
 
-  .item--row > .item-edit-box {
-    grid-column: 6;
-    grid-row: 1;
+  .item--row > .item-id {
+    grid-column: 1;
+    margin-right: 0;
   }
 
-  .item--row > .item-edit-box[open] {
-    grid-column: 1 / -1;
+  .item--row .item-edit-box > summary {
+    grid-column: 6;
+  }
+
+  .item--row .item-edit-box::details-content {
     grid-row: 2;
   }
 }
@@ -3010,6 +3274,12 @@ input:disabled {
 
 .step--bad .step-text {
   color: var(--red);
+}
+
+.step-raw {
+  flex-basis: 100%;
+  color: var(--ink-soft);
+  overflow-wrap: anywhere;
 }
 
 .app-actions {
@@ -3121,20 +3391,6 @@ main:has(.form-changed) .alert--changed {
   margin: 0.5rem 0 1.25rem;
 }
 
-.nav-badge {
-  display: inline-block;
-  min-width: 1.25rem;
-  margin-left: 0.4rem;
-  padding: 0 0.35rem;
-  border-radius: 0.65rem;
-  background: var(--red);
-  color: var(--on-red);
-  font-size: 0.75rem;
-  font-weight: 600;
-  line-height: 1.25rem;
-  text-align: center;
-}
-
 .item-says {
   min-width: 0;
 }
@@ -3166,11 +3422,6 @@ main:has(.form-changed) .alert--changed {
   color: var(--red);
 }
 
-.item > .steps {
-  grid-column: 1 / -1;
-  margin: 0;
-}
-
 .item-edit-box > .app-actions {
   align-items: center;
   margin: 0.75rem 0 0;
@@ -3186,12 +3437,3 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   display: block;
 }
 
-@media (max-width: 47.5rem) {
-  .item > .item-says {
-    grid-area: facts;
-  }
-
-  .item > .steps {
-    grid-area: steps;
-  }
-}

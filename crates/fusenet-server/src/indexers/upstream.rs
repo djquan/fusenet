@@ -3,6 +3,7 @@
 //! search function an id-less request falls back to, the URL, and the key a cached answer is
 //! stored under.
 
+use fusenet_config::Indexer;
 use fusenet_newznab::{Caps, Function, Request, SearchParam};
 
 use super::scrub::percent_encode;
@@ -126,17 +127,69 @@ fn fusenet_url(text: &str) -> Option<reqwest::Url> {
     reqwest::Url::parse(text).ok()
 }
 
-/// What two requests have in common when an indexer would answer them the same way: the
-/// indexer, the parameters in their fixed order and the operator's extra parameters. The key is
-/// no part of it, so nothing secret is held as a key of the cache.
-pub fn cache_key(indexer: u16, pairs: &[(&str, String)], additional: &str) -> String {
-    let mut key = format!("{indexer}?");
+/// What two requests to the indexer `cfg` have in common when it would answer them the same way:
+/// where they go (the indexer, its address and its API path), the parameters in their fixed order
+/// and the operator's extra parameters. An answer listed at one address is never served once the
+/// indexer has moved, because a grab of its releases would send the key to the old address. The
+/// key is no part of it, so nothing secret is held as a key of the cache.
+pub fn cache_key(cfg: &Indexer, pairs: &[(&str, String)]) -> String {
+    keyed(
+        &format!("{}@{}", cfg.id.get(), place(cfg)),
+        pairs,
+        &cfg.additional_parameters,
+    )
+}
+
+/// Where the requests to `cfg` go: its address and its API path.
+pub fn place(cfg: &Indexer) -> String {
+    format!("{}{}", cfg.url.as_str(), cfg.api_path)
+}
+
+/// A key of a cache: `head`, the parameters in their order, then `tail`.
+pub fn keyed(head: &str, pairs: &[(&str, String)], tail: &str) -> String {
+    let mut key = format!("{head}?");
     for (name, value) in pairs {
         key.push_str(name);
         key.push('=');
         key.push_str(&percent_encode(value));
         key.push('&');
     }
-    key.push_str(additional.trim());
+    key.push_str(tail.trim());
     key
+}
+
+#[cfg(test)]
+mod tests {
+    use fusenet_config::Settings;
+
+    use super::*;
+
+    fn indexer(url: &str, api_path: &str) -> Indexer {
+        let text = format!(
+            "[[indexer]]\nid = 4\nname = \"Four\"\nurl = \"{url}\"\napi_path = \"{api_path}\"\n\
+             api_key = \"k\"\n"
+        );
+        Settings::parse(&text).unwrap().indexers.remove(0)
+    }
+
+    #[test]
+    fn an_answer_is_kept_under_the_address_and_the_api_path_it_came_from() {
+        let pairs = [("t", "search".to_owned()), ("q", "Show".to_owned())];
+        let here = cache_key(&indexer("http://127.0.0.1:9000", "/api"), &pairs);
+        assert_eq!(
+            here,
+            cache_key(&indexer("http://127.0.0.1:9000", "/api"), &pairs)
+        );
+        assert_ne!(
+            here,
+            cache_key(&indexer("http://localhost:9000", "/api"), &pairs),
+            "two addresses give two keys"
+        );
+        assert_ne!(
+            here,
+            cache_key(&indexer("http://127.0.0.1:9000", "/api/v1/api"), &pairs),
+            "two API paths give two keys"
+        );
+        assert!(!here.contains("apikey"), "{here}");
+    }
 }

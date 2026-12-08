@@ -91,7 +91,7 @@ const DOM: &str = "JSON.stringify({
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload') || e.hasAttribute('onmouseover')).length,
   jslinks: Array.from(document.querySelectorAll('a')).filter((a) => a.href.toLowerCase().startsWith('javascript:')).length,
-  foreign: Array.from(document.querySelectorAll('#results *')).map((e) => e.tagName).filter((t) => !['DIV', 'SPAN', 'B', 'A', 'BUTTON', 'P', 'DETAILS', 'SUMMARY', 'TABLE', 'CAPTION', 'THEAD', 'TBODY', 'TR', 'TH', 'TD'].includes(t)),
+  foreign: Array.from(document.querySelectorAll('#results *')).map((e) => e.tagName).filter((t) => !['DIV', 'SPAN', 'B', 'A', 'BUTTON', 'P', 'DETAILS', 'SUMMARY', 'TABLE', 'CAPTION', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'WBR'].includes(t)),
   wide: document.documentElement.scrollWidth > innerWidth,
   xss: window.__xss ?? null,
 })";
@@ -763,47 +763,44 @@ async fn on_a_phone_an_indexer_with_a_long_error_keeps_its_name_and_address_on_o
 }
 
 #[tokio::test]
-async fn the_filter_box_shows_only_the_rows_whose_titles_have_every_word_typed() {
+async fn find_lists_only_the_releases_whose_titles_have_every_word_typed_and_keeps_them_in_the_address()
+ {
     let Some(browser) = Browser::start(1280, 900, "light").await else {
         return;
     };
     let (fleet, visit) = fleet("sources-browser-filter").await;
     open_search(&browser, &fleet, &visit).await;
-    let shown = "Array.from(document.querySelectorAll('#results tr.release')).filter((r) => r.checkVisibility()).length";
-    let say = |text: &str| {
+    let rows = "document.querySelectorAll('#results tr.release').length";
+    let find = |text: &str| {
         format!(
-            "(() => {{ const i = document.getElementById('results-filter'); i.value = {}; i.dispatchEvent(new Event('input', {{ bubbles: true }})); return true; }})()",
+            "(() => {{ const i = document.getElementById('results-find'); i.value = {}; i.form.requestSubmit(); return true; }})()",
             serde_json::to_string(text).unwrap()
         )
     };
-    assert_eq!(browser.eval(shown).await, 8);
-    browser.eval(&say("harbor part")).await;
-    assert_eq!(browser.eval(shown).await, 4);
+    let found = |param: &str, count: usize| {
+        format!(
+            "new URL(location.href).searchParams.get('find') === {} && document.getElementById('results') !== null && {rows} === {count}",
+            serde_json::to_string(param).unwrap()
+        )
+    };
+    assert_eq!(browser.eval(rows).await, 8);
+    browser.eval(&find("harbor part")).await;
+    browser.wait_for(&found("harbor part", 4), 30).await;
     assert_eq!(
         browser
-            .eval("document.getElementById('results-filter-count').textContent")
+            .eval("document.querySelector('[data-f=count]').textContent")
             .await,
-        "4 of 8 shown"
+        "4 releases"
     );
-    browser.eval(&say("HARBOR s01e02")).await;
-    assert_eq!(browser.eval(shown).await, 1, "case and order do not matter");
-    browser.eval(&say("nothing like it")).await;
-    assert_eq!(browser.eval(shown).await, 0);
-    browser.eval(&say("")).await;
-    assert_eq!(browser.eval(shown).await, 8);
-    assert_eq!(
-        browser
-            .eval("document.getElementById('results-filter-count').textContent")
-            .await,
-        ""
-    );
-    // On a phone a row is a card; a filtered one still goes.
+    browser.eval(&find("HARBOR s01e02")).await;
+    browser.wait_for(&found("HARBOR s01e02", 1), 30).await;
+    // On a phone a row is a card, and Find is the same.
     browser
         .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
         .await;
-    browser.eval(&say("harbor")).await;
-    assert_eq!(browser.eval(shown).await, 4);
-    browser.assert_clean("the filter box").await;
+    browser.eval(&find("harbor")).await;
+    browser.wait_for(&found("harbor", 4), 30).await;
+    browser.assert_clean("Find").await;
 }
 
 #[tokio::test]
@@ -822,29 +819,45 @@ async fn edit_opens_from_the_row_and_the_delete_inside_it_asks_by_name_and_says_
         )
         .await;
     let edit = "#indexer-4 [data-act=edit]";
-    let form = "document.querySelector('#indexer-4 .indexer-edit-box')";
+    let form = "document.querySelector('#indexer-4 .indexer-edit')";
+    let place = format!(
+        "JSON.stringify((() => {{ const r = document.querySelector('{edit}').getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top)]; }})())"
+    );
+    let word = format!(
+        "Array.from(document.querySelectorAll('{edit} .edit-word, {edit} .close-word')).filter((e) => getComputedStyle(e).visibility === 'visible').map((e) => e.textContent).join()"
+    );
     assert_eq!(
         browser.eval(&format!("{form}.checkVisibility()")).await,
         false
     );
+    assert_eq!(browser.eval(&word).await, "Edit");
+    let before = browser.eval(&place).await;
     browser.click(edit).await;
     assert_eq!(
         browser.eval(&format!("{form}.checkVisibility()")).await,
         true
     );
+    assert_eq!(browser.eval(&word).await, "Close");
     assert_eq!(
-        browser
-            .eval(&format!("document.querySelector('{edit}').textContent"))
-            .await,
-        "Close"
+        browser.eval(&place).await,
+        before,
+        "Edit keeps its place when it opens"
     );
     assert_eq!(
         browser
             .eval(&format!(
-                "document.querySelector('{edit}').getAttribute('aria-expanded')"
+                "{form}.getBoundingClientRect().top >= document.querySelector('{edit}').getBoundingClientRect().bottom \
+                 && {form}.getBoundingClientRect().width > document.querySelector('#indexer-4').getBoundingClientRect().width * 0.9"
             ))
             .await,
-        "true"
+        true,
+        "the form is under the row, as wide as it"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#indexer-4 details.indexer-edit-box').open")
+            .await,
+        true
     );
     // The row refreshes by itself, but not under a form that is open.
     browser
@@ -947,7 +960,7 @@ async fn a_refused_edit_marks_its_field_and_a_failed_add_offers_add_anyway_in_a_
         .await;
     assert_eq!(
         browser
-            .eval("document.querySelector('#indexer-1 .indexer-edit-box').checkVisibility()")
+            .eval("document.querySelector('#indexer-1 .indexer-edit').checkVisibility()")
             .await,
         true,
         "the form is open with the message under the field"
@@ -1085,7 +1098,7 @@ async fn the_search_and_indexers_pages_are_photographed_for_a_person_to_look_at(
     browser.goto(&format!("{url}/settings/indexers")).await;
     browser
         .wait_for(
-            "document.querySelector('#indexer-3 [data-f=status]')?.textContent === 'Paused'",
+            "document.querySelector('#indexer-3 [data-f=status]')?.textContent === 'Failing'",
             30,
         )
         .await;

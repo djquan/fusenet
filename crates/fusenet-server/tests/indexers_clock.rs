@@ -307,7 +307,7 @@ mod hold_causes {
             (
                 Some(Hold::Backoff { until: now + 300 }),
                 words.to_owned(),
-                "Paused",
+                "Failing",
                 format!("{words} fusenet asks it again in 5 minutes."),
             )
         );
@@ -316,7 +316,7 @@ mod hold_causes {
         let after = shown(&rig, &again).await;
         assert_eq!(after.0, before.0, "the same hold after a restart");
         assert_eq!(after.1, words);
-        assert_eq!(after.2, "Paused");
+        assert_eq!(after.2, "Failing");
         assert_eq!(
             after.3,
             format!("{words} fusenet asks it again in 4 minutes.")

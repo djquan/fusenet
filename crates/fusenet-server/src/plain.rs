@@ -202,14 +202,21 @@ impl fmt::Display for Phrase {
     }
 }
 
-/// A wait in the words of a person, rounded up to the minute: "1 minute", "5 minutes",
-/// "1 hour", "2 hours", "90 minutes".
+/// A wait in the words of a person, rounded up: minutes under an hour ("10 minutes"), hours up to a
+/// day ("3 hours", "24 hours"), else days ("2 days"). Nobody reads "1437 minutes" as tomorrow.
 pub fn wait(secs: u64) -> String {
-    match secs.div_ceil(60).max(1) {
-        1 => "1 minute".to_owned(),
-        60 => "1 hour".to_owned(),
-        n if n % 60 == 0 => format!("{} hours", n / 60),
-        n => format!("{n} minutes"),
+    let minutes = secs.div_ceil(60).max(1);
+    let (n, unit) = if minutes < 60 {
+        (minutes, "minute")
+    } else if secs <= 86_400 {
+        (secs.div_ceil(3600), "hour")
+    } else {
+        (secs.div_ceil(86_400), "day")
+    };
+    if n == 1 {
+        format!("1 {unit}")
+    } else {
+        format!("{n} {unit}s")
     }
 }
 
@@ -303,13 +310,21 @@ mod tests {
     }
 
     #[test]
-    fn a_wait_is_rounded_up_to_the_minute_and_says_hours_when_they_are_whole() {
+    fn a_wait_is_rounded_up_to_minutes_under_an_hour_hours_up_to_a_day_and_days_beyond() {
         assert_eq!(wait(0), "1 minute");
         assert_eq!(wait(1), "1 minute");
         assert_eq!(wait(61), "2 minutes");
-        assert_eq!(wait(300), "5 minutes");
+        assert_eq!(wait(600), "10 minutes");
         assert_eq!(wait(3599), "1 hour");
-        assert_eq!(wait(5400), "90 minutes");
-        assert_eq!(wait(7200), "2 hours");
+        assert_eq!(wait(3600), "1 hour");
+        assert_eq!(wait(3601), "2 hours");
+        assert_eq!(wait(5_400), "2 hours");
+        assert_eq!(wait(86_220), "24 hours");
+        assert_eq!(wait(86_400), "24 hours");
+        assert_eq!(wait(86_401), "2 days");
+        assert_eq!(
+            wait(u64::MAX),
+            format!("{} days", u64::MAX.div_ceil(86_400))
+        );
     }
 }

@@ -21,7 +21,7 @@ use fusenet_server::domain::{
     FailKind, Failure, JobRow, NzoId, Outcome, Phase, PhaseKind, Report, Timestamp,
 };
 use fusenet_server::redact::Redactor;
-use fusenet_server::retry::{Retrier, RetryError};
+use fusenet_server::retry::{Retried, Retrier, RetryError};
 use fusenet_server::settings::Live;
 use fusenet_testserver::Faults;
 use outbound_support::{Answer, Origin};
@@ -32,6 +32,15 @@ struct Links {
     _dir: TempDir,
     live: Arc<Live>,
     adder: Adder,
+}
+
+/// The id of the new job a retry made, which every failure these tests retry gets: none of them
+/// is a job its script failed.
+fn downloaded(retried: Retried) -> fusenet_server::domain::NzoId {
+    match retried {
+        Retried::Download(id) => id,
+        Retried::Script(id) => panic!("{id} ran its script again instead of downloading"),
+    }
 }
 
 fn links(rig: &Rig, downloads: &str) -> Links {
@@ -123,7 +132,11 @@ mod a_failed_job_with_an_nzb {
         clear(&rig);
         let before = rig.bodies_of(0);
 
-        let new = retrier(&rig, &links).retry(&old, None).await.unwrap();
+        let new = retrier(&rig, &links)
+            .retry(&old, None)
+            .await
+            .map(downloaded)
+            .unwrap();
         assert_ne!(new, old);
         assert!(
             rig.store.job(&old).await.unwrap().is_none(),
@@ -156,7 +169,11 @@ mod a_failed_job_with_an_nzb {
         rig.add_with(2, 0, |job| job.paused = true).await;
         rig.add_with(3, 0, |job| job.paused = true).await;
 
-        let new = retrier(&rig, &links).retry(&old, None).await.unwrap();
+        let new = retrier(&rig, &links)
+            .retry(&old, None)
+            .await
+            .map(downloaded)
+            .unwrap();
         let queue = rig.store.queue(0, 10).await.unwrap();
         let order: Vec<NzoId> = queue.iter().map(|row| row.nzo_id.clone()).collect();
         assert_eq!(order, [nzo(2), nzo(3), new.clone()]);
@@ -186,15 +203,27 @@ mod a_failed_job_with_an_nzb {
         rig.dispatcher.pause_all(None).await.unwrap();
         let retrier = retrier(&rig, &links);
 
-        let first = retrier.retry(&ids[0], Some("hunter2")).await.unwrap();
+        let first = retrier
+            .retry(&ids[0], Some("hunter2"))
+            .await
+            .map(downloaded)
+            .unwrap();
         assert_eq!(rig.row(&first).await.passwords, ["hunter2", "old"]);
-        let again = retrier.retry(&ids[1], Some("other")).await.unwrap();
+        let again = retrier
+            .retry(&ids[1], Some("other"))
+            .await
+            .map(downloaded)
+            .unwrap();
         assert_eq!(
             rig.row(&again).await.passwords,
             ["other", "old"],
             "a password the job has moves to the front and is not listed twice"
         );
-        let empty = retrier.retry(&ids[2], Some("")).await.unwrap();
+        let empty = retrier
+            .retry(&ids[2], Some(""))
+            .await
+            .map(downloaded)
+            .unwrap();
         assert!(rig.row(&empty).await.passwords.is_empty());
     }
 
@@ -212,7 +241,11 @@ mod a_failed_job_with_an_nzb {
         assert!(journal_untrusted(&rig.row(&old).await));
         let before = rig.bodies_of(0);
 
-        let new = retrier(&rig, &links).retry(&old, None).await.unwrap();
+        let new = retrier(&rig, &links)
+            .retry(&old, None)
+            .await
+            .map(downloaded)
+            .unwrap();
         assert!(!marker.exists(), "the work directory was discarded");
         rig.completed(&new).await;
         rig.assert_delivered(1, 0);
@@ -250,7 +283,11 @@ mod a_failed_job_with_an_nzb {
         assert!(work.join("journal").is_file(), "nothing was deleted");
 
         drop(holder);
-        let new = retrier(&rig, &links).retry(&old, Some("x")).await.unwrap();
+        let new = retrier(&rig, &links)
+            .retry(&old, Some("x"))
+            .await
+            .map(downloaded)
+            .unwrap();
         rig.completed(&new).await;
         rig.assert_delivered(1, 0);
     }
@@ -287,7 +324,7 @@ mod a_failed_job_with_an_nzb {
         );
         assert_eq!(rig.row(&untrusted).await, before, "the row is as it was");
 
-        let waiting = retrier.retry(&trusted, None).await.unwrap();
+        let waiting = retrier.retry(&trusted, None).await.map(downloaded).unwrap();
         assert_eq!(rig.row(&waiting).await.kind(), PhaseKind::Waiting);
     }
 
@@ -307,7 +344,11 @@ mod a_failed_job_with_an_nzb {
         };
         assert_eq!(*kind, FailKind::Duplicate, "{message}");
 
-        let new = retrier(&rig, &links).retry(&duplicate, None).await.unwrap();
+        let new = retrier(&rig, &links)
+            .retry(&duplicate, None)
+            .await
+            .map(downloaded)
+            .unwrap();
         let done = rig.completed(&new).await;
         assert_eq!(done.label, None, "a retry carries no duplicate label");
         rig.assert_delivered(2, 0);
@@ -326,7 +367,11 @@ mod a_failed_job_with_an_nzb {
         rig.store.distrust_journals().await.unwrap();
         let marker = mark_work_dir(&rig.work_dir_of(&old).await);
 
-        let new = retrier(&rig, &links).retry(&old, None).await.unwrap();
+        let new = retrier(&rig, &links)
+            .retry(&old, None)
+            .await
+            .map(downloaded)
+            .unwrap();
         assert!(
             marker.exists(),
             "the other job's files, written after the power loss, are not the retry's to discard"
@@ -349,7 +394,11 @@ mod a_failed_job_with_an_nzb {
             .await
             .unwrap();
         assert!(rig.row(&old).await.archived);
-        let new = retrier(&rig, &links).retry(&old, None).await.unwrap();
+        let new = retrier(&rig, &links)
+            .retry(&old, None)
+            .await
+            .map(downloaded)
+            .unwrap();
         assert!(!rig.row(&new).await.archived);
         rig.completed(&new).await;
     }
@@ -485,7 +534,7 @@ mod a_retry_that_races_a_delete {
             );
             delete.unwrap();
             assert!(rig.store.job(id).await.unwrap().is_none(), "{id} is gone");
-            match retry {
+            match retry.map(downloaded) {
                 Ok(new) => {
                     assert!(
                         rig.store.job(&new).await.unwrap().is_some(),
@@ -573,7 +622,11 @@ mod a_failed_fetch {
         assert_eq!(origin.seen().len(), 1);
 
         up.store(true, Ordering::SeqCst);
-        let new = retrier(&rig, &links).retry(&old, None).await.unwrap();
+        let new = retrier(&rig, &links)
+            .retry(&old, None)
+            .await
+            .map(downloaded)
+            .unwrap();
         assert_ne!(new, old);
         assert!(rig.store.job(&old).await.unwrap().is_none());
         let done = rig.completed(&new).await;
@@ -603,12 +656,20 @@ mod a_failed_fetch {
         let link = origin.url("/post.nzb");
         let first = failed_fetch(&rig, &links, &link, Credential::Full).await;
 
-        let second = retrier(&rig, &links).retry(&first, None).await.unwrap();
+        let second = retrier(&rig, &links)
+            .retry(&first, None)
+            .await
+            .map(downloaded)
+            .unwrap();
         rig.failed(&second).await;
         assert_eq!(origin.seen().len(), 2);
 
         up.store(true, Ordering::SeqCst);
-        let third = retrier(&rig, &links).retry(&second, None).await.unwrap();
+        let third = retrier(&rig, &links)
+            .retry(&second, None)
+            .await
+            .map(downloaded)
+            .unwrap();
         rig.completed(&third).await;
         assert!(rig.store.job(&first).await.unwrap().is_none());
         assert!(rig.store.job(&second).await.unwrap().is_none());
@@ -635,7 +696,11 @@ mod a_failed_fetch {
         };
         assert_eq!(*kind, FailKind::AddressRefused);
 
-        let again = retrier(&rig, &links).retry(&nzb_key, None).await.unwrap();
+        let again = retrier(&rig, &links)
+            .retry(&nzb_key, None)
+            .await
+            .map(downloaded)
+            .unwrap();
         let row = rig.failed(&again).await;
         let Phase::Finished(Outcome::Failed { kind, .. }) = &row.phase else {
             panic!("{row:?}");

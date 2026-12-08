@@ -255,6 +255,9 @@ async fn read_the_ui() -> BTreeSet<String> {
             &page(full, &visit, path).await,
             &full.serve.scratch.root,
         );
+        let results = full.serve.send(&visit.htmx_get(path)).await;
+        assert_eq!(results.status, 200, "{path}");
+        prose.read_page(path, &results.text(), &full.serve.scratch.root);
     }
     let ini = std::fs::read(
         Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/import/sabnzbd/sabnzbd.ini"),

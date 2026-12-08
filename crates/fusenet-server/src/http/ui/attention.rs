@@ -11,6 +11,8 @@
 
 use super::Visit;
 use crate::domain::{PauseReason, Timestamp};
+use crate::indexers::classify;
+use crate::indexers::health::Hold;
 
 /// How far back a failed job still counts.
 const FAILED_FOR: i64 = 24 * 3600;
@@ -22,6 +24,9 @@ pub struct Notice {
     /// A link to the page that changes it, with its words. Empty for none.
     pub link: String,
     pub link_text: &'static str,
+    /// What the link is about, for a screen reader, when two notices' links have the same words:
+    /// a server's, an indexer's or an app's name. Empty for none.
+    pub subject: String,
     /// Whether the notice is **Reload config**.
     pub reload: bool,
     /// Whether the notice has **Restart now**.
@@ -34,6 +39,7 @@ impl Notice {
             text: text.into(),
             link: String::new(),
             link_text: "",
+            subject: String::new(),
             reload: false,
             restart: false,
         }
@@ -45,6 +51,12 @@ impl Notice {
             link_text,
             ..Self::plain(text)
         }
+    }
+
+    /// The notice with its link about `subject`.
+    fn about(mut self, subject: &str) -> Self {
+        subject.clone_into(&mut self.subject);
+        self
     }
 }
 
@@ -68,7 +80,7 @@ pub async fn notices(visit: &Visit) -> Vec<Notice> {
         notices.push(Notice::at(
             "No news server is turned on, so downloads wait.",
             servers_page.clone(),
-            "Add a news server",
+            "Add server",
         ));
     }
     if let Some(error) = live.engine_error() {
@@ -92,11 +104,14 @@ pub async fn notices(visit: &Visit) -> Vec<Notice> {
         } else {
             "cannot be reached"
         };
-        notices.push(Notice::at(
-            format!("{name} {what}. {}", problem.text),
-            format!("{servers_page}#server-{index}"),
-            "Edit server",
-        ));
+        notices.push(
+            Notice::at(
+                format!("{name} {what}. {}", problem.text),
+                format!("{servers_page}#server-{index}"),
+                "Edit server",
+            )
+            .about(&name),
+        );
     }
     let causes = live.restart_causes();
     if !causes.is_empty() {
@@ -113,23 +128,34 @@ pub async fn notices(visit: &Visit) -> Vec<Notice> {
         };
         let standing = overview.standing(cfg, now);
         if standing.look == "bad" {
-            let text = format!("{}: {}. {}", cfg.name, lower(standing.chip), standing.error);
-            notices.push(Notice::at(
-                text.trim().to_owned(),
-                visit.at("/settings/indexers"),
-                "Open Indexers",
-            ));
+            let text = match overview.hold {
+                Some(Hold::Backoff { until }) => classify::failing(
+                    &cfg.name,
+                    overview.last_error.as_deref().unwrap_or_default(),
+                    u64::try_from(until.saturating_sub(now)).unwrap_or(0),
+                ),
+                _ if standing.error.is_empty() => {
+                    format!("{}: {}.", cfg.name, lower(standing.chip))
+                }
+                _ => format!("{}: {}", cfg.name, standing.error),
+            };
+            notices.push(
+                Notice::at(text, visit.at("/settings/indexers"), "Open Indexers").about(&cfg.name),
+            );
         }
     }
     for (name, why) in app.apps().trouble() {
         let Some(index) = snap.settings.apps.iter().position(|app| app.name == name) else {
             continue;
         };
-        notices.push(Notice::at(
-            format!("{name} cannot sync. {why}"),
-            visit.at(&format!("/settings/apps#app-{index}")),
-            "Open Apps",
-        ));
+        notices.push(
+            Notice::at(
+                why,
+                visit.at(&format!("/settings/apps#app-{index}")),
+                "Open Apps",
+            )
+            .about(&name),
+        );
     }
     if let Some(failed) = failed_jobs(visit).await {
         notices.push(Notice::at(
@@ -145,9 +171,9 @@ pub async fn notices(visit: &Visit) -> Vec<Notice> {
         .is_ok_and(|pause| pause.has(PauseReason::Disk))
     {
         notices.push(Notice::at(
-            "Downloading is paused because the disk is nearly full. It starts again when there is room.",
-            visit.at("/settings/downloads"),
-            "Open the disk guard",
+            super::hub::disk_room(snap).await.sentence(),
+            visit.at("/settings/downloads#d-download_free"),
+            "Edit limit",
         ));
     }
     if let Some(peer) = app.forwarded_from() {
@@ -170,15 +196,26 @@ pub async fn notices(visit: &Visit) -> Vec<Notice> {
     notices
 }
 
-/// "3 jobs failed in the last 24 hours", when some did.
+/// "3 jobs failed in the last 24 hours", when some did that the History page has not shown since:
+/// a failure counts until History is opened (cross-07). "1 more job" when some of the day's
+/// failures were shown already.
 async fn failed_jobs(visit: &Visit) -> Option<String> {
-    let since = Timestamp::from_secs(Timestamp::now().secs() - FAILED_FOR);
-    let count = visit.app.store().failed_since(since).await.ok()?;
-    match count {
+    let failed = visit.app.store().failed_since(failed_from()).await.ok()?;
+    let more = if failed.unseen < failed.total {
+        " more"
+    } else {
+        ""
+    };
+    match failed.unseen {
         0 => None,
-        1 => Some("1 job failed in the last 24 hours.".to_owned()),
-        n => Some(format!("{n} jobs failed in the last 24 hours.")),
+        1 => Some(format!("1{more} job failed in the last 24 hours.")),
+        n => Some(format!("{n}{more} jobs failed in the last 24 hours.")),
     }
+}
+
+/// Since when a failed job counts.
+pub fn failed_from() -> Timestamp {
+    Timestamp::from_secs(Timestamp::now().secs() - FAILED_FOR)
 }
 
 /// How many things need attention, for the rail.

@@ -121,14 +121,6 @@ async fn signed_in(name: &str) -> (Stack, Visit) {
     with_config(name, "", &[]).await
 }
 
-/// A loopback address that nothing listens on.
-fn nobody() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    drop(listener);
-    format!("http://{addr}")
-}
-
 fn connect_fields<'a>(url: &'a str, key: &'a str) -> Vec<(&'a str, &'a str)> {
     vec![
         ("kind", "sonarr"),
@@ -276,7 +268,8 @@ async fn an_app_that_cannot_be_reached_is_not_the_app_asked_for_or_refuses_the_k
         }
     };
 
-    let dead = nobody();
+    let closed = support::ClosedPort::new();
+    let dead = closed.url();
     let html = connect(dead.clone(), APP_KEY).await;
     let error = error_of(&html, "anew-url").unwrap();
     assert_eq!(
@@ -493,9 +486,7 @@ async fn a_connected_app_shows_a_mask_a_key_from_the_environment_is_not_the_form
     let env = section(&html, "app-1");
     assert!(env.contains("disabled"), "{env}");
     assert!(
-        env.contains(
-            "The key comes from the environment variable LIDARR_KEY_FOR_TEST. Change it there."
-        ),
+        env.contains("From the environment variable LIDARR_KEY_FOR_TEST. Change it there."),
         "{env}"
     );
     assert_eq!(
@@ -789,7 +780,8 @@ async fn a_sync_and_a_disconnect_leave_alone_the_users_entries_at_numbers_fusene
 #[tokio::test(flavor = "multi_thread")]
 async fn an_app_that_fusenet_made_nothing_in_is_disconnected_without_asking_it_and_forget_removes_it_too()
  {
-    let nobody = nobody();
+    let closed = support::ClosedPort::new();
+    let nobody = closed.url();
     let tables = format!(
         "[[app]]\nname = \"gone\"\nkind = \"sonarr\"\nurl = \"{nobody}\"\napi_key = \"{APP_KEY}\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\n\n\
          [[app]]\nname = \"stays\"\nkind = \"radarr\"\nurl = \"{nobody}\"\napi_key = \"{APP_KEY}\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"movies\"\n"
@@ -926,7 +918,8 @@ async fn each_app_is_a_row_with_its_form_shut_and_the_connect_form_opens_only_fo
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sync_that_failed_does_not_say_synced_and_the_last_test_is_a_line_of_its_own() {
-    let dead = nobody();
+    let closed = support::ClosedPort::new();
+    let dead = closed.url();
     let tables = format!(
         "[[app]]\nname = \"sonarr\"\nkind = \"sonarr\"\nurl = \"{dead}\"\napi_key = \"{APP_KEY}\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\n"
     );
@@ -973,4 +966,54 @@ async fn a_sync_that_failed_does_not_say_synced_and_the_last_test_is_a_line_of_i
     );
     assert!(row.contains("Tried to sync"), "{row}");
     assert!(row.contains("Could not test"), "{row}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn deleting_a_category_an_app_files_into_names_the_app_and_the_app_then_needs_attention() {
+    let quiet = Origin::start().await;
+    let tables = format!(
+        "[[app]]\nname = \"Sonarr\"\nkind = \"sonarr\"\nurl = \"{}\"\napi_key = \"{APP_KEY}\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\nsync = \"off\"\n",
+        quiet.url("")
+    );
+    let (stack, visit) = with_config("apps-category-gone", &tables, &[]).await;
+    let categories = stack
+        .serve
+        .send(&visit.get("/settings/categories"))
+        .await
+        .text();
+    let tv = table(&stack)["category"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .position(|c| c["name"].as_str() == Some("tv"))
+        .unwrap();
+    let delete = format!("/settings/categories/{tv}/delete");
+    let button = categories
+        .split(&format!("hx-post=\"{delete}\""))
+        .nth(1)
+        .unwrap_or_else(|| panic!("no Delete for tv: {categories}"));
+    let question = button.split("hx-confirm=\"").nth(1).unwrap();
+    assert_eq!(
+        question.split('"').next().unwrap(),
+        "Delete the category tv? Sonarr sends its downloads to tv; they would land in Default, where Sonarr does not look.",
+    );
+    let movies = categories
+        .split("hx-confirm=\"Delete the category movies?")
+        .nth(1)
+        .expect("the movies Delete");
+    assert!(
+        movies.starts_with(" Jobs already in the queue keep its name.\""),
+        "no app uses movies: {movies}"
+    );
+
+    let deleted = post(&stack, &visit, &delete, &[("was", "tv")]).await;
+    assert_eq!(deleted.status, 303, "{}", deleted.text());
+    let gone = "Sonarr sends its downloads to the category tv, which fusenet does not have. Add it in Categories.";
+    let html = page(&stack, &visit).await;
+    let row = section(&html, "app-0");
+    assert!(row.contains("chip--bad"), "{row}");
+    assert!(!row.contains("In step"), "{row}");
+    assert!(row.contains(gone), "{row}");
+    let system = stack.serve.send(&visit.get("/system/status")).await.text();
+    assert!(system.contains(gone), "System lists it: {system}");
 }

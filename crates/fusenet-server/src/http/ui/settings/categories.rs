@@ -19,7 +19,7 @@ use askama::Template;
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
 use fusenet_config::toml_edit::{DocumentMut, Table, Value};
-use fusenet_config::{Category, Pp, Priority};
+use fusenet_config::{App, Category, Pp, Priority};
 use fusenet_newznab::category_name;
 
 use super::form::{
@@ -160,6 +160,17 @@ fn bad_name(name: &str) -> Option<&'static str> {
 /// `values` as a change. `now` is the category as the file has it, if it has it, so that a folder
 /// the form does not touch is kept. `default_pp` is the level `[downloads]` gives a job that no
 /// category says anything about.
+/// The folder the form asks for, or why it cannot be one.
+fn dir_of(values: &Values, now: Option<&Category>) -> Result<Dir, String> {
+    match now {
+        Some(category) if category.dir.display().to_string() == values.dir => Ok(Dir::Keep),
+        _ if values.dir.is_empty() => Ok(Dir::Clear),
+        _ => CategoryDir::parse(&values.dir)
+            .map(Dir::Set)
+            .map_err(|refusal| refusal.to_string()),
+    }
+}
+
 fn check(values: &Values, now: Option<&Category>, default_pp: Pp) -> Result<Change, Errors> {
     let mut errors = Errors::default();
     let name = now.map_or_else(|| values.name.clone(), |category| category.name.clone());
@@ -168,17 +179,10 @@ fn check(values: &Values, now: Option<&Category>, default_pp: Pp) -> Result<Chan
     {
         errors.field("name", message);
     }
-    let dir = match now {
-        Some(category) if category.dir.display().to_string() == values.dir => Dir::Keep,
-        _ if values.dir.is_empty() => Dir::Clear,
-        _ => match CategoryDir::parse(&values.dir) {
-            Ok(dir) => Dir::Set(dir),
-            Err(refusal) => {
-                errors.field("dir", refusal.to_string());
-                Dir::Clear
-            }
-        },
-    };
+    let dir = dir_of(values, now).unwrap_or_else(|refusal| {
+        errors.field("dir", refusal);
+        Dir::Clear
+    });
     let pp = match values.pp.as_str() {
         "" => None,
         level => match level.parse::<u8>().ok().and_then(Pp::from_number) {
@@ -233,7 +237,7 @@ fn check(values: &Values, now: Option<&Category>, default_pp: Pp) -> Result<Chan
 
 /// Looks at the disk for a full path, away from the thread that serves the page. A relative
 /// folder, and one the form leaves as it is, have nothing to look at.
-async fn probe(visit: &Visit, dir: &Dir) -> Result<(), Errors> {
+async fn probe(visit: &Visit, dir: &Dir) -> Result<(), String> {
     let Dir::Set(CategoryDir::Absolute(dir)) = dir else {
         return Ok(());
     };
@@ -253,11 +257,7 @@ async fn probe(visit: &Visit, dir: &Dir) -> Result<(), Errors> {
                 error: "the check did not finish".to_owned(),
             })
         });
-    looked.map_err(|refusal| {
-        let mut errors = Errors::default();
-        errors.field("dir", refusal.to_string());
-        errors
-    })
+    looked.map_err(|refusal| refusal.to_string())
 }
 
 /// Writes the fields the visitor changed, and leaves the rest as the file has them.
@@ -349,6 +349,8 @@ pub struct Card {
     /// The name of the default category, which the form sends as it is.
     pub fixed_name: String,
     pub can_delete: bool,
+    /// What Delete asks first.
+    pub delete_question: String,
     pub fields: Vec<Field>,
     pub errors: Vec<String>,
     /// Where this category's finished jobs go, as a full path. Empty for a category not made yet.
@@ -480,8 +482,6 @@ fn draw(
         fields.push(
             Field::text(prefix, "name", "Name", &values.name).hint("It cannot be changed later."),
         );
-    } else if matches!(target, Target::Index(_)) && !is_default {
-        fields.push(Field::text(prefix, "name", "Name", &values.name).disabled(""));
     }
     fields.push(
         Field::text(prefix, "dir", "Folder", &values.dir).hint(if is_default {
@@ -560,6 +560,7 @@ fn card(
         is_new: target == Target::New && !fixed,
         fixed_name,
         can_delete: matches!(target, Target::Index(_)) && was != DEFAULT,
+        delete_question: delete_question(was, &visit.snap.settings.apps),
         fields,
         errors: errors.general.clone(),
         lands_in,
@@ -569,6 +570,27 @@ fn card(
         changed: errors.changed,
         open: false,
         facts: Vec::new(),
+    }
+}
+
+/// What Delete asks: whether to delete the category `name`, and, when apps send their downloads
+/// to it, where those would land.
+fn delete_question(name: &str, apps: &[App]) -> String {
+    let users: Vec<&str> = apps
+        .iter()
+        .filter(|app| app.category.eq_ignore_ascii_case(name))
+        .map(|app| app.name.as_str())
+        .collect();
+    let asked = format!("Delete the category {name}?");
+    match users.as_slice() {
+        [] => format!("{asked} Jobs already in the queue keep its name."),
+        [app] => format!(
+            "{asked} {app} sends its downloads to {name}; they would land in Default, where {app} does not look."
+        ),
+        [first @ .., last] => format!(
+            "{asked} {} and {last} send their downloads to {name}; they would land in Default, where they do not look.",
+            first.join(", ")
+        ),
     }
 }
 
@@ -792,15 +814,22 @@ async fn save(
             .await
         }
     };
-    let change = match check(&values, now, visit.snap.settings.downloads.default_pp) {
-        Ok(change) => change,
-        Err(errors) => return failed(errors).await,
+    // Every mistake in one answer: the folder is looked at even when another field is wrong.
+    let checked = check(&values, now, visit.snap.settings.downloads.default_pp);
+    let looked = match dir_of(&values, now) {
+        Ok(dir) if !unchanged.all(&["dir"]) => probe(visit, &dir).await,
+        _ => Ok(()),
     };
-    if !unchanged.all(&["dir"])
-        && let Err(errors) = probe(visit, &change.dir).await
-    {
-        return failed(errors).await;
-    }
+    let change = match (checked, looked) {
+        (Ok(change), Ok(())) => change,
+        (checked, looked) => {
+            let mut errors = checked.err().unwrap_or_default();
+            if let Err(refusal) = looked {
+                errors.field("dir", refusal);
+            }
+            return failed(errors).await;
+        }
+    };
     let index = match target {
         Target::Index(i) => Some(i),
         Target::New => None,
@@ -911,6 +940,24 @@ async fn delete(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn delete_asks_with_the_apps_that_send_their_downloads_to_the_category() {
+        let apps = fusenet_config::Settings::parse(
+            "[[app]]\nname = \"Sonarr\"\nkind = \"sonarr\"\nurl = \"http://s:1\"\napi_key = \"k\"\nfusenet_url = \"http://f:1\"\ncategory = \"tv\"\n\
+             [[app]]\nname = \"4k\"\nkind = \"sonarr\"\nurl = \"http://s:2\"\napi_key = \"k\"\nfusenet_url = \"http://f:1\"\ncategory = \"TV\"\n",
+        )
+        .unwrap()
+        .apps;
+        assert_eq!(
+            delete_question("tv", &apps),
+            "Delete the category tv? Sonarr and 4k send their downloads to tv; they would land in Default, where they do not look."
+        );
+        assert_eq!(
+            delete_question("movies", &apps),
+            "Delete the category movies? Jobs already in the queue keep its name."
+        );
+    }
 
     fn category(text: &str) -> Category {
         fusenet_config::Settings::parse(text)

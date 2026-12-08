@@ -7,6 +7,7 @@
 //!   the rows of the page, how many match in all ───────────────► Listing { entries, page, pages }
 //! ```
 
+use crate::add::name::blank_url_keys;
 use crate::domain::{
     CategoryName, FailKind, JobRow, NzoId, Outcome, Phase, ScriptOutput, Source, StageEntry,
     Storage,
@@ -159,6 +160,54 @@ pub enum How {
     Failed,
 }
 
+/// What the row's own button does for a failed job.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Redo {
+    /// Retry: a new job downloads it again.
+    Download,
+    /// Retry with password…: the archive needs one, so a retry without one fails the same way.
+    Password,
+    /// Run script again: the files are whole in their folder, and only the script failed.
+    Script,
+}
+
+impl Redo {
+    /// The button's words.
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Download => "Retry",
+            Self::Password => "Retry with password…",
+            Self::Script => "Run script again",
+        }
+    }
+
+    /// The button's name for a screen reader, which tells the rows apart.
+    pub fn name_for(self, job: &str) -> String {
+        match self {
+            Self::Download => format!("Retry {job}"),
+            Self::Password => format!("Retry {job} with a password"),
+            Self::Script => format!("Run script again for {job}"),
+        }
+    }
+
+    /// Whether the button opens the password dialog rather than posting.
+    pub fn asks_password(self) -> bool {
+        self == Self::Password
+    }
+}
+
+/// What a finished job left on the disk, which decides what removing it does.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Left {
+    /// A published folder: a completed job's, or the one a failed job's server step filled. It
+    /// is the user's, so a removal keeps it, and Delete with files takes it.
+    Folder(String),
+    /// What a failed download left in the engine's work folder, which a removal deletes.
+    Partial(String),
+    /// Nothing: a fetch that failed.
+    Nothing,
+}
+
 /// What went wrong with a job that failed, in a few words and by the names the person sees. The
 /// engine's own message, which says how many articles were missing and where the partial files
 /// are, is what the row's panel holds.
@@ -186,6 +235,63 @@ pub fn headline(kind: FailKind) -> &'static str {
         FailKind::NzbLost => "NZB file lost",
         FailKind::Duplicate => "Duplicate of another job",
         FailKind::Script => "Script failed",
+    }
+}
+
+/// Why a job failed, as one sentence in the words the person uses (D24). The engine's message
+/// stays as it is, for the API's `fail_message` and for the panel, where it shows once under this.
+/// A count is said only where the failure carries it as data: the script's exit code, which its
+/// line holds in the form `post::script::verdict` writes.
+pub fn reason(kind: FailKind, message: &str) -> String {
+    let fixed = match kind {
+        FailKind::Incomplete => "Articles are missing and the repair data cannot cover them.",
+        FailKind::Damaged => "Files are damaged and were not repaired.",
+        FailKind::Unrepairable => "There is too little repair data to fix the damage.",
+        FailKind::RepairFailed => "The repair failed.",
+        FailKind::ExtractFailed => "The archive could not be unpacked.",
+        FailKind::PasswordRequired => "The archive needs a password.",
+        FailKind::WrongPassword => "The password does not open the archive.",
+        FailKind::UnsupportedArchive => "The archive is of a kind fusenet cannot unpack.",
+        FailKind::ServerFailure => "The news servers could not deliver the articles.",
+        FailKind::DiskFull => "The disk is full.",
+        FailKind::Io => "A file could not be read or written.",
+        FailKind::Cancelled => "The job was cancelled.",
+        FailKind::Internal => "fusenet hit an internal error.",
+        FailKind::InvalidNzb => "The file is not a usable NZB.",
+        FailKind::NothingToDownload => "The NZB lists only repair files.",
+        FailKind::OutputExists => "The job's folder already holds files.",
+        FailKind::WorkDirMismatch => "The work folder belongs to another job.",
+        FailKind::AddressRefused => "fusenet does not fetch from the link's address.",
+        FailKind::NzbLost => "The NZB file is gone.",
+        FailKind::Duplicate => "A job with this NZB or name has already completed.",
+        FailKind::FetchFailed => {
+            let why = message.trim().trim_end_matches('.');
+            return if why.is_empty() {
+                "Could not fetch the NZB.".to_owned()
+            } else {
+                format!("Could not fetch the NZB: {why}.")
+            };
+        }
+        FailKind::Script => return script_reason(message),
+    };
+    fixed.to_owned()
+}
+
+/// Why a script failed its job, from the line history keeps of it.
+fn script_reason(line: &str) -> String {
+    let code = line
+        .strip_prefix("Exit(")
+        .and_then(|rest| rest.split_once("):"))
+        .map(|(code, _)| code)
+        .or_else(|| line.strip_prefix("Script exit code is "))
+        .and_then(|code| code.parse::<i32>().ok());
+    match code {
+        Some(code) => format!("The script ended with exit code {code}."),
+        None if line.starts_with("Timed out after ") => {
+            "The script ran out of time and was stopped.".to_owned()
+        }
+        None if line.starts_with("Killed by signal ") => "The script was killed.".to_owned(),
+        None => "The script failed.".to_owned(),
     }
 }
 
@@ -221,8 +327,8 @@ pub struct Entry {
     pub size: u64,
     /// When it ended, in seconds after the epoch.
     pub finished: i64,
-    /// Where its files are: the finished folder, or what a failed job left.
-    pub storage: Option<String>,
+    /// What it left on the disk.
+    pub left: Left,
     /// Why it failed.
     pub message: String,
     /// Where it came from: the release, or the file or link.
@@ -240,6 +346,9 @@ pub struct Entry {
     pub priority: &'static str,
     /// The bytes the servers sent for it.
     pub fetched: u64,
+    /// The folder its failed script runs on again, while that folder is there: [`Entry::of`]
+    /// takes it from the row, and the page drops it when the disk no longer has it.
+    pub script_folder: Option<String>,
 }
 
 impl Entry {
@@ -248,7 +357,8 @@ impl Entry {
         let Phase::Finished(outcome) = &row.phase else {
             return None;
         };
-        let (how, finished, storage, message, report, kind) = match outcome {
+        let text = |path: &std::path::Path| path.to_string_lossy().into_owned();
+        let (how, finished, left, message, report, kind) = match outcome {
             Outcome::Completed {
                 finished,
                 storage,
@@ -257,7 +367,7 @@ impl Entry {
             } => (
                 How::Completed,
                 *finished,
-                Some(storage.as_path()),
+                Left::Folder(text(storage)),
                 String::new(),
                 Some(report),
                 None,
@@ -272,21 +382,33 @@ impl Entry {
             } => (
                 How::Failed,
                 *finished,
-                storage.as_ref().map(Storage::path),
+                match storage {
+                    Some(Storage::Published(folder)) => Left::Folder(text(folder)),
+                    Some(Storage::Work(dir)) => Left::Partial(text(dir)),
+                    None => Left::Nothing,
+                },
                 message.clone(),
                 report.as_ref(),
                 Some(*kind),
             ),
         };
         let source = source_phrase(row);
+        let name = match outcome {
+            Outcome::Failed {
+                nzb: None,
+                fetch_url: Some(url),
+                ..
+            } if row.release.is_none() => fmt::grab_title(&blank_url_keys(url.expose())),
+            _ => row.name.clone(),
+        };
         Some(Self {
             id: row.nzo_id.clone(),
-            name: row.name.clone(),
+            name,
             category: row.category.as_str().to_owned(),
             how,
             size: row.bytes_total,
             finished: finished.secs(),
-            storage: storage.map(|path| path.to_string_lossy().into_owned()),
+            left,
             message,
             source,
             took: report
@@ -297,6 +419,9 @@ impl Entry {
             stages: report.map_or_else(Vec::new, |report| report.stage_log.clone()),
             priority: priority_name(row.priority),
             fetched: report.map_or(0, |report| report.bytes_fetched),
+            script_folder: row
+                .script_folder()
+                .map(|folder| folder.to_string_lossy().into_owned()),
         })
     }
 
@@ -315,23 +440,33 @@ impl Entry {
         }
     }
 
-    /// Whether Retry is offered: only a failed job has anything to try again.
-    pub fn can_retry(&self) -> bool {
-        self.how == How::Failed
+    /// What the row's button does: nothing for a completed job, the script again for a job
+    /// whose files are whole, the password dialog for an archive that needs one, and a download
+    /// again for any other failure.
+    pub fn redo(&self) -> Option<Redo> {
+        match (self.how, self.kind) {
+            (How::Completed, _) => None,
+            _ if self.script_folder.is_some() => Some(Redo::Script),
+            (_, Some(FailKind::PasswordRequired | FailKind::WrongPassword)) => Some(Redo::Password),
+            (How::Failed, _) => Some(Redo::Download),
+        }
     }
 
-    /// The folder to show under the message: not when the message already says where the files are,
-    /// as a failed job's does.
-    /// Where the job's files are, for the sentence that names the folder a delete takes.
+    /// The folder Delete with files takes, for the question that names it.
     pub fn path(&self) -> &str {
-        self.storage.as_deref().unwrap_or_default()
+        match &self.left {
+            Left::Folder(folder) => folder,
+            Left::Partial(_) | Left::Nothing => "",
+        }
     }
 
-    /// Which menu the row's More button opens: what a delete does depends on how it ended.
+    /// Which items the row's More button shows: what a removal does depends on what the job
+    /// left, not on how it ended.
     pub fn kind(&self) -> &'static str {
-        match self.how {
-            How::Completed => "completed",
-            How::Failed => "failed",
+        match self.left {
+            Left::Folder(_) => "folder",
+            Left::Partial(_) => "partial",
+            Left::Nothing => "nothing",
         }
     }
 
@@ -340,12 +475,53 @@ impl Entry {
         self.kind.map(headline)
     }
 
-    /// The folder to offer: a completed job's, and a failed job's only when the servers sent
+    /// Why it failed, as a sentence, for a failed job.
+    pub fn reason(&self) -> Option<String> {
+        self.kind.map(|kind| reason(kind, &self.message))
+    }
+
+    /// The engine's message, for the panel to show once under the reason: not when the script's
+    /// own row shows the same line.
+    pub fn raw_message(&self) -> Option<&str> {
+        let shown_by_script = self
+            .script
+            .as_ref()
+            .is_some_and(|script| script.line == self.message);
+        (!self.message.is_empty() && !shown_by_script).then_some(self.message.as_str())
+    }
+
+    /// The stage log as the panel shows it: no Source stage, which the facts above say, no line
+    /// that repeats the failure's message, and no stage that is left with no line.
+    pub fn shown_stages(&self) -> Vec<StageEntry> {
+        self.stages
+            .iter()
+            .filter(|stage| stage.name != "Source")
+            .map(|stage| StageEntry {
+                name: stage.name.clone(),
+                actions: stage
+                    .actions
+                    .iter()
+                    .filter(|action| self.message.is_empty() || **action != self.message)
+                    .cloned()
+                    .collect(),
+            })
+            .filter(|stage| !stage.actions.is_empty())
+            .collect()
+    }
+
+    /// The name as markup that may break after each `.`, `_` and `-`.
+    pub fn name_breaks(&self) -> fmt::NameBreaks<'_> {
+        fmt::name_breaks(&self.name)
+    }
+
+    /// The folder to offer: a published one, and a work folder only when the servers sent
     /// something, so that it holds files.
     pub fn folder(&self) -> Option<&str> {
-        self.storage
-            .as_deref()
-            .filter(|_| self.how == How::Completed || self.fetched > 0)
+        match &self.left {
+            Left::Folder(folder) => Some(folder),
+            Left::Partial(dir) if self.fetched > 0 => Some(dir),
+            Left::Partial(_) | Left::Nothing => None,
+        }
     }
 
     /// The folder as markup that may break after each `/`.
@@ -463,6 +639,161 @@ mod tests {
         }
     }
 
+    #[test]
+    fn every_kind_of_failure_has_a_sentence_and_a_missing_article_names_no_folder() {
+        for kind in FailKind::ALL {
+            let said = reason(
+                kind,
+                "15 of 15 segments are missing; the partial files are in /w/x",
+            );
+            assert!(said.ends_with('.'), "{kind:?}: {said}");
+            assert!(
+                kind == FailKind::FetchFailed
+                    || (!said.contains('/') && !said.contains("segments")),
+                "the engine's words stay out of the sentence, but for a fetch's answer: {kind:?}: {said}"
+            );
+            let first = said.chars().next().unwrap();
+            assert!(
+                first.is_uppercase() || said.starts_with("fusenet "),
+                "{kind:?}: {said}"
+            );
+        }
+        for (kind, message, said) in [
+            (
+                FailKind::Incomplete,
+                "76 of 76 segments are missing and no PAR2 data covers the loss, so it cannot be repaired; the partial files are in /home/u/work/5f22",
+                "Articles are missing and the repair data cannot cover them.",
+            ),
+            (
+                FailKind::FetchFailed,
+                "the server answered 404 Not Found",
+                "Could not fetch the NZB: the server answered 404 Not Found.",
+            ),
+            (FailKind::FetchFailed, "", "Could not fetch the NZB."),
+            (
+                FailKind::PasswordRequired,
+                "a password is required",
+                "The archive needs a password.",
+            ),
+            (
+                FailKind::WrongPassword,
+                "the password is wrong",
+                "The password does not open the archive.",
+            ),
+            (
+                FailKind::Script,
+                "Exit(2): HTTP 401: the token was refused",
+                "The script ended with exit code 2.",
+            ),
+            (
+                FailKind::Script,
+                "Script exit code is 255",
+                "The script ended with exit code 255.",
+            ),
+            (
+                FailKind::Script,
+                "Timed out after 2 s: waiting",
+                "The script ran out of time and was stopped.",
+            ),
+            (
+                FailKind::Script,
+                "Killed by signal 9: x",
+                "The script was killed.",
+            ),
+            (
+                FailKind::Script,
+                "The script post.sh was stopped by a restart; it is not run again",
+                "The script failed.",
+            ),
+        ] {
+            assert_eq!(reason(kind, message), said, "{kind:?}: {message}");
+        }
+    }
+
+    #[test]
+    fn the_exit_code_is_read_from_the_line_the_script_runner_writes() {
+        use crate::post::script::{Ended, Ran, verdict};
+        use std::os::unix::process::ExitStatusExt;
+        let name = crate::domain::ScriptName::new("post.sh").unwrap();
+        for (code, output) in [(2, "the token was refused\n"), (7, "")] {
+            let ran = Ran {
+                ended: Ended::Exited(std::process::ExitStatus::from_raw(code << 8)),
+                tail: output.as_bytes().to_vec(),
+                dropped: 0,
+            };
+            let line = verdict(&name, Ok(ran)).output().line.clone();
+            assert_eq!(
+                reason(FailKind::Script, &line),
+                format!("The script ended with exit code {code}."),
+                "{line}"
+            );
+        }
+    }
+
+    #[test]
+    fn the_panel_shows_the_engines_message_once_and_one_source() {
+        let mut failed = Entry::of(&shapes::failed(1, FailKind::Incomplete)).unwrap();
+        failed.stages = vec![
+            StageEntry {
+                name: "Source".into(),
+                actions: vec!["Show.nzb".into()],
+            },
+            StageEntry {
+                name: "Download".into(),
+                actions: vec![failed.message.clone()],
+            },
+            StageEntry {
+                name: "Servers".into(),
+                actions: vec!["news: 1 KB".into(), failed.message.clone()],
+            },
+        ];
+        assert_eq!(failed.raw_message(), Some("15 articles are missing"));
+        assert_eq!(
+            failed.shown_stages(),
+            [StageEntry {
+                name: "Servers".into(),
+                actions: vec!["news: 1 KB".into()],
+            }]
+        );
+        let mut script = failed.clone();
+        script.script = Some(ScriptOutput {
+            line: script.message.clone(),
+            log: String::new(),
+        });
+        assert_eq!(
+            script.raw_message(),
+            None,
+            "the script's row shows the line already"
+        );
+        let done = Entry::of(&shapes::completed(2)).unwrap();
+        assert_eq!(done.raw_message(), None);
+        assert_eq!(done.reason(), None);
+    }
+
+    #[test]
+    fn a_failed_link_is_named_by_what_it_asks_for_and_where_from() {
+        let fetch = Entry::of(&shapes::failed_fetch(4)).unwrap();
+        assert_eq!(fetch.name, "7 from indexer.example");
+        assert!(!fetch.name.contains("s3cret") && !fetch.name.contains("apikey"));
+        let mut grabbed = shapes::failed_fetch(5);
+        grabbed.name = "Some.Show.S01E01.1080p".into();
+        grabbed.release = Some(crate::domain::ReleaseLink {
+            id: None,
+            indexer: "NZBgeek".into(),
+            title: "Some.Show.S01E01.1080p".into(),
+        });
+        assert_eq!(
+            Entry::of(&grabbed).unwrap().name,
+            "Some.Show.S01E01.1080p",
+            "a release keeps its title"
+        );
+        let done = Entry::of(&shapes::completed(6)).unwrap();
+        assert_eq!(
+            done.name_breaks().to_string(),
+            done.name.replace('.', ".<wbr>")
+        );
+    }
+
     fn params(query: &str) -> Params {
         Params::from_query(Some(query))
     }
@@ -567,11 +898,12 @@ mod tests {
         let done = Entry::of(&shapes::completed(1)).unwrap();
         assert_eq!(done.how, How::Completed);
         assert_eq!(done.status(), "Completed");
-        assert!(!done.can_retry());
-        assert!(done.storage.is_some() && done.message.is_empty());
+        assert_eq!(done.redo(), None);
+        assert!(matches!(done.left, Left::Folder(_)) && done.message.is_empty());
+        assert_eq!(done.kind(), "folder");
         let failed = Entry::of(&shapes::failed(2, FailKind::Incomplete)).unwrap();
         assert_eq!(failed.how, How::Failed);
-        assert!(failed.can_retry());
+        assert_eq!(failed.redo(), Some(Redo::Download));
         assert!(!failed.message.is_empty());
         assert_eq!(failed.headline(), Some("Missing articles"));
         assert_eq!(done.headline(), None);
@@ -586,11 +918,22 @@ mod tests {
         partial.fetched = 1;
         assert_eq!(partial.folder(), Some("/data/incomplete/abc"));
 
-        assert_eq!(done.folder(), done.storage.as_deref());
+        assert_eq!(done.folder(), Some(done.path()));
+        assert_eq!(failed.kind(), "partial");
+        assert_eq!(
+            failed.path(),
+            "",
+            "Delete with files is no item of a partial download"
+        );
         assert_eq!(failed.message, "15 articles are missing");
         assert_eq!(failed.look(), "failed");
         let fetch = Entry::of(&shapes::failed_fetch(4)).unwrap();
-        assert_eq!(fetch.storage, None, "a fetch that failed has no files");
+        assert_eq!(
+            fetch.left,
+            Left::Nothing,
+            "a fetch that failed has no files"
+        );
+        assert_eq!(fetch.kind(), "nothing");
         assert!(
             !fetch.source.contains("s3cret"),
             "the link is shown as the row keeps it, with no key: {}",
@@ -602,6 +945,45 @@ mod tests {
             None,
             "a job that has not finished is no entry"
         );
+    }
+
+    #[test]
+    fn each_failure_offers_the_retry_it_can_use_and_a_published_folder_its_delete() {
+        let entry = |kind: FailKind| Entry::of(&shapes::failed(1, kind)).unwrap();
+        for kind in FailKind::ALL {
+            let redo = entry(kind).redo();
+            match kind {
+                FailKind::PasswordRequired | FailKind::WrongPassword => {
+                    assert_eq!(redo, Some(Redo::Password), "{kind:?}");
+                }
+                _ => assert_eq!(redo, Some(Redo::Download), "{kind:?}"),
+            }
+        }
+        let mut script = shapes::failed(2, FailKind::Script);
+        script.script = crate::domain::ScriptName::new("post.sh");
+        if let Phase::Finished(Outcome::Failed { storage, .. }) = &mut script.phase {
+            *storage = Some(Storage::Published("/data/complete/tv/Show".into()));
+        }
+        let script = Entry::of(&script).unwrap();
+        assert_eq!(script.redo(), Some(Redo::Script));
+        assert_eq!(script.redo().map(Redo::label), Some("Run script again"));
+        assert_eq!(script.kind(), "folder");
+        assert_eq!(script.path(), "/data/complete/tv/Show");
+        assert_eq!(script.folder(), Some("/data/complete/tv/Show"));
+        let gone = Entry {
+            script_folder: None,
+            ..script
+        };
+        assert_eq!(
+            gone.redo(),
+            Some(Redo::Download),
+            "with its folder gone there is nothing to run the script on"
+        );
+        assert_eq!(
+            Redo::Password.name_for("Show"),
+            "Retry Show with a password"
+        );
+        assert!(Redo::Password.asks_password() && !Redo::Download.asks_password());
     }
 
     #[test]

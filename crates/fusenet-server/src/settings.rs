@@ -19,6 +19,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use fusenet::{ByteRate, Engine};
@@ -214,6 +215,8 @@ pub struct Snapshot {
     pub server_passwords: Vec<Option<Secret>>,
     /// Changes when a key or the password hash does.
     credentials: [u8; 32],
+    /// Which apply of the live settings made this snapshot: 0 for the one fusenet started with.
+    generation: u64,
 }
 
 impl Snapshot {
@@ -294,6 +297,7 @@ impl Snapshot {
             app_inputs,
             server_passwords,
             credentials: digest.finalize().into(),
+            generation: 0,
         })
     }
 
@@ -442,6 +446,10 @@ pub struct Live {
     /// Why the file says something the process has not taken up, in the words a page shows. Empty
     /// when the process is up to date.
     restart_causes: Mutex<Vec<String>>,
+    /// How many times the settings were applied since the start.
+    applies: AtomicU64,
+    /// The last apply that added a restart cause, as [`Snapshot::generation`] counts.
+    cause_added_at: AtomicU64,
     /// What the last try of each grabbing job came to, in words: live, and gone with the process.
     grab_notes: Mutex<HashMap<NzoId, String>>,
 }
@@ -458,6 +466,8 @@ impl Live {
             engine_error: Mutex::new(None),
             servers_with: Mutex::new(None),
             restart_causes: Mutex::new(Vec::new()),
+            applies: AtomicU64::new(0),
+            cause_added_at: AtomicU64::new(0),
             grab_notes: Mutex::default(),
         };
         live.redactor.replace(secret_values(file));
@@ -528,9 +538,18 @@ impl Live {
             .clone()
     }
 
+    /// Whether an apply since `snapshot` added a restart cause: a save that the request judged by
+    /// `snapshot` made, unless another apply came between.
+    pub fn restart_added_since(&self, snapshot: &Snapshot) -> bool {
+        self.cause_added_at.load(Ordering::Acquire) > snapshot.generation
+    }
+
     /// Takes `file` as the settings. On an error the old settings stay.
     pub fn apply(&self, file: &ConfigFile) -> Result<Applied, ConfigError> {
-        let next = Arc::new(Snapshot::read(file)?);
+        let mut next = Snapshot::read(file)?;
+        next.generation = self.applies.fetch_add(1, Ordering::AcqRel) + 1;
+        let generation = next.generation;
+        let next = Arc::new(next);
         self.redactor.replace(secret_values(file));
         let previous = std::mem::replace(
             &mut *self
@@ -541,7 +560,7 @@ impl Live {
         );
         let engine_started = self.fill_engine(file);
         if !engine_started && let Some(engine) = self.engine.get() {
-            self.follow(file, &engine);
+            self.follow(file, &engine, generation);
         }
         Ok(Applied {
             credentials_changed: previous.credentials != next.credentials,
@@ -590,7 +609,7 @@ impl Live {
     /// enabled servers differ from the ones it has, the new list for the next job. What it cannot
     /// take is saved all the same, with the reason in [`engine_error`](Self::engine_error), and
     /// waits for a restart as `work_dir` does.
-    fn follow(&self, file: &ConfigFile, engine: &Engine) {
+    fn follow(&self, file: &ConfigFile, engine: &Engine, generation: u64) {
         let mut causes = Vec::new();
         let mut problem = None;
         match file.work_dir() {
@@ -642,10 +661,14 @@ impl Live {
             .engine_error
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = problem;
-        *self
+        let mut had = self
             .restart_causes
             .lock()
-            .unwrap_or_else(PoisonError::into_inner) = causes;
+            .unwrap_or_else(PoisonError::into_inner);
+        if causes.iter().any(|cause| !had.contains(cause)) {
+            self.cause_added_at.fetch_max(generation, Ordering::AcqRel);
+        }
+        *had = causes;
     }
 }
 

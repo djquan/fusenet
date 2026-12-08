@@ -22,13 +22,15 @@ pub mod import;
 mod security;
 mod servers;
 
-pub use form::Stamp;
+pub use form::{Stamp, secret_note};
 
 use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode, header};
 
+use super::fmt::{self, PathBreaks};
 use super::pages::SETTINGS;
 use super::{Chrome, Visit};
+use crate::config_writer::ConfigWriterError;
 use crate::http::body::Params;
 use crate::http::ctx::{Ctx, Entry, field};
 use crate::http::reply;
@@ -174,11 +176,19 @@ pub struct Notices {
 }
 
 impl Notices {
+    /// The restart causes, each free to break after a `/` of the folder it names.
+    pub fn restart_view(&self) -> Vec<PathBreaks<'_>> {
+        self.restart
+            .iter()
+            .map(|cause| fmt::path_breaks(cause))
+            .collect()
+    }
+
     pub async fn of(visit: &Visit) -> Self {
         let live = visit.app.live();
         Self {
             done: Done::read(&visit.params)
-                .map(|done| done.sentence(!live.restart_causes().is_empty()))
+                .map(|done| done.sentence())
                 .unwrap_or_default(),
             restart: live.restart_causes(),
             restart_action: visit.at("/system/restart"),
@@ -221,10 +231,7 @@ pub async fn run(
         && let Err(error) = visit.app.writer().reload().await
     {
         tracing::warn!(%error, "the settings could not be reloaded; the old ones stay");
-        return plain(
-            StatusCode::UNPROCESSABLE_ENTITY,
-            format!("The settings file could not be read, so nothing was saved: {error}"),
-        );
+        return not_reloaded(&error, "nothing was saved");
     }
     match action {
         Action::Servers(action) => servers::run(visit, chrome, who, action, fields).await,
@@ -245,12 +252,20 @@ async fn reload(visit: &Visit, back: &str) -> Response<Body> {
         }
         Err(error) => {
             tracing::warn!(%error, "the settings could not be reloaded; the old ones stay");
-            plain(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                format!("The settings file could not be read, so the old settings stay: {error}"),
-            )
+            not_reloaded(&error, "the old settings stay")
         }
     }
+}
+
+/// Why a reload was refused: D29's sentence on its own, or the file's error after what `so`
+/// says of it.
+fn not_reloaded(error: &ConfigWriterError, so: &str) -> Response<Body> {
+    let said = if error.is_not_reloaded() {
+        error.to_string()
+    } else {
+        format!("The settings file could not be read, so {so}: {error}")
+    };
+    plain(StatusCode::UNPROCESSABLE_ENTITY, said)
 }
 
 /// Where a button goes on after it worked. A request htmx sent is told to go there, because a
@@ -280,6 +295,8 @@ pub(super) fn saved_at(visit: &Visit, page: &str, anchor: &str) -> Response<Body
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Done {
     Saved,
+    /// Saved, and the save gave the process something it takes up only at a restart.
+    SavedForRestart,
     Deleted(String),
     TurnedOn(String),
     TurnedOff(String),
@@ -295,6 +312,7 @@ impl Done {
     fn query(&self) -> String {
         let (code, name) = match self {
             Self::Saved => return "saved=1".to_owned(),
+            Self::SavedForRestart => return "saved=restart".to_owned(),
             Self::Reloaded => return "done=reloaded".to_owned(),
             Self::Deleted(name) => ("deleted", name),
             Self::TurnedOn(name) => ("on", name),
@@ -308,6 +326,9 @@ impl Done {
 
     /// The sentence of an address. The words are fixed, and only the name is the address's.
     fn read(params: &Params) -> Option<Self> {
+        if params.get("saved") == Some("restart") {
+            return Some(Self::SavedForRestart);
+        }
         if params.has("saved") {
             return Some(Self::Saved);
         }
@@ -326,9 +347,9 @@ impl Done {
         })
     }
 
-    fn sentence(&self, restart: bool) -> String {
+    fn sentence(&self) -> String {
         match self {
-            Self::Saved if restart => "Saved. It takes effect when fusenet restarts.".to_owned(),
+            Self::SavedForRestart => "Saved. It takes effect when fusenet restarts.".to_owned(),
             Self::Saved => "Saved.".to_owned(),
             Self::Deleted(name) => format!("Deleted {name}."),
             Self::TurnedOn(name) => format!("Turned on {name}."),
@@ -342,13 +363,18 @@ impl Done {
 }
 
 /// [`go`] to a page of Settings with a note on what was done, and at the part that changed when
-/// there is one. A page that is left to scroll by itself shows its own top, where the note is.
+/// there is one. A page that is left to scroll by itself shows its own top, where the note is. A
+/// save that added a restart cause says so.
 pub(super) fn done_at(
     visit: &Visit,
     page: &str,
     anchor: Option<&str>,
     done: &Done,
 ) -> Response<Body> {
+    let done = match done {
+        Done::Saved if visit.app.live().restart_added_since(&visit.snap) => &Done::SavedForRestart,
+        done => done,
+    };
     let at = anchor.map_or(String::new(), |anchor| format!("#{anchor}"));
     go(visit, &format!("{page}?{}{at}", done.query()))
 }

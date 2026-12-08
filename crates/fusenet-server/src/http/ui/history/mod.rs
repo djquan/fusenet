@@ -24,14 +24,14 @@ use axum::body::Body;
 use axum::http::{Response, StatusCode};
 
 use super::notice::{Kind, with_notice};
-use super::{Chrome, Visit};
+use super::{Chrome, Visit, attention};
 use crate::dispatch::Files;
 use crate::dispatch::{HistoryBulk, Which, delete_history_bulk};
 use crate::domain::NzoId;
 use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
-use crate::retry::{Retrier, RetryError};
+use crate::retry::{Retried, Retrier, RetryError};
 use crate::store::{Removal, Store, StoreError};
 use model::{Filter, Listing, pages_of};
 
@@ -87,14 +87,43 @@ async fn read(store: &Store, filter: &Filter) -> Result<Listing, StoreError> {
             page = last;
             continue;
         }
-        return Ok(Listing::sized(&read.jobs, read.total, page, filter.size));
+        let mut listing = Listing::sized(&read.jobs, read.total, page, filter.size);
+        for entry in &mut listing.entries {
+            if let Some(folder) = &entry.script_folder
+                && !tokio::fs::try_exists(folder).await.unwrap_or(false)
+            {
+                entry.script_folder = None;
+            }
+        }
+        return Ok(listing);
     }
 }
 
-/// The History page.
+/// The History page. Opening its list marks the day's failed jobs as shown, so the rail stops
+/// counting them; the rail of this page is counted again after the mark.
 pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     let filter = Filter::parse(&visit.params);
     let store = visit.app.store();
+    let seen = if filter.archived {
+        false
+    } else {
+        store
+            .see_failed(attention::failed_from())
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "the failed jobs History shows could not be marked as shown");
+                false
+            })
+    };
+    let recounted;
+    let chrome = if seen {
+        recounted = chrome
+            .clone()
+            .needing_attention(attention::count(visit).await);
+        &recounted
+    } else {
+        chrome
+    };
     // The counter before the list: a change in between leaves the page with a counter that is
     // behind its list, which the stream answers with one more fetch, and not the other way.
     let read_at = match store.history_counter().await {
@@ -107,12 +136,18 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     };
     let categories = view::category_options(&visit.snap.settings.categories, &filter.category);
     let totals = store.history_totals().await.unwrap_or_default();
-    let sizes = store
-        .server_sums(crate::domain::stats::Calendar::of(
-            crate::domain::Timestamp::now(),
-        ))
-        .await
-        .ok();
+    // The servers' sums are of all history, so a narrowed list or the archive does not show them
+    // beside its own count.
+    let sizes = if filter.narrows() || filter.archived {
+        None
+    } else {
+        store
+            .server_sums(crate::domain::stats::Calendar::of(
+                crate::domain::Timestamp::now(),
+            ))
+            .await
+            .ok()
+    };
     reply::html(
         StatusCode::OK,
         render(&view::Page {
@@ -146,7 +181,7 @@ fn unread(error: &dyn std::fmt::Display) -> Response<Body> {
     tracing::warn!(%error, "the history page could not be read");
     reply::text(
         StatusCode::INTERNAL_SERVER_ERROR,
-        "history could not be read",
+        "History could not be read. Try again.",
     )
 }
 
@@ -154,8 +189,22 @@ fn failed(error: &dyn std::fmt::Display) -> Response<Body> {
     tracing::warn!(%error, "the history page could not change history");
     reply::text(
         StatusCode::INTERNAL_SERVER_ERROR,
-        "history could not be changed",
+        "History could not be changed. Try again.",
     )
+}
+
+/// What a button on a row whose job has left history answers: the row goes, and a notice says
+/// why, so the same click is not tried again.
+fn gone(visit: &Visit) -> Response<Body> {
+    if visit.htmx {
+        with_notice(
+            reply::html(StatusCode::OK, String::new()),
+            Kind::Ok,
+            "That job is no longer in history.",
+        )
+    } else {
+        reply::redirect(&visit.at("/history"))
+    }
 }
 
 /// What a button answers when it has done its work: nothing, which takes the row away; and for a
@@ -172,6 +221,7 @@ fn left(visit: &Visit) -> Response<Body> {
 pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> Response<Body> {
     let app = &visit.app;
     let dispatcher = app.dispatcher();
+    let unarchiving = matches!(action, Action::Unarchive(_));
     let done = match action {
         Action::Retry(id) => return retry(visit, &id, field(fields, "password")).await,
         Action::Bulk(which) => return bulk(visit, which).await,
@@ -193,6 +243,7 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
         }
     };
     match done {
+        Ok(removed) if removed.is_empty() && !unarchiving => gone(visit),
         Ok(_) => left(visit),
         Err(error) => failed(&error),
     }
@@ -235,7 +286,8 @@ async fn bulk(visit: &Visit, which: Which) -> Response<Body> {
     }
 }
 
-/// Retry: the failed job becomes a new job, as `mode=retry` makes it.
+/// Retry, as `mode=retry` does it: a new job downloads the failed one again, or the job runs its
+/// script again on its folder.
 async fn retry(visit: &Visit, id: &NzoId, password: &str) -> Response<Body> {
     let app = &visit.app;
     let retrier = Retrier::new(
@@ -247,13 +299,20 @@ async fn retry(visit: &Visit, id: &NzoId, password: &str) -> Response<Body> {
     let password = (!password.is_empty()).then_some(password);
     let name = match visit.app.store().job(id).await {
         Ok(Some(row)) => row.name,
-        _ => String::new(),
+        Ok(None) => return gone(visit),
+        Err(error) => return failed(&error),
     };
     match retrier.retry(id, password).await {
-        Ok(_) if visit.htmx => reply::html(
+        Ok(Retried::Script(_)) if visit.htmx => with_notice(
+            reply::html(StatusCode::OK, String::new()),
+            Kind::Ok,
+            &format!("Running the script again for {name}."),
+        ),
+        Ok(Retried::Download(new)) if visit.htmx => reply::html(
             StatusCode::OK,
             render(&view::Retrying {
                 id,
+                new: &new,
                 base: &visit.base,
                 name: &name,
             }),
@@ -263,11 +322,18 @@ async fn retry(visit: &Visit, id: &NzoId, password: &str) -> Response<Body> {
             StatusCode::NOT_FOUND,
             "That job cannot be retried: it is not a failed job, or its NZB is gone.",
         ),
-        Err(error @ (RetryError::NoEngine(_) | RetryError::Discard { .. })) => {
+        Err(error @ RetryError::NoEngine(_)) => {
             tracing::warn!(%error, "a job could not be retried");
             reply::text(
                 StatusCode::CONFLICT,
-                "The job was not retried: its work folder could not be cleared first. Add a news server, or try again.",
+                "The job was not retried: fusenet has no news server yet. Add one in Settings, then try again.",
+            )
+        }
+        Err(error @ RetryError::Discard { .. }) => {
+            tracing::warn!(%error, "a job could not be retried");
+            reply::text(
+                StatusCode::CONFLICT,
+                "The job was not retried: its work folder could not be cleared first. Try again.",
             )
         }
         Err(RetryError::Store(error)) => failed(&error),

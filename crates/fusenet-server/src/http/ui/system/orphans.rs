@@ -104,7 +104,7 @@ struct Described {
 fn describe(work: &Path, id: JobId) -> Described {
     let path = work.join(id.to_string());
     let (bytes, newest) = measure(&path);
-    let name = name_of(&path.join("job.nzb")).unwrap_or_else(|| "An NZB with no name".to_owned());
+    let name = name_of(&path.join("job.nzb")).unwrap_or_else(|| "Unknown job".to_owned());
     Described {
         id,
         name,
@@ -396,6 +396,16 @@ mod tests {
                 "The downloader could not delete 1 folder. The log says why.".to_owned()
             )
         );
+    }
+
+    #[test]
+    fn a_folder_with_no_nzb_is_an_unknown_job() {
+        let work =
+            std::env::temp_dir().join(format!("fusenet-orphans-name-{}", std::process::id()));
+        let one = id(7);
+        fs::create_dir_all(work.join(one.to_string())).unwrap();
+        assert_eq!(describe(&work, one).name, "Unknown job");
+        fs::remove_dir_all(&work).unwrap();
     }
 
     #[test]

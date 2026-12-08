@@ -46,8 +46,15 @@ pub struct Fixed {
     pub size: u64,
     /// How far post-processing goes.
     pub pp: Pp,
-    /// Whether this is the first job after the one that runs: the page puts a divider above it.
+    /// Whether this is the first job after the one that runs that can start: the page puts a
+    /// divider above it.
     pub next: bool,
+    /// The password the job tries first, which the rename dialog opens with.
+    pub password: String,
+    /// The job downloads, no connection is open and no news server answers.
+    pub waiting_for_server: bool,
+    /// The disk watchdog holds the job in place: there is no Pause to offer.
+    pub disk_held: bool,
 }
 
 /// What a row shows that changes every second.
@@ -73,6 +80,7 @@ impl Row {
     /// Which colour the row's wire burns in.
     pub fn look(&self) -> &'static str {
         match self.fixed.status {
+            Status::Downloading | Status::Fetching if self.fixed.waiting_for_server => "hold",
             Status::Downloading | Status::Fetching => "run",
             Status::Paused => "paused",
             Status::Verifying
@@ -88,6 +96,11 @@ impl Row {
                 }
             }
         }
+    }
+
+    /// The name as markup that may break after each dot, underscore and dash (D26).
+    pub fn name_breaks(&self) -> fmt::NameBreaks<'_> {
+        fmt::name_breaks(&self.fixed.name)
     }
 
     pub fn permille(&self) -> u16 {
@@ -133,6 +146,9 @@ impl Row {
     /// What the chip says. The words of the SABnzbd API stay as they are; the page is a little
     /// clearer about two of them.
     pub fn status_label(&self) -> &'static str {
+        if self.fixed.waiting_for_server {
+            return "Waiting for a server";
+        }
         match self.fixed.status {
             Status::Running => "Running script",
             Status::Fetching => "Fetching repair data",
@@ -147,6 +163,9 @@ impl Row {
     /// The job's speed, "Starting…" while it downloads and its speed is not measured yet, or
     /// nothing when it is not downloading.
     pub fn speed_text(&self) -> String {
+        if self.fixed.waiting_for_server {
+            return String::new();
+        }
         match (self.fixed.status, self.live.speed) {
             (Status::Downloading | Status::Fetching, 0) => "Starting…".to_owned(),
             (_, 0) => String::new(),
@@ -200,6 +219,7 @@ impl Row {
     /// Whether the pause button is offered: the job is not paused and can be.
     pub fn can_pause(&self) -> bool {
         !self.fixed.paused
+            && !self.fixed.disk_held
             && matches!(
                 self.fixed.status,
                 Status::Queued | Status::Downloading | Status::Fetching | Status::Paused
@@ -241,11 +261,56 @@ impl Header {
         fmt::bytes(self.size_left)
     }
 
-    /// What goes beside the speed when a limit holds it: `of 2.0 MB/s limit`.
+    /// What goes beside the speed when a limit holds it: `of 2 MB/s limit`.
     pub fn limit_note(&self) -> String {
         self.limit.map_or_else(String::new, |limit| {
-            format!("of {} limit", fmt::rate(limit))
+            format!("of {} limit", limit_rate(limit))
         })
+    }
+}
+
+/// A limit as the speed menu's presets write it: `1 MB/s`, `2.5 MB/s`, `256 KB/s`, with no zero
+/// after the point.
+fn limit_rate(limit: u64) -> String {
+    let text = fmt::rate(limit);
+    match text.split_once(' ') {
+        Some((number, unit)) if number.contains('.') => {
+            format!(
+                "{} {unit}",
+                number.trim_end_matches('0').trim_end_matches('.')
+            )
+        }
+        _ => text,
+    }
+}
+
+/// No news server answers (D13): the first that fails, as the settings name it.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct ServersDown {
+    /// Its place in the settings, which the Edit server link opens.
+    pub index: usize,
+    pub name: String,
+    /// What is wrong, in the words of a probe.
+    pub problem: String,
+}
+
+/// Why the disk watchdog paused downloading: the disk it judged with the least room, and the
+/// setting.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+pub struct DiskRoom {
+    pub free: String,
+    pub folder: String,
+    /// Keep disk free (`download_free`).
+    pub limit: String,
+}
+
+impl DiskRoom {
+    /// The hold in a sentence, as the Queue and System say it.
+    pub fn sentence(&self) -> String {
+        format!(
+            "Paused: {} free on {}, below Keep disk free ({}).",
+            self.free, self.folder, self.limit
+        )
     }
 }
 
@@ -265,8 +330,10 @@ pub struct Controls {
     pub paused: bool,
     /// How long a timed pause has left, in whole minutes, rounded up.
     pub minutes_left: Option<u64>,
-    /// Whether the disk watchdog has paused downloading.
-    pub disk_paused: bool,
+    /// The disk the watchdog judged, while it has paused downloading.
+    pub disk: Option<DiskRoom>,
+    /// Every enabled news server fails.
+    pub servers_down: Option<ServersDown>,
     pub holds: Vec<Held>,
     /// The speed limit, in bytes a second.
     pub limit: Option<u64>,
@@ -279,18 +346,19 @@ pub struct Controls {
 
 impl Controls {
     pub fn limit_text(&self) -> String {
-        self.limit.map(fmt::rate).unwrap_or_default()
+        self.limit.map(limit_rate).unwrap_or_default()
     }
 
     /// What the speed menu's button says: the limit, or that there is none.
     pub fn speed_label(&self) -> String {
-        self.limit.map_or_else(|| "Unlimited".to_owned(), fmt::rate)
+        self.limit
+            .map_or_else(|| "Unlimited".to_owned(), limit_rate)
     }
 
-    /// A share of the line speed as the menu words it: `50% (5.0 MB/s)`.
+    /// A share of the line speed as the menu words it: `50% (5 MB/s)`.
     pub fn share_label(&self, percent: u64) -> String {
         match self.line {
-            Some(line) => format!("{percent}% ({})", fmt::rate(line * percent / 100)),
+            Some(line) => format!("{percent}% ({})", limit_rate(line * percent / 100)),
             None => format!("{percent}%"),
         }
     }
@@ -328,7 +396,8 @@ impl QueueState {
                 engine: false,
                 paused: false,
                 minutes_left: None,
-                disk_paused: false,
+                disk: None,
+                servers_down: None,
                 holds: Vec::new(),
                 limit: None,
                 line: None,
@@ -378,6 +447,10 @@ pub struct Inputs<'a> {
     pub grabs: &'a HashMap<NzoId, String>,
     /// How many times history had changed when the rows were read.
     pub history: u64,
+    /// Every enabled news server fails.
+    pub servers_down: Option<&'a ServersDown>,
+    /// The disk the watchdog judges with the least room, for when it pauses downloading.
+    pub disk: Option<&'a DiskRoom>,
 }
 
 /// The engine's side as the SABnzbd mapping reads it, so a job has the same status in the page
@@ -418,33 +491,6 @@ fn wait_text(secs: i64) -> String {
         ..=0 => "now".to_owned(),
         1..=59 => "under a minute".to_owned(),
         secs => format!("{} min", (secs + 59) / 60),
-    }
-}
-
-/// A grabbing job's name: the file its link names or the id it asks for, and where from, in place
-/// of the link's text.
-fn grab_title(name: &str) -> String {
-    let Some((_, rest)) = name.split_once("://") else {
-        return name.to_owned();
-    };
-    let (location, tail) = rest
-        .split_once(['/', '?'])
-        .map_or((rest, ""), |(host, tail)| (host, tail));
-    let path = tail.split(['?', '#']).next().unwrap_or_default();
-    let query = tail.split_once('?').map_or("", |(_, query)| query);
-    let file = path
-        .rsplit('/')
-        .next()
-        .map(|last| last.split('.').next().unwrap_or(last))
-        .filter(|last| !last.is_empty() && !matches!(*last, "api" | "get"))
-        .or_else(|| {
-            query
-                .split('&')
-                .find_map(|pair| pair.strip_prefix("id=").filter(|id| !id.is_empty()))
-        });
-    match file {
-        Some(file) => format!("{file} from {location}"),
-        None => format!("Link to {location}"),
     }
 }
 
@@ -492,34 +538,62 @@ fn notes_of(
 pub fn build(inputs: &Inputs<'_>) -> QueueState {
     let live = progress_of(inputs.view, inputs.engine);
     let user_paused = inputs.pause.has(PauseReason::User) && !pause_over(inputs.pause, inputs.now);
+    let disk_paused = inputs.pause.has(PauseReason::Disk);
+    // Why the engine holds the running job in place, if it does: the user's pause, or the disk's.
+    let in_place = if user_paused {
+        Some("queue paused")
+    } else if disk_paused {
+        Some("disk full")
+    } else {
+        None
+    };
+    let paused_all = user_paused || disk_paused;
     let mut rows = Vec::with_capacity(inputs.rows.len());
-    let mut active = Vec::with_capacity(inputs.rows.len());
+    // For each row, whether it holds the engine (it runs, or is paused in place) and whether it
+    // can start next, as the dispatcher's rule has it.
+    let mut kinds = Vec::with_capacity(inputs.rows.len());
     let mut size_left = 0u64;
     let mut holds: Vec<(HoldKind, usize)> = Vec::new();
     for job in inputs.rows {
         let status = match slot::classify(job, &live, user_paused) {
             Listed::Queue(status) | Listed::History(status) => status,
         };
-        // The job the engine holds in place because the queue is paused is not paused itself:
-        // the page calls it queued, and says why, where the API says Paused.
-        let held_by_queue = status == Status::Paused && !job.paused && user_paused;
+        // The job the engine holds in place because the queue or the disk paused it is not
+        // paused itself: the page calls it queued, and says why, where the API says Paused. So is
+        // the job the engine has not paused yet, the moment after the pause: it fetches nothing
+        // more.
+        let held_in_place = in_place.filter(|_| {
+            !job.paused
+                && job.priority != Priority::Force
+                && matches!(
+                    status,
+                    Status::Paused | Status::Downloading | Status::Fetching
+                )
+        });
         let holds_the_engine = inputs.view.job(&job.nzo_id).is_some_and(|job_live| {
             !matches!(job_live.stage, LiveStage::Submitted | LiveStage::Waiting)
         });
-        active.push(
-            holds_the_engine
-                || matches!(
-                    status,
-                    Status::Downloading
-                        | Status::Fetching
-                        | Status::Verifying
-                        | Status::Repairing
-                        | Status::Extracting
-                        | Status::Moving
-                        | Status::Running
-                ),
-        );
-        let status = if held_by_queue {
+        let active = holds_the_engine
+            || matches!(
+                status,
+                Status::Downloading
+                    | Status::Fetching
+                    | Status::Verifying
+                    | Status::Repairing
+                    | Status::Extracting
+                    | Status::Moving
+                    | Status::Running
+            );
+        let startable = matches!(
+            job.phase,
+            Phase::Queued {
+                state: Stage::Waiting,
+                ..
+            }
+        ) && !job.paused
+            && (!paused_all || job.priority == Priority::Force);
+        kinds.push((active, startable));
+        let status = if held_in_place.is_some() {
             Status::Queued
         } else {
             status
@@ -528,8 +602,12 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
         let done = running.map_or(job.bytes_done, |job_live| {
             job_live.bytes_done.max(job.bytes_done)
         });
-        let speed = match (status, running) {
-            (Status::Downloading | Status::Fetching, Some(job_live)) => job_live.bytes_per_sec,
+        let fetching = matches!(status, Status::Downloading | Status::Fetching);
+        let waiting_for_server = fetching
+            && inputs.servers_down.is_some()
+            && running.is_none_or(|job_live| job_live.connections == 0);
+        let speed = match running {
+            Some(job_live) if fetching && !waiting_for_server => job_live.bytes_per_sec,
             _ => 0,
         };
         if !job.paused || job.priority == Priority::Force {
@@ -554,7 +632,7 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
             id: job.nzo_id.clone(),
             fixed: Fixed {
                 name: if let Phase::Grabbing { url, .. } = &job.phase {
-                    grab_title(&crate::add::name::blank_url_keys(url.expose()))
+                    fmt::grab_title(&crate::add::name::blank_url_keys(url.expose()))
                 } else {
                     job.name.clone()
                 },
@@ -563,15 +641,16 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
                 status,
                 notes: {
                     let mut notes = notes_of(job, status, inputs.engine, inputs.now, inputs.grabs);
-                    if held_by_queue {
-                        notes.push("queue paused".to_owned());
-                    }
+                    notes.extend(held_in_place.map(str::to_owned));
                     notes
                 },
                 paused: job.paused,
                 size: job.bytes_total,
                 pp: job.pp,
                 next: false,
+                password: job.passwords.first().cloned().unwrap_or_default(),
+                waiting_for_server,
+                disk_held: held_in_place == Some("disk full"),
             },
             live: Live {
                 done,
@@ -582,28 +661,47 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
             },
         });
     }
-    // The job that runs is on top whatever the dispatcher's order says, and the one after it is
-    // the next in line: a higher priority waits for its turn to take over, and the page says so.
-    let running = active.iter().filter(|active| **active).count();
+    // The job that runs is on top whatever the dispatcher's order says, and the first after it
+    // that can start is the next in line: a higher priority waits for its turn to take over, and
+    // the page says so.
+    let running = kinds.iter().filter(|(active, _)| *active).count();
     if running > 0 {
-        if running < rows.len() {
-            let mut keyed: Vec<(bool, Row)> = active.into_iter().zip(rows).collect();
-            keyed.sort_by_key(|(active, _)| !*active);
-            rows = keyed.into_iter().map(|(_, row)| row).collect();
+        let mut keyed: Vec<((bool, bool), Row)> = kinds.into_iter().zip(rows).collect();
+        if running < keyed.len() {
+            keyed.sort_by_key(|((active, _), _)| !*active);
         }
-        let top = rows[..running].iter().map(|row| row.fixed.priority).max();
-        for row in &mut rows[running..] {
-            if !row.fixed.paused && !user_paused && Some(row.fixed.priority) > top {
+        let downloading = |row: &Row| {
+            matches!(row.fixed.status, Status::Downloading | Status::Fetching)
+                && !row.fixed.waiting_for_server
+        };
+        let top = keyed[..running]
+            .iter()
+            .map(|(_, row)| row)
+            .filter(|row| downloading(row))
+            .map(|row| row.fixed.priority)
+            .max();
+        for (_, row) in &mut keyed[running..] {
+            if !row.fixed.paused && !paused_all && top.is_some_and(|top| row.fixed.priority > top) {
                 row.fixed
                     .notes
                     .push("higher priority than the job that runs".to_owned());
             }
         }
-        if let Some(next) = rows.get_mut(running) {
+        if let Some((_, next)) = keyed[running..]
+            .iter_mut()
+            .find(|((_, startable), _)| *startable)
+        {
             next.fixed.next = true;
         }
+        rows = keyed.into_iter().map(|(_, row)| row).collect();
     }
-    let speed = inputs.view.speed;
+    // The engine's speed while a job fetches, and nothing at once when none does: a pause, a
+    // hold, a job past its download, no server.
+    let fetching = rows.iter().any(|row| {
+        matches!(row.fixed.status, Status::Downloading | Status::Fetching)
+            && !row.fixed.waiting_for_server
+    });
+    let speed = if fetching { inputs.view.speed } else { 0 };
     let minutes_left = inputs.pause.until().filter(|_| user_paused).map(|until| {
         u64::try_from(until.secs() - inputs.now.secs())
             .unwrap_or(0)
@@ -621,9 +719,12 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
             engine: inputs.engine,
             paused: user_paused,
             minutes_left,
-            disk_paused: inputs.pause.has(PauseReason::Disk),
+            disk: inputs.disk.filter(|_| disk_paused).cloned(),
+            servers_down: inputs.servers_down.cloned(),
             holds: holds
                 .into_iter()
+                // A hold for the servers says what the alert of a server that fails says.
+                .filter(|(kind, _)| !(*kind == HoldKind::Servers && inputs.servers_down.is_some()))
                 .map(|(kind, jobs)| Held {
                     why: why(kind),
                     jobs,
@@ -856,6 +957,8 @@ mod tests {
             line: None,
             grabs: &HashMap::new(),
             history: 0,
+            servers_down: None,
+            disk: None,
         })
     }
 
@@ -868,6 +971,7 @@ mod tests {
                 bytes_done: done,
                 bytes_total: 10_000,
                 bytes_per_sec: speed,
+                connections: 4,
                 stage_fraction: None,
                 segments_missing: 0,
             }],
@@ -951,6 +1055,7 @@ mod tests {
                 bytes_done: 10_000,
                 bytes_total: 10_000,
                 bytes_per_sec: 0,
+                connections: 0,
                 stage_fraction: fraction,
                 segments_missing: 0,
             }],
@@ -992,6 +1097,8 @@ mod tests {
             line: None,
             grabs: &HashMap::new(),
             history: 0,
+            servers_down: None,
+            disk: None,
         });
         let held = &queue.rows[0];
         assert_eq!(held.fixed.status, Status::Queued);
@@ -1006,6 +1113,39 @@ mod tests {
         assert_eq!(own.fixed.status, Status::Paused);
         assert_eq!(own.look(), "paused");
         assert_eq!(own.note(), "");
+    }
+
+    #[test]
+    fn the_moment_after_pause_the_running_job_is_held_by_the_queue_and_nothing_has_a_speed() {
+        let mut pause = PauseState::running();
+        pause.pause_user(None);
+        let rows = [active(1, 10_000), waiting(2, 1000)];
+        let view = running(1, 2_500, 500);
+        let queue = build(&Inputs {
+            rows: &rows,
+            pause: &pause,
+            now: Timestamp::from_secs(1_000),
+            view: &view,
+            engine: true,
+            free: 1,
+            limit: None,
+            line: None,
+            grabs: &HashMap::new(),
+            history: 0,
+            servers_down: None,
+            disk: None,
+        });
+        let held = &queue.rows[0];
+        assert_eq!(
+            (held.fixed.status, held.note().as_str()),
+            (Status::Queued, "queue paused"),
+            "the engine has not paused it yet, and it fetches nothing more"
+        );
+        assert_eq!((held.live.speed, held.eta_text().as_str()), (0, ""));
+        assert_eq!(
+            (queue.header.speed, queue.header.left_text().as_str()),
+            (0, "-")
+        );
     }
 
     #[test]
@@ -1087,6 +1227,58 @@ mod tests {
     }
 
     #[test]
+    fn the_next_in_line_is_the_first_job_after_the_running_one_that_can_start() {
+        let mut paused = waiting(2, 1000);
+        paused.paused = true;
+        let rows = [active(1, 10_000), paused, waiting(3, 1000)];
+        let queue = state(&rows, &running(1, 100, 10), true);
+        assert!(
+            !queue.rows[1].fixed.next,
+            "a paused job does not start next"
+        );
+        assert!(queue.rows[2].fixed.next);
+
+        let mut pause = PauseState::running();
+        pause.pause_user(None);
+        let view = at_stage(1, crate::domain::LiveStage::PausedInPlace, None);
+        let held = build(&Inputs {
+            rows: &rows,
+            pause: &pause,
+            now: Timestamp::from_secs(1_000),
+            view: &view,
+            engine: true,
+            free: 1,
+            limit: None,
+            line: None,
+            grabs: &HashMap::new(),
+            history: 0,
+            servers_down: None,
+            disk: None,
+        });
+        assert!(
+            held.rows.iter().all(|row| !row.fixed.next),
+            "nothing starts while the queue is paused"
+        );
+    }
+
+    #[test]
+    fn a_limit_is_written_as_the_presets_are() {
+        let controls = |limit: u64| Controls {
+            limit: Some(limit),
+            ..QueueState::empty().controls
+        };
+        assert_eq!(controls(1_048_576).speed_label(), "1 MB/s");
+        assert_eq!(controls(10 * 1_048_576).speed_label(), "10 MB/s");
+        assert_eq!(controls(262_144).speed_label(), "256 KB/s");
+        assert_eq!(controls(2_621_440).speed_label(), "2.5 MB/s");
+        let header = Header {
+            limit: Some(1_048_576),
+            ..QueueState::empty().header
+        };
+        assert_eq!(header.limit_note(), "of 1 MB/s limit");
+    }
+
+    #[test]
     fn progress_never_goes_back_to_the_bytes_the_row_stored() {
         let mut stored = active(1, 10_000);
         stored.bytes_done = 6_000;
@@ -1123,11 +1315,13 @@ mod tests {
             line: None,
             grabs: &HashMap::new(),
             history: 0,
+            servers_down: None,
+            disk: None,
         });
         assert!(queue.controls.paused);
         assert_eq!(queue.controls.minutes_left, Some(15), "rounded up");
         assert_eq!(queue.controls.left_text(), "15 minutes");
-        assert_eq!(queue.controls.limit_text(), "1.00 MB/s");
+        assert_eq!(queue.controls.limit_text(), "1 MB/s");
         let ended = build(&Inputs {
             now: Timestamp::from_secs(1_000 + 15 * 60),
             rows: &rows,
@@ -1139,11 +1333,13 @@ mod tests {
             line: None,
             grabs: &HashMap::new(),
             history: 0,
+            servers_down: None,
+            disk: None,
         });
         assert!(!ended.controls.paused, "a pause that has run out is over");
         pause.set_disk(true);
         let disk = state(&rows, &View::default(), true);
-        assert!(!disk.controls.disk_paused, "this state had no disk pause");
+        assert!(disk.controls.disk.is_none(), "this state had no disk pause");
         let with_disk = build(&Inputs {
             rows: &rows,
             pause: &pause,
@@ -1155,8 +1351,116 @@ mod tests {
             line: None,
             grabs: &HashMap::new(),
             history: 0,
+            servers_down: None,
+            disk: Some(&room()),
         });
-        assert!(with_disk.controls.disk_paused);
+        assert_eq!(with_disk.controls.disk, Some(room()));
+    }
+
+    fn room() -> DiskRoom {
+        DiskRoom {
+            free: "3.0 TB".to_owned(),
+            folder: "/downloads/complete".to_owned(),
+            limit: "4.9 TB".to_owned(),
+        }
+    }
+
+    #[test]
+    fn a_disk_hold_queues_the_running_job_with_no_pause_and_nothing_outranks_a_job_that_does_not_run()
+     {
+        let mut pause = PauseState::running();
+        pause.set_disk(true);
+        let mut high = waiting(2, 1000);
+        high.priority = Priority::High;
+        let rows = [active(1, 10_000), high];
+        for view in [
+            running(1, 2_500, 500),
+            at_stage(1, crate::domain::LiveStage::PausedInPlace, None),
+        ] {
+            let queue = build(&Inputs {
+                rows: &rows,
+                pause: &pause,
+                now: Timestamp::from_secs(1_000),
+                view: &view,
+                engine: true,
+                free: 1,
+                limit: None,
+                line: None,
+                grabs: &HashMap::new(),
+                history: 0,
+                servers_down: None,
+                disk: Some(&room()),
+            });
+            let held = &queue.rows[0];
+            assert_eq!(
+                (held.fixed.status, held.note().as_str()),
+                (Status::Queued, "disk full")
+            );
+            assert!(!held.can_pause(), "the disk holds it");
+            assert_eq!(queue.rows[1].note(), "", "nothing runs to outrank");
+            assert!(!queue.rows[1].fixed.next, "nothing starts under the hold");
+            assert_eq!((queue.header.speed, queue.header.left_secs), (0, None));
+            assert_eq!(queue.controls.disk, Some(room()));
+        }
+    }
+
+    #[test]
+    fn with_every_server_failing_a_job_with_no_connection_waits_for_a_server_and_the_alert_says_which()
+     {
+        let down = ServersDown {
+            index: 1,
+            name: "news".to_owned(),
+            problem: "Nothing answers at news.example.com:563.".to_owned(),
+        };
+        let rows = [active(1, 10_000)];
+        let mut view = running(1, 2_500, 500);
+        view.jobs[0].connections = 0;
+        let queue = build(&Inputs {
+            rows: &rows,
+            pause: &PauseState::running(),
+            now: Timestamp::from_secs(1_000),
+            view: &view,
+            engine: true,
+            free: 1,
+            limit: None,
+            line: None,
+            grabs: &HashMap::new(),
+            history: 0,
+            servers_down: Some(&down),
+            disk: None,
+        });
+        let row = &queue.rows[0];
+        assert_eq!(row.status_label(), "Waiting for a server");
+        assert_eq!(
+            (row.speed_text().as_str(), row.eta_text().as_str()),
+            ("", "")
+        );
+        assert_eq!(row.look(), "hold");
+        assert_eq!(queue.header.speed, 0);
+        assert_eq!(queue.controls.servers_down, Some(down.clone()));
+
+        let connected = state(&rows, &running(1, 2_500, 500), true);
+        assert_eq!(connected.rows[0].status_label(), "Downloading");
+        view.jobs[0].connections = 2;
+        let still = build(&Inputs {
+            rows: &rows,
+            pause: &PauseState::running(),
+            now: Timestamp::from_secs(1_000),
+            view: &view,
+            engine: true,
+            free: 1,
+            limit: None,
+            line: None,
+            grabs: &HashMap::new(),
+            history: 0,
+            servers_down: Some(&down),
+            disk: None,
+        });
+        assert_eq!(
+            still.rows[0].status_label(),
+            "Downloading",
+            "a connection is open: it may still fetch"
+        );
     }
 
     #[test]
@@ -1174,6 +1478,8 @@ mod tests {
                 line: None,
                 grabs: &HashMap::new(),
                 history: 0,
+                servers_down: None,
+                disk: None,
             })
         };
         let gb = 1024u64.pow(3);

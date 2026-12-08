@@ -312,8 +312,24 @@ async fn the_page_asked_for_under_a_base_is_asked_for_again_with_its_base() {
 #[tokio::test]
 async fn the_login_page_says_why_it_is_there_and_keeps_the_page_the_visitor_asked_for() {
     let serve = Serve::start("frame-login", with_password("")).await;
+    // A browser whose session has ended still sends its cookie: its login ended, and it is told.
+    let session = sign_in(&serve).await;
+    let page = serve
+        .send(&Req::get("/queue").cookie(&session))
+        .await
+        .text();
+    let at = page.find("name=\"csrf\" value=\"").unwrap() + "name=\"csrf\" value=\"".len();
+    let out = serve
+        .send(
+            &Req::post("/logout/everywhere")
+                .cookie(&session)
+                .header("Origin", &origin(&serve))
+                .form(&[("csrf", &page[at..at + 64])]),
+        )
+        .await;
+    assert_eq!(out.status, 303);
     let ended = serve
-        .send(&Req::get("/login?next=%2Fsettings%2Fdownloads"))
+        .send(&Req::get("/login?next=%2Fsettings%2Fdownloads").cookie(&session))
         .await;
     assert_eq!(ended.status, 200);
     let html = ended.text();
@@ -326,6 +342,17 @@ async fn the_login_page_says_why_it_is_there_and_keeps_the_page_the_visitor_aske
         "the form carries it: {html}"
     );
     assert!(!html.contains("You are logged out."));
+
+    // A browser with no cookie never had a login to end: the page is carried, and nothing said.
+    let first = serve
+        .send(&Req::get("/login?next=%2Fsettings%2Fdownloads"))
+        .await
+        .text();
+    assert!(!first.contains("Your login ended"), "{first}");
+    assert!(
+        first.contains("name=\"next\" value=\"/settings/downloads\""),
+        "{first}"
+    );
 
     // Nothing else is carried: not another site, not a path that is no page, not a command.
     for next in [
@@ -418,7 +445,12 @@ async fn a_login_goes_to_the_page_that_was_asked_for_and_never_to_another_site()
         .await;
     assert_eq!(response.status, 401);
     let html = response.text();
-    assert!(html.contains("That is not the password."));
+    assert!(
+        html.contains(
+            "That is not the password. If you forgot it, run fusenet auth set-password on the server."
+        ),
+        "the error says what to do next: {html}"
+    );
     assert!(
         html.contains("name=\"next\" value=\"/settings/downloads\""),
         "{html}"
@@ -520,26 +552,76 @@ async fn a_request_that_carries_a_session_that_has_ended_writes_no_warning_and_a
 }
 
 #[tokio::test]
-async fn the_account_menu_logs_this_browser_out_and_security_alone_logs_every_browser_out() {
+async fn the_rails_log_out_logs_this_browser_out_and_security_alone_logs_every_browser_out() {
     let serve = Serve::start("frame-account", with_password("")).await;
     let session = sign_in(&serve).await;
     for path in ["/queue", "/history", "/system/status", "/settings/servers"] {
         let html = serve.send(&Req::get(path).cookie(&session)).await.text();
-        let menu = html
-            .split("<div class=\"account-menu\">")
+        let rail = html
+            .split("<header class=\"rail\">")
             .nth(1)
-            .and_then(|rest| rest.split("</div>").next())
-            .unwrap_or_else(|| panic!("{path}: no account menu"));
-        assert_eq!(menu.matches("<form").count(), 1, "{path}: {menu}");
-        assert!(menu.contains("action=\"/logout\""), "{path}: {menu}");
-        assert!(!menu.contains("everywhere"), "{path}: {menu}");
-        assert!(!html.contains("account-note"), "{path}");
+            .and_then(|rest| rest.split("</header>").next())
+            .unwrap_or_else(|| panic!("{path}: no rail"));
+        assert!(
+            !rail.contains("<details") && !rail.contains("Account"),
+            "{path}: one button, not a menu of one item: {rail}"
+        );
+        assert_eq!(rail.matches("<form").count(), 1, "{path}: {rail}");
+        assert!(rail.contains("action=\"/logout\""), "{path}: {rail}");
+        assert!(rail.contains(">Log out</button>"), "{path}: {rail}");
+        assert!(!rail.contains("everywhere"), "{path}: {rail}");
     }
     let security = serve
         .send(&Req::get("/settings/security").cookie(&session))
         .await
         .text();
     assert!(security.contains("action=\"/logout/everywhere\""));
+}
+
+#[tokio::test]
+async fn the_rails_badge_is_named_with_its_entry_and_what_it_counts() {
+    // No news server: System counts one thing that needs attention.
+    let serve = Serve::start("frame-badge", with_password("")).await;
+    let session = sign_in(&serve).await;
+    let html = serve
+        .send(&Req::get("/queue").cookie(&session))
+        .await
+        .text();
+    let nav = html
+        .split("aria-label=\"Main\">")
+        .nth(1)
+        .and_then(|rest| rest.split("</nav>").next())
+        .unwrap();
+    let system = nav
+        .split("<a ")
+        .find(|link| link.contains("href=\"/system/status\""))
+        .unwrap_or_else(|| panic!("no System link: {nav}"));
+    assert!(
+        system.contains("aria-label=\"System, 1 need attention\""),
+        "a screen reader hears what the number is, not \"System1\": {system}"
+    );
+    assert!(!nav.contains("to look at"), "{nav}");
+}
+
+#[tokio::test]
+async fn the_refusal_of_a_host_says_where_in_the_page_to_add_it() {
+    // The check holds until a password is set: the first run is what a rebinding page would use.
+    let serve = Serve::start("frame-host", Opts::default()).await;
+    let response = serve
+        .send(&page("/setup").host("elsewhere.example.com"))
+        .await;
+    assert_eq!(response.status, 403);
+    let html = response.text();
+    assert!(
+        html.contains(
+            "Open fusenet by its address, then add <code>elsewhere.example.com</code> in Settings, Security, Names fusenet answers to."
+        ),
+        "{html}"
+    );
+    assert!(
+        !html.contains("allowed_hosts") && !html.contains("config.toml"),
+        "the page names the setting a visitor sees, not the file's key: {html}"
+    );
 }
 
 #[tokio::test]

@@ -71,16 +71,21 @@
   // The question on screen is the one that waits for an answer. A question that another replaces
   // is answered no. The close event of an answered question can still be queued when the next one
   // opens: the dialog is open again by then, and that event answers nothing.
+  // When it closes, the focus goes back to what asked (`back`), so a keyboard is where it was.
   let waiting = null;
+  let back = null;
   const answer = (said) => {
     const resolve = waiting;
     waiting = null;
     resolve?.(said);
   };
   dialog?.addEventListener('close', () => {
-    if (!dialog.open) answer(dialog.returnValue === 'yes');
+    if (dialog.open) return;
+    answer(dialog.returnValue === 'yes');
+    if (back?.isConnected) back.focus();
+    back = null;
   });
-  const ask = (question, trigger) => new Promise((resolve) => {
+  const ask = (question, trigger, from = trigger) => new Promise((resolve) => {
     if (!dialog?.showModal) {
       resolve(false);
       return;
@@ -91,6 +96,7 @@
     yes.textContent = verbOf(trigger);
     dialog.returnValue = '';
     waiting = resolve;
+    back = from;
     dialog.showModal();
   });
   dialog?.addEventListener('click', (event) => {
@@ -168,10 +174,18 @@
   const worded = (question, row) => question
     .replaceAll('{name}', row.querySelector('[data-f="name"]')?.textContent ?? '')
     .replaceAll('{path}', row.dataset.path ?? '');
+  // An item of the row menu is hidden by the time it asks, so the dialog gives the focus to the
+  // row's More. A row that the answer replaces or takes away gives it to its new self, or to the
+  // row that took its place.
   const act = async (url, confirmation, row, trigger, values) => {
-    if (confirmation && !(await ask(worded(confirmation, row), trigger))) return;
+    const from = trigger?.closest('#row-menu') ? row.querySelector('[data-menu]') : trigger;
+    if (confirmation && !(await ask(worded(confirmation, row), trigger, from))) return;
     const target = document.getElementById(row.id) || row;
-    htmx.ajax('POST', url, { source: target, target, swap: 'outerHTML', values });
+    const next = target.nextElementSibling ?? target.previousElementSibling;
+    await htmx.ajax('POST', url, { source: target, target, swap: 'outerHTML', values });
+    if (!target.isConnected && document.activeElement === body) {
+      (document.getElementById(row.id) ?? next)?.querySelector('[data-menu]')?.focus();
+    }
   };
 
   // One menu serves every row: the More button of a row puts it beside itself, and its items
@@ -181,7 +195,11 @@
   let menuRow = null;
   // An item is any kind of menu item that shows: not one of a part hidden for this row, nor one
   // inside a closed submenu.
-  const items = () => (menu ? [...menu.querySelectorAll('[role^="menuitem"]')].filter((item) => item.getClientRects().length > 0) : []);
+  const items = () => (menu ? [...menu.querySelectorAll('[role^="menuitem"]')].filter((item) => {
+    if (item.getClientRects().length === 0) return false;
+    const shut = item.parentElement.closest('details:not([open])');
+    return !shut || (item.tagName === 'SUMMARY' && item.parentElement === shut);
+  }) : []);
   const closeMenu = (refocus = false) => {
     if (!menu || menu.hidden) return;
     menu.hidden = true;
@@ -225,12 +243,14 @@
   });
 
   // The dialog that renames a job and sets its password: its form posts for the row it was opened
-  // from, and the answer replaces the row.
+  // from, and the answer replaces the row. The password goes only when it was changed, so a job
+  // keeps every password it has, not only the first the dialog shows.
   const editJob = document.getElementById('edit-job');
   const openEdit = (row) => {
     editJob.dataset.row = row.id;
+    editJob.dataset.password = row.querySelector('[data-menu]')?.dataset.password ?? '';
     document.getElementById('edit-name').value = row.querySelector('[data-f="name"]')?.textContent ?? '';
-    document.getElementById('edit-password').value = '';
+    document.getElementById('edit-password').value = editJob.dataset.password;
     editJob.showModal();
     document.getElementById('edit-name').select();
   };
@@ -241,7 +261,9 @@
     event.preventDefault();
     const row = document.getElementById(editJob.dataset.row);
     if (row) {
-      const values = { name: document.getElementById('edit-name').value, password: document.getElementById('edit-password').value };
+      const values = { name: document.getElementById('edit-name').value };
+      const password = document.getElementById('edit-password').value;
+      if (password !== editJob.dataset.password) values.password = password;
       act(`${base}/queue/${row.id.slice(4)}/rename`, null, row, null, values);
     }
     editJob.close();
@@ -266,14 +288,21 @@
     retryJob.close();
   });
 
-  // The line a Retry leaves ("Retrying X. It is in the queue.") goes by itself after a while.
+  // The row button of a job whose archive needs a password opens the same dialog.
+  body.addEventListener('click', (event) => {
+    const button = event.target.closest('button[data-retry-password]');
+    if (button && retryJob) openRetry(button.closest('li'));
+  });
+
+  // The line a Retry leaves ("Retrying X. It is in the queue.") stays while it is true: it goes
+  // when the new job's row is in the list, whether it completed or failed again.
   const retrying = document.getElementById('retrying');
   if (retrying) {
-    new MutationObserver((records) => {
-      for (const record of records) {
-        for (const node of record.addedNodes) setTimeout(() => node.remove(), 10000);
+    body.addEventListener('htmx:afterSettle', () => {
+      for (const line of retrying.querySelectorAll('li[data-job]')) {
+        if (document.getElementById(line.dataset.job)) line.remove();
       }
-    }).observe(retrying, { childList: true });
+    });
   }
 
   body.addEventListener('click', (event) => {
@@ -309,16 +338,17 @@
     if (menu && !menu.hidden && !target.closest('#row-menu summary')) closeMenu();
   });
 
-  // The menus of a page that open with a click (Pause for, Add by link, Account) close when you
-  // press anywhere else, and with Escape, which puts the focus back on what opened them.
-  const openDetails = () => document.querySelectorAll('details.menu[open], details.account[open]');
+  // The menus of a page that open with a click (Pause for, Add by link) close when you press
+  // anywhere else, and with Escape, which puts the focus back on what opened them. Escape closes
+  // the edit form of a list's row the same way. A dialog that is open takes the Escape itself.
+  const openDetails = () => document.querySelectorAll('details.menu[open]');
   document.addEventListener('keydown', (event) => {
-    if (event.key !== 'Escape') return;
+    if (event.key !== 'Escape' || document.querySelector('dialog[open]')) return;
     if (menu && !menu.hidden) {
       closeMenu(true);
       return;
     }
-    for (const details of openDetails()) {
+    for (const details of document.querySelectorAll('details.menu[open], details.item-edit-box[open]')) {
       details.open = false;
       details.querySelector('summary')?.focus();
     }
@@ -362,11 +392,13 @@
   const live = '#queue-readouts [data-f], #queue [data-f="pct"], #queue [data-f="done"], #queue [data-f="speed"], #queue [data-f="eta"]';
   let leaving = false;
   let probe = 0;
+  let title = '';
   window.addEventListener('pagehide', () => { leaving = true; });
   window.addEventListener('pageshow', () => { leaving = false; });
   const heardAgain = () => {
     if (!offline || offline.hidden) return;
     offline.hidden = true;
+    document.title = title;
     clearInterval(probe);
     for (const readout of document.querySelectorAll('.stale')) {
       readout.textContent = readout.dataset.live;
@@ -378,6 +410,8 @@
   const lostContact = () => {
     if (!offline || !offline.hidden || leaving) return;
     offline.hidden = false;
+    title = document.title;
+    document.title = 'Offline - fusenet';
     for (const readout of document.querySelectorAll(live)) {
       readout.dataset.live = readout.textContent;
       readout.textContent = '–';
@@ -510,6 +544,7 @@
         if (problems) problems.hidden = true;
         results?.replaceChildren();
         const options = optionsFor(chosen.length);
+        const nameTyped = (document.getElementById('add-name')?.value.trim() ?? '') !== '';
         const label = pick?.textContent;
         if (pick) pick.disabled = true;
         watching = Infinity;
@@ -526,7 +561,7 @@
           pick.disabled = false;
         }
         watching = Date.now() + 20000;
-        for (const input of ['add-password', 'add-name']) {
+        for (const input of ['add-priority', 'add-password', 'add-name']) {
           const field = document.getElementById(input);
           if (field) field.value = '';
         }
@@ -541,7 +576,8 @@
           problems.open = false;
           problems.hidden = false;
         }
-        say(summary(added, failures, options), failures.length ? 'error' : 'ok');
+        const unnamed = chosen.length > 1 && nameTyped ? ' Name is for one file; each kept its own.' : '';
+        say(summary(added, failures, options) + unnamed, failures.length ? 'error' : 'ok');
         if (added > 0) linkToQueue();
       });
     };
@@ -592,8 +628,9 @@
 
   // The Queue's toolbar and selection. The count, the search box and the category filter work on
   // the rows the page has, and the rows that arrive by the stream are filtered the same way. The
-  // selection is a set of job ids, not the boxes: a row that is swapped for a new one is ticked
-  // again, and the bar over the list acts on the set.
+  // filters live in the address, with History's names (search=, category=). The selection is a
+  // set of job ids, not the boxes: a row that is swapped for a new one is ticked again, and the
+  // bar over the list acts on the set. It is what is shown: a row the filters hide leaves it.
   const queueList = document.getElementById('queue');
   const bar = document.getElementById('bulk');
   if (queueList && bar) {
@@ -603,31 +640,40 @@
     const count = document.getElementById('queue-count');
     const all = document.getElementById('pick-all');
     const idOf = (row) => row.id.slice(4);
+    const asked = new URLSearchParams(location.search);
+    search.value = asked.get('search') ?? '';
+    if ([...filter.options].some((option) => option.value === asked.get('category'))) filter.value = asked.get('category');
+    const remember = () => {
+      const address = new URL(location.href);
+      for (const [key, value] of [['search', search.value.trim()], ['category', filter.value]]) {
+        if (value) address.searchParams.set(key, value);
+        else address.searchParams.delete(key);
+      }
+      if (address.href !== location.href) history.replaceState(history.state, '', address);
+    };
+    let mixed = false;
     const refresh = () => {
       const needle = search.value.trim().toLowerCase();
       const rows = Array.from(queueList.children);
       let shown = 0;
-      let ticked = 0;
       for (const row of rows) {
         const name = row.querySelector('[data-f="name"]')?.textContent.toLowerCase() ?? '';
         const show = (!needle || name.includes(needle)) && (!filter.value || row.dataset.cat === filter.value);
         row.hidden = !show;
+        if (show) shown += 1;
+        else picked.delete(idOf(row));
         const box = row.querySelector('.pick');
         if (box) box.checked = picked.has(idOf(row));
-        if (show) {
-          shown += 1;
-          if (picked.has(idOf(row))) ticked += 1;
-        }
       }
       for (const id of [...picked]) if (!document.getElementById(`job-${id}`)) picked.delete(id);
-      const left = document.querySelector('#queue-readouts [data-f="size_left"]')?.textContent ?? '';
       count.textContent = shown === rows.length
-        ? `${rows.length} ${rows.length === 1 ? 'job' : 'jobs'}, ${left}`
+        ? `${rows.length} ${rows.length === 1 ? 'job' : 'jobs'}`
         : `${shown} of ${rows.length} jobs`;
       bar.hidden = picked.size === 0;
       document.getElementById('bulk-count').textContent = `${picked.size} selected`;
-      all.checked = shown > 0 && ticked === shown;
-      all.indeterminate = ticked > 0 && ticked < shown;
+      all.checked = shown > 0 && picked.size === shown;
+      mixed = picked.size > 0 && picked.size < shown;
+      all.indeterminate = mixed;
     };
     let scheduled = false;
     const later = () => {
@@ -635,9 +681,13 @@
       scheduled = true;
       queueMicrotask(() => { scheduled = false; refresh(); });
     };
+    const clear = () => {
+      picked.clear();
+      later();
+    };
     new MutationObserver(later).observe(queueList, { childList: true });
-    search.addEventListener('input', later);
-    filter.addEventListener('change', later);
+    search.addEventListener('input', () => { remember(); later(); });
+    filter.addEventListener('change', () => { remember(); later(); });
     queueList.addEventListener('change', (event) => {
       if (!event.target.matches('.pick')) return;
       const id = idOf(event.target.closest('li'));
@@ -645,27 +695,45 @@
       else picked.delete(id);
       later();
     });
+    // Select all picks what is shown; with some picked, a click clears them.
     all.addEventListener('change', () => {
-      for (const row of queueList.children) {
-        if (row.hidden) continue;
-        if (all.checked) picked.add(idOf(row));
-        else picked.delete(idOf(row));
+      if (mixed || !all.checked) {
+        clear();
+        return;
       }
+      for (const row of queueList.children) if (!row.hidden) picked.add(idOf(row));
       later();
     });
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || picked.size === 0) return;
+      if (document.querySelector('dialog[open], details.menu[open]') || (menu && !menu.hidden)) return;
+      clear();
+    });
+    // A question names the jobs it is about: three at most, then how many more.
+    const named = (ids) => {
+      const names = ids.map((id) => document.querySelector(`#job-${id} [data-f="name"]`)?.textContent ?? id);
+      const shown = names.slice(0, 3);
+      if (names.length > 3) return `${shown.join(', ')} and ${names.length - 3} more`;
+      if (shown.length === 1) return shown[0];
+      return `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}`;
+    };
     bar.addEventListener('click', async (event) => {
       const button = event.target.closest('[data-bulk]');
       if (!button) return;
       const what = button.dataset.bulk;
-      const n = picked.size;
+      if (what === 'clear') {
+        clear();
+        return;
+      }
+      const ids = [...picked];
       if (what === 'delete') {
-        const question = n === 1
-          ? 'Delete 1 job? What it downloaded so far is deleted too.'
-          : `Delete ${n} jobs? What they downloaded so far is deleted too.`;
+        const question = ids.length === 1
+          ? `Delete ${named(ids)}? What it downloaded so far is deleted too.`
+          : `Delete ${named(ids)}? What they downloaded so far is deleted too.`;
         if (!(await ask(question, button))) return;
       }
       button.closest('details')?.removeAttribute('open');
-      const values = { ids: [...picked].join(',') };
+      const values = { ids: ids.join(',') };
       if ('value' in button.dataset) values.value = button.dataset.value;
       htmx.ajax('POST', `${base}/queue/bulk/${what}`, { source: bar, target: queueList, swap: 'none', values });
     });
@@ -734,31 +802,11 @@
     }
   });
 
-  // Cancel closes the edit form again.
-  body.addEventListener('click', (event) => {
-    const cancel = event.target.closest('button[data-act="cancel"]');
-    if (cancel) document.querySelector(`button[data-act="edit"][aria-controls="${cancel.getAttribute('aria-controls')}"]`)?.click();
-  });
-
-  // The Edit button of an indexer's row opens its form below the row and reads Close while it is
-  // open.
-  body.addEventListener('click', (event) => {
-    const edit = event.target.closest('button[data-act="edit"]');
-    if (!edit) return;
-    const form = document.getElementById(edit.getAttribute('aria-controls'));
-    const opening = form.hidden;
-    form.hidden = !opening;
-    edit.setAttribute('aria-expanded', String(opening));
-    edit.textContent = opening ? 'Close' : 'Edit';
-    edit.setAttribute('aria-label', `${edit.textContent} ${edit.dataset.name}`);
-    if (opening) form.querySelector('input')?.focus();
-  });
-
   // The list of indexers asks for itself every 30 seconds, so that a hold counts down and ends,
   // unless a form is open or a request is at work.
   if (document.getElementById('indexers')) {
     setInterval(() => {
-      const busy = document.querySelector('#indexers-panel .htmx-request, #indexer-new[open], .indexer-edit-box:not([hidden])');
+      const busy = document.querySelector('#indexers-panel .htmx-request, #indexer-new[open], .indexer-edit-box[open]');
       if (document.hidden || busy || !document.getElementById('indexers')) return;
       htmx.ajax('GET', location.pathname, { target: '#indexers', select: '#indexers', swap: 'outerHTML' });
     }, 30000);
@@ -791,22 +839,16 @@
     });
   }
 
-  // Filter these results: the rows whose titles do not have every word typed are put away.
-  const filterBox = document.getElementById('results-filter');
-  if (filterBox) {
-    const counted = document.getElementById('results-filter-count');
-    filterBox.addEventListener('input', () => {
-      const words = filterBox.value.toLowerCase().split(/\s+/).filter(Boolean);
-      const rows = document.querySelectorAll('#results tr.release');
-      let shown = 0;
-      for (const row of rows) {
-        const title = row.querySelector('.result-title')?.textContent.toLowerCase() ?? '';
-        row.hidden = !words.every((word) => title.includes(word));
-        if (!row.hidden) shown += 1;
-      }
-      counted.textContent = words.length ? `${shown} of ${rows.length} shown` : '';
-    });
-  }
+  // The indexers a search could not reach are one line on a phone, which opens to name them; on a
+  // desktop they are listed. The results come after the page, so each that comes is fitted too.
+  const notesPhone = matchMedia('(max-width: 47.5rem)');
+  const fitNotes = () => {
+    const notes = document.getElementById('search-notes');
+    if (notes) notes.open = !notesPhone.matches;
+  };
+  notesPhone.addEventListener('change', fitNotes);
+  body.addEventListener('htmx:load', fitNotes);
+  fitNotes();
 
   // The numbers of the live stream: a message a second at most, naming only what moved.
   const write = (root, field, text) => {
@@ -883,12 +925,13 @@
   // nothing to remove.
   body.addEventListener('htmx:sseBeforeMessage', (event) => {
     const { type, data } = event.detail;
-    if (type !== 'numbers' && type !== 'gone' && type !== 'place') return;
+    if (type !== 'numbers' && type !== 'gone' && type !== 'place' && type !== 'notice') return;
     event.preventDefault();
     try {
       const message = JSON.parse(data);
       if (type === 'numbers') apply(message);
       else if (type === 'place') place(message);
+      else if (type === 'notice') say(message.text, message.kind);
       else for (const id of message) document.getElementById(`job-${id}`)?.remove();
     } catch (error) {
       console.error(`a ${type} message that does not parse`, error);
@@ -897,14 +940,15 @@
 
   // The stream closes for good on an answer that is not 200, and the browser does not say why.
   // htmx reconnects on its own, and when it cannot, one authenticated request tells a session
-  // that ended from a server that is down: only the first sends you to the login.
+  // that ended from a server that is down: only the first sends you to the login, which comes
+  // back to this page.
   let asking = false;
   body.addEventListener('htmx:sseError', async () => {
     if (asking) return;
     asking = true;
     try {
       const answer = await fetch(`${base}/native/v1/status`, { credentials: 'same-origin', cache: 'no-store' });
-      if (answer.status === 401) location.assign(`${base}/login`);
+      if (answer.status === 401) location.assign(`${base}/login?next=${encodeURIComponent(location.pathname)}`);
       else heardAgain();
     } catch {
       lostContact();
@@ -964,11 +1008,12 @@
     setTimeout(look, 500);
   }
 
-  // The first-run page: the two passwords are checked against each other before anything is
-  // posted, so a typo costs no round trip.
-  const confirmField = document.getElementById('password-again');
-  const firstPassword = document.getElementById('password');
-  if (confirmField && firstPassword) {
+  // The first-run page and Security: the two new passwords are checked against each other
+  // before anything is posted, so a typo costs no round trip.
+  for (const [first, again] of [['password', 'password-again'], ['pw-new', 'pw-confirm']]) {
+    const firstPassword = document.getElementById(first);
+    const confirmField = document.getElementById(again);
+    if (!firstPassword || !confirmField) continue;
     const same = () => confirmField.setCustomValidity(
       confirmField.value === firstPassword.value ? '' : 'The two passwords are not the same.',
     );
@@ -1060,9 +1105,23 @@
       : `${shown} of ${lines.length} lines match.`;
   };
 
+  // The filters live in the address, so a reload or a shared link keeps them.
+  const remember = () => {
+    const address = new URL(location.href);
+    for (const [key, value] of [['level', level.value], ['find', find.value.trim()]]) {
+      if (value) address.searchParams.set(key, value);
+      else address.searchParams.delete(key);
+    }
+    history.replaceState(null, '', `${address.pathname}${address.search}${address.hash}`);
+  };
+  const asked = new URLSearchParams(location.search);
+  if ([...level.options].some((option) => option.value === asked.get('level'))) level.value = asked.get('level');
+  find.value = asked.get('find') ?? '';
+
   tools.hidden = false;
-  level.addEventListener('change', apply);
-  find.addEventListener('input', apply);
+  level.addEventListener('change', () => { apply(); remember(); });
+  find.addEventListener('input', () => { apply(); remember(); });
+  apply();
   // Refresh swaps the lines in, and the filters are still the visitor's.
   document.body.addEventListener('htmx:load', (event) => {
     if (event.target.id === 'log-body') apply();

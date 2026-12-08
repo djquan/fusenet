@@ -1,7 +1,9 @@
 //! A server edit through the running binary (HP15, from M4): the file changes, `reload` reads it,
-//! and the engine uses the new servers for the next job with no restart. A queue held because its
-//! server refuses every login goes on when the file names one that does not, and the status says
-//! nothing waits for a restart.
+//! and the engine uses the new servers with no restart, for the job that downloads too (D13 of the
+//! second UX sprint). A queue held because its server refuses every login goes on when the file
+//! names one that does not, and the status says nothing waits for a restart. A server that stops
+//! answering while a job downloads is named by `fullstatus` and the Queue page until it delivers
+//! again.
 //!
 //! It needs the binary built with `--features crash-points`, for the quick clocks that make a
 //! refused login a hold in seconds (`FUSENET_TEST_TUNING=quick`). Without the feature this file is
@@ -14,8 +16,11 @@
 
 use crate::support;
 
+use std::time::{Duration, Instant};
+
 use fusenet_testserver::{Faults, ServerConfig, TestServer};
 use support::stack::{Make, Stack};
+use support::ui::{Visit, set_password};
 use support::{PASSWORD, USER};
 
 #[tokio::test(flavor = "multi_thread")]
@@ -89,5 +94,239 @@ async fn a_held_queue_goes_on_when_the_file_names_a_server_that_delivers_and_not
         engine.get("error"),
         &support::json::Json::Null,
         "{engine:?}"
+    );
+}
+
+/// The `servererror` of each server in `fullstatus`, by name.
+async fn server_errors(stack: &Stack) -> Vec<(String, String)> {
+    stack
+        .call("mode=fullstatus&skip_dashboard=1")
+        .await
+        .get("status")
+        .get("servers")
+        .arr()
+        .iter()
+        .map(|server| {
+            (
+                server.get("servername").str().to_owned(),
+                server.get("servererror").str().to_owned(),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_stops_answering_while_a_job_downloads_is_named_by_the_status_and_the_queue()
+{
+    let stack = Stack::start(
+        "servers-down",
+        Make {
+            files: vec![("a.bin", 600_000)],
+            part_size: 20_000,
+            faults: Faults {
+                slow_bytes_per_sec: Some(20_000),
+                ..Faults::default()
+            },
+            env: vec![("FUSENET_TEST_TUNING".into(), "quick".into())],
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    let id = stack.add("Server.Goes.Away").await;
+    stack
+        .until(&id, "downloading", |list, slot| {
+            list == "queue" && slot.get("status").str() == "Downloading"
+        })
+        .await;
+    // Every request is refused: a session open now answers its next BODY with 400 and closes,
+    // and a new one is closed before its greeting.
+    stack.news.set_faults(Faults {
+        close_new_sessions: true,
+        transient_400_every: Some(1),
+        ..Faults::default()
+    });
+    let started = Instant::now();
+    let error = loop {
+        let errors = server_errors(&stack).await;
+        if let Some((_, error)) = errors
+            .iter()
+            .find(|(name, error)| name == "news" && !error.is_empty())
+        {
+            break error.clone();
+        }
+        assert!(
+            started.elapsed() < support::PATIENCE,
+            "the status never named the server: {errors:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    let visit = Visit::of(&stack).await;
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    assert!(
+        page.contains(&format!("No news server answers. news: {error}")),
+        "{page}"
+    );
+    assert!(
+        page.contains("href=\"/settings/servers#server-0\""),
+        "{page}"
+    );
+
+    // The server answers again: the job goes on, and once it has its articles the server is
+    // working again in the status and on the page.
+    stack.news.set_faults(Faults::default());
+    stack.completed(&id).await;
+    assert_eq!(
+        server_errors(&stack).await,
+        [("news".to_owned(), String::new())]
+    );
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    assert!(!page.contains("No news server answers"), "{page}");
+}
+
+/// Waits until `check` holds of the `servererror` of each server, or `PATIENCE` runs out.
+async fn errors_until(stack: &Stack, what: &str, check: impl Fn(&[(String, String)]) -> bool) {
+    let started = Instant::now();
+    loop {
+        let errors = server_errors(stack).await;
+        if check(&errors) {
+            return;
+        }
+        assert!(
+            started.elapsed() < support::PATIENCE,
+            "{what} never happened: {errors:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_failed_a_job_is_working_again_once_it_answers_with_no_job_running() {
+    let stack = Stack::start(
+        "servers-down-then-idle",
+        Make {
+            files: vec![("a.bin", 600_000)],
+            part_size: 20_000,
+            faults: Faults {
+                slow_bytes_per_sec: Some(20_000),
+                ..Faults::default()
+            },
+            env: vec![("FUSENET_TEST_TUNING".into(), "quick".into())],
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    let id = stack.add("Server.Goes.Away.Overnight").await;
+    stack
+        .until(&id, "downloading", |list, slot| {
+            list == "queue" && slot.get("status").str() == "Downloading"
+        })
+        .await;
+    stack.news.set_faults(Faults {
+        close_new_sessions: true,
+        transient_400_every: Some(1),
+        ..Faults::default()
+    });
+    errors_until(&stack, "the status naming the server", |errors| {
+        errors
+            .iter()
+            .any(|(name, error)| name == "news" && !error.is_empty())
+    })
+    .await;
+    stack
+        .call(&format!("mode=queue&name=delete&value={id}"))
+        .await;
+    let started = Instant::now();
+    while stack.find(&id).await.is_some() {
+        assert!(started.elapsed() < support::PATIENCE, "the job stayed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let visit = Visit::of(&stack).await;
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    assert!(page.contains("No news server answers."), "{page}");
+    let system = stack.serve.send(&visit.get("/system/status")).await.text();
+    assert!(system.contains("news cannot"), "{system}");
+
+    // The outage ends while nothing downloads: the server is probed again on its own and is
+    // working in the status, on the Queue and on System.
+    stack.news.set_faults(Faults::default());
+    errors_until(&stack, "the server working again", |errors| {
+        errors == [("news".to_owned(), String::new())]
+    })
+    .await;
+    assert!(stack.find(&id).await.is_none(), "no job ran");
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    assert!(!page.contains("No news server answers"), "{page}");
+    let system = stack.serve.send(&visit.get("/system/status")).await.text();
+    assert!(!system.contains("news cannot"), "{system}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_saved_while_a_job_downloads_takes_the_job_over_with_no_restart() {
+    // The first server holds every article of the job: the job downloads from it and gets
+    // nothing until the settings name the second.
+    let files = vec![("a.bin", 200_000)];
+    let source = support::files_source(&files, 20_000);
+    let held: std::collections::HashSet<String> = (1..=source.part_count(0).unwrap())
+        .map(|part| source.message_id(0, part))
+        .collect();
+    let stack = Stack::start(
+        "servers-swap",
+        Make {
+            files,
+            part_size: 20_000,
+            faults: Faults {
+                hold: held,
+                ..Faults::default()
+            },
+            ..Make::default()
+        },
+    )
+    .await;
+    let id = stack.add("Server.Swapped").await;
+    let started = Instant::now();
+    while stack.news.stats().total_bodies() == 0 {
+        assert!(
+            started.elapsed() < support::PATIENCE,
+            "the job never asked the first server"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+
+    let better = TestServer::start(ServerConfig {
+        credentials: Some((USER.into(), PASSWORD.into())),
+        ..ServerConfig::new(stack.source.clone())
+    })
+    .await
+    .unwrap();
+    let text = std::fs::read_to_string(&stack.serve.config).unwrap();
+    let old = format!("port = {}", stack.news.addr().port());
+    std::fs::write(
+        &stack.serve.config,
+        text.replace(&old, &format!("port = {}", better.addr().port())),
+    )
+    .unwrap();
+    let reloaded = stack.serve.reload().await;
+    assert_eq!(reloaded.status, 200, "{}", reloaded.text());
+
+    let slot = stack.completed(&id).await;
+    assert_eq!(
+        slot.get("nzo_id").str(),
+        id,
+        "the same job, with no restart"
+    );
+    assert!(
+        better.stats().total_bodies() > 0,
+        "its articles came from the server the settings name now"
+    );
+    assert!(
+        !stack
+            .serve
+            .status()
+            .await
+            .get("engine")
+            .get("restart_pending")
+            .bool()
     );
 }

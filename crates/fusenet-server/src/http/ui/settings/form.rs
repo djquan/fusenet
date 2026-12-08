@@ -1,7 +1,7 @@
 //! What every settings form shares: a field as a template prints it, the errors of a submit
 //! sorted by the field they belong to, and how a refused edit of the file becomes one.
 
-use fusenet_config::{ConfigError, WriteError};
+use fusenet_config::{ConfigError, SecretSource, WriteError};
 
 use crate::config_writer::ConfigWriterError;
 use crate::domain::Timestamp;
@@ -28,8 +28,8 @@ pub struct Choice {
     pub selected: bool,
 }
 
-/// One input of a form, with everything the template prints for it. An empty `hint`, `error` or
-/// `placeholder` is not printed.
+/// One input of a form, with everything the template prints for it. An empty `hint` or `error`
+/// is not printed. No field has a placeholder: what an empty field means is its hint.
 #[derive(Debug, Clone)]
 pub struct Field {
     pub id: String,
@@ -41,7 +41,8 @@ pub struct Field {
     pub choices: Vec<Choice>,
     pub hint: String,
     pub error: String,
-    pub placeholder: String,
+    /// The fewest characters the browser lets through, 0 for no such check.
+    pub min_length: usize,
     pub disabled: bool,
     /// Hints that depend on what another select of the form is set to, each with the value it is
     /// for. The page shows the one the select holds and no script runs.
@@ -70,7 +71,7 @@ impl Field {
             choices: Vec::new(),
             hint: String::new(),
             error: String::new(),
-            placeholder: String::new(),
+            min_length: 0,
             disabled: false,
             by_kind: Vec::new(),
             was: None,
@@ -167,8 +168,8 @@ impl Field {
     }
 
     #[must_use]
-    pub fn placeholder(mut self, placeholder: &str) -> Self {
-        self.placeholder = placeholder.to_owned();
+    pub fn min_length(mut self, min: usize) -> Self {
+        self.min_length = min;
         self
     }
 
@@ -417,6 +418,24 @@ pub fn refused(
             invalid.message
         )),
         None => errors.general(invalid.message.clone()),
+    }
+}
+
+/// What a secret's field says when the secret lives outside the settings file (D20): where, and
+/// that it is changed there. `found` says whether that place gave a value; a variable that is
+/// not set says only that.
+pub fn secret_note(source: Option<&SecretSource>, found: bool) -> Option<String> {
+    match source? {
+        SecretSource::Env(variable) if found => Some(format!(
+            "From the environment variable {variable}. Change it there."
+        )),
+        SecretSource::Env(variable) => Some(format!("{variable} is not set.")),
+        SecretSource::File(path) if found => Some(format!(
+            "From the file {}. Change it there.",
+            path.display()
+        )),
+        SecretSource::File(path) => Some(format!("{} cannot be read.", path.display())),
+        _ => None,
     }
 }
 

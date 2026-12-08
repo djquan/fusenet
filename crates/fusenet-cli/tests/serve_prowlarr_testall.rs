@@ -224,7 +224,8 @@ async fn a_hold_is_lifted_only_for_the_indexer_that_passes() {
 }
 
 #[tokio::test]
-async fn a_test_counts_against_no_limit_and_is_an_auth_query_in_the_history() {
+async fn a_tests_one_search_counts_against_the_limit_and_the_test_is_an_auth_query_in_the_history()
+{
     let fleet = Fleet::start(
         "prowlarr-testall-limits",
         vec![
@@ -234,16 +235,34 @@ async fn a_test_counts_against_no_limit_and_is_an_auth_query_in_the_history() {
     )
     .await;
     let serve = &fleet.stack.serve;
-    for _ in 0..3 {
-        assert_eq!(post(serve, PATH).await.status, 200);
+    assert_eq!(post(serve, PATH).await.status, 200);
+    for _ in 0..2 {
+        let response = post(serve, PATH).await;
+        assert_eq!(response.status, 400, "{}", response.text());
+        let body: Value = serde_json::from_slice(&response.body).unwrap();
+        assert_eq!(
+            body,
+            json!([
+                {"id": 1, "isValid": false, "validationFailures": [
+                    {"propertyName": "", "errorMessage": "Request limit reached", "severity": "error"}
+                ]},
+                {"id": 2, "isValid": true, "validationFailures": []},
+            ]),
+            "the key was not tried, which is no pass"
+        );
     }
     assert_eq!(
         fleet
             .search("query=&type=tvsearch&categories=5000")
             .await
             .len(),
-        10,
-        "the query limit of 1 is still whole after three tests"
+        5,
+        "the first test's search took the query limit of 1, so Alpha is not asked"
+    );
+    assert_eq!(
+        fleet.searches(1).len(),
+        1,
+        "the two tests after the first sent no search the limit does not allow"
     );
     let auth = read(serve, "/api/v1/history?eventType=4&pageSize=100").await;
     assert_eq!(
@@ -256,6 +275,31 @@ async fn a_test_counts_against_no_limit_and_is_an_auth_query_in_the_history() {
             .unwrap()
             .iter()
             .all(|record| record["successful"] == true)
+    );
+}
+
+#[tokio::test]
+async fn an_indexer_whose_caps_offer_no_plain_search_is_valid() {
+    let mut caps = fusenet_testserver::full_caps();
+    caps.searching.search.available = false;
+    let fleet = Fleet::start(
+        "prowlarr-testall-no-search",
+        vec![Spec::new(1, "Alpha", 1001).caps(caps)],
+    )
+    .await;
+    let response = post(&fleet.stack.serve, PATH).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(
+        json_of(&response),
+        json!([{"id": 1, "isValid": true, "validationFailures": []}])
+    );
+    assert!(
+        fleet
+            .searches(1)
+            .iter()
+            .all(|seen| seen.kind == SeenKind::Search(fusenet_newznab::Function::TvSearch)),
+        "{:?}",
+        fleet.searches(1)
     );
 }
 

@@ -105,6 +105,59 @@ fn a_folder_nobody_can_read_is_opened_before_it_is_walked() {
     assert_eq!(bits(&folder.join("sub/deep/extra.srt")), 0o644);
 }
 
+/// The job's folder may sit in a folder that fusenet may write in and search but not list, such
+/// as a drop box: that folder is only passed through.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_job_folder_in_a_folder_that_may_be_searched_but_not_listed_gets_the_mode() {
+    let dir = TempDir::new("permissions-drop-box");
+    let drop_box = dir.path().join("drop");
+    let folder = tree(&drop_box);
+    fs::set_permissions(&drop_box, fs::Permissions::from_mode(0o311)).unwrap();
+    if fs::read_dir(&drop_box).is_ok() {
+        eprintln!("skipped: this user lists folders whatever their mode");
+        return;
+    }
+    let refused = apply(&folder, mode("0775"));
+    fs::set_permissions(&drop_box, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(refused, Refused::default());
+    assert_eq!(bits(&folder), 0o775);
+    assert_eq!(bits(&folder.join("sub/deep/extra.srt")), 0o664);
+}
+
+/// An entry that cannot be opened is changed by its name only where no one but its owner may swap
+/// it. Under a mode that lets the group write the job's folder, a folder of mode 000 keeps its mode
+/// and nothing in it is touched: that is a refusal, and the rest is done.
+#[test]
+fn a_folder_nobody_can_open_keeps_its_mode_where_the_group_may_write_the_folder_it_is_in() {
+    let dir = TempDir::new("permissions-closed-shared");
+    let folder = tree(dir.path());
+    let sub = folder.join("sub");
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o000)).unwrap();
+    if fs::read_dir(&sub).is_ok() {
+        eprintln!("skipped: this user opens folders whatever their mode");
+        return;
+    }
+    let refused = apply(&folder, mode("0775"));
+    let kept = bits(&sub);
+    fs::set_permissions(&sub, fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(kept, 0o000);
+    assert_eq!(refused.count, 1, "{refused:?}");
+    let first = refused.first.unwrap();
+    assert!(
+        first.starts_with(&format!("{}: ", sub.display())),
+        "{first}"
+    );
+    assert!(
+        first.contains("someone other than its owner may replace it"),
+        "{first}"
+    );
+    assert_eq!(bits(&sub.join("deep")), 0o700);
+    assert_eq!(bits(&sub.join("deep/extra.srt")), 0o600);
+    assert_eq!(bits(&folder), 0o775);
+    assert_eq!(bits(&folder.join("movie.mkv")), 0o664);
+}
+
 #[test]
 fn a_folder_that_is_not_there_is_a_refusal_with_its_path_and_not_a_panic() {
     let dir = TempDir::new("permissions-missing");

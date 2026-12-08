@@ -13,6 +13,16 @@ pub fn field(html: &str, key: &str) -> String {
         .unwrap_or_default()
 }
 
+/// The text of the element with `data-f="key"`, a name printed with a `<wbr>` after each dot,
+/// underscore and dash read whole.
+pub fn name_field(html: &str, key: &str) -> String {
+    let marker = format!("data-f=\"{key}\">");
+    html.split(&marker)
+        .nth(1)
+        .map(|rest| rest.split("</").next().unwrap().replace("<wbr>", ""))
+        .unwrap_or_default()
+}
+
 /// Whether `html` has an element with `data-f="key"`.
 pub fn has_field(html: &str, key: &str) -> bool {
     html.contains(&format!("data-f=\"{key}\">"))
@@ -124,7 +134,7 @@ pub fn results(page: &str) -> Vec<Result> {
             let main = format!("{before}{after}");
             Result {
                 id,
-                title: field(&html, "title"),
+                title: name_field(&html, "title"),
                 indexer: field(&html, "indexer"),
                 size: field(&html, "size"),
                 age: field(&html, "age"),

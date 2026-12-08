@@ -94,15 +94,16 @@ fn found(merged: &Merged, offset: usize, limit: usize) -> Found {
     }
 }
 
-/// The pairs that make two searches the same search: not their page.
+/// The pairs that make two searches the same search: not their page. Each indexer asked is in it
+/// with its priority and where its requests go, so a search after an indexer moved asks it again.
 fn request_key(search: &Search<'_>, indexers: &[(&Indexer, Option<&str>)]) -> String {
     let mut pairs = search.request.to_pairs();
     pairs.retain(|(name, _)| !matches!(*name, "offset" | "limit"));
     let which: Vec<String> = indexers
         .iter()
-        .map(|(cfg, _)| format!("{}.{}", cfg.id.get(), cfg.priority))
+        .map(|(cfg, _)| format!("{}.{}@{}", cfg.id.get(), cfg.priority, upstream::place(cfg)))
         .collect();
-    upstream::cache_key(0, &pairs, &format!("aggregate:{}", which.join(",")))
+    upstream::keyed("aggregate", &pairs, &which.join(","))
 }
 
 impl Indexers {

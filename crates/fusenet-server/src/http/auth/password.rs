@@ -36,6 +36,18 @@ pub fn check_new(password: &str) -> Result<(), String> {
     Ok(())
 }
 
+/// [`check_new`]'s reason as a sentence for a page: "The password must have at least 8
+/// characters."
+pub fn check_new_sentence(password: &str) -> Result<(), String> {
+    check_new(password).map_err(|reason| {
+        let mut chars = reason.chars();
+        chars
+            .next()
+            .map(|first| first.to_uppercase().chain(chars).collect::<String>() + ".")
+            .unwrap_or_default()
+    })
+}
+
 /// The hash of `password` with a new random salt. Slow: call it from a blocking thread.
 pub fn hash(password: &str) -> io::Result<String> {
     let mut salt = [0u8; SALT_LEN];
@@ -134,6 +146,15 @@ impl Hasher {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_refused_password_is_said_as_a_sentence_and_a_good_one_passes() {
+        assert_eq!(
+            check_new_sentence("short"),
+            Err("The password must have at least 8 characters.".to_owned())
+        );
+        assert_eq!(check_new_sentence("long enough"), Ok(()));
+    }
 
     #[test]
     fn pbkdf2_sha256_matches_the_published_vector() {

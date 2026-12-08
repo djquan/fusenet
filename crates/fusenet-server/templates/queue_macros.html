@@ -14,7 +14,7 @@
 <input class="pick" type="checkbox" aria-label="Select {{ row.fixed.name }}" data-pick>
 <div class="job-id">
 {%- if row.fixed.next -%}<span class="job-next">Next in line</span>{%- endif -%}
-<span class="job-name" title="{{ row.fixed.name }}" data-f="name">{{ row.fixed.name }}</span>
+<span class="job-name" title="{{ row.fixed.name }}" data-f="name">{{ row.name_breaks() }}</span>
 <span class="job-meta"><span class="chip" data-f="status">{{ row.status_label() }}</span><span data-f="category">{{ row.category_label() }}</span><span data-f="priority">{{ row.priority_name() }}</span><span class="job-note" data-f="note">{{ row.note() }}</span></span>
 </div>
 {%- if !row.is_grabbing() -%}
@@ -29,7 +29,7 @@
 {%- else if row.can_pause() -%}
 <button class="btn btn--quiet" type="button" data-post="{{ base }}/queue/{{ row.id }}/pause" aria-label="Pause {{ row.fixed.name }}">Pause</button>
 {%- endif -%}
-<button class="btn btn--quiet" type="button" data-menu aria-label="More actions for {{ row.fixed.name }}" data-move="{{ row.can_move() }}" data-cat="{{ row.fixed.category }}" data-pp="{{ row.fixed.pp.number() }}" data-priority="{{ row.fixed.priority.number() }}" data-kind="{% if row.is_grabbing() %}grabbing{% else %}job{% endif %}" aria-haspopup="menu" aria-expanded="false">More</button>
+<button class="btn btn--quiet" type="button" data-menu aria-label="More actions for {{ row.fixed.name }}" data-move="{{ row.can_move() }}" data-cat="{{ row.fixed.category }}" data-pp="{{ row.fixed.pp.number() }}" data-priority="{{ row.fixed.priority.number() }}" data-password="{{ row.fixed.password }}" data-kind="{% if row.is_grabbing() %}grabbing{% else %}job{% endif %}" aria-haspopup="menu" aria-expanded="false">More</button>
 {%- endif -%}
 </div>
 </li>
@@ -43,6 +43,7 @@
 <span class="state state--paused">{% if c.minutes_left.is_some() %}Paused, {{ c.left_text() }} left{% else %}Paused{% endif %}</span>
 {%- else -%}
 <button class="btn" type="button" hx-post="{{ base }}/queue/pause" hx-target="#queue-controls" hx-swap="outerHTML">Pause</button>
+{%- endif -%}
 <details class="menu">
 <summary class="btn btn--quiet">Pause for</summary>
 <div class="menu-items">
@@ -52,7 +53,6 @@
 <button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/pause/60" hx-target="#queue-controls" hx-swap="outerHTML">1 hour</button>
 </div>
 </details>
-{%- endif -%}
 <details class="menu speed-menu">
 <summary class="btn btn--quiet">Speed: {{ c.speed_label() }}</summary>
 <div class="menu-items">
@@ -71,11 +71,14 @@
 </div>
 </details>
 </div>
-{%- if c.disk_paused -%}
-<p class="alert">Downloading is paused because the disk is nearly full. It starts again when space is free.</p>
+{%- if let Some(down) = c.servers_down -%}
+<p class="alert">No news server answers. {{ down.name }}: {{ down.problem }} <a class="btn" href="{{ base }}/settings/servers#server-{{ down.index }}">Edit server</a></p>
+{%- endif -%}
+{%- if let Some(disk) = c.disk -%}
+<p class="alert">{{ disk.sentence() }} <a class="btn" href="{{ base }}/settings/downloads#d-download_free">Edit limit</a></p>
 {%- endif -%}
 {%- if !c.engine -%}
-<p class="alert alert--info">There is no news server. <a class="btn btn--primary" href="{{ base }}/settings/servers">Add a news server</a></p>
+<p class="alert alert--info">There is no news server. <a class="btn btn--primary" href="{{ base }}/settings/servers">Add server</a></p>
 {%- endif -%}
 {%- for held in c.holds -%}
 <p class="alert">{{ held.jobs }} held: {{ held.why }}.</p>

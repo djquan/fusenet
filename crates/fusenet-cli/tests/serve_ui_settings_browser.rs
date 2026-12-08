@@ -259,7 +259,9 @@ async fn the_buttons_of_the_settings_pages_work_with_htmx_its_confirmations_and_
 
     // The test button logs in with the stored password, which the page never had.
     browser.goto(&format!("{url}/settings/servers")).await;
-    browser.click("#server-0 button[hx-post$='/test']").await;
+    browser
+        .click("#server-0 form button[hx-post$='/test']")
+        .await;
     browser
         .wait_for(
             "document.querySelector('#test-s0').textContent.includes('Connected and logged in')",
@@ -328,8 +330,8 @@ async fn the_buttons_of_the_settings_pages_work_with_htmx_its_confirmations_and_
         browser
             .eval("document.querySelector('[data-done]').textContent")
             .await,
-        "Saved. It takes effect when fusenet restarts.",
-        "the page is made again, with the note that it was saved, and a folder is waiting for a restart"
+        "Saved.",
+        "the page is made again, with the note that it was saved: a new key adds no restart cause, whatever else waits for one"
     );
 
     // A new password through the form, and the browser is still signed in.
@@ -414,7 +416,7 @@ async fn the_add_form_of_a_server_and_of_a_category_waits_for_its_button_and_edi
         .await;
     let toggle: Value = serde_json::from_str(toggle.as_str().unwrap()).unwrap();
     assert_eq!(toggle["focused"], true, "{toggle}");
-    assert_eq!(toggle["name"], "Add a news server");
+    assert_eq!(toggle["name"], "Add server");
     assert_eq!(toggle["expanded"], false);
     assert!(toggle["height"].as_u64().unwrap() >= 30, "{toggle}");
 
@@ -642,7 +644,7 @@ async fn the_forms_that_add_an_indexer_wait_for_their_button_and_a_refusal_keeps
         browser
             .eval("document.querySelector('#indexer-new > summary').textContent.trim()")
             .await,
-        "Add an indexer"
+        "Add indexer"
     );
 
     browser.click("#indexer-new > summary").await;
@@ -779,9 +781,9 @@ async fn the_categories_are_a_table_on_a_wide_screen_and_stacked_on_a_phone() {
     browser.click("#category-0 .item-edit-box > summary").await;
     assert_eq!(
         browser
-            .eval("getComputedStyle(document.querySelector('#category-0 .edit-word'), '::after').content")
+            .eval("document.querySelector('#category-0 .item-edit-box > summary').innerText.trim().startsWith('Close')")
             .await,
-        "\"Close\"",
+        true,
         "an open Edit reads Close"
     );
     let form = boxes(&browser, "#category-0 .item-edit-box form").await;
@@ -1051,6 +1053,37 @@ async fn the_log_page_filters_its_lines_by_level_and_by_text_and_refresh_reads_t
     let everything = shown_log_lines(&browser).await;
     assert!(everything.len() >= 4, "{everything:?}");
     let total = everything.len();
+
+    // The filters live in the address, so a reload keeps them.
+    browser
+        .eval("const s = document.getElementById('log-level'); s.value = 'warn'; s.dispatchEvent(new Event('change')); true")
+        .await;
+    assert_eq!(browser.eval("location.search").await, "?level=warn");
+    browser
+        .goto(&format!("{url}/system/log?level=warn&find=beta"))
+        .await;
+    browser
+        .wait_for("document.getElementById('log-tools')?.hidden === false", 10)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('log-level').value")
+            .await,
+        "warn"
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('log-find').value")
+            .await,
+        "beta"
+    );
+    let kept = shown_log_lines(&browser).await;
+    assert_eq!(kept.len(), 1, "{kept:?}");
+    assert!(kept[0].contains("beta two"), "{kept:?}");
+    browser.goto(&format!("{url}/system/log")).await;
+    browser
+        .wait_for("document.getElementById('log-tools')?.hidden === false", 10)
+        .await;
     let count = browser
         .eval("document.getElementById('log-count').textContent")
         .await;
@@ -1279,11 +1312,11 @@ async fn the_import_page_reads_a_file_shows_what_would_come_in_and_imports_it() 
     );
     photograph(&browser, "settings-import-preview").await;
 
-    // The box lists what replacing would do, and Import then asks first.
-    browser.click("#import-replace").await;
+    // A Replace box lists what replacing would do, and Import then asks first.
+    browser.click("#import-replace_categories").await;
     browser
         .wait_for(
-            "document.querySelector('#import-replace')?.checked === true \
+            "document.querySelector('#import-replace_categories')?.checked === true \
              && document.querySelector('#import-preview button.btn--primary')?.hasAttribute('hx-confirm')",
             15,
         )
@@ -1292,7 +1325,7 @@ async fn the_import_page_reads_a_file_shows_what_would_come_in_and_imports_it() 
     browser.click("#import-preview button.btn--primary").await;
     let question = browser.question().await;
     assert!(
-        question.starts_with("Replace the settings that differ"),
+        question.starts_with("Replace what differs? This changes the category "),
         "{question}"
     );
     browser
@@ -1311,10 +1344,10 @@ async fn the_import_page_reads_a_file_shows_what_would_come_in_and_imports_it() 
             .await,
         true
     );
-    browser.click("#import-replace").await;
+    browser.click("#import-replace_categories").await;
     browser
         .wait_for(
-            "document.querySelector('#import-replace')?.checked === false \
+            "document.querySelector('#import-replace_categories')?.checked === false \
              && !document.querySelector('#import-preview button.btn--primary').hasAttribute('hx-confirm')",
             15,
         )
@@ -1390,7 +1423,7 @@ async fn the_import_page_reads_a_file_shows_what_would_come_in_and_imports_it() 
             .await
             .as_str()
             .unwrap()
-            .contains("not a SABnzbd config file")
+            .contains("This is not a sabnzbd.ini or a Prowlarr backup.")
     );
     browser
         .assert_clean_but(
@@ -1501,14 +1534,11 @@ async fn the_note_of_a_button_goes_from_the_address_and_a_refused_form_goes_back
         .click("#server-0 form[action$='/disable'] button")
         .await;
     browser
-        .wait_for("document.querySelector('[data-done]') !== null", 15)
+        .wait_for(
+            "document.getElementById('notice').hidden === false && document.getElementById('notice-text').textContent === 'Turned off news.'",
+            15,
+        )
         .await;
-    assert_eq!(
-        browser
-            .eval("document.querySelector('[data-done]').textContent")
-            .await,
-        "Turned off news."
-    );
     assert_eq!(
         browser.eval("location.search").await,
         "",
@@ -1599,10 +1629,8 @@ async fn setup_servers_apps_and_system_are_photographed_wide_and_on_a_phone_in_b
             .await;
         browser.assert_clean("setup").await;
 
-        let dead = {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            format!("http://{}", listener.local_addr().unwrap())
-        };
+        let closed = support::ClosedPort::new();
+        let dead = closed.url();
         let extra = format!(
             "[[server]]\nname = \"Primary\"\nhost = \"nothing.invalid\"\nport = 563\ntls = true\nconnections = 2\n\n[[app]]\nname = \"sonarr\"\nkind = \"sonarr\"\nurl = \"{dead}\"\napi_key = \"0123456789abcdef0123456789abcdef\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\n"
         );
@@ -1640,4 +1668,273 @@ async fn setup_servers_apps_and_system_are_photographed_wide_and_on_a_phone_in_b
             browser.assert_clean(name).await;
         }
     }
+}
+
+/// The left edge, top and bottom of the first element that matches, and its text.
+async fn place(browser: &Browser, selector: &str) -> (f64, f64, f64, String) {
+    let found = browser
+        .eval(&format!(
+            "(() => {{ const e = document.querySelector({selector:?}); const r = e.getBoundingClientRect(); \
+             return JSON.stringify([r.left, r.top, r.bottom, e.innerText.trim()]); }})()"
+        ))
+        .await;
+    serde_json::from_str(found.as_str().unwrap()).unwrap()
+}
+
+#[tokio::test]
+async fn every_list_opens_from_above_its_rows_and_edit_stays_where_it_is_with_its_form_under_the_row()
+ {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let app = "[[app]]\nname = \"Sonarr\"\nkind = \"sonarr\"\nurl = \"http://127.0.0.1:9\"\napi_key = \"0123456789abcdef0123456789abcdef\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\nsync = \"off\"\n";
+    let mut stack = stack("settings-browser-rows", false, app).await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+
+    for (page, list, opener, said, row, actions) in [
+        (
+            "servers",
+            "#servers",
+            "#server-new > summary",
+            "Add server",
+            "#server-0",
+            &["Test", "Edit", "Turn off"][..],
+        ),
+        (
+            "categories",
+            "#categories",
+            "#category-new > summary",
+            "Add category",
+            "#category-0",
+            &["Edit"][..],
+        ),
+        (
+            "apps",
+            "#apps",
+            "#app-new > summary",
+            "Connect app",
+            "#app-0",
+            &["Sync now", "Test", "Edit"][..],
+        ),
+    ] {
+        browser.goto(&format!("{url}/settings/{page}")).await;
+        let (open_left, open_top, _, open_text) = place(&browser, opener).await;
+        let (list_left, list_top, _, _) = place(&browser, list).await;
+        assert_eq!(open_text, said, "{page}");
+        assert!(open_top < list_top, "{page}: the opener is above the list");
+        assert!((open_left - list_left).abs() < 1.0, "{page}: on the left");
+
+        let buttons = browser
+            .eval(&format!(
+                "JSON.stringify(Array.from(document.querySelectorAll('{row} .item-actions > button, {row} .item-actions > form > button, {row} .item-actions > details > summary')) \
+                 .map((e) => [e.getBoundingClientRect().left, e.innerText.replace(/\\s+/g, ' ').trim()]) \
+                 .sort((a, b) => a[0] - b[0]).map((b) => b[1]))"
+            ))
+            .await;
+        let buttons: Vec<String> = serde_json::from_str(buttons.as_str().unwrap()).unwrap();
+        assert_eq!(
+            buttons
+                .iter()
+                .map(|label| actions
+                    .iter()
+                    .find(|action| label.starts_with(*action))
+                    .copied()
+                    .unwrap_or(label.as_str()))
+                .collect::<Vec<_>>(),
+            actions,
+            "{page}: one group, in D14's order: {buttons:?}"
+        );
+
+        let summary = format!("{row} .item-edit-box > summary");
+        let (left, top, _, text) = place(&browser, &summary).await;
+        assert!(text.starts_with("Edit"), "{page}: {text}");
+        browser.click(&summary).await;
+        let (left_open, top_open, bottom_open, text_open) = place(&browser, &summary).await;
+        assert!(text_open.starts_with("Close"), "{page}: {text_open}");
+        assert!(
+            (left - left_open).abs() < 1.0 && (top - top_open).abs() < 1.0,
+            "{page}: Edit stays where it was when it opens: {left},{top} then {left_open},{top_open}"
+        );
+        let form = format!("{row} .item-edit-box form");
+        let (form_left, form_top, _, _) = place(&browser, &form).await;
+        let (row_left, _, _, _) = place(&browser, row).await;
+        assert!(form_top > bottom_open, "{page}: the form is under the row");
+        assert!(
+            (form_left - row_left).abs() < 1.0,
+            "{page}: the form starts at the row's left edge"
+        );
+        browser.press("Escape").await;
+        assert_eq!(
+            browser
+                .eval(&format!(
+                    "document.querySelector('{row} .item-edit-box').open"
+                ))
+                .await,
+            false,
+            "{page}: Escape closes it"
+        );
+    }
+    browser.assert_clean("the list rows").await;
+
+    browser.goto(&format!("{url}/settings/servers")).await;
+    browser.click("#server-0 [data-act=test]").await;
+    let tested = browser
+        .wait_for(
+            "document.querySelector('#server-0 .item-result')?.textContent.trim()",
+            30,
+        )
+        .await;
+    assert!(
+        tested
+            .as_str()
+            .unwrap()
+            .starts_with("Connected and logged in"),
+        "the row's Test tests the saved server and says so in the row: {tested}"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#server-0 .item-edit-box').open")
+            .await,
+        false,
+        "the form stays shut"
+    );
+    browser.click("#server-0 [data-act=toggle]").await;
+    browser
+        .wait_for(
+            "document.querySelector('#server-0 [data-act=toggle]')?.textContent.trim().startsWith('Turn on')",
+            15,
+        )
+        .await;
+    assert_eq!(
+        browser.eval("location.search").await,
+        "",
+        "the row was swapped in place"
+    );
+    browser.click("#server-0 [data-act=toggle]").await;
+    browser
+        .wait_for(
+            "document.querySelector('#server-0 [data-act=toggle]')?.textContent.trim().startsWith('Turn off')",
+            15,
+        )
+        .await;
+    browser.assert_clean("Test and Turn off on a row").await;
+    stack.serve.stop().await;
+    browser.click("#server-0 [data-act=toggle]").await;
+    browser
+        .wait_for("document.getElementById('offline').hidden === false", 30)
+        .await;
+    assert_eq!(
+        browser.eval("location.pathname").await,
+        "/settings/servers",
+        "a Turn off that cannot reach fusenet leaves the page where it is"
+    );
+}
+
+#[tokio::test]
+async fn a_rows_test_tests_the_saved_server_and_leaves_what_was_typed_in_its_form() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("settings-browser-row-test-saved", false, "").await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/settings/servers")).await;
+    browser.click("#server-0 .item-edit-box > summary").await;
+    browser
+        .eval("(() => { const form = document.getElementById('form-server-0'); form.querySelector('[name=host]').value = 'typed.invalid'; form.querySelector('[name=port]').value = '9'; return true; })()")
+        .await;
+    browser.click("#server-0 [data-act=test]").await;
+    let tested = browser
+        .wait_for(
+            "document.querySelector('#server-0 .item-result')?.textContent.trim()",
+            30,
+        )
+        .await;
+    assert!(
+        tested
+            .as_str()
+            .unwrap()
+            .starts_with("Connected and logged in"),
+        "the row's Test tests the saved server, not what the form holds: {tested}"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#server-0 .item-edit-box').open")
+            .await,
+        true,
+        "the form stays open"
+    );
+    assert_eq!(
+        browser
+            .eval("[document.querySelector('#form-server-0 [name=host]').value, document.querySelector('#form-server-0 [name=port]').value].join(' ')")
+            .await,
+        "typed.invalid 9",
+        "what was typed is still there"
+    );
+    browser
+        .assert_clean("a row's Test with its form open")
+        .await;
+}
+
+#[tokio::test]
+async fn a_refused_reload_says_why_in_a_notice_on_the_page_that_asked() {
+    const UNSET: &str = "FUSENET_TEST_RELOAD_NEVER_SET";
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("settings-browser-reload-refused", false, "").await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+
+    let text = std::fs::read_to_string(&stack.serve.config).unwrap();
+    let moved: Vec<String> = text
+        .lines()
+        .map(|line| {
+            if line.starts_with("password = ") {
+                format!("password_env = \"{UNSET}\"")
+            } else {
+                line.to_owned()
+            }
+        })
+        .collect();
+    assert_eq!(
+        moved.iter().filter(|line| line.contains(UNSET)).count(),
+        1,
+        "{text}"
+    );
+    std::fs::write(&stack.serve.config, moved.join("\n") + "\n").unwrap();
+    let said = format!(
+        "Not reloaded: the environment variable {UNSET} is not set. Set it and restart fusenet, or put the value back in config.toml."
+    );
+
+    for page in ["/settings/servers", "/system/status"] {
+        browser.goto(&format!("{url}{page}")).await;
+        browser.click("form[action*='/reload'] button").await;
+        browser
+            .wait_for("!document.getElementById('notice').hidden", 15)
+            .await;
+        assert_eq!(
+            browser
+                .eval("document.getElementById('notice-text').textContent")
+                .await,
+            said.as_str(),
+            "{page}"
+        );
+        assert_eq!(browser.eval("location.pathname").await, page);
+        assert!(
+            browser
+                .eval("document.querySelector(\"form[action*='/reload'] button\") !== null")
+                .await
+                .as_bool()
+                .unwrap(),
+            "{page}: the file still differs from what runs, so Reload config stays"
+        );
+    }
+    browser
+        .assert_clean_but("a refused reload", &["status of 422", "Error Code 422"])
+        .await;
 }

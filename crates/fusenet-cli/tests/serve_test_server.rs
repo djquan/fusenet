@@ -349,10 +349,8 @@ mod every_failure_has_its_words {
 
     #[tokio::test]
     async fn a_port_nothing_listens_on_is_unreachable_and_no_other_port_is_tried() {
-        let dead = {
-            let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-            listener.local_addr().unwrap().port()
-        };
+        let closed = crate::support::ClosedPort::new();
+        let dead = closed.port;
         let server = news(Faults::default(), false).await;
         let config = format!(
             "{}\n[[server]]\nname = \"dead\"\nhost = \"127.0.0.1\"\nport = {dead}\ntls = false\n",
