@@ -2348,8 +2348,36 @@ input:disabled {
   margin-bottom: 1rem;
 }
 
+.nav-badge {
+  display: inline-block;
+  min-width: 1.25rem;
+  margin-left: 0.4rem;
+  padding: 0 0.35rem;
+  border-radius: 0.65rem;
+  background: var(--red);
+  color: var(--on-red);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.25rem;
+  text-align: center;
+}
+
 .item-says {
   min-width: 0;
+}
+
+.item-health {
+  display: block;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.item-health--on {
+  color: var(--green);
+}
+
+.item-health--bad {
+  color: var(--red);
 }
 
 .item-says .standing {

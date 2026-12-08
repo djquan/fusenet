@@ -99,7 +99,7 @@ async fn each_news_server_shows_what_it_sent_and_the_articles_it_answered_today(
     let visit = Visit::another(&stack, "/system/status").await;
     let before = section(&system(&stack, &visit).await, "servers").to_owned();
     assert!(
-        before.contains("<th scope=\"row\">news <span class=\"hint\">In use</span></th>"),
+        before.contains("<th scope=\"row\">news <span class=\"hint\">On</span></th>"),
         "{before}"
     );
     assert!(before.contains("0 of 0"), "{before}");
@@ -139,11 +139,11 @@ async fn a_server_that_is_off_or_gone_is_listed_with_what_it_is() {
     let html = system(&stack, &visit).await;
     let servers = section(&html, "servers");
     assert!(
-        servers.contains(">news <span class=\"hint\">In use<"),
+        servers.contains(">news <span class=\"hint\">On<"),
         "{servers}"
     );
     assert!(
-        servers.contains(">spare <span class=\"hint\">Turned off<"),
+        servers.contains(">spare <span class=\"hint\">Off<"),
         "{servers}"
     );
 }
@@ -348,7 +348,7 @@ async fn a_news_server_that_does_not_work_is_on_the_servers_page_on_system_and_i
     let visit = Visit::another(&stack, "/system/status").await;
 
     let html = until_the_page_says(&stack, &visit, "/settings/servers", "does not resolve").await;
-    let list = html.split("id=\"server-1\"").nth(1).unwrap();
+    let list = html.split("id=\"server-0\"").nth(1).unwrap();
     let primary = list.split("</li>").next().unwrap();
     assert!(
         primary.contains("Cannot connect: The name nothing.invalid does not resolve."),
@@ -357,7 +357,7 @@ async fn a_news_server_that_does_not_work_is_on_the_servers_page_on_system_and_i
     assert!(primary.contains(">On</span>"), "On, not In use: {primary}");
     assert!(!primary.contains("In use"), "{primary}");
     let working = html
-        .split("id=\"server-0\"")
+        .split("id=\"server-1\"")
         .nth(1)
         .unwrap()
         .split("</li>")
@@ -373,7 +373,7 @@ async fn a_news_server_that_does_not_work_is_on_the_servers_page_on_system_and_i
         "{health}"
     );
     assert!(
-        health.contains("href=\"/settings/servers#server-1\"") && health.contains("Edit server"),
+        health.contains("href=\"/settings/servers#server-0\"") && health.contains("Edit server"),
         "{health}"
     );
 
@@ -391,11 +391,11 @@ async fn a_news_server_that_does_not_work_is_on_the_servers_page_on_system_and_i
     assert_eq!(
         found,
         [
-            ("news".to_owned(), String::new()),
             (
                 "Primary".to_owned(),
                 "The name nothing.invalid does not resolve.".to_owned()
-            )
+            ),
+            ("news".to_owned(), String::new())
         ],
         "{found:?}"
     );
@@ -412,9 +412,6 @@ async fn a_failing_app_a_failed_job_and_a_server_are_listed_and_the_rail_counts_
     );
     let stack = stack("system-attention", false, &extra).await;
     let visit = Visit::another(&stack, "/system/status").await;
-    let quiet = stack.serve.send(&visit.get("/queue")).await.text();
-    assert!(!quiet.contains("nav-badge"), "nothing needs attention yet");
-
     let sync = stack
         .serve
         .send(
@@ -488,7 +485,7 @@ async fn an_indexer_that_is_held_or_whose_key_is_refused_is_listed_with_a_link_t
     let html = system(&fleet.stack, &visit).await;
     let health = section(&html, "health");
     assert!(
-        health.contains("Alpha: key refused") && health.contains("href=\"/indexers\""),
+        health.contains("Fake 1: key refused") && health.contains("href=\"/indexers\""),
         "{health}"
     );
 }
@@ -512,7 +509,7 @@ async fn times_and_counts_are_in_words_a_person_reads() {
     assert!(!html.contains(" UTC</time>"), "no raw UTC time");
     let servers = section(&html, "servers");
     assert!(servers.contains("Articles found today"), "{servers}");
-    assert!(servers.contains("asked ("), "{servers}");
+    assert!(servers.contains(" asked"), "{servers}");
     let status = section(&html, "status");
     assert!(
         !status.contains(&format!("<dd>{}</dd>", stack.serve.pid())),

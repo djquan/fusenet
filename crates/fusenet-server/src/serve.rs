@@ -343,7 +343,7 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
     tokio::spawn(sweep_sessions(store.clone()));
     indexers.spawn_upkeep();
     apps.spawn();
-    app.server_status().refresh(&app.snapshot());
+    spawn_server_checks(&app, &writer);
     Watcher::new(Arc::clone(&live), app.adder().clone(), store.clone())
         .asked_by(app.scan_now().clone())
         .spawn();
@@ -634,4 +634,21 @@ mod tests {
             Kind::Config
         );
     }
+}
+
+/// Probes the news servers when the server starts and each time the settings change, as far as a
+/// server's address, login or state differ from when it was last probed.
+fn spawn_server_checks(app: &AppState, writer: &ConfigWriter) {
+    let (status, changed, app) = (
+        app.server_status().clone(),
+        writer.changed_signal(),
+        app.clone(),
+    );
+    status.refresh(&app.snapshot());
+    tokio::spawn(async move {
+        loop {
+            changed.notified().await;
+            status.refresh(&app.snapshot());
+        }
+    });
 }

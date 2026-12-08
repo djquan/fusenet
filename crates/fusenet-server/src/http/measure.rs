@@ -55,6 +55,12 @@ pub async fn status(app: &AppState, dirs: &Dirs) -> StatusInput {
             .map(warning)
             .collect(),
         folders: Vec::new(),
+        server_errors: app
+            .server_status()
+            .failing()
+            .into_iter()
+            .map(|(name, problem, _)| (name, problem.text))
+            .collect(),
     }
 }
 

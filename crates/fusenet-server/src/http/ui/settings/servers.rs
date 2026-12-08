@@ -17,7 +17,7 @@ use axum::http::{Response, StatusCode};
 use fusenet_config::toml_edit::{DocumentMut, Table, Value};
 use fusenet_config::{MASK, SecretSource, Server, WriteError};
 
-use super::form::{Errors, Fact, Field, NO_ERRORS, Rejected, Saved, settle};
+use super::form::{Errors, Fact, Field, NO_ERRORS, Rejected, Saved, Stamp, settle};
 use super::{Frame, Who, plain, saved_at};
 use crate::config_edit::{put, tables};
 use crate::domain::Timestamp;
@@ -26,7 +26,7 @@ use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
 use crate::http::ui::{Chrome, Visit, fmt};
-use crate::server_status::{self, Probe, Problem, Target as Asked};
+use crate::server_status::{self, Checked, Probe, Problem, Target as Asked};
 use askama::Template;
 
 /// The form's keys of the file, and the field each is.
@@ -383,6 +383,33 @@ pub struct Card {
     pub address: String,
     /// What the row says without the form: connections, priority and the bytes sent.
     pub facts: Vec<Fact>,
+    /// What the last probe or the engine found of the server, for an enabled one that has been
+    /// looked at.
+    pub health: Option<Health>,
+}
+
+/// How a server last answered, as its row says it.
+#[derive(Debug)]
+pub struct Health {
+    /// `on` for a server that works and `bad` for one that does not.
+    pub look: &'static str,
+    /// "Working, checked" or "Cannot log in: Wrong user name or password."
+    pub text: String,
+    pub at: Stamp,
+}
+
+impl Health {
+    fn of(checked: &Checked) -> Self {
+        let (look, text) = match &checked.probe {
+            Probe::Ok { .. } => ("on", "Working, checked".to_owned()),
+            Probe::Failed(_) => ("bad", checked.probe.headline()),
+        };
+        Self {
+            look,
+            text,
+            at: Stamp::of(checked.at),
+        }
+    }
 }
 
 fn card(
@@ -452,6 +479,7 @@ fn card(
         open: false,
         address: String::new(),
         facts: Vec::new(),
+        health: None,
     }
 }
 
@@ -492,6 +520,7 @@ fn existing(
     index: usize,
     server: &Server,
     days: &ServerDays,
+    health: Option<&Checked>,
     edited: Option<(&Values, &Errors)>,
 ) -> Card {
     // `name` is the host when the file gives none, which the form shows as an empty field.
@@ -513,6 +542,7 @@ fn existing(
     );
     card.address = address(server);
     card.facts = facts(server, days);
+    card.health = health.filter(|_| server.enabled).map(Health::of);
     card
 }
 
@@ -569,6 +599,7 @@ async fn view(
                 index,
                 server,
                 stats.servers.get(&server.name).unwrap_or(&nothing),
+                visit.app.server_status().get(&server.name).as_ref(),
                 on_this.map(|e| (&e.values, &e.errors)),
             );
             card.open = on_this.is_some();

@@ -63,6 +63,8 @@ pub struct StatusInput {
     /// The names of the engine's work directories that no job has, which `fullstatus` lists as
     /// `folders`, as 4.5.4 lists the folders of its download directory that no job owns.
     pub folders: Vec<String>,
+    /// Why a news server cannot be used, by its name, for the servers that cannot.
+    pub server_errors: std::collections::BTreeMap<String, String>,
 }
 
 /// A warning as `fullstatus` and `warnings` list it.
@@ -110,7 +112,7 @@ struct ServerStatus {
     serveripaddress: Option<&'static str>,
     servercanonname: Option<&'static str>,
     serverwarning: &'static str,
-    servererror: &'static str,
+    servererror: String,
     serverpriority: u8,
     serveroptional: u8,
     serverbps: &'static str,
@@ -253,7 +255,11 @@ pub fn full_status(facts: &Facts<'_>, level: Option<KeyLevel>, skip_dashboard: b
             serveripaddress: None,
             servercanonname: None,
             serverwarning: "",
-            servererror: "",
+            servererror: live
+                .server_errors
+                .get(&server.name)
+                .cloned()
+                .unwrap_or_default(),
             serverpriority: server.priority,
             serveroptional: 0,
             serverbps: "0",

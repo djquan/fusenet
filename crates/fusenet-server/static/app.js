@@ -473,4 +473,20 @@
       setTimeout(() => { asking = false; }, 5000);
     }
   });
+
+  // How long fusenet has been running: the page says it when it is made, and this keeps it true.
+  const since = document.querySelector('[data-since]');
+  if (since) {
+    const start = Number(since.dataset.since);
+    const tick = () => {
+      const left = Math.max(0, Math.floor(Date.now() / 1000 - start));
+      const two = (n) => String(n).padStart(2, '0');
+      const days = Math.floor(left / 86400);
+      const hours = Math.floor(left / 3600) % 24;
+      const clock = `${two(Math.floor(left / 60) % 60)}:${two(left % 60)}`;
+      since.textContent = days > 0 ? `${days}d ${two(hours)}:${clock}` : `${hours}:${clock}`;
+    };
+    tick();
+    setInterval(tick, 1000);
+  }
 })();

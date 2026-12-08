@@ -291,7 +291,7 @@ async fn the_servers_page_is_a_list_first_with_the_add_form_behind_its_button() 
         item.contains(&format!("127.0.0.1:{port}")),
         "the row names the host and the port: {item}"
     );
-    assert!(item.contains(">In use<"));
+    assert!(item.contains(">On<"));
     assert_eq!(fact(item, "Connections"), "4");
     assert_eq!(fact(item, "Priority"), "0");
     let today = fact(item, "Today");
@@ -501,7 +501,7 @@ async fn after_a_save_the_list_shows_the_change_with_its_form_closed_and_a_new_s
     assert!(location(&off).ends_with("?saved=1#server-1"));
     let html = page(&stack, &visit, "/settings/servers?saved=1").await;
     let item = section(&html, "server-1");
-    assert!(item.contains(">Turned off<") && item.contains("item--off"));
+    assert!(item.contains(">Off<") && item.contains("item--off"));
     assert!(
         item.contains("action=\"/settings/servers/1/enable\""),
         "the row turns it back on"
@@ -768,7 +768,7 @@ async fn a_server_is_added_edited_turned_off_and_deleted_with_the_comments_kept(
     let saved = page(&stack, &visit, "/settings/servers?saved=1").await;
     assert!(saved.contains("Saved."), "the page says it was saved");
     let card = section(&saved, "server-0");
-    assert!(card.contains(">In use<"));
+    assert!(card.contains(">On<"));
     assert_eq!(input_value(card, "s0-host"), "127.0.0.1");
     assert_eq!(input_value(card, "s0-connections"), "4");
     assert_eq!(input_value(card, "s0-password"), MASK);
@@ -812,7 +812,7 @@ async fn a_server_is_added_edited_turned_off_and_deleted_with_the_comments_kept(
     assert!(
         page(&stack, &visit, "/settings/servers")
             .await
-            .contains(">Turned off<")
+            .contains(">Off<")
     );
     let on = post(
         &stack,

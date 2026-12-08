@@ -13,13 +13,13 @@ use askama::Template;
 use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode};
 
+use super::attention::{self, Notice};
 use super::fmt;
 use super::pages::SYSTEM;
-use super::settings::{Tab, tabs};
+use super::settings::{Stamp, Tab, tabs};
 use super::{Chrome, Visit};
 use crate::domain::stats::{self, Calendar};
 use crate::domain::{PauseReason, Timestamp};
-use crate::http::date;
 use crate::http::measure;
 use crate::http::pages::render;
 use crate::http::reply;
@@ -40,36 +40,6 @@ pub fn parse(path: &str) -> Option<Action> {
         "warnings/clear" => Some(Action::ClearWarnings),
         "reload" => Some(Action::Reload),
         _ => None,
-    }
-}
-
-/// One thing that needs attention, and where to deal with it.
-#[derive(Debug, Clone)]
-pub struct Notice {
-    pub text: String,
-    /// A link to the page that changes it, with its words. Empty for none.
-    pub link: String,
-    pub link_text: &'static str,
-    /// Whether the notice is **Reload config**.
-    pub reload: bool,
-}
-
-impl Notice {
-    fn plain(text: impl Into<String>) -> Self {
-        Self {
-            text: text.into(),
-            link: String::new(),
-            link_text: "",
-            reload: false,
-        }
-    }
-
-    fn at(text: impl Into<String>, link: String, link_text: &'static str) -> Self {
-        Self {
-            link,
-            link_text,
-            ..Self::plain(text)
-        }
     }
 }
 
@@ -110,17 +80,22 @@ pub struct ServerRow {
     pub articles: String,
 }
 
-#[derive(Debug, Clone)]
-pub struct WarningRow {
-    pub when: String,
-    pub kind: String,
-    pub text: String,
+/// "224 of 256 asked (88%)": the articles a server had of those it was asked for.
+fn articles(found: u64, asked: u64) -> String {
+    match asked {
+        0 => "0 of 0 asked".to_owned(),
+        asked => format!(
+            "{found} of {asked} asked ({}%)",
+            (found * 100 + asked / 2) / asked
+        ),
+    }
 }
 
-/// `2026-12-05 10:00:00 UTC`.
-fn when(secs: i64) -> String {
-    let iso = date::iso8601(secs);
-    iso.replace('T', " ").replace('Z', " UTC")
+#[derive(Debug, Clone)]
+pub struct WarningRow {
+    pub at: Stamp,
+    pub kind: String,
+    pub text: String,
 }
 
 #[derive(Template)]
@@ -131,6 +106,7 @@ struct Page<'a> {
     saved: bool,
     version: &'static str,
     uptime: String,
+    started: i64,
     pid: u32,
     engine: String,
     queue: String,
@@ -171,8 +147,8 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         }
         seen.push(name.clone());
         let state = match servers.iter().find(|server| &server.name == name) {
-            Some(server) if server.enabled => "In use",
-            Some(_) => "Turned off",
+            Some(server) if server.enabled => "On",
+            Some(_) => "Off",
             None => "Removed",
         };
         let days = stats.servers.get(name).cloned().unwrap_or_default();
@@ -186,11 +162,7 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
             week: fmt::bytes(days.sums.week),
             month: fmt::bytes(days.sums.month),
             total: fmt::bytes(days.sums.total),
-            articles: format!(
-                "{} of {}",
-                today(&days.articles_success),
-                today(&days.articles_tried)
-            ),
+            articles: articles(today(&days.articles_success), today(&days.articles_tried)),
         });
     }
 
@@ -211,58 +183,14 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         "Running".to_owned()
     };
 
-    let mut notices = Vec::new();
-    let servers_page = visit.at("/settings/servers");
-    if !servers.iter().any(|server| server.enabled) {
-        notices.push(Notice::at(
-            "No news server is turned on, so downloads wait.",
-            servers_page.clone(),
-            "Add a news server",
-        ));
-    }
-    if let Some(error) = live.engine_error() {
-        notices.push(Notice::at(
-            format!("The downloader cannot use the servers in the settings: {error}"),
-            servers_page,
-            "Open the servers",
-        ));
-    }
-    if live.restart_pending() {
-        notices.push(Notice::plain(
-            "The settings file says something that needs a restart: the folder for downloads in progress, or servers the downloader refused. Restart fusenet to take it up.",
-        ));
-    }
-    if pause.has(PauseReason::Disk) {
-        notices.push(Notice::at(
-            "Downloading is paused because the disk is nearly full. It starts again when there is room.",
-            visit.at("/settings/downloads"),
-            "Open the disk guard",
-        ));
-    }
-    if let Some(peer) = app.forwarded_from() {
-        notices.push(Notice::at(
-            format!(
-                "Requests arrive with X-Forwarded-* headers from {peer}, which is not a trusted proxy, so they are ignored and links use the address the request was sent to. If {peer} is your reverse proxy, add it to trusted proxies, or set public_url."
-            ),
-            visit.at("/settings/security"),
-            "Open trusted proxies",
-        ));
-    }
-    if app.writer().changed_on_disk().await {
-        notices.push(Notice {
-            reload: true,
-            ..Notice::plain(
-                "config.toml was changed outside fusenet, so changes made here are refused until it is read again.",
-            )
-        });
-    }
+    let notices = attention::notices(visit).await;
 
     let warnings = warnings
         .unwrap_or_default()
         .into_iter()
         .rev()
         .map(|row| WarningRow {
-            when: when(row.at.secs()),
+            at: Stamp::of(row.at),
             kind: row.kind,
             text: row.text,
         })
@@ -277,6 +205,7 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
             saved: visit.params.has("saved"),
             version: env!("CARGO_PKG_VERSION"),
             uptime: fmt::duration(status.uptime.as_secs()),
+            started: app.startup().started_at.secs(),
             pid: status.pid,
             engine,
             queue,
@@ -366,9 +295,10 @@ mod tests {
     }
 
     #[test]
-    fn a_time_is_written_in_utc_to_the_second() {
-        assert_eq!(when(0), "1970-01-01 00:00:00 UTC");
-        assert_eq!(when(1_700_000_000), "2023-11-14 22:13:20 UTC");
+    fn articles_found_are_counted_against_those_asked_for() {
+        assert_eq!(articles(224, 256), "224 of 256 asked (88%)");
+        assert_eq!(articles(0, 0), "0 of 0 asked");
+        assert_eq!(articles(3, 3), "3 of 3 asked (100%)");
     }
 
     #[test]

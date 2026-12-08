@@ -21,7 +21,7 @@ use axum::http::{Response, StatusCode};
 use fusenet_config::toml_edit::{DocumentMut, Table, Value};
 use fusenet_config::{App, AppKind, HttpUrl, MASK, SecretSource, SyncMode, WriteError};
 
-use super::form::{Errors, Field, NO_ERRORS, Rejected, Saved, settle};
+use super::form::{Errors, Field, NO_ERRORS, Rejected, Saved, Stamp, settle};
 use super::{Frame, Who, saved_at};
 use crate::apps::{Outcome, Report, Runs, Task};
 use crate::config_edit::{put, tables};
@@ -29,7 +29,6 @@ use crate::domain::CategoryName;
 use crate::domain::Timestamp;
 use crate::domain::appsync::{facts, facts as facts_of};
 use crate::http::ctx::field;
-use crate::http::date::iso8601;
 use crate::http::pages::render;
 use crate::http::reply;
 use crate::http::ui::{Chrome, Visit};
@@ -368,22 +367,6 @@ pub struct Step {
     pub subject: String,
     pub text: String,
     pub bad: bool,
-}
-
-/// A time as the page prints it: `<time>` is rewritten into the visitor's local time.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Stamp {
-    pub iso: String,
-    pub secs: i64,
-}
-
-impl Stamp {
-    fn of(at: Timestamp) -> Self {
-        Self {
-            iso: iso8601(at.secs()),
-            secs: at.secs(),
-        }
-    }
 }
 
 /// One sentence under an app's name: what it last did, with the time in the middle.

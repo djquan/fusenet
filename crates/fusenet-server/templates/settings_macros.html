@@ -79,8 +79,9 @@
     form behind Edit. The toggle that turns it off is not in the form, so a click turns it off. -#}
 {%- macro server_item(card, csrf, reload_action) -%}
 <li class="item{% if !card.enabled %} item--off{% endif %}" id="{{ card.anchor }}">
-<div class="item-id"><div class="item-title"><span class="item-name">{{ card.title }}</span><span class="chip chip--{% if card.enabled %}on{% else %}off{% endif %}">{% if card.enabled %}In use{% else %}Turned off{% endif %}</span></div>
-<span class="item-sub">{{ card.address }}</span></div>
+<div class="item-id"><div class="item-title"><span class="item-name">{{ card.title }}</span><span class="chip chip--{% if card.enabled %}on{% else %}off{% endif %}">{% if card.enabled %}On{% else %}Off{% endif %}</span></div>
+<span class="item-sub">{{ card.address }}</span>
+{%- if let Some(health) = card.health %}<span class="item-health item-health--{{ health.look }}" data-f="health">{{ health.text }} <time datetime="{{ health.at.iso }}" data-ts="{{ health.at.secs }}">{{ health.at.iso }}</time></span>{% endif %}</div>
 {% call facts(card) %}{% endcall %}
 <div class="item-actions"><form class="inline" method="post" action="{{ card.toggle }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn btn--quiet" type="submit">{% if card.enabled %}Turn off{% else %}Turn on{% endif %}</button></form></div>
 <details class="item-edit-box"{% if card.open %} open{% endif %}>

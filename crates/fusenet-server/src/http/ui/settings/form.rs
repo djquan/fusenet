@@ -4,6 +4,8 @@
 use fusenet_config::{ConfigError, WriteError};
 
 use crate::config_writer::ConfigWriterError;
+use crate::domain::Timestamp;
+use crate::http::date::iso8601;
 
 /// How a field is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -215,6 +217,22 @@ impl Fact {
         Self {
             code: true,
             ..Self::text(label, value)
+        }
+    }
+}
+
+/// A time as the page prints it: a `<time>` the page script turns into the visitor's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stamp {
+    pub iso: String,
+    pub secs: i64,
+}
+
+impl Stamp {
+    pub fn of(at: Timestamp) -> Self {
+        Self {
+            iso: iso8601(at.secs()),
+            secs: at.secs(),
         }
     }
 }

@@ -21,6 +21,8 @@ mod form;
 mod security;
 mod servers;
 
+pub use form::Stamp;
+
 use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode, header};
 

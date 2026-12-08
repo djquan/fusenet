@@ -54,9 +54,12 @@ impl Nav {
 /// One entry of the navigation as a template prints it.
 #[derive(Debug, Clone)]
 pub struct NavEntry {
+    pub nav: Nav,
     pub label: &'static str,
     pub href: String,
     pub current: bool,
+    /// How many things need attention, for the entry that says so (System). Zero shows nothing.
+    pub badge: usize,
 }
 
 /// What a template reads of the site around its page.
@@ -77,6 +80,17 @@ pub struct Chrome {
 }
 
 impl Chrome {
+    /// This page with `count` things that need attention on the rail's System entry.
+    #[must_use]
+    pub fn needing_attention(mut self, count: usize) -> Self {
+        for entry in &mut self.nav {
+            if entry.nav == Nav::System {
+                entry.badge = count;
+            }
+        }
+        self
+    }
+
     fn asset(ctx: &Ctx, file: File) -> String {
         format!("{}/static/{}", ctx.prefix(), Assets::all().name(file))
     }
@@ -118,9 +132,11 @@ impl Chrome {
         chrome.nav = Nav::ALL
             .iter()
             .map(|nav| NavEntry {
+                nav: *nav,
                 label: nav.label(),
                 href: ctx.at(nav.path()),
                 current: Some(*nav) == current,
+                badge: 0,
             })
             .collect();
         chrome

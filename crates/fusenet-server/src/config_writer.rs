@@ -64,6 +64,7 @@ pub struct ConfigWriter {
     store: Store,
     /// Notified when something an `[[app]]` is synced from changed.
     apps: Arc<Notify>,
+    changed: Arc<Notify>,
 }
 
 impl std::fmt::Debug for ConfigWriter {
@@ -90,6 +91,7 @@ impl ConfigWriter {
             live,
             store,
             apps: Arc::new(Notify::new()),
+            changed: Arc::new(Notify::new()),
         })
     }
 
@@ -197,6 +199,7 @@ impl ConfigWriter {
 
     /// What a changed file asks of the rest of the server.
     async fn follow_up(&self, applied: Applied) -> Result<(), ConfigWriterError> {
+        self.changed.notify_one();
         if applied.engine_started {
             tracing::info!("the first news server was saved: the engine is running");
         }
@@ -207,6 +210,12 @@ impl ConfigWriter {
             self.resync_apps();
         }
         Ok(())
+    }
+
+    /// The signal that says the settings were applied, whatever changed: whoever keeps something
+    /// that depends on them looks at them again.
+    pub fn changed_signal(&self) -> Arc<Notify> {
+        Arc::clone(&self.changed)
     }
 
     /// The signal the app syncer waits on: notified each time what an `[[app]]` is synced from
