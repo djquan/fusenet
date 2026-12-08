@@ -41,6 +41,7 @@ use crate::http::setup;
 use crate::indexers::{Clock, Indexers};
 use crate::logging::{Logs, SETUP_TOKEN_LINE};
 use crate::redact::Redactor;
+use crate::server_status;
 use crate::settings::{DEFAULT_LISTEN, Live, seed_categories};
 use crate::stop::{StopRequest, Stopped};
 use crate::store::{DataDirLock, LockError, MetaKey, Store, StoreError, record_listen};
@@ -605,7 +606,8 @@ fn warn_on_open_files() {
 }
 
 /// Probes the news servers when the server starts and each time the settings change, as far as a
-/// server's address, login or state differ from when it was last probed.
+/// server's address, login or state differ from when it was last probed, and a failing server
+/// again on its own clock.
 fn spawn_server_checks(app: &AppState, writer: &ConfigWriter) {
     let (status, changed, app) = (
         app.server_status().clone(),
@@ -613,10 +615,15 @@ fn spawn_server_checks(app: &AppState, writer: &ConfigWriter) {
         app.clone(),
     );
     status.refresh(&app.snapshot());
+    let every = server_status::recheck_for_process();
+    let mut rechecks = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
+    rechecks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tokio::spawn(async move {
         loop {
-            changed.notified().await;
-            status.refresh(&app.snapshot());
+            tokio::select! {
+                () = changed.notified() => status.refresh(&app.snapshot()),
+                _ = rechecks.tick() => status.recheck(&app.snapshot()),
+            }
         }
     });
 }

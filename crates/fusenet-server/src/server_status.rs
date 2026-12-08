@@ -1,9 +1,10 @@
 //! What fusenet knows of each news server's health, in the words the UI uses.
 //!
 //! ```text
-//!   Test (Setup, Servers) ──► probe ──┬─► the answer the page shows
-//!   start, a server saved ──► probe ──┤
-//!   engine events (follow.rs) ────────┴─► ServerStatus ──► Servers row, System, Queue, `servererror`
+//!   Test (Setup, Servers) ─────────► probe ──┬─► the answer the page shows
+//!   start, a server saved ─────────► probe ──┤
+//!   a failing server, every 2 min ─► probe ──┤
+//!   engine events (follow.rs) ───────────────┴─► ServerStatus ──► Servers row, System, Queue, `servererror`
 //! ```
 //!
 //! One [`probe`] connects and logs in as a job's connections do, and every page that tests a
@@ -24,6 +25,19 @@ use crate::settings::Snapshot;
 
 /// How long a probe waits for a server before it says nothing answers.
 pub const PROBE_TIME: Duration = Duration::from_secs(15);
+
+/// How often a failing server is probed again.
+const RECHECK: Duration = Duration::from_secs(120);
+
+/// How often a failing server is probed again: every two minutes, and every 200 ms in a build with
+/// `crash-points` that asks for `FUSENET_TEST_TUNING=quick`, as the dispatcher's clocks do.
+pub fn recheck_for_process() -> Duration {
+    #[cfg(feature = "crash-points")]
+    if std::env::var("FUSENET_TEST_TUNING").as_deref() == Ok("quick") {
+        return Duration::from_millis(200);
+    }
+    RECHECK
+}
 
 /// What is wrong with a server, as a person reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -292,6 +306,21 @@ impl ServerStatus {
     /// Probes each enabled server of `snap` that was not probed as it is now, in the background,
     /// and forgets the servers `snap` no longer has or has turned off.
     pub fn refresh(&self, snap: &Snapshot) {
+        self.probe_where(snap, |_| false);
+    }
+
+    /// [`refresh`](Self::refresh), and probes again each server whose last outcome is a failure,
+    /// whether a probe or a job found it: a failure ends when the server answers, with no job to
+    /// show it.
+    pub fn recheck(&self, snap: &Snapshot) {
+        self.probe_where(snap, |entry| {
+            matches!(entry.checked.probe, Probe::Failed(_))
+        });
+    }
+
+    /// Probes in the background each enabled server of `snap` that has no outcome, was probed as
+    /// it was before, or for which `again` holds, and forgets the rest.
+    fn probe_where(&self, snap: &Snapshot, again: impl Fn(&Entry) -> bool) {
         let wanted = targets(snap);
         self.entries()
             .retain(|name, _| wanted.iter().any(|(kept, _, _)| kept == name));
@@ -299,7 +328,7 @@ impl ServerStatus {
             let current = self
                 .entries()
                 .get(&name)
-                .is_some_and(|entry| entry.made_from == made_from);
+                .is_some_and(|entry| entry.made_from == made_from && !again(entry));
             if current {
                 continue;
             }
