@@ -116,6 +116,71 @@ async fn a_job_in_its_server_step_gets_the_permissions_the_settings_say_when_the
     assert_eq!(bits(&folder.join("Sub/deep.txt")), 0o640);
 }
 
+/// A folder of the job that no one can open, under a mode that lets the group write the folder it
+/// is in, keeps its mode, and the server step says so in one `permissions` warning row; the job
+/// completes.
+#[tokio::test]
+async fn a_folder_the_permissions_cannot_be_set_on_is_a_warning_row_and_keeps_its_mode() {
+    use std::os::unix::fs::PermissionsExt;
+    let rig = Rig::start(&[("a.bin", 60_000)]).await;
+    let (data, places, mut setup) = rig.stop().await;
+    setup.permissions = Some("0775");
+    let store = crafted_store(&data);
+    let Moving { id, folder } = moving(
+        &store,
+        &places,
+        &source(&setup.files, setup.part_size),
+        &[("a.bin", b"payload"), ("Locked/inside.txt", b"inside")],
+        |folder| PostInput {
+            files: vec![folder.join("a.bin"), folder.join("Locked/inside.txt")],
+            renames: Vec::new(),
+        },
+    )
+    .await;
+    store.shutdown().await.unwrap();
+    let locked = folder.join("Locked");
+    let set = |path: &std::path::Path, bits| {
+        std::fs::set_permissions(path, std::fs::Permissions::from_mode(bits)).unwrap();
+    };
+    set(&locked, 0o000);
+    if std::fs::read_dir(&locked).is_ok() {
+        set(&locked, 0o700);
+        eprintln!("skipped: this user opens folders whatever their mode");
+        return;
+    }
+    let rig = Rig::reopen((data, places, setup)).await;
+    rig.completed(&id).await;
+    let kept = std::fs::metadata(&locked).unwrap().permissions().mode() & 0o7777;
+    set(&locked, 0o700);
+    assert_eq!(kept, 0o000);
+    let warnings: Vec<_> = rig
+        .store
+        .recent_warnings(100)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|row| row.kind == "permissions")
+        .collect();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    let text = &warnings[0].text;
+    assert!(
+        text.starts_with(&format!(
+            "permissions 0775 could not be set on 1 files or folders of {}, the first {}: ",
+            folder.display(),
+            locked.display()
+        )),
+        "{text}"
+    );
+    assert_eq!(
+        std::fs::metadata(folder.join("a.bin"))
+            .unwrap()
+            .permissions()
+            .mode()
+            & 0o7777,
+        0o664
+    );
+}
+
 #[tokio::test]
 async fn a_job_in_its_server_step_is_finished_from_the_input_it_stored_and_each_rename_is_made_once()
  {
