@@ -1612,9 +1612,8 @@ async fn move_up_and_move_down_step_a_job_one_place_and_the_page_has_a_toolbar_a
 async fn a_link_that_cannot_be_reached_is_a_row_that_says_so_and_has_no_bar() {
     let stack = stack("queue-grabbing", true, "").await;
     let visit = Visit::of(&stack).await;
-    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let port = closed.local_addr().unwrap().port();
-    drop(closed);
+    let closed = support::ClosedPort::new();
+    let port = closed.port;
     let link = format!("http://127.0.0.1:{port}/get/abc.nzb");
     let answer = stack
         .serve

@@ -358,24 +358,6 @@ async fn an_indexer_whose_key_is_refused_says_so_until_it_is_tested_again() {
     assert_eq!(row(&response.text(), 1).status, "Working");
 }
 
-/// A port on this machine that nothing listens on, for as long as it lives. A port a listener
-/// gave back could be given to the next test that binds `127.0.0.1:0`, a fake indexer say, and
-/// would answer; this one is the local end of a connection this test keeps open, which no other
-/// socket can bind, and a connection to it is refused.
-struct ClosedPort {
-    port: u16,
-    _held: (std::net::TcpListener, std::net::TcpStream),
-}
-
-fn closed_port() -> ClosedPort {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let held = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
-    ClosedPort {
-        port: held.local_addr().unwrap().port(),
-        _held: (listener, held),
-    }
-}
-
 /// What a page shows that is library text, an OS error or a config key, which no person should
 /// have to read.
 fn assert_no_raw_error(text: &str) {
@@ -441,7 +423,7 @@ async fn an_indexer_that_answers_with_a_server_error_shows_its_own_words_and_is_
 
 #[tokio::test]
 async fn an_indexer_that_nothing_answers_at_says_so_in_plain_words_on_every_page() {
-    let closed = closed_port();
+    let closed = support::ClosedPort::new();
     let port = closed.port;
     let fleet = Fleet::start_with(
         "ui-indexers-refused",

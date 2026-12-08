@@ -25,12 +25,6 @@ async fn check(rig: &Rig, config: &std::path::Path, extra: &[&str]) -> Run {
     run_binary(args, Vec::new()).await
 }
 
-/// A port that nothing listens on.
-fn dead_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_accepts_the_login_is_ok_and_the_command_exits_0() {
     let rig = Rig::plain(post()).await;
@@ -92,7 +86,8 @@ async fn a_wrong_password_is_named_and_exits_3() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_port_nobody_listens_on_is_unreachable() {
     let rig = Rig::plain(post()).await;
-    let config = write_config(&rig.scratch, dead_port(), &Setup::default());
+    let dead = support::ClosedPort::new();
+    let config = write_config(&rig.scratch, dead.port, &Setup::default());
     let run = check(&rig, &config, &[]).await;
     assert_eq!(run.code(), 3, "{}", run.stderr());
     assert!(run.stdout().contains("unreachable"), "{}", run.stdout());
@@ -399,7 +394,8 @@ async fn the_environment_names_the_config_when_no_flag_does_and_the_flag_wins() 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_disabled_server_is_not_used_and_the_others_keep_their_place_in_the_file() {
     let rig = Rig::plain(post()).await;
-    let dead = dead_port();
+    let closed = support::ClosedPort::new();
+    let dead = closed.port;
     let config = rig.config(&Setup {
         extra: String::new(),
         ..rig.setup()

@@ -1629,10 +1629,8 @@ async fn setup_servers_apps_and_system_are_photographed_wide_and_on_a_phone_in_b
             .await;
         browser.assert_clean("setup").await;
 
-        let dead = {
-            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-            format!("http://{}", listener.local_addr().unwrap())
-        };
+        let closed = support::ClosedPort::new();
+        let dead = closed.url();
         let extra = format!(
             "[[server]]\nname = \"Primary\"\nhost = \"nothing.invalid\"\nport = 563\ntls = true\nconnections = 2\n\n[[app]]\nname = \"sonarr\"\nkind = \"sonarr\"\nurl = \"{dead}\"\napi_key = \"0123456789abcdef0123456789abcdef\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\n"
         );

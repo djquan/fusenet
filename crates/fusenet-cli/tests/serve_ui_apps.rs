@@ -121,14 +121,6 @@ async fn signed_in(name: &str) -> (Stack, Visit) {
     with_config(name, "", &[]).await
 }
 
-/// A loopback address that nothing listens on.
-fn nobody() -> String {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    let addr = listener.local_addr().unwrap();
-    drop(listener);
-    format!("http://{addr}")
-}
-
 fn connect_fields<'a>(url: &'a str, key: &'a str) -> Vec<(&'a str, &'a str)> {
     vec![
         ("kind", "sonarr"),
@@ -276,7 +268,8 @@ async fn an_app_that_cannot_be_reached_is_not_the_app_asked_for_or_refuses_the_k
         }
     };
 
-    let dead = nobody();
+    let closed = support::ClosedPort::new();
+    let dead = closed.url();
     let html = connect(dead.clone(), APP_KEY).await;
     let error = error_of(&html, "anew-url").unwrap();
     assert_eq!(
@@ -787,7 +780,8 @@ async fn a_sync_and_a_disconnect_leave_alone_the_users_entries_at_numbers_fusene
 #[tokio::test(flavor = "multi_thread")]
 async fn an_app_that_fusenet_made_nothing_in_is_disconnected_without_asking_it_and_forget_removes_it_too()
  {
-    let nobody = nobody();
+    let closed = support::ClosedPort::new();
+    let nobody = closed.url();
     let tables = format!(
         "[[app]]\nname = \"gone\"\nkind = \"sonarr\"\nurl = \"{nobody}\"\napi_key = \"{APP_KEY}\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\n\n\
          [[app]]\nname = \"stays\"\nkind = \"radarr\"\nurl = \"{nobody}\"\napi_key = \"{APP_KEY}\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"movies\"\n"
@@ -924,7 +918,8 @@ async fn each_app_is_a_row_with_its_form_shut_and_the_connect_form_opens_only_fo
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_sync_that_failed_does_not_say_synced_and_the_last_test_is_a_line_of_its_own() {
-    let dead = nobody();
+    let closed = support::ClosedPort::new();
+    let dead = closed.url();
     let tables = format!(
         "[[app]]\nname = \"sonarr\"\nkind = \"sonarr\"\nurl = \"{dead}\"\napi_key = \"{APP_KEY}\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\n"
     );

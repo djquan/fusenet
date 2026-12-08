@@ -1020,10 +1020,8 @@ async fn every_job_that_failed_in_the_last_day_is_counted_however_many_there_are
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failing_app_a_failed_job_and_a_server_are_listed_and_the_rail_counts_them() {
-    let dead = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        format!("http://{}", listener.local_addr().unwrap())
-    };
+    let closed = support::ClosedPort::new();
+    let dead = closed.url();
     let extra = format!(
         "{LOST}\n[[app]]\nname = \"sonarr\"\nkind = \"sonarr\"\nurl = \"{dead}\"\napi_key = \"0123456789abcdef0123456789abcdef\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\n"
     );
