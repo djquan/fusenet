@@ -342,7 +342,8 @@ fn empty_text(settings: &Settings, asked: &Asked, failed: bool) -> String {
     "No releases found. Try other words, another type or another category.".to_owned()
 }
 
-/// What an indexer's failure says: its name, its error, and when to try again.
+/// What an indexer's failure says: its name, why it gave nothing, and for how long when it is
+/// held (`Why::sentence`).
 fn failure_text(
     settings: &Settings,
     id: u16,
@@ -353,18 +354,7 @@ fn failure_text(
         .iter()
         .find(|indexer| indexer.id.get() == id)
         .map_or("An indexer", |indexer| indexer.name.as_str());
-    let mut text = format!("{name}: {}", failure.error.description);
-    if let Some(wait) = failure.retry_after {
-        text.push_str(&format!(
-            ". Try again in {}",
-            fmt::minutes(wait.div_ceil(60).max(1))
-        ));
-    }
-    if failure.error.description.contains("allow_private") {
-        text.push_str(". Tick Allow private address for this indexer on the Indexers page");
-    }
-    text.push('.');
-    text
+    failure.why.sentence(name)
 }
 
 /// The rows of a page, each with the mark of the job that has any copy of its release.
@@ -686,7 +676,7 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
         },
         Ok(_) => reply::redirect(&visit.at("/queue")),
         Err(GrabError::Unknown) => unknown(),
-        Err(GrabError::Failed(text)) => refuse(StatusCode::CONFLICT, text),
+        Err(GrabError::Failed(refused)) => refuse(StatusCode::CONFLICT, refused.to_string()),
         Err(GrabError::Store(error)) => {
             tracing::warn!(%error, "a grab from the Search page could not be stored");
             refuse(

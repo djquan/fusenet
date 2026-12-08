@@ -138,6 +138,8 @@ pub struct StateRow {
     pub failures: u32,
     /// When the indexer may be asked again.
     pub disabled_until: Option<i64>,
+    /// Why it is held: `auth`, `backoff` or `limit`, beside `disabled_until`.
+    pub hold_kind: Option<String>,
     /// What went wrong last.
     pub last_error: Option<String>,
     /// The last `<newznab:apilimits>` it sent, as JSON.
@@ -413,7 +415,7 @@ impl Store {
                 Ok(conn
                     .prepare(
                         "SELECT caps, caps_fetched, failures, disabled_until, last_error, \
-                         apilimits FROM indexer_state WHERE indexer_id = ?1",
+                         apilimits, hold_kind FROM indexer_state WHERE indexer_id = ?1",
                     )?
                     .query_row([indexer_id], |row| {
                         Ok(StateRow {
@@ -423,6 +425,7 @@ impl Store {
                             disabled_until: row.get(3)?,
                             last_error: row.get(4)?,
                             apilimits: row.get(5)?,
+                            hold_kind: row.get(6)?,
                         })
                     })
                     .optional()?)
@@ -449,27 +452,31 @@ impl Store {
         .await
     }
 
-    /// Keeps an indexer's health and the last `apilimits` it sent.
+    /// Keeps an indexer's health and the last `apilimits` it sent. `hold` is the hold's two
+    /// columns, `disabled_until` and `hold_kind`, or none when nothing holds it.
     pub async fn save_health(
         &self,
         indexer_id: u16,
         failures: u32,
-        disabled_until: Option<i64>,
+        hold: Option<(i64, &'static str)>,
         last_error: Option<String>,
         apilimits: Option<String>,
     ) -> Result<(), StoreError> {
+        let (disabled_until, hold_kind) = hold.unzip();
         self.sql(move |conn| {
             conn.prepare(
-                "INSERT INTO indexer_state (indexer_id, failures, disabled_until, last_error, \
-                 apilimits) VALUES (?1, ?2, ?3, ?4, ?5) \
+                "INSERT INTO indexer_state (indexer_id, failures, disabled_until, hold_kind, \
+                 last_error, apilimits) VALUES (?1, ?2, ?3, ?4, ?5, ?6) \
                  ON CONFLICT (indexer_id) DO UPDATE SET failures = excluded.failures, \
-                 disabled_until = excluded.disabled_until, last_error = excluded.last_error, \
+                 disabled_until = excluded.disabled_until, hold_kind = excluded.hold_kind, \
+                 last_error = excluded.last_error, \
                  apilimits = COALESCE(excluded.apilimits, indexer_state.apilimits)",
             )?
             .execute(params![
                 indexer_id,
                 failures,
                 disabled_until,
+                hold_kind,
                 last_error,
                 apilimits
             ])?;

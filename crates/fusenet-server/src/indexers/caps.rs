@@ -9,8 +9,8 @@ use std::sync::Arc;
 use fusenet_newznab::read_caps;
 
 use super::answer::Who;
-use super::classify::{Failure, Verdict};
-use super::run::{CapsEntry, Counted, View};
+use super::classify::{Failure, Verdict, Why};
+use super::run::{Asked, CapsEntry, Counted, Outcome, View};
 use super::{Indexers, upstream};
 use crate::outbound::BodyCap;
 use crate::settings::Snapshot;
@@ -49,7 +49,7 @@ impl Indexers {
             view.key,
             &view.cfg.additional_parameters,
         )
-        .ok_or_else(|| Failure::of(Verdict::Unavailable, None))?;
+        .ok_or_else(unusable_address)?;
         let fetched = self
             .fetch(view, &url, BodyCap::Caps, view.cfg.timeout)
             .await;
@@ -68,9 +68,9 @@ impl Indexers {
             Ok(reply) => reply.body.clone(),
             Err(_) => Vec::new(),
         };
-        match self.judge(&fetched, read_caps) {
+        match self.judge(&fetched, Asked::Caps, read_caps) {
             Err(judged) => {
-                self.settle(view, judged.verdict, &judged.text, None).await;
+                let failure = self.failed(view, &judged, Asked::Caps).await;
                 if let Err(error) = self
                     .inner
                     .store
@@ -79,10 +79,10 @@ impl Indexers {
                 {
                     tracing::warn!(%error, "could not write an indexer event");
                 }
-                Err(judged.failure)
+                Err(failure)
             }
             Ok(caps) => {
-                self.settle(view, Verdict::Ok, "", None).await;
+                self.settle(view, Outcome::Good, None).await;
                 if let Err(error) = self.inner.store.save_caps(view.id(), raw, at).await {
                     tracing::warn!(%error, "could not keep an indexer's caps");
                 }
@@ -105,7 +105,11 @@ impl Indexers {
     /// request for caps counts against no limit.
     pub async fn test(&self, snap: &Snapshot, id: u16, who: &Who) -> Result<(), Failure> {
         let Some((cfg, key)) = snap.indexer(id) else {
-            return Err(Failure::of(Verdict::Gone, None));
+            return Err(Failure::of(
+                Verdict::Gone,
+                None,
+                Why::Failed("The indexer is not in the settings any more.".to_owned()),
+            ));
         };
         let view = View { cfg, key };
         self.ready(&view).await;
@@ -119,7 +123,8 @@ impl Indexers {
 
     /// Every category the caps of indexer `id` list, a sub-category's too: what an app that
     /// connects to fusenet may be given of it. The caps held are used while they are under a day
-    /// old, else fresh ones are fetched, which costs no query. The error is the reason, in words.
+    /// old, else fresh ones are fetched, which costs no query. The error is the reason, in the
+    /// web UI's words: the same sentence a search note says of the indexer.
     pub async fn category_ids(&self, snap: &Snapshot, id: u16) -> Result<BTreeSet<u32>, String> {
         let Some((cfg, key)) = snap.indexer(id) else {
             return Err("it is not in the settings".to_owned());
@@ -128,8 +133,8 @@ impl Indexers {
         self.ready(&view).await;
         let entry = self.caps(&view, &Who::default()).await.map_err(|failure| {
             format!(
-                "its caps could not be fetched: {}",
-                failure.error.description
+                "its caps could not be fetched. {}",
+                failure.why.sentence(&cfg.name)
             )
         })?;
         Ok(entry
@@ -161,4 +166,15 @@ impl Indexers {
             }
         }
     }
+}
+
+/// The failure of a request whose URL cannot be made of the indexer's address and API path.
+pub(super) fn unusable_address() -> Failure {
+    Failure::of(
+        Verdict::Unavailable,
+        None,
+        Why::Failed(
+            "The address and API path do not make a usable address. Check them in Edit.".to_owned(),
+        ),
+    )
 }

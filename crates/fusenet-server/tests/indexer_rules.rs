@@ -11,10 +11,10 @@ use fusenet_newznab::{ApiError, Item, ReadError, code};
 use fusenet_server::domain::Timestamp;
 use fusenet_server::indexers::cache::Cache;
 use fusenet_server::indexers::classify::{
-    DEFAULT_LIMIT_WAIT, Failure, Verdict, classify, from_status, retry_after,
+    DEFAULT_LIMIT_WAIT, Failure, Limited, Verdict, Why, classify, from_status, retry_after,
 };
-use fusenet_server::indexers::health::{BACKOFF_MINUTES, Blocked, Health, UNTIL_EDITED};
-use fusenet_server::indexers::limits::Counter;
+use fusenet_server::indexers::health::{BACKOFF_MINUTES, Health, Hold};
+use fusenet_server::indexers::limits::{Counter, Full};
 use fusenet_server::indexers::scrub::{
     PLACEHOLDER, contains, content_disposition, file_hint, hide, prepare, reveal,
 };
@@ -440,7 +440,7 @@ mod answers {
 
     #[test]
     fn what_the_app_is_told_follows_the_table_of_the_plan() {
-        let gone = Failure::of(Verdict::Gone, None);
+        let gone = Failure::of(Verdict::Gone, None, why());
         assert_eq!(
             (gone.status, gone.error.code, gone.retry_after),
             (404, 300, None)
@@ -450,29 +450,126 @@ mod answers {
                 retry_after: Some(45),
             },
             None,
+            why(),
         );
         assert_eq!(
             (limit.status, limit.error.code, limit.retry_after),
             (429, 500, Some(45))
         );
         assert!(limit.error.is_limit(), "Sonarr matches the words");
-        let unspecific = Failure::of(Verdict::Limit { retry_after: None }, None);
+        let unspecific = Failure::of(Verdict::Limit { retry_after: None }, None, why());
         assert_eq!(unspecific.retry_after, Some(DEFAULT_LIMIT_WAIT));
-        let down = Failure::of(Verdict::Unavailable, None);
+        let down = Failure::of(Verdict::Unavailable, None, why());
         assert_eq!((down.status, down.error.code), (502, 900));
-        assert_eq!(Failure::of(Verdict::Malformed, None).status, 502);
+        assert_eq!(Failure::of(Verdict::Malformed, None, why()).status, 502);
         let upstream = ApiError::new(102, "Insufficient privileges");
-        let auth = Failure::of(Verdict::Auth, Some(&upstream));
+        let auth = Failure::of(Verdict::Auth, Some(&upstream), why());
         assert_eq!((auth.status, auth.error.code), (403, 102));
-        assert_eq!(Failure::of(Verdict::Auth, None).error.code, 100);
+        assert_eq!(Failure::of(Verdict::Auth, None, why()).error.code, 100);
         let wrong = ApiError::incorrect_parameter("cat");
-        let rejected = Failure::of(Verdict::Rejected, Some(&wrong));
+        let rejected = Failure::of(Verdict::Rejected, Some(&wrong), why());
         assert_eq!((rejected.status, rejected.error.code), (200, 201));
     }
 }
 
+mod words {
+    use super::*;
+
+    #[test]
+    fn each_cause_is_one_sentence_that_names_the_indexer_and_how_long() {
+        let said = |why: Why| why.sentence("altHUB");
+        assert_eq!(
+            said(Why::Backoff {
+                wait: 300,
+                failures: 1,
+                error: "No answer in 15 s.".into()
+            }),
+            "altHUB is paused for 5 minutes. No answer in 15 s."
+        );
+        assert_eq!(
+            said(Why::IndexerLimit { wait: 600 }),
+            "altHUB says its request limit is reached. Try again in 10 minutes."
+        );
+        assert_eq!(
+            said(Why::Own {
+                counted: Limited::Searches,
+                used: 16,
+                limit: 13,
+                unit: LimitsUnit::Hour,
+                wait: 53 * 60 - 20,
+            }),
+            "altHUB: your limit of 13 searches an hour is used up. It resets in 53 minutes."
+        );
+        assert_eq!(
+            said(Why::Own {
+                counted: Limited::Grabs,
+                used: 1,
+                limit: 1,
+                unit: LimitsUnit::Day,
+                wait: 7200,
+            }),
+            "altHUB: your limit of 1 grab a day is used up. It resets in 2 hours."
+        );
+        assert_eq!(
+            said(Why::Reported {
+                counted: Limited::Searches,
+                current: 100,
+                max: 100,
+                wait: 3600,
+            }),
+            "altHUB says your account has used 100 of its 100 searches. It resets in 1 hour."
+        );
+        assert_eq!(
+            said(Why::KeyRefused {
+                error: "The API key was refused: Account suspended.".into()
+            }),
+            "altHUB: The API key was refused: Account suspended. Change the key on the Indexers \
+             page."
+        );
+        assert_eq!(said(Why::Off), "altHUB is turned off.");
+        assert_eq!(
+            said(Why::Failed("The indexer has removed this release.".into())),
+            "altHUB: The indexer has removed this release."
+        );
+    }
+
+    #[test]
+    fn the_cause_alone_is_what_a_test_says_after_test_failed() {
+        assert_eq!(
+            Why::Backoff {
+                wait: 300,
+                failures: 2,
+                error: "Nothing answers at 127.0.0.1:1.".into()
+            }
+            .cause(),
+            "Nothing answers at 127.0.0.1:1."
+        );
+        assert_eq!(
+            Why::KeyRefused {
+                error: "The API key was refused.".into()
+            }
+            .cause(),
+            "The API key was refused."
+        );
+        assert_eq!(
+            Why::IndexerLimit { wait: 1 }.cause(),
+            "The indexer says its request limit is reached."
+        );
+    }
+}
+
+/// A cause for the web UI, which no API answer reads.
+fn why() -> Why {
+    Why::Failed("x".to_owned())
+}
+
 mod backoff {
     use super::*;
+
+    /// When the hold ends, or none.
+    fn until(health: &Health) -> Option<i64> {
+        health.hold.and_then(Hold::until)
+    }
 
     #[test]
     fn unavailable_escalates_5_15_30_60_180_and_stays_there() {
@@ -480,7 +577,7 @@ mod backoff {
         let mut waits = Vec::new();
         for _ in 0..8 {
             assert!(health.failure(Verdict::Unavailable, 1000, "no answer"));
-            waits.push(health.disabled_until.unwrap() - 1000);
+            waits.push(until(&health).unwrap() - 1000);
         }
         let minutes: Vec<i64> = waits.iter().map(|secs| secs / 60).collect();
         assert_eq!(minutes, [5, 15, 30, 60, 180, 180, 180, 180]);
@@ -494,7 +591,7 @@ mod backoff {
         health.failure(Verdict::Malformed, 0, "html");
         health.failure(Verdict::Unavailable, 0, "down");
         assert_eq!(health.failures, 2);
-        assert_eq!(health.disabled_until, Some(15 * 60));
+        assert_eq!(health.hold, Some(Hold::Backoff { until: 15 * 60 }));
     }
 
     #[test]
@@ -529,27 +626,87 @@ mod backoff {
             "limit",
         );
         assert_eq!(health.failures, 0);
-        assert_eq!(health.blocked(1000), Some(Blocked::Until(1090)));
-        assert_eq!(health.blocked(1089), Some(Blocked::Until(1090)));
+        assert_eq!(health.blocked(1000), Some(Hold::Limit { until: 1090 }));
+        assert_eq!(health.blocked(1089), Some(Hold::Limit { until: 1090 }));
         assert_eq!(health.blocked(1090), None);
         health.failure(Verdict::Limit { retry_after: None }, 1000, "limit");
-        assert_eq!(
-            health.disabled_until,
-            Some(1000 + DEFAULT_LIMIT_WAIT as i64)
-        );
+        assert_eq!(until(&health), Some(1000 + DEFAULT_LIMIT_WAIT as i64));
     }
 
     #[test]
     fn a_refused_key_holds_the_indexer_until_it_is_edited() {
         let mut health = Health::default();
-        health.failure(Verdict::Auth, 1000, "Incorrect user credentials");
-        assert_eq!(health.disabled_until, Some(UNTIL_EDITED));
-        assert_eq!(health.blocked(1000), Some(Blocked::Auth));
-        assert_eq!(health.blocked(i64::MAX - 1), Some(Blocked::Auth));
+        health.failure(Verdict::Auth, 1000, "The API key was refused.");
+        assert_eq!(health.hold, Some(Hold::Auth));
+        assert_eq!(health.blocked(1000), Some(Hold::Auth));
+        assert_eq!(health.blocked(i64::MAX - 1), Some(Hold::Auth));
         assert_eq!(
             health.last_error.as_deref(),
-            Some("Incorrect user credentials")
+            Some("The API key was refused.")
         );
+    }
+
+    #[test]
+    fn a_limit_after_failures_is_held_as_a_limit_and_keeps_the_count() {
+        let mut health = Health::default();
+        health.failure(Verdict::Unavailable, 0, "No answer in 15 s.");
+        health.failure(
+            Verdict::Limit {
+                retry_after: Some(60),
+            },
+            100,
+            "The indexer says its request limit is reached.",
+        );
+        assert_eq!(health.hold, Some(Hold::Limit { until: 160 }));
+        assert_eq!(health.failures, 1, "a limit is no failure");
+    }
+
+    #[test]
+    fn each_hold_is_kept_in_two_columns_and_read_back_the_same() {
+        for hold in [
+            Hold::Auth,
+            Hold::Backoff {
+                until: 1_700_000_300,
+            },
+            Hold::Limit {
+                until: 1_700_000_600,
+            },
+        ] {
+            let (until, kind) = hold.columns();
+            assert_eq!(Hold::from_columns(Some(until), Some(kind)), Some(hold));
+        }
+        assert_eq!(Hold::from_columns(None, None), None);
+        assert_eq!(Hold::from_columns(None, Some("backoff")), None);
+    }
+
+    #[test]
+    fn a_hold_kept_with_no_kind_reads_as_a_backoff_or_a_refused_key() {
+        assert_eq!(
+            Hold::from_columns(Some(1_700_000_300), None),
+            Some(Hold::Backoff {
+                until: 1_700_000_300
+            })
+        );
+        assert_eq!(
+            Hold::from_columns(Some(1_700_000_300), Some("something new")),
+            Some(Hold::Backoff {
+                until: 1_700_000_300
+            })
+        );
+        assert_eq!(Hold::from_columns(Some(i64::MAX), None), Some(Hold::Auth));
+    }
+
+    #[test]
+    fn a_test_that_finds_the_indexer_set_up_wrong_keeps_its_words_and_holds_nothing() {
+        let mut health = Health::default();
+        let words = "The indexer has no API at this path (HTTP 404). Check the API path.";
+        assert!(health.note(words));
+        assert!(!health.note(words), "the same words change nothing");
+        assert_eq!(health.blocked(0), None);
+        assert_eq!(health.failures, 0);
+        assert_eq!(health.last_error.as_deref(), Some(words));
+        assert!(health.success());
+        assert_eq!(health, Health::default());
     }
 
     #[test]
@@ -587,15 +744,25 @@ mod limits {
     #[test]
     fn the_retry_after_is_what_is_left_of_the_oldest_requests_window() {
         let mut counter = Counter::load([1000, 2000, 3000]);
-        assert_eq!(counter.check(Some(3), 3500, HOUR), Err(1100));
-        assert_eq!(counter.check(Some(3), 4599, HOUR), Err(1));
+        let own = |wait| {
+            Err(Full::Own {
+                used: 3,
+                limit: 3,
+                wait,
+            })
+        };
+        assert_eq!(counter.check(Some(3), 3500, HOUR), own(1100));
+        assert_eq!(counter.check(Some(3), 4599, HOUR), own(1));
         assert_eq!(
             counter.check(Some(3), 4600, HOUR),
             Ok(()),
             "the oldest has aged out"
         );
         let mut day = Counter::load([100]);
-        assert_eq!(day.check(Some(1), 200, DAY), Err(86_400 - 100));
+        assert_eq!(
+            day.check(Some(1), 200, DAY).map_err(Full::wait),
+            Err(86_400 - 100)
+        );
     }
 
     #[test]
@@ -616,11 +783,21 @@ mod limits {
     fn what_the_indexer_reports_closes_the_door_until_its_oldest_request_ages_out() {
         let mut counter = Counter::default();
         counter.report(100, 100, Some(1000), 5000);
-        assert_eq!(counter.check(None, 5000, DAY), Err(1000 + 86_400 - 5000));
+        assert_eq!(
+            counter.check(None, 5000, DAY),
+            Err(Full::Reported {
+                current: 100,
+                max: 100,
+                wait: 1000 + 86_400 - 5000
+            })
+        );
         counter.report(99, 100, Some(1000), 5000);
         assert_eq!(counter.check(None, 5000, DAY), Ok(()));
         counter.report(5, 5, None, 5000);
-        assert_eq!(counter.check(None, 5000, DAY), Err(3600));
+        assert_eq!(
+            counter.check(None, 5000, DAY).map_err(Full::wait),
+            Err(3600)
+        );
         assert_eq!(
             counter.check(None, 5000 + 3600, DAY),
             Ok(()),
