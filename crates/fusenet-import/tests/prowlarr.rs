@@ -226,6 +226,30 @@ fn no_secret_is_in_a_name_or_a_note() {
     }
 }
 
+#[test]
+fn an_address_with_a_key_in_it_is_refused_without_quoting_the_key() {
+    let scratch = Scratch::new("key-in-url");
+    let dir = unzipped(&scratch);
+    edit(
+        &dir,
+        "UPDATE Indexers SET Settings = json_set(Settings, '$.baseUrl', 'https://indexer.example/api?apikey=leakme0123456789') WHERE Id = 1; \
+         UPDATE Indexers SET Settings = json_set(Settings, '$.baseUrl', 'https://u:leakme@indexer.example') WHERE Id = 3; \
+         UPDATE Applications SET Settings = json_set(Settings, '$.baseUrl', 'http://u:leakme@sonarr:8989') WHERE Id = 3; \
+         UPDATE Applications SET Settings = json_set(Settings, '$.prowlarrUrl', 'http://prowlarr:9696/?apikey=leakme') WHERE Id = 4;",
+    );
+    let found = read_prowlarr(&dir).unwrap();
+    let plan = support::make_plan(found, &support::target(""), false);
+    let report = fusenet_import::render(&plan.lines, true);
+    assert_eq!(
+        plan.skipped()
+            .filter(|line| line.detail.contains("not usable"))
+            .count(),
+        4,
+        "{report}"
+    );
+    assert!(!report.contains("leakme"), "{report}");
+}
+
 /// The fixture's files in a folder of their own, to be changed.
 fn unzipped(scratch: &Scratch) -> PathBuf {
     let dir = scratch.path("backup");

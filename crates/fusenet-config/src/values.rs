@@ -587,6 +587,37 @@ mod tests {
     }
 
     #[test]
+    fn a_refused_url_is_never_quoted_with_its_user_part_or_query() {
+        for bad in [
+            "https://u:leakme@x",
+            "https://leakme@x/api",
+            "https://x/api?apikey=leakme",
+            "https://x/api#leakme",
+            "https://u:leakme@x/api?apikey=leakme",
+            "ftp://u:leakme@x",
+            "ftp://x/?apikey=leakme",
+            "http://u:leakme@x y",
+            "http://x y/?apikey=leakme",
+            "http://u:leakme@[::1",
+            "u:leakme@x:8989",
+            "x:8989/?apikey=leakme",
+        ] {
+            let error = bad.parse::<HttpUrl>().unwrap_err().to_string();
+            assert!(!error.contains("leakme"), "{bad:?}: {error}");
+        }
+        let error = "https://u:leakme@indexer.example/api"
+            .parse::<HttpUrl>()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("`https://indexer.example/api`"), "{error}");
+        let error = "https://indexer.example/api?apikey=leakme"
+            .parse::<HttpUrl>()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("`https://indexer.example/api`"), "{error}");
+    }
+
+    #[test]
     fn a_base_url_is_the_root_or_a_path_that_no_route_starts_with() {
         assert!("".parse::<UrlBase>().unwrap().is_root());
         let base: UrlBase = "/fusenet/dl".parse().unwrap();
