@@ -904,6 +904,53 @@ async fn delete_all_failed_and_clear_completed_take_one_kind_with_a_count_in_the
 }
 
 #[tokio::test]
+async fn delete_all_failed_and_clear_completed_take_only_the_jobs_they_counted_and_leave_the_archive()
+ {
+    let stack = history_stack("history-bulk-archive").await;
+    let visit = Visit::of(&stack).await;
+    let ok_listed = completed_in(&stack, "Whole.Listed", "tv").await;
+    let ok_archived = completed_in(&stack, "Whole.Archived", "tv").await;
+    let bad_listed = failed_in(&stack, "Broken.Listed", "blisted", "tv").await;
+    let bad_archived = failed_in(&stack, "Broken.Archived", "barchived", "tv").await;
+    let archived_work = std::path::PathBuf::from(
+        api_slots(&stack, &format!("nzo_ids={bad_archived}")).await[0]
+            .get("storage")
+            .str(),
+    );
+    assert!(archived_work.is_dir(), "{}", archived_work.display());
+    for id in [&ok_archived, &bad_archived] {
+        stack
+            .call(&format!("mode=history&name=delete&value={id}&archive=1"))
+            .await;
+    }
+
+    let page = stack.serve.send(&visit.get("/history")).await.text();
+    assert!(page.contains("Delete all failed (1)…"), "{page}");
+    assert!(page.contains("Clear completed (1)…"), "{page}");
+    for what in ["failed", "completed"] {
+        let answer = stack
+            .serve
+            .send(&visit.htmx(&stack, &format!("/history/bulk/{what}")))
+            .await;
+        assert_eq!(answer.status, 200, "{}", answer.text());
+    }
+    assert_eq!(where_is(&stack, &ok_listed).await, None);
+    assert_eq!(where_is(&stack, &bad_listed).await, None);
+    let mut archive = api_ids(&stack, "archive=1").await;
+    archive.sort();
+    let mut wanted = vec![ok_archived, bad_archived];
+    wanted.sort();
+    assert_eq!(
+        archive, wanted,
+        "the archive is not what the buttons counted"
+    );
+    assert!(
+        archived_work.is_dir(),
+        "an archived failed job keeps what it left, so it can still be retried"
+    );
+}
+
+#[tokio::test]
 async fn a_row_opens_to_the_stage_log_with_the_servers_name_and_what_the_job_ran_with() {
     let stack = history_stack("history-panel").await;
     let visit = Visit::of(&stack).await;
