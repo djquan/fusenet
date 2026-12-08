@@ -746,6 +746,71 @@ async fn a_test_that_htmx_sends_is_answered_with_the_result_alone_and_a_wrong_to
 const CHEAP_HASH: &str = "pbkdf2-sha256$1000$000102030405060708090a0b0c0d0e0f$\
                           820b31cddc947bf13f1bd1a4fbd035c88bb3bb16067e03dba92b1a5233f0f3a4";
 
+#[tokio::test]
+async fn the_first_run_test_needs_the_token_and_the_server_only_and_every_mistake_is_named_at_once() {
+    let serve = Serve::start("setup-test-server-only", Opts::default()).await;
+    let token = serve.token().await;
+    let test = |token: &str| {
+        Req::post("/setup").header("HX-Request", "true").form(&[
+            ("setup_token", token),
+            ("password", ""),
+            ("confirm", ""),
+            ("server_host", "127.0.0.1"),
+            ("server_port", "1"),
+            ("server_username", ""),
+            ("server_password", ""),
+            ("server_connections", "2"),
+            ("work_dir", ""),
+            ("complete_dir", ""),
+            ("action", "test"),
+        ])
+    };
+    let piece = serve.send(&test(&token)).await.text();
+    assert!(piece.contains("Nothing answers at 127.0.0.1:1"), "{piece}");
+    assert!(!piece.contains("password"), "{piece}");
+    assert!(!piece.contains("folder"), "{piece}");
+
+    let piece = serve.send(&test("")).await.text();
+    assert!(
+        piece.contains("Enter the setup token fusenet printed when it started."),
+        "{piece}"
+    );
+
+    let save = Req::post("/setup").form(&[
+        ("setup_token", token.as_str()),
+        ("password", "short"),
+        ("confirm", "short"),
+        ("server_host", "127.0.0.1"),
+        ("server_port", "abc"),
+        ("server_connections", "0"),
+        ("work_dir", "/tmp/fusenet-setup-mistakes/incomplete"),
+        ("complete_dir", "relative/dir"),
+        ("action", "save"),
+    ]);
+    let refused = serve.send(&save).await;
+    assert_eq!(refused.status, 400);
+    let page = refused.text();
+    for (field, message) in [
+        (
+            "server_port",
+            "The news server&#39;s port is not a number from 1 to 65535.",
+        ),
+        ("server_connections", "Connections is a whole number, 1 or more."),
+        (
+            "complete_dir",
+            "Give a full path, such as /downloads/complete.",
+        ),
+        ("password", "The password must have at least 8 characters."),
+    ] {
+        let note = format!("<span class=\"field-error\" id=\"{field}-note\">{message}</span>");
+        assert!(page.contains(&note), "{note}\n{page}");
+    }
+    assert!(
+        !serve.status().await.get("auth").get("password_set").bool(),
+        "a refused form saves nothing"
+    );
+}
+
 /// A hash of 2 million rounds that no password matches: each try against it keeps the server's
 /// one hasher busy for a second or more, a thousand times as long as a request it refuses.
 const SLOW_HASH: &str = "pbkdf2-sha256$2000000$000102030405060708090a0b0c0d0e0f$\
