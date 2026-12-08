@@ -1020,6 +1020,35 @@ async fn a_key_that_lives_in_the_environment_is_shown_as_such_and_an_edit_of_it_
     assert!(after.contains("api_key_env = \"IDX_KEY\""), "{after}");
     assert!(after.contains("priority = 7"));
     assert!(!after.contains(key));
+
+    // A variable that is not set. A reload refuses such a file, and a start takes it.
+    let mut stack = stack;
+    std::fs::write(
+        &stack.serve.config,
+        format!(
+            "{after}\n[[indexer]]\nid = 2\nname = \"Unset\"\nurl = \"{url}\"\napi_key_env = \"IDX_KEY_NEVER_SET\"\nallow_private = true\n"
+        ),
+    )
+    .unwrap();
+    stack.serve.stop().await;
+    stack.serve.restart().await;
+    let visit = Visit::of(&stack).await;
+    let html = stack
+        .serve
+        .send(&visit.get("/settings/indexers"))
+        .await
+        .text();
+    let unset = row(&html, 2);
+    assert!(
+        unset.html.contains("IDX_KEY_NEVER_SET is not set."),
+        "a variable that is not set is said as Settings says it: {}",
+        unset.html
+    );
+    assert!(
+        !unset.html.contains("From the environment variable"),
+        "{}",
+        unset.html
+    );
 }
 
 #[tokio::test]
