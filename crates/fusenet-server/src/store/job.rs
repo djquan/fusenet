@@ -457,8 +457,8 @@ pub(super) fn queue(conn: &Connection, start: u32, limit: u32) -> Result<Vec<Job
     )
 }
 
-/// The jobs in any of `phases` that are not finished, in dispatch order. Saying `phase !=
-/// 'finished'` is what lets the read walk the queue's index and not the whole history.
+/// The jobs in any of `phases`, in dispatch order. A read without the finished phase says `phase
+/// != 'finished'`, which lets it walk the queue's index and not the whole history.
 pub(super) fn in_phases(
     conn: &Connection,
     phases: &[PhaseKind],
@@ -467,9 +467,14 @@ pub(super) fn in_phases(
         return Ok(Vec::new());
     }
     let marks = vec!["?"; phases.len()].join(", ");
+    let queue = if phases.contains(&PhaseKind::Finished) {
+        ""
+    } else {
+        "phase != 'finished' AND "
+    };
     rows(
         conn,
-        &format!("WHERE phase != 'finished' AND phase IN ({marks}) {DISPATCH_ORDER}"),
+        &format!("WHERE {queue}phase IN ({marks}) {DISPATCH_ORDER}"),
         phases
             .iter()
             .map(|phase| Value::from(phase.as_str().to_owned()))
