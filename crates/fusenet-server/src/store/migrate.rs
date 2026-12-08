@@ -112,6 +112,30 @@ mod tests {
     }
 
     #[test]
+    fn each_migration_file_is_listed_at_the_place_its_number_says() {
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR")).join("src/store/migrations");
+        let mut files: Vec<String> = std::fs::read_dir(&dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        files.sort();
+        assert_eq!(files.len(), MIGRATIONS.len(), "{files:?}");
+        for (index, (file, listed)) in files.iter().zip(MIGRATIONS).enumerate() {
+            assert!(
+                file.starts_with(&format!("{:03}_", index + 1)) && file.ends_with(".sql"),
+                "{file} is file {} of the folder",
+                index + 1
+            );
+            assert_eq!(
+                std::fs::read_to_string(dir.join(file)).unwrap(),
+                *listed,
+                "{file} is migration {} of the list",
+                index + 1
+            );
+        }
+    }
+
+    #[test]
     fn an_empty_database_is_taken_to_the_latest_version_with_every_table() {
         let dir = TempDir::new("migrate-empty");
         let mut conn = Connection::open_in_memory().unwrap();
