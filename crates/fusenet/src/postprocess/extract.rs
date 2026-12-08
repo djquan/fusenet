@@ -18,7 +18,7 @@ use crate::error::{ExtractFailure, JobError};
 use crate::fsutil::move_file;
 use crate::names::numbered;
 use crate::report::{ArchiveFormat, PackedArchive};
-use crate::space::Share;
+use crate::space::Writes;
 
 /// Where entries are written under a temporary name until their checksum has passed. It is
 /// inside the staging directory, so a rename out of it never crosses a filesystem, and no
@@ -461,8 +461,8 @@ pub(super) struct Unpack<'a> {
     pub(super) claims: &'a Claims,
     pub(super) observe: &'a Observe<'a>,
     /// Counts what is unpacked while it is on the disk: a run that fails takes back its count
-    /// with its files. It also says what the other jobs are promised on the disk.
-    pub(super) space: &'a Share,
+    /// with its files.
+    pub(super) written: &'a Writes,
 }
 
 impl Unpack<'_> {
@@ -478,7 +478,7 @@ impl Unpack<'_> {
         let outcome = self.unpack_all(&made);
         if outcome.is_err() {
             let _ = fs::remove_dir_all(self.staging);
-            self.space.written().removed(made.load(Ordering::Relaxed));
+            self.written.removed(made.load(Ordering::Relaxed));
         }
         outcome
     }
@@ -530,13 +530,13 @@ impl Unpack<'_> {
     }
 
     /// Refuses to unpack `total` bytes when the staging directory's filesystem does not have them
-    /// free beside what the other jobs are promised there. Each entry writes at most what it
-    /// declares, so `total` is all the run can write. A filesystem whose free space is unknown is
-    /// not refused.
+    /// free. Each entry writes at most what it declares, so `total` is all the run can write.
+    /// What other jobs are promised is not set against it: the job downloading beside this one
+    /// holds on its own full disk and goes on once this one has published. A filesystem whose
+    /// free space is unknown is not refused.
     fn check_room(&self, total: u64) -> Result<(), JobError> {
-        let promised = self.space.promised_to_others_at(self.staging);
         match fs4::available_space(self.staging) {
-            Ok(free) if free < total.saturating_add(promised) => Err(JobError::DiskFull {
+            Ok(free) if free < total => Err(JobError::DiskFull {
                 path: self.staging.to_owned(),
             }),
             _ => Ok(()),
@@ -571,7 +571,7 @@ impl Unpack<'_> {
         let meter = Meter::new(self.observe, total);
         let written = |bytes| {
             made.fetch_add(bytes, Ordering::Relaxed);
-            self.space.written().unpacked(bytes);
+            self.written.unpacked(bytes);
             meter.add(bytes)
         };
         let mut extraction = Extraction::new(self.staging, self.claims.clone(), &written);

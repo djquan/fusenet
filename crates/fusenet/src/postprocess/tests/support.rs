@@ -25,7 +25,7 @@ use crate::postprocess::{
 };
 use crate::report::SkippedFile;
 use crate::segments::SegRef;
-use crate::space::{Reservation, Share, SpaceReservations, Writes};
+use crate::space::Writes;
 use crate::workdir::WorkDir;
 use crate::writer;
 
@@ -173,10 +173,6 @@ pub(super) struct Rig {
     pub(super) dictionary_cap: u64,
     /// What the job's unpacking has on the disk, as its promise of room counts it.
     pub(super) written: Arc<Writes>,
-    /// The room the engine has promised to jobs, this one and others.
-    reservations: Arc<SpaceReservations>,
-    promises: Vec<Reservation>,
-    job: JobId,
     next: u32,
     /// The byte ranges [`Self::drop_bytes`] zeroed, by file: what the download never wrote.
     dropped: BTreeMap<PathBuf, Vec<Range<usize>>>,
@@ -185,8 +181,12 @@ pub(super) struct Rig {
 impl Rig {
     pub(super) fn new(name: &str) -> Self {
         let scratch = Scratch::new(name);
-        let job = JobId::from_nzb_bytes(name.as_bytes());
-        let work = WorkDir::open(&scratch.0.join("work"), job, b"nzb").unwrap();
+        let work = WorkDir::open(
+            &scratch.0.join("work"),
+            JobId::from_nzb_bytes(name.as_bytes()),
+            b"nzb",
+        )
+        .unwrap();
         Self {
             _scratch: scratch,
             work,
@@ -199,24 +199,8 @@ impl Rig {
             keep_intermediates: false,
             dictionary_cap: fusenet_rar::DEFAULT_DICTIONARY_CAP,
             written: Arc::default(),
-            reservations: Arc::default(),
-            promises: Vec::new(),
-            job,
             next: 0,
         }
-    }
-
-    /// Has the engine promise another job `bytes` on the job directory's filesystem.
-    pub(super) fn promise_to_another_job(&mut self, bytes: u64) {
-        let other = JobId::from_nzb_bytes(format!("other {}", self.promises.len()).as_bytes());
-        let promise = self.reservations.promise(other, &self.work.root, bytes);
-        self.promises.push(promise);
-    }
-
-    /// Has the engine promise this job `bytes` on its directory's filesystem.
-    pub(super) fn promise_to_this_job(&mut self, bytes: u64) {
-        let promise = self.reservations.promise(self.job, &self.work.root, bytes);
-        self.promises.push(promise);
     }
 
     /// A path under the rig's scratch directory, outside the job.
@@ -513,11 +497,7 @@ impl Rig {
             dictionary_cap: self.dictionary_cap,
             total_segments: 100,
             direct: Vec::new(),
-            space: Share::new(
-                Arc::clone(&self.reservations),
-                self.job,
-                Arc::clone(&self.written),
-            ),
+            written: self.written.clone(),
         }
     }
 

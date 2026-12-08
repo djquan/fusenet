@@ -74,5 +74,5 @@ Jobs pass two gates. The download gate (`src/gate.rs`) lets one job download at 
 - A decoded article larger than 16 MiB is refused (`MAX_ARTICLE` in `src/buffers.rs`), and its memory does not grow with its size: it passes through the connection's one chunk.
 - A job is refused before it starts when the disk that holds the work directory lacks the room it needs beside what the engine's other jobs still have to write.
 - RAR dictionaries are capped (`Config::dictionary_cap`), so an archive cannot make the engine allocate what it likes.
-- Unpacking after the download writes no more than each entry declares, and refuses, before it writes a byte, archives whose declared sizes do not fit the free space of the disk beside what the engine's other jobs still have to write (`src/postprocess/extract.rs`).
+- Unpacking after the download writes no more than each entry declares, and refuses, before it writes a byte, archives whose declared sizes are more than the disk has free (`src/postprocess/extract.rs`). The room promised to the job downloading beside it is not set against it: that job holds on its own full disk.
 - The journal is written but not synced to the disk. A power loss can lose more of it than a `kill -9`, and the rerun then fetches what it cannot find.
