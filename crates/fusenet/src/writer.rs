@@ -8,7 +8,9 @@
 //! touch bytes that are another article's: bytes no one has verified yet are no reason to
 //! destroy ones that were. So a piece goes to disk only where no committed article, nor any
 //! other article still arriving, has put bytes. From the first piece that would land on such
-//! bytes, the article's pieces are held here and written when it commits, and then only where
+//! bytes, the article's pieces are held in a file of their own beside the partial file, not in
+//! memory, which would otherwise take an article's size for every connection that brings one.
+//! They are written when it commits, and then only where
 //! no article has committed: bytes an article committed are its own until the scheduler, which
 //! knows which of two articles that claim them the file's other articles side with, disowns it
 //! ([`WriterCommand::Disown`]). An article that commits over another's bytes is reported
@@ -50,6 +52,12 @@ static ZEROS: [u8; 64 * 1024] = [0; 64 * 1024];
 /// Where a file lives while articles are still arriving: a name no article can choose.
 pub(crate) fn partial_path(partial_dir: &Path, file: FileIndex) -> PathBuf {
     partial_dir.join(format!("file-{file}"))
+}
+
+/// Where an article's held pieces wait for it to commit. A run that ends leaves none the next
+/// keeps: only the partial files the journal accounts for stay in `partial/`.
+fn held_path(partial_dir: &Path, segment: SegRef) -> PathBuf {
+    partial_dir.join(format!("held-{}-{}", segment.file, segment.segment))
 }
 
 /// Starts a writer on a blocking thread. It runs until every sender of `commands` is dropped,
@@ -120,18 +128,64 @@ struct Open {
 struct Arriving {
     /// The bytes it put on disk, from its first: bytes that were no other article's.
     wrote: Option<(u64, u64)>,
-    /// Its pieces from the first that would have landed on another article's bytes, in order,
-    /// with where each goes. They are written when it commits.
-    held: Vec<(u64, Vec<u8>)>,
+    /// Its pieces from the first that would have landed on another article's bytes. They are
+    /// written when it commits.
+    held: Option<Held>,
     /// Another article's commit wrote over bytes it put on disk, so it cannot land whole.
     written_over: bool,
+}
+
+/// An article's held pieces, one after another in a file that is removed with this.
+struct Held {
+    path: PathBuf,
+    file: File,
+    /// Where each piece goes in the article's file, and how long it is, in the order they are
+    /// in `file`.
+    pieces: Vec<(u64, u64)>,
+    len: u64,
+}
+
+impl Held {
+    fn create(path: PathBuf) -> io::Result<Self> {
+        let file = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .create(true)
+            .truncate(true)
+            .open(&path)?;
+        Ok(Self {
+            path,
+            file,
+            pieces: Vec::new(),
+            len: 0,
+        })
+    }
+
+    fn push(&mut self, offset: u64, bytes: &[u8]) -> io::Result<()> {
+        write_all_at(&self.file, bytes, self.len)?;
+        self.pieces.push((offset, bytes.len() as u64));
+        self.len = self.len.saturating_add(bytes.len() as u64);
+        Ok(())
+    }
+}
+
+impl Drop for Held {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_file(&self.path);
+    }
 }
 
 impl Open {
     /// Every byte the download writes to the file passes here, a piece of an article at a time
     /// and in the order its connection decoded them. They are the file's only once the
     /// article commits ([`Open::commit`]), and an aborted article's never are.
-    fn put_piece(&mut self, segment: SegRef, offset: u64, bytes: &[u8]) -> io::Result<()> {
+    fn put_piece(
+        &mut self,
+        segment: SegRef,
+        offset: u64,
+        bytes: &[u8],
+        partial_dir: &Path,
+    ) -> io::Result<()> {
         if bytes.is_empty() {
             return Ok(());
         }
@@ -144,9 +198,14 @@ impl Open {
                         .is_some_and(|(low, high)| low < end && offset < high)
             });
         let arriving = self.arriving.entry(segment).or_default();
-        if taken || !arriving.held.is_empty() {
-            arriving.held.push((offset, bytes.to_vec()));
-            return Ok(());
+        if taken || arriving.held.is_some() {
+            let held = match &mut arriving.held {
+                Some(held) => held,
+                None => arriving
+                    .held
+                    .insert(Held::create(held_path(partial_dir, segment))?),
+            };
+            return held.push(offset, bytes);
         }
         write_all_at(&self.file, bytes, offset)?;
         arriving.wrote = Some(match arriving.wrote {
@@ -169,22 +228,9 @@ impl Open {
         let held = self
             .arriving
             .get_mut(&segment)
-            .map(|arriving| std::mem::take(&mut arriving.held))
-            .unwrap_or_default();
-        for (offset, bytes) in held {
-            let end = offset.saturating_add(bytes.len() as u64);
-            for (low, high) in self.committed.gaps(offset, end) {
-                self.write_over(segment, low, high);
-                let from = usize::try_from(low - offset).unwrap_or(usize::MAX);
-                let to = usize::try_from(high - offset).unwrap_or(usize::MAX);
-                write_all_at(&self.file, bytes.get(from..to).unwrap_or_default(), low)?;
-                if let Some(arriving) = self.arriving.get_mut(&segment) {
-                    arriving.wrote = Some(match arriving.wrote {
-                        Some((first, last)) => (first.min(low), last.max(high)),
-                        None => (low, high),
-                    });
-                }
-            }
+            .and_then(|arriving| arriving.held.take());
+        if let Some(held) = held {
+            self.place_held(segment, &held)?;
         }
         let written_over = self
             .arriving
@@ -201,6 +247,35 @@ impl Open {
         }
         self.wrote(start, end.saturating_sub(start), hasher);
         Ok(landed)
+    }
+
+    /// Writes what `segment` held where no committed article's bytes are, over any bytes of
+    /// articles still arriving.
+    fn place_held(&mut self, segment: SegRef, held: &Held) -> io::Result<()> {
+        let mut buffer = Vec::new();
+        let mut from = 0u64;
+        for &(offset, len) in &held.pieces {
+            for (low, high) in self.committed.gaps(offset, offset.saturating_add(len)) {
+                self.write_over(segment, low, high);
+                let mut at = low;
+                while at < high {
+                    let step = usize::try_from(high - at)
+                        .map_or(ZEROS.len(), |left| left.min(ZEROS.len()));
+                    buffer.resize(step, 0);
+                    read_exact_at(&held.file, &mut buffer, from + (at - offset))?;
+                    write_all_at(&self.file, &buffer, at)?;
+                    at += step as u64;
+                }
+                if let Some(arriving) = self.arriving.get_mut(&segment) {
+                    arriving.wrote = Some(match arriving.wrote {
+                        Some((first, last)) => (first.min(low), last.max(high)),
+                        None => (low, high),
+                    });
+                }
+            }
+            from += len;
+        }
+        Ok(())
     }
 
     /// `segment`'s commit is about to write `low..high`: the articles still arriving that put
@@ -374,11 +449,11 @@ impl Writer {
     /// Writes a piece, and reports the article if the piece commits it.
     fn write(&mut self, job: WriteJob) -> Option<WriteReport> {
         let segment = job.segment;
-        if let Err(source) = self.put(&job) {
+        if !self.failed.contains_key(&segment)
+            && let Err(source) = self.put(&job)
+        {
             let path = partial_path(&self.partial_dir, segment.file);
-            self.failed
-                .entry(segment)
-                .or_insert(WriteFailure { path, source });
+            self.failed.insert(segment, WriteFailure { path, source });
         }
         let start = job.commits_from?;
         let end = job.offset.saturating_add(job.len as u64);
@@ -427,7 +502,7 @@ impl Writer {
             job.file_size,
             &path,
         )?;
-        open.put_piece(job.segment, job.offset, bytes)
+        open.put_piece(job.segment, job.offset, bytes, &self.partial_dir)
     }
 
     fn finalize(&mut self, file: FileIndex, name: &str, size: u64) -> FinalizeReport {
@@ -560,6 +635,25 @@ fn open_file<'a>(
 #[cfg(unix)]
 fn write_all_at(file: &File, bytes: &[u8], offset: u64) -> io::Result<()> {
     std::os::unix::fs::FileExt::write_all_at(file, bytes, offset)
+}
+
+#[cfg(unix)]
+fn read_exact_at(file: &File, bytes: &mut [u8], offset: u64) -> io::Result<()> {
+    std::os::unix::fs::FileExt::read_exact_at(file, bytes, offset)
+}
+
+#[cfg(windows)]
+fn read_exact_at(file: &File, mut bytes: &mut [u8], mut offset: u64) -> io::Result<()> {
+    use std::os::windows::fs::FileExt;
+    while !bytes.is_empty() {
+        let read = file.seek_read(bytes, offset)?;
+        if read == 0 {
+            return Err(io::ErrorKind::UnexpectedEof.into());
+        }
+        bytes = &mut bytes[read..];
+        offset += read as u64;
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -1286,14 +1380,15 @@ mod tests {
         }
     }
 
-    /// Bytes of article data that the arriving articles of the writer's files keep in memory.
+    /// Bytes that the arriving articles of the writer's files keep in memory for what they
+    /// hold.
     fn held_in_memory(writer: &Writer) -> usize {
         writer
             .open
             .values()
             .flat_map(|open| open.arriving.values())
             .flat_map(|arriving| &arriving.held)
-            .map(|(_, bytes)| bytes.len())
+            .map(|held| std::mem::size_of_val(held.pieces.as_slice()))
             .sum()
     }
 
