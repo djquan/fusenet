@@ -117,7 +117,7 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
             )
         }
     };
-    let form = form_view(settings, typed);
+    let form = form_view(settings, typed, matches!(outcome, Outcome::Blank));
     let grab_into = grab_into(settings);
     reply::html(
         StatusCode::OK,
@@ -135,10 +135,12 @@ fn choice(value: &str, label: &str, selected: bool) -> Choice {
         value: value.to_owned(),
         label: label.to_owned(),
         selected,
+        hidden: false,
+        types: String::new(),
     }
 }
 
-fn form_view(settings: &Settings, typed: Typed) -> FormView {
+fn form_view(settings: &Settings, typed: Typed, autofocus: bool) -> FormView {
     let kind = typed.kind.unwrap_or(Kind::Any);
     let mut categories = vec![choice("", "Any category", typed.category.is_empty())];
     categories.extend(
@@ -147,11 +149,12 @@ fn form_view(settings: &Settings, typed: Typed) -> FormView {
             .iter()
             .filter(|category| !category.newznab.is_empty())
             .map(|category| {
-                choice(
-                    &category.name,
-                    &category.name,
-                    category.name == typed.category,
-                )
+                let selected = category.name == typed.category;
+                Choice {
+                    hidden: !selected && !kind.covers(category),
+                    types: Kind::named_for(category),
+                    ..choice(&category.name, &category.name, selected)
+                }
             }),
     );
     let mut indexers = vec![choice("", "Every indexer", typed.indexer.is_empty())];
@@ -163,11 +166,7 @@ fn form_view(settings: &Settings, typed: Typed) -> FormView {
             format!("{} (off)", indexer.name)
         };
         let selected = id == typed.indexer;
-        Choice {
-            value: id,
-            label,
-            selected,
-        }
+        choice(&id, &label, selected)
     }));
     let (sort, order) = if typed.order.is_default() {
         (String::new(), String::new())
@@ -189,6 +188,13 @@ fn form_view(settings: &Settings, typed: Typed) -> FormView {
             .collect(),
         categories,
         indexers,
+        tv: kind == Kind::Tv,
+        autofocus,
+        asks: settings
+            .indexers
+            .iter()
+            .filter(|indexer| indexer.enabled)
+            .count(),
     }
 }
 

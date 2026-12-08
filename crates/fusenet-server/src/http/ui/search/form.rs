@@ -2,7 +2,7 @@
 //! episode of a TV search, the category filter, the indexer, the table's order, and the page. Pure, so that every
 //! way a person (or a link someone made up) can get it wrong has a test.
 
-use fusenet_config::Settings;
+use fusenet_config::{Category, Settings};
 use fusenet_newznab::{Episode, Function, Request, Season};
 
 use super::order::Order;
@@ -66,6 +66,28 @@ impl Kind {
             Self::Movie => Some(2000),
             Self::Music => Some(3000),
         }
+    }
+
+    /// Whether a category is one a search of this kind may be limited to: any category for
+    /// Anything, else one whose Newznab numbers include one in the kind's thousand (5040 is TV).
+    pub fn covers(self, category: &Category) -> bool {
+        match self.standard() {
+            None => true,
+            Some(standard) => category
+                .newznab
+                .iter()
+                .any(|number| number - number % 1000 == standard),
+        }
+    }
+
+    /// The kinds a category belongs to, as the form's script wants them: `tv movie`.
+    pub fn named_for(category: &Category) -> String {
+        [Self::Tv, Self::Movie, Self::Music]
+            .into_iter()
+            .filter(|kind| kind.covers(category))
+            .map(Self::value)
+            .collect::<Vec<_>>()
+            .join(" ")
     }
 
     const fn function(self) -> Function {
@@ -181,8 +203,9 @@ pub fn read(params: &Params, settings: &Settings) -> Visit {
     }
     let get = |name: &str| params.get(name).map_or("", str::trim);
     let order = Order::read(get("sort"), get("order"));
+    let tv = !get("season").is_empty() || !get("ep").is_empty();
     let typed = Typed {
-        kind: Kind::parse(get("type")),
+        kind: Kind::parse(get("type")).map(|kind| if tv { Kind::Tv } else { kind }),
         text: get("q").to_owned(),
         season: get("season").to_owned(),
         episode: get("ep").to_owned(),
@@ -208,22 +231,25 @@ fn check(
     } else {
         Kind::parse(kind).ok_or("The type must be anything, TV, movie or music.")?
     };
+    let kind = if typed.season.is_empty() && typed.episode.is_empty() {
+        kind
+    } else {
+        Kind::Tv
+    };
     if typed.text.chars().count() > TEXT_MAX || typed.text.chars().any(char::is_control) {
         return Err(format!(
             "The search text is at most {TEXT_MAX} characters, with no control characters."
         ));
     }
-    if kind == Kind::Tv {
-        if !typed.season.is_empty() && Season::parse(&typed.season).is_none() {
-            return Err("Season is a number, like 1, or a year for a daily show.".to_owned());
+    if !typed.season.is_empty() && Season::parse(&typed.season).is_none() {
+        return Err("Season is a number, like 1, or a year for a daily show.".to_owned());
+    }
+    if !typed.episode.is_empty() {
+        if typed.season.is_empty() {
+            return Err("Episode needs a season: fill in the season too.".to_owned());
         }
-        if !typed.episode.is_empty() {
-            if typed.season.is_empty() {
-                return Err("Episode needs a season: fill in the season too.".to_owned());
-            }
-            if Episode::parse(&typed.episode).is_none() {
-                return Err("Episode is a number, like 3, or a date as month/day.".to_owned());
-            }
+        if Episode::parse(&typed.episode).is_none() {
+            return Err("Episode is a number, like 3, or a date as month/day.".to_owned());
         }
     }
     if !typed.category.is_empty()
@@ -345,6 +371,20 @@ mod tests {
                 "{query}"
             );
         }
+    }
+
+    #[test]
+    fn a_category_belongs_to_the_types_whose_standard_category_holds_one_of_its_numbers() {
+        let settings = settings();
+        let tv = &settings.categories[0];
+        let misc = &settings.categories[1];
+        assert!(Kind::Any.covers(tv) && Kind::Any.covers(misc));
+        assert!(Kind::Tv.covers(tv));
+        assert!(!Kind::Movie.covers(tv) && !Kind::Music.covers(tv));
+        assert!(
+            !Kind::Tv.covers(misc),
+            "a category with no numbers is no type's"
+        );
     }
 
     #[test]

@@ -423,7 +423,14 @@ async fn a_search_says_it_is_searching_and_the_button_is_off_while_the_slowest_i
     browser
         .eval("document.getElementById('search-q').value = 'Alpha'; true")
         .await;
-    browser.click("#search-form button[type=submit]").await;
+    // Posted to an iframe, so that the page stays for the test to look at while it waits.
+    browser
+        .eval(
+            "(() => { document.querySelector('main').insertAdjacentHTML('beforeend', '<iframe name=\"sink\" hidden></iframe>'); \
+             document.getElementById('search-form').target = 'sink'; \
+             document.querySelector('#search-form button[type=submit]').click(); return true; })()",
+        )
+        .await;
     browser
         .wait_for(
             "document.getElementById('search-status')?.textContent.trim() === 'Searching 4 indexers…'",
@@ -444,7 +451,7 @@ async fn a_search_says_it_is_searching_and_the_button_is_off_while_the_slowest_i
     );
     browser
         .wait_for(
-            "document.querySelectorAll('#results tr.release').length > 0",
+            "document.querySelector('iframe[name=sink]').contentDocument?.querySelectorAll('tr.release').length > 0",
             30,
         )
         .await;

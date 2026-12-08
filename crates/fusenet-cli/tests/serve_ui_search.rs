@@ -776,7 +776,7 @@ fn tag_with<'a>(html: &'a str, needle: &str) -> &'a str {
     let at = html
         .find(needle)
         .unwrap_or_else(|| panic!("no element with {needle}"));
-    let start = html[..at].rfind('<').unwrap();
+    let start = html[..=at].rfind('<').unwrap();
     let rest = &html[start..];
     &rest[..rest.find('>').unwrap()]
 }
@@ -800,7 +800,11 @@ async fn the_box_has_the_focus_before_a_search_and_the_button_says_what_it_is_do
     );
     for html in [&blank, &searched] {
         assert!(
-            tag_with(html, "type=\"submit\"").contains("data-busy=\"Searching…\""),
+            tag_with(
+                &html[html.find("id=\"search-form\"").unwrap()..],
+                "type=\"submit\""
+            )
+            .contains("data-busy=\"Searching…\""),
             "the button says Searching… while the page waits for the indexers"
         );
         assert!(

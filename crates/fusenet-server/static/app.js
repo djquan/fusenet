@@ -385,6 +385,39 @@
     if (event.target.id === 'indexers-panel') document.querySelector('#indexer-new > summary')?.focus();
   });
 
+  // The Search form. The type picks what the form offers: Season and Episode are for a TV search,
+  // and the categories are those of the type. A search that waits for its indexers says so.
+  const searchForm = document.getElementById('search-form');
+  if (searchForm) {
+    const type = document.getElementById('search-type');
+    const category = document.getElementById('search-cat');
+    const indexer = document.getElementById('search-indexer');
+    const status = document.getElementById('search-status');
+    const followType = (changed) => {
+      const kind = type.value;
+      const kept = changed ? null : category.selectedOptions[0];
+      for (const field of searchForm.querySelectorAll('[data-tv-only]')) {
+        field.hidden = kind !== 'tv';
+        for (const input of field.querySelectorAll('input')) input.disabled = kind !== 'tv';
+      }
+      for (const option of category.options) {
+        const fits = kind === 'search' || option.value === '' || option === kept || option.dataset.types.split(' ').includes(kind);
+        option.hidden = !fits;
+        option.disabled = !fits;
+      }
+      if (category.selectedOptions[0]?.disabled) category.value = '';
+    };
+    type.addEventListener('change', () => followType(true));
+    followType(false);
+    searchForm.addEventListener('submit', () => {
+      const one = indexer.value ? indexer.selectedOptions[0].textContent.replace(/ \([^)]*\)$/, '') : '';
+      const count = Number(searchForm.dataset.indexers);
+      status.textContent = `Searching ${one || `${count} ${count === 1 ? 'indexer' : 'indexers'}`}…`;
+      status.hidden = false;
+      document.getElementById('search-results')?.setAttribute('aria-busy', 'true');
+    });
+  }
+
   // The numbers of the live stream: a message a second at most, naming only what moved.
   const write = (root, field, text) => {
     const element = root.querySelector(`[data-f="${field}"]`);

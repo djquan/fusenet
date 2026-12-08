@@ -652,6 +652,19 @@ textarea:focus-visible {
   flex-basis: 5.5rem;
 }
 
+.search-options [hidden] {
+  display: none;
+}
+
+.search-status {
+  margin: 0.75rem 0 0;
+  color: var(--ink-soft);
+}
+
+#search-results[aria-busy="true"] {
+  opacity: 0.45;
+}
+
 .grab-into {
   display: flex;
   flex-wrap: wrap;

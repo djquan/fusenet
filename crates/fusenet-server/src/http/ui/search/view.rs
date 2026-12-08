@@ -117,6 +117,10 @@ pub struct Choice {
     pub value: String,
     pub label: String,
     pub selected: bool,
+    /// Left out of the list: a category that is not of the type picked.
+    pub hidden: bool,
+    /// The kinds a category belongs to (`tv movie`), for the script that follows the type.
+    pub types: String,
 }
 
 /// What a note above the results says of one indexer.
@@ -182,6 +186,12 @@ pub struct FormView {
     pub kinds: Vec<Choice>,
     pub categories: Vec<Choice>,
     pub indexers: Vec<Choice>,
+    /// Whether Season and Episode are shown: only for a TV search.
+    pub tv: bool,
+    /// Whether the cursor starts in the box: there is no search yet.
+    pub autofocus: bool,
+    /// How many indexers a search asks, for the line it shows while it waits.
+    pub asks: usize,
 }
 
 #[derive(Template)]
@@ -275,9 +285,14 @@ mod tests {
                 value: HOSTILE.to_owned(),
                 label: HOSTILE.to_owned(),
                 selected: true,
+                hidden: false,
+                types: String::new(),
             }],
             categories: Vec::new(),
             indexers: Vec::new(),
+            tv: true,
+            autofocus: false,
+            asks: 2,
         };
         crate::http::pages::render(&Page {
             chrome: &chrome(),
