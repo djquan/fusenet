@@ -236,6 +236,7 @@ async fn every_post_of_every_page_is_refused_without_the_visitors_token_or_from_
         "/settings/reload",
         "/system/warnings/clear",
         "/system/reload",
+        "/system/restart",
     ];
     let before = config(&stack);
     let origin = format!("http://{}", stack.serve.addr);
@@ -1622,7 +1623,31 @@ async fn the_folder_for_jobs_in_progress_waits_for_a_restart_and_is_refused_whil
             .bool()
     );
     let html = page(&stack, &visit, "/settings/downloads?saved=1").await;
-    assert!(html.contains("only after a restart"), "{html}");
+    assert!(
+        html.contains("Saved. It takes effect when fusenet restarts."),
+        "{html}"
+    );
+    assert!(
+        !html.contains("fusenet is using it now"),
+        "the two notes do not contradict each other: {html}"
+    );
+    assert!(
+        html.contains(&format!(
+            "The folder for downloads in progress changes to {other} after a restart."
+        )),
+        "the cause is named: {html}"
+    );
+    assert!(!html.contains("only after a restart"), "{html}");
+    let restart = html
+        .split("action=\"/system/restart\"")
+        .nth(1)
+        .expect("a Restart now form");
+    let form = restart.split("</form>").next().unwrap();
+    assert!(form.contains(">Restart now</button>"), "{form}");
+    assert!(
+        form.contains("data-confirm=\"Restart fusenet? Docker or systemd starts it again; if you started it by hand, start it again yourself.\""),
+        "{form}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

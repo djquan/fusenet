@@ -173,9 +173,16 @@ async fn what_needs_attention_is_listed_with_where_to_fix_it() {
     std::fs::write(&stack.serve.config, moved).unwrap();
     stack.serve.reload().await;
     let html = system(&stack, &visit).await;
+    let health = section(&html, "health");
     assert!(
-        section(&html, "health").contains("needs a restart"),
-        "{html}"
+        health.contains(
+            "The folder for downloads in progress changes to ~/dl/elsewhere after a restart."
+        ),
+        "{health}"
+    );
+    assert!(
+        health.contains("action=\"/system/restart\"") && health.contains(">Restart now</button>"),
+        "System has the button too: {health}"
     );
 }
 
@@ -518,5 +525,29 @@ async fn times_and_counts_are_in_words_a_person_reads() {
     assert!(
         status.contains(&format!("process {}", stack.serve.pid())),
         "{status}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_now_answers_a_page_that_waits_and_ends_the_process_with_the_code_a_supervisor_restarts_on()
+ {
+    let mut stack = stack("system-restart", false, "").await;
+    let visit = Visit::another(&stack, "/system/status").await;
+    let html = system(&stack, &visit).await;
+    assert!(
+        section(&html, "status").contains("action=\"/system/restart\""),
+        "System has Restart on its own: {}",
+        section(&html, "status")
+    );
+    let answer = post(&stack, &visit, "/system/restart").await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let page = answer.text();
+    assert!(page.contains("id=\"restarting\""), "{page}");
+    assert!(page.contains("Restarting"), "{page}");
+    let status = stack.serve.exit_status().await;
+    assert_eq!(
+        status.code(),
+        Some(75),
+        "the code `restart: on-failure` and systemd restart on"
     );
 }

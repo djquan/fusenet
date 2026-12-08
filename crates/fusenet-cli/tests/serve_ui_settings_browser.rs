@@ -696,3 +696,47 @@ async fn the_forms_that_add_an_indexer_wait_for_their_button_and_a_refusal_keeps
         .assert_clean_but("the add forms", &["status of 422", "Error Code 422"])
         .await;
 }
+
+#[tokio::test]
+async fn restart_now_asks_first_and_then_shows_a_page_that_waits_while_fusenet_exits_for_its_supervisor()
+ {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let mut stack = stack("settings-browser-restart", false, "").await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/system/status")).await;
+
+    browser
+        .click("#status form[action$='/system/restart'] button")
+        .await;
+    assert_eq!(
+        browser.question().await,
+        "Restart fusenet? Docker or systemd starts it again; if you started it by hand, start it again yourself."
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('confirm-yes').textContent")
+            .await,
+        "Restart now"
+    );
+    browser.decline().await;
+    assert_eq!(
+        stack.serve.get("/ping").await.status,
+        200,
+        "No keeps it running"
+    );
+    assert_eq!(browser.eval("location.pathname").await, "/system/status");
+
+    browser
+        .click("#status form[action$='/system/restart'] button")
+        .await;
+    browser.confirm().await;
+    browser
+        .wait_for("document.getElementById('restarting') !== null", 15)
+        .await;
+    assert_eq!(stack.serve.exit_status().await.code(), Some(75));
+    browser.assert_clean("after Restart now").await;
+}
