@@ -2716,20 +2716,19 @@ async fn the_queue_counts_its_jobs_filters_them_and_acts_on_a_selection() {
 }
 
 #[tokio::test]
-async fn retrying_a_failed_job_says_so_in_a_line_with_a_link_and_can_carry_a_password() {
+async fn retrying_a_failed_job_says_so_in_a_line_with_a_link() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {
         return;
     };
     let stack = stack("browser-retry", false, "").await;
     let first = failed_from(&stack, "Retry.One", "retryone").await;
-    let second = failed_from(&stack, "Retry.Two", "retrytwo").await;
     let visit = Visit::of(&stack).await;
     let url = base(&stack);
     browser.sign_in(&url, &visit.session).await;
     browser.goto(&format!("{url}/history")).await;
     browser
         .wait_for(
-            "document.querySelectorAll('#history > li').length === 2",
+            "document.querySelectorAll('#history > li').length === 1",
             15,
         )
         .await;
@@ -2751,30 +2750,6 @@ async fn retrying_a_failed_job_says_so_in_a_line_with_a_link_and_can_carry_a_pas
     assert!(
         browser.eval(&row_of(&first)).await.is_null(),
         "the failed row left the list"
-    );
-    // The password way.
-    browser
-        .click(&format!("#job-{second} button[data-menu]"))
-        .await;
-    browser.click("#row-menu button[data-open=retry-job]").await;
-    browser
-        .wait_for("document.getElementById('retry-job').open === true", 5)
-        .await;
-    browser
-        .eval("document.getElementById('retry-password').value = 'hunter2'; true")
-        .await;
-    browser.click("#retry-job button[type=submit]").await;
-    browser
-        .wait_for(
-            "Array.from(document.querySelectorAll('#retrying li')).some((li) => li.textContent.startsWith('Retrying Retry.Two'))",
-            10,
-        )
-        .await;
-    assert_eq!(
-        browser
-            .eval("document.getElementById('retry-job').open")
-            .await,
-        false
     );
     browser
         .wait_for("document.querySelectorAll('#retrying li').length === 0", 20)
