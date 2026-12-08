@@ -6,7 +6,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axum::body::Body;
-use axum::http::{HeaderValue, Method, Response, StatusCode, header};
+use axum::http::{HeaderMap, HeaderValue, Method, Response, StatusCode, header};
 use fusenet_config::AuthMode;
 
 use super::auth::host::host_name;
@@ -218,17 +218,8 @@ impl Ctx {
         }
     }
 
-    /// The ways in that need no lookup: the user a trusted proxy named, and the address.
     fn early_entry(&self) -> Option<Entry> {
-        let web = &self.snap.settings.web;
-        if web.auth == AuthMode::External
-            && self.peer_is_trusted()
-            && let Some(name) = &web.auth_header
-            && let Some(user) = self.header(name).map(str::trim).filter(|u| !u.is_empty())
-        {
-            return Some(Entry::External(user.to_owned()));
-        }
-        (self.snap.password_set() && self.bypass_eligible()).then_some(Entry::Bypass)
+        early_entry(&self.snap, &self.client, &self.request.head.headers)
     }
 
     /// The hash of the session token in the request's cookies, if one is shaped like a token.
@@ -441,6 +432,30 @@ pub fn field<'a>(form: &'a [(String, String)], name: &str) -> &'a str {
     form.iter()
         .find(|(key, _)| key == name)
         .map_or("", |(_, value)| value.as_str())
+}
+
+/// The ways in that need no lookup, as `snap` judges a request from `client` with `headers`: the
+/// user a trusted proxy named, and the address. An event stream let in this way is judged again
+/// against each new snapshot.
+pub(crate) fn early_entry(snap: &Snapshot, client: &Client, headers: &HeaderMap) -> Option<Entry> {
+    let web = &snap.settings.web;
+    let trusted = web
+        .trusted_proxies
+        .iter()
+        .any(|range| range.contains(client.peer));
+    if web.auth == AuthMode::External
+        && trusted
+        && let Some(name) = &web.auth_header
+        && let Some(user) = headers
+            .get(name.as_str())
+            .and_then(|value| value.to_str().ok())
+            .map(str::trim)
+            .filter(|user| !user.is_empty())
+    {
+        return Some(Entry::External(user.to_owned()));
+    }
+    let bypass = web.auth == AuthMode::LocalBypass && client.is_local(&web.local_networks);
+    (snap.password_set() && bypass).then_some(Entry::Bypass)
 }
 
 /// Whether the session with this token hash is good. A session past its limits, or made under
