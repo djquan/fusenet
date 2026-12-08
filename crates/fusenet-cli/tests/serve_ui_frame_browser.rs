@@ -846,7 +846,9 @@ fn focused(selector: &str) -> String {
 }
 
 /// Opens the row menu of the More button `more` from the keyboard, picks its last item (Delete…)
-/// and gives the question it asks.
+/// and gives the question it asks. `window.__closed` turns true once the dialog's `close` event
+/// has run the page's own listener, which gives the focus back: the event comes a task after
+/// the dialog shuts.
 async fn ask_to_delete(browser: &Browser, more: &str) -> String {
     browser
         .eval(&format!("{}.focus(); true", element(more)))
@@ -857,7 +859,11 @@ async fn ask_to_delete(browser: &Browser, more: &str) -> String {
         .await;
     browser.press("End").await;
     browser.press("Enter").await;
-    browser.question().await
+    let question = browser.question().await;
+    browser
+        .eval("window.__closed = false; document.getElementById('confirm').addEventListener('close', () => { window.__closed = true; }, { once: true }); true")
+        .await;
+    question
 }
 
 #[tokio::test]
@@ -885,12 +891,10 @@ async fn closing_the_dialog_gives_the_focus_back_to_what_asked_and_a_row_that_le
         );
         if how == "Escape" {
             browser.press("Escape").await;
-            browser
-                .wait_for("document.getElementById('confirm').open === false", 5)
-                .await;
         } else {
             browser.decline().await;
         }
+        browser.wait_for("window.__closed === true", 5).await;
         let back = focus(&browser).await;
         assert_eq!(
             (back.1.as_str(), back.3.as_str()),
