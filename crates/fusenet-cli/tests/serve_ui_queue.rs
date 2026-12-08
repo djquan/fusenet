@@ -218,7 +218,7 @@ async fn each_action_of_a_row_changes_the_job_and_answers_with_what_the_page_sho
         (200, 0),
         "deleting twice is the same as once"
     );
-    let with_files = post(format!("/queue/{c}/delete/files")).await;
+    let with_files = post(format!("/queue/{c}/delete")).await;
     assert_eq!((with_files.status, with_files.body.len()), (200, 0));
     assert_eq!(api_order(&stack).await, std::slice::from_ref(&a));
 }
@@ -239,6 +239,7 @@ async fn an_action_on_a_job_that_is_not_there_or_that_is_no_action_is_a_404_and_
         format!("/queue/{a}/priority"),
         format!("/queue/{a}/move/sideways"),
         format!("/queue/{a}/explode"),
+        format!("/queue/{a}/delete/files"),
         format!("/queue/{a}"),
         "/queue/pause/0".to_owned(),
         "/queue/pause/abc".to_owned(),
@@ -1021,4 +1022,91 @@ async fn log_out_everywhere_ends_the_streams_of_the_sessions_it_ended_and_not_a_
         .send(&Req::get("/native/v1/events").cookie(&watching.session))
         .await;
     assert_eq!(reconnect.status, 401, "and it cannot come back");
+}
+
+/// A stack whose news server holds the last article of each file, so that a job downloads most of
+/// its file and cannot finish: it leaves a work folder behind, which a delete may keep or take.
+async fn holding_stack(name: &str, files: usize) -> Stack {
+    let files: Vec<(&'static str, usize)> = ["a.bin", "b.bin", "c.bin"]
+        .into_iter()
+        .take(files)
+        .map(|file| (file, 300_000))
+        .collect();
+    let source = support::files_source(&files, 20_000);
+    let held: Vec<String> = (0..files.len())
+        .map(|file| support::last_article(&source, file))
+        .collect();
+    let stack = Stack::start(
+        name,
+        Make {
+            files,
+            part_size: 20_000,
+            faults: support::holding(
+                &Faults {
+                    slow_bytes_per_sec: Some(40_000),
+                    ..Faults::default()
+                },
+                held,
+            ),
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    stack
+}
+
+fn work_dirs(stack: &Stack) -> usize {
+    std::fs::read_dir(&stack.work).map_or(0, Iterator::count)
+}
+
+/// Adds file `file` of the news server as a job and waits until it has most of it, then pauses it.
+async fn begun_and_paused(stack: &Stack, name: &str, file: usize) -> String {
+    let id = stack.add_nzb(name, &stack.nzb_of(file), "").await;
+    stack
+        .until(&id, "begun", |list, slot| {
+            list == "queue"
+                && slot.get("status").str() == "Downloading"
+                && slot.get("mbleft").str().parse::<f64>().unwrap()
+                    < 0.9 * slot.get("mb").str().parse::<f64>().unwrap()
+        })
+        .await;
+    stack
+        .call(&format!("mode=queue&name=pause&value={id}"))
+        .await;
+    stack
+        .until(&id, "paused", |list, slot| {
+            list == "queue" && slot.get("status").str() == "Paused"
+        })
+        .await;
+    id
+}
+
+#[tokio::test]
+async fn deleting_a_job_from_the_queue_page_takes_what_it_downloaded_so_far() {
+    let stack = holding_stack("queue-delete-work", 2).await;
+    let visit = Visit::of(&stack).await;
+    let first = begun_and_paused(&stack, "Half.Done.One", 0).await;
+    assert_eq!(work_dirs(&stack), 1, "the job has a work folder");
+
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/queue/{first}/delete")))
+        .await;
+    assert_eq!((answer.status, answer.body.len()), (200, 0));
+    assert!(api_slot(&stack, &first).await.is_none());
+    assert_eq!(
+        work_dirs(&stack),
+        0,
+        "one Delete in the page: a hidden folder nobody lists is not left behind"
+    );
+
+    let second = begun_and_paused(&stack, "Half.Done.Two", 1).await;
+    assert_eq!(work_dirs(&stack), 1);
+    let gone = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/queue/{second}/delete/files")))
+        .await;
+    assert_eq!(gone.status, 404, "the page has one delete, and no other path");
+    assert_eq!(work_dirs(&stack), 1);
 }

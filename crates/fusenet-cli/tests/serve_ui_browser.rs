@@ -1970,3 +1970,126 @@ async fn an_indexer_that_answers_not_found_is_asked_once_by_the_open_indexers_pa
         .assert_clean("the Indexers page with an indexer that is not found")
         .await;
 }
+
+#[tokio::test]
+async fn a_delete_in_the_queue_and_in_history_asks_in_the_dialog_that_names_the_job() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("browser-delete-asks", false, "").await;
+    let done = finished_from(&stack, "Whole.One.S01E01", "whole.nzb").await;
+    let broken = failed_from(&stack, "Broken.One.S01E02", "brokenone").await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+
+    // History: a completed row's menu has "Remove from history" and "Delete with files", a
+    // failed row's has the first alone; each question names the job.
+    browser.goto(&format!("{url}/history")).await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#history > li').length === 2",
+            15,
+        )
+        .await;
+    let visible = |what: &str| {
+        format!(
+            "Array.from(document.querySelectorAll('#row-menu button[data-act]')).filter((b) => !b.hidden).map((b) => b.textContent.trim()).join('|') === {what:?}"
+        )
+    };
+    browser
+        .click(&format!("#job-{broken} button[data-menu]"))
+        .await;
+    browser
+        .wait_for(&visible("Archive|Remove from history"), 5)
+        .await;
+    browser
+        .click("#row-menu button[data-act='delete']:not([hidden])")
+        .await;
+    let question = browser.question().await;
+    assert_eq!(
+        question,
+        "Remove Broken.One.S01E02 from history? Its partial download is deleted."
+    );
+    browser.decline().await;
+    assert!(stack.find(&broken).await.is_some(), "No keeps the job");
+    browser
+        .click(&format!("#job-{done} button[data-menu]"))
+        .await;
+    browser
+        .wait_for(
+            &visible("Archive|Remove from history|Delete with files"),
+            5,
+        )
+        .await;
+    browser
+        .click("#row-menu button[data-act='delete/files']")
+        .await;
+    let question = browser.question().await;
+    assert!(
+        question.starts_with("Delete Whole.One.S01E01 and its folder ")
+            && question.contains(stack.folder("Whole.One.S01E01").to_str().unwrap()),
+        "{question}"
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('confirm-yes').textContent")
+            .await,
+        "Delete with files"
+    );
+    browser.confirm().await;
+    browser
+        .wait_for(&format!("{} === null", row_of(&done)), 10)
+        .await;
+    assert!(!stack.folder("Whole.One.S01E01").exists());
+    browser
+        .click(&format!("#job-{broken} button[data-menu]"))
+        .await;
+    browser
+        .click("#row-menu button[data-act='delete']:not([hidden])")
+        .await;
+    browser.confirm().await;
+    browser
+        .wait_for(&format!("{} === null", row_of(&broken)), 10)
+        .await;
+    assert!(stack.find(&broken).await.is_none());
+
+    // The queue: one Delete item, and it asks with the job's name. The queue is paused so that
+    // the job, whose articles the news server lacks, stays.
+    stack.call("mode=pause").await;
+    let alpha = stack.add_nzb("Alpha.S01E01", &nzb("alpha", None), "").await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for(&format!("{} !== null", row_of(&alpha)), 15)
+        .await;
+    browser
+        .click(&format!("#job-{alpha} button[data-menu]"))
+        .await;
+    assert_eq!(
+        browser
+            .eval("Array.from(document.querySelectorAll('#row-menu button[data-act]')).filter((b) => !b.hidden && b.dataset.act.startsWith('delete')).map((b) => b.textContent.trim()).join('|')")
+            .await,
+        "Delete…"
+    );
+    browser
+        .click("#row-menu button[data-act='delete']")
+        .await;
+    assert_eq!(
+        browser.question().await,
+        "Delete Alpha.S01E01? What it downloaded so far is deleted too."
+    );
+    browser.decline().await;
+    assert!(stack.find(&alpha).await.is_some(), "No keeps the job");
+    browser
+        .click(&format!("#job-{alpha} button[data-menu]"))
+        .await;
+    browser
+        .click("#row-menu button[data-act='delete']")
+        .await;
+    browser.confirm().await;
+    browser
+        .wait_for(&format!("{} === null", row_of(&alpha)), 10)
+        .await;
+    assert!(stack.find(&alpha).await.is_none());
+    browser.assert_clean("the deletes of Queue and History").await;
+}

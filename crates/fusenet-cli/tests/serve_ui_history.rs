@@ -507,6 +507,44 @@ async fn each_button_does_what_the_same_change_through_the_api_does() {
 }
 
 #[tokio::test]
+async fn removing_a_failed_job_from_history_takes_its_work_folder_and_a_completed_ones_folder_stays() {
+    let stack = history_stack("history-remove-leftovers").await;
+    let visit = Visit::of(&stack).await;
+
+    let failed = failed_in(&stack, "Never.Arrived", "never", "tv").await;
+    let work = std::path::PathBuf::from(
+        api_slots(&stack, &format!("nzo_ids={failed}")).await[0]
+            .get("storage")
+            .str(),
+    );
+    assert!(work.starts_with(&stack.work) && work.is_dir(), "{work:?}");
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{failed}/delete")))
+        .await;
+    assert_eq!((answer.status, answer.text().as_str()), (200, ""));
+    assert_eq!(where_is(&stack, &failed).await, None);
+    assert!(
+        !work.exists(),
+        "what a failed job left in the work folder is nobody's: no page lists it, so it goes"
+    );
+
+    let done = completed_in(&stack, "Arrived.Whole", "tv").await;
+    let folder = std::path::PathBuf::from(
+        api_slots(&stack, &format!("nzo_ids={done}")).await[0]
+            .get("storage")
+            .str(),
+    );
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{done}/delete")))
+        .await;
+    assert_eq!((answer.status, answer.text().as_str()), (200, ""));
+    assert_eq!(where_is(&stack, &done).await, None);
+    assert!(folder.is_dir(), "a completed job's folder is the user's");
+}
+
+#[tokio::test]
 async fn retry_makes_the_failed_job_a_new_one_and_refuses_what_is_not_a_failure() {
     let stack = history_stack("history-retry").await;
     let visit = Visit::of(&stack).await;
