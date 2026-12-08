@@ -747,7 +747,7 @@ async fn the_row_menu_is_used_from_the_keyboard_and_gives_the_focus_back() {
     }
     assert_eq!(seen, ["priority/1", "priority/0", "priority/-1"]);
     browser.press("End").await;
-    assert_eq!(focus(&browser).await.1, "delete/files");
+    assert_eq!(focus(&browser).await.1, "delete");
     browser.press("ArrowDown").await;
     assert_eq!(
         focus(&browser).await.1,
@@ -757,7 +757,7 @@ async fn the_row_menu_is_used_from_the_keyboard_and_gives_the_focus_back() {
     browser.press("ArrowUp").await;
     assert_eq!(
         focus(&browser).await.1,
-        "delete/files",
+        "delete",
         "before the first is the last"
     );
     browser.press("Home").await;
