@@ -27,6 +27,8 @@ pub enum Page {
     Settings(Which),
     /// The System page.
     System,
+    /// A path that is no page and sends the visitor to one: a section's own address.
+    Redirect(&'static str),
     /// A page that another lane builds: its section, its name and what it is for.
     Stub(Stub),
     /// A path of row 15 that is no page.
@@ -103,6 +105,8 @@ pub fn of(path: &str) -> Page {
         "/history" => Page::History,
         "/search" => Page::Search,
         "/indexers" => Page::Indexers,
+        "/settings" => Page::Redirect("/settings/servers"),
+        "/system" => Page::Redirect("/system/status"),
         other => match other
             .split_once('/')
             .and_then(|(_, rest)| rest.split_once('/'))
@@ -115,6 +119,26 @@ pub fn of(path: &str) -> Page {
             _ => Page::NotFound,
         },
     }
+}
+
+/// Whether `path` is somewhere a signed-in visitor can be sent to: a page, or an address that goes
+/// to one. A fragment of a page (a search row's state) and an address that is nothing are not.
+pub fn is_a_place(path: &str) -> bool {
+    !matches!(of(path), Page::NotFound | Page::SearchState(_))
+}
+
+/// Whether `path` is under one of the sections the navigation lists, or is the home page. A
+/// visitor who is not signed in is sent to the login from these, and told nothing about the rest.
+pub fn is_in_a_section(path: &str) -> bool {
+    let first = |path: &str| {
+        path.trim_start_matches('/')
+            .split('/')
+            .next()
+            .unwrap_or("")
+            .to_owned()
+    };
+    let wanted = first(path);
+    wanted.is_empty() || Nav::ALL.iter().any(|nav| first(nav.path()) == wanted)
 }
 
 /// The row of sub-pages above a stub of Settings or System, so the way on is not the rail alone.
@@ -178,6 +202,59 @@ mod tests {
             "",
         ] {
             assert_eq!(of(path), Page::NotFound, "{path}");
+        }
+    }
+
+    #[test]
+    fn a_section_address_goes_to_its_first_page() {
+        assert_eq!(of("/settings"), Page::Redirect("/settings/servers"));
+        assert_eq!(of("/system"), Page::Redirect("/system/status"));
+        for nav in [Nav::Settings, Nav::System] {
+            let Page::Redirect(to) = of(&nav.path()[..nav.path().rfind('/').unwrap()]) else {
+                panic!("{} is no redirect", nav.path());
+            };
+            assert_eq!(to, nav.path());
+        }
+    }
+
+    #[test]
+    fn a_place_is_a_page_or_an_address_that_goes_to_one() {
+        for path in [
+            "/",
+            "/queue",
+            "/history",
+            "/settings",
+            "/system",
+            "/settings/apps",
+        ] {
+            assert!(is_a_place(path), "{path}");
+        }
+        for path in [
+            "/nothing",
+            "/settings/nope",
+            "/search/state/3",
+            "/native/v1/status",
+            "/logout",
+        ] {
+            assert!(!is_a_place(path), "{path}");
+        }
+    }
+
+    #[test]
+    fn the_sections_of_the_navigation_and_the_home_page_are_where_a_stranger_is_sent_to_the_login()
+    {
+        for path in [
+            "/",
+            "/queue",
+            "/queue/x",
+            "/settings",
+            "/settings/zzz",
+            "/system/status",
+        ] {
+            assert!(is_in_a_section(path), "{path}");
+        }
+        for path in ["/nothing", "/a/b", "/queuex", "/native/v1/status"] {
+            assert!(!is_in_a_section(path), "{path}");
         }
     }
 }

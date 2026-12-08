@@ -1057,5 +1057,5 @@ async fn the_indexers_page_is_for_a_session_only() {
     let (fleet, _visit) = two("ui-indexers-signed-out").await;
     let response = fleet.stack.serve.send(&Req::get("/indexers")).await;
     assert_eq!(response.status, 303);
-    assert!(response.header("location").unwrap().ends_with("/login"));
+    assert_eq!(response.header("location"), Some("/login?next=%2Findexers"));
 }

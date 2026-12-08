@@ -374,8 +374,17 @@ async fn the_login_form_signs_in_and_log_out_everywhere_ends_this_browsers_sessi
     );
     browser.assert_clean("after the login").await;
 
-    // The menu is two forms, each with the token, which a browser posts from the page's own origin.
+    // The account menu logs this browser out and nothing else. Log out everywhere is on Security.
     browser.click(".account summary").await;
+    assert_eq!(
+        browser
+            .eval("document.querySelectorAll('.account-menu form').length")
+            .await,
+        1
+    );
+    browser
+        .goto(&format!("{}/settings/security", base(&stack)))
+        .await;
     browser
         .click("form[action$='/logout/everywhere'] button")
         .await;
@@ -701,6 +710,7 @@ async fn the_history_page_is_text_only_changes_in_place_and_shows_a_finished_job
     browser
         .click("#row-menu button[data-act='delete/files']")
         .await;
+    browser.confirm().await;
     browser
         .wait_for(&format!("{} === null", row_of(&live)), 15)
         .await;
@@ -1168,11 +1178,12 @@ async fn the_buttons_of_the_page_act_with_the_token_htmx_sends() {
         .await;
     assert_eq!(refused, true);
 
-    // Deleting asks first, and the browser here says yes.
+    // Deleting asks first, in the page's dialog, and the answer is yes.
     browser.click(&format!("#job-{b} button[data-menu]")).await;
     browser
         .click("#row-menu button[data-act='delete/files']")
         .await;
+    browser.confirm().await;
     browser
         .wait_for(&format!("{} === null", row_of(&b)), 10)
         .await;
@@ -1865,8 +1876,9 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
     let file = std::fs::read_to_string(&stack.serve.config).unwrap();
     assert!(file.contains("priority = 7"), "{file}");
 
-    // Delete: the browser says yes.
+    // Delete asks in the page's own dialog, and the answer is yes.
     browser.click("#indexer-3 button[data-act=delete]").await;
+    browser.confirm().await;
     browser
         .wait_for("document.querySelector('#indexer-3') === null", 15)
         .await;

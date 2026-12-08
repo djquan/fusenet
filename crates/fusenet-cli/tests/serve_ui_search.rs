@@ -647,7 +647,10 @@ async fn hostile_titles_and_comments_are_text_and_no_link_carries_an_indexer_key
     );
     for href in attrs(&html, "href") {
         assert!(
-            href.starts_with('/') || href.starts_with("http://") || href.starts_with("https://"),
+            href == "#content"
+                || href.starts_with('/')
+                || href.starts_with("http://")
+                || href.starts_with("https://"),
             "{href}"
         );
         assert!(
@@ -723,7 +726,11 @@ async fn nobody_signed_out_searches_or_grabs_and_the_page_asks_no_indexer_for_th
     let serve = &fleet.stack.serve;
     let response = serve.send(&Req::get("/search?type=search&q=")).await;
     assert_eq!(response.status, 303);
-    assert!(response.header("location").unwrap().ends_with("/login"));
+    assert_eq!(
+        response.header("location"),
+        Some("/login?next=%2Fsearch"),
+        "the page is asked for again, its query is not"
+    );
     let response = serve.send(&Req::get("/search/state/1")).await;
     assert_eq!(response.status, 303);
     let post = Req::post("/search/grab/1")

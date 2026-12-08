@@ -107,7 +107,7 @@ async fn a_post_of_a_session_needs_the_token_of_that_session_in_a_field_or_a_hea
     assert_eq!(by_header.status, 403, "no token, no pause");
 
     let right = serve.send(&logout().form(&[("csrf", &token)])).await;
-    assert!(is_redirect_to(&right, "/login"), "{}", right.text());
+    assert!(is_redirect_to(&right, "/login?bye=1"), "{}", right.text());
     assert!(!is_signed_in(&serve, &session).await);
 }
 
@@ -238,8 +238,16 @@ async fn log_out_everywhere_ends_every_session_and_clears_the_cookie() {
         .await
         .text();
     assert!(
-        page.contains("Log out everywhere"),
-        "the account menu offers it"
+        page.contains("action=\"/logout\"") && !page.contains("Log out everywhere"),
+        "the account menu logs this browser out and nothing more"
+    );
+    let security = serve
+        .send(&Req::get("/settings/security").cookie(&sessions[0]))
+        .await
+        .text();
+    assert!(
+        security.contains("action=\"/logout/everywhere\""),
+        "Security offers it"
     );
     let token = token_of(&page);
     let without = Req::post("/logout/everywhere")
@@ -257,7 +265,7 @@ async fn log_out_everywhere_ends_every_session_and_clears_the_cookie() {
         );
     }
     let done = serve.send(&without.clone().form(&[("csrf", &token)])).await;
-    assert!(is_redirect_to(&done, "/login"), "{}", done.status);
+    assert!(is_redirect_to(&done, "/login?bye=1"), "{}", done.status);
     let cookie = done.headers_named("set-cookie")[0].to_owned();
     assert!(
         cookie.starts_with("fusenet_session=;") && cookie.contains("Max-Age=0"),
@@ -394,7 +402,9 @@ async fn an_expired_session_cannot_post_even_with_its_token() {
         .header("X-CSRF-Token", &token);
     let response = serve.send(&logout).await;
     assert!(
-        is_redirect_to(&response, "/login") || response.status == 401 || response.status == 403,
+        is_redirect_to(&response, "/login?bye=1")
+            || response.status == 401
+            || response.status == 403,
         "{}",
         response.status
     );
@@ -506,10 +516,15 @@ async fn under_local_bypass_a_foreign_host_and_a_forwarded_request_get_no_page_a
                     .header("X-Forwarded-For", "203.0.113.9"),
             )
             .await;
+        let back = match path {
+            "/" | "/queue" => "/login".to_owned(),
+            other => format!("/login?next={}", other.replace('/', "%2F")),
+        };
         assert!(
-            is_redirect_to(&proxied, "/login"),
-            "{path}: {}",
-            proxied.status
+            is_redirect_to(&proxied, &back),
+            "{path}: {} {:?}",
+            proxied.status,
+            proxied.header("location")
         );
     }
     let page = serve

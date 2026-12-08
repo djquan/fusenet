@@ -16,6 +16,7 @@
 //                                 that matches, as a person does in the picker: change fires
 //   drag phase paths [x y]        a real drag of these files over the page: phase is dragEnter,
 //                                 dragOver or drop (Chrome sends no dragleave for dragCancel)
+//   press key [shift]             a real key press: ArrowDown, ArrowUp, Home, End, Escape, Tab or Enter
 //   cookie name value url         sets a cookie
 //   viewport width height [mobile]
 //   scheme light|dark             prefers-color-scheme
@@ -24,11 +25,13 @@
 //   traceEnd seconds [skip]       ends it, and answers the numbers of `seconds` of it, from `skip`
 //                                 seconds in (1 by default)
 //   screenshot path               writes a PNG
-//   problems                      the CSP violations, script errors and console errors since the
-//                                 last call, and clears them
+//   problems                      the CSP violations, script errors, console errors and native
+//                                 dialogs since the last call, and clears them
 //
-// A confirm dialog is accepted. Nothing is installed: the protocol is spoken over Node's
-// built-in WebSocket.
+// A page that opens a native alert, confirm or prompt is a failure (`problems` lists it under
+// `dialogs`, and the dialog is dismissed): fusenet asks in its own <dialog>, which a test answers
+// through the page. A beforeunload prompt is accepted, so a test can leave a page. Nothing is
+// installed: the protocol is spoken over Node's built-in WebSocket.
 import { writeFileSync } from 'node:fs';
 import { createInterface } from 'node:readline';
 import { analyze } from './analyze.mjs';
@@ -38,7 +41,7 @@ const options = JSON.parse(process.argv[2]);
 const chrome = await launchChrome(options);
 const { send, evaluate } = chrome;
 
-const problems = { csp: [], errors: [], console: [] };
+const problems = { csp: [], errors: [], console: [], dialogs: [] };
 chrome.on('Runtime.exceptionThrown', (p) => problems.errors.push(p.exceptionDetails.exception?.description ?? p.exceptionDetails.text));
 chrome.on('Log.entryAdded', (p) => {
   if (p.entry.level === 'error') problems.console.push(`${p.entry.source}: ${p.entry.text}`);
@@ -46,7 +49,11 @@ chrome.on('Log.entryAdded', (p) => {
 chrome.on('Runtime.consoleAPICalled', (p) => {
   if (p.type === 'error') problems.console.push(`console: ${p.args.map((a) => a.value ?? a.description).join(' ')}`);
 });
-chrome.on('Page.javascriptDialogOpening', () => { send('Page.handleJavaScriptDialog', { accept: true }).catch(() => {}); });
+chrome.on('Page.javascriptDialogOpening', (p) => {
+  const leaving = p.type === 'beforeunload';
+  if (!leaving) problems.dialogs.push(`${p.type}: ${p.message}`);
+  send('Page.handleJavaScriptDialog', { accept: leaving }).catch(() => {});
+});
 
 await send('Page.enable');
 await send('Runtime.enable');
@@ -112,6 +119,15 @@ const commands = {
     await send('Input.dispatchDragEvent', { type: phase, x, y, data: { items: [], files: paths, dragOperationsMask: 1 } });
     return true;
   },
+  async press({ key, shift = false }) {
+    const codes = { ArrowDown: 40, ArrowUp: 38, Home: 36, End: 35, Escape: 27, Tab: 9, Enter: 13 };
+    const code = codes[key];
+    if (!code) throw new Error(`no key ${key}`);
+    const event = { key, code: key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, modifiers: shift ? 8 : 0 };
+    await send('Input.dispatchKeyEvent', { type: key === 'Enter' ? 'keyDown' : 'rawKeyDown', ...event, ...(key === 'Enter' ? { text: '\r' } : {}) });
+    await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+    return true;
+  },
   cookie: ({ name, value, url }) => send('Network.setCookie', { name, value, url }).then(() => true),
   viewport: ({ width, height, mobile }) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: Boolean(mobile) }).then(() => true),
   scheme: ({ value }) => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] }).then(() => true),
@@ -147,8 +163,8 @@ const commands = {
   },
   async problems() {
     await harvest();
-    const out = { csp: [...problems.csp], errors: [...problems.errors], console: [...problems.console] };
-    problems.csp.length = problems.errors.length = problems.console.length = 0;
+    const out = { csp: [...problems.csp], errors: [...problems.errors], console: [...problems.console], dialogs: [...problems.dialogs] };
+    problems.csp.length = problems.errors.length = problems.console.length = problems.dialogs.length = 0;
     return out;
   },
 };

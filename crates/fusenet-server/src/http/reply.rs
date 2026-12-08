@@ -88,6 +88,19 @@ pub fn redirect(location: &str) -> Response<Body> {
     response
 }
 
+/// 308 to `location`, for an address that is always another: the method stays, and a browser
+/// may remember it.
+pub fn permanent(location: &str) -> Response<Body> {
+    let mut response = empty(StatusCode::PERMANENT_REDIRECT);
+    if let Ok(location) = HeaderValue::from_str(location) {
+        response.headers_mut().insert(header::LOCATION, location);
+    }
+    response
+        .headers_mut()
+        .insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
+    response
+}
+
 /// `response` with a `Set-Cookie`.
 pub fn with_cookie(mut response: Response<Body>, cookie: &str) -> Response<Body> {
     if let Ok(cookie) = HeaderValue::from_str(cookie) {

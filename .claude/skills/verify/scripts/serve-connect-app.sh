@@ -561,6 +561,7 @@ for kind in lidarr radarr; do
 done
 b_goto "$WEB_URL/settings/apps" > /dev/null
 b_click "#app-0 button[data-act=disconnect]" > /dev/null
+b_confirm
 expect "Disconnect in the browser, after its confirmation, leaves the Apps page with no app" \
   b_wait "location.pathname === '/settings/apps' && document.querySelectorAll('#apps section').length === 0" 90
 expect "Sonarr has none of fusenet's entries" \

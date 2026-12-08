@@ -291,8 +291,9 @@ async fn the_buttons_of_the_settings_pages_work_with_htmx_its_confirmations_and_
         )
         .await;
 
-    // Delete asks first (the driver says yes), and htmx is sent on by the answer.
+    // Delete asks first, in the page's dialog, and htmx is sent on by the answer.
     browser.click("#server-0 button[hx-post$='/delete']").await;
+    browser.confirm().await;
     browser
         .wait_for(
             "document.querySelectorAll('#servers .item').length === 0",
@@ -309,6 +310,7 @@ async fn the_buttons_of_the_settings_pages_work_with_htmx_its_confirmations_and_
     browser
         .click("#keys form[action$='/rotate/feed'] button")
         .await;
+    browser.confirm().await;
     browser
         .wait_for(
             &format!("document.querySelector('#keys .key:nth-child(3) .key-value')?.textContent !== {before}"),

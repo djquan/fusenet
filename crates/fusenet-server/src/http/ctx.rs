@@ -243,6 +243,12 @@ impl Ctx {
         session::token_hash(session::from_cookies(cookies)?)
     }
 
+    /// Whether the request carries a cookie shaped like a session's: a browser of this site whose
+    /// session has ended, or one that never had one.
+    pub fn carries_a_session_cookie(&self) -> bool {
+        self.session_hash().is_some()
+    }
+
     /// Whether a request that changes state came from this site's own page: its `Origin`, or
     /// failing that its `Referer`, names the host the request was sent to. A cross-site form
     /// post carries the other site's. A request with neither header is not from a browser's

@@ -255,6 +255,16 @@ const TABLE: &[Entry] = &[
     entry(&[Lit("history")], Get, Fixed(Route::Ui)),
     entry(&[Lit("search")], Get, Fixed(Route::Ui)),
     entry(&[Lit("indexers")], Get, Fixed(Route::Ui)),
+    // A section's own address, which the UI sends to its first page, and each page with a slash
+    // after it, which the UI takes off.
+    entry(&[Lit("settings")], GetPost, Fixed(Route::Ui)),
+    entry(&[Lit("system")], GetPost, Fixed(Route::Ui)),
+    entry(&[Lit("queue"), Lit("")], GetPost, Fixed(Route::Ui)),
+    entry(&[Lit("history"), Lit("")], GetPost, Fixed(Route::Ui)),
+    entry(&[Lit("search"), Lit("")], GetPost, Fixed(Route::Ui)),
+    entry(&[Lit("indexers"), Lit("")], GetPost, Fixed(Route::Ui)),
+    entry(&[Lit("settings"), Lit("")], GetPost, Fixed(Route::Ui)),
+    entry(&[Lit("system"), Lit("")], GetPost, Fixed(Route::Ui)),
     // The buttons of each page post under it, and its fragments are read there.
     entry(&[Lit("queue"), Rest], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("history"), Rest], GetPost, Fixed(Route::Ui)),
@@ -492,6 +502,7 @@ impl<H: Handlers> Router<H> {
         let resolved = match lookup(relative(head.uri.path(), prefix_len), &head.method) {
             Lookup::Found(resolved) => resolved,
             Lookup::MethodNotAllowed(allow) => return method_not_allowed(allow),
+            Lookup::NotFound if asks_for_a_page(&head) => Resolved::Route(Route::Ui),
             Lookup::NotFound => return plain(StatusCode::NOT_FOUND, "not found"),
         };
         let (route, params, presented, files, body) = match resolved {
@@ -553,6 +564,18 @@ impl<H: Handlers> Serve for Router<H> {
     async fn serve(&self, peer: SocketAddr, request: Request<Incoming>) -> Response<Body> {
         self.respond(peer, request.map(Body::new)).await
     }
+}
+
+/// Whether a browser is navigating to an address: a GET that accepts HTML. The UI answers an
+/// address that is no page with its own Not found page, for a visitor it knows; an app or a
+/// script gets the router's plain 404.
+fn asks_for_a_page(head: &Parts) -> bool {
+    (head.method == Method::GET || head.method == Method::HEAD)
+        && head
+            .headers
+            .get_all(header::ACCEPT)
+            .iter()
+            .any(|value| value.as_bytes().windows(9).any(|part| part == b"text/html"))
 }
 
 fn plain(status: StatusCode, text: &'static str) -> Response<Body> {

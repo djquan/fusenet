@@ -5,9 +5,9 @@ use axum::http::{Response, StatusCode};
 
 use super::auth::session;
 use super::ctx::{Ctx, Entry, field};
-use super::pages;
+use super::pages::{self, LoginNote};
 use super::reply;
-use super::ui::Chrome;
+use super::ui::{Chrome, landing};
 
 pub async fn login(mut ctx: Ctx) -> Response<Body> {
     if !ctx.snap.password_set() {
@@ -21,12 +21,32 @@ pub async fn login(mut ctx: Ctx) -> Response<Body> {
     }
     let action = ctx.at("/login");
     if !ctx.is_post() {
+        let next = ctx
+            .request
+            .params
+            .get("next")
+            .and_then(|wanted| landing(ctx.prefix(), wanted));
         if ctx.entry().await.is_somebody() {
-            return reply::redirect(&ctx.at("/"));
+            return reply::redirect(next.as_deref().unwrap_or(&ctx.at("/")));
         }
+        let notice = if ctx.request.params.has("bye") {
+            Some("You are logged out.")
+        } else if next.is_some() {
+            Some("Your login ended. Log in again to continue.")
+        } else {
+            None
+        };
         return reply::html(
             StatusCode::OK,
-            pages::login(&Chrome::bare(&ctx), &action, None),
+            pages::login(
+                &Chrome::bare(&ctx),
+                &action,
+                LoginNote {
+                    notice,
+                    next: next.as_deref(),
+                    ..LoginNote::default()
+                },
+            ),
         );
     }
     if !ctx.same_origin() {
@@ -51,6 +71,7 @@ pub async fn login(mut ctx: Ctx) -> Response<Body> {
     else {
         return reply::redirect(&ctx.at("/setup"));
     };
+    let next = landing(ctx.prefix(), field(&fields, "next"));
     let offered = field(&fields, "password").to_owned();
     if !ctx.app.hasher().verify(offered, stored).await {
         attempt.failed("a login with a wrong password failed");
@@ -59,14 +80,18 @@ pub async fn login(mut ctx: Ctx) -> Response<Body> {
             pages::login(
                 &Chrome::bare(&ctx),
                 &action,
-                Some("That is not the password."),
+                LoginNote {
+                    message: Some("That is not the password."),
+                    next: next.as_deref(),
+                    ..LoginNote::default()
+                },
             ),
         );
     }
     attempt.succeeded();
     match ctx.app.begin_session().await {
         Ok(token) => reply::with_cookie(
-            reply::redirect(&ctx.at("/")),
+            reply::redirect(next.as_deref().unwrap_or(&ctx.at("/"))),
             &session::set_cookie(&token, ctx.cookie_path(), ctx.secure()),
         ),
         Err(error) => {
@@ -76,7 +101,11 @@ pub async fn login(mut ctx: Ctx) -> Response<Body> {
                 pages::login(
                     &Chrome::bare(&ctx),
                     &action,
-                    Some("The session could not be started."),
+                    LoginNote {
+                        message: Some("The session could not be started."),
+                        next: next.as_deref(),
+                        ..LoginNote::default()
+                    },
                 ),
             )
         }
@@ -118,7 +147,7 @@ pub async fn logout(mut ctx: Ctx) -> Response<Body> {
         return Ctx::refuse_origin();
     }
     reply::with_cookie(
-        reply::redirect(&ctx.at("/login")),
+        reply::redirect(&ctx.at("/login?bye=1")),
         &session::clear_cookie(ctx.cookie_path(), ctx.secure()),
     )
 }
