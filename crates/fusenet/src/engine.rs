@@ -481,8 +481,8 @@ impl Engine {
     /// which it throws away. A server that lets a client in and then cannot deliver, which
     /// [`check_servers`](Self::check_servers) does not see, fails here. Nothing is stored, and
     /// no job is started or disturbed: the check opens connections of its own, with the job's
-    /// credentials and timeouts, and a check that takes longer than
-    /// [`Tuning::article_deadline_floor`], from the connect to the body's end, is a failure.
+    /// credentials and timeouts. Connecting and logging in have what a job's connection has for
+    /// them, and a body that takes longer than [`Tuning::article_deadline_floor`] is a failure.
     ///
     /// `message_id` is the id as the NZB gives it, without the angle brackets. An id that
     /// cannot be sent to a server, because it is empty, longer than 248 bytes, or holds a
@@ -564,35 +564,31 @@ async fn log_in(server: ServerId, connector: &Connector) -> ServerCheck {
 }
 
 /// Asks the server for the article's body on a connection of its own and throws it away.
-/// `Ok(true)` if it arrived whole within `deadline`, counted from the connect, and `Ok(false)` if
-/// the server does not have it.
+/// `Ok(true)` if it arrived whole within `deadline`, and `Ok(false)` if the server does not have
+/// it. The connect, TLS and login are bounded by the connector's own timeouts, and a failure
+/// says which step ran out.
 async fn fetch_body(
     connector: &Connector,
     article: &ArticleId,
     deadline: Duration,
 ) -> Result<bool, ServerFailure> {
-    let fetched = tokio::time::timeout(deadline, async {
-        let mut connection = connector.connect().await?;
-        let body = connection
-            .body(article, None, &mut DiscardBody::new())
-            .await;
-        Ok::<_, fusenet_nntp::NntpError>((connection, body))
-    })
+    let mut connection = connector
+        .connect()
+        .await
+        .map_err(|error| failure_from(&error))?;
+    let fetched = tokio::time::timeout(
+        deadline,
+        connection.body(article, None, &mut DiscardBody::new()),
+    )
     .await;
-    let (connection, body) = match fetched {
-        Ok(Ok(fetched)) => fetched,
-        Ok(Err(error)) => return Err(failure_from(&error)),
-        Err(_) => {
-            return Err(ServerFailure::Unreachable(format!(
-                "the article took longer than {deadline:?}"
-            )));
-        }
-    };
-    let outcome = match body {
-        Ok(()) => Ok(true),
-        Err(BodyError::Nntp(error)) if error.kind == ErrorKind::ArticleMissing => Ok(false),
-        Err(BodyError::Nntp(error)) => Err(failure_from(&error)),
-        Err(BodyError::Sink(never)) => match never {},
+    let outcome = match fetched {
+        Ok(Ok(())) => Ok(true),
+        Ok(Err(BodyError::Nntp(error))) if error.kind == ErrorKind::ArticleMissing => Ok(false),
+        Ok(Err(BodyError::Nntp(error))) => Err(failure_from(&error)),
+        Ok(Err(BodyError::Sink(never))) => match never {},
+        Err(_) => Err(ServerFailure::Unreachable(format!(
+            "the article's body took longer than {deadline:?}"
+        ))),
     };
     if outcome.is_ok() {
         let _ = connection.quit().await;
