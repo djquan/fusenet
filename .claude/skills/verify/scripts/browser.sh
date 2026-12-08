@@ -45,6 +45,35 @@ b_files() { b "$(jq -nc --arg selector "$1" --argjson paths "$2" '{cmd: "files",
 b_drag() { b "$(jq -nc --arg phase "$1" --argjson paths "$2" '{cmd: "drag", phase: $phase, paths: $paths, x: 700, y: 500}')"; }
 b_problems() { b '{"cmd": "problems"}'; }
 
+# list_shots NAME URL EDIT ADD DIR: the screenshots of a page that lists items, with each form
+# behind a toggle: the page as it loads, and with the form of the item EDIT names open and the box
+# ADD names open (both are <details> selectors), at 1280 and 2000 wide and on a phone, light and
+# dark, in DIR as NAME-<closed|open>-<desktop|wide|phone>-<light|dark>.png.
+list_shots() {
+  local name=$1 url=$2 edit=$3 add=$4 dir=$5 state scheme size label w h mobile
+  mkdir -p "$dir"
+  for state in closed open; do
+    b_viewport 1280 800 false > /dev/null
+    b_goto "$url" > /dev/null
+    if [ "$state" = open ]; then
+      b_click "$edit > summary" > /dev/null
+      b_click "$add > summary" > /dev/null
+    fi
+    for scheme in light dark; do
+      b_scheme "$scheme" > /dev/null
+      for size in "desktop 1280 800 false" "wide 2000 800 false" "phone 390 844 true"; do
+        read -r label w h mobile <<< "$size"
+        [ "$state" = open ] && { [ "$mobile" = true ] && h=3000 || h=1500; }
+        b_viewport "$w" "$h" "$mobile" > /dev/null
+        b_eval "new Promise((done) => setTimeout(done, 400))" > /dev/null # the colours of a new scheme fade in
+        b_shot "$dir/$name-$state-$label-$scheme.png" > /dev/null
+      done
+    done
+  done
+  b_scheme light > /dev/null
+  b_viewport 1280 800 false > /dev/null
+}
+
 # browser_stop: tells the driver to quit, which closes Chrome.
 browser_stop() {
   printf '%s\n' '{"cmd": "quit"}' >&"${DRIVER[1]}" 2> /dev/null
