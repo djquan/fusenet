@@ -330,9 +330,11 @@
   });
 
   // A settings form that was typed in and is left with the link of another page asks first.
-  // A form that is sent is not left behind: it is posted.
+  // A form that is sent is not left behind: it is posted. A file chosen is not typed: Import
+  // reads it as soon as it is sent, and choosing it again costs nothing.
   let sending = false;
   const edited = (form) => [...form.elements].some((field) => {
+    if (field.type === 'file') return false;
     if (field.type === 'checkbox' || field.type === 'radio') return field.checked !== field.defaultChecked;
     if (field.tagName === 'SELECT') return [...field.options].some((option) => option.selected !== option.defaultSelected);
     return field.defaultValue !== undefined && field.value !== field.defaultValue;
