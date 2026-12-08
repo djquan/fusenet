@@ -1556,7 +1556,7 @@ const SEARCH_DOM: &str = "JSON.stringify({
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload') || e.hasAttribute('onmouseover')).length,
   jslinks: Array.from(document.querySelectorAll('a')).filter((a) => a.href.toLowerCase().startsWith('javascript:')).length,
-  foreign: Array.from(document.querySelectorAll('#results *')).map((e) => e.tagName).filter((t) => !['DIV', 'SPAN', 'B', 'A', 'BUTTON', 'P', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'DETAILS', 'SUMMARY'].includes(t)),
+  foreign: Array.from(document.querySelectorAll('#results *')).map((e) => e.tagName).filter((t) => !['DIV', 'SPAN', 'B', 'A', 'BUTTON', 'P', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'DETAILS', 'SUMMARY', 'WBR'].includes(t)),
   xss: window.__xss ?? null,
 })";
 
@@ -1866,7 +1866,7 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
 
     // A bad edit says what is wrong on the field and keeps the form as it was typed.
     wait_ready(&browser, "#indexer-3 form.indexer-edit").await;
-    browser.click("#indexer-3 button[data-act=edit]").await;
+    browser.click("#indexer-3 summary[data-act=edit]").await;
     browser
         .eval("(() => { const f = document.querySelector('#indexer-3 form.indexer-edit'); f.querySelector('[name=priority]').value = '0'; f.requestSubmit(); return true; })()")
         .await;
@@ -1899,7 +1899,7 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
     assert!(file.contains("priority = 7"), "{file}");
 
     // Delete asks in the page's own dialog, and the answer is yes.
-    browser.click("#indexer-3 button[data-act=edit]").await;
+    browser.click("#indexer-3 summary[data-act=edit]").await;
     browser.click("#indexer-3 button[data-act=delete]").await;
     browser.confirm().await;
     browser
