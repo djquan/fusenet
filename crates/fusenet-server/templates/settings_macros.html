@@ -30,15 +30,15 @@
 {%- macro field(f) -%}
 <div class="field{% if f.is_check() %} field--check{% endif %}{% if !f.error.is_empty() %} field--bad{% endif %}">
 {%- if f.is_check() -%}
-<label for="{{ f.id }}"><input id="{{ f.id }}" type="checkbox" name="{{ f.name }}" value="on"{% if f.checked %} checked{% endif %}{% if !f.error.is_empty() %} aria-invalid="true" aria-describedby="{{ f.id }}-note"{% endif %}> {{ f.label }}</label>
+<label for="{{ f.id }}"><input id="{{ f.id }}" type="checkbox" name="{{ f.name }}" value="on"{% if f.checked %} checked{% endif %}{% if !f.error.is_empty() %} aria-invalid="true" autofocus aria-describedby="{{ f.id }}-note"{% endif %}> {{ f.label }}</label>
 {%- else -%}
 <label for="{{ f.id }}">{{ f.label }}</label>
 {%- if f.is_select() -%}
-<select id="{{ f.id }}" name="{{ f.name }}"{% if !f.error.is_empty() %} aria-invalid="true"{% endif %} aria-describedby="{{ f.id }}-note">{% for choice in f.choices %}<option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}</select>
+<select id="{{ f.id }}" name="{{ f.name }}"{% if !f.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ f.id }}-note">{% for choice in f.choices %}<option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}</select>
 {%- else if f.is_lines() -%}
-<textarea id="{{ f.id }}" name="{{ f.name }}" rows="3" spellcheck="false" placeholder="{{ f.placeholder }}"{% if !f.error.is_empty() %} aria-invalid="true"{% endif %} aria-describedby="{{ f.id }}-note">{{ f.value }}</textarea>
+<textarea id="{{ f.id }}" name="{{ f.name }}" rows="3" spellcheck="false" placeholder="{{ f.placeholder }}"{% if !f.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ f.id }}-note">{{ f.value }}</textarea>
 {%- else -%}
-<input id="{{ f.id }}" type="{{ f.input_type() }}" name="{{ f.name }}" value="{{ f.value }}" placeholder="{{ f.placeholder }}" inputmode="{{ f.input_mode() }}" autocomplete="{% if f.input_type() == "password" %}new-password{% else %}off{% endif %}" spellcheck="false"{% if f.disabled %} disabled{% endif %}{% if !f.error.is_empty() %} aria-invalid="true"{% endif %} aria-describedby="{{ f.id }}-note">
+<input id="{{ f.id }}" type="{{ f.input_type() }}" name="{{ f.name }}" value="{{ f.value }}" placeholder="{{ f.placeholder }}" inputmode="{{ f.input_mode() }}" autocomplete="{% if f.input_type() == "password" %}new-password{% else %}off{% endif %}" spellcheck="false"{% if f.disabled %} disabled{% endif %}{% if !f.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ f.id }}-note">
 {%- endif -%}
 {%- endif -%}
 {%- if !f.error.is_empty() %}<span class="field-error" id="{{ f.id }}-note">{{ f.error }}</span>
@@ -47,16 +47,14 @@
 </div>
 {%- endmacro -%}
 
-{#- A server's form, and the form that adds one. -#}
-{%- macro server_card(card, csrf, reload_action) -%}
-<section class="panel" id="{{ card.anchor }}">
-<header class="panel-head">
-<h3>{{ card.title }}</h3>
-{%- if !card.is_new %}
-<span class="chip chip--{% if card.enabled %}on{% else %}off{% endif %}">{% if card.enabled %}In use{% else %}Turned off{% endif %}</span>
-<form class="inline" method="post" action="{{ card.toggle }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn btn--quiet" type="submit">{% if card.enabled %}Turn off{% else %}Turn on{% endif %}</button></form>
-{%- endif %}
-</header>
+{#- A list row's facts: what the page knows of an item, which a visitor reads without opening
+    its form. -#}
+{%- macro facts(card) -%}
+<dl class="item-facts">{% for fact in card.facts %}<div><dt>{{ fact.label }}</dt><dd>{% if fact.code %}<code>{{ fact.value }}</code>{% else %}{{ fact.value }}{% endif %}</dd></div>{% endfor %}</dl>
+{%- endmacro -%}
+
+{#- A server's form, which is behind its row's Edit and behind the button that adds one. -#}
+{%- macro server_form(card, csrf, reload_action) -%}
 {%- for message in card.errors %}
 <p class="alert" role="alert">{{ message }}</p>
 {%- endfor %}
@@ -74,19 +72,28 @@
 {%- endif %}</p>
 <div id="{{ card.result }}" class="test-result" role="status" aria-live="polite"></div>
 </form>
-</section>
 {%- endmacro -%}
 
-{%- macro category_card(card, csrf, reload_action) -%}
-<section class="panel" id="{{ card.anchor }}">
-<header class="panel-head"><h3>{{ card.title }}</h3></header>
+{#- A server's row: its name, where it is, whether it is in use, and what it has sent, with the
+    form behind Edit. The toggle that turns it off is not in the form, so a click turns it off. -#}
+{%- macro server_item(card, csrf, reload_action) -%}
+<li class="item{% if !card.enabled %} item--off{% endif %}" id="{{ card.anchor }}">
+<div class="item-id"><div class="item-title"><span class="item-name">{{ card.title }}</span><span class="chip chip--{% if card.enabled %}on{% else %}off{% endif %}">{% if card.enabled %}In use{% else %}Turned off{% endif %}</span></div>
+<span class="item-sub">{{ card.address }}</span></div>
+{% call facts(card) %}{% endcall %}
+<div class="item-actions"><form class="inline" method="post" action="{{ card.toggle }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn btn--quiet" type="submit">{% if card.enabled %}Turn off{% else %}Turn on{% endif %}</button></form></div>
+<details class="item-edit-box"{% if card.open %} open{% endif %}>
+<summary class="btn btn--quiet">Edit<span class="sr-only"> {{ card.title }}</span></summary>
+{% call server_form(card, csrf, reload_action) %}{% endcall %}
+</details>
+</li>
+{%- endmacro -%}
+
+{%- macro category_form(card, csrf, reload_action) -%}
 {%- for message in card.errors %}
 <p class="alert" role="alert">{{ message }}</p>
 {%- endfor %}
 {%- if card.changed %}<div class="alert">{% call reload(reload_action, csrf) %}{% endcall %}</div>{% endif %}
-{%- if !card.lands_in.is_empty() %}
-<p class="standing">Finished jobs land in <code>{{ card.lands_in }}</code></p>
-{%- endif %}
 <form method="post" action="{{ card.save }}">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}">
 {%- if !card.fixed_name.is_empty() %}<input type="hidden" name="name" value="{{ card.fixed_name }}">{% endif %}
@@ -96,7 +103,17 @@
 <button class="btn btn--quiet btn--danger" type="submit" formaction="{{ card.delete }}" hx-post="{{ card.delete }}" hx-confirm="Delete the category {{ card.title }}? Jobs already in the queue keep its name.">Delete</button>
 {%- endif %}</p>
 </form>
-</section>
+{%- endmacro -%}
+
+{%- macro category_item(card, csrf, reload_action) -%}
+<li class="item" id="{{ card.anchor }}">
+<div class="item-id"><div class="item-title"><span class="item-name">{{ card.title }}</span></div></div>
+{% call facts(card) %}{% endcall %}
+<details class="item-edit-box"{% if card.open %} open{% endif %}>
+<summary class="btn btn--quiet">Edit<span class="sr-only"> {{ card.title }}</span></summary>
+{% call category_form(card, csrf, reload_action) %}{% endcall %}
+</details>
+</li>
 {%- endmacro -%}
 
 {#- An app's card: what the last run did, the form that edits it, and its buttons. The form that

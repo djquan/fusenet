@@ -585,32 +585,44 @@ async fn a_lie_about_the_size_below_the_articles_own_range_is_a_corrupt_header()
     );
 }
 
+/// A name like the random ones posters give each article of a file.
+fn random_name(part: u32) -> String {
+    format!(
+        "{:032x}",
+        (part as u128).wrapping_mul(0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c834)
+    )
+}
+
+/// Every article of the file says it is called `name(part)`.
+fn named(source: &ArticleSource, parts: u32, name: impl Fn(u32) -> String) -> Faults {
+    Faults {
+        wrong_name: (1..=parts)
+            .map(|part| (source.message_id(0, part), name(part)))
+            .collect(),
+        ..Faults::default()
+    }
+}
+
+fn renames(events: &[JobEvent]) -> Vec<(String, String)> {
+    events
+        .iter()
+        .filter_map(|event| match event {
+            JobEvent::FileRenamed { from, to, .. } => Some((from.clone(), to.clone())),
+            _ => None,
+        })
+        .collect()
+}
+
 /// Posters hide a file by giving each of its articles a random name of its own, as the two
 /// posts that showed this did (`=ybegin ... name=<random>` in every article, the size and
 /// `=ypart` ranges right). A name says nothing about where an article's bytes go, so none of
-/// them is rejected, and the file is named by its first article.
+/// them is rejected. Articles that disagree on the name do not name the file: the NZB's subject
+/// does, as SABnzbd's would, so a post with no PAR2 to rename it still gets its extension.
 #[tokio::test]
-async fn articles_that_each_carry_a_random_name_are_all_kept_and_the_first_names_the_file() {
+async fn articles_that_each_carry_a_random_name_are_all_kept_and_the_nzb_names_the_file() {
     const PARTS: u32 = 40;
     let source = files_source(&[("posted.mp4", PARTS as usize * 10_000 - 1_234)], 10_000);
-    let random = |part: u32| {
-        format!(
-            "{:032x}",
-            (part as u128).wrapping_mul(0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c834)
-        )
-    };
-    let rig = Rig::start(
-        source.clone(),
-        Faults {
-            wrong_name: (1..=PARTS)
-                .map(|part| (source.message_id(0, part), random(part)))
-                .collect(),
-            ..Faults::default()
-        },
-        false,
-        4,
-    )
-    .await;
+    let rig = Rig::start(source.clone(), named(&source, PARTS, random_name), false, 4).await;
     let handle = rig
         .engine
         .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
@@ -628,10 +640,8 @@ async fn articles_that_each_carry_a_random_name_are_all_kept_and_the_first_names
         "{:?}",
         warnings(&events)
     );
-    assert_eq!(
-        report.files[0].path.file_name().unwrap(),
-        random(1).as_str()
-    );
+    assert_eq!(report.files[0].path.file_name().unwrap(), "posted.mp4");
+    assert_eq!(renames(&events), [], "the file keeps the NZB's name");
     assert_eq!(sha256_file(&report.files[0].path), expected(&rig, 0));
     let last = progress.borrow().clone();
     assert_eq!(
@@ -649,14 +659,16 @@ async fn articles_that_each_carry_a_random_name_are_all_kept_and_the_first_names
     );
 }
 
+/// The first article is one of the two that disagree, so neither it nor the majority names the
+/// file.
 #[tokio::test]
-async fn articles_that_name_the_file_differently_are_kept_and_the_first_names_it() {
+async fn articles_that_name_the_file_differently_are_kept_and_the_nzb_names_it() {
     let source = files_source(&[("true-name.bin", 450_000)], 100_000);
     let rig = Rig::start(
         source.clone(),
         Faults {
             wrong_name: [
-                (source.message_id(0, 2), "liar.bin".to_owned()),
+                (source.message_id(0, 1), "liar.bin".to_owned()),
                 (source.message_id(0, 3), "liar.bin".to_owned()),
             ]
             .into(),
@@ -669,6 +681,56 @@ async fn articles_that_name_the_file_differently_are_kept_and_the_first_names_it
     let report = rig.run(PostProcess::DownloadOnly).await.unwrap();
     assert_eq!(report.files[0].path.file_name().unwrap(), "true-name.bin");
     assert!(report.missing.is_empty(), "{:?}", report.missing);
+    assert_eq!(sha256_file(&report.files[0].path), expected(&rig, 0));
+}
+
+/// An obfuscated subject over articles that all name the file: the articles are right.
+#[tokio::test]
+async fn articles_that_agree_on_a_name_the_nzb_does_not_give_name_the_file() {
+    const PARTS: u32 = 6;
+    let source = files_source(&[("b082fa0beaa644d3", PARTS as usize * 50_000 - 7)], 50_000);
+    let rig = Rig::start(
+        source.clone(),
+        named(&source, PARTS, |_| "Real.Name.2026.mkv".to_owned()),
+        false,
+        3,
+    )
+    .await;
+    let (result, events) = rig.run_observed(PostProcess::DownloadOnly).await;
+    let report = result.unwrap();
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
+    assert_eq!(
+        report.files[0].path.file_name().unwrap(),
+        "Real.Name.2026.mkv"
+    );
+    assert_eq!(
+        renames(&events),
+        [(
+            "b082fa0beaa644d3".to_owned(),
+            "Real.Name.2026.mkv".to_owned()
+        )]
+    );
+    assert_eq!(sha256_file(&report.files[0].path), expected(&rig, 0));
+}
+
+/// The articles disagree and the NZB's name is no safe path component either: the file gets a
+/// generated name, as one whose articles offer no safe name does.
+#[tokio::test]
+async fn articles_that_disagree_under_an_unsafe_nzb_name_get_a_generated_name() {
+    const PARTS: u32 = 5;
+    let source = files_source(&[("sub/dir.bin", PARTS as usize * 50_000)], 50_000);
+    let rig = Rig::start(source.clone(), named(&source, PARTS, random_name), false, 2).await;
+    let (result, events) = rig.run_observed(PostProcess::DownloadOnly).await;
+    let report = result.unwrap();
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
+    assert_eq!(report.files[0].path.file_name().unwrap(), "file-0");
+    assert!(
+        warnings(&events)
+            .iter()
+            .any(|w| matches!(w, JobWarning::UnsafeFileName { .. })),
+        "{:?}",
+        warnings(&events)
+    );
     assert_eq!(sha256_file(&report.files[0].path), expected(&rig, 0));
 }
 

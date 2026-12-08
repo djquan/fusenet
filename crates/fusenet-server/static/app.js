@@ -215,6 +215,12 @@
   localize(document);
   body.addEventListener('htmx:load', (event) => localize(event.target));
 
+  // An indexer was added: the list is made again with the forms shut, and the focus goes back to
+  // the button that opened them, where the notice says what was added.
+  body.addEventListener('htmx:load', (event) => {
+    if (event.target.id === 'indexers-panel') document.querySelector('#indexer-new > summary')?.focus();
+  });
+
   // The numbers of the live stream: a message a second at most, naming only what moved.
   const write = (root, field, text) => {
     const element = root.querySelector(`[data-f="${field}"]`);

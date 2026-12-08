@@ -572,7 +572,8 @@ async fn a_crash_in_the_middle_of_the_power_loss_rule_runs_it_again_and_the_job_
 /// crash orphaned still writes its mark after the parent sees the child die.
 fn starts(scene: &Scene) -> usize {
     let marks = scene.places.path().join("starts");
-    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    // timing: only a bound on a hang; a forked script on a loaded machine took over 10 s.
+    let deadline = std::time::Instant::now() + Duration::from_secs(60);
     while !marks.exists() {
         assert!(
             std::time::Instant::now() < deadline,

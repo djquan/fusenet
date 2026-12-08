@@ -128,7 +128,10 @@ async fn the_list_shows_each_indexer_with_its_state_its_limits_and_never_its_key
         rows[0].status, "Not tested yet",
         "nobody has asked it anything"
     );
-    assert_eq!(rows[0].limits, "No limits");
+    assert_eq!(
+        rows[0].limits, "Searches 0 a day, no limit. Grabs 0 a day, no limit.",
+        "the counts show whether or not there is a limit"
+    );
     assert!(
         rows[1].limits.contains("of 100") && rows[1].limits.contains("of 10"),
         "{}",
@@ -166,6 +169,74 @@ async fn the_list_shows_each_indexer_with_its_state_its_limits_and_never_its_key
         "the count of the searches it was asked is shown: {}",
         row_limits(&html, 2)
     );
+    let unlimited = row_limits(&html, 1);
+    assert!(
+        unlimited.starts_with("Searches ")
+            && !unlimited.starts_with("Searches 0")
+            && unlimited.contains("a day, no limit"),
+        "an indexer with no limit still counts what it was asked: {unlimited}"
+    );
+}
+
+/// The opening tag of the element of the page with this id.
+fn opening_tag<'a>(html: &'a str, id: &str) -> &'a str {
+    let at = html
+        .find(&format!("id=\"{id}\""))
+        .unwrap_or_else(|| panic!("no element {id}"));
+    let start = html[..at].rfind('<').unwrap();
+    let rest = &html[start..];
+    &rest[..rest.find('>').unwrap()]
+}
+
+fn is_open(tag: &str) -> bool {
+    tag.split_whitespace().any(|word| word == "open")
+}
+
+#[tokio::test]
+async fn the_forms_that_add_an_indexer_are_behind_one_button_and_each_indexers_form_is_closed() {
+    let (fleet, visit) = two("ui-indexers-list-first").await;
+    let html = page(&fleet, &visit).await;
+    let add = opening_tag(&html, "indexer-new");
+    assert!(add.starts_with("<details"), "{add}");
+    assert!(
+        !is_open(add),
+        "the add forms are closed while there are indexers"
+    );
+    let after = html.split("id=\"indexer-new\"").nth(1).unwrap();
+    assert!(
+        after
+            .trim_start_matches('>')
+            .trim_start()
+            .starts_with("<summary"),
+        "the button is the first thing in the box"
+    );
+    assert!(
+        after.contains(">Add an indexer</summary>"),
+        "the button says what it adds"
+    );
+    assert!(
+        after.contains("id=\"add-preset\"") && after.contains("id=\"add-url\""),
+        "both forms are in the page, behind the button"
+    );
+    assert!(!html.contains("<h2>Add an indexer</h2>"));
+    for row in indexers(&html) {
+        let edit = row.html.split("<details").nth(1).unwrap();
+        let tag = edit.split('>').next().unwrap();
+        assert!(!is_open(tag), "indexer {}'s form is closed: {tag}", row.id);
+        assert!(row.html.contains("<summary"), "and has its Edit button");
+    }
+}
+
+#[tokio::test]
+async fn with_no_indexer_the_page_says_what_to_do_and_the_add_forms_are_open() {
+    let (fleet, visit) = start("ui-indexers-none", Vec::new()).await;
+    let html = page(&fleet, &visit).await;
+    assert!(html.contains("No indexer yet"), "{html}");
+    assert!(
+        is_open(opening_tag(&html, "indexer-new")),
+        "a first run has nothing to list, so the forms to add are the page"
+    );
+    assert!(indexers(&html).is_empty());
 }
 
 fn row_limits(html: &str, id: u16) -> String {
@@ -269,6 +340,14 @@ async fn an_indexer_added_by_its_address_is_written_to_the_file_and_works_at_onc
     assert_eq!(response.status, 200, "{}", response.text());
     let panel = response.text();
     assert!(!panel.contains(&key), "the answer never shows the key");
+    assert!(
+        !is_open(opening_tag(&panel, "indexer-new")),
+        "the forms close once an indexer is added: the list shows it"
+    );
+    assert!(
+        panel.contains("Added Delta as indexer 3."),
+        "and the notice says what was added"
+    );
     let added = row(&panel, 3);
     assert_eq!(added.name, "Delta");
     assert_eq!(added.status, "Not tested yet");

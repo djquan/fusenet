@@ -43,7 +43,8 @@ fn lossless_text(raw: &[u8]) -> String {
     }
 }
 
-/// A file name from an article header, if it is exactly one safe path component.
+/// A file name from an article header, a PAR2 file or an NZB subject, if it is exactly one safe
+/// path component.
 ///
 /// Refuses (rather than repairs) anything with a path separator, a NUL or another control
 /// character, the names `.` and `..`, empty names, and names no filesystem takes. The caller

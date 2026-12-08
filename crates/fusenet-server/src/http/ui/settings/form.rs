@@ -173,6 +173,32 @@ impl Field {
     }
 }
 
+/// One thing a list row says of its item: a term and its value, which the row shows with no form
+/// open. A `code` value is a path or a name that is set in monospace.
+#[derive(Debug, Clone)]
+pub struct Fact {
+    pub label: &'static str,
+    pub value: String,
+    pub code: bool,
+}
+
+impl Fact {
+    pub fn text(label: &'static str, value: impl Into<String>) -> Self {
+        Self {
+            label,
+            value: value.into(),
+            code: false,
+        }
+    }
+
+    pub fn code(label: &'static str, value: impl Into<String>) -> Self {
+        Self {
+            code: true,
+            ..Self::text(label, value)
+        }
+    }
+}
+
 /// A titled run of fields.
 #[derive(Debug, Clone)]
 pub struct Group {

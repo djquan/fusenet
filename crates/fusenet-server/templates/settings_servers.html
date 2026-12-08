@@ -8,9 +8,12 @@
 <h2>News servers</h2>
 <p class="lede">fusenet downloads from these. A server with a lower priority number is asked first; one with a higher number only fills what the others lack. A change is in use by the next job, and a job that is running keeps the servers it started with.</p>
 {% if !engine %}<p class="alert alert--info">No news server is in use yet. Add one below and downloads start.</p>
-{% endif %}<div id="servers">
-{% for card in cards %}{% call m::server_card(card, chrome.csrf, frame.reload) %}{% endcall %}
-{% endfor %}</div>
-{% call m::server_card(new, chrome.csrf, frame.reload) %}{% endcall %}
+{% endif %}{% if !cards.is_empty() %}<ul class="items" id="servers">
+{% for card in cards %}{% call m::server_item(card, chrome.csrf, frame.reload) %}{% endcall %}
+{% endfor %}</ul>
+{% endif %}<details class="add-box" id="{{ new.anchor }}"{% if new.open %} open{% endif %}>
+<summary class="btn btn--primary">Add a news server</summary>
+{% call m::server_form(new, chrome.csrf, frame.reload) %}{% endcall %}
+</details>
 <p class="hint">Options that are rarely needed, a CA file for a private certificate and the depth of pipelining, are set in config.toml, and are kept when you save here.</p>
 {% endblock %}

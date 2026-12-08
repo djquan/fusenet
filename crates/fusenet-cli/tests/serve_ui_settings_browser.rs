@@ -11,10 +11,13 @@
 
 use crate::support;
 
+use fusenet_testserver::{IndexerConfig, IndexerServer, dated_episodes};
 use serde_json::{Value, json};
 use support::browser::Browser;
+use support::fleet::{Fleet, Spec};
+use support::indexers::NEWEST;
 use support::stack::Stack;
-use support::ui::{PASSWORD, Visit, stack};
+use support::ui::{PASSWORD, Visit, set_password, stack};
 
 /// Hostile text with no slash, which no name here may hold.
 const NAMES: [&str; 4] = [
@@ -143,7 +146,7 @@ async fn hostile_names_are_text_on_every_page_that_prints_them_and_in_the_forms_
     browser.sign_in(&url, &visit.session).await;
 
     browser.goto(&format!("{url}/settings/servers")).await;
-    let titles = texts(&browser, "#servers .panel-head h3").await;
+    let titles = texts(&browser, "#servers .item-name").await;
     assert_eq!(titles, NAMES, "a server's name is the heading's text");
     let in_fields = texts(&browser, "#servers input[name=name]").await;
     assert_eq!(in_fields.len(), 4);
@@ -163,7 +166,7 @@ async fn hostile_names_are_text_on_every_page_that_prints_them_and_in_the_forms_
     browser.assert_clean("servers").await;
 
     browser.goto(&format!("{url}/settings/categories")).await;
-    let titles = texts(&browser, "#categories .panel-head h3").await;
+    let titles = texts(&browser, "#categories .item-name").await;
     assert_eq!(titles[0], "* (the default category)");
     assert_eq!(
         &titles[titles.len() - 4..],
@@ -226,6 +229,7 @@ async fn hostile_names_are_text_on_every_page_that_prints_them_and_in_the_forms_
             NAMES[0]
         ))
         .await;
+    browser.click("#server-new > summary").await;
     browser.click("#server-new button[hx-post$='/test']").await;
     browser
         .wait_for(
@@ -291,7 +295,7 @@ async fn the_buttons_of_the_settings_pages_work_with_htmx_its_confirmations_and_
     browser.click("#server-0 button[hx-post$='/delete']").await;
     browser
         .wait_for(
-            "document.querySelectorAll('#servers .panel').length === 0",
+            "document.querySelectorAll('#servers .item').length === 0",
             15,
         )
         .await;
@@ -343,4 +347,350 @@ async fn the_buttons_of_the_settings_pages_work_with_htmx_its_confirmations_and_
         .click("#sessions form[action$='/logout/everywhere'] button")
         .await;
     browser.wait_for("location.pathname === '/login'", 15).await;
+}
+
+/// Whether the element is drawn: false for a field inside a disclosure that is shut.
+fn shown(selector: &str) -> String {
+    format!("document.querySelector({selector:?}).checkVisibility()")
+}
+
+#[tokio::test]
+async fn the_add_form_of_a_server_and_of_a_category_waits_for_its_button_and_edit_opens_one_item() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("settings-browser-list-first", false, "").await;
+    let mut text = std::fs::read_to_string(&stack.serve.config).unwrap();
+    text.push_str("\n[[server]]\nname = \"second\"\nhost = \"second.example\"\nenabled = false\n");
+    std::fs::write(&stack.serve.config, text).unwrap();
+    stack.serve.reload().await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+
+    // The list is what is there. No form is.
+    browser.goto(&format!("{url}/settings/servers")).await;
+    assert_eq!(
+        texts(&browser, "#servers .item-name").await,
+        ["news", "second"]
+    );
+    for field in ["#snew-host", "#s0-host", "#s1-host"] {
+        assert_eq!(browser.eval(&shown(field)).await, false, "{field}");
+    }
+    assert_eq!(
+        texts(&browser, "#server-0 .item-facts dt").await,
+        ["Connections", "Priority", "Today", "This week", "In total"]
+    );
+
+    // A button is a summary: it can be reached with the keyboard and says what it opens.
+    let toggle = browser
+        .eval(
+            "(() => { const s = document.querySelector('#server-new > summary'); s.focus(); \
+             return JSON.stringify({ focused: document.activeElement === s, name: s.textContent.trim(), \
+             height: Math.round(s.getBoundingClientRect().height), \
+             expanded: s.parentElement.open }); })()",
+        )
+        .await;
+    let toggle: Value = serde_json::from_str(toggle.as_str().unwrap()).unwrap();
+    assert_eq!(toggle["focused"], true, "{toggle}");
+    assert_eq!(toggle["name"], "Add a news server");
+    assert_eq!(toggle["expanded"], false);
+    assert!(toggle["height"].as_u64().unwrap() >= 30, "{toggle}");
+
+    browser.click("#server-new > summary").await;
+    assert_eq!(browser.eval(&shown("#snew-host")).await, true);
+    assert_eq!(
+        browser.eval(&shown("#s0-host")).await,
+        false,
+        "adding opens no item's form"
+    );
+    browser.click("#server-1 .item-edit-box > summary").await;
+    assert_eq!(browser.eval(&shown("#s1-host")).await, true);
+    assert_eq!(
+        browser.eval(&shown("#s0-host")).await,
+        false,
+        "Edit opens the one item"
+    );
+    browser.click("#server-new > summary").await;
+    assert_eq!(
+        browser.eval(&shown("#snew-host")).await,
+        false,
+        "the button closes the form again"
+    );
+
+    // A form that is refused comes back open, with what was typed, and with the field at fault
+    // under the cursor.
+    browser
+        .eval(
+            "document.querySelector('#server-new').open = true; \
+             document.querySelector('#snew-host').value = 'typed.example'; \
+             document.querySelector('#snew-port').value = '99999'; \
+             document.querySelector('#server-new form').requestSubmit(); true",
+        )
+        .await;
+    browser
+        .wait_for(
+            "document.querySelector('#snew-port-note.field-error') !== null",
+            15,
+        )
+        .await;
+    assert_eq!(browser.eval(&shown("#snew-host")).await, true);
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#snew-host').value")
+            .await,
+        "typed.example"
+    );
+    assert_eq!(browser.eval(&shown("#s0-host")).await, false);
+    assert_eq!(
+        browser.eval("document.activeElement.id").await,
+        "snew-port",
+        "focus is on the field that is wrong"
+    );
+    browser
+        .assert_clean_but("a refused form", &["status of 422"])
+        .await;
+
+    // A save closes the form and the list shows the change.
+    browser.goto(&format!("{url}/settings/servers")).await;
+    browser.click("#server-0 .item-edit-box > summary").await;
+    browser
+        .eval(
+            "document.querySelector('#s0-connections').value = '7'; \
+             document.querySelector('#server-0 form[action$=\"/save\"]').requestSubmit(); true",
+        )
+        .await;
+    browser
+        .wait_for(
+            "location.search === '?saved=1' && location.hash === '#server-0'",
+            15,
+        )
+        .await;
+    assert_eq!(browser.eval(&shown("#s0-connections")).await, false);
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#server-0 .item-facts dd').textContent")
+            .await,
+        "7"
+    );
+    browser.assert_clean("a saved server").await;
+
+    // The same on Categories.
+    browser.goto(&format!("{url}/settings/categories")).await;
+    assert_eq!(
+        texts(&browser, "#categories .item-name").await[0],
+        "* (the default category)"
+    );
+    for field in ["#cnew-name", "#c0-dir", "#c1-dir", "#cdef-dir"] {
+        assert_eq!(browser.eval(&shown(field)).await, false, "{field}");
+    }
+    browser.click("#category-new > summary").await;
+    assert_eq!(browser.eval(&shown("#cnew-name")).await, true);
+    browser.click("#category-1 .item-edit-box > summary").await;
+    assert_eq!(browser.eval(&shown("#c1-dir")).await, true);
+    assert_eq!(browser.eval(&shown("#c0-dir")).await, false);
+    browser
+        .eval(
+            "document.querySelector('#cnew-name').value = 'Books'; \
+             document.querySelector('#cnew-dir').value = '../../etc'; \
+             document.querySelector('#category-new form').requestSubmit(); true",
+        )
+        .await;
+    browser
+        .wait_for(
+            "document.querySelector('#cnew-dir-note.field-error') !== null",
+            15,
+        )
+        .await;
+    assert_eq!(browser.eval(&shown("#cnew-name")).await, true);
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#cnew-name').value")
+            .await,
+        "Books"
+    );
+    assert_eq!(browser.eval(&shown("#c1-dir")).await, false);
+    assert_eq!(browser.eval("document.activeElement.id").await, "cnew-dir");
+    browser
+        .assert_clean_but("a refused category", &["status of 422"])
+        .await;
+}
+
+#[tokio::test]
+async fn with_no_server_the_add_form_is_open_the_first_time_the_page_is_seen() {
+    let Some(browser) = Browser::start(1280, 800, "dark").await else {
+        return;
+    };
+    let stack = stack("settings-browser-first-run", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/settings/servers")).await;
+    assert_eq!(browser.eval(&shown("#snew-host")).await, true);
+    assert_eq!(
+        browser
+            .eval("document.querySelectorAll('#servers .item').length")
+            .await,
+        0
+    );
+    browser.assert_clean("the first run").await;
+}
+
+#[tokio::test]
+async fn on_a_phone_the_lists_and_their_open_forms_fit_the_screen() {
+    let Some(browser) = Browser::start(390, 844, "dark").await else {
+        return;
+    };
+    let fleet = Fleet::start(
+        "settings-browser-phone-lists",
+        vec![Spec::new(1, "Alpha", 1001), Spec::new(2, "Beta", 1002)],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let url = base(&fleet.stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser
+        .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
+        .await;
+    for path in ["/settings/servers", "/settings/categories", "/indexers"] {
+        browser.goto(&format!("{url}{path}")).await;
+        let closed = browser
+            .eval("document.documentElement.scrollWidth <= window.innerWidth + 1")
+            .await;
+        assert_eq!(closed, true, "{path}: the list fits");
+        let buttons = browser
+            .eval(
+                "JSON.stringify(Array.from(document.querySelectorAll('main summary')).map((s) => Math.round(s.getBoundingClientRect().height)))",
+            )
+            .await;
+        let buttons: Vec<u64> = serde_json::from_str(buttons.as_str().unwrap()).unwrap();
+        assert!(
+            !buttons.is_empty() && buttons.iter().all(|height| *height >= 30),
+            "{path}: a finger can hit each toggle: {buttons:?}"
+        );
+        browser
+            .eval("document.querySelectorAll('main details').forEach((d) => { d.open = true; }); true")
+            .await;
+        let open = browser
+            .eval("document.documentElement.scrollWidth <= window.innerWidth + 1")
+            .await;
+        assert_eq!(open, true, "{path}: every form open still fits");
+        browser.assert_clean(path).await;
+    }
+}
+
+#[tokio::test]
+async fn the_forms_that_add_an_indexer_wait_for_their_button_and_a_refusal_keeps_them_open() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let fleet = Fleet::start(
+        "settings-browser-indexers",
+        vec![Spec::new(1, "Alpha", 1001), Spec::new(2, "Beta", 1002)],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let extra = IndexerServer::start(IndexerConfig::new("extra-key-0123456789abcdef", Vec::new()))
+        .await
+        .unwrap();
+    extra.set_releases(dated_episodes(
+        "Delta",
+        1004,
+        3,
+        NEWEST,
+        3600,
+        fleet.stack.nzb.as_bytes(),
+    ));
+    let visit = Visit::of(&fleet.stack).await;
+    let url = base(&fleet.stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/indexers")).await;
+    for field in [
+        "#add-url [name=name]",
+        "#preset",
+        "#indexer-1 [name=priority]",
+    ] {
+        assert_eq!(browser.eval(&shown(field)).await, false, "{field}");
+    }
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#indexer-new > summary').textContent.trim()")
+            .await,
+        "Add an indexer"
+    );
+
+    browser.click("#indexer-new > summary").await;
+    assert_eq!(browser.eval(&shown("#add-url [name=name]")).await, true);
+    assert_eq!(
+        browser.eval(&shown("#indexer-1 [name=priority]")).await,
+        false
+    );
+    browser
+        .click("#indexer-1 .indexer-edit-box > summary")
+        .await;
+    assert_eq!(
+        browser.eval(&shown("#indexer-1 [name=priority]")).await,
+        true
+    );
+    assert_eq!(
+        browser.eval(&shown("#indexer-2 [name=priority]")).await,
+        false
+    );
+
+    // A refusal is said in the notice, and the form stays open with what was typed.
+    browser
+        .eval(
+            "(() => { const f = document.querySelector('#add-url'); f.querySelector('[name=name]').value = 'Delta'; \
+             f.querySelector('[name=url]').value = 'http://127.0.0.1:1'; f.requestSubmit(); return true; })()",
+        )
+        .await;
+    browser
+        .wait_for("document.getElementById('notice').hidden === false", 15)
+        .await;
+    assert_eq!(browser.eval(&shown("#add-url [name=name]")).await, true);
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#add-url [name=name]').value")
+            .await,
+        "Delta"
+    );
+
+    // An indexer that is added shows in the list, and the forms close again with the focus on
+    // the button that opened them.
+    browser
+        .eval(&format!(
+            "(() => {{ const f = document.querySelector('#add-url'); f.querySelector('[name=url]').value = {}; \
+             f.querySelector('[name=api_key]').value = 'extra-key-0123456789abcdef'; \
+             f.querySelector('[name=allow_private]').checked = true; f.requestSubmit(); return true; }})()",
+            serde_json::to_string(&extra.url()).unwrap()
+        ))
+        .await;
+    browser
+        .wait_for("document.querySelector('#indexer-3') !== null", 15)
+        .await;
+    assert_eq!(browser.eval(&shown("#add-url [name=name]")).await, false);
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#indexer-new').open")
+            .await,
+        false
+    );
+    browser
+        .wait_for(
+            "document.activeElement === document.querySelector('#indexer-new > summary')",
+            10,
+        )
+        .await;
+    assert!(
+        browser
+            .eval("document.querySelector('[data-f=notice]').textContent")
+            .await
+            .as_str()
+            .unwrap()
+            .starts_with("Added Delta as indexer 3.")
+    );
+    browser
+        .assert_clean_but("the add forms", &["status of 422", "Error Code 422"])
+        .await;
 }
