@@ -615,6 +615,13 @@ mod tests {
             "http://u:leakme@[::1",
             "u:leakme@x:8989",
             "x:8989/?apikey=leakme",
+            "https://u:leakme#x@indexer.example",
+            "https://u:leakme?x@indexer.example",
+            "https://u:pa/leakme@indexer.example",
+            "https://leakme#x@indexer.example/api?apikey=leakme",
+            "https://x/api?a@b&apikey=leakme",
+            "https://x/api#a@b&leakme",
+            "https://x/a@b?apikey=leakme",
         ] {
             let error = bad.parse::<HttpUrl>().unwrap_err().to_string();
             assert!(!error.contains("leakme"), "{bad:?}: {error}");
@@ -625,6 +632,11 @@ mod tests {
             .to_string();
         assert!(error.contains("`https://indexer.example/api`"), "{error}");
         let error = "https://indexer.example/api?apikey=leakme"
+            .parse::<HttpUrl>()
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("`https://indexer.example/api`"), "{error}");
+        let error = "https://u:pa/ss@indexer.example/api"
             .parse::<HttpUrl>()
             .unwrap_err()
             .to_string();
