@@ -12,7 +12,7 @@ use axum::http::{Response, StatusCode};
 use fusenet_config::toml_edit::{DocumentMut, Table, Value};
 use fusenet_config::{Category, Pp, Priority};
 
-use super::form::{Errors, Field, NO_ERRORS, Rejected, Saved, entries, settle};
+use super::form::{Errors, Fact, Field, NO_ERRORS, Rejected, Saved, entries, settle};
 use super::{Frame, Who, plain, saved_at};
 use crate::add::choice::output_dir;
 use crate::category_dir::{CategoryDir, OwnFolders, Refusal};
@@ -306,6 +306,10 @@ pub struct Card {
     pub save: String,
     pub delete: String,
     pub changed: bool,
+    /// Whether the form is open: it is the one a submit came back to.
+    pub open: bool,
+    /// What the row says without the form, from what is saved.
+    pub facts: Vec<Fact>,
 }
 
 const PP_LEVELS: [(&str, &str); 5] = [
@@ -340,6 +344,14 @@ fn priorities(is_default: bool) -> Vec<(&'static str, &'static str)> {
     }
     choices.extend([("high", "High"), ("force", "Force")]);
     choices
+}
+
+/// The priority a select shows: on the default category, Normal is the same as no priority.
+fn shown_priority(value: &str, is_default: bool) -> &str {
+    match value {
+        "normal" if is_default => "default",
+        other => other,
+    }
 }
 
 fn card(
@@ -388,15 +400,11 @@ fn card(
         &values.pp,
         &levels,
     ));
-    let priority = match values.priority.as_str() {
-        "normal" if is_default => "default",
-        other => other,
-    };
     fields.push(Field::select(
         &prefix,
         "priority",
         "Priority",
-        priority,
+        shown_priority(&values.priority, is_default),
         &priorities(is_default),
     ));
     fields.push(
@@ -425,7 +433,42 @@ fn card(
         save: at("save"),
         delete: at("delete"),
         changed: errors.changed,
+        open: false,
+        facts: Vec::new(),
     }
+}
+
+/// The words of the choice `value` of a select, or the value when the list does not have it.
+fn label_of(choices: &[(&str, &str)], value: &str) -> String {
+    choices
+        .iter()
+        .find(|(choice, _)| *choice == value)
+        .map_or_else(|| value.to_owned(), |(_, label)| (*label).to_owned())
+}
+
+/// What the row of a category says: where its files land, what is done after the download, how
+/// urgent it is and which indexer categories it covers.
+fn facts(own: &Values, lands_in: &str, is_default: bool, default_pp: Pp) -> Vec<Fact> {
+    let pp = if is_default && own.pp.is_empty() {
+        default_pp_label(default_pp)
+    } else {
+        label_of(&PP_LEVELS, &own.pp)
+    };
+    let priority = label_of(
+        &priorities(is_default),
+        shown_priority(&own.priority, is_default),
+    );
+    let newznab = if own.newznab.trim().is_empty() {
+        "None".to_owned()
+    } else {
+        own.newznab.clone()
+    };
+    vec![
+        Fact::code("Files land in", lands_in),
+        Fact::text("After downloading", pp),
+        Fact::text("Priority", priority),
+        Fact::text("Newznab categories", newznab),
+    ]
 }
 
 pub struct Edited {
@@ -453,6 +496,7 @@ async fn view(
     let categories = &visit.snap.settings.categories;
     let mut cards = Vec::new();
     let default_at = categories.iter().position(|c| c.name == DEFAULT);
+    let default_pp = visit.snap.settings.downloads.default_pp;
     if default_at.is_none() {
         let own = Values {
             name: DEFAULT.into(),
@@ -462,32 +506,33 @@ async fn view(
             .as_ref()
             .filter(|e| e.target == Target::New && e.values.name == DEFAULT);
         let (values, errors) = on_this.map_or((&own, &NO_ERRORS), |e| (&e.values, &e.errors));
-        let lands_in = output_dir(&visit.snap.dirs.complete, None);
-        cards.push(card(
-            visit,
-            Target::New,
-            DEFAULT,
-            values,
-            errors,
-            true,
-            lands_in.display().to_string(),
-        ));
+        let lands_in = output_dir(&visit.snap.dirs.complete, None)
+            .display()
+            .to_string();
+        let mut card = card(visit, Target::New, DEFAULT, values, errors, true, lands_in);
+        card.open = on_this.is_some();
+        card.facts = facts(&own, &card.lands_in, true, default_pp);
+        cards.push(card);
     }
     for (index, category) in categories.iter().enumerate() {
         let own = Values::of(category);
         let on_this = edited.as_ref().filter(|e| e.target == Target::Index(index));
         let (values, errors) = on_this.map_or((&own, &NO_ERRORS), |e| (&e.values, &e.errors));
-        cards.push(card(
+        let lands_in = output_dir(&visit.snap.dirs.complete, Some(category))
+            .display()
+            .to_string();
+        let mut card = card(
             visit,
             Target::Index(index),
             &category.name,
             values,
             errors,
             false,
-            output_dir(&visit.snap.dirs.complete, Some(category))
-                .display()
-                .to_string(),
-        ));
+            lands_in,
+        );
+        card.open = on_this.is_some();
+        card.facts = facts(&own, &card.lands_in, category.name == DEFAULT, default_pp);
+        cards.push(card);
     }
     // The default category goes first, whether the file has it or not.
     if let Some(at) = default_at {
@@ -499,7 +544,8 @@ async fn view(
         .as_ref()
         .filter(|e| e.target == Target::New && e.values.name != DEFAULT);
     let (values, errors) = new_edit.map_or((&blank, &NO_ERRORS), |e| (&e.values, &e.errors));
-    let new = card(visit, Target::New, "", values, errors, false, String::new());
+    let mut new = card(visit, Target::New, "", values, errors, false, String::new());
+    new.open = new_edit.is_some();
     reply::html(
         status,
         render(&Page {
@@ -615,7 +661,7 @@ async fn save(
         Saved::Done => saved_at(
             visit,
             "/settings/categories",
-            &index.map_or_else(|| "categories".to_owned(), |i| format!("category-{i}")),
+            &format!("category-{}", index.unwrap_or(categories.len())),
         ),
         Saved::Stale => stale(visit, chrome).await,
         Saved::Failed(errors) => failed(errors).await,

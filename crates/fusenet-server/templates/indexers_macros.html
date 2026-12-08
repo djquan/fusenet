@@ -68,8 +68,9 @@
 {%- for r in p.rows -%}{% call indexer_row(base, csrf, r) %}{% endcall %}{%- endfor -%}
 </ul>
 {%- endif -%}
+<details class="add-box" id="indexer-new"{% if p.rows.is_empty() %} open{% endif %}>
+<summary class="btn btn--primary">Add an indexer</summary>
 <div class="indexer-add">
-<h2>Add an indexer</h2>
 <form id="add-preset" class="indexer-form" method="post" action="{{ base }}/indexers/add" hx-post="{{ base }}/indexers/add" hx-target="#indexers-panel" hx-swap="outerHTML">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <h3>From the list</h3>
@@ -89,5 +90,6 @@
 <div class="actions"><button class="btn btn--primary" type="submit">Add</button></div>
 </form>
 </div>
+</details>
 </section>
 {%- endmacro -%}

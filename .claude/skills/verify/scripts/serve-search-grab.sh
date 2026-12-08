@@ -246,6 +246,11 @@ expect "Allow private address comes with its warning" \
   test "$(b_eval "document.querySelector('.indexer-warning').textContent.includes('your own network')")" = true
 shoot indexers
 expect "the four screenshots of the Indexers page were written" test "$(ls "$shots"/indexers-*.png | wc -l)" = 4
+expect "the forms that add an indexer are shut until their button, and each indexer's form until its Edit" \
+  test "$(b_eval "['#add-url [name=name]', '#indexer-3 [name=priority]'].map((s) => document.querySelector(s).checkVisibility()).join(' ')")" = 'false false'
+list_shots indexers "$WEB_URL/indexers" "#indexer-3 .indexer-edit-box" "#indexer-new" "$ROOT/target/verify-evidence/settings-lists"
+expect "the twelve screenshots of the Indexers list were written" \
+  test "$(ls "$ROOT/target/verify-evidence/settings-lists"/indexers-*.png | wc -l)" = 12
 
 : > "$RUN/indexer-4.faults"
 all_synced

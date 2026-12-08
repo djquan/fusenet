@@ -55,14 +55,83 @@ fn error_of(html: &str, id: &str) -> Option<String> {
     Some(rest.split("</span>").next().unwrap().to_owned())
 }
 
-/// The part of the page that is the section with this id.
+/// The element of the page with this id, from its opening tag to its closing tag: a list item of
+/// a server or a category, or the box that adds one. Neither nests an element of its own kind.
 fn section<'a>(html: &'a str, id: &str) -> &'a str {
-    let marker = format!("<section class=\"panel\" id=\"{id}\">");
+    let at = html
+        .find(&format!("id=\"{id}\""))
+        .unwrap_or_else(|| panic!("no element {id}"));
+    let start = html[..at].rfind('<').unwrap();
+    let tag: String = html[start + 1..]
+        .chars()
+        .take_while(char::is_ascii_alphanumeric)
+        .collect();
+    let rest = &html[start..];
+    let end = rest
+        .find(&format!("</{tag}>"))
+        .unwrap_or_else(|| panic!("element {id} is never closed"));
+    &rest[..end]
+}
+
+/// The opening tag of the first `<details>` in `html`.
+fn details_tag(html: &str) -> &str {
+    let start = html
+        .find("<details")
+        .unwrap_or_else(|| panic!("no <details> in {html}"));
+    let rest = &html[start..];
+    &rest[..rest.find('>').unwrap()]
+}
+
+/// Whether the disclosure that edits an item is open: the first `<details>` of its list item.
+fn edit_open(html: &str, id: &str) -> bool {
+    details_tag(section(html, id))
+        .split_whitespace()
+        .any(|word| word == "open")
+}
+
+/// Whether the box that adds an item is open: it is a `<details>` with this id.
+fn add_open(html: &str, id: &str) -> bool {
+    let at = html.find(&format!("id=\"{id}\"")).unwrap();
+    let start = html[..at].rfind('<').unwrap();
+    let rest = &html[start..];
+    assert!(rest.starts_with("<details"), "{id} is a disclosure");
+    rest[..rest.find('>').unwrap()]
+        .split_whitespace()
+        .any(|word| word == "open")
+}
+
+/// The text of the `<dd>` of the fact labelled `label` in `html`, with its tags taken off.
+fn fact(html: &str, label: &str) -> String {
+    let marker = format!("<dt>{label}</dt><dd>");
     let rest = html
         .split(&marker)
         .nth(1)
-        .unwrap_or_else(|| panic!("no section {id}"));
-    rest.split("</section>").next().unwrap()
+        .unwrap_or_else(|| panic!("no fact {label} in {html}"));
+    let text = rest.split("</dd>").next().unwrap();
+    text.replace("<code>", "").replace("</code>", "")
+}
+
+/// The words of the `<summary>` of the first disclosure in `html`, with its tags taken off.
+fn summary(html: &str) -> String {
+    let rest = html.split("<summary").nth(1).expect("a summary");
+    let inner = rest
+        .split_once('>')
+        .unwrap()
+        .1
+        .split("</summary>")
+        .next()
+        .unwrap();
+    let mut out = String::new();
+    let mut in_tag = false;
+    for c in inner.chars() {
+        match c {
+            '<' => in_tag = true,
+            '>' => in_tag = false,
+            c if !in_tag => out.push(c),
+            _ => {}
+        }
+    }
+    out
 }
 
 fn input_value(html: &str, id: &str) -> String {
@@ -194,6 +263,447 @@ async fn every_post_of_every_page_is_refused_without_the_visitors_token_or_from_
         assert!(location(&response).ends_with("/login"), "{path}");
     }
     assert_eq!(config(&stack), before, "nothing was written");
+}
+
+/// The words of the item `id`'s list row, which the page shows before anything is opened.
+fn name_of(html: &str, id: &str) -> String {
+    let item = section(html, id);
+    let rest = item.split("<span class=\"item-name\">").nth(1).unwrap();
+    rest.split("</span>").next().unwrap().to_owned()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_servers_page_is_a_list_first_with_the_add_form_behind_its_button() {
+    let (stack, visit) = signed_in("settings-list-servers", false, "").await;
+    let id = stack.add("Counted.Job").await;
+    stack.completed(&id).await;
+    let html = page(&stack, &visit, "/settings/servers").await;
+
+    assert!(
+        html.contains("<ul class=\"items\" id=\"servers\">"),
+        "the servers are a list"
+    );
+    assert_eq!(html.matches("<li class=\"item").count(), 1);
+    let item = section(&html, "server-0");
+    assert_eq!(name_of(&html, "server-0"), "news");
+    let port = stack.news.addr().port();
+    assert!(
+        item.contains(&format!("127.0.0.1:{port}")),
+        "the row names the host and the port: {item}"
+    );
+    assert!(item.contains(">In use<"));
+    assert_eq!(fact(item, "Connections"), "4");
+    assert_eq!(fact(item, "Priority"), "0");
+    let today = fact(item, "Today");
+    assert!(
+        !today.starts_with("0 "),
+        "the bytes the server sent today are counted: {today}"
+    );
+    assert_eq!(fact(item, "This week"), today);
+    assert_eq!(fact(item, "In total"), today);
+    let system = page(&stack, &visit, "/system/status").await;
+    assert!(
+        system.contains(&format!(">{today}<")),
+        "the same figure as the System page: {today}"
+    );
+
+    assert!(
+        !edit_open(&html, "server-0"),
+        "the form of an item is closed: {item}"
+    );
+    assert_eq!(summary(item), "Edit news", "the toggle says what it edits");
+    assert!(
+        !add_open(&html, "server-new"),
+        "the add form is closed while there are servers"
+    );
+    assert_eq!(summary(section(&html, "server-new")), "Add a news server");
+    assert!(
+        section(&html, "server-new").contains("action=\"/settings/servers/new/save\""),
+        "the form is in the page, behind the button"
+    );
+    assert!(
+        !item.contains("Add server"),
+        "the add form is not the list's"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn with_no_server_the_page_says_so_and_has_the_add_form_open() {
+    let (stack, visit) = signed_in("settings-list-first-run", true, "").await;
+    let html = page(&stack, &visit, "/settings/servers").await;
+    assert!(
+        add_open(&html, "server-new"),
+        "a first run has nothing to list, so the form to add is the page"
+    );
+    assert!(
+        !html.contains("<ul class=\"items\""),
+        "no list of nothing: {html}"
+    );
+    assert!(html.contains("No news server is in use yet"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_form_that_comes_back_with_errors_is_open_with_what_was_typed() {
+    let (stack, visit) = signed_in("settings-list-server-errors", false, "").await;
+    let port = stack.news.addr().port().to_string();
+
+    let new = post(
+        &stack,
+        &visit,
+        "/settings/servers/new/save",
+        &[
+            ("name", "second"),
+            ("host", "typed.example"),
+            ("port", "99999"),
+            ("connections", "4"),
+            ("priority", "1"),
+        ],
+    )
+    .await;
+    assert_eq!(new.status, 422);
+    let html = new.text();
+    assert!(
+        add_open(&html, "server-new"),
+        "the add form shows its error"
+    );
+    assert!(
+        !edit_open(&html, "server-0"),
+        "and the form of the other server stays closed"
+    );
+    assert_eq!(
+        input_value(section(&html, "server-new"), "snew-host"),
+        "typed.example"
+    );
+    assert!(error_of(&html, "snew-port").unwrap().contains("1 to 65535"));
+    assert!(
+        section(&html, "server-new").contains("autofocus"),
+        "focus goes to the field that is wrong"
+    );
+
+    let edit = post(
+        &stack,
+        &visit,
+        "/settings/servers/0/save",
+        &[
+            ("was", "news"),
+            ("name", "news"),
+            ("host", "127.0.0.1"),
+            ("port", &port),
+            ("username", USER),
+            ("password", MASK),
+            ("connections", "0"),
+            ("priority", "0"),
+            ("enabled", "on"),
+        ],
+    )
+    .await;
+    assert_eq!(edit.status, 422);
+    let html = edit.text();
+    assert!(
+        edit_open(&html, "server-0"),
+        "the server that was edited shows its error"
+    );
+    assert!(
+        !add_open(&html, "server-new"),
+        "and the add form stays closed"
+    );
+    assert!(
+        error_of(&html, "s0-connections")
+            .unwrap()
+            .contains("1 or more")
+    );
+    assert_eq!(
+        input_value(section(&html, "server-0"), "s0-connections"),
+        "0",
+        "the typed value comes back"
+    );
+    assert_eq!(
+        fact(section(&html, "server-0"), "Connections"),
+        "4",
+        "while the row above it still says what is saved"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn after_a_save_the_list_shows_the_change_with_its_form_closed_and_a_new_server_is_in_it() {
+    let (stack, visit) = signed_in("settings-list-saved", false, "").await;
+    let port = stack.news.addr().port().to_string();
+
+    let edited = post(
+        &stack,
+        &visit,
+        "/settings/servers/0/save",
+        &[
+            ("was", "news"),
+            ("name", "news"),
+            ("host", "127.0.0.1"),
+            ("port", &port),
+            ("username", USER),
+            ("password", MASK),
+            ("connections", "7"),
+            ("priority", "3"),
+            ("enabled", "on"),
+        ],
+    )
+    .await;
+    assert_eq!(edited.status, 303);
+    assert!(location(&edited).ends_with("?saved=1#server-0"));
+    let html = page(&stack, &visit, "/settings/servers?saved=1").await;
+    let item = section(&html, "server-0");
+    assert_eq!(fact(item, "Connections"), "7");
+    assert_eq!(fact(item, "Priority"), "3");
+    assert!(!edit_open(&html, "server-0"), "a saved form is closed");
+    assert!(!add_open(&html, "server-new"));
+
+    let added = post(
+        &stack,
+        &visit,
+        "/settings/servers/new/save",
+        &[
+            ("name", "backup"),
+            ("host", "backup.example"),
+            ("connections", "2"),
+            ("priority", "9"),
+            ("tls", "on"),
+        ],
+    )
+    .await;
+    assert_eq!(added.status, 303, "{}", added.text());
+    assert!(
+        location(&added).ends_with("?saved=1#server-1"),
+        "the page goes to the server just added: {}",
+        location(&added)
+    );
+    let html = page(&stack, &visit, "/settings/servers?saved=1").await;
+    assert_eq!(name_of(&html, "server-1"), "backup");
+    let item = section(&html, "server-1");
+    assert!(item.contains("backup.example:563"), "{item}");
+    assert_eq!(fact(item, "Priority"), "9");
+    assert_eq!(fact(item, "Today"), "0 B", "nothing sent yet");
+    assert!(!edit_open(&html, "server-1"));
+    assert!(
+        !add_open(&html, "server-new"),
+        "the add form is closed again"
+    );
+    assert!(
+        html.find("id=\"server-0\"").unwrap() < html.find("id=\"server-1\"").unwrap(),
+        "in the file's order"
+    );
+
+    let off = post(
+        &stack,
+        &visit,
+        "/settings/servers/1/disable",
+        &[("was", "backup")],
+    )
+    .await;
+    assert_eq!(off.status, 303);
+    assert!(location(&off).ends_with("?saved=1#server-1"));
+    let html = page(&stack, &visit, "/settings/servers?saved=1").await;
+    let item = section(&html, "server-1");
+    assert!(item.contains(">Turned off<") && item.contains("item--off"));
+    assert!(
+        item.contains("action=\"/settings/servers/1/enable\""),
+        "the row turns it back on"
+    );
+    assert!(!edit_open(&html, "server-1"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_test_of_a_server_without_a_script_comes_back_with_its_form_open() {
+    let (stack, visit) = signed_in("settings-list-test-open", false, "").await;
+    let port = stack.news.addr().port().to_string();
+    let answer = post(
+        &stack,
+        &visit,
+        "/settings/servers/0/test",
+        &[
+            ("was", "news"),
+            ("host", "127.0.0.1"),
+            ("port", &port),
+            ("username", USER),
+            ("password", MASK),
+            ("connections", "10"),
+            ("priority", "0"),
+        ],
+    )
+    .await;
+    assert_eq!(answer.status, 200);
+    let html = answer.text();
+    assert!(html.contains("accepted the connection"), "{html}");
+    assert!(
+        edit_open(&html, "server-0"),
+        "the answer is in the form, which is open"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_categories_page_is_a_list_first_with_the_add_form_behind_its_button() {
+    let (stack, visit) = signed_in("settings-list-categories", true, "").await;
+    let saved = post(
+        &stack,
+        &visit,
+        "/settings/categories/0/save",
+        &[
+            ("was", "tv"),
+            ("dir", "shows/tv"),
+            ("pp", "2"),
+            ("priority", "high"),
+            ("newznab", "5000, 5040"),
+        ],
+    )
+    .await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    assert!(location(&saved).ends_with("?saved=1#category-0"));
+
+    let html = page(&stack, &visit, "/settings/categories?saved=1").await;
+    assert!(html.contains("<ul class=\"items\" id=\"categories\">"));
+    assert_eq!(name_of(&html, "category-0"), "tv");
+    let item = section(&html, "category-0");
+    assert!(
+        fact(item, "Files land in").ends_with("shows/tv"),
+        "{}",
+        fact(item, "Files land in")
+    );
+    assert!(
+        fact(item, "After downloading").contains("unpack"),
+        "{}",
+        fact(item, "After downloading")
+    );
+    assert_eq!(fact(item, "Priority"), "High");
+    assert_eq!(fact(item, "Newznab categories"), "5000, 5040");
+    assert_eq!(summary(item), "Edit tv");
+    assert!(!edit_open(&html, "category-0"), "a saved form is closed");
+
+    let default = section(&html, "category-default");
+    assert_eq!(
+        name_of(&html, "category-default"),
+        "* (the default category)"
+    );
+    assert!(!default.contains("Delete"), "the default stays");
+    assert!(!edit_open(&html, "category-default"));
+    assert!(
+        !add_open(&html, "category-new"),
+        "the add form is closed while the list has categories"
+    );
+    assert_eq!(summary(section(&html, "category-new")), "Add a category");
+    assert!(section(&html, "category-new").contains("action=\"/settings/categories/new/save\""));
+
+    let added = post(
+        &stack,
+        &visit,
+        "/settings/categories/new/save",
+        &[
+            ("name", "Books"),
+            ("priority", "default"),
+            ("newznab", "7000"),
+        ],
+    )
+    .await;
+    assert_eq!(added.status, 303);
+    assert!(
+        location(&added).ends_with("?saved=1#category-3"),
+        "the page goes to the category just added: {}",
+        location(&added)
+    );
+    let html = page(&stack, &visit, "/settings/categories?saved=1").await;
+    assert_eq!(name_of(&html, "category-3"), "Books");
+    assert_eq!(
+        fact(section(&html, "category-3"), "Newznab categories"),
+        "7000"
+    );
+    assert!(!edit_open(&html, "category-3"));
+    assert!(!add_open(&html, "category-new"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_category_form_that_comes_back_with_errors_is_open_with_what_was_typed() {
+    let (stack, visit) = signed_in("settings-list-category-errors", true, "").await;
+    let new = post(
+        &stack,
+        &visit,
+        "/settings/categories/new/save",
+        &[
+            ("name", "Books"),
+            ("dir", "../../etc"),
+            ("priority", "default"),
+        ],
+    )
+    .await;
+    assert_eq!(new.status, 422);
+    let html = new.text();
+    assert!(add_open(&html, "category-new"));
+    assert_eq!(
+        input_value(section(&html, "category-new"), "cnew-name"),
+        "Books"
+    );
+    assert!(error_of(&html, "cnew-dir").unwrap().contains("no .."));
+    assert!(section(&html, "category-new").contains("autofocus"));
+    for id in ["category-default", "category-0", "category-1", "category-2"] {
+        assert!(!edit_open(&html, id), "{id} stays closed");
+    }
+
+    let edit = post(
+        &stack,
+        &visit,
+        "/settings/categories/1/save",
+        &[
+            ("was", "movies"),
+            ("dir", "../../etc"),
+            ("priority", "default"),
+            ("newznab", "2000"),
+        ],
+    )
+    .await;
+    assert_eq!(edit.status, 422);
+    let html = edit.text();
+    assert!(edit_open(&html, "category-1"));
+    assert_eq!(
+        input_value(section(&html, "category-1"), "c1-dir"),
+        "../../etc"
+    );
+    assert!(!edit_open(&html, "category-0"));
+    assert!(!add_open(&html, "category-new"));
+    assert_ne!(
+        fact(section(&html, "category-1"), "Files land in"),
+        "../../etc",
+        "the row says where the files land now"
+    );
+
+    let default = post(
+        &stack,
+        &visit,
+        "/settings/categories/new/save",
+        &[("name", "*"), ("dir", "../../etc"), ("priority", "default")],
+    )
+    .await;
+    assert_eq!(default.status, 422);
+    let html = default.text();
+    assert!(edit_open(&html, "category-default"));
+    assert!(!add_open(&html, "category-new"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_name_from_outside_is_text_in_the_rows_the_toggles_and_the_sentences_of_the_lists() {
+    let (stack, visit) = signed_in("settings-list-hostile", true, "").await;
+    let mut text = config(&stack);
+    text.push_str(&format!(
+        "\n[[server]]\nname = \"{HOSTILE}\"\nhost = \"h.example\"\n\n[[category]]\nname = \"{HOSTILE}\"\n"
+    ));
+    std::fs::write(&stack.serve.config, text).unwrap();
+    stack.serve.reload().await;
+
+    let html = page(&stack, &visit, "/settings/servers").await;
+    assert_eq!(name_of(&html, "server-0"), HOSTILE_ESCAPED);
+    assert_eq!(
+        summary(section(&html, "server-0")),
+        format!("Edit {}", HOSTILE_ESCAPED),
+        "the toggle names it as text"
+    );
+    assert!(!html.contains("<img"));
+    let html = page(&stack, &visit, "/settings/categories").await;
+    assert_eq!(name_of(&html, "category-3"), HOSTILE_ESCAPED);
+    assert!(!html.contains("<img"));
 }
 
 #[tokio::test(flavor = "multi_thread")]

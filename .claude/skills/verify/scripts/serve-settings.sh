@@ -81,6 +81,13 @@ expect "the test server is listed, in use" test "$(b_eval "document.querySelecto
 expect "its password field holds the mask and not the password" \
   test "$(b_eval "document.querySelector('#s0-password').value")" = '**********'
 expect "no news server password is anywhere in the page" test "$(page "$session" /settings/servers | grep -c 'verify-pw')" = 0
+expect "the page is a list: the form of the server and the form to add are shut" \
+  test "$(b_eval "[document.querySelector('#s0-host'), document.querySelector('#snew-host')].map((e) => e.checkVisibility()).join(' ')")" = 'false false'
+expect "the row says its connections, priority and the bytes it sent" \
+  test "$(b_eval "Array.from(document.querySelectorAll('#server-0 .item-facts dt')).map((e) => e.textContent).join(',')")" = 'Connections,Priority,Today,This week,In total'
+b_click "#server-0 .item-edit-box > summary" > /dev/null
+expect "Edit opens that server's form, and not the form to add" \
+  test "$(b_eval "[document.querySelector('#s0-host'), document.querySelector('#snew-host')].map((e) => e.checkVisibility()).join(' ')")" = 'true false'
 b_click "#server-0 button[hx-post\$='/test']" > /dev/null
 expect "Test server logs in with the stored password, in place" \
   b_wait "document.querySelector('#test-s0').textContent.includes('accepted the connection and the login')" 20
@@ -99,11 +106,13 @@ expect "a port that is no number is refused on its field" \
 expect "with a sentence that says what a port is" \
   test "$(b_eval "document.querySelector('#s0-port-note').textContent")" = 'The port is a number from 1 to 65535.'
 expect "nothing was written" test "$(cat "$config")" = "$before"
+expect "the form that was refused comes back open, with the cursor on the port" \
+  test "$(b_eval "document.querySelector('#s0-host').checkVisibility() + ' ' + document.activeElement.id")" = 'true s0-port'
 
 # --- Categories
 expect "the categories page loads" b_goto "$WEB_URL/settings/categories"
 expect "the default category is first, and has no Delete" \
-  test "$(b_eval "document.querySelector('#categories .panel .panel-head h3').textContent + ' ' + document.querySelectorAll('#category-default button[hx-post]').length")" = '* (the default category) 0'
+  test "$(b_eval "document.querySelector('#categories .item .item-name').textContent + ' ' + document.querySelectorAll('#category-default button[hx-post]').length")" = '* (the default category) 0'
 b_eval "document.querySelector('#c0-pp').value = '2'; document.querySelector('#c0-priority').value = 'high'; document.querySelector('#c0-newznab').value = '5000, 5040'; document.querySelector('#category-0 form[action\$=\"/save\"]').requestSubmit(); true" > /dev/null
 expect "the first category is saved" b_wait "location.search === '?saved=1'" 15
 expect "its pp, priority and Newznab categories are in config.toml" \
@@ -116,7 +125,7 @@ books=$RUN/media/books
 mkdir -p "$books"
 expect "the categories page loads again" b_goto "$WEB_URL/settings/categories"
 expect "the card of a relative folder says where its files land: below the finished folder" \
-  test "$(b_eval "document.querySelector('#category-0 .standing code').textContent")" = "$WEB_COMPLETE/tv"
+  test "$(b_eval "document.querySelector('#category-0 .item-facts code').textContent")" = "$WEB_COMPLETE/tv"
 before=$(cat "$config")
 b_eval "document.querySelector('#c0-dir').value = '$RUN/media/not-there'; document.querySelector('#category-0 form[action\$=\"/save\"]').requestSubmit(); true" > /dev/null
 expect "a full path that is not there is refused on its field" \
@@ -133,7 +142,7 @@ expect "config.toml has it as the category's dir" \
   test "$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["category"][0]["dir"])' "$config")" = "$books"
 expect "the write probe left nothing in the folder" test -z "$(ls -A "$books")"
 expect "the card says the files land there" \
-  test "$(b_eval "document.querySelector('#category-0 .standing code').textContent")" = "$books"
+  test "$(b_eval "document.querySelector('#category-0 .item-facts code').textContent")" = "$books"
 expect "set_config still refuses a full path, and the file is as it was" \
   test "$(sab 'mode=set_config&section=categories&name=tv&dir=/tmp' | jq -c .)" = '{"status":false,"error":"invalid value"}' -a "$(grep -c "^dir = \"$books\"" "$config")" = 1
 
@@ -157,17 +166,21 @@ expect "the categories page loads for the folder to go back" b_goto "$WEB_URL/se
 b_eval "document.querySelector('#c0-dir').value = 'tv'; document.querySelector('#category-0 form[action\$=\"/save\"]').requestSubmit(); true" > /dev/null
 expect "a relative folder is saved again" b_wait "location.search === '?saved=1'" 15
 expect "and it is below the finished folder" \
-  test "$(b_eval "document.querySelector('#category-0 .standing code').textContent")" = "$WEB_COMPLETE/tv"
+  test "$(b_eval "document.querySelector('#category-0 .item-facts code').textContent")" = "$WEB_COMPLETE/tv"
 
 HOSTILE='<img src=x onerror="window.__xss=1">'
+expect "the form to add a category is shut until its button" \
+  test "$(b_eval "document.querySelector('#cnew-name').checkVisibility()")" = false
+b_click "#category-new > summary" > /dev/null
+expect "the button opens it" test "$(b_eval "document.querySelector('#cnew-name').checkVisibility()")" = true
 b_eval "document.querySelector('#cnew-name').value = $(jq -nc --arg n "$HOSTILE" '$n'); document.querySelector('#cnew-newznab').value = '2000'; document.querySelector('#category-new form').requestSubmit(); true" > /dev/null
 expect "a category named with markup is added" b_wait "location.search === '?saved=1'" 15
 expect "its name is the heading's text and no element" \
-  test "$(b_eval "Array.from(document.querySelectorAll('#categories .panel-head h3')).map((e) => e.textContent).includes($(jq -nc --arg n "$HOSTILE" '$n')) && document.querySelectorAll('img').length === 0 && window.__xss === undefined")" = true
+  test "$(b_eval "Array.from(document.querySelectorAll('#categories .item-name')).map((e) => e.textContent).includes($(jq -nc --arg n "$HOSTILE" '$n')) && document.querySelectorAll('img').length === 0 && window.__xss === undefined")" = true
 last=$(python3 -I -c 'import sys, tomllib; print(len(tomllib.load(open(sys.argv[1], "rb"))["category"]) - 1)' "$config")
 b_click "#category-$last button[hx-post\$='/delete']" > /dev/null
 expect "Delete (the browser says yes) takes it away" \
-  b_wait "document.querySelectorAll('#categories .panel').length === $((last + 1))" 15
+  b_wait "document.querySelectorAll('#categories .item').length === $((last + 1))" 15
 
 # --- Downloads
 expect "the downloads page loads" b_goto "$WEB_URL/settings/downloads"
@@ -231,9 +244,13 @@ for scheme in light dark; do
   done
 done
 b_viewport 1280 800 false > /dev/null
-expect "the twenty screenshots were written" test "$(ls "$shots"/*.png | wc -l)" = 20
+expect "the twenty screenshots were written" test "$(ls "$shots"/settings-*.png "$shots"/system-*.png | wc -l)" = 20
 mkdir -p "$ROOT/target/verify-evidence/m8-settings"
-cp "$shots"/*.png "$ROOT/target/verify-evidence/m8-settings/"
+cp "$shots"/settings-*.png "$shots"/system-*.png "$ROOT/target/verify-evidence/m8-settings/"
+list_shots servers "$WEB_URL/settings/servers" "#server-0 .item-edit-box" "#server-new" "$ROOT/target/verify-evidence/settings-lists"
+list_shots categories "$WEB_URL/settings/categories" "#category-0 .item-edit-box" "#category-new" "$ROOT/target/verify-evidence/settings-lists"
+expect "the twenty-four screenshots of the Servers and Categories lists were written" \
+  test "$(ls "$ROOT/target/verify-evidence/settings-lists"/servers-*.png "$ROOT/target/verify-evidence/settings-lists"/categories-*.png | wc -l)" = 24
 
 # --- nothing went wrong in the page
 b_problems > "$d/problems.json"

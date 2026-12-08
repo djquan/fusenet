@@ -924,12 +924,6 @@ textarea:focus-visible {
   grid-template-columns: repeat(auto-fit, minmax(17rem, 26rem));
   gap: 0.5rem 3rem;
   align-items: start;
-  padding-top: 1rem;
-  border-top: 1px solid var(--rule);
-}
-
-.indexer-add h2 {
-  grid-column: 1 / -1;
 }
 
 .indexer-form h3 {
@@ -1736,6 +1730,143 @@ textarea:focus-visible {
 
 .alert p:last-child {
   margin-bottom: 0;
+}
+
+/* The lists of Settings and Indexers: each item is a row of what it is, with its form behind Edit,
+   and the form that adds one is behind a button of its own. Both are native disclosures, so
+   they open and close with no script. */
+
+.items {
+  margin: 0 0 1.25rem;
+  padding: 0;
+  list-style: none;
+  border-top: 1px solid var(--rule);
+}
+
+.item {
+  display: grid;
+  grid-template-columns: minmax(0, 15rem) minmax(0, 1fr) auto;
+  gap: 0.3rem 1.5rem;
+  align-items: center;
+  padding: 0.75rem 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.item:target {
+  background: color-mix(in srgb, var(--signal) 8%, transparent);
+}
+
+.item-id {
+  min-width: 0;
+}
+
+.item-title {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0.1rem 0.6rem;
+}
+
+.item-name {
+  font-weight: 600;
+  overflow-wrap: anywhere;
+}
+
+.item--off .item-name {
+  color: var(--ink-soft);
+}
+
+.item-sub {
+  display: block;
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.item-facts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.2rem 1.5rem;
+  min-width: 0;
+  margin: 0;
+}
+
+.item-facts div {
+  min-width: 0;
+}
+
+.item-facts div:has(code) {
+  flex-basis: 100%;
+}
+
+.item-facts dt {
+  color: var(--ink-soft);
+  font-size: 0.75rem;
+}
+
+.item-facts dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.item-edit-box {
+  grid-column: 1 / -1;
+}
+
+.add-box {
+  margin: 0 0 1.5rem;
+}
+
+.item-edit-box > summary,
+.add-box > summary {
+  display: inline-block;
+  cursor: pointer;
+}
+
+.item-edit-box > summary::-webkit-details-marker,
+.add-box > summary::-webkit-details-marker {
+  display: none;
+}
+
+.item-edit-box[open] > form,
+.item-edit-box[open] > .alert {
+  margin-top: 0.75rem;
+}
+
+.add-box[open] > summary {
+  margin-bottom: 1rem;
+}
+
+@media (max-width: 47.5rem) {
+  .item {
+    grid-template-columns: minmax(0, 1fr) auto;
+    grid-template-areas:
+      "id actions"
+      "facts facts"
+      "edit edit";
+  }
+
+  .item > .item-id {
+    grid-area: id;
+  }
+
+  .item > .item-facts {
+    grid-area: facts;
+  }
+
+  .item > .item-actions {
+    grid-area: actions;
+  }
+
+  .item > .item-edit-box {
+    grid-area: edit;
+  }
+
+  .item-edit-box > summary,
+  .add-box > summary {
+    min-height: 2.5rem;
+    padding-block: 0.55rem;
+  }
 }
 
 .panel {
