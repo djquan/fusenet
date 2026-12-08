@@ -638,3 +638,47 @@ async fn on_a_phone_an_indexer_with_a_long_error_keeps_its_name_and_address_on_o
     );
     browser.assert_clean("a phone's indexer row").await;
 }
+
+#[tokio::test]
+async fn the_filter_box_shows_only_the_rows_whose_titles_have_every_word_typed() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("sources-browser-filter").await;
+    open_search(&browser, &fleet, &visit).await;
+    let shown = "Array.from(document.querySelectorAll('#results tr.release')).filter((r) => r.checkVisibility()).length";
+    let say = |text: &str| {
+        format!(
+            "(() => {{ const i = document.getElementById('results-filter'); i.value = {}; i.dispatchEvent(new Event('input', {{ bubbles: true }})); return true; }})()",
+            serde_json::to_string(text).unwrap()
+        )
+    };
+    assert_eq!(browser.eval(shown).await, 8);
+    browser.eval(&say("dune part")).await;
+    assert_eq!(browser.eval(shown).await, 4);
+    assert_eq!(
+        browser
+            .eval("document.getElementById('results-filter-count').textContent")
+            .await,
+        "4 of 8 shown"
+    );
+    browser.eval(&say("DUNE s01e02")).await;
+    assert_eq!(browser.eval(shown).await, 1, "case and order do not matter");
+    browser.eval(&say("nothing like it")).await;
+    assert_eq!(browser.eval(shown).await, 0);
+    browser.eval(&say("")).await;
+    assert_eq!(browser.eval(shown).await, 8);
+    assert_eq!(
+        browser
+            .eval("document.getElementById('results-filter-count').textContent")
+            .await,
+        ""
+    );
+    // On a phone a row is a card; a filtered one still goes.
+    browser
+        .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
+        .await;
+    browser.eval(&say("dune")).await;
+    assert_eq!(browser.eval(shown).await, 4);
+    browser.assert_clean("the filter box").await;
+}

@@ -1287,3 +1287,108 @@ async fn with_no_indexer_turned_on_the_page_says_so_and_the_form_is_off() {
         "disabled"
     ));
 }
+
+#[tokio::test]
+async fn the_pager_says_where_you_are_and_what_the_next_page_holds_above_and_below_the_results() {
+    let fleet = Fleet::start(
+        "ui-search-pager",
+        vec![Spec::new(1, "Alpha", 1001).dates(60, NEWEST, 60)],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let first = page(&fleet, &visit, "type=search&q=").await;
+    assert_eq!(
+        first.matches("<nav class=\"pages").count(),
+        2,
+        "above and below"
+    );
+    assert_eq!(first.matches("class=\"page-next\"").count(), 2);
+    let top = &first[first.find("<nav class=\"pages").unwrap()..first.find("<table").unwrap()];
+    assert!(
+        top.contains("1 to 50 of 60 releases") && top.contains(">Next 10<"),
+        "the count sits between the links: {top}"
+    );
+    assert!(!top.contains("Previous"), "{top}");
+    assert!(
+        !first.contains(">Older<") && !first.contains(">Newer<"),
+        "{first}"
+    );
+
+    let next = attrs(&first, "href")
+        .into_iter()
+        .find(|href| href.contains("offset=50"))
+        .unwrap();
+    let second = fleet
+        .stack
+        .serve
+        .send(&visit.get(&unescape(&next)))
+        .await
+        .text();
+    let top = &second[second.find("<nav class=\"pages").unwrap()..second.find("<table").unwrap()];
+    assert!(
+        top.contains(">Previous 50<") && top.contains("51 to 60 of 60 releases"),
+        "{top}"
+    );
+    assert!(!top.contains("Next"), "{top}");
+    assert_eq!(second.matches("class=\"page-prev\"").count(), 2);
+}
+
+#[tokio::test]
+async fn each_row_links_to_its_details_and_the_page_can_be_filtered_by_title_words() {
+    let fleet = Fleet::start("ui-search-words", vec![Spec::new(1, "Alpha", 1001)]).await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let html = page(&fleet, &visit, "type=search&q=").await;
+    assert!(
+        html.contains(">Details ↗</a>") && !html.contains(">Page</a>"),
+        "{html}"
+    );
+    let input = tag_with(&html, "id=\"results-filter\"");
+    assert!(input.contains("type=\"search\""), "{input}");
+    assert!(
+        html.contains("Filter these results"),
+        "the box is named: {html}"
+    );
+    let blank = page(&fleet, &visit, "").await;
+    assert!(
+        !blank.contains("results-filter"),
+        "nothing to filter before a search"
+    );
+    let none = page(&fleet, &visit, "type=search&q=zzzznotfound").await;
+    assert!(!none.contains("results-filter"), "or with no result");
+}
+
+#[tokio::test]
+async fn a_row_that_has_a_job_offers_a_quiet_grab_again_once_it_is_completed() {
+    let (fleet, visit) = start("ui-search-regrab").await;
+    let html = page(&fleet, &visit, "type=search&q=Beta").await;
+    let row = results(&html)[0].clone();
+    let response = grab(&fleet, &visit, row.id, &[]).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert!(
+        !response.text().contains("Grab again"),
+        "no second grab while the job runs"
+    );
+    let started = Instant::now();
+    let fragment = loop {
+        let fragment = state(&fleet, &visit, row.id).await;
+        if field(&fragment, "mark") == "Completed" {
+            break fragment;
+        }
+        assert!(started.elapsed() < Duration::from_secs(90));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    };
+    assert!(
+        fragment.contains("data-regrab") && fragment.contains(">Grab again<"),
+        "{fragment}"
+    );
+    assert!(
+        !fragment.contains("data-grab"),
+        "it is not the grab of a release nobody has"
+    );
+    assert!(
+        fragment.contains("href=\"/history\""),
+        "the chip of a finished job links to History: {fragment}"
+    );
+}
