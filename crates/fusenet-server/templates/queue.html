@@ -19,7 +19,7 @@
 <select id="add-priority" name="priority"><option value="">Default</option><option value="2">Force</option><option value="1">High</option><option value="0">Normal</option><option value="-1">Low</option></select>
 <label for="add-password">Password</label>
 <input id="add-password" name="password" type="text" autocomplete="off">
-<label for="add-name">Name <span class="of">(one file or a link)</span></label>
+<label for="add-name">Name</label>
 <input id="add-name" name="nzbname" type="text" autocomplete="off">
 </div>
 </details>
@@ -28,7 +28,7 @@
 <form id="add-form" class="menu-items add-form" method="post" action="{{ chrome.base }}/queue/add" hx-post="{{ chrome.base }}/queue/add" hx-include="#add-cat, #add-options" hx-swap="none">
 <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
 <label for="add-url">Link to an NZB</label>
-<span class="add-row"><input id="add-url" type="url" name="url" placeholder="https://indexer.example/get/abc.nzb" required><button class="btn btn--primary" type="submit">Add</button></span>
+<span class="add-row"><input id="add-url" type="url" name="url" required><button class="btn btn--primary" type="submit">Add</button></span>
 </form>
 </details>
 </div>
@@ -66,11 +66,11 @@
 <button class="btn btn--quiet btn--danger" type="button" data-bulk="delete">Delete…</button>
 </div>
 <ol id="queue" class="jobs">{% for row in state.rows %}{% call q::job(row, chrome.base, false) %}{% endcall %}{% endfor %}</ol>
-<p class="empty">The queue is empty. Add an NZB above, or let Sonarr, Radarr or Lidarr add jobs through the SABnzbd API.</p>
+<p class="empty">The queue is empty.</p>
 <div id="row-menu" class="menu-items row-menu" role="menu" data-area="queue" hidden>
 <p class="menu-title" data-move>Priority</p>
 <button class="btn btn--quiet" type="button" role="menuitemradio" data-move data-act="priority/2" data-group="priority" data-value="2">Force <small>starts now, even when paused</small></button>
-<button class="btn btn--quiet" type="button" role="menuitemradio" data-move data-act="priority/1" data-group="priority" data-value="1">High <small>next in line</small></button>
+<button class="btn btn--quiet" type="button" role="menuitemradio" data-move data-act="priority/1" data-group="priority" data-value="1">High</button>
 <button class="btn btn--quiet" type="button" role="menuitemradio" data-move data-act="priority/0" data-group="priority" data-value="0">Normal</button>
 <button class="btn btn--quiet" type="button" role="menuitemradio" data-move data-act="priority/-1" data-group="priority" data-value="-1">Low</button>
 <p class="menu-title" data-move>Place</p>
@@ -95,7 +95,8 @@
 </details>
 <button class="btn btn--quiet" type="button" role="menuitem" data-move data-open="edit-job">Rename or set password…</button>
 <p class="menu-title">Remove</p>
-<button class="btn btn--quiet btn--danger" type="button" role="menuitem" data-act="delete" data-confirm="Delete {name}? What it downloaded so far is deleted too.">Delete…</button>
+<button class="btn btn--quiet btn--danger" type="button" role="menuitem" data-for="job" data-act="delete" data-confirm="Delete {name}? What it downloaded so far is deleted too.">Delete…</button>
+<button class="btn btn--quiet btn--danger" type="button" role="menuitem" data-for="grabbing" data-act="delete" data-confirm="Give up on {name}? The job is deleted.">Give up…</button>
 </div>
 <dialog id="edit-job" class="confirm edit-job" aria-labelledby="edit-title">
 <form id="edit-form" class="edit-form">
@@ -104,7 +105,6 @@
 <input id="edit-name" name="name" type="text" required autocomplete="off">
 <label for="edit-password">Password of the archive</label>
 <input id="edit-password" name="password" type="text" autocomplete="off">
-<p class="hint">Empty: no password.</p>
 <div class="actions confirm-actions"><button class="btn" type="button" value="no">Cancel</button><button class="btn btn--primary" type="submit">Save</button></div>
 </form>
 </dialog>

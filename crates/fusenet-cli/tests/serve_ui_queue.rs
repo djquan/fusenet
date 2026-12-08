@@ -1283,7 +1283,6 @@ async fn the_row_menu_edits_a_job_as_the_api_does_and_names_each_choice_with_wha
         "Download only",
         "Repair, unpack, delete archives",
         "starts now, even when paused",
-        "next in line",
         "Rename or set password",
     ] {
         assert!(page.contains(part), "{part}: {page}");

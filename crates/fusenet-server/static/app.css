@@ -1534,6 +1534,20 @@ textarea:focus-visible {
   font-weight: 600;
 }
 
+.retrying {
+  display: grid;
+  gap: 0.25rem;
+  margin: 0 0 0.5rem;
+  padding: 0;
+  list-style: none;
+}
+
+.retrying-line {
+  padding: 0.3rem 0.75rem;
+  border-left: 3px solid var(--signal);
+  background: color-mix(in srgb, var(--signal) 8%, transparent);
+}
+
 .bulkline {
   display: flex;
   flex-wrap: wrap;
@@ -1545,6 +1559,7 @@ textarea:focus-visible {
   --wire: var(--ink-soft);
   display: grid;
   grid-template-columns: 1.5rem minmax(0, 1fr) 13rem 9.5rem 7.5rem 7.5rem;
+  grid-template-areas: "pick id wire size rate actions";
   gap: 0.25rem 1.25rem;
   align-items: center;
   padding: 0.7rem 0;
@@ -1564,6 +1579,30 @@ textarea:focus-visible {
 
 .job--post {
   --wire: var(--violet);
+}
+
+.job > .pick {
+  grid-area: pick;
+}
+
+.job-id {
+  grid-area: id;
+}
+
+.job-wire {
+  grid-area: wire;
+}
+
+.job-num--size {
+  grid-area: size;
+}
+
+.job-num--rate {
+  grid-area: rate;
+}
+
+.job-actions {
+  grid-area: actions;
 }
 
 .job-name {

@@ -243,6 +243,7 @@ impl Hub {
             engine: shared.live.engine().get().is_some(),
             free,
             limit: limit_of(&snapshot.settings),
+            grabs: &shared.live.grab_notes(),
             line: snapshot
                 .settings
                 .downloads
@@ -291,6 +292,7 @@ async fn tick(shared: Weak<Shared>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use crate::domain::{PauseState, Timestamp, shapes};
     use crate::http::sab::slot::Status;
     use crate::http::ui::queue::model::{Inputs, build};
@@ -308,6 +310,7 @@ mod tests {
             free: 1,
             limit: None,
             line: None,
+            grabs: &HashMap::new(),
             history: 0,
         });
         state.rows[0].fixed.status = Status::Verifying;

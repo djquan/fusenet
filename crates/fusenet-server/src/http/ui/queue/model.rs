@@ -373,6 +373,8 @@ pub struct Inputs<'a> {
     pub limit: Option<u64>,
     /// What 100 percent is for a speed limit, in bytes a second.
     pub line: Option<u64>,
+    /// What the last try of each grabbing job came to.
+    pub grabs: &'a HashMap<NzoId, String>,
     /// How many times history had changed when the rows were read.
     pub history: u64,
 }
@@ -405,15 +407,70 @@ fn why(kind: HoldKind) -> &'static str {
     }
 }
 
-fn notes_of(row: &JobRow, status: Status, engine: bool) -> Vec<String> {
+/// How many tries a link gets: the first, and one for each wait of the policy.
+const TRIES: usize = 6;
+
+/// `in 4 min`, from the seconds left: a minute is as fine as the page says, so that a note does
+/// not change every second.
+fn wait_text(secs: i64) -> String {
+    match secs {
+        ..=0 => "now".to_owned(),
+        1..=59 => "under a minute".to_owned(),
+        secs => format!("{} min", (secs + 59) / 60),
+    }
+}
+
+/// A grabbing job's name: the file its link names or the id it asks for, and where from, in place
+/// of the link's text.
+fn grab_title(name: &str) -> String {
+    let Some((_, rest)) = name.split_once("://") else {
+        return name.to_owned();
+    };
+    let (location, tail) = rest.split_once(['/', '?']).map_or((rest, ""), |(host, tail)| (host, tail));
+    let path = tail.split(['?', '#']).next().unwrap_or_default();
+    let query = tail.split_once('?').map_or("", |(_, query)| query);
+    let file = path
+        .rsplit('/')
+        .next()
+        .map(|last| last.split('.').next().unwrap_or(last))
+        .filter(|last| !last.is_empty() && !matches!(*last, "api" | "get"))
+        .or_else(|| {
+            query
+                .split('&')
+                .find_map(|pair| pair.strip_prefix("id=").filter(|id| !id.is_empty()))
+        });
+    match file {
+        Some(file) => format!("{file} from {location}"),
+        None => format!("Link to {location}"),
+    }
+}
+
+fn notes_of(
+    row: &JobRow,
+    status: Status,
+    engine: bool,
+    now: Timestamp,
+    grabs: &HashMap<NzoId, String>,
+) -> Vec<String> {
     let mut notes: Vec<String> = row
         .label
         .map(|label| label.as_str().to_owned())
         .into_iter()
         .collect();
     match &row.phase {
-        Phase::Grabbing { attempts, .. } => notes.push(if *attempts > 0 {
-            "fetching the NZB, trying again".to_owned()
+        Phase::Grabbing {
+            attempts,
+            next_try,
+            ..
+        } => notes.push(if *attempts > 0 {
+            let tried = format!(
+                "Tried {attempts} of {TRIES}, next in {}",
+                wait_text(next_try.secs() - now.secs())
+            );
+            match grabs.get(&row.nzo_id) {
+                Some(trouble) => format!("{trouble}. {tried}"),
+                None => tried,
+            }
         } else {
             "fetching the NZB".to_owned()
         }),
@@ -491,12 +548,17 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
         rows.push(Row {
             id: job.nzo_id.clone(),
             fixed: Fixed {
-                name: job.name.clone(),
+                name: if let Phase::Grabbing { url, .. } = &job.phase {
+                    grab_title(&crate::add::name::blank_url_keys(url.expose()))
+                } else {
+                    job.name.clone()
+                },
                 category: job.category.as_str().to_owned(),
                 priority: job.priority,
                 status,
                 notes: {
-                    let mut notes = notes_of(job, status, inputs.engine);
+                    let mut notes =
+                        notes_of(job, status, inputs.engine, inputs.now, inputs.grabs);
                     if held_by_queue {
                         notes.push("queue paused".to_owned());
                     }
@@ -788,6 +850,7 @@ mod tests {
             free: 50 * 1024 * 1024 * 1024,
             limit: None,
             line: None,
+            grabs: &HashMap::new(),
             history: 0,
         })
     }
@@ -909,6 +972,7 @@ mod tests {
             free: 1,
             limit: None,
             line: None,
+            grabs: &HashMap::new(),
             history: 0,
         });
         let held = &queue.rows[0];
@@ -1029,6 +1093,7 @@ mod tests {
             free: 1,
             limit: Some(1_048_576),
             line: None,
+            grabs: &HashMap::new(),
             history: 0,
         });
         assert!(queue.controls.paused);
@@ -1044,6 +1109,7 @@ mod tests {
             free: 1,
             limit: None,
             line: None,
+            grabs: &HashMap::new(),
             history: 0,
         });
         assert!(!ended.controls.paused, "a pause that has run out is over");
@@ -1059,6 +1125,7 @@ mod tests {
             free: 1,
             limit: None,
             line: None,
+            grabs: &HashMap::new(),
             history: 0,
         });
         assert!(with_disk.controls.disk_paused);
@@ -1077,6 +1144,7 @@ mod tests {
                 free,
                 limit: None,
                 line: None,
+                grabs: &HashMap::new(),
                 history: 0,
             })
         };

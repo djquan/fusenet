@@ -28,6 +28,7 @@ use crate::dispatch::Files;
 use crate::dispatch::{HistoryBulk, Which, delete_history_bulk};
 use super::notice::{Kind, with_notice};
 use crate::domain::NzoId;
+use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
 use crate::retry::{Retrier, RetryError};
@@ -162,11 +163,11 @@ fn left(visit: &Visit) -> Response<Body> {
 }
 
 /// Does what a button of the page asks, for a request that has passed the gate.
-pub async fn run(visit: &Visit, action: Action) -> Response<Body> {
+pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> Response<Body> {
     let app = &visit.app;
     let dispatcher = app.dispatcher();
     let done = match action {
-        Action::Retry(id) => return retry(visit, &id).await,
+        Action::Retry(id) => return retry(visit, &id, field(fields, "password")).await,
         Action::Bulk(which) => return bulk(visit, which).await,
         Action::Archive(id) => {
             dispatcher
@@ -216,7 +217,7 @@ async fn bulk(visit: &Visit, which: Which) -> Response<Body> {
 }
 
 /// Retry: the failed job becomes a new job, as `mode=retry` makes it.
-async fn retry(visit: &Visit, id: &NzoId) -> Response<Body> {
+async fn retry(visit: &Visit, id: &NzoId, password: &str) -> Response<Body> {
     let app = &visit.app;
     let retrier = Retrier::new(
         app.store(),
@@ -224,7 +225,20 @@ async fn retry(visit: &Visit, id: &NzoId) -> Response<Body> {
         app.adder().grabber(),
         app.dispatcher(),
     );
-    match retrier.retry(id, None).await {
+    let password = (!password.is_empty()).then_some(password);
+    let name = match visit.app.store().job(id).await {
+        Ok(Some(row)) => row.name,
+        _ => String::new(),
+    };
+    match retrier.retry(id, password).await {
+        Ok(_) if visit.htmx => reply::html(
+            StatusCode::OK,
+            render(&view::Retrying {
+                id,
+                base: &visit.base,
+                name: &name,
+            }),
+        ),
         Ok(_) => left(visit),
         Err(RetryError::NothingToRetry(_)) => reply::text(
             StatusCode::NOT_FOUND,

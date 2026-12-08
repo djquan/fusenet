@@ -100,6 +100,7 @@ pub fn edit(base: &str, new: &QueueState, structure: &Structure) -> Option<Strin
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::collections::HashMap;
     use crate::domain::shapes;
     use crate::domain::{PauseState, Timestamp};
     use crate::http::ui::queue::model::Placement;
@@ -128,6 +129,7 @@ mod tests {
             free: 1 << 30,
             limit: None,
             line: None,
+            grabs: &HashMap::new(),
             history: 0,
         })
     }

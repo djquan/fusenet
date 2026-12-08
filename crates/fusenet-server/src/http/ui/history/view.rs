@@ -5,6 +5,7 @@ use askama::Template;
 use fusenet_config::Category;
 
 use super::model::{Filter, Listing};
+use crate::domain::NzoId;
 use crate::http::ui::Chrome;
 
 /// One entry of the category menu.
@@ -31,6 +32,16 @@ pub struct Page<'a> {
     /// How many failed and how many completed jobs history holds in all, whatever the filters.
     pub failed_total: u64,
     pub completed_total: u64,
+}
+
+/// What a Retry answers with, besides taking the row away: a line in the list's own place that
+/// says where the job went.
+#[derive(Template)]
+#[template(path = "history_retrying.html")]
+pub struct Retrying<'a> {
+    pub id: &'a NzoId,
+    pub base: &'a str,
+    pub name: &'a str,
 }
 
 impl Page<'_> {
@@ -60,9 +71,9 @@ impl Page<'_> {
         if self.filter.narrows() {
             "No finished job matches these filters."
         } else if self.filter.archived {
-            "The archive is empty. Archive a job from its menu to keep it out of the list."
+            "The archive is empty."
         } else {
-            "Nothing has finished yet. A job lands here when it completes or fails."
+            "Nothing has finished yet."
         }
     }
 }

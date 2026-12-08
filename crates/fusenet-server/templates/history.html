@@ -4,12 +4,13 @@
 <div id="history-live" hx-ext="sse" sse-connect="{{ chrome.base }}/native/v1/events?page=history&amp;seen={{ counter }}">
 <h1>History</h1>
 <form id="history-filter" class="filters" method="get" action="{{ chrome.base }}/history" hx-get="{{ chrome.base }}/history" hx-target="#history-results" hx-select="#history-results" hx-swap="outerHTML" hx-push-url="true" hx-trigger="submit, change">
-<div class="filter filter--search"><label for="history-search">Search</label><input id="history-search" type="search" name="search" value="{{ filter.search }}" placeholder="Part of a name" autocomplete="off"></div>
+<div class="filter filter--search"><label for="history-search">Search</label><input id="history-search" type="search" name="search" value="{{ filter.search }}" autocomplete="off"></div>
 <div class="filter"><label for="history-category">Category</label><select id="history-category" name="category"><option value="">All categories</option>{% for option in categories %}<option value="{{ option.name }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}</select></div>
 <label class="check"><input id="history-failed" type="checkbox" name="failed" value="1"{% if filter.failed %} checked{% endif %}> Failed only</label>
 <label class="check"><input id="history-archived" type="checkbox" name="archived" value="1"{% if filter.archived %} checked{% endif %}> Archived</label>
 <button class="btn" type="submit">Filter</button>
 </form>
+<ul id="retrying" class="retrying" aria-live="polite"></ul>
 <div id="history-results">
 <i hx-get="{{ refresh }}" hx-trigger="sse:history" hx-target="#history-results" hx-select="#history-results" hx-swap="outerHTML" hidden></i>
 {% if failed_total > 0 || completed_total > 0 %}<div class="bulkline">{% if failed_total > 0 %}<button class="btn btn--quiet btn--danger" type="button" data-bulk="failed" hx-post="{{ chrome.base }}/history/bulk/failed" hx-swap="none" hx-confirm="{{ self.failed_question() }}" data-busy="Deleting…">Delete all failed ({{ failed_total }})…</button>{% endif %}{% if completed_total > 0 %}<button class="btn btn--quiet btn--danger" type="button" data-bulk="completed" hx-post="{{ chrome.base }}/history/bulk/completed" hx-swap="none" hx-confirm="{{ self.completed_question() }}" data-busy="Clearing…">Clear completed ({{ completed_total }})…</button>{% endif %}</div>{% endif %}
@@ -40,10 +41,19 @@
 </div>
 <div id="row-menu" class="menu-items row-menu" role="menu" data-area="history" hidden>
 {% if !filter.archived %}<button class="btn btn--quiet" type="button" role="menuitem" data-act="archive">Archive</button>
-{% endif %}<p class="menu-title">Remove</p>
+{% endif %}<button class="btn btn--quiet" type="button" role="menuitem" data-for="failed" data-open="retry-job">Retry with password…</button>
+<p class="menu-title">Remove</p>
 <button class="btn btn--quiet btn--danger" type="button" role="menuitem" data-for="completed" data-act="delete" data-confirm="Remove {name} from history? Its files stay.">Remove from history</button>
 <button class="btn btn--quiet btn--danger" type="button" role="menuitem" data-for="failed" data-act="delete" data-confirm="Remove {name} from history? Its partial download is deleted.">Remove from history</button>
 <button class="btn btn--quiet btn--danger" type="button" role="menuitem" data-for="completed" data-act="delete/files" data-confirm="Delete {name} and its folder {path}?">Delete with files</button>
 </div>
+<dialog id="retry-job" class="confirm edit-job" aria-labelledby="retry-title">
+<form id="retry-form" class="edit-form">
+<p id="retry-title" class="confirm-text">Retry with a password</p>
+<label for="retry-password">Password of the archive</label>
+<input id="retry-password" name="password" type="text" autocomplete="off" required>
+<div class="actions confirm-actions"><button class="btn" type="button" value="no">Cancel</button><button class="btn btn--primary" type="submit">Retry</button></div>
+</form>
+</dialog>
 </div>
 {% endblock %}

@@ -17,8 +17,10 @@
 <span class="job-name" title="{{ row.fixed.name }}" data-f="name">{{ row.fixed.name }}</span>
 <span class="job-meta"><span class="chip" data-f="status">{{ row.status_label() }}</span><span data-f="category">{{ row.category_label() }}</span><span data-f="priority">{{ row.priority_name() }}</span><span class="job-note" data-f="note">{{ row.note() }}</span></span>
 </div>
+{%- if !row.is_grabbing() -%}
 <div class="job-wire"><progress max="1000"{% if let Some(bar) = row.bar() %} value="{{ bar }}"{% endif %} data-f="bar"></progress><b data-f="pct">{{ row.percent() }}</b></div>
 <div class="job-num job-num--size"><span data-f="done">{{ row.done_text() }}</span><span class="of"><span class="of-sep"> of </span><span data-f="size">{{ row.size_text() }}</span></span></div>
+{%- endif -%}
 <div class="job-num job-num--rate"><span data-f="speed">{{ row.speed_text() }}</span><span class="of" data-f="eta">{{ row.eta_text() }}</span></div>
 <div class="job-actions">
 {%- if !row.is_post() -%}
@@ -27,7 +29,7 @@
 {%- else if row.can_pause() -%}
 <button class="btn btn--quiet" type="button" data-post="{{ base }}/queue/{{ row.id }}/pause">Pause</button>
 {%- endif -%}
-<button class="btn btn--quiet" type="button" data-menu data-move="{{ row.can_move() }}" data-cat="{{ row.fixed.category }}" data-pp="{{ row.fixed.pp.number() }}" data-priority="{{ row.fixed.priority.number() }}" aria-haspopup="menu" aria-expanded="false">More</button>
+<button class="btn btn--quiet" type="button" data-menu data-move="{{ row.can_move() }}" data-cat="{{ row.fixed.category }}" data-pp="{{ row.fixed.pp.number() }}" data-priority="{{ row.fixed.priority.number() }}" data-kind="{% if row.is_grabbing() %}grabbing{% else %}job{% endif %}" aria-haspopup="menu" aria-expanded="false">More</button>
 {%- endif -%}
 </div>
 </li>

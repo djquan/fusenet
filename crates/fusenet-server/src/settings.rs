@@ -16,7 +16,7 @@
 //! engine exists (HP15), and so are servers the engine refuses: a change to them is saved, and
 //! [`Live::restart_pending`] says the process has not caught up.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,6 +28,7 @@ use fusenet_config::{ConfigError, ConfigFile, Secret, Settings};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
+use crate::domain::NzoId;
 use crate::domain::appsync;
 use crate::http::auth::Keys;
 use crate::http::auth::host::HostPolicy;
@@ -449,6 +450,8 @@ pub struct Live {
     /// A digest of the servers the engine has: what it was built with or last given.
     servers_with: Mutex<Option<[u8; 32]>>,
     restart_pending: AtomicBool,
+    /// What the last try of each grabbing job came to, in words: live, and gone with the process.
+    grab_notes: Mutex<HashMap<NzoId, String>>,
 }
 
 impl Live {
@@ -463,10 +466,32 @@ impl Live {
             engine_error: Mutex::new(None),
             servers_with: Mutex::new(None),
             restart_pending: AtomicBool::new(false),
+            grab_notes: Mutex::default(),
         };
         live.redactor.replace(secret_values(file));
         live.fill_engine(file);
         Ok(live)
+    }
+
+    /// Remembers what the last try of the grabbing job `id` came to, or forgets it for `None`.
+    pub fn note_grab(&self, id: &NzoId, note: Option<String>) {
+        let mut notes = self.grab_notes.lock().unwrap_or_else(PoisonError::into_inner);
+        match note {
+            Some(note) => {
+                notes.insert(id.clone(), note);
+            }
+            None => {
+                notes.remove(id);
+            }
+        }
+    }
+
+    /// What the last try of each grabbing job came to.
+    pub fn grab_notes(&self) -> HashMap<NzoId, String> {
+        self.grab_notes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The settings a request should read.

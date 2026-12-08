@@ -211,6 +211,35 @@
     editJob.close();
   });
 
+  // The same for a failed job of History that is retried with a password.
+  const retryJob = document.getElementById('retry-job');
+  const openRetry = (row) => {
+    retryJob.dataset.row = row.id;
+    document.getElementById('retry-password').value = '';
+    retryJob.showModal();
+  };
+  retryJob?.addEventListener('click', (event) => {
+    if (event.target.closest('button[value="no"]') || event.target === retryJob) retryJob.close();
+  });
+  document.getElementById('retry-form')?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const row = document.getElementById(retryJob.dataset.row);
+    if (row) {
+      act(`${base}/history/${row.id.slice(4)}/retry`, null, row, null, { password: document.getElementById('retry-password').value });
+    }
+    retryJob.close();
+  });
+
+  // The line a Retry leaves ("Retrying X. It is in the queue.") goes by itself after a while.
+  const retrying = document.getElementById('retrying');
+  if (retrying) {
+    new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) setTimeout(() => node.remove(), 10000);
+      }
+    }).observe(retrying, { childList: true });
+  }
+
   body.addEventListener('click', (event) => {
     const target = event.target;
     const more = target.closest('button[data-menu]');
@@ -224,7 +253,8 @@
     if (opener && menuRow) {
       const row = document.getElementById(menuRow.id) || menuRow;
       closeMenu();
-      openEdit(row);
+      if (opener.dataset.open === 'retry-job') openRetry(row);
+      else openEdit(row);
       return;
     }
     const item = menu && target.closest('#row-menu button[data-act]');

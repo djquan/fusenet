@@ -556,7 +556,12 @@ async fn retry_makes_the_failed_job_a_new_one_and_refuses_what_is_not_a_failure(
         .serve
         .send(&visit.htmx(&stack, &format!("/history/{broken}/retry")))
         .await;
-    assert_eq!((answer.status, answer.text().as_str()), (200, ""));
+    assert_eq!(answer.status, 200);
+    assert!(
+        answer.text().contains("<li class=\"retrying-line\"") && answer.text().contains("hx-swap-oob=\"delete\""),
+        "the row goes and a line says where the job went: {}",
+        answer.text()
+    );
     assert_eq!(
         where_is(&stack, &broken).await,
         None,
@@ -1033,5 +1038,6 @@ async fn a_retry_answers_with_a_line_that_says_where_the_job_went_and_takes_a_pa
     );
 
     let page = stack.serve.send(&visit.get("/history")).await.text();
-    assert!(page.contains("data-act=\"retry-password\""), "{page}");
+    assert!(page.contains("data-open=\"retry-job\""), "{page}");
+    assert!(page.contains("Retry with password"), "{page}");
 }
