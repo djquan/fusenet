@@ -451,6 +451,30 @@ mod tests {
         fs::remove_dir_all(&base).unwrap();
     }
 
+    /// A folder fusenet may write in and search but not list, such as a drop box, still takes
+    /// the job's folder: it is only passed through.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_parent_that_may_be_searched_but_not_listed_takes_the_job() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = scratch("search-only");
+        let (work, sources) = job(&base, &[("a", b"1")]);
+        let drop_box = base.join("out");
+        fs::create_dir_all(&drop_box).unwrap();
+        fs::set_permissions(&drop_box, fs::Permissions::from_mode(0o311)).unwrap();
+        let listed = fs::read_dir(&drop_box).is_ok();
+        let target = drop_box.join("release");
+        let outcome = publish(&work, &target, &sources, &|| false);
+        fs::set_permissions(&drop_box, fs::Permissions::from_mode(0o755)).unwrap();
+        if listed {
+            eprintln!("skipped: this user lists folders whatever their mode");
+        } else {
+            assert_eq!(outcome.unwrap(), [target.join("a")]);
+            assert_eq!(fs::read(target.join("a")).unwrap(), b"1");
+        }
+        fs::remove_dir_all(&base).unwrap();
+    }
+
     #[test]
     fn an_empty_existing_target_is_filled() {
         let base = scratch("empty");

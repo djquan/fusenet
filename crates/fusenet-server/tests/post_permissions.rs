@@ -105,6 +105,26 @@ fn a_folder_nobody_can_read_is_opened_before_it_is_walked() {
     assert_eq!(bits(&folder.join("sub/deep/extra.srt")), 0o644);
 }
 
+/// The job's folder may sit in a folder that fusenet may write in and search but not list, such
+/// as a drop box: that folder is only passed through.
+#[cfg(target_os = "linux")]
+#[test]
+fn a_job_folder_in_a_folder_that_may_be_searched_but_not_listed_gets_the_mode() {
+    let dir = TempDir::new("permissions-drop-box");
+    let drop_box = dir.path().join("drop");
+    let folder = tree(&drop_box);
+    fs::set_permissions(&drop_box, fs::Permissions::from_mode(0o311)).unwrap();
+    if fs::read_dir(&drop_box).is_ok() {
+        eprintln!("skipped: this user lists folders whatever their mode");
+        return;
+    }
+    let refused = apply(&folder, mode("0775"));
+    fs::set_permissions(&drop_box, fs::Permissions::from_mode(0o755)).unwrap();
+    assert_eq!(refused, Refused::default());
+    assert_eq!(bits(&folder), 0o775);
+    assert_eq!(bits(&folder.join("sub/deep/extra.srt")), 0o664);
+}
+
 #[test]
 fn a_folder_that_is_not_there_is_a_refusal_with_its_path_and_not_a_panic() {
     let dir = TempDir::new("permissions-missing");

@@ -201,6 +201,27 @@ mod opening {
         }
     }
 
+    /// A folder on the way that fusenet may search but not list is passed through, as a path
+    /// would be, whether one root leads to the file or two do.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_folder_on_the_way_that_may_be_searched_but_not_listed_is_passed_through() {
+        let tree = Tree::new("local-search-only");
+        let path = tree.put("nzb/sub/deep/c.nzb", b"deep");
+        let sub = tree.root().join("sub");
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o111)).unwrap();
+        if std::fs::read_dir(&sub).is_ok() {
+            eprintln!("skipped: this user lists folders whatever their mode");
+            return;
+        }
+        let overlapping = vec![tree.root(), sub.join("deep")];
+        let opened = [tree.roots(), overlapping].map(|roots| open(&roots, &path));
+        std::fs::set_permissions(&sub, std::fs::Permissions::from_mode(0o755)).unwrap();
+        for opened in opened {
+            assert_eq!(read(opened.unwrap()), (b"deep".to_vec(), path.clone()));
+        }
+    }
+
     #[test]
     fn a_root_may_be_written_with_a_slash_a_dotdot_or_as_a_link_to_the_directory() {
         let tree = Tree::new("local-roots");

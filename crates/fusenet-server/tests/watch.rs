@@ -442,6 +442,31 @@ async fn a_file_that_cannot_be_moved_is_added_once_and_said() {
     std::fs::set_permissions(&added, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+/// `added/` that fusenet may write in and search but not list still takes the file: it is only
+/// passed through.
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_added_folder_that_may_be_written_but_not_listed_takes_the_file() {
+    if is_root() {
+        return;
+    }
+    let rig = Rig::new("");
+    let added = rig.watch().join("added");
+    std::fs::create_dir(&added).unwrap();
+    std::fs::set_permissions(&added, std::fs::Permissions::from_mode(0o300)).unwrap();
+    std::fs::write(rig.watch().join("Dropped.nzb"), nzb("dropped")).unwrap();
+    let watcher = rig.watcher().spawn();
+    rig.until("the file is added, then moved or said", async |rig| {
+        !rig.watch().join("Dropped.nzb").exists() || !rig.warnings().await.is_empty()
+    })
+    .await;
+    watcher.abort();
+    std::fs::set_permissions(&added, std::fs::Permissions::from_mode(0o700)).unwrap();
+    assert_eq!(rig.warnings().await, Vec::new());
+    assert_eq!(names(&added), ["Dropped.nzb"]);
+    assert_eq!(rig.jobs().await.len(), 1);
+}
+
 /// An operator may keep `added/` elsewhere with a link of their own. A link that whoever owns the
 /// watched folder made is followed when no one else may replace it there: the folder has no write
 /// bit for group or others, or it has the sticky bit. The test runs as one user, so it owns both;
@@ -499,7 +524,10 @@ async fn an_added_folder_linked_in_a_watched_folder_others_may_write_is_not_foll
             "the link was followed at {mode:o}"
         );
         let warnings = rig.warnings().await;
-        assert!(warnings[0].1.contains("could not be moved"), "{mode:o}: {warnings:?}");
+        assert!(
+            warnings[0].1.contains("could not be moved"),
+            "{mode:o}: {warnings:?}"
+        );
         assert!(rig.watch().join("Linked.nzb").exists(), "{mode:o}");
     }
 }
