@@ -8,12 +8,13 @@ use fusenet_config::Indexer;
 use fusenet_newznab::{ApiError, ApiLimits, Caps, ReadError};
 use sha2::{Digest, Sha256};
 
-use super::classify::{Failure, Verdict, classify};
-use super::health::{Blocked, Health, UNTIL_EDITED};
-use super::limits::Counter;
+use super::classify::{Failure, Limited, Verdict, Why, classify};
+use super::health::{Health, Hold};
+use super::limits::{Counter, Full};
 use super::{Indexers, lock};
 use crate::domain::Timestamp;
 use crate::outbound::{BodyCap, Error, Reply};
+use crate::plain::Phrase;
 use crate::store::EventKind;
 
 /// An indexer's caps, as parsed, and when they were fetched.
@@ -79,25 +80,27 @@ pub(super) enum Counted {
     Grab,
 }
 
-/// Why a request has no answer.
-pub(super) enum Fault {
-    /// The address is one this indexer may not reach (HP12).
-    Refused(String),
-    /// A transport error, a timeout, or a body over its cap.
-    Failed(String),
+/// What a request asked the indexer for, which decides the words of a 404.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Asked {
+    Caps,
+    Search,
+    Grab,
 }
 
 /// What a request got back, and how long it took.
 pub(super) struct Fetched {
-    pub reply: Result<Reply, Fault>,
+    pub reply: Result<Reply, Error>,
     pub millis: u64,
 }
 
-/// An answer that is no good, as the app is told and as the events say.
+/// An answer that is no good: as the app is told, as the events say (`text`, which the log and
+/// Prowlarr's history show), and as the web UI says (`plain`).
 pub(super) struct Judged {
     pub verdict: Verdict,
     pub failure: Failure,
     pub text: String,
+    pub plain: String,
 }
 
 impl Indexers {
@@ -158,7 +161,8 @@ impl Indexers {
             if let Some(state) = state {
                 runtime.health = Health {
                     failures: state.failures,
-                    disabled_until: state.disabled_until.filter(|until| *until != UNTIL_EDITED),
+                    hold: Hold::from_columns(state.disabled_until, state.hold_kind.as_deref())
+                        .filter(|hold| *hold != Hold::Auth),
                     last_error: state.last_error,
                 };
                 runtime.caps = state
@@ -173,19 +177,52 @@ impl Indexers {
     }
 
     /// Whether the indexer may be asked at all now: not while a backoff, a limit it reported or
-    /// a refused key holds it.
+    /// a refused key holds it. An app is told a hold the way it is told a limit, a 429 with
+    /// `Retry-After`, whatever its cause: apps match those words.
     pub(super) fn blocked(&self, view: &View<'_>) -> Result<(), Failure> {
         let now = self.now().secs();
-        match self.with(view.id(), |runtime| runtime.health.blocked(now)) {
-            None => Ok(()),
-            Some(Blocked::Auth) => Err(Failure::of(Verdict::Auth, None)),
-            Some(Blocked::Until(until)) => Err(Failure::of(
+        let (hold, failures, error) = self.with(view.id(), |runtime| {
+            (
+                runtime.health.blocked(now),
+                runtime.health.failures,
+                runtime.health.last_error.clone().unwrap_or_default(),
+            )
+        });
+        let Some(hold) = hold else {
+            return Ok(());
+        };
+        let wait = |until: i64| u64::try_from(until - now).unwrap_or(1).max(1);
+        Err(match hold {
+            Hold::Auth => Failure::of(
+                Verdict::Auth,
+                None,
+                Why::KeyRefused {
+                    error: if error.is_empty() {
+                        Phrase::KeyRefused { text: None }.to_string()
+                    } else {
+                        error
+                    },
+                },
+            ),
+            Hold::Backoff { until } => Failure::of(
                 Verdict::Limit {
-                    retry_after: Some(u64::try_from(until - now).unwrap_or(1).max(1)),
+                    retry_after: Some(wait(until)),
                 },
                 None,
-            )),
-        }
+                Why::Backoff {
+                    wait: wait(until),
+                    failures,
+                    error,
+                },
+            ),
+            Hold::Limit { until } => Failure::of(
+                Verdict::Limit {
+                    retry_after: Some(wait(until)),
+                },
+                None,
+                Why::IndexerLimit { wait: wait(until) },
+            ),
+        })
     }
 
     /// Takes one request out of the indexer's limit, or says how long until there is room. The
@@ -194,17 +231,37 @@ impl Indexers {
         let now = self.now().secs();
         let unit = view.cfg.limits_unit;
         self.with(view.id(), |runtime| {
-            let (counter, limit) = match counted {
+            let (counter, limit, limited) = match counted {
                 Counted::Nothing => return Ok(()),
-                Counted::Query => (&mut runtime.queries, view.cfg.query_limit),
-                Counted::Grab => (&mut runtime.grabs, view.cfg.grab_limit),
+                Counted::Query => (
+                    &mut runtime.queries,
+                    view.cfg.query_limit,
+                    Limited::Searches,
+                ),
+                Counted::Grab => (&mut runtime.grabs, view.cfg.grab_limit, Limited::Grabs),
             };
-            counter.check(limit, now, unit).map_err(|wait| {
+            counter.check(limit, now, unit).map_err(|full| {
+                let why = match full {
+                    Full::Own { used, limit, wait } => Why::Own {
+                        counted: limited,
+                        used,
+                        limit,
+                        unit,
+                        wait,
+                    },
+                    Full::Reported { current, max, wait } => Why::Reported {
+                        counted: limited,
+                        current,
+                        max,
+                        wait,
+                    },
+                };
                 Failure::of(
                     Verdict::Limit {
-                        retry_after: Some(wait),
+                        retry_after: Some(full.wait()),
                     },
                     None,
+                    why,
                 )
             })?;
             counter.record(now);
@@ -228,10 +285,8 @@ impl Indexers {
         };
         let started = Instant::now();
         let reply = match tokio::time::timeout(timeout, client.get(url, cap)).await {
-            Ok(Ok(reply)) => Ok(reply),
-            Ok(Err(error @ Error::Refused(_))) => Err(Fault::Refused(error.to_string())),
-            Ok(Err(error)) => Err(Fault::Failed(error.to_string())),
-            Err(_) => Err(Fault::Failed("no answer in time".to_owned())),
+            Ok(reply) => reply,
+            Err(_) => Err(Error::TimedOut { after: timeout }),
         };
         Fetched {
             reply,
@@ -239,33 +294,40 @@ impl Indexers {
         }
     }
 
-    /// Reads what came back: `read` makes a value of the body, and the status, `Retry-After`
-    /// and any error document say whether it is one.
+    /// Reads what came back from a request for `asked`: `read` makes a value of the body, and
+    /// the status, `Retry-After` and any error document say whether it is one.
     pub(super) fn judge<T>(
         &self,
         fetched: &Fetched,
+        asked: Asked,
         read: impl FnOnce(&[u8]) -> Result<T, ReadError>,
-    ) -> Result<T, Judged> {
+    ) -> Result<T, Box<Judged>> {
         let reply = match &fetched.reply {
             Ok(reply) => reply,
-            Err(Fault::Refused(text)) => {
-                let text = self.shown(text);
-                return Err(Judged {
-                    verdict: Verdict::Rejected,
-                    failure: Failure {
-                        status: 502,
-                        error: ApiError::new(fusenet_newznab::code::UNKNOWN, text.clone()),
-                        retry_after: None,
-                    },
+            Err(error) => {
+                let text = self.shown(&error.to_string());
+                let plain = self.shown(&error.plain("The indexer").to_string());
+                let (verdict, failure) = match error {
+                    Error::Refused(_) => (
+                        Verdict::Rejected,
+                        Failure {
+                            status: 502,
+                            error: ApiError::new(fusenet_newznab::code::UNKNOWN, text.clone()),
+                            retry_after: None,
+                            why: Why::Failed(plain.clone()),
+                        },
+                    ),
+                    _ => (
+                        Verdict::Unavailable,
+                        Failure::of(Verdict::Unavailable, None, Why::Failed(plain.clone())),
+                    ),
+                };
+                return Err(Box::new(Judged {
+                    verdict,
+                    failure,
                     text,
-                });
-            }
-            Err(Fault::Failed(text)) => {
-                return Err(Judged {
-                    verdict: Verdict::Unavailable,
-                    failure: Failure::of(Verdict::Unavailable, None),
-                    text: self.shown(text),
-                });
+                    plain,
+                }));
             }
         };
         let parsed = read(&reply.body);
@@ -289,11 +351,13 @@ impl Indexers {
                     Some(error) => format!("error {}: {}", error.code, error.description),
                     None => format!("HTTP {status}"),
                 };
-                Err(Judged {
+                let plain = plain_answer(verdict, status, upstream.as_ref(), asked).to_string();
+                Err(Box::new(Judged {
                     verdict,
-                    failure: Failure::of(verdict, upstream.as_ref()),
+                    failure: Failure::of(verdict, upstream.as_ref(), Why::Failed(plain.clone())),
                     text: self.shown(&text),
-                })
+                    plain,
+                }))
             }
         }
     }
@@ -309,20 +373,41 @@ impl Indexers {
             .collect()
     }
 
+    /// What a request for `asked` that came to `judged` does to the indexer's health, and the
+    /// failure its caller returns, whose words say the hold it set if it set one. A caps request
+    /// that finds the indexer set up wrong (no API at its path, a parameter it refuses, an
+    /// address it may not reach) holds nothing, and its words stay as the last error, so the
+    /// Indexers page says the test failed.
+    pub(super) async fn failed(&self, view: &View<'_>, judged: &Judged, asked: Asked) -> Failure {
+        let noted =
+            asked == Asked::Caps && matches!(judged.verdict, Verdict::Gone | Verdict::Rejected);
+        let outcome = if noted {
+            Outcome::Noted(&judged.plain)
+        } else {
+            Outcome::Failed(judged.verdict, &judged.plain)
+        };
+        self.settle(view, outcome, None).await;
+        let mut failure = judged.failure.clone();
+        if let Err(held) = self.blocked(view) {
+            failure.why = held.why;
+        }
+        failure
+    }
+
     /// What an answer does to the indexer's health, and what `apilimits` it sent does to its
     /// counts. A change of health is kept in the store.
     pub(super) async fn settle(
         &self,
         view: &View<'_>,
-        verdict: Verdict,
-        error: &str,
+        outcome: Outcome<'_>,
         limits: Option<&ApiLimits>,
     ) {
         let now = self.now().secs();
         let (changed, health) = self.with(view.id(), |runtime| {
-            let changed = match verdict {
-                Verdict::Ok => runtime.health.success(),
-                other => runtime.health.failure(other, now, error),
+            let changed = match outcome {
+                Outcome::Good => runtime.health.success(),
+                Outcome::Failed(verdict, error) => runtime.health.failure(verdict, now, error),
+                Outcome::Noted(error) => runtime.health.note(error),
             };
             if let Some(limits) = limits {
                 if let (Some(current), Some(max)) = (limits.api_current, limits.api_max) {
@@ -352,7 +437,7 @@ impl Indexers {
             .save_health(
                 view.id(),
                 health.failures,
-                health.disabled_until,
+                health.hold.map(Hold::columns),
                 health.last_error,
                 apilimits,
             )
@@ -360,5 +445,46 @@ impl Indexers {
         {
             tracing::warn!(%error, "could not keep an indexer's health");
         }
+    }
+}
+
+/// What an answer did, for [`Indexers::settle`].
+#[derive(Clone, Copy)]
+pub(super) enum Outcome<'a> {
+    /// A usable answer.
+    Good,
+    /// An answer that is no good, with what went wrong in the web UI's words.
+    Failed(Verdict, &'a str),
+    /// A test that found the indexer set up wrong: the words are kept and nothing is held.
+    Noted(&'a str),
+}
+
+/// What the web UI says of an answer that is no good: its verdict, its status, the error document
+/// the indexer sent if any, and what was asked for.
+fn plain_answer(
+    verdict: Verdict,
+    status: u16,
+    upstream: Option<&ApiError>,
+    asked: Asked,
+) -> Phrase {
+    let text = upstream.map(|error| error.description.clone());
+    match verdict {
+        Verdict::Auth => Phrase::KeyRefused {
+            text: upstream
+                .filter(|error| error.code != fusenet_newznab::code::INCORRECT_CREDENTIALS)
+                .map(|error| error.description.clone()),
+        },
+        Verdict::Limit { .. } => Phrase::IndexerLimit,
+        Verdict::Gone if asked == Asked::Grab => Phrase::Removed,
+        Verdict::Gone => Phrase::NoApiAtPath { status },
+        Verdict::Rejected => Phrase::RequestRefused {
+            text: text.unwrap_or_else(|| format!("HTTP {status}")),
+        },
+        Verdict::Malformed => Phrase::NotNewznab { status },
+        Verdict::Unavailable | Verdict::Ok => Phrase::Answered {
+            what: "The indexer".to_owned(),
+            text,
+            status,
+        },
     }
 }

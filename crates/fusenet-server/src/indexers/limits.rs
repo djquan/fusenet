@@ -22,6 +22,38 @@ struct Reported {
     until: i64,
 }
 
+/// Why one more request may not be made, and how many seconds until one may, at least one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Full {
+    /// The limit the user set for this indexer is used up: `used` of `limit` in the window.
+    Own {
+        /// The requests in the window.
+        used: u32,
+        /// The limit.
+        limit: u32,
+        /// Seconds until the oldest leaves the window.
+        wait: u64,
+    },
+    /// The indexer reported in `<newznab:apilimits>` that the account's count is at its max.
+    Reported {
+        /// What it counts.
+        current: u32,
+        /// Its max.
+        max: u32,
+        /// Seconds until the report no longer holds.
+        wait: u64,
+    },
+}
+
+impl Full {
+    /// Seconds until one more request may be made.
+    pub fn wait(self) -> u64 {
+        match self {
+            Self::Own { wait, .. } | Self::Reported { wait, .. } => wait,
+        }
+    }
+}
+
 /// The times of the requests that reached the indexer, oldest first, and what it reported.
 #[derive(Debug, Clone, Default)]
 pub struct Counter {
@@ -65,25 +97,33 @@ impl Counter {
         });
     }
 
-    /// Whether one more request may be made at `now`, or how many seconds until one may, at
-    /// least one. `limit` is the configured count per window; the indexer's own report can
-    /// close the door as well.
-    pub fn check(&mut self, limit: Option<u32>, now: i64, unit: LimitsUnit) -> Result<(), u64> {
+    /// Whether one more request may be made at `now`, or why not. `limit` is the configured
+    /// count per window; the indexer's own report can close the door as well.
+    pub fn check(&mut self, limit: Option<u32>, now: i64, unit: LimitsUnit) -> Result<(), Full> {
+        let wait = |until: i64| u64::try_from(until - now).unwrap_or(1).max(1);
         if let Some(reported) = self.reported {
             if now >= reported.until {
                 self.reported = None;
             } else if reported.max > 0 && reported.current >= reported.max {
-                return Err(u64::try_from(reported.until - now).unwrap_or(1).max(1));
+                return Err(Full::Reported {
+                    current: reported.current,
+                    max: reported.max,
+                    wait: wait(reported.until),
+                });
             }
         }
         let Some(limit) = limit else {
             return Ok(());
         };
-        if self.count(now, unit) < limit as usize {
+        let used = self.count(now, unit);
+        if used < limit as usize {
             return Ok(());
         }
         let oldest = self.stamps.front().copied().unwrap_or(now);
-        let free_at = oldest.saturating_add(window(unit));
-        Err(u64::try_from(free_at - now).unwrap_or(1).max(1))
+        Err(Full::Own {
+            used: u32::try_from(used).unwrap_or(u32::MAX),
+            limit,
+            wait: wait(oldest.saturating_add(window(unit))),
+        })
     }
 }
