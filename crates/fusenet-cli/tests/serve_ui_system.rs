@@ -981,6 +981,47 @@ async fn a_news_server_that_does_not_work_is_on_the_servers_page_on_system_and_i
     );
 }
 
+/// Writes `count` failed jobs into the store of `stack`, as another tool would, the n-th with id
+/// `SABnzbd_nzo_<tag><n>` (seven digits), finished at `finished` and archived or not.
+fn failed_rows(stack: &Stack, tag: char, count: u32, finished: i64, archived: bool) {
+    let db = rusqlite::Connection::open(stack.serve.data_dir().join("fusenet.db")).unwrap();
+    db.busy_timeout(Duration::from_secs(5)).unwrap();
+    db.execute(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < ?1) \
+         INSERT INTO job (nzo_id, content, name, output_dir, folder, category, priority, \
+         position, pp, source, source_name, added, phase, outcome, fail_kind, fail_message, \
+         finished, archived, download_secs, postproc_secs, bytes_fetched, stage_log) \
+         SELECT printf('SABnzbd_nzo_%s%07d', ?2, i), randomblob(32), 'Failed.' || ?2 || i, \
+         '/o', ?2 || i, 'tv', 0, i, 3, 'upload', 'x.nzb', ?3, 'finished', 'failed', \
+         'damaged', 'gone', ?3, ?4, 1, 1, 1, '[]' FROM n",
+        rusqlite::params![count, tag.to_string(), finished, archived],
+    )
+    .unwrap();
+}
+
+/// The notice counts every job that failed in the last day, past a page of history: one that
+/// failed earlier, or was archived, is not among them.
+#[tokio::test(flavor = "multi_thread")]
+async fn every_job_that_failed_in_the_last_day_is_counted_however_many_there_are() {
+    let stack = stack("system-many-failed", true, "").await;
+    let visit = Visit::another(&stack, "/system/status").await;
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_secs();
+    let now = i64::try_from(now).unwrap();
+    failed_rows(&stack, 'a', 150, now - 60, false);
+    failed_rows(&stack, 'b', 40, now - 2 * 86_400, false);
+    failed_rows(&stack, 'c', 30, now - 60, true);
+
+    let html = system(&stack, &visit).await;
+    let health = section(&html, "health");
+    assert!(
+        health.contains("150 jobs failed in the last 24 hours."),
+        "{health}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_failing_app_a_failed_job_and_a_server_are_listed_and_the_rail_counts_them() {
     let dead = {
