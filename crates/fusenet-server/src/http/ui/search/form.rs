@@ -321,12 +321,12 @@ mod tests {
         assert_eq!(tv.episode, Some(Episode::Number(7)));
         let daily = asked("type=tv&q=x&season=2024&ep=12/25").request(&settings);
         assert_eq!(daily.episode, Some(Episode::Daily { month: 12, day: 25 }));
-        let movie = asked("type=movie&q=x&season=2&ep=3").request(&settings);
-        assert_eq!(
-            (movie.season, movie.episode),
-            (None, None),
-            "only TV has them"
-        );
+        let movie = asked("type=movie&q=x&season=2&ep=3");
+        assert_eq!(movie.kind, Kind::Tv, "a season makes it a TV search");
+        let request = movie.request(&settings);
+        assert_eq!(request.function, Function::TvSearch);
+        assert_eq!(request.season, Some(Season(2)));
+        assert_eq!(request.episode, Some(Episode::Number(3)));
     }
 
     #[test]
@@ -386,8 +386,10 @@ mod tests {
     }
 
     #[test]
-    fn a_season_is_not_checked_for_a_search_that_is_not_tv_and_a_wrong_one_is_shown_again() {
-        assert_eq!(asked("type=movie&q=x&season=one").kind, Kind::Movie);
+    fn a_season_is_checked_whatever_the_type_and_a_wrong_one_is_shown_again() {
+        assert!(wrong("type=movie&q=x&season=one").contains("Season"));
+        assert!(wrong("type=search&q=x&ep=3").contains("season"));
+        assert_eq!(asked("type=music&q=x").kind, Kind::Music);
         match read(&params("type=tv&q=Show&season=one&cat=tv"), &settings()) {
             Visit::Wrong(typed, _) => {
                 assert_eq!(typed.text, "Show");

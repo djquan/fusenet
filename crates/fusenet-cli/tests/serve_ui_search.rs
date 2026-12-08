@@ -770,3 +770,104 @@ async fn paths_that_are_no_button_and_no_fragment_are_not_found() {
         "a release that is not there has no state"
     );
 }
+
+/// The opening tag of the first element of `html` that has `needle` in it.
+fn tag_with<'a>(html: &'a str, needle: &str) -> &'a str {
+    let at = html
+        .find(needle)
+        .unwrap_or_else(|| panic!("no element with {needle}"));
+    let start = html[..at].rfind('<').unwrap();
+    let rest = &html[start..];
+    &rest[..rest.find('>').unwrap()]
+}
+
+fn has_word(tag: &str, word: &str) -> bool {
+    tag.split_whitespace().any(|part| part == word)
+}
+
+#[tokio::test]
+async fn the_box_has_the_focus_before_a_search_and_the_button_says_what_it_is_doing() {
+    let (fleet, visit) = start("ui-search-focus").await;
+    let blank = page(&fleet, &visit, "").await;
+    assert!(
+        has_word(tag_with(&blank, "id=\"search-q\""), "autofocus"),
+        "a page with no search puts the cursor in the box"
+    );
+    let searched = page(&fleet, &visit, "q=Alpha").await;
+    assert!(
+        !has_word(tag_with(&searched, "id=\"search-q\""), "autofocus"),
+        "a page with a search leaves the focus alone"
+    );
+    for html in [&blank, &searched] {
+        assert!(
+            tag_with(html, "type=\"submit\"").contains("data-busy=\"Searching…\""),
+            "the button says Searching… while the page waits for the indexers"
+        );
+        assert!(
+            tag_with(html, "id=\"search-form\"").contains("data-indexers=\"3\""),
+            "the form knows how many indexers it asks, for the line it shows"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_season_or_an_episode_makes_the_search_a_tv_search_and_the_form_says_so() {
+    let (fleet, visit) = start("ui-search-season").await;
+    let html = page(&fleet, &visit, "type=search&q=Alpha&season=1&ep=2").await;
+    let rows = results(&html);
+    assert_eq!(rows.len(), 1, "only S01E02: {:?}", titles(&rows));
+    assert!(rows[0].title.contains("S01E02"), "{:?}", titles(&rows));
+    assert!(
+        html.contains("<option value=\"tv\" selected"),
+        "the form shows TV afterwards: {html}"
+    );
+    assert_eq!(
+        fleet.searches(1).last().unwrap().param("t").as_deref(),
+        Some("tvsearch")
+    );
+    let html = page(&fleet, &visit, "type=movie&q=Alpha&season=1").await;
+    assert!(html.contains("<option value=\"tv\" selected"), "{html}");
+    let html = page(&fleet, &visit, "type=music&q=Alpha&season=one").await;
+    assert!(
+        field(&html, "problem").contains("Season"),
+        "a season is checked whatever the type says: {html}"
+    );
+}
+
+#[tokio::test]
+async fn season_and_episode_are_shown_for_tv_only_and_the_categories_follow_the_type() {
+    let (fleet, visit) = start("ui-search-by-type").await;
+    for (query, shown) in [
+        ("", false),
+        ("type=search&q=x", false),
+        ("type=movie&q=x", false),
+        ("type=tv&q=x", true),
+        ("type=search&q=x&season=1", true),
+    ] {
+        let html = page(&fleet, &visit, query).await;
+        for id in ["search-season-field", "search-ep-field"] {
+            assert_eq!(
+                !has_word(tag_with(&html, &format!("id=\"{id}\"")), "hidden"),
+                shown,
+                "{id} for {query:?}"
+            );
+        }
+    }
+    let option = |html: &str, value: &str| {
+        let from = html.find("id=\"search-cat\"").unwrap();
+        tag_with(&html[from..], &format!("<option value=\"{value}\"")).to_owned()
+    };
+    let html = page(&fleet, &visit, "type=tv&q=x").await;
+    assert!(!has_word(&option(&html, "tv"), "hidden"), "{html}");
+    assert!(has_word(&option(&html, "music"), "hidden"));
+    assert!(has_word(&option(&html, "movies"), "hidden"));
+    let html = page(&fleet, &visit, "type=search&q=x").await;
+    for value in ["tv", "movies", "music"] {
+        assert!(!has_word(&option(&html, value), "hidden"), "{value}");
+    }
+    let html = page(&fleet, &visit, "type=tv&q=x&cat=music").await;
+    assert!(
+        !has_word(&option(&html, "music"), "hidden"),
+        "the category that was asked stays offered, so that the form says what was searched"
+    );
+}

@@ -395,3 +395,58 @@ async fn the_table_fits_a_laptop_with_its_title_wide_and_every_sort_link_works_o
         }
     }
 }
+
+#[tokio::test]
+async fn a_search_says_it_is_searching_and_the_button_is_off_while_the_slowest_indexer_answers() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("search-busy").await;
+    let url = base(&fleet);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/search")).await;
+    assert_eq!(
+        browser
+            .eval("document.activeElement?.id")
+            .await
+            .as_str()
+            .unwrap(),
+        "search-q",
+        "the cursor is in the box"
+    );
+    fleet
+        .indexer(2)
+        .set_faults(fusenet_testserver::IndexerFaults {
+            api_delay: Some(std::time::Duration::from_secs(4)),
+            ..fusenet_testserver::IndexerFaults::default()
+        });
+    browser
+        .eval("document.getElementById('search-q').value = 'Alpha'; true")
+        .await;
+    browser.click("#search-form button[type=submit]").await;
+    browser
+        .wait_for(
+            "document.getElementById('search-status')?.textContent.trim() === 'Searching 4 indexers…'",
+            5,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#search-form button[type=submit]').textContent")
+            .await,
+        "Searching…"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#search-form button[type=submit]').disabled")
+            .await,
+        true
+    );
+    browser
+        .wait_for(
+            "document.querySelectorAll('#results tr.release').length > 0",
+            30,
+        )
+        .await;
+    browser.assert_clean("a search that waits").await;
+}
