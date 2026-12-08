@@ -617,10 +617,13 @@ async fn a_page_uses_the_width_of_a_wide_screen_and_the_light_tokens_are_readabl
         .call(json!({"cmd": "scheme", "value": "light"}))
         .await;
 
-    // Prose keeps a readable line.
+    // Prose keeps a readable line. The page's own hints come and go with its state, so the test
+    // brings one long enough to fill the page.
     browser.goto(&format!("{url}/system/status")).await;
     let lede = browser
-        .eval("Math.round(document.querySelector('p.hint').getBoundingClientRect().width)")
+        .eval(
+            "(() => { document.querySelector('main').insertAdjacentHTML('beforeend',              '<p class=\"hint\" id=\"lede\">' + 'A hint long enough to fill the page. '.repeat(20) + '</p>');              return Math.round(document.getElementById('lede').getBoundingClientRect().width); })()",
+        )
         .await;
     assert!(
         lede.as_f64().unwrap() < 1000.0,
