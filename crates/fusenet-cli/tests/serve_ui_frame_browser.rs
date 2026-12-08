@@ -877,3 +877,24 @@ async fn on_a_phone_every_settings_and_system_tab_is_on_the_screen() {
     photograph(&browser, "tabs", 390, 844).await;
     browser.assert_clean("the tabs on a phone").await;
 }
+
+#[tokio::test]
+async fn a_word_in_code_breaks_only_when_it_does_not_fit_and_not_between_any_two_letters() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let (_fleet, visit, url) = fleet("frame-wrap").await;
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    let wrap = browser
+        .eval(
+            "(() => { document.querySelector('main').insertAdjacentHTML('beforeend', \
+             '<code id=\"c\">/data/complete/tv/Fallout.S01E02.The.Target</code>'); \
+             return getComputedStyle(document.getElementById('c')).overflowWrap; })()",
+        )
+        .await;
+    assert_eq!(
+        wrap, "break-word",
+        "`anywhere` lets a column shrink to one letter, `break-word` only breaks what cannot fit"
+    );
+}
