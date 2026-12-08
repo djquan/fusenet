@@ -34,7 +34,7 @@ use crate::indexer_edit::{self, Change, Fields, Raw};
 use crate::indexers::classify::Failure;
 use crate::indexers::presets::{self, PRESETS};
 use crate::indexers::{Overview, Who};
-use crate::masked::{Address, Kept, Stored};
+use crate::masked::{Address, Stored};
 use view::{Panel, Row, Tested, Trial};
 
 /// What a button of the page asks.
@@ -594,12 +594,13 @@ async fn save(visit: &Visit, id: IndexerId, fields: &[(String, String)]) -> Resp
             Some(SecretSource::Inline(_)) | None => {}
         }
     }
-    let kept = match parsed.indexer(id, Some(cfg)) {
-        Some(edited) => visit
-            .snap
-            .kept(Stored::Indexer(id.get()), &Address::of_url(&edited.url)),
-        None => Kept::Elsewhere,
+    let Some(edited) = parsed.indexer(id, Some(cfg)) else {
+        let text = "The address is not one fusenet can use.".to_owned();
+        return edit_refused(visit, id, fields, ("url", text)).await;
     };
+    let kept = visit
+        .snap
+        .kept(Stored::Indexer(id.get()), &Address::of_url(&edited.url));
     if key.is_none()
         && let Err(text) = kept.saved("API key")
     {

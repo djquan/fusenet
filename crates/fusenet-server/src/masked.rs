@@ -4,7 +4,7 @@
 //! otherwise send the stored secret to a host of the poster's choosing, who reads it off the wire.
 //! So the stored secret of a form is only ever read here, with the address the form names.
 
-use fusenet_config::{HttpUrl, Secret};
+use fusenet_config::{HttpUrl, Secret, SecretSource};
 
 use crate::settings::Snapshot;
 
@@ -58,8 +58,8 @@ pub enum Kept<'s> {
     /// The form names the address the secret was stored for, or nothing is stored: the mask is
     /// the stored secret, if there is one.
     Here(Option<&'s Secret>),
-    /// A secret is stored for another address: the mask is no secret.
-    Elsewhere,
+    /// A secret is stored for another address, from this source: the mask is no secret.
+    Elsewhere(&'s SecretSource),
 }
 
 impl<'s> Kept<'s> {
@@ -67,17 +67,25 @@ impl<'s> Kept<'s> {
     pub fn secret(self) -> Option<&'s Secret> {
         match self {
             Self::Here(secret) => secret,
-            Self::Elsewhere => None,
+            Self::Elsewhere(_) => None,
         }
     }
 
     /// Whether a save that keeps the mask may: at another address it is refused with the sentence
-    /// that asks for `what` (`password`, `API key`) again.
+    /// that asks for `what` (`password`, `API key`) again, or, for one the form cannot take, says
+    /// where it comes from.
     pub fn saved(self, what: &str) -> Result<(), String> {
-        match self {
-            Self::Here(_) => Ok(()),
-            Self::Elsewhere => Err(format!("Type the {what} again for the new address.")),
-        }
+        let from = match self {
+            Self::Here(_) => return Ok(()),
+            Self::Elsewhere(SecretSource::Inline(_)) => {
+                return Err(format!("Type the {what} again for the new address."));
+            }
+            Self::Elsewhere(SecretSource::Env(name)) => format!("the environment variable {name}"),
+            Self::Elsewhere(SecretSource::File(path)) => format!("the file {}", path.display()),
+        };
+        Err(format!(
+            "This {what} comes from {from}, so the address is changed in the config file."
+        ))
     }
 }
 
@@ -88,6 +96,7 @@ impl Snapshot {
             Stored::Server(index) => self.settings.servers.get(index).map(|server| {
                 (
                     Address::new(server.tls, &server.host, server.port),
+                    server.password.as_ref(),
                     self.server_passwords.get(index).and_then(Option::as_ref),
                 )
             }),
@@ -96,18 +105,31 @@ impl Snapshot {
                 .indexers
                 .iter()
                 .find(|indexer| indexer.id.get() == id)
-                .map(|indexer| (Address::of_url(&indexer.url), self.indexer_keys.get(&id))),
-            Stored::App(name) => self
-                .settings
-                .apps
-                .iter()
-                .find(|app| app.name == name)
-                .map(|app| (Address::of_url(&app.url), self.app_keys.get(name))),
+                .map(|indexer| {
+                    (
+                        Address::of_url(&indexer.url),
+                        indexer.api_key.as_ref(),
+                        self.indexer_keys.get(&id),
+                    )
+                }),
+            Stored::App(name) => {
+                self.settings
+                    .apps
+                    .iter()
+                    .find(|app| app.name == name)
+                    .map(|app| {
+                        (
+                            Address::of_url(&app.url),
+                            app.api_key.as_ref(),
+                            self.app_keys.get(name),
+                        )
+                    })
+            }
         };
         match found {
-            Some((_, None)) | None => Kept::Here(None),
-            Some((stored_at, Some(secret))) if stored_at == *at => Kept::Here(Some(secret)),
-            Some(_) => Kept::Elsewhere,
+            Some((stored_at, Some(source), _)) if stored_at != *at => Kept::Elsewhere(source),
+            Some((_, _, secret)) => Kept::Here(secret),
+            None => Kept::Here(None),
         }
     }
 }
