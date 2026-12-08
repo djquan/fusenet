@@ -1003,6 +1003,36 @@ mod tests {
         assert!(waited.is_err(), "a keyed body was given up on");
     }
 
+    #[tokio::test]
+    async fn a_keyless_body_sent_a_byte_at_a_time_has_one_deadline_for_all_of_it() {
+        let stall = Duration::from_millis(200);
+        let (reader, _dir) = reader(BodyLimits {
+            keyless_stall: stall,
+            ..BodyLimits::default()
+        });
+        let drip = || {
+            let bytes = futures_util::stream::iter(0..1000).then(move |_| async move {
+                tokio::time::sleep(stall / 2).await;
+                Ok::<_, Infallible>(Bytes::from_static(b"a"))
+            });
+            Body::from_stream(bytes)
+        };
+        let urlencoded = head_of("application/x-www-form-urlencoded", Some(1000));
+        for (label, headers) in [("urlencoded", urlencoded), ("multipart", multipart())] {
+            let got = tokio::time::timeout(
+                Duration::from_secs(20),
+                reader.read(&Keys, &headers, None, drip()),
+            )
+            .await;
+            assert_eq!(
+                got.map(|r| r.map(|_| ())),
+                Ok(Err(Refusal::Stalled)),
+                "{label}"
+            );
+            assert_eq!(reader.keyless_slots_taken(), 0, "{label}");
+        }
+    }
+
     #[test]
     fn the_first_value_of_a_repeated_key_wins_and_present_means_in_the_set() {
         let p = Params::from_query(Some("mode=queue&mode=addfile&t=&apikey=&q=a+b%20c"));
