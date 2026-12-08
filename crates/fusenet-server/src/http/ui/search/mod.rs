@@ -1056,7 +1056,9 @@ mod tests {
         let labels: Vec<&str> = groups.iter().map(|group| group.label).collect();
         assert_eq!(
             labels,
-            ["TV", "Movies", "Music", "Books", "Console", "PC", "XXX", "Other"]
+            [
+                "TV", "Movies", "Music", "Books", "Console", "PC", "XXX", "Other"
+            ]
         );
         let values: Vec<&str> = groups
             .iter()
@@ -1078,7 +1080,12 @@ mod tests {
                 .iter()
                 .all(|option| option.value.starts_with('1'))
         );
-        assert!(groups[5].options.iter().all(|option| option.value.starts_with('4')));
+        assert!(
+            groups[5]
+                .options
+                .iter()
+                .all(|option| option.value.starts_with('4'))
+        );
     }
 
     #[test]

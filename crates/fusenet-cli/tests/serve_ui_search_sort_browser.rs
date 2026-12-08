@@ -551,7 +551,10 @@ async fn on_a_phone_the_failures_fold_into_one_line_and_the_first_result_is_abov
     let seen: Value = serde_json::from_str(seen.as_str().unwrap()).unwrap();
     assert_eq!(seen["tag"], "DETAILS", "{seen}");
     assert_eq!(seen["open"], false, "{seen}");
-    assert_eq!(seen["head"], "4 of 5 indexers could not be searched", "{seen}");
+    assert_eq!(
+        seen["head"], "4 of 5 indexers could not be searched",
+        "{seen}"
+    );
     assert!(
         seen["first"].as_f64().unwrap() < seen["bar"].as_f64().unwrap(),
         "the first result shows above the bottom bar: {seen}"

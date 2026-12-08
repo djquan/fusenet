@@ -225,7 +225,7 @@ async fn a_hold_is_lifted_only_for_the_indexer_that_passes() {
 
 #[tokio::test]
 async fn a_tests_one_search_counts_against_the_limit_and_the_test_is_an_auth_query_in_the_history()
- {
+{
     let fleet = Fleet::start(
         "prowlarr-testall-limits",
         vec![

@@ -386,7 +386,14 @@ mod tests {
             post("Artist-Album11-WEB", 1, Some(3), None, None, None),
             post("Artist-Album2-WEB", 1, Some(4), None, None, None),
             post("Artist-Album02-WEB", 1, Some(5), None, None, None),
-            post("Artist-Album99999999999999999999999999999999999999999-WEB", 1, Some(6), None, None, None),
+            post(
+                "Artist-Album99999999999999999999999999999999999999999-WEB",
+                1,
+                Some(6),
+                None,
+                None,
+                None,
+            ),
         ];
         assert_eq!(
             sorted(by(Column::Title, Dir::Asc), &posts),

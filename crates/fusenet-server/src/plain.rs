@@ -322,6 +322,9 @@ mod tests {
         assert_eq!(wait(86_220), "24 hours");
         assert_eq!(wait(86_400), "24 hours");
         assert_eq!(wait(86_401), "2 days");
-        assert_eq!(wait(u64::MAX), format!("{} days", u64::MAX.div_ceil(86_400)));
+        assert_eq!(
+            wait(u64::MAX),
+            format!("{} days", u64::MAX.div_ceil(86_400))
+        );
     }
 }

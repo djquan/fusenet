@@ -101,14 +101,7 @@ fn request_key(search: &Search<'_>, indexers: &[(&Indexer, Option<&str>)]) -> St
     pairs.retain(|(name, _)| !matches!(*name, "offset" | "limit"));
     let which: Vec<String> = indexers
         .iter()
-        .map(|(cfg, _)| {
-            format!(
-                "{}.{}@{}",
-                cfg.id.get(),
-                cfg.priority,
-                upstream::place(cfg)
-            )
-        })
+        .map(|(cfg, _)| format!("{}.{}@{}", cfg.id.get(), cfg.priority, upstream::place(cfg)))
         .collect();
     upstream::keyed("aggregate", &pairs, &which.join(","))
 }

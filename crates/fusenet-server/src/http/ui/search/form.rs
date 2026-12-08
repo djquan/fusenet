@@ -681,7 +681,10 @@ mod tests {
         let search = asked("q=x&find=Album+FLAC&sort=size");
         assert_eq!(search.find, "Album FLAC");
         assert_eq!(asked(&search.query(50)).find, "Album FLAC");
-        assert_eq!(asked(&search.query_ordered(search.order)).find, "Album FLAC");
+        assert_eq!(
+            asked(&search.query_ordered(search.order)).find,
+            "Album FLAC"
+        );
         assert_eq!(asked("q=x&find=").find, "");
         assert!(!asked("q=x").query(0).contains("find"));
         assert!(wrong(&format!("q=x&find={}", "a".repeat(201))).starts_with("Find is at most"));

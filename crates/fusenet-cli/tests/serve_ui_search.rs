@@ -1671,8 +1671,7 @@ fn moved_to<'a>(fleet: &'a Fleet, id: u16, url: &'a str) -> Vec<(&'static str, S
 }
 
 #[tokio::test]
-async fn a_search_after_an_indexer_moved_asks_it_at_its_new_address_and_its_releases_are_grabbed()
-{
+async fn a_search_after_an_indexer_moved_asks_it_at_its_new_address_and_its_releases_are_grabbed() {
     let (fleet, visit) = start("ui-search-moved").await;
     let title = fleet.spec(3).title(2);
     let before = page(&fleet, &visit, "type=search&q=Beta").await;
@@ -1919,7 +1918,11 @@ async fn find_filters_every_release_the_search_read_and_the_count_and_the_pages_
     assert_eq!(results(&html).len(), 10);
 
     let html = page(&fleet, &visit, "q=&find=ALBUM+s01e05").await;
-    assert_eq!(field(&html, "count"), "1 release", "every word, in any case");
+    assert_eq!(
+        field(&html, "count"),
+        "1 release",
+        "every word, in any case"
+    );
     let html = page(&fleet, &visit, "q=&find=zebra").await;
     assert!(results(&html).is_empty());
     assert_eq!(said(&html, "empty"), "No release has zebra in its title.");
@@ -1934,11 +1937,7 @@ async fn a_search_from_the_address_answers_the_page_at_once_and_asks_the_indexer
             ..IndexerFaults::default()
         });
     }
-    let response = fleet
-        .stack
-        .serve
-        .send(&visit.get("/search?q=Alpha"))
-        .await;
+    let response = fleet.stack.serve.send(&visit.get("/search?q=Alpha")).await;
     assert_eq!(response.status, 200, "{}", response.text());
     let html = response.text();
     let region = html
@@ -1955,9 +1954,15 @@ async fn a_search_from_the_address_answers_the_page_at_once_and_asks_the_indexer
     );
     assert!(region.contains("hx-select=\"#search-results\""), "{region}");
     assert!(html.contains("Searching 3 indexers…"), "{html}");
-    assert!(html.contains("value=\"Alpha\""), "the form shows the search");
+    assert!(
+        html.contains("value=\"Alpha\""),
+        "the form shows the search"
+    );
     for id in 1..=3 {
-        assert!(fleet.searches(id).is_empty(), "the page searched no indexer");
+        assert!(
+            fleet.searches(id).is_empty(),
+            "the page searched no indexer"
+        );
         fleet.indexer(id).set_faults(IndexerFaults::default());
     }
     let html = page(&fleet, &visit, "q=Alpha").await;

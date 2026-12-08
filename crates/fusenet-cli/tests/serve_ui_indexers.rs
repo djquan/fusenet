@@ -413,8 +413,9 @@ async fn an_indexer_that_answers_with_a_server_error_shows_its_own_words_and_is_
     let response = act(&fleet, &visit, "/settings/indexers/2/test", &[]).await;
     let tested = row(&response.text(), 2);
     assert!(
-        unescape(&tested.error)
-            .starts_with("The indexer answered with an error: Internal error, the database is down."),
+        unescape(&tested.error).starts_with(
+            "The indexer answered with an error: Internal error, the database is down."
+        ),
         "the test says what the indexer said, not that it did not answer: {}",
         tested.html
     );
@@ -448,7 +449,11 @@ async fn an_indexer_that_nothing_answers_at_says_so_in_plain_words_on_every_page
     let response = act(&fleet, &visit, "/settings/indexers/9/test", &[]).await;
     assert_eq!(response.status, 200, "{}", response.text());
     let tested = row(&response.text(), 9);
-    assert!(unescape(&tested.error).starts_with(&nothing), "{}", tested.html);
+    assert!(
+        unescape(&tested.error).starts_with(&nothing),
+        "{}",
+        tested.html
+    );
     assert_eq!(
         support::markup::field(&tested.html, "result"),
         "Test failed."
@@ -513,7 +518,9 @@ async fn an_indexer_whose_own_search_limit_is_used_up_says_limit_reached_and_whe
         "an hourly limit says so on both counts, and a count with no limit has no warning"
     );
     assert!(
-        full.stats.iter().all(|stat| !stat.value.contains("no limit")),
+        full.stats
+            .iter()
+            .all(|stat| !stat.value.contains("no limit")),
         "{:?}",
         full.stats
     );
@@ -685,7 +692,11 @@ async fn an_indexer_added_from_a_preset_takes_its_address_and_is_not_allowed_pri
         &fleet,
         &visit,
         "/settings/indexers/add",
-        &[("preset", "Tabula Rasa"), ("api_key", "k-2"), ("anyway", "1")],
+        &[
+            ("preset", "Tabula Rasa"),
+            ("api_key", "k-2"),
+            ("anyway", "1"),
+        ],
     )
     .await;
     assert_eq!(response.status, 200);
@@ -1679,10 +1690,7 @@ async fn an_indexer_that_answers_is_added_and_its_row_says_so() {
     let added = row(&panel, 3);
     assert_eq!(added.status, "Working", "{}", added.html);
     let result = unescape(&support::markup::field(&added.html, "result"));
-    assert!(
-        result == "Added. Test passed.",
-        "{result}"
-    );
+    assert!(result == "Added. Test passed.", "{result}");
     assert!(!added.html.contains("hx-trigger=\"load\""));
     assert!(!panel.contains("as indexer"), "{panel}");
 }
@@ -1821,11 +1829,7 @@ async fn a_bad_value_in_the_edit_form_answers_the_row_with_the_form_open_and_the
     assert_eq!(response.header("x-fragment"), Some("1"));
     let html = response.text();
     let shown = row(&html, 1);
-    let form = shown
-        .html
-        .split("indexer-edit-box\"")
-        .nth(1)
-        .unwrap();
+    let form = shown.html.split("indexer-edit-box\"").nth(1).unwrap();
     assert!(
         form.split('>')
             .next()
@@ -2248,7 +2252,11 @@ async fn the_test_the_page_runs_by_itself_says_nothing_under_the_row() {
     .await;
     let tested = row(&response.text(), 1);
     assert_eq!(tested.status, "Working");
-    assert!(!tested.html.contains("data-f=\"result\""), "{}", tested.html);
+    assert!(
+        !tested.html.contains("data-f=\"result\""),
+        "{}",
+        tested.html
+    );
 }
 
 #[tokio::test]
