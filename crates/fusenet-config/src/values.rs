@@ -625,6 +625,9 @@ mod tests {
             "https://x/api?a@b&apikey=leakme",
             "https://x/api#a@b&leakme",
             "https://x/a@b?apikey=leakme",
+            "admin:leakme@http://sonarr:8989",
+            "sonarr:8989/?apikey=leakme&r=http://x",
+            "u:leakme://x@sonarr:8989",
         ] {
             let error = bad.parse::<HttpUrl>().unwrap_err().to_string();
             assert!(!error.contains("leakme"), "{bad:?}: {error}");
