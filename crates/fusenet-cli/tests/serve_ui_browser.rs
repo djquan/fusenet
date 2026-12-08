@@ -2001,3 +2001,48 @@ async fn an_indexer_that_answers_not_found_is_asked_once_by_the_open_indexers_pa
         .assert_clean("the Indexers page with an indexer that is not found")
         .await;
 }
+
+#[tokio::test]
+async fn two_passwords_that_differ_are_caught_before_the_form_is_posted() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let first = FirstRun::start("browser-setup-mismatch").await;
+    first.type_into(&browser).await;
+    browser
+        .eval("document.querySelector('[name=confirm]').value = 'not the same one'; document.querySelector('[name=confirm]').dispatchEvent(new Event('input', { bubbles: true })); true")
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('[name=confirm]').validationMessage")
+            .await,
+        "The two passwords are not the same."
+    );
+    browser.click("button[value=save]").await;
+    assert_eq!(
+        browser.eval("window.__typed").await,
+        "the page the person typed into",
+        "the page was not replaced: nothing was posted"
+    );
+    assert!(
+        !first
+            .serve
+            .status()
+            .await
+            .get("auth")
+            .get("password_set")
+            .bool()
+    );
+    browser
+        .eval("document.querySelector('[name=confirm]').value = document.querySelector('[name=password]').value; document.querySelector('[name=confirm]').dispatchEvent(new Event('input', { bubbles: true })); true")
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('[name=confirm]').validationMessage")
+            .await,
+        ""
+    );
+    browser
+        .assert_clean("a mismatch on the first-run page")
+        .await;
+}

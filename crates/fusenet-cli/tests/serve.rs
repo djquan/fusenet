@@ -700,3 +700,129 @@ async fn the_data_directory_is_private() {
     }
     serve.stop().await;
 }
+
+const MASK: &str = "**********";
+
+/// The `<input>` of the page named `name`, as its tag.
+fn input_tag<'a>(page: &'a str, name: &str) -> &'a str {
+    let at = page
+        .find(&format!("name=\"{name}\""))
+        .unwrap_or_else(|| panic!("no field {name}"));
+    let start = page[..at].rfind('<').unwrap();
+    let rest = &page[start..];
+    &rest[..rest.find('>').unwrap()]
+}
+
+/// The message under the field with this id.
+fn error_of(page: &str, id: &str) -> Option<String> {
+    let marker = format!("<span class=\"field-error\" id=\"{id}-note\">");
+    let rest = page.split(&marker).nth(1)?;
+    Some(rest.split("</span>").next().unwrap().to_owned())
+}
+
+#[tokio::test]
+async fn the_first_run_page_says_which_password_is_which_and_leaves_the_port_and_the_connections_to_say_what_they_mean()
+ {
+    let serve = Serve::start("first-run-words", Opts::default()).await;
+    let page = serve.get("/setup").await.text();
+    assert!(page.contains("Password for fusenet"), "{page}");
+    assert!(page.contains("News server password"), "{page}");
+    assert!(
+        page.contains("Optional. You can add one later in Settings, Servers."),
+        "{page}"
+    );
+    assert!(!page.contains("config file"), "{page}");
+    assert!(
+        input_tag(&page, "server_port").contains("value=\"\"")
+            && !input_tag(&page, "server_port").contains("placeholder=\"563\""),
+        "the port starts empty: {page}"
+    );
+    assert!(page.contains("Empty: 563 with TLS, 119 without"), "{page}");
+    assert!(
+        input_tag(&page, "server_connections").contains("value=\"10\""),
+        "{page}"
+    );
+    assert!(page.contains("Needs the setup token above."), "{page}");
+}
+
+#[tokio::test]
+async fn a_refused_first_run_keeps_the_token_names_every_mistake_on_its_field_and_masks_the_news_password()
+ {
+    let news = news_server().await;
+    let serve = Serve::start("first-run-refused", Opts::default()).await;
+    let token = serve.token().await;
+    let work = serve.scratch.root.join("downloads/incomplete");
+    let complete = serve.scratch.root.join("downloads/complete");
+    let folders = (work.to_str().unwrap(), complete.to_str().unwrap());
+    let with = |changes: &[(&'static str, &str)]| {
+        let mut form = setup_form(&token, &news, "", folders, "save");
+        form.push(("server_connections", "8".to_owned()));
+        for (name, value) in changes {
+            form.retain(|(key, _)| key != name);
+            form.push((name, (*value).to_owned()));
+        }
+        form
+    };
+
+    let no_stash = serve
+        .send(&post_setup(&with(&[("server_password", MASK)])))
+        .await;
+    assert_eq!(no_stash.status, 400);
+    assert_eq!(
+        error_of(&no_stash.text(), "server_password").as_deref(),
+        Some("Type the news server's password again."),
+        "a mask with nothing behind it"
+    );
+
+    let refused = serve
+        .send(&post_setup(&with(&[
+            ("password", "short"),
+            ("confirm", "different"),
+        ])))
+        .await;
+    assert_eq!(refused.status, 400);
+    let page = refused.text();
+    assert!(
+        input_tag(&page, "setup_token").contains(&format!("value=\"{token}\"")),
+        "the token, which was right, is not asked for again: {page}"
+    );
+    assert!(error_of(&page, "password").unwrap().contains("at least 8"));
+    assert!(error_of(&page, "confirm").unwrap().contains("not the same"));
+    for field in ["password", "confirm"] {
+        assert!(
+            input_tag(&page, field).contains("aria-invalid=\"true\""),
+            "{field}"
+        );
+    }
+    assert_eq!(
+        page.matches("autofocus").count(),
+        1,
+        "the cursor goes to the first field at fault"
+    );
+    assert!(input_tag(&page, "password").contains("autofocus"));
+    assert!(
+        input_tag(&page, "server_password").contains(&format!("value=\"{MASK}\"")),
+        "the news server's password comes back as the mask: {page}"
+    );
+    for secret in [PASSWORD, "short", "different"] {
+        assert!(!page.contains(secret), "{secret} came back");
+    }
+
+    let saved = serve
+        .send(&post_setup(&with(&[("server_password", MASK)])))
+        .await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    let config = std::fs::read_to_string(&serve.config).unwrap();
+    assert!(
+        config.contains(&format!("password = \"{PASSWORD}\""))
+            && config.contains("connections = 8"),
+        "the password the mask stood for, and the connections: {config}"
+    );
+    let header = config
+        .find("# fusenet's settings.")
+        .expect("the header comment");
+    assert!(
+        header < config.find("work_dir").unwrap(),
+        "the folders are written under the header of the file: {config}"
+    );
+}
