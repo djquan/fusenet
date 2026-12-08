@@ -963,3 +963,157 @@ async fn delete_on_the_orphans_page_asks_in_the_dialog_with_the_folder_named_and
     );
     browser.assert_clean("the orphans page").await;
 }
+
+fn fixture_path(relative: &str) -> String {
+    std::fs::canonicalize(std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join(relative))
+        .unwrap()
+        .display()
+        .to_string()
+}
+
+async fn choose(browser: &Browser, path: &str) {
+    browser
+        .call(json!({"cmd": "files", "selector": "#import-file", "paths": [path]}))
+        .await;
+    browser.click("#import-form button[type=submit]").await;
+}
+
+#[tokio::test]
+async fn the_import_page_reads_a_file_shows_what_would_come_in_and_imports_it() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("import-browser", false, "").await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/settings/import")).await;
+    photograph(&browser, "settings-import-empty").await;
+
+    choose(
+        &browser,
+        &fixture_path("../../fixtures/import/sabnzbd/sabnzbd.ini"),
+    )
+    .await;
+    browser
+        .wait_for("document.querySelector('#import-preview') !== null", 15)
+        .await;
+    let headings = texts(&browser, "#import-preview h3").await;
+    assert!(
+        headings.iter().any(|h| h.starts_with("Would import "))
+            && headings.iter().any(|h| h.starts_with("Not imported ")),
+        "{headings:?}"
+    );
+    assert!(
+        texts(&browser, "#import-preview .step-subject")
+            .await
+            .iter()
+            .any(|name| name == "Primary"),
+        "the server of the ini is listed"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#import-preview button.btn--primary').hasAttribute('hx-confirm')")
+            .await,
+        false,
+        "without Replace what differs, Import does not ask"
+    );
+    photograph(&browser, "settings-import-preview").await;
+
+    // The box lists what replacing would do, and Import then asks first.
+    browser.click("#import-replace").await;
+    browser
+        .wait_for(
+            "document.querySelector('#import-replace')?.checked === true \
+             && document.querySelector('#import-preview button.btn--primary')?.hasAttribute('hx-confirm')",
+            15,
+        )
+        .await;
+    browser.click("#import-replace").await;
+    browser
+        .wait_for(
+            "document.querySelector('#import-replace')?.checked === false \
+             && !document.querySelector('#import-preview button.btn--primary').hasAttribute('hx-confirm')",
+            15,
+        )
+        .await;
+
+    browser.click("#import-preview button.btn--primary").await;
+    browser
+        .wait_for(
+            "document.querySelector('#import-done h3')?.textContent.startsWith('Imported ')",
+            30,
+        )
+        .await;
+    assert!(
+        texts(&browser, "#import-done .btn")
+            .await
+            .contains(&"Servers".to_owned()),
+        "the page links to what came in"
+    );
+    photograph(&browser, "settings-import-done").await;
+    browser.goto(&format!("{url}/settings/servers")).await;
+    assert!(
+        texts(&browser, "#servers .item-name")
+            .await
+            .iter()
+            .any(|name| name == "Primary")
+    );
+
+    // A Prowlarr backup, and Cancel.
+    browser.goto(&format!("{url}/settings/import")).await;
+    choose(
+        &browser,
+        &fixture_path(
+            "../../fixtures/import/prowlarr/prowlarr_backup_v3.1.0.5799_2026.12.06_21.25.36.zip",
+        ),
+    )
+    .await;
+    browser
+        .wait_for("document.querySelector('#import-preview') !== null", 15)
+        .await;
+    assert!(
+        texts(&browser, "#import-preview .step-subject")
+            .await
+            .iter()
+            .any(|name| name == "Fake Geek")
+    );
+    browser
+        .click("#import-preview button[hx-post$='/cancel']")
+        .await;
+    browser
+        .wait_for("document.querySelector('#import-preview') === null", 15)
+        .await;
+    assert!(
+        std::fs::read_dir(stack.serve.data_dir().join("import"))
+            .unwrap()
+            .next()
+            .is_none(),
+        "Cancel removes the file"
+    );
+    browser.assert_clean("the import page").await;
+
+    // A file that is not one is said in a notice, and nothing is staged.
+    browser.goto(&format!("{url}/settings/import")).await;
+    choose(&browser, &fixture_path("Cargo.toml")).await;
+    browser
+        .wait_for(
+            "document.getElementById('notice').hidden === false && document.getElementById('notice').dataset.kind === 'error'",
+            15,
+        )
+        .await;
+    assert!(
+        browser
+            .eval("document.getElementById('notice-text').textContent")
+            .await
+            .as_str()
+            .unwrap()
+            .contains("not a SABnzbd config file")
+    );
+    browser
+        .assert_clean_but(
+            "a file that is not an import",
+            &["status of 422", "Error Code 422"],
+        )
+        .await;
+}

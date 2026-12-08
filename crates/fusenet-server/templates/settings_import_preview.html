@@ -9,10 +9,6 @@
 <header class="panel-head"><h3>{{ p.source }}: {{ p.file_name }}</h3></header>
 <form method="post" action="{{ p.apply }}" hx-post="{{ p.apply }}" hx-target="#import-result" hx-swap="innerHTML">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="upload" value="{{ p.token }}"><input type="hidden" name="file_name" value="{{ p.file_name }}">
-<h3>Would import {{ p.imported.len() }}</h3>
-{% call list(p.imported) %}{% endcall %}
-<h3>Not imported {{ p.skipped.len() }}</h3>
-{% call list(p.skipped) %}{% endcall %}
 {%- if p.credentials %}
 <p class="alert alert--info" role="status">This changes the password or a key, so other browsers are logged out.</p>
 {%- endif %}
@@ -22,6 +18,10 @@
 {%- else %}<button class="btn btn--primary" type="submit" disabled>Import</button> <span class="muted">Nothing new.</span>
 {%- endif %}
 <button class="btn" type="submit" formaction="{{ p.cancel }}" hx-post="{{ p.cancel }}" hx-target="#import-result" hx-swap="innerHTML">Cancel</button></p>
+<h3>Would import {{ p.imported.len() }}</h3>
+{% call list(p.imported) %}{% endcall %}
+<h3>Not imported {{ p.skipped.len() }}</h3>
+{% call list(p.skipped) %}{% endcall %}
 </form>
 </section>
 {%- endmacro -%}
