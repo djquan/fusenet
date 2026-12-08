@@ -457,3 +457,47 @@ async fn a_search_says_it_is_searching_and_the_button_is_off_while_the_slowest_i
         .await;
     browser.assert_clean("a search that waits").await;
 }
+
+#[tokio::test]
+async fn a_long_dotted_name_breaks_at_its_dots_so_the_table_fits_a_desktop_and_grab_is_in_view() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let show = "Copper.Valley.Ranch.Hands.Extended.Directors.Cut.Remastered";
+    let fleet = Fleet::start(
+        "search-long-name-browser",
+        vec![Spec::new(1, show, 1001).dates(3, now() - 3600, 3600)],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let title = fleet.spec(1).title(1);
+    assert!(title.len() >= 85, "{title}");
+    let url = base(&fleet);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/search?q=")).await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#results tr.release').length === 3",
+            30,
+        )
+        .await;
+    let fit = browser
+        .eval(
+            "(() => { const grab = document.querySelector('#results tr.release [data-grab]').getBoundingClientRect(); \
+             return JSON.stringify({ wide: document.documentElement.scrollWidth, inner: innerWidth, \
+               right: grab.right, title: document.querySelector('#results .result-title').textContent }); })()",
+        )
+        .await;
+    let fit: Value = serde_json::from_str(fit.as_str().unwrap()).unwrap();
+    assert!(
+        fit["wide"].as_f64().unwrap() <= fit["inner"].as_f64().unwrap(),
+        "the page is no wider than the window: {fit}"
+    );
+    assert!(
+        fit["right"].as_f64().unwrap() <= fit["inner"].as_f64().unwrap(),
+        "the Grab button is in view: {fit}"
+    );
+    assert_eq!(fit["title"], title, "the name reads whole: {fit}");
+    browser.assert_clean("a long name").await;
+}
