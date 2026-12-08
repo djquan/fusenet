@@ -222,15 +222,18 @@ impl HttpUrl {
 
 /// `text` as a refusal may quote it: without a user part, which may hold a password, and without
 /// a query or a fragment, which may hold a key.
+///
+/// A password may hold `/`, `?` or `#`, and a path or a query may hold `@`, so the user part is
+/// taken to run to the last `@` and the query from the first `?` or `#`. What lies between is
+/// quoted; where the two overlap, nothing after the scheme is.
 fn without_secrets(text: &str) -> String {
-    let text = text.split(['?', '#']).next().unwrap_or_default();
     let (scheme, rest) = match text.find("://") {
         Some(at) => text.split_at(at + "://".len()),
         None => ("", text),
     };
-    let (authority, path) = rest.split_at(rest.find('/').unwrap_or(rest.len()));
-    let host = authority.rsplit('@').next().unwrap_or_default();
-    format!("{scheme}{host}{path}")
+    let start = rest.rfind('@').map_or(0, |at| at + 1);
+    let end = rest.find(['?', '#']).unwrap_or(rest.len());
+    format!("{scheme}{}", rest.get(start..end).unwrap_or_default())
 }
 
 impl FromStr for HttpUrl {
