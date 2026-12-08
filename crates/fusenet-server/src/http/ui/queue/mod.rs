@@ -26,7 +26,9 @@ use super::notice::{Kind, with_notice};
 use super::{Chrome, Visit};
 use crate::add::{AddError, IntakeError, Wanted};
 use crate::dispatch::{DispatchError, Files};
-use crate::domain::{Credential, NzoId, Priority, Timestamp};
+use crate::domain::{Credential, NzoId, Pp, Priority, Timestamp};
+use crate::http::api::Call;
+use crate::http::edit as edits;
 use crate::http::body::{Refusal, UPLOAD_CAP, stage_body};
 use crate::http::ctx::field;
 use crate::http::pages::render;
@@ -62,6 +64,12 @@ pub enum JobAction {
     Move(Place),
     /// Takes the job and what it downloaded so far: the page has one delete.
     Delete,
+    /// The category the form's `value` names, `*` for the default.
+    Category,
+    /// The post-processing level the form's `value` names, 0 to 3.
+    Pp,
+    /// The name and password of the form.
+    Rename,
 }
 
 fn number(text: &str) -> Option<i64> {
@@ -97,6 +105,9 @@ pub fn parse(path: &str) -> Option<Action> {
                 ["move", "first"] => JobAction::Move(Place::First),
                 ["move", "last"] => JobAction::Move(Place::Last),
                 ["delete"] => JobAction::Delete,
+                ["category"] => JobAction::Category,
+                ["pp"] => JobAction::Pp,
+                ["rename"] => JobAction::Rename,
                 _ => return None,
             };
             Some(Action::Job(id, action))
@@ -236,6 +247,9 @@ pub async fn run(
                     .delete_queued(vec![id.clone()], Files::Delete)
                     .await
                     .map(|_| ()),
+                JobAction::Category | JobAction::Pp | JobAction::Rename => {
+                    return edit(visit, &id, job, fields).await;
+                }
             };
             match done {
                 Ok(()) if visit.htmx => row_now(visit, &id).await,
@@ -244,6 +258,58 @@ pub async fn run(
                 Err(error) => failed(&error),
             }
         }
+    }
+}
+
+/// What the row menu's edits ask: a category, a post-processing level, or a name with a password.
+/// Each is the change the SABnzbd API's `change_cat`, `change_opts` and `rename` make, through the
+/// same helpers, and the answer is the row as it is now.
+async fn edit(
+    visit: &Visit,
+    id: &NzoId,
+    job: JobAction,
+    fields: &[(String, String)],
+) -> Response<Body> {
+    let call = Call::inside(&visit.app, &visit.snap);
+    let ids = [id.as_str().to_owned()];
+    let value = field(fields, "value");
+    let done = match job {
+        JobAction::Category => {
+            let known = value == "*"
+                || visit
+                    .snap
+                    .settings
+                    .categories
+                    .iter()
+                    .any(|category| category.name == value);
+            if !known {
+                return reply::text(StatusCode::BAD_REQUEST, "That category is not in the settings.");
+            }
+            edits::change_category(&call, &ids, value).await
+        }
+        JobAction::Pp => match value.parse().ok().and_then(Pp::from_number) {
+            Some(pp) => edits::change_pp(&call, &ids, pp).await,
+            None => {
+                return reply::text(
+                    StatusCode::BAD_REQUEST,
+                    "Post-processing is 0 (download only) to 3 (repair, unpack, delete archives).",
+                );
+            }
+        },
+        _ => {
+            let name = field(fields, "name").trim();
+            if name.is_empty() {
+                return reply::text(StatusCode::BAD_REQUEST, "Enter a name for the job.");
+            }
+            edits::rename(&call, id.as_str(), name, Some(field(fields, "password"))).await
+        }
+    };
+    match done {
+        Ok(true) if visit.htmx => row_now(visit, id).await,
+        Ok(true) => back(visit),
+        Ok(false) => gone(),
+        Err(error) if is_gone(&error) => gone(),
+        Err(error) => failed(&error),
     }
 }
 

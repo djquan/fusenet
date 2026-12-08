@@ -1256,6 +1256,10 @@ textarea:focus-visible {
   width: 5.5rem;
 }
 
+.readout--speed .stale[data-f="limit"] {
+  display: none;
+}
+
 .readout--speed .of {
   font-size: 0.875rem;
   font-weight: 400;
@@ -1354,6 +1358,56 @@ textarea:focus-visible {
 
 [data-f="done"]:empty + .of .of-sep {
   display: none;
+}
+
+.row-menu .submenu > summary {
+  display: block;
+  cursor: pointer;
+  list-style: none;
+}
+
+.row-menu .submenu > summary::after {
+  content: " ▸";
+}
+
+.row-menu .submenu[open] > summary::after {
+  content: " ▾";
+}
+
+.row-menu .submenu > .btn {
+  padding-left: 1.5rem;
+}
+
+.row-menu [aria-checked="true"]::before {
+  content: "✓ ";
+  margin-left: -1.1rem;
+}
+
+.row-menu .btn small {
+  display: block;
+  color: var(--ink-soft);
+  font-size: 0.75rem;
+  font-weight: 400;
+}
+
+.job-next {
+  grid-column: 1 / -1;
+  margin: 0 0 0.25rem;
+  color: var(--ink-soft);
+  font-size: 0.75rem;
+  letter-spacing: 0.04em;
+  text-transform: uppercase;
+}
+
+.edit-form {
+  display: grid;
+  gap: 0.35rem;
+  min-width: min(22rem, calc(100vw - 4rem));
+}
+
+.edit-form label {
+  font-size: 0.875rem;
+  font-weight: 600;
 }
 
 .job--new {

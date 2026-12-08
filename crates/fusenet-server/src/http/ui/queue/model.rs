@@ -23,8 +23,8 @@ use std::hash::{Hash, Hasher};
 
 use crate::domain::dispatch::pause_over;
 use crate::domain::{
-    Hold, HoldKind, JobRow, NzoId, PauseReason, PauseState, Phase, Priority, QueueState as Stage,
-    Timestamp,
+    Hold, HoldKind, JobRow, LiveStage, NzoId, PauseReason, PauseState, Phase, Pp, Priority,
+    QueueState as Stage, Timestamp,
 };
 use crate::http::sab::live::{JobProgress, LiveProgress};
 use crate::http::sab::slot::{self, Listed, NO_SERVER_LABEL, Status};
@@ -44,6 +44,10 @@ pub struct Fixed {
     /// Whether the user paused this job.
     pub paused: bool,
     pub size: u64,
+    /// How far post-processing goes.
+    pub pp: Pp,
+    /// Whether this is the first job after the one that runs: the page puts a divider above it.
+    pub next: bool,
 }
 
 /// What a row shows that changes every second.
@@ -159,6 +163,11 @@ impl Row {
             Some(secs) if self.live.speed > 0 => fmt::duration(secs),
             _ => String::new(),
         }
+    }
+
+    /// The category as a person reads it: the default is not `*`.
+    pub fn category_label(&self) -> &str {
+        fmt::category_label(&self.fixed.category)
     }
 
     pub fn priority_name(&self) -> &'static str {
@@ -426,6 +435,7 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
     let live = progress_of(inputs.view, inputs.engine);
     let user_paused = inputs.pause.has(PauseReason::User) && !pause_over(inputs.pause, inputs.now);
     let mut rows = Vec::with_capacity(inputs.rows.len());
+    let mut active = Vec::with_capacity(inputs.rows.len());
     let mut size_left = 0u64;
     let mut holds: Vec<(HoldKind, usize)> = Vec::new();
     for job in inputs.rows {
@@ -435,6 +445,22 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
         // The job the engine holds in place because the queue is paused is not paused itself:
         // the page calls it queued, and says why, where the API says Paused.
         let held_by_queue = status == Status::Paused && !job.paused && user_paused;
+        let holds_the_engine = inputs.view.job(&job.nzo_id).is_some_and(|job_live| {
+            !matches!(job_live.stage, LiveStage::Submitted | LiveStage::Waiting)
+        });
+        active.push(
+            holds_the_engine
+                || matches!(
+                    status,
+                    Status::Downloading
+                        | Status::Fetching
+                        | Status::Verifying
+                        | Status::Repairing
+                        | Status::Extracting
+                        | Status::Moving
+                        | Status::Running
+                ),
+        );
         let status = if held_by_queue { Status::Queued } else { status };
         let running = inputs.view.job(&job.nzo_id);
         let done = running.map_or(job.bytes_done, |job_live| {
@@ -478,6 +504,8 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
                 },
                 paused: job.paused,
                 size: job.bytes_total,
+                pp: job.pp,
+                next: false,
             },
             live: Live {
                 done,
@@ -487,6 +515,27 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
                     .map(|fraction| (fraction.clamp(0.0, 1.0) * 1000.0).round() as u16),
             },
         });
+    }
+    // The job that runs is on top whatever the dispatcher's order says, and the one after it is
+    // the next in line: a higher priority waits for its turn to take over, and the page says so.
+    let running = active.iter().filter(|active| **active).count();
+    if running > 0 {
+        if running < rows.len() {
+            let mut keyed: Vec<(bool, Row)> = active.into_iter().zip(rows).collect();
+            keyed.sort_by_key(|(active, _)| !*active);
+            rows = keyed.into_iter().map(|(_, row)| row).collect();
+        }
+        let top = rows[..running].iter().map(|row| row.fixed.priority).max();
+        for row in &mut rows[running..] {
+            if !row.fixed.paused && !user_paused && Some(row.fixed.priority) > top {
+                row.fixed
+                    .notes
+                    .push("higher priority than the job that runs".to_owned());
+            }
+        }
+        if let Some(next) = rows.get_mut(running) {
+            next.fixed.next = true;
+        }
     }
     let speed = inputs.view.speed;
     let minutes_left = inputs.pause.until().filter(|_| user_paused).map(|until| {
@@ -1322,15 +1371,15 @@ mod tests {
             delta.structure,
             Structure::Edit {
                 delete: vec![],
-                replace: vec![1],
+                replace: vec![2],
                 append: vec![],
                 place: vec![]
             }
         );
         assert_eq!(
             delta.moved,
-            [2],
-            "the running job's numbers, not the replaced row's"
+            [0],
+            "the running job's numbers, not the replaced row's: it is on top"
         );
         assert!(delta.header, "the speed moved");
     }
@@ -1346,13 +1395,13 @@ mod tests {
         assert_eq!(delta.structure, Structure::Same);
         let reordered = diff(
             &state(
-                &[waiting(1, 1000), waiting(2, 1000)],
-                &running(1, 100, 50),
+                &[active(3, 10_000), waiting(1, 1000), waiting(2, 1000)],
+                &running(3, 100, 50),
                 true,
             ),
             &state(
-                &[waiting(2, 1000), waiting(1, 1000)],
-                &running(1, 200, 50),
+                &[active(3, 10_000), waiting(2, 1000), waiting(1, 1000)],
+                &running(3, 200, 50),
                 true,
             ),
         );
@@ -1361,7 +1410,7 @@ mod tests {
         );
         assert_eq!(
             reordered.moved,
-            [1],
+            [0],
             "the row that stayed has numbers that moved; the one that was placed has none"
         );
     }

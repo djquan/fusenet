@@ -466,7 +466,7 @@ async fn the_page_says_when_the_server_does_not_answer_and_when_it_is_back() {
         .eval("JSON.stringify(Array.from(document.querySelectorAll('#queue-readouts [data-f]')).map((e) => [e.textContent, e.classList.contains('stale')]))")
         .await;
     let readouts: Vec<(String, bool)> = serde_json::from_str(readouts.as_str().unwrap()).unwrap();
-    assert_eq!(readouts.len(), 4);
+    assert_eq!(readouts.len(), 5);
     assert!(
         readouts.iter().all(|(text, stale)| text == "–" && *stale),
         "the numbers are dashes and dimmed, not the last ones as if they were live: {readouts:?}"

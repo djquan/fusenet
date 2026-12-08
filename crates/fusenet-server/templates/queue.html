@@ -45,15 +45,42 @@
 <p class="empty">The queue is empty. Add an NZB above, or let Sonarr, Radarr or Lidarr add jobs through the SABnzbd API.</p>
 <div id="row-menu" class="menu-items row-menu" role="menu" data-area="queue" hidden>
 <p class="menu-title" data-move>Priority</p>
-<button class="btn btn--quiet" type="button" role="menuitem" data-move data-act="priority/2">Force</button>
-<button class="btn btn--quiet" type="button" role="menuitem" data-move data-act="priority/1">High</button>
-<button class="btn btn--quiet" type="button" role="menuitem" data-move data-act="priority/0">Normal</button>
-<button class="btn btn--quiet" type="button" role="menuitem" data-move data-act="priority/-1">Low</button>
+<button class="btn btn--quiet" type="button" role="menuitemradio" data-move data-act="priority/2" data-group="priority" data-value="2">Force <small>starts now, even when paused</small></button>
+<button class="btn btn--quiet" type="button" role="menuitemradio" data-move data-act="priority/1" data-group="priority" data-value="1">High <small>next in line</small></button>
+<button class="btn btn--quiet" type="button" role="menuitemradio" data-move data-act="priority/0" data-group="priority" data-value="0">Normal</button>
+<button class="btn btn--quiet" type="button" role="menuitemradio" data-move data-act="priority/-1" data-group="priority" data-value="-1">Low</button>
 <p class="menu-title" data-move>Place</p>
 <button class="btn btn--quiet" type="button" role="menuitem" data-move data-act="move/first">Move to the top</button>
 <button class="btn btn--quiet" type="button" role="menuitem" data-move data-act="move/last">Move to the bottom</button>
+<p class="menu-title" data-move>Edit</p>
+<details class="submenu submenu--category" data-move>
+<summary class="btn btn--quiet" role="menuitem" aria-haspopup="menu">Category</summary>
+<button class="btn btn--quiet" type="button" role="menuitemradio" data-act="category" data-send data-group="cat" data-value="*">Default</button>
+{%- for name in categories %}
+<button class="btn btn--quiet" type="button" role="menuitemradio" data-act="category" data-send data-group="cat" data-value="{{ name }}">{{ name }}</button>
+{%- endfor %}
+</details>
+<details class="submenu submenu--pp" data-move>
+<summary class="btn btn--quiet" role="menuitem" aria-haspopup="menu">After downloading</summary>
+<button class="btn btn--quiet" type="button" role="menuitemradio" data-act="pp" data-send data-group="pp" data-value="0">Download only</button>
+<button class="btn btn--quiet" type="button" role="menuitemradio" data-act="pp" data-send data-group="pp" data-value="1">Repair</button>
+<button class="btn btn--quiet" type="button" role="menuitemradio" data-act="pp" data-send data-group="pp" data-value="2">Repair and unpack</button>
+<button class="btn btn--quiet" type="button" role="menuitemradio" data-act="pp" data-send data-group="pp" data-value="3">Repair, unpack, delete archives</button>
+</details>
+<button class="btn btn--quiet" type="button" role="menuitem" data-move data-open="edit-job">Rename or set password…</button>
 <p class="menu-title">Remove</p>
 <button class="btn btn--quiet btn--danger" type="button" role="menuitem" data-act="delete" data-confirm="Delete {name}? What it downloaded so far is deleted too.">Delete…</button>
 </div>
+<dialog id="edit-job" class="confirm edit-job" aria-labelledby="edit-title">
+<form id="edit-form" class="edit-form">
+<p id="edit-title" class="confirm-text">Rename or set a password</p>
+<label for="edit-name">Name</label>
+<input id="edit-name" name="name" type="text" required autocomplete="off">
+<label for="edit-password">Password of the archive</label>
+<input id="edit-password" name="password" type="text" autocomplete="off">
+<p class="hint">Empty: no password.</p>
+<div class="actions confirm-actions"><button class="btn" type="button" value="no">Cancel</button><button class="btn btn--primary" type="submit">Save</button></div>
+</form>
+</dialog>
 </div>
 {% endblock %}

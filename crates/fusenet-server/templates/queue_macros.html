@@ -10,10 +10,11 @@
     Its More button opens the one menu of the page (`#row-menu` in queue.html), which app.js
     puts beside it, so no row carries the menu's dozen elements. -#}
 {%- macro job(row, base, oob) -%}
-<li class="job job--{{ row.look() }}" id="job-{{ row.id }}"{% if oob %} hx-swap-oob="true"{% endif %}>
+<li class="job job--{{ row.look() }}{% if row.fixed.next %} job--next{% endif %}" id="job-{{ row.id }}"{% if oob %} hx-swap-oob="true"{% endif %}>
+{%- if row.fixed.next -%}<p class="job-next">Next in line</p>{%- endif -%}
 <div class="job-id">
 <span class="job-name" title="{{ row.fixed.name }}" data-f="name">{{ row.fixed.name }}</span>
-<span class="job-meta"><span class="chip" data-f="status">{{ row.status_label() }}</span><span data-f="category">{{ row.fixed.category }}</span><span data-f="priority">{{ row.priority_name() }}</span><span class="job-note" data-f="note">{{ row.note() }}</span></span>
+<span class="job-meta"><span class="chip" data-f="status">{{ row.status_label() }}</span><span data-f="category">{{ row.category_label() }}</span><span data-f="priority">{{ row.priority_name() }}</span><span class="job-note" data-f="note">{{ row.note() }}</span></span>
 </div>
 <div class="job-wire"><progress max="1000"{% if let Some(bar) = row.bar() %} value="{{ bar }}"{% endif %} data-f="bar"></progress><b data-f="pct">{{ row.percent() }}</b></div>
 <div class="job-num job-num--size"><span data-f="done">{{ row.done_text() }}</span><span class="of"><span class="of-sep"> of </span><span data-f="size">{{ row.size_text() }}</span></span></div>
@@ -25,7 +26,7 @@
 {%- else if row.can_pause() -%}
 <button class="btn btn--quiet" type="button" data-post="{{ base }}/queue/{{ row.id }}/pause">Pause</button>
 {%- endif -%}
-<button class="btn btn--quiet" type="button" data-menu data-move="{{ row.can_move() }}" aria-haspopup="menu" aria-expanded="false">More</button>
+<button class="btn btn--quiet" type="button" data-menu data-move="{{ row.can_move() }}" data-cat="{{ row.fixed.category }}" data-pp="{{ row.fixed.pp.number() }}" data-priority="{{ row.fixed.priority.number() }}" aria-haspopup="menu" aria-expanded="false">More</button>
 {%- endif -%}
 </div>
 </li>

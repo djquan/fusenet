@@ -155,10 +155,10 @@
   const worded = (question, row) => question
     .replaceAll('{name}', row.querySelector('[data-f="name"]')?.textContent ?? '')
     .replaceAll('{path}', row.dataset.path ?? '');
-  const act = async (url, confirmation, row, trigger) => {
+  const act = async (url, confirmation, row, trigger, values) => {
     if (confirmation && !(await ask(worded(confirmation, row), trigger))) return;
     const target = document.getElementById(row.id) || row;
-    htmx.ajax('POST', url, { source: target, target, swap: 'outerHTML' });
+    htmx.ajax('POST', url, { source: target, target, swap: 'outerHTML', values });
   };
 
   // One menu serves every row: the More button of a row puts it beside itself, and its items
@@ -176,6 +176,10 @@
     button.setAttribute('aria-expanded', 'true');
     for (const part of menu.querySelectorAll('[data-move]')) part.hidden = button.dataset.move !== 'true';
     for (const part of menu.querySelectorAll('[data-for]')) part.hidden = part.dataset.for !== button.dataset.kind;
+    for (const item of menu.querySelectorAll('[data-group]')) {
+      item.setAttribute('aria-checked', String(button.dataset[item.dataset.group] === item.dataset.value));
+    }
+    for (const submenu of menu.querySelectorAll('details.submenu')) submenu.open = false;
     menu.hidden = false;
     const at = button.getBoundingClientRect();
     const left = Math.max(8, Math.min(at.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8));
@@ -183,6 +187,29 @@
     menu.style.left = `${left}px`;
     menu.style.top = `${room > menu.offsetHeight + 8 ? at.bottom + 4 : Math.max(8, at.top - menu.offsetHeight - 4)}px`;
   };
+
+  // The dialog that renames a job and sets its password: its form posts for the row it was opened
+  // from, and the answer replaces the row.
+  const editJob = document.getElementById('edit-job');
+  const openEdit = (row) => {
+    editJob.dataset.row = row.id;
+    document.getElementById('edit-name').value = row.querySelector('[data-f="name"]')?.textContent ?? '';
+    document.getElementById('edit-password').value = '';
+    editJob.showModal();
+    document.getElementById('edit-name').select();
+  };
+  editJob?.addEventListener('click', (event) => {
+    if (event.target.closest('button[value="no"]') || event.target === editJob) editJob.close();
+  });
+  document.getElementById('edit-form')?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const row = document.getElementById(editJob.dataset.row);
+    if (row) {
+      const values = { name: document.getElementById('edit-name').value, password: document.getElementById('edit-password').value };
+      act(`${base}/queue/${row.id.slice(4)}/rename`, null, row, null, values);
+    }
+    editJob.close();
+  });
 
   body.addEventListener('click', (event) => {
     const target = event.target;
@@ -193,11 +220,19 @@
       if (!wasOpen) openMenu(more);
       return;
     }
+    const opener = menu && target.closest('#row-menu button[data-open]');
+    if (opener && menuRow) {
+      const row = document.getElementById(menuRow.id) || menuRow;
+      closeMenu();
+      openEdit(row);
+      return;
+    }
     const item = menu && target.closest('#row-menu button[data-act]');
     if (item && menuRow) {
       const row = document.getElementById(menuRow.id) || menuRow;
       closeMenu();
-      act(`${base}/${menu.dataset.area}/${row.id.slice(4)}/${item.dataset.act}`, item.dataset.confirm, row, item);
+      const values = 'send' in item.dataset ? { value: item.dataset.value } : undefined;
+      act(`${base}/${menu.dataset.area}/${row.id.slice(4)}/${item.dataset.act}`, item.dataset.confirm, row, item, values);
       return;
     }
     const button = target.closest('button[data-post]');
@@ -205,7 +240,7 @@
       act(button.dataset.post, button.dataset.confirm, button.closest('li'), button);
       return;
     }
-    if (menu && !menu.hidden) closeMenu();
+    if (menu && !menu.hidden && !target.closest('#row-menu summary')) closeMenu();
   });
 
   // The menus of a page that open with a click (Pause for, Add by link, Account) close when you

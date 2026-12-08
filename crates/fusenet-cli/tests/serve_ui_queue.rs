@@ -1277,9 +1277,9 @@ async fn the_row_menu_edits_a_job_as_the_api_does_and_names_each_choice_with_wha
     let page = stack.serve.send(&visit.get("/queue")).await.text();
     for part in [
         "id=\"edit-job\"",
-        "data-act=\"category\" data-value=\"*\"",
-        "data-act=\"category\" data-value=\"movies\"",
-        "data-act=\"pp\" data-value=\"0\"",
+        "data-group=\"cat\" data-value=\"*\"",
+        "data-group=\"cat\" data-value=\"movies\"",
+        "data-group=\"pp\" data-value=\"0\"",
         "Download only",
         "Repair, unpack, delete archives",
         "starts now, even when paused",
