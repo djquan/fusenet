@@ -183,13 +183,13 @@ impl Actor {
     /// The ids among `ids` that are orphans: the engine has the directory, and no row has its NZB.
     async fn orphaned(&self, engine: &Engine, ids: &[JobId]) -> Result<HashSet<JobId>, StoreError> {
         let present: HashSet<JobId> = engine.leftovers().await.into_iter().collect();
-        let mut found = HashSet::new();
-        for id in ids {
-            if present.contains(id) && !self.store.has_content(id).await? {
-                found.insert(*id);
-            }
-        }
-        Ok(found)
+        let asked: Vec<JobId> = ids
+            .iter()
+            .filter(|id| present.contains(id))
+            .copied()
+            .collect();
+        let held = self.store.held_contents(asked.clone()).await?;
+        Ok(asked.into_iter().filter(|id| !held.contains(id)).collect())
     }
 
     async fn discard_orphans(&mut self, ids: Vec<JobId>) -> Result<Discarded, StoreError> {

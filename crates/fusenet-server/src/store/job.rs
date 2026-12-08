@@ -5,6 +5,7 @@
 //! `domain::lifecycle` on it, write it back. The writer thread runs a command inside one
 //! transaction, so the row cannot change between the read and the write.
 
+use std::collections::HashSet;
 use std::sync::LazyLock;
 
 use rusqlite::types::{ToSql, Value};
@@ -556,11 +557,22 @@ pub(super) fn content_shared(conn: &Connection, row: &JobRow) -> Result<bool, St
         )?)
 }
 
-/// Whether any job, in any stage and archived or not, has this NZB.
-pub(super) fn has_content(conn: &Connection, content: &fusenet::JobId) -> Result<bool, StoreError> {
-    Ok(conn
-        .prepare("SELECT EXISTS (SELECT 1 FROM job WHERE content = ?1)")?
-        .query_row([content.as_bytes().as_slice()], |found| found.get(0))?)
+/// Which of `contents` a job has, in any stage and archived or not.
+pub(super) fn held_contents(
+    conn: &Connection,
+    contents: &[fusenet::JobId],
+) -> Result<HashSet<fusenet::JobId>, StoreError> {
+    let hex: Vec<String> = contents.iter().map(ToString::to_string).collect();
+    let list = serde_json::to_string(&hex).unwrap_or_default();
+    let mut statement = conn.prepare(
+        "SELECT DISTINCT lower(hex(content)) FROM job \
+         WHERE content IN (SELECT unhex(value) FROM json_each(?1))",
+    )?;
+    let held = statement
+        .query_map([list], |row| row.get::<_, String>(0))?
+        .filter_map(|hex| hex.map(|hex| fusenet::JobId::from_hex(&hex)).transpose())
+        .collect::<Result<_, _>>()?;
+    Ok(held)
 }
 
 /// Writes `columns` as they are, in no order: the unit tests of the table and of the shapes use

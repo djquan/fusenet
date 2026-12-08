@@ -158,11 +158,10 @@ pub(super) async fn lose_nzbs(store: &Store) -> Result<(), StoreError> {
 
 /// The engine's work directories that no job has.
 pub(super) async fn orphans(store: &Store, engine: &Engine) -> Result<Vec<JobId>, StoreError> {
-    let mut found = Vec::new();
-    for content in engine.leftovers().await {
-        if !store.has_content(&content).await? {
-            found.push(content);
-        }
-    }
-    Ok(found)
+    let leftovers = engine.leftovers().await;
+    let held = store.held_contents(leftovers.clone()).await?;
+    Ok(leftovers
+        .into_iter()
+        .filter(|content| !held.contains(content))
+        .collect())
 }

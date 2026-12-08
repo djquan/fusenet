@@ -196,13 +196,15 @@ impl Store {
             .await
     }
 
-    /// Whether any job, in any stage and archived or not, has this NZB. A work directory that no
-    /// job has is an orphan.
-    pub async fn has_content(&self, content: &JobId) -> Result<bool, StoreError> {
-        let content = *content;
+    /// Which of `contents` a job has, in any stage and archived or not, in one read. A work
+    /// directory whose NZB no job has is an orphan.
+    pub async fn held_contents(
+        &self,
+        contents: Vec<JobId>,
+    ) -> Result<std::collections::HashSet<JobId>, StoreError> {
         self.inner
             .readers
-            .read(move |conn| job::has_content(conn, &content))
+            .read(move |conn| job::held_contents(conn, &contents))
             .await
     }
 

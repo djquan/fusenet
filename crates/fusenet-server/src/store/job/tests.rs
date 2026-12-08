@@ -170,3 +170,26 @@ fn the_reads_of_jobs_by_phase_walk_the_queue_and_never_history() {
     });
     assert!(scans.is_empty(), "{scans:#?}");
 }
+
+#[test]
+fn which_nzbs_jobs_have_is_one_search_of_the_index_of_nzbs_for_each() {
+    let (mut conn, _dir) = with_history(10_000);
+    let stored: Vec<u8> = conn
+        .query_row(
+            "SELECT content FROM job WHERE nzo_id = 'SABnzbd_nzo_00000043'",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap();
+    let hex: String = stored.iter().map(|byte| format!("{byte:02x}")).collect();
+    let held = fusenet::JobId::from_hex(&hex).unwrap();
+    let nobody = fusenet::JobId::from_nzb_bytes(b"no job has this");
+    let scans = job_scans(&mut conn, |conn| {
+        assert_eq!(
+            held_contents(conn, &[nobody, held, held]).unwrap(),
+            [held].into()
+        );
+        assert!(held_contents(conn, &[]).unwrap().is_empty());
+    });
+    assert!(scans.is_empty(), "{scans:#?}");
+}
