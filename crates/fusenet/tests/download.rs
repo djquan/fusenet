@@ -585,6 +585,53 @@ async fn a_lie_about_the_size_below_the_articles_own_range_is_a_corrupt_header()
     );
 }
 
+/// The length of the longest file under `dir`, links not followed.
+fn longest_file(dir: &std::path::Path) -> u64 {
+    std::fs::read_dir(dir)
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let meta = std::fs::symlink_metadata(&path).unwrap();
+            if meta.is_dir() {
+                longest_file(&path)
+            } else {
+                meta.len()
+            }
+        })
+        .max()
+        .unwrap_or(0)
+}
+
+/// An article decodes to at most 16 MiB, so a file the NZB lists in one article cannot be 1 TiB
+/// long, whatever its `=ybegin size=` says.
+#[tokio::test]
+async fn a_size_past_what_the_nzb_entry_can_hold_is_a_corrupt_article_and_grows_no_file() {
+    let source = files_source(&[("a.nfo", 1_000), ("b.bin", 1_000)], 100_000);
+    let rig = Rig::start(
+        source.clone(),
+        Faults {
+            wrong_file_size: [(source.message_id(0, 1), 1 << 40)].into(),
+            ..Faults::default()
+        },
+        false,
+        1,
+    )
+    .await;
+    let result = rig.run(PostProcess::DownloadOnly).await;
+    let longest = longest_file(&rig.scratch.root);
+    assert!(longest <= 16 << 20, "a file of {longest} bytes");
+    let report = result.unwrap();
+    let missing: Vec<_> = report
+        .missing
+        .iter()
+        .map(|m| (m.file.get(), m.segment.get(), m.reason))
+        .collect();
+    assert_eq!(
+        missing,
+        [(0, 0, MissingReason::Corrupt(CorruptReason::TooLarge))]
+    );
+}
+
 /// A name like the random ones posters give each article of a file.
 fn random_name(part: u32) -> String {
     format!(
