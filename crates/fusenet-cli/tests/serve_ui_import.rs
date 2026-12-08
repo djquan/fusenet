@@ -774,19 +774,24 @@ async fn replace_what_differs_lists_the_replaced_and_changing_the_password_keeps
 #[tokio::test(flavor = "multi_thread")]
 async fn a_file_that_is_not_what_it_says_is_refused_in_words_and_leaves_nothing_staged() {
     let (stack, visit) = signed_in("import-refused", false, "").await;
-    let garbage = upload(
-        &stack,
-        &visit,
-        "sabnzbd.ini",
-        &[0u8, 159, 146, 150, 1, 2, 3].repeat(900),
-    )
-    .await;
-    assert_eq!(garbage.status, 422, "{}", garbage.text());
-    assert!(
-        garbage.text().contains("not a SABnzbd"),
-        "{}",
-        garbage.text()
-    );
+    let png = [
+        b"\x89PNG\r\n\x1a\n".as_slice(),
+        &[0u8, 159, 146, 150].repeat(900),
+    ]
+    .concat();
+    for (name, bytes) in [
+        ("sabnzbd.ini", [0u8, 159, 146, 150, 1, 2, 3].repeat(900)),
+        ("notes.txt", b"Remember the milk.\n".to_vec()),
+        ("screenshot.png", png),
+    ] {
+        let refused = upload(&stack, &visit, name, &bytes).await;
+        assert_eq!(refused.status, 422, "{name}: {}", refused.text());
+        assert_eq!(
+            refused.text(),
+            "This is not a sabnzbd.ini or a Prowlarr backup.",
+            "{name}"
+        );
+    }
 
     let climbing =
         support::stored_zip::stored_zip(&[support::stored_zip::Entry::new("../evil", b"x")]);
