@@ -55,13 +55,15 @@ impl Store {
 /// [`Store::release_marks`] says.
 fn marks(conn: &Connection, ids: &str) -> Result<HashMap<i64, ReleaseMark>, StoreError> {
     let mut statement = conn.prepare(
-        "SELECT r.id, j.nzo_id, j.phase, j.outcome, \
+        "WITH page AS (SELECT id, content, title FROM release \
+            WHERE id IN (SELECT value FROM json_each(?1))), \
+         found AS (SELECT p.id AS release, j.id AS job FROM page p \
+            JOIN job j ON j.release_id = p.id \
+          UNION SELECT p.id, j.id FROM page p JOIN job j ON j.content = p.content \
+          UNION SELECT p.id, j.id FROM page p JOIN job j ON j.name = p.title COLLATE NOCASE) \
+         SELECT r.id, j.nzo_id, j.phase, j.outcome, \
             COALESCE(j.release_id = r.id, 0), r.indexer_id, j.category \
-         FROM release r \
-         JOIN job j ON j.release_id = r.id \
-            OR (r.content IS NOT NULL AND j.content = r.content) \
-            OR j.name = r.title COLLATE NOCASE \
-         WHERE r.id IN (SELECT value FROM json_each(?1)) \
+         FROM found JOIN release r ON r.id = found.release JOIN job j ON j.id = found.job \
          ORDER BY r.id, \
             CASE WHEN j.phase != 'finished' THEN 0 \
                  WHEN j.outcome = 'completed' THEN 1 ELSE 2 END, \

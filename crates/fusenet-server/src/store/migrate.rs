@@ -137,7 +137,9 @@ mod tests {
                 "job_content",
                 "job_finished",
                 "job_history",
+                "job_name",
                 "job_queue",
+                "job_release",
                 "job_target"
             ]
         );
@@ -396,6 +398,12 @@ mod tests {
             [],
         )
         .unwrap();
+        conn.execute_batch(
+            "INSERT INTO release (id, indexer_id, guid, title, upstream_url, last_seen) \
+             VALUES (7, 1, 'g', 'Show.7', 'http://x.example/get', 1); \
+             UPDATE job SET release_id = 7 WHERE name = 'Show.7';",
+        )
+        .unwrap();
 
         migrate(&mut conn, MIGRATIONS, &backups).unwrap();
         assert_eq!(version(&conn), MIGRATIONS.len() as u32);
@@ -408,6 +416,16 @@ mod tests {
             ),
             90,
             "the index holds the finished jobs that were there"
+        );
+        assert_eq!(
+            count(
+                "SELECT COUNT(*) FROM job INDEXED BY job_name WHERE name = 'SHOW.7' COLLATE NOCASE"
+            ),
+            1
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM job INDEXED BY job_release WHERE release_id = 7"),
+            1
         );
         let check: String = conn
             .query_row("PRAGMA integrity_check", [], |row| row.get(0))

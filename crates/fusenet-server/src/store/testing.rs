@@ -83,7 +83,8 @@ pub(crate) fn with_history(finished: u32) -> (Connection, TempDir) {
 /// The steps of the plans of the statements `run` runs on `conn` that read the rows of `job` one
 /// by one, whatever they hold: a scan of the table, or of one of its indexes that is neither the
 /// queue's (which holds no finished job) nor one that holds every column the statement reads. A
-/// search reads the rows its key picks, so it passes.
+/// search reads the rows its key picks, and a scan of what the statement made itself (a CTE it
+/// materializes or runs as a co-routine) reads those, so both pass.
 ///
 /// Each statement is judged as it ran, with its values written in, once as the database is and
 /// once more after `ANALYZE`, which the server never runs but a user may.
@@ -105,10 +106,22 @@ pub(crate) fn job_scans(conn: &mut Connection, run: impl Fn(&Connection)) -> Vec
                 .unwrap()
                 .collect::<Result<_, _>>()
                 .unwrap();
+            let made: Vec<&str> = steps
+                .iter()
+                .filter_map(|step| {
+                    step.strip_prefix("CO-ROUTINE ")
+                        .or_else(|| step.strip_prefix("MATERIALIZE "))
+                })
+                .collect();
+            let scans: Vec<String> = steps
+                .iter()
+                .filter(|step| reads_every_row(step))
+                .filter(|step| !made.iter().any(|name| **step == format!("SCAN {name}")))
+                .cloned()
+                .collect();
             found.extend(
-                steps
+                scans
                     .into_iter()
-                    .filter(|step| reads_every_row(step))
                     .map(|step| format!("{step} (analyzed: {analyzed}) in {}", short(&sql))),
             );
         }
