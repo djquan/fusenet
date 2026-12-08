@@ -87,6 +87,9 @@ async fn home_assistant_reads_a_json_queue_and_history_and_none_of_its_calls_ans
     assert!(is_json(&unknown), "an error is JSON too");
     assert!(!unknown.json().get("status").bool());
 
+    // A pause drops the speed the board measured (D19), so the resumed job is measured again
+    // before the queue is read.
+    world.until_speed(|speed| speed != "0").await;
     let queue = world.call("mode=queue&limit=10").await;
     let queue = queue.get("queue");
     assert!(
