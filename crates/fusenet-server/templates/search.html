@@ -27,7 +27,7 @@
 </fieldset>
 </form>
 {% if let Some(read) = form.read %}<p class="search-read" data-f="read">{{ read }}</p>
-{% endif %}{% if let Some(closed) = form.closed %}<p class="empty" data-f="closed">{{ closed.before }}<a href="{{ chrome.base }}/indexers">{{ closed.link }}</a>{{ closed.after }}</p>
+{% endif %}{% if let Some(closed) = form.closed %}<p class="empty" data-f="closed">{{ closed.before }}<a href="{{ chrome.base }}/settings/indexers">{{ closed.link }}</a>{{ closed.after }}</p>
 {% endif %}<p id="search-status" class="search-status" role="status" hidden></p>
 <div id="search-results">
 {% match outcome %}
@@ -38,10 +38,10 @@
 {% when Outcome::Found with (found) %}
 {% if let Some(failed) = found.failed %}<div id="search-notes" class="alert" role="alert">
 <p data-f="failed-head">{{ failed.head }}</p>
-<ul>{% for note in failed.notes %}<li data-indexer="{{ note.indexer }}">{{ note.text }} <a href="{{ chrome.base }}/indexers#indexer-{{ note.indexer }}">{{ note.fix }}</a></li>
+<ul>{% for note in failed.notes %}<li data-indexer="{{ note.indexer }}">{{ note.text }} <a href="{{ chrome.base }}/settings/indexers#indexer-{{ note.indexer }}">{{ note.fix }}</a></li>
 {% endfor %}</ul>
 </div>
-{% endif %}{% if found.rows.is_empty() %}<p class="empty" data-f="empty">{{ found.empty.before }}{% if !found.empty.link.is_empty() %}<a href="{{ chrome.base }}/indexers">{{ found.empty.link }}</a>{{ found.empty.after }}{% endif %}</p>
+{% endif %}{% if found.rows.is_empty() %}<p class="empty" data-f="empty">{{ found.empty.before }}{% if !found.empty.link.is_empty() %}<a href="{{ chrome.base }}/settings/indexers">{{ found.empty.link }}</a>{{ found.empty.after }}{% endif %}</p>
 {% else %}<div class="result-bar">
 <nav class="pages pages--top" aria-label="Pages of results">{% if let Some(prev) = found.prev %}<a class="page-prev" href="{{ chrome.base }}/search?{{ prev }}">{{ found.prev_label }}</a>{% endif %}<span class="result-count" data-f="count">{{ found.count }}</span>{% if let Some(next) = found.next %}<a class="page-next" href="{{ chrome.base }}/search?{{ next }}">{{ found.next_label }}</a>{% endif %}</nav>
 </div>

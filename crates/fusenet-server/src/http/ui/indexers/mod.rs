@@ -1,14 +1,14 @@
-//! The Indexers page: each indexer with its health and limits, and the buttons that add, edit,
-//! switch, test and delete one.
+//! Settings, Indexers: each indexer with its health and limits, and the buttons that add, edit,
+//! switch, test and delete one. `/indexers`, where the page was, answers 308 to it.
 //!
 //! ```text
-//!   GET /indexers ──► settings + Indexers::overview (caps, hold, last error, counts) ──► rows
-//!   POST /indexers/add, /N/save, /N/enable, /N/disable, /N/delete
+//!   GET /settings/indexers ──► settings + Indexers::overview (caps, hold, last error, counts) ──► rows
+//!   POST /settings/indexers/add, /N/save, /N/enable, /N/disable, /N/delete
 //!          └─► form (checked, a sentence if wrong) ─► indexer_edit::Change ─► ConfigWriter
 //!                                                         │  the file replaced, Live::apply
 //!                                                         ▼  the indexer set is the new one
 //!                                          the row, or the list, or nothing for a row that is gone
-//!   POST /indexers/N/test ──► Indexers::test (lifts the hold, asks for the caps) ──► the row
+//!   POST /settings/indexers/N/test ──► Indexers::test (lifts the hold, asks for the caps) ──► the row
 //! ```
 //!
 //! A change is written to `config.toml` through the one config writer, which checks the whole
@@ -25,6 +25,7 @@ use fusenet_newznab::Caps;
 use std::collections::HashMap;
 
 use super::notice::{Kind, with_notice};
+use super::settings::Frame;
 use super::{Chrome, Visit};
 use crate::config_writer::ConfigWriterError;
 use crate::http::ctx::field;
@@ -51,9 +52,9 @@ pub enum Action {
     TestAll,
 }
 
-/// The action a path under `/indexers/` names, if it names one.
+/// The action a path under `/settings/indexers/` names, if it names one.
 pub fn parse(path: &str) -> Option<Action> {
-    let rest = path.strip_prefix("/indexers/")?;
+    let rest = path.strip_prefix("/settings/indexers/")?;
     match rest {
         "add" => return Some(Action::Add),
         "test-all" => return Some(Action::TestAll),
@@ -125,6 +126,7 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         StatusCode::OK,
         crate::http::pages::render(&view::Page {
             chrome,
+            frame: &Frame::of(visit, "indexers").await,
             panel: &panel,
         }),
     )
@@ -258,7 +260,7 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
 fn answer_row(visit: &Visit, row: Option<Row>, id: IndexerId) -> Response<Body> {
     match row {
         Some(row) if visit.htmx => reply::html(StatusCode::OK, view::row(&visit.base, &row)),
-        Some(_) => reply::redirect(&visit.at("/indexers")),
+        Some(_) => reply::redirect(&visit.at("/settings/indexers")),
         None => not_found(visit, id),
     }
 }
@@ -467,7 +469,7 @@ async fn add(visit: &Visit, fields: &[(String, String)]) -> Response<Body> {
         return refused;
     }
     if !visit.htmx {
-        return reply::redirect(&visit.at("/indexers"));
+        return reply::redirect(&visit.at("/settings/indexers"));
     }
     let fresh = Visit {
         snap: visit.app.snapshot(),
@@ -740,7 +742,7 @@ async fn delete(visit: &Visit, id: IndexerId) -> Response<Body> {
             None => answer,
         }
     } else {
-        reply::redirect(&visit.at("/indexers"))
+        reply::redirect(&visit.at("/settings/indexers"))
     }
 }
 
@@ -804,7 +806,7 @@ async fn test_all(visit: &Visit) -> Response<Body> {
         found.insert(*id, tested_of(outcome, after));
     }
     if !visit.htmx {
-        return reply::redirect(&visit.at("/indexers"));
+        return reply::redirect(&visit.at("/settings/indexers"));
     }
     let rows = visit
         .snap

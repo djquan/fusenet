@@ -37,6 +37,7 @@ use crate::http::reply;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Which {
     Servers,
+    Indexers,
     Categories,
     Downloads,
     Apps,
@@ -45,8 +46,9 @@ pub enum Which {
 }
 
 impl Which {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Servers,
+        Self::Indexers,
         Self::Categories,
         Self::Downloads,
         Self::Apps,
@@ -57,6 +59,7 @@ impl Which {
     pub const fn name(self) -> &'static str {
         match self {
             Self::Servers => "servers",
+            Self::Indexers => "indexers",
             Self::Categories => "categories",
             Self::Downloads => "downloads",
             Self::Apps => "apps",
@@ -198,6 +201,7 @@ impl Frame {
 pub async fn page(which: Which, visit: &Visit, chrome: &Chrome) -> Response<Body> {
     match which {
         Which::Servers => servers::page(visit, chrome).await,
+        Which::Indexers => super::indexers::page(visit, chrome).await,
         Which::Categories => categories::page(visit, chrome).await,
         Which::Downloads => downloads::page(visit, chrome).await,
         Which::Apps => apps::page(visit, chrome).await,

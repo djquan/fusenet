@@ -117,7 +117,7 @@ pub async fn notices(visit: &Visit) -> Vec<Notice> {
             let text = format!("{}: {}. {}", cfg.name, lower(standing.chip), standing.error);
             notices.push(Notice::at(
                 text.trim().to_owned(),
-                visit.at("/indexers"),
+                visit.at("/settings/indexers"),
                 "Open Indexers",
             ));
         }

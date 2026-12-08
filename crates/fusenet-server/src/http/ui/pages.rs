@@ -19,8 +19,6 @@ pub enum Page {
     /// The state of one release's row on the Search page, which the row asks for until its job is
     /// done.
     SearchState(i64),
-    /// The indexers, with their health and the forms that change them.
-    Indexers,
     /// A page of Settings.
     Settings(Which),
     /// The System page.
@@ -38,8 +36,9 @@ pub enum Page {
 }
 
 /// The sub-pages of Settings, in the order of their tabs.
-pub(super) const SETTINGS: [&str; 6] = [
+pub(super) const SETTINGS: [&str; 7] = [
     "servers",
+    "indexers",
     "categories",
     "downloads",
     "apps",
@@ -67,7 +66,6 @@ pub fn of(path: &str) -> Page {
         "/" | "/queue" => Page::Queue,
         "/history" => Page::History,
         "/search" => Page::Search,
-        "/indexers" => Page::Indexers,
         "/settings" => Page::Redirect("/settings/servers"),
         "/system" => Page::Redirect("/system/status"),
         other => match other
@@ -81,6 +79,14 @@ pub fn of(path: &str) -> Page {
             Some(("system", name)) => sub_page(Nav::System, name),
             _ => Page::NotFound,
         },
+    }
+}
+
+/// Where a page that moved is now, for its old address with or without a slash after it.
+pub fn moved(path: &str) -> Option<&'static str> {
+    match path {
+        "/indexers" | "/indexers/" => Some("/settings/indexers"),
+        _ => None,
     }
 }
 
@@ -142,7 +148,6 @@ mod tests {
                 (Nav::Queue, Page::Queue)
                 | (Nav::History, Page::History)
                 | (Nav::Search, Page::Search)
-                | (Nav::Indexers, Page::Indexers)
                 | (Nav::Settings, Page::Settings(_))
                 | (Nav::System, Page::System) => {}
                 (_, other) => panic!("{} is {other:?}", nav.path()),

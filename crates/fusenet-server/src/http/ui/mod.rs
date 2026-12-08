@@ -92,6 +92,11 @@ pub async fn handle(ctx: Ctx) -> Response<Body> {
     if let Some(peer) = ctx.untrusted_forwarder() {
         ctx.app.note_forwarded(peer);
     }
+    if !ctx.is_post()
+        && let Some(to) = pages::moved(ctx.request.path())
+    {
+        return reply::permanent(&ctx.at(&with_query(&ctx, to)));
+    }
     let entry = ctx.entry().await;
     if !entry.is_somebody() {
         if !pages::is_in_a_section(ctx.request.path()) {
@@ -115,13 +120,15 @@ fn without_slash(ctx: &Ctx) -> Option<Response<Body>> {
     if bare.is_empty() || !pages::is_a_place(bare) {
         return None;
     }
-    let query = ctx
-        .request
-        .head
-        .uri
-        .query()
-        .map_or_else(String::new, |query| format!("?{query}"));
-    Some(reply::permanent(&ctx.at(&format!("{bare}{query}"))))
+    Some(reply::permanent(&ctx.at(&with_query(ctx, bare))))
+}
+
+/// `path` with the query of the request, if it has one.
+fn with_query(ctx: &Ctx, path: &str) -> String {
+    match ctx.request.head.uri.query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path.to_owned(),
+    }
 }
 
 /// The page to take a visitor back to after the login, from `wanted`, an address as the client
@@ -270,10 +277,6 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
             search::page(&Visit::of(&ctx), &chrome).await
         }
         Page::SearchState(release) => search::state(&Visit::of(&ctx), release).await,
-        Page::Indexers => {
-            let chrome = frame(&ctx, &entry, Some(Nav::Indexers)).await;
-            indexers::page(&Visit::of(&ctx), &chrome).await
-        }
         Page::Settings(which) => {
             let chrome = frame(&ctx, &entry, Some(Nav::Settings)).await;
             settings::page(which, &Visit::of(&ctx), &chrome).await

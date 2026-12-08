@@ -8,7 +8,7 @@
 {%- endmacro -%}
 
 {%- macro indexer_row(base, csrf, r) -%}
-<li class="indexer{% if !r.enabled %} indexer--off{% endif %}" id="indexer-{{ r.id }}"{% if r.fresh %} data-fresh{% endif %}{% if r.auto_test %} hx-post="{{ base }}/indexers/{{ r.id }}/test" hx-trigger="load" hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML"{% endif %}>
+<li class="indexer{% if !r.enabled %} indexer--off{% endif %}" id="indexer-{{ r.id }}"{% if r.fresh %} data-fresh{% endif %}{% if r.auto_test %} hx-post="{{ base }}/settings/indexers/{{ r.id }}/test" hx-trigger="load" hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML"{% endif %}>
 <div class="indexer-id">
 <span class="indexer-name" data-f="name">{{ r.name }}</span>
 <span class="indexer-url" data-f="url">{{ r.url }}</span>
@@ -21,18 +21,18 @@
 <dl class="indexer-stats" data-f="limits">{% for stat in r.stats %}<div data-stat="{{ loop.index }}"><dt data-f="stat-label">{{ stat.label }}</dt><dd><span data-f="stat-value">{{ stat.value }}</span>{% if !stat.warn.is_empty() %}<span class="stat-warn" data-f="stat-warn">{{ stat.warn }}</span>{% endif %}</dd></div>{% endfor %}</dl>
 <div class="indexer-actions">
 <button class="btn btn--quiet" type="button" data-act="edit" data-name="{{ r.name }}" aria-label="{% if r.open %}Close{% else %}Edit{% endif %} {{ r.name }}" aria-expanded="{{ r.open }}" aria-controls="edit-{{ r.id }}">{% if r.open %}Close{% else %}Edit{% endif %}</button>
-<button class="btn btn--quiet" type="button" data-act="test" aria-label="Test {{ r.name }}" data-busy="Testing…" hx-post="{{ base }}/indexers/{{ r.id }}/test" hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML">Test</button>
+<button class="btn btn--quiet" type="button" data-act="test" aria-label="Test {{ r.name }}" data-busy="Testing…" hx-post="{{ base }}/settings/indexers/{{ r.id }}/test" hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML">Test</button>
 {%- if r.enabled -%}
-<button class="btn btn--quiet" type="button" data-act="disable" aria-label="Turn off {{ r.name }}" hx-post="{{ base }}/indexers/{{ r.id }}/disable" hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML">Turn off</button>
+<button class="btn btn--quiet" type="button" data-act="disable" aria-label="Turn off {{ r.name }}" hx-post="{{ base }}/settings/indexers/{{ r.id }}/disable" hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML">Turn off</button>
 {%- else -%}
-<button class="btn btn--quiet" type="button" data-act="enable" aria-label="Turn on {{ r.name }}" hx-post="{{ base }}/indexers/{{ r.id }}/enable" hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML">Turn on</button>
+<button class="btn btn--quiet" type="button" data-act="enable" aria-label="Turn on {{ r.name }}" hx-post="{{ base }}/settings/indexers/{{ r.id }}/enable" hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML">Turn on</button>
 {%- endif -%}
 </div>
 {%- if let Some(tested) = r.tested -%}
 <p class="indexer-result{% if !tested.ok %} indexer-result--bad{% endif %}" role="status" data-f="result">{{ tested.text }}</p>
 {%- endif -%}
 <div class="indexer-edit-box" id="edit-{{ r.id }}"{% if !r.open %} hidden{% endif %}>
-<form class="indexer-edit" method="post" action="{{ base }}/indexers/{{ r.id }}/save" hx-post="{{ base }}/indexers/{{ r.id }}/save" hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML">
+<form class="indexer-edit" method="post" action="{{ base }}/settings/indexers/{{ r.id }}/save" hx-post="{{ base }}/settings/indexers/{{ r.id }}/save" hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <div class="field"><label for="name-{{ r.id }}">Name</label><input id="name-{{ r.id }}" type="text" name="name" value="{{ r.name }}"{% if r.is_bad("name") %} aria-invalid="true" aria-describedby="why-name-{{ r.id }}"{% endif %}>{% if r.is_bad("name") %}<span class="field-error" id="why-name-{{ r.id }}">{{ r.why("name") }}</span>{% endif %}</div>
 <div class="field"><label for="url-{{ r.id }}">Address</label><input id="url-{{ r.id }}" type="url" name="url" value="{{ r.url }}"{% if r.is_bad("url") %} aria-invalid="true" aria-describedby="why-url-{{ r.id }}"{% endif %}>{% if r.is_bad("url") %}<span class="field-error" id="why-url-{{ r.id }}">{{ r.why("url") }}</span>{% endif %}</div>
@@ -54,9 +54,9 @@
 {% call warning() %}{% endcall %}</div>
 <div id="check-{{ r.id }}" class="form-result" aria-live="polite"></div>
 <div class="actions"><button class="btn btn--primary" type="submit" data-busy="Saving…">Save</button>
-<button class="btn" type="button" data-busy="Testing…" hx-post="{{ base }}/indexers/{{ r.id }}/check" hx-include="closest form" hx-target="#check-{{ r.id }}" hx-swap="innerHTML">Test connection</button>
+<button class="btn" type="button" data-busy="Testing…" hx-post="{{ base }}/settings/indexers/{{ r.id }}/check" hx-include="closest form" hx-target="#check-{{ r.id }}" hx-swap="innerHTML">Test connection</button>
 <button class="btn btn--quiet" type="button" data-act="cancel" aria-controls="edit-{{ r.id }}">Cancel</button>
-<button class="btn btn--quiet btn--danger" type="button" data-act="delete" aria-label="Delete {{ r.name }}" data-busy="Deleting…" hx-post="{{ base }}/indexers/{{ r.id }}/delete" hx-confirm="Delete {{ r.name }}? Sonarr, Radarr and Lidarr stop searching it through fusenet." hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML">Delete</button></div>
+<button class="btn btn--quiet btn--danger" type="button" data-act="delete" aria-label="Delete {{ r.name }}" data-busy="Deleting…" hx-post="{{ base }}/settings/indexers/{{ r.id }}/delete" hx-confirm="Delete {{ r.name }}? Sonarr, Radarr and Lidarr stop searching it through fusenet." hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML">Delete</button></div>
 </form>
 </div>
 </li>
@@ -68,7 +68,7 @@
 <details class="add-box" id="indexer-new"{% if p.rows.is_empty() %} open{% endif %}>
 <summary class="btn btn--primary">Add an indexer</summary>
 <div class="indexer-add">
-<form id="add-preset" class="indexer-form" method="post" action="{{ base }}/indexers/add" hx-post="{{ base }}/indexers/add" hx-target="#indexers-panel" hx-swap="outerHTML">
+<form id="add-preset" class="indexer-form" method="post" action="{{ base }}/settings/indexers/add" hx-post="{{ base }}/settings/indexers/add" hx-target="#indexers-panel" hx-swap="outerHTML">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="form" value="add-preset">
 <h3>From the list</h3>
 <div class="field"><label for="preset">Indexer</label><select id="preset" name="preset"><option value="" selected>Choose an indexer…</option>{% for name in p.presets %}<option value="{{ name }}">{{ name }}</option>{% endfor %}</select></div>
@@ -79,9 +79,9 @@
 <div class="field field--short"><label for="add-preset-unit">Limits reset every</label><select id="add-preset-unit" name="limits_unit"><option value="day" selected>Day</option><option value="hour">Hour</option></select></div>
 <div id="add-preset-result" class="form-result" aria-live="polite"></div>
 <div class="actions"><button class="btn btn--primary" type="submit" data-busy="Adding…">Add</button>
-<button class="btn" type="button" data-busy="Testing…" hx-post="{{ base }}/indexers/check" hx-include="closest form" hx-target="#add-preset-result" hx-swap="innerHTML">Test connection</button></div>
+<button class="btn" type="button" data-busy="Testing…" hx-post="{{ base }}/settings/indexers/check" hx-include="closest form" hx-target="#add-preset-result" hx-swap="innerHTML">Test connection</button></div>
 </form>
-<form id="add-url" class="indexer-form" method="post" action="{{ base }}/indexers/add" hx-post="{{ base }}/indexers/add" hx-target="#indexers-panel" hx-swap="outerHTML">
+<form id="add-url" class="indexer-form" method="post" action="{{ base }}/settings/indexers/add" hx-post="{{ base }}/settings/indexers/add" hx-target="#indexers-panel" hx-swap="outerHTML">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="form" value="add-url">
 <h3>By its address</h3>
 <div class="field"><label for="add-name">Name</label><input id="add-name" type="text" name="name"></div>
@@ -96,12 +96,12 @@
 <div class="field field--short"><label for="add-url-unit">Limits reset every</label><select id="add-url-unit" name="limits_unit"><option value="day" selected>Day</option><option value="hour">Hour</option></select></div>
 <div id="add-url-result" class="form-result" aria-live="polite"></div>
 <div class="actions"><button class="btn btn--primary" type="submit" data-busy="Adding…">Add</button>
-<button class="btn" type="button" data-busy="Testing…" hx-post="{{ base }}/indexers/check" hx-include="closest form" hx-target="#add-url-result" hx-swap="innerHTML">Test connection</button></div>
+<button class="btn" type="button" data-busy="Testing…" hx-post="{{ base }}/settings/indexers/check" hx-include="closest form" hx-target="#add-url-result" hx-swap="innerHTML">Test connection</button></div>
 </form>
 </div>
 </details>
 {%- if !p.rows.is_empty() -%}
-<button class="btn" type="button" data-act="test-all" data-busy="Testing…" hx-post="{{ base }}/indexers/test-all" hx-target="#indexers-panel" hx-swap="outerHTML">Test all</button>
+<button class="btn" type="button" data-act="test-all" data-busy="Testing…" hx-post="{{ base }}/settings/indexers/test-all" hx-target="#indexers-panel" hx-swap="outerHTML">Test all</button>
 {%- endif -%}
 </div>
 {%- if p.rows.is_empty() -%}

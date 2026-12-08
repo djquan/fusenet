@@ -1,7 +1,11 @@
 {% extends "app.html" %}
 {% import "indexers_macros.html" as i %}
-{% block title %}Indexers - fusenet{% endblock %}
+{% import "settings_macros.html" as m %}
+{% block title %}Indexers - Settings - fusenet{% endblock %}
 {% block content %}
-<h1>Indexers</h1>
+<h1>Settings</h1>
+{% call m::tabs(frame.tabs, "Settings") %}{% endcall %}
+{% call m::notices(frame.notices, frame.reload, chrome.csrf) %}{% endcall %}
+<h2 class="sr-only">Indexers</h2>
 {% call i::panel(chrome.base, chrome.csrf, panel) %}{% endcall %}
 {% endblock %}

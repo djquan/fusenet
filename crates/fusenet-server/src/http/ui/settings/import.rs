@@ -374,7 +374,7 @@ fn links(visit: &Visit, lines: &[Line]) -> Vec<(&'static str, String)> {
     [
         (Kind::Server, "Servers", "/settings/servers"),
         (Kind::Category, "Categories", "/settings/categories"),
-        (Kind::Indexer, "Indexers", "/indexers"),
+        (Kind::Indexer, "Indexers", "/settings/indexers"),
         (Kind::App, "Apps", "/settings/apps"),
     ]
     .into_iter()

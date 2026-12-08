@@ -5,6 +5,7 @@
 use askama::Template;
 
 use crate::http::ui::Chrome;
+use crate::http::ui::settings::Frame;
 use crate::indexers::Stat;
 
 /// What a test of an indexer found.
@@ -97,6 +98,8 @@ pub struct Panel {
 #[template(path = "indexers.html")]
 pub struct Page<'a> {
     pub chrome: &'a Chrome,
+    /// The Settings tabs and notices above the list.
+    pub frame: &'a Frame,
     pub panel: &'a Panel,
 }
 
