@@ -951,6 +951,55 @@ async fn delete_all_failed_and_clear_completed_take_only_the_jobs_they_counted_a
 }
 
 #[tokio::test]
+async fn delete_all_failed_keeps_the_folder_a_failed_script_ran_on() {
+    let stack = stack(
+        "history-bulk-script",
+        false,
+        "scripts_dir = \"scripts\"\n\n[[category]]\nname = \"tv\"\ndir = \"tv\"\n\
+         script = \"fail.sh\"\n",
+    )
+    .await;
+    let scripts = stack.serve.config.parent().unwrap().join("scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    support::write_executable(
+        &scripts.join("fail.sh"),
+        "#!/bin/sh\necho 'the notifier is down'\nexit 1\n",
+        0o755,
+    );
+    let visit = Visit::of(&stack).await;
+    let query = format!("mode=addfile&cat=tv&nzbname={}", urlencode("Show.S01E01"));
+    let id = added(
+        &upload(
+            &stack.serve,
+            &query,
+            &stack.key(),
+            &[("name", "Show.S01E01.nzb", stack.nzb.as_bytes())],
+        )
+        .await,
+    );
+    let slot = stack.failed(&id).await;
+    let folder = std::path::PathBuf::from(slot.get("storage").str());
+    assert_eq!(folder, stack.folder("Show.S01E01"));
+    assert!(folder.join("a.bin").is_file());
+
+    let page = stack.serve.send(&visit.get("/history")).await.text();
+    assert!(
+        page.contains("Delete the failed job and what it left in the work folder?"),
+        "{page}"
+    );
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, "/history/bulk/failed"))
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(where_is(&stack, &id).await, None);
+    assert!(
+        folder.join("a.bin").is_file(),
+        "the finished files are not what the job left in the work folder"
+    );
+}
+
+#[tokio::test]
 async fn a_row_opens_to_the_stage_log_with_the_servers_name_and_what_the_job_ran_with() {
     let stack = history_stack("history-panel").await;
     let visit = Visit::of(&stack).await;
