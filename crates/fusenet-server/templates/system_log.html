@@ -8,7 +8,12 @@
 <p class="lede">The newest lines of fusenet's log, with every key and password taken out. Times are UTC.</p>
 <section class="panel" id="log">
 <header class="panel-head"><h3>Lines</h3>
-<span class="panel-actions"><a class="btn" href="{{ refresh }}" hx-get="{{ refresh }}" hx-target="#log-lines" hx-select="#log-lines" hx-swap="outerHTML" data-busy="Refreshing…">Refresh</a> <a class="btn" href="{{ download }}">Download log</a></span></header>
+<span class="panel-actions"><a class="btn" href="{{ refresh }}" hx-get="{{ refresh }}" hx-target="#log-body" hx-select="#log-body" hx-swap="outerHTML" data-busy="Refreshing…">Refresh</a> <a class="btn" href="{{ download }}">Download log</a></span></header>
+<div class="log-tools" id="log-tools" hidden>
+<label>Level <select id="log-level"><option value="">Everything</option><option value="warn">Warnings and errors</option><option value="error">Errors only</option></select></label>
+<label>Find <input id="log-find" type="search" autocomplete="off" spellcheck="false"></label>
+</div>
+<div id="log-body">
 {%- match lines %}
 {%- when Some with (lines) %}
 {%- if lines.is_empty() %}
@@ -25,5 +30,6 @@
 <p class="muted" id="log-count">There is no log file. fusenet writes one to <code>{{ file_breaks() }}</code> when logging to a file is on.</p>
 <ol class="log" id="log-lines"></ol>
 {%- endmatch %}
+</div>
 </section>
 {% endblock %}

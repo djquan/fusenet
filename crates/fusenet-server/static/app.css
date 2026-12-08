@@ -2382,3 +2382,21 @@ input:disabled {
 .log-line[data-level="trace"] {
   color: var(--ink-soft);
 }
+
+.log-tools {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  margin-bottom: 0.75rem;
+}
+
+.log-tools label {
+  display: flex;
+  align-items: center;
+  gap: 0.5rem;
+  font-weight: 600;
+}
+
+.log-tools[hidden] {
+  display: none;
+}

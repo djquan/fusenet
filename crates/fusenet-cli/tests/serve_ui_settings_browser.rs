@@ -844,10 +844,15 @@ async fn the_log_page_filters_its_lines_by_level_and_by_text_and_refresh_reads_t
             10,
         )
         .await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#log-lines li:not([hidden])').length === 1",
+            10,
+        )
+        .await;
     let after = shown_log_lines(&browser).await;
-    assert_eq!(
-        after.len(),
-        1,
+    assert!(
+        after[0].contains("delta four"),
         "the new line does not match the text: {after:?}"
     );
     enter(&browser, "#log-find", "", "input").await;
@@ -911,7 +916,13 @@ async fn delete_on_the_orphans_page_asks_in_the_dialog_with_the_folder_named_and
     assert!(question.starts_with("Delete a.bin?"), "{question}");
     let folder = stack.work.join(&first).display().to_string();
     assert!(question.contains(&folder), "{question}");
+    // The dialog's close event is a task of its own, and a second question that is asked before
+    // it ran would take it for its own answer.
+    browser
+        .eval("window.__closed = false; document.getElementById('confirm').addEventListener('close', () => { window.__closed = true; }, { once: true }); true")
+        .await;
     browser.decline().await;
+    browser.wait_for("window.__closed === true", 10).await;
     assert!(crate::serve_orphans::dirs(&stack).contains(&first));
     assert_eq!(texts(&browser, "#orphans .item").await.len(), 2);
 
