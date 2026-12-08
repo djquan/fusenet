@@ -5,7 +5,7 @@
 
 mod support;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
@@ -309,6 +309,110 @@ fn records(journal: &[u8]) -> Vec<(usize, u8)> {
         at += 8 + length;
     }
     found
+}
+
+/// How many `Facts` records of the journal are about `file`: each names the file and its size
+/// as the run had them when it recorded a segment.
+fn facts_records(journal: &[u8], file: u32) -> usize {
+    const FACTS: u8 = 1;
+    records(journal)
+        .into_iter()
+        .filter(|&(at, tag)| tag == FACTS && journal[at + 9..at + 13] == file.to_le_bytes())
+        .count()
+}
+
+/// Each article of the file under a random name of its own, as obfuscated posts have them, with
+/// the first three held while the rest come in, and two of those let go one at a time, from the
+/// back. The name the file is to get changes at most once, from the first article's to the
+/// NZB's when a second one disagrees, so the journal names the file at most twice however many
+/// articles it records and in whatever order they come. The run is cut off with the first
+/// article still held; the rerun fetches only that one and publishes the file under the NZB's
+/// name.
+#[tokio::test]
+async fn a_post_whose_articles_each_carry_a_random_name_journals_two_names_at_most_and_resumes() {
+    const PARTS: u32 = 12;
+    let source = files_source(&[("posted.mp4", PARTS as usize * 50_000 - 99)], 50_000);
+    let random = |part: u32| {
+        format!(
+            "{:032x}",
+            (part as u128).wrapping_mul(0x9e37_79b9_7f4a_7c15_f39c_c060_5ced_c834)
+        )
+    };
+    let wrong_name: HashMap<String, String> = (1..=PARTS)
+        .map(|part| (source.message_id(0, part), random(part)))
+        .collect();
+    let holding_parts = |parts: &[u32]| Faults {
+        wrong_name: wrong_name.clone(),
+        hold: parts
+            .iter()
+            .map(|&part| source.message_id(0, part))
+            .collect(),
+        ..Faults::default()
+    };
+    let rig = Rig::start_tuned(
+        source.clone(),
+        holding_parts(&[1, 2, 3]),
+        false,
+        6,
+        holding(),
+    )
+    .await;
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(fusenet::PostProcess::DownloadOnly))
+        .await
+        .unwrap();
+    let id = handle.id();
+    let progress = handle.progress();
+    until("all but the first three in, and those three held", || {
+        let stats = rig.server.stats();
+        progress.borrow().segments_done == PARTS - 3
+            && (1..=3).all(|part| stats.body_count(&source.message_id(0, part)) == 1)
+    })
+    .await;
+    for (still_held, done) in [(&[1, 2][..], PARTS - 2), (&[1][..], PARTS - 1)] {
+        rig.server.set_faults(holding_parts(still_held));
+        until("the article let go is in", || {
+            progress.borrow().segments_done == done
+        })
+        .await;
+    }
+    patiently(rig.engine.clone().shutdown()).await;
+    assert!(matches!(
+        patiently(handle.wait()).await,
+        Err(JobError::Interrupted { .. })
+    ));
+    let journal = std::fs::read(work_dir_of(&rig, id).join("journal")).unwrap();
+    let named = facts_records(&journal, 0);
+    assert!(
+        (1..=2).contains(&named),
+        "{named} records name the file in a journal of {} records",
+        records(&journal).len()
+    );
+
+    let after_first = rig.server.stats();
+    rig.server.set_faults(Faults {
+        wrong_name,
+        ..Faults::default()
+    });
+    let engine = second_engine(&rig);
+    let handle = engine
+        .submit(rig.nzb(), rig.options(fusenet::PostProcess::DownloadOnly))
+        .await
+        .unwrap();
+    let report = patiently(handle.wait()).await.unwrap();
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
+    assert_eq!(report.resumed_segments, PARTS - 1);
+    assert_eq!(
+        fetched_since(&rig, &after_first),
+        HashSet::from([source.message_id(0, 1)]),
+        "only the article that was held"
+    );
+    assert_eq!(report.files[0].path.file_name().unwrap(), "posted.mp4");
+    assert_eq!(
+        sha256_file(&rig.output("posted.mp4")),
+        rig.source.expected_sha256(0).unwrap()
+    );
 }
 
 fn post_with_a_hole() -> (ArticleSource, String) {
