@@ -21,7 +21,6 @@ mod view;
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
 use fusenet_config::{Indexer, IndexerId, MASK, Secret, SecretSource};
-use fusenet_newznab::Caps;
 use std::collections::HashMap;
 
 use super::notice::{Kind, with_notice};
@@ -35,7 +34,7 @@ use crate::indexers::classify::Failure;
 use crate::indexers::presets::{self, PRESETS};
 use crate::indexers::{Overview, Who};
 use crate::masked::{Address, Stored};
-use view::{Panel, Row, Tested, Trial};
+use view::{Form, Panel, Row, Tested, Trial};
 
 /// What a button of the page asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -177,18 +176,15 @@ fn row_of(cfg: &Indexer, overview: Option<&Overview>, tested: Option<Tested>, no
         Some(overview) => overview.standing(cfg, now),
         None => Overview::default().standing(cfg, now),
     };
-    let (key_value, key_note) = match &cfg.api_key {
+    let (key, key_note) = match &cfg.api_key {
         Some(SecretSource::Inline(_)) => (MASK.to_owned(), String::new()),
         Some(SecretSource::Env(name)) => (
             String::new(),
-            format!("Read from the environment variable {name}, so it cannot be changed here."),
+            format!("From the environment variable {name}. Change it there."),
         ),
         Some(SecretSource::File(path)) => (
             String::new(),
-            format!(
-                "Read from the file {}, so it cannot be changed here.",
-                path.display()
-            ),
+            format!("From the file {}. Change it there.", path.display()),
         ),
         None => (String::new(), String::new()),
     };
@@ -196,7 +192,6 @@ fn row_of(cfg: &Indexer, overview: Option<&Overview>, tested: Option<Tested>, no
         id: cfg.id.get(),
         name: cfg.name.clone(),
         url: cfg.url.as_str().to_owned(),
-        api_path: cfg.api_path.clone(),
         auto_test: cfg.enabled
             && hold.is_none()
             && !has_caps
@@ -208,37 +203,22 @@ fn row_of(cfg: &Indexer, overview: Option<&Overview>, tested: Option<Tested>, no
         stats: standing.stats,
         enabled: cfg.enabled,
         priority: cfg.priority.to_string(),
-        query_limit: cfg.query_limit.map(|n| n.to_string()).unwrap_or_default(),
-        grab_limit: cfg.grab_limit.map(|n| n.to_string()).unwrap_or_default(),
-        hourly: cfg.limits_unit == fusenet_config::LimitsUnit::Hour,
-        allow_private: cfg.allow_private,
-        key_value,
+        form: Form {
+            name: cfg.name.clone(),
+            url: cfg.url.as_str().to_owned(),
+            api_path: cfg.api_path.clone(),
+            priority: cfg.priority.to_string(),
+            query_limit: cfg.query_limit.map(|n| n.to_string()).unwrap_or_default(),
+            grab_limit: cfg.grab_limit.map(|n| n.to_string()).unwrap_or_default(),
+            hourly: cfg.limits_unit == fusenet_config::LimitsUnit::Hour,
+            allow_private: cfg.allow_private,
+            key,
+        },
         key_note,
         tested,
         open: false,
         problem: None,
         fresh: false,
-    }
-}
-
-/// What the caps of an indexer say it can search for, in words.
-fn offers(caps: &Caps) -> String {
-    let searching = &caps.searching;
-    let names: Vec<&str> = [
-        ("search", &searching.search),
-        ("tv", &searching.tv),
-        ("movie", &searching.movie),
-        ("music", &searching.music),
-        ("book", &searching.book),
-    ]
-    .into_iter()
-    .filter(|(_, cap)| cap.available)
-    .map(|(name, _)| name)
-    .collect();
-    if names.is_empty() {
-        "It offers no search.".to_owned()
-    } else {
-        format!("It offers {}.", names.join(", "))
     }
 }
 
@@ -251,7 +231,7 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
         Action::Enable(id) => switch(visit, id, true).await,
         Action::Disable(id) => switch(visit, id, false).await,
         Action::Delete(id) => delete(visit, id).await,
-        Action::Test(id) => test(visit, id).await,
+        Action::Test(id) => test(visit, id, checked(fields, "auto")).await,
         Action::TestAll => test_all(visit).await,
         Action::Check(id) => check(visit, id, fields).await,
     }
@@ -506,8 +486,10 @@ async fn add(visit: &Visit, fields: &[(String, String)]) -> Response<Body> {
     }
 }
 
-/// A refusal of the edit form of an indexer: the row again, with the form open, what was typed
-/// in it, and the sentence under the field at fault. A request that is no htmx is told in text.
+/// A refusal of the edit form of an indexer: the row again as it is saved, with the form open,
+/// what was typed in it, and the sentence under the field at fault, which has the focus. A key
+/// field at fault is empty: what it held is no key to send again. A request that is no htmx is
+/// told in text.
 async fn edit_refused(
     visit: &Visit,
     id: IndexerId,
@@ -521,14 +503,22 @@ async fn edit_refused(
         return not_found(visit, id);
     };
     let typed = |name: &str| field(fields, name).trim().to_owned();
-    row.name = typed("name");
-    row.url = typed("url");
-    row.api_path = typed("api_path");
-    row.priority = typed("priority");
-    row.query_limit = typed("query_limit");
-    row.grab_limit = typed("grab_limit");
-    row.hourly = typed("limits_unit") == "hour";
-    row.allow_private = checked(fields, "allow_private");
+    let key = if problem.0 == "api_key" {
+        String::new()
+    } else {
+        row.form.key.clone()
+    };
+    row.form = Form {
+        name: typed("name"),
+        url: typed("url"),
+        api_path: typed("api_path"),
+        priority: typed("priority"),
+        query_limit: typed("query_limit"),
+        grab_limit: typed("grab_limit"),
+        hourly: typed("limits_unit") == "hour",
+        allow_private: checked(fields, "allow_private"),
+        key,
+    };
     row.open = true;
     row.auto_test = false;
     row.problem = Some(view::Problem {
@@ -562,7 +552,7 @@ async fn save(visit: &Visit, id: IndexerId, fields: &[(String, String)]) -> Resp
         name: field(fields, "name"),
         url: field(fields, "url"),
         api_path: field(fields, "api_path"),
-        priority: Some(field(fields, "priority")),
+        priority: given(fields, "priority"),
         query_limit: field(fields, "query_limit"),
         grab_limit: field(fields, "grab_limit"),
         limits_unit: Some(field(fields, "limits_unit")),
@@ -729,7 +719,7 @@ async fn check(
         }
     };
     match visit.app.indexers().probe(&cfg, &key).await {
-        Ok(caps) => said(true, format!("The indexer answered. {}", offers(&caps))),
+        Ok(_) => said(true, "Test passed.".to_owned()),
         Err(failure) => said(false, trial_failed(&failure)),
     }
 }
@@ -767,26 +757,33 @@ async fn delete(visit: &Visit, id: IndexerId) -> Response<Body> {
     }
 }
 
-/// What a test of an indexer found, in a sentence for its row.
+/// What a test of an indexer found, in a sentence for its row. A failure the row already says, as
+/// its last error, is not said twice.
 fn tested_of(outcome: Result<(), Failure>, after: Option<&Overview>) -> Tested {
     match outcome {
         Ok(()) => Tested {
             ok: true,
-            text: format!(
-                "The indexer answered. {}",
-                after
-                    .and_then(|o| o.caps.as_ref())
-                    .map_or_else(String::new, offers)
-            ),
+            text: "Test passed.".to_owned(),
         },
-        Err(failure) => Tested {
-            ok: false,
-            text: format!("Test failed: {}", failure.why.cause()),
-        },
+        Err(failure) => {
+            let shown = after
+                .and_then(|o| o.last_error.as_deref())
+                .is_some_and(|error| !error.is_empty());
+            Tested {
+                ok: false,
+                text: if shown {
+                    "Test failed.".to_owned()
+                } else {
+                    trial_failed(&failure)
+                },
+            }
+        }
     }
 }
 
-async fn test(visit: &Visit, id: IndexerId) -> Response<Body> {
+/// Tests an indexer and answers its row. The test the page runs by itself for an indexer nobody
+/// has asked (`auto`) shows its outcome in the chip only: nobody pressed a button to hear it.
+async fn test(visit: &Visit, id: IndexerId, auto: bool) -> Response<Body> {
     if !visit.snap.settings.indexers.iter().any(|cfg| cfg.id == id) {
         return not_found(visit, id);
     }
@@ -797,8 +794,12 @@ async fn test(visit: &Visit, id: IndexerId) -> Response<Body> {
         .await
         .into_iter()
         .find(|o| o.id == id.get());
-    let tested = tested_of(outcome, after.as_ref());
-    answer_row(visit, row_now(visit, id, Some(tested)).await, id)
+    let tested = (!auto).then(|| tested_of(outcome, after.as_ref()));
+    let row = row_now(visit, id, tested).await.map(|mut row| {
+        row.auto_test = false;
+        row
+    });
+    answer_row(visit, row, id)
 }
 
 /// Tests every indexer that is on, all at once, and answers the list with what each found and

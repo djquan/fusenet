@@ -12,7 +12,7 @@ use std::collections::BTreeMap;
 
 use fusenet_testserver::{Release, dated_episodes};
 use support::fleet::{Fleet, Spec};
-use support::markup::{attr, field, unescape};
+use support::markup::{attr, field, name_field, unescape};
 use support::ui::{HOSTILE, HOSTILE_ESCAPED, Visit, set_password};
 
 const MIB: u64 = 1_048_576;
@@ -104,7 +104,7 @@ async fn page(fleet: &Fleet, visit: &Visit, query: &str) -> String {
     let response = fleet
         .stack
         .serve
-        .send(&visit.get(&format!("/search?{query}")))
+        .send(&visit.htmx_get(&format!("/search?{query}")))
         .await;
     assert_eq!(response.status, 200, "{}", response.text());
     response.text()
@@ -125,7 +125,7 @@ fn rows(html: &str) -> Vec<Shown> {
     html.split("id=\"release-")
         .skip(1)
         .map(|chunk| Shown {
-            title: unescape(&field(chunk, "title")),
+            title: unescape(&name_field(chunk, "title")),
             indexer: field(chunk, "indexer"),
             size: field(chunk, "size"),
             grabs: field(chunk, "grabs"),

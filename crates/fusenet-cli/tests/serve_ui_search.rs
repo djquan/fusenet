@@ -39,7 +39,7 @@ async fn page(fleet: &Fleet, visit: &Visit, query: &str) -> String {
     let response = fleet
         .stack
         .serve
-        .send(&visit.get(&format!("/search?{query}")))
+        .send(&visit.htmx_get(&format!("/search?{query}")))
         .await;
     assert_eq!(response.status, 200, "{}", response.text());
     response.text()
@@ -302,7 +302,9 @@ async fn the_form_keeps_what_was_asked_and_a_request_that_makes_no_sense_asks_no
     assert!(html.contains("value=\"Alpha\""));
     assert!(html.contains("<option value=\"tv\" selected"), "{html}");
     assert!(html.contains("<option value=\"2\" selected"), "{html}");
-    assert_eq!(attrs(&html, "name").iter().filter(|n| *n == "q").count(), 1);
+    let form = html.split("id=\"search-form\"").nth(1).unwrap();
+    let form = &form[..form.find("</form>").unwrap()];
+    assert_eq!(attrs(form, "name").iter().filter(|n| *n == "q").count(), 1);
 
     let hostile = "\"><script>window.x=1</script>";
     let html = page(
@@ -372,7 +374,7 @@ async fn a_page_of_results_is_fifty_releases_and_the_links_walk_the_rest() {
     let second = fleet
         .stack
         .serve
-        .send(&visit.get(&unescape(&next)))
+        .send(&visit.htmx_get(&unescape(&next)))
         .await
         .text();
     let more = results(&second);
@@ -763,7 +765,7 @@ async fn note_of_failing(name: &str, faults: IndexerFaults, config: &str) -> Str
 }
 
 #[tokio::test]
-async fn an_indexer_that_answers_with_a_server_error_is_paused_and_its_own_words_are_shown() {
+async fn an_indexer_that_answers_with_a_server_error_is_failing_and_its_own_words_are_shown() {
     let note = note_of_failing(
         "ui-search-500",
         IndexerFaults {
@@ -779,13 +781,14 @@ async fn an_indexer_that_answers_with_a_server_error_is_paused_and_its_own_words
     .await;
     assert_eq!(
         note,
-        "Fake 2 is paused for 5 minutes. \
-         The indexer answered with an error: Internal error, the database is down."
+        "Fake 2 is failing: \
+         The indexer answered with an error: Internal error, the database is down. \
+         fusenet tries again in 5 minutes."
     );
 }
 
 #[tokio::test]
-async fn an_indexer_that_does_not_answer_in_time_is_paused_and_not_called_limited() {
+async fn an_indexer_that_does_not_answer_in_time_is_failing_and_not_called_limited() {
     let note = note_of_failing(
         "ui-search-timeout",
         IndexerFaults {
@@ -795,7 +798,10 @@ async fn an_indexer_that_does_not_answer_in_time_is_paused_and_not_called_limite
         "timeout = \"1s\"",
     )
     .await;
-    assert_eq!(note, "Fake 2 is paused for 5 minutes. No answer in 1 s.");
+    assert_eq!(
+        note,
+        "Fake 2 is failing: No answer in 1 s. fusenet tries again in 5 minutes."
+    );
 }
 
 #[tokio::test]
@@ -1119,6 +1125,7 @@ fn said(html: &str, key: &str) -> String {
         .nth(1)
         .unwrap_or_else(|| panic!("no {key} on the page: {html}"));
     let inner = rest.split("</p>").next().unwrap();
+    let inner = inner.split("</summary>").next().unwrap();
     let mut text = String::new();
     let mut tag = false;
     for c in inner.chars() {
@@ -1178,7 +1185,7 @@ async fn a_search_with_no_match_does_not_blame_the_indexers_that_failed_unless_a
     );
     assert!(!empty.contains("did not answer"), "{empty}");
     let head = said(&html, "failed-head");
-    assert_eq!(head, "2 of 5 indexers could not be searched:", "{html}");
+    assert_eq!(head, "2 of 5 indexers could not be searched", "{html}");
     let lines = notes(&html);
     assert_eq!(
         lines.iter().map(|(id, _)| id.as_str()).collect::<Vec<_>>(),
@@ -1212,12 +1219,12 @@ async fn a_search_with_no_match_does_not_blame_the_indexers_that_failed_unless_a
     );
     assert_eq!(
         said(&html, "failed-head"),
-        "2 of 2 indexers could not be searched:"
+        "2 of 2 indexers could not be searched"
     );
 }
 
 #[tokio::test]
-async fn the_indexer_filter_says_which_indexers_are_off_paused_or_refused_and_a_search_of_one_that_is_off_says_so()
+async fn the_indexer_filter_says_which_indexers_are_off_failing_or_refused_and_a_search_of_one_that_is_off_says_so()
  {
     let fleet = Fleet::start(
         "ui-search-filter-labels",
@@ -1238,7 +1245,7 @@ async fn the_indexer_filter_says_which_indexers_are_off_paused_or_refused_and_a_
     for (id, label) in [
         (1, "Fake 1"),
         (2, "Fake 2 (off)"),
-        (3, "Fake 3 (paused)"),
+        (3, "Fake 3 (failing)"),
         (4, "Fake 4 (key refused)"),
     ] {
         assert!(
@@ -1338,7 +1345,7 @@ async fn the_pager_says_where_you_are_and_what_the_next_page_holds_above_and_bel
     let second = fleet
         .stack
         .serve
-        .send(&visit.get(&unescape(&next)))
+        .send(&visit.htmx_get(&unescape(&next)))
         .await
         .text();
     let top = &second[second.find("<nav class=\"pages").unwrap()..second.find("<table").unwrap()];
@@ -1351,7 +1358,7 @@ async fn the_pager_says_where_you_are_and_what_the_next_page_holds_above_and_bel
 }
 
 #[tokio::test]
-async fn each_row_links_to_its_details_and_the_page_can_be_filtered_by_title_words() {
+async fn each_row_links_to_its_details_and_the_results_have_a_find_box() {
     let fleet = Fleet::start("ui-search-words", vec![Spec::new(1, "Alpha", 1001)]).await;
     set_password(&fleet.stack);
     let visit = Visit::of(&fleet.stack).await;
@@ -1360,19 +1367,18 @@ async fn each_row_links_to_its_details_and_the_page_can_be_filtered_by_title_wor
         html.contains(">Details ↗</a>") && !html.contains(">Page</a>"),
         "{html}"
     );
-    let input = tag_with(&html, "id=\"results-filter\"");
-    assert!(input.contains("type=\"search\""), "{input}");
+    let input = tag_with(&html, "id=\"results-find\"");
     assert!(
-        html.contains("Filter these results"),
-        "the box is named: {html}"
+        input.contains("type=\"search\"") && input.contains("name=\"find\""),
+        "{input}"
     );
     let blank = page(&fleet, &visit, "").await;
     assert!(
-        !blank.contains("results-filter"),
-        "nothing to filter before a search"
+        !blank.contains("results-find"),
+        "nothing to find in before a search"
     );
     let none = page(&fleet, &visit, "type=search&q=zzzznotfound").await;
-    assert!(!none.contains("results-filter"), "or with no result");
+    assert!(!none.contains("results-find"), "or with no result");
 }
 
 #[tokio::test]
@@ -1647,4 +1653,319 @@ async fn a_grab_over_the_limit_says_whose_limit_and_when_it_resets_in_the_row() 
         "{said}"
     );
     assert_eq!(fleet.jobs(), 1);
+}
+
+/// The form of an indexer's edit that moves Fake `id` to `url`, with its key typed again.
+fn moved_to<'a>(fleet: &'a Fleet, id: u16, url: &'a str) -> Vec<(&'static str, String)> {
+    vec![
+        ("name", fleet.spec(id).name()),
+        ("url", url.to_owned()),
+        ("api_path", "/api".to_owned()),
+        ("api_key", fleet.spec(id).key()),
+        ("priority", fleet.spec(id).priority.to_string()),
+        ("query_limit", String::new()),
+        ("grab_limit", String::new()),
+        ("limits_unit", "day".to_owned()),
+        ("allow_private", "on".to_owned()),
+    ]
+}
+
+#[tokio::test]
+async fn a_search_after_an_indexer_moved_asks_it_at_its_new_address_and_its_releases_are_grabbed() {
+    let (fleet, visit) = start("ui-search-moved").await;
+    let title = fleet.spec(3).title(2);
+    let before = page(&fleet, &visit, "type=search&q=Beta").await;
+    assert!(row_titled(&results(&before), &title).button);
+
+    let moved = fleet.indexer(3).url().replace("127.0.0.1", "localhost");
+    assert_ne!(moved, fleet.indexer(3).url());
+    let form = moved_to(&fleet, 3, &moved);
+    let fields: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let saved = fleet
+        .stack
+        .serve
+        .send(
+            &visit
+                .htmx(&fleet.stack, "/settings/indexers/3/save")
+                .form(&fields),
+        )
+        .await;
+    assert_eq!(saved.status, 200, "{}", saved.text());
+
+    let asked = fleet.searches(3).len();
+    let after = page(&fleet, &visit, "type=search&q=Beta").await;
+    assert!(
+        fleet.searches(3).len() > asked,
+        "the search after the move is asked of the indexer at its new address, not answered \
+         from what the old one listed"
+    );
+    let row = row_titled(&results(&after), &title).clone();
+    let response = grab(&fleet, &visit, row.id, &[]).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let fragment = response.text();
+    assert!(
+        !fragment.contains("address changed") && !fragment.contains("data-f=\"refused\""),
+        "{fragment}"
+    );
+    assert_eq!(fleet.jobs_named(&title).len(), 1, "the grab queued the job");
+}
+
+/// Each note above the results: its indexer, and the words of its link, if it has one.
+fn note_links(html: &str) -> Vec<(String, Option<String>)> {
+    html.split("<li data-indexer=\"")
+        .skip(1)
+        .map(|chunk| {
+            let (id, rest) = chunk.split_once('"').unwrap();
+            let line = rest.split("</li>").next().unwrap();
+            let link = line
+                .split_once("<a ")
+                .map(|(_, a)| a.split_once('>').unwrap().1.split("</a>").next().unwrap());
+            (id.to_owned(), link.map(str::to_owned))
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn a_failing_indexer_is_failing_on_every_page_and_each_note_links_only_where_a_click_mends_it()
+ {
+    let fleet = Fleet::start(
+        "ui-search-failing-words",
+        vec![
+            Spec::new(1, "Alpha", 1001),
+            Spec::new(2, "Beta", 1002).faults(refused_key()),
+            Spec::new(3, "Gamma", 1003).faults(server_down()),
+            Spec::new(4, "Delta", 1004).faults(IndexerFaults {
+                rate_limit: Some(600),
+                ..IndexerFaults::default()
+            }),
+        ],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let html = page(&fleet, &visit, "type=search&q=").await;
+    let texts: HashMap<String, String> = notes(&html)
+        .into_iter()
+        .map(|(id, text)| (id, unescape(&text)))
+        .collect();
+    assert_eq!(texts["2"], "Fake 2 refused the API key.");
+    assert!(
+        texts["3"].starts_with("Fake 3 is failing: The indexer answered with an error"),
+        "{texts:?}"
+    );
+    assert!(
+        texts["3"].ends_with("fusenet tries again in 5 minutes."),
+        "{texts:?}"
+    );
+    assert_eq!(
+        texts["4"],
+        "Fake 4 says its request limit is reached. Try again in 10 minutes."
+    );
+    let links: HashMap<String, Option<String>> = note_links(&html).into_iter().collect();
+    assert_eq!(links["2"].as_deref(), Some("Fix the key"));
+    assert_eq!(links["3"].as_deref(), Some("Open Indexers"));
+    assert_eq!(
+        links["4"], None,
+        "the indexer's own limit is nothing the user can mend there"
+    );
+
+    let html = page(&fleet, &visit, "").await;
+    for label in [
+        "Fake 2 (key refused)",
+        "Fake 3 (failing)",
+        "Fake 4 (limit reached)",
+    ] {
+        assert!(html.contains(&format!(">{label}</option>")), "{label}");
+    }
+    assert!(!html.contains("(paused)"), "Paused is the queue's word");
+
+    let indexers = fleet
+        .stack
+        .serve
+        .send(&visit.get("/settings/indexers"))
+        .await
+        .text();
+    let gamma = support::markup::indexers(&indexers)
+        .into_iter()
+        .find(|row| row.id == 3)
+        .unwrap();
+    assert_eq!(gamma.status, "Failing", "{}", gamma.html);
+    let system = fleet
+        .stack
+        .serve
+        .send(&visit.get("/system/status"))
+        .await
+        .text();
+    assert!(system.contains("Fake 3: failing."), "{system}");
+    assert!(!system.to_lowercase().contains("paused"), "{system}");
+}
+
+#[tokio::test]
+async fn rows_whose_only_source_has_used_its_grab_limit_offer_no_grab_and_say_so() {
+    let fleet = Fleet::start(
+        "ui-search-grab-limit-rows",
+        vec![
+            Spec::new(1, "Alpha", 1001).config("grab_limit = 1"),
+            Spec::new(2, "Beta", 1002),
+        ],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let html = page(&fleet, &visit, "type=search&q=").await;
+    let first = row_titled(&results(&html), &fleet.spec(1).title(1)).clone();
+    assert_eq!(grab(&fleet, &visit, first.id, &[]).await.status, 200);
+
+    let html = page(&fleet, &visit, "type=search&q=").await;
+    let rows = results(&html);
+    for number in 2..=5 {
+        let row = row_titled(&rows, &fleet.spec(1).title(number));
+        assert!(!row.button, "{}", row.html);
+        assert_eq!(field(&row.html, "blocked"), "Fake 1: grab limit reached");
+    }
+    for number in 1..=5 {
+        let row = row_titled(&rows, &fleet.spec(2).title(number));
+        assert!(row.button, "Beta still grabs: {}", row.html);
+    }
+    assert!(
+        html.contains(">Fake 1 (grab limit reached)</option>"),
+        "{html}"
+    );
+    let indexers = fleet
+        .stack
+        .serve
+        .send(&visit.get("/settings/indexers"))
+        .await
+        .text();
+    let alpha = support::markup::indexers(&indexers).remove(0);
+    assert_eq!(
+        alpha.stats[1].warn, "resets in 24 hours",
+        "a wait of a day is not counted in minutes"
+    );
+}
+
+#[tokio::test]
+async fn each_details_link_is_named_for_its_release() {
+    let (fleet, visit) = start("ui-search-details-names").await;
+    let html = page(&fleet, &visit, "type=search&q=Beta").await;
+    for row in results(&html) {
+        let link = row
+            .html
+            .split("<a class=\"result-info\"")
+            .nth(1)
+            .unwrap_or_else(|| panic!("no Details link: {}", row.html))
+            .split('>')
+            .next()
+            .unwrap()
+            .to_owned();
+        assert!(
+            link.contains(&format!("aria-label=\"Details of {}\"", row.title)),
+            "a screen reader tells one Details from another: {link}"
+        );
+    }
+}
+
+/// The `href`s of the page's links that go to another page of results or another sort.
+fn search_links(html: &str) -> Vec<String> {
+    html.split("href=\"/search?")
+        .skip(1)
+        .map(|rest| unescape(rest.split('"').next().unwrap()))
+        .collect()
+}
+
+#[tokio::test]
+async fn find_filters_every_release_the_search_read_and_the_count_and_the_pages_are_of_what_it_found()
+ {
+    let fleet = Fleet::start(
+        "ui-search-find",
+        vec![
+            Spec::new(1, "Album", 1001).dates(60, NEWEST, 600),
+            Spec::new(2, "Other", 1002).dates(53, NEWEST - 300, 600),
+        ],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let html = page(&fleet, &visit, "q=").await;
+    assert_eq!(field(&html, "count"), "1 to 50 of 113 releases");
+    let find = html
+        .split("name=\"find\"")
+        .next()
+        .unwrap()
+        .rsplit("<label")
+        .next()
+        .unwrap();
+    assert!(find.contains(">Find</label>"), "{find}");
+    assert!(!html.contains("Filter these results"));
+
+    let html = page(&fleet, &visit, "q=&find=album").await;
+    let rows = results(&html);
+    assert_eq!(rows.len(), 50);
+    assert!(rows.iter().all(|row| row.title.starts_with("Album.")));
+    assert_eq!(field(&html, "count"), "1 to 50 of 60 releases");
+    let links = search_links(&html);
+    assert!(!links.is_empty());
+    assert!(
+        links.iter().all(|link| link.contains("find=album")),
+        "the pages and the sorts keep what was found: {links:?}"
+    );
+    let next = links
+        .iter()
+        .find(|link| link.contains("offset=50"))
+        .unwrap();
+    let html = page(&fleet, &visit, next).await;
+    assert_eq!(field(&html, "count"), "51 to 60 of 60 releases");
+    assert_eq!(results(&html).len(), 10);
+
+    let html = page(&fleet, &visit, "q=&find=ALBUM+s01e05").await;
+    assert_eq!(
+        field(&html, "count"),
+        "1 release",
+        "every word, in any case"
+    );
+    let html = page(&fleet, &visit, "q=&find=zebra").await;
+    assert!(results(&html).is_empty());
+    assert_eq!(said(&html, "empty"), "No release has zebra in its title.");
+}
+
+#[tokio::test]
+async fn a_search_from_the_address_answers_the_page_at_once_and_asks_the_indexers_from_the_page() {
+    let (fleet, visit) = start("ui-search-lazy").await;
+    for id in 1..=3 {
+        fleet.indexer(id).set_faults(IndexerFaults {
+            hold_api: true,
+            ..IndexerFaults::default()
+        });
+    }
+    let response = fleet.stack.serve.send(&visit.get("/search?q=Alpha")).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let html = response.text();
+    let region = html
+        .split("<div id=\"search-results\"")
+        .nth(1)
+        .unwrap()
+        .split('>')
+        .next()
+        .unwrap();
+    assert!(region.contains("hx-trigger=\"load\""), "{region}");
+    assert!(
+        region.contains("hx-get=\"/search?q=Alpha"),
+        "the region asks for the same search: {region}"
+    );
+    assert!(region.contains("hx-select=\"#search-results\""), "{region}");
+    assert!(html.contains("Searching 3 indexers…"), "{html}");
+    assert!(
+        html.contains("value=\"Alpha\""),
+        "the form shows the search"
+    );
+    for id in 1..=3 {
+        assert!(
+            fleet.searches(id).is_empty(),
+            "the page searched no indexer"
+        );
+        fleet.indexer(id).set_faults(IndexerFaults::default());
+    }
+    let html = page(&fleet, &visit, "q=Alpha").await;
+    assert_eq!(results(&html).len(), 5);
+    assert!(!html.contains("hx-trigger=\"load\""));
 }

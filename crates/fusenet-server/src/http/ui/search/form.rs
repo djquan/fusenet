@@ -87,6 +87,9 @@ pub struct Asked {
     pub indexer: Option<u16>,
     /// How the table is ordered. It is the page's: the indexers are asked the same either way.
     pub order: Order,
+    /// Words every title listed has, in any case (`find=`), or empty. Like a sort, it is the
+    /// page's: it filters what the indexers gave, and asks them nothing more.
+    pub find: String,
     /// How many releases come before the page.
     pub offset: u32,
     /// What was read from the text, in a sentence: `Read S01E02 from the text: ...`.
@@ -146,25 +149,38 @@ impl Asked {
     }
 
     fn query_in(&self, order: Order, offset: u32) -> String {
-        let mut pairs = vec![("q", self.text.as_str())];
-        let indexer = self.indexer.map(|id| id.to_string());
-        if self.kind == Kind::Tv {
-            pairs.push(("season", &self.season));
-            pairs.push(("ep", &self.episode));
-        }
-        pairs.push(("cat", &self.category));
-        if let Some(indexer) = &indexer {
-            pairs.push(("indexer", indexer));
-        }
-        if !order.is_default() {
-            pairs.push(("sort", order.column.value()));
-            pairs.push(("order", order.dir.value()));
-        }
-        let offset = offset.to_string();
-        if offset != "0" {
-            pairs.push(("offset", &offset));
+        let mut pairs = self.pairs(order, true);
+        if offset > 0 {
+            pairs.push(("offset", offset.to_string()));
         }
         serde_urlencoded::to_string(pairs).unwrap_or_default()
+    }
+
+    /// What the Find box sends besides the words it finds: the same search, in the same order,
+    /// from its first page.
+    pub fn kept_by_find(&self) -> Vec<(&'static str, String)> {
+        self.pairs(self.order, false)
+    }
+
+    /// The pairs of the address of this search in `order`, with `find=` when `with_find`.
+    fn pairs(&self, order: Order, with_find: bool) -> Vec<(&'static str, String)> {
+        let mut pairs = vec![("q", self.text.clone())];
+        if self.kind == Kind::Tv {
+            pairs.push(("season", self.season.clone()));
+            pairs.push(("ep", self.episode.clone()));
+        }
+        pairs.push(("cat", self.category.clone()));
+        if let Some(indexer) = self.indexer {
+            pairs.push(("indexer", indexer.to_string()));
+        }
+        if with_find && !self.find.is_empty() {
+            pairs.push(("find", self.find.clone()));
+        }
+        if !order.is_default() {
+            pairs.push(("sort", order.column.value().to_owned()));
+            pairs.push(("order", order.dir.value().to_owned()));
+        }
+        pairs
     }
 }
 
@@ -314,7 +330,8 @@ pub fn read(params: &Params, settings: &Settings) -> Visit {
         typed.category = standard.to_string();
     }
     typed.kind = Some(kind);
-    match order.and_then(|order| check(&typed, &words, get("offset"), order, settings)) {
+    let find = get("find");
+    match order.and_then(|order| check(&typed, &words, find, get("offset"), order, settings)) {
         Ok(asked) => Visit::Search(asked),
         Err(problem) => Visit::Wrong(typed, problem),
     }
@@ -323,6 +340,7 @@ pub fn read(params: &Params, settings: &Settings) -> Visit {
 fn check(
     typed: &Typed,
     words: &str,
+    find: &str,
     offset: &str,
     order: Order,
     settings: &Settings,
@@ -331,6 +349,11 @@ fn check(
     if typed.text.chars().count() > TEXT_MAX || typed.text.chars().any(char::is_control) {
         return Err(format!(
             "The search text is at most {TEXT_MAX} characters, with no control characters."
+        ));
+    }
+    if find.chars().count() > TEXT_MAX || find.chars().any(char::is_control) {
+        return Err(format!(
+            "Find is at most {TEXT_MAX} characters, with no control characters."
         ));
     }
     if !typed.season.is_empty() && Season::parse(&typed.season).is_none() {
@@ -387,6 +410,7 @@ fn check(
         category: typed.category.clone(),
         indexer,
         order,
+        find: find.to_owned(),
         offset,
         read: typed.read.clone(),
     })
@@ -653,8 +677,23 @@ mod tests {
     }
 
     #[test]
+    fn find_is_kept_by_the_links_and_is_text_of_a_bounded_length() {
+        let search = asked("q=x&find=Album+FLAC&sort=size");
+        assert_eq!(search.find, "Album FLAC");
+        assert_eq!(asked(&search.query(50)).find, "Album FLAC");
+        assert_eq!(
+            asked(&search.query_ordered(search.order)).find,
+            "Album FLAC"
+        );
+        assert_eq!(asked("q=x&find=").find, "");
+        assert!(!asked("q=x").query(0).contains("find"));
+        assert!(wrong(&format!("q=x&find={}", "a".repeat(201))).starts_with("Find is at most"));
+        assert!(wrong("q=x&find=a%07b").starts_with("Find is at most"));
+    }
+
+    #[test]
     fn the_link_to_another_page_is_the_same_search_at_another_offset() {
-        let search = asked("type=tv&q=a+b%26c&season=1&ep=2&cat=tv&indexer=3");
+        let search = asked("type=tv&q=a+b%26c&season=1&ep=2&cat=tv&indexer=3&find=b");
         let query = search.query(50);
         assert_eq!(asked(&query).offset, 50);
         assert_eq!(

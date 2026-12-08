@@ -194,13 +194,45 @@ impl Order {
 enum Key {
     Text(String),
     Number(i128),
+    /// A title, with each run of digits read as a number: `Album2` comes before `Album10`.
+    Natural(Vec<Part>),
+}
+
+/// A piece of a title as it is compared: a number before any letters, as digits sort before
+/// letters, and numbers by their value whatever their length.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+enum Part {
+    /// The digits with no leading zero, after how many there are: a longer number is a bigger one,
+    /// so no run of digits overflows.
+    Number(usize, String),
+    Text(String),
+}
+
+fn natural(text: &str) -> Vec<Part> {
+    let mut parts = Vec::new();
+    let mut rest = text;
+    while let Some(first) = rest.chars().next() {
+        let digit = first.is_ascii_digit();
+        let end = rest
+            .find(|c: char| c.is_ascii_digit() != digit)
+            .unwrap_or(rest.len());
+        let (run, after) = rest.split_at(end);
+        parts.push(if digit {
+            let value = run.trim_start_matches('0');
+            Part::Number(value.len(), value.to_owned())
+        } else {
+            Part::Text(run.to_owned())
+        });
+        rest = after;
+    }
+    parts
 }
 
 impl Column {
     fn key(self, post: &Post, settings: &Settings) -> Option<Key> {
         let best = post.best();
         match self {
-            Self::Title => Some(Key::Text(post.title().to_owned())),
+            Self::Title => Some(Key::Natural(natural(post.title()))),
             Self::Indexer => Some(Key::Text(
                 indexer_name(settings, best.indexer).to_lowercase(),
             )),
@@ -330,7 +362,7 @@ mod tests {
     }
 
     #[test]
-    fn a_title_is_its_letters_and_digits_in_lower_case() {
+    fn a_title_is_its_letters_and_digits_in_lower_case_with_a_run_of_digits_read_as_a_number() {
         let posts = vec![
             post("Show.S01E10", 1, Some(3), None, None, None),
             post("show s01e02", 1, Some(2), None, None, None),
@@ -338,11 +370,42 @@ mod tests {
         ];
         assert_eq!(
             sorted(by(Column::Title, Dir::Asc), &posts),
-            ["show s01e02", "SHOW-S01E1", "Show.S01E10"]
+            ["SHOW-S01E1", "show s01e02", "Show.S01E10"]
         );
         assert_eq!(
             sorted(by(Column::Title, Dir::Desc), &posts),
-            ["Show.S01E10", "SHOW-S01E1", "show s01e02"]
+            ["Show.S01E10", "show s01e02", "SHOW-S01E1"]
+        );
+    }
+
+    #[test]
+    fn albums_and_episodes_with_no_leading_zero_sort_as_a_person_counts() {
+        let posts = vec![
+            post("Artist-Album10-WEB", 1, Some(1), None, None, None),
+            post("Artist-Album1-WEB", 1, Some(2), None, None, None),
+            post("Artist-Album11-WEB", 1, Some(3), None, None, None),
+            post("Artist-Album2-WEB", 1, Some(4), None, None, None),
+            post("Artist-Album02-WEB", 1, Some(5), None, None, None),
+            post(
+                "Artist-Album99999999999999999999999999999999999999999-WEB",
+                1,
+                Some(6),
+                None,
+                None,
+                None,
+            ),
+        ];
+        assert_eq!(
+            sorted(by(Column::Title, Dir::Asc), &posts),
+            [
+                "Artist-Album1-WEB",
+                "Artist-Album02-WEB",
+                "Artist-Album2-WEB",
+                "Artist-Album10-WEB",
+                "Artist-Album11-WEB",
+                "Artist-Album99999999999999999999999999999999999999999-WEB",
+            ],
+            "02 and 2 are the same number: the newer first"
         );
     }
 

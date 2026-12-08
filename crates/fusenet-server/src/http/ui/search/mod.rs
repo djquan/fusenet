@@ -30,7 +30,7 @@ mod order;
 mod sources;
 mod view;
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
@@ -53,7 +53,7 @@ use order::{Column, WINDOW};
 use sources::{MAX_COPIES, Sources};
 use view::{
     CategoryGroup, CategoryOption, Choice, CopyRow, Failed, FormView, Found, Head, Into, Mark,
-    Note, Outcome, ResultRow, Sentence,
+    Note, Outcome, Pending, ResultRow, Sentence,
 };
 
 /// What the Search page's buttons and fragments ask.
@@ -110,8 +110,13 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         form::Visit::Search(asked) => {
             let found = if closed.is_some() {
                 Outcome::Blank
-            } else {
+            } else if visit.htmx {
                 Outcome::Found(Box::new(search(visit, &asked).await))
+            } else {
+                Outcome::Pending(Pending {
+                    query: asked.query(asked.offset),
+                    text: searching(settings, &asked),
+                })
             };
             (
                 Typed {
@@ -148,6 +153,22 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     )
 }
 
+/// What the results region says while it waits for its search: the page is answered at once, and
+/// the region asks for the search itself, so a slow indexer never holds the whole page.
+fn searching(settings: &Settings, asked: &Asked) -> String {
+    match asked
+        .indexer
+        .and_then(|id| settings.indexers.iter().find(|i| i.id.get() == id))
+    {
+        Some(indexer) => format!("Searching {}…", indexer.name),
+        None => {
+            let count = enabled(settings);
+            let noun = if count == 1 { "indexer" } else { "indexers" };
+            format!("Searching {count} {noun}…")
+        }
+    }
+}
+
 /// Why a search cannot be made at all: no indexer is turned on.
 fn closed(settings: &Settings) -> Option<Sentence> {
     if settings.indexers.iter().any(|indexer| indexer.enabled) {
@@ -163,21 +184,30 @@ fn closed(settings: &Settings) -> Option<Sentence> {
     }
 }
 
-/// What the indexers are known to be: which are held and why, and the categories their caps list.
+/// What the indexers are known to be: which are held and why, whose own limits are used up, and the
+/// categories their caps list.
+#[derive(Default)]
 struct Known {
     holds: HashMap<u16, Hold>,
+    /// The indexers whose search limit, or whose own report of it, is used up.
+    searches_full: HashSet<u16>,
+    /// The indexers whose grab limit is used up.
+    grabs_full: HashSet<u16>,
     /// Every category some indexer lists, by number: the name, where it is not a standard one.
     categories: BTreeMap<u32, String>,
 }
 
 async fn known(visit: &Visit) -> Known {
-    let mut known = Known {
-        holds: HashMap::new(),
-        categories: BTreeMap::new(),
-    };
+    let mut known = Known::default();
     for overview in visit.app.indexers().overview(&visit.snap).await {
         if let Some(hold) = overview.hold {
             known.holds.insert(overview.id, hold);
+        }
+        if overview.queries_full.is_some() {
+            known.searches_full.insert(overview.id);
+        }
+        if overview.grabs_full.is_some() {
+            known.grabs_full.insert(overview.id);
         }
         let Some(caps) = &overview.caps else {
             continue;
@@ -201,16 +231,18 @@ async fn known(visit: &Visit) -> Known {
 /// The groups of the category list, in the order a person looks for them. What a group offers
 /// is what the indexers' caps list when they are known, else the standard tree.
 fn category_groups(chosen: &str, known: &Known) -> Vec<CategoryGroup> {
-    const GROUPS: [(&str, &[u32]); 6] = [
-        ("TV", &[5000]),
-        ("Movies", &[2000]),
-        ("Music", &[3000]),
-        ("Books", &[7000]),
-        ("XXX", &[6000]),
-        ("Other", &[8000, 1000, 4000, 0]),
+    const GROUPS: [(&str, u32); 8] = [
+        ("TV", 5000),
+        ("Movies", 2000),
+        ("Music", 3000),
+        ("Books", 7000),
+        ("Console", 1000),
+        ("PC", 4000),
+        ("XXX", 6000),
+        ("Other", 8000),
     ];
     let name = |id: u32| -> String {
-        let text = category_name(id).map_or_else(
+        music_named(category_name(id).map_or_else(
             || {
                 known
                     .categories
@@ -219,29 +251,20 @@ fn category_groups(chosen: &str, known: &Known) -> Vec<CategoryGroup> {
                     .unwrap_or_else(|| id.to_string())
             },
             str::to_owned,
-        );
-        match text.strip_prefix("Audio") {
-            Some(rest) => format!("Music{rest}"),
-            None => text,
-        }
+        ))
     };
     GROUPS
         .iter()
-        .map(|(label, parents)| {
-            let mut options = Vec::new();
-            for parent in *parents {
-                let subs: Vec<u32> = STANDARD_CATEGORIES
-                    .iter()
-                    .find(|top| top.id == *parent)
-                    .map(|top| top.subcategories.iter().map(|sub| sub.id).collect())
-                    .unwrap_or_default();
-                let listed =
-                    |id: &u32| known.categories.is_empty() || known.categories.contains_key(id);
-                if *parent != 0 {
-                    options.push(*parent);
-                }
-                options.extend(subs.into_iter().filter(listed));
-            }
+        .map(|(label, parent)| {
+            let subs: Vec<u32> = STANDARD_CATEGORIES
+                .iter()
+                .find(|top| top.id == *parent)
+                .map(|top| top.subcategories.iter().map(|sub| sub.id).collect())
+                .unwrap_or_default();
+            let listed =
+                |id: &u32| known.categories.is_empty() || known.categories.contains_key(id);
+            let mut options = vec![*parent];
+            options.extend(subs.into_iter().filter(listed));
             CategoryGroup {
                 label,
                 options: options
@@ -289,11 +312,9 @@ fn form_view(
     let mut indexers = vec![choice("", "Every indexer", typed.indexer.is_empty())];
     indexers.extend(settings.indexers.iter().map(|indexer| {
         let id = indexer.id.get().to_string();
-        let label = match (indexer.enabled, known.holds.get(&indexer.id.get())) {
-            (false, _) => format!("{} (off)", indexer.name),
-            (true, Some(Hold::Auth)) => format!("{} (key refused)", indexer.name),
-            (true, Some(_)) => format!("{} (paused)", indexer.name),
-            (true, None) => indexer.name.clone(),
+        let label = match filter_state(indexer, known) {
+            Some(state) => format!("{} ({state})", indexer.name),
+            None => indexer.name.clone(),
         };
         let selected = id == typed.indexer;
         choice(&id, &label, selected)
@@ -322,6 +343,23 @@ fn form_view(
         closed,
         autofocus,
         asks: enabled(settings),
+    }
+}
+
+/// What the Indexer filter says of an indexer that a search may not reach, in the words of its chip
+/// on the Indexers page.
+fn filter_state(indexer: &fusenet_config::Indexer, known: &Known) -> Option<&'static str> {
+    let id = indexer.id.get();
+    if !indexer.enabled {
+        return Some("off");
+    }
+    match known.holds.get(&id) {
+        Some(Hold::Auth) => Some("key refused"),
+        Some(Hold::Backoff { .. }) => Some("failing"),
+        Some(Hold::Limit { .. }) => Some("limit reached"),
+        None if known.searches_full.contains(&id) => Some("limit reached"),
+        None if known.grabs_full.contains(&id) => Some("grab limit reached"),
+        None => None,
     }
 }
 
@@ -371,9 +409,12 @@ fn into_choices(settings: &Settings) -> Vec<Into> {
 }
 
 /// The search of one page: the aggregate's answer, each failure by name, and each release with
-/// its mark. In the default order the page is a page of the aggregate's list. In any other the
-/// newest [`WINDOW`] releases are read and sorted, and the page is a page of that.
+/// its mark. In the default order with nothing to find, the page is a page of the aggregate's
+/// list. Else the newest [`WINDOW`] releases are read, those whose titles have the words of Find
+/// kept, and sorted, and the page is a page of that: a count of one page would be a wrong count,
+/// and the default order reads the indexers a page at a time.
 async fn search(visit: &Visit, asked: &Asked) -> Found {
+    let paged = asked.order.is_default() && asked.find.is_empty();
     let settings = &visit.snap.settings;
     let request = asked.request(settings);
     let only = asked.indexer.map(|id| [id]);
@@ -386,7 +427,7 @@ async fn search(visit: &Visit, asked: &Asked) -> Found {
         scope,
         who: &who,
     };
-    let searched = if asked.order.is_default() {
+    let searched = if paged {
         indexers.search(search).await
     } else {
         indexers.search_newest(search, WINDOW).await
@@ -414,24 +455,35 @@ async fn search(visit: &Visit, asked: &Asked) -> Found {
     };
     let now = indexers.clock().now().secs();
     let from = asked.offset;
-    let (page, total, sort_note) = if asked.order.is_default() {
+    let (page, total, sort_note) = if paged {
         (adjacent(&posts), total, String::new())
     } else {
         let covered = u32::try_from(posts.len()).unwrap_or(u32::MAX);
-        let mut ordered: Vec<&Post> = posts.iter().collect();
+        let words: Vec<String> = asked
+            .find
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect();
+        let mut ordered: Vec<&Post> = posts
+            .iter()
+            .filter(|post| has_words(post, &words))
+            .collect();
         asked.order.sort(&mut ordered, settings);
+        let found = u32::try_from(ordered.len()).unwrap_or(u32::MAX);
         let page = ordered
             .into_iter()
             .skip(usize::try_from(from).unwrap_or(usize::MAX))
             .take(PAGE_SIZE as usize)
             .collect();
         let whole = complete && total == covered;
-        (page, covered, sort_note(whole, covered))
+        (page, found, window_note(whole, covered, words.is_empty()))
     };
     let rows = rows_of(visit, page, now).await;
     let shown = u32::try_from(rows.len()).unwrap_or(u32::MAX);
     let next_at = from.saturating_add(shown);
     Found {
+        find: asked.find.clone(),
+        keep: asked.kept_by_find(),
         count: count_text(from, shown, total),
         empty: empty_text(settings, asked, broken.len(), asked_of),
         prev: (from > 0).then(|| asked.query(from.saturating_sub(PAGE_SIZE))),
@@ -445,14 +497,20 @@ async fn search(visit: &Visit, asked: &Asked) -> Found {
     }
 }
 
-/// What a sort covered, when it did not cover the whole search: a sort cannot order releases that
-/// were never read, and the page says so instead of pretending.
-fn sort_note(whole: bool, covered: u32) -> String {
-    if whole {
-        String::new()
-    } else {
-        format!("Sorted among the newest {covered} releases.")
+/// What a sort or a Find covered, when it did not cover the whole search: neither reaches releases
+/// that were never read, and the page says so instead of pretending.
+fn window_note(whole: bool, covered: u32, sorted_only: bool) -> String {
+    match (whole, sorted_only) {
+        (true, _) => String::new(),
+        (false, true) => format!("Sorted among the newest {covered} releases."),
+        (false, false) => format!("Found among the newest {covered} releases."),
     }
+}
+
+/// Whether the title of `post` has every one of `words`, which are in lower case.
+fn has_words(post: &Post, words: &[String]) -> bool {
+    let title = post.best().item.title.to_lowercase();
+    words.iter().all(|word| title.contains(word.as_str()))
 }
 
 /// The table's headers: each sortable column links to the search in the order a click on it asks
@@ -503,19 +561,21 @@ fn enabled(settings: &Settings) -> usize {
         .count()
 }
 
-/// `2 of 5 indexers could not be searched:`
+/// `2 of 5 indexers could not be searched`
 fn failed_head(failed: usize, asked: usize) -> String {
     let noun = if asked == 1 { "indexer" } else { "indexers" };
-    format!("{failed} of {asked} {noun} could not be searched:")
+    format!("{failed} of {asked} {noun} could not be searched")
 }
 
-/// The words of the link from a failed indexer's line to its row on the Indexers page.
-fn fix_of(why: &Why) -> &'static str {
+/// The words of the link from a failed indexer's line to its row on the Indexers page, or none
+/// when nothing there mends it: the indexer's own request limit is the indexer's.
+fn fix_of(why: &Why) -> Option<&'static str> {
     match why {
-        Why::KeyRefused { .. } => "Fix the key",
-        Why::Off => "Turn it on",
-        Why::Backoff { .. } | Why::Failed(_) => "Test now",
-        Why::IndexerLimit { .. } | Why::Reported { .. } | Why::Own { .. } => "See its limits",
+        Why::KeyRefused { .. } => Some("Fix the key"),
+        Why::Off => Some("Turn it on"),
+        Why::Backoff { .. } | Why::Failed(_) => Some("Open Indexers"),
+        Why::Reported { .. } | Why::Own { .. } => Some("See its limits"),
+        Why::IndexerLimit { .. } => None,
     }
 }
 
@@ -540,6 +600,9 @@ fn empty_text(settings: &Settings, asked: &Asked, failed: usize, asked_of: usize
     }
     if asked.offset > 0 {
         return Sentence::plain("There are no more releases.".to_owned());
+    }
+    if !asked.find.is_empty() {
+        return Sentence::plain(format!("No release has {} in its title.", asked.find));
     }
     let mut text = "No releases found.".to_owned();
     if failed > 0 {
@@ -587,9 +650,18 @@ async fn rows_of(visit: &Visit, posts: Vec<&Post>, now: i64) -> Vec<ResultRow> {
     };
     let queue = visit.app.hub().refresh().await;
     let settings = &visit.snap.settings;
+    let grabs_full: HashSet<u16> = visit
+        .app
+        .indexers()
+        .overview(&visit.snap)
+        .await
+        .into_iter()
+        .filter(|overview| overview.grabs_full.is_some())
+        .map(|overview| overview.id)
+        .collect();
     posts
         .into_iter()
-        .map(|post| row_of(settings, post, &marks, &queue.state, now))
+        .map(|post| row_of(settings, post, &marks, &queue.state, &grabs_full, now))
         .collect()
 }
 
@@ -628,11 +700,14 @@ fn adjacent(posts: &[Post]) -> Vec<&Post> {
     clusters.into_iter().flatten().collect()
 }
 
+/// The row of a post. A release that no job has, whose every source has used up its grab limit
+/// (`grabs_full`), offers no Grab that would only be refused, and says why.
 fn row_of(
     settings: &Settings,
     post: &Post,
     marks: &HashMap<i64, ReleaseMark>,
     queue: &QueueState,
+    grabs_full: &HashSet<u16>,
     now: i64,
 ) -> ResultRow {
     let best = post.best();
@@ -644,7 +719,20 @@ fn row_of(
         others: copies.iter().skip(1).map(|entry| entry.release).collect(),
     };
     let several = !sources.others.is_empty();
-    let mark = mark_of(stands_for(&sources.ids(), marks), queue, settings, several);
+    let mut mark = mark_of(stands_for(&sources.ids(), marks), queue, settings, several);
+    let mut indexers: Vec<u16> = Vec::new();
+    for copy in &copies {
+        if !indexers.contains(&copy.indexer) {
+            indexers.push(copy.indexer);
+        }
+    }
+    if mark.offer && indexers.iter().all(|id| grabs_full.contains(id)) {
+        let names: Vec<String> = indexers
+            .iter()
+            .map(|id| indexer_name(settings, *id))
+            .collect();
+        mark = mark.blocked(&names.join(", "));
+    }
     let mut row = ResultRow {
         id: sources.best,
         others: sources.others_text(),
@@ -667,12 +755,6 @@ fn row_of(
         copies: Vec::new(),
     };
     if several {
-        let mut indexers: Vec<u16> = Vec::new();
-        for copy in &copies {
-            if !indexers.contains(&copy.indexer) {
-                indexers.push(copy.indexer);
-            }
-        }
         row.sources = format!("{} sources", indexers.len());
         row.source_names = indexers
             .iter()
@@ -720,7 +802,15 @@ fn is_web_link(link: &str) -> bool {
 }
 
 fn category_text(number: u32) -> String {
-    category_name(number).map_or_else(|| number.to_string(), str::to_owned)
+    music_named(category_name(number).map_or_else(|| number.to_string(), str::to_owned))
+}
+
+/// The standard tree's `Audio` as the page says it, `Music`, in the filter and the results alike.
+fn music_named(text: String) -> String {
+    match text.strip_prefix("Audio") {
+        Some(rest) => format!("Music{rest}"),
+        None => text,
+    }
 }
 
 /// The name of the category a grab of a release with this Newznab number lands in.
@@ -959,6 +1049,52 @@ fn unknown() -> Response<Body> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn consoles_and_computers_have_groups_of_their_own_and_no_category_is_offered_twice() {
+        let groups = category_groups("", &Known::default());
+        let labels: Vec<&str> = groups.iter().map(|group| group.label).collect();
+        assert_eq!(
+            labels,
+            [
+                "TV", "Movies", "Music", "Books", "Console", "PC", "XXX", "Other"
+            ]
+        );
+        let values: Vec<&str> = groups
+            .iter()
+            .flat_map(|group| &group.options)
+            .map(|option| option.value.as_str())
+            .collect();
+        let mut unique = values.clone();
+        unique.sort_unstable();
+        unique.dedup();
+        assert_eq!(unique.len(), values.len(), "{values:?}");
+        for legacy in ["10", "20"] {
+            assert!(!values.contains(&legacy), "{legacy} is 8010 or 8020 again");
+        }
+        let console = &groups[4];
+        assert_eq!(console.options[0].value, "1000");
+        assert!(
+            console
+                .options
+                .iter()
+                .all(|option| option.value.starts_with('1'))
+        );
+        assert!(
+            groups[5]
+                .options
+                .iter()
+                .all(|option| option.value.starts_with('4'))
+        );
+    }
+
+    #[test]
+    fn the_results_name_a_category_as_the_filter_does() {
+        assert_eq!(category_text(3000), "Music");
+        assert_eq!(category_text(3010), "Music/MP3");
+        assert_eq!(category_text(5040), "TV/HD");
+        assert_eq!(category_text(123_456), "123456");
+    }
 
     #[test]
     fn a_grab_button_names_a_release_by_its_number_and_nothing_else() {

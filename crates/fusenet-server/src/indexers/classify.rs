@@ -200,15 +200,21 @@ impl Why {
     pub fn sentence(&self, name: &str) -> String {
         match self {
             Self::Backoff { wait, error, .. } => {
-                format!("{name} is paused for {}. {error}", plain::wait(*wait))
+                let again = format!("fusenet tries again in {}.", plain::wait(*wait));
+                if error.is_empty() {
+                    format!("{name} is failing. {again}")
+                } else {
+                    format!("{name} is failing: {error} {again}")
+                }
             }
             Self::IndexerLimit { wait } => format!(
                 "{name} says its request limit is reached. Try again in {}.",
                 plain::wait(*wait)
             ),
-            Self::KeyRefused { error } => {
-                format!("{name}: {error} Change the key on the Indexers page.")
-            }
+            Self::KeyRefused { error } => match error.strip_prefix("The API key was refused") {
+                Some(rest) => format!("{name} refused the API key{rest}"),
+                None => format!("{name}: {error}"),
+            },
             Self::Reported {
                 counted,
                 current,

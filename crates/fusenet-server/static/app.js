@@ -798,31 +798,11 @@
     }
   });
 
-  // Cancel closes the edit form again.
-  body.addEventListener('click', (event) => {
-    const cancel = event.target.closest('button[data-act="cancel"]');
-    if (cancel) document.querySelector(`button[data-act="edit"][aria-controls="${cancel.getAttribute('aria-controls')}"]`)?.click();
-  });
-
-  // The Edit button of an indexer's row opens its form below the row and reads Close while it is
-  // open.
-  body.addEventListener('click', (event) => {
-    const edit = event.target.closest('button[data-act="edit"]');
-    if (!edit) return;
-    const form = document.getElementById(edit.getAttribute('aria-controls'));
-    const opening = form.hidden;
-    form.hidden = !opening;
-    edit.setAttribute('aria-expanded', String(opening));
-    edit.textContent = opening ? 'Close' : 'Edit';
-    edit.setAttribute('aria-label', `${edit.textContent} ${edit.dataset.name}`);
-    if (opening) form.querySelector('input')?.focus();
-  });
-
   // The list of indexers asks for itself every 30 seconds, so that a hold counts down and ends,
   // unless a form is open or a request is at work.
   if (document.getElementById('indexers')) {
     setInterval(() => {
-      const busy = document.querySelector('#indexers-panel .htmx-request, #indexer-new[open], .indexer-edit-box:not([hidden])');
+      const busy = document.querySelector('#indexers-panel .htmx-request, #indexer-new[open], .indexer-edit-box[open]');
       if (document.hidden || busy || !document.getElementById('indexers')) return;
       htmx.ajax('GET', location.pathname, { target: '#indexers', select: '#indexers', swap: 'outerHTML' });
     }, 30000);
@@ -855,22 +835,16 @@
     });
   }
 
-  // Filter these results: the rows whose titles do not have every word typed are put away.
-  const filterBox = document.getElementById('results-filter');
-  if (filterBox) {
-    const counted = document.getElementById('results-filter-count');
-    filterBox.addEventListener('input', () => {
-      const words = filterBox.value.toLowerCase().split(/\s+/).filter(Boolean);
-      const rows = document.querySelectorAll('#results tr.release');
-      let shown = 0;
-      for (const row of rows) {
-        const title = row.querySelector('.result-title')?.textContent.toLowerCase() ?? '';
-        row.hidden = !words.every((word) => title.includes(word));
-        if (!row.hidden) shown += 1;
-      }
-      counted.textContent = words.length ? `${shown} of ${rows.length} shown` : '';
-    });
-  }
+  // The indexers a search could not reach are one line on a phone, which opens to name them; on a
+  // desktop they are listed. The results come after the page, so each that comes is fitted too.
+  const notesPhone = matchMedia('(max-width: 47.5rem)');
+  const fitNotes = () => {
+    const notes = document.getElementById('search-notes');
+    if (notes) notes.open = !notesPhone.matches;
+  };
+  notesPhone.addEventListener('change', fitNotes);
+  body.addEventListener('htmx:load', fitNotes);
+  fitNotes();
 
   // The numbers of the live stream: a message a second at most, naming only what moved.
   const write = (root, field, text) => {

@@ -132,7 +132,7 @@ impl Indexers {
         let caps = self.caps(view, who).await?;
         let shaped = upstream::shape(request, Some(&caps.caps));
         let pairs = shaped.to_pairs();
-        let cache_key = upstream::cache_key(view.id(), &pairs, &view.cfg.additional_parameters);
+        let cache_key = upstream::cache_key(view.cfg, &pairs);
         let now = self.now().secs();
         if let Some(page) = lock(&self.inner.pages).get(&cache_key, now) {
             return Ok(page);
