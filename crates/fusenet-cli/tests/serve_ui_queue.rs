@@ -1687,7 +1687,7 @@ async fn an_empty_instance_says_what_to_do_next_and_a_queue_with_no_server_says_
     for link in ["/settings/indexers", "/settings/apps", "/settings/import"] {
         assert!(page.contains(&format!("href=\"{link}\"")), "{link}: {page}");
     }
-    assert!(page.contains("Add a news server"), "{page}");
+    assert!(page.contains("Add server"), "{page}");
     assert!(page.contains("href=\"/settings/servers\""), "{page}");
     assert!(
         !page.contains("class=\"done\""),
@@ -1700,7 +1700,7 @@ async fn an_empty_instance_says_what_to_do_next_and_a_queue_with_no_server_says_
         !busy.contains("Next steps"),
         "a queue with a job needs no welcome: {busy}"
     );
-    assert!(busy.contains("Add a news server"), "{busy}");
+    assert!(busy.contains("Add server"), "{busy}");
 }
 
 /// A job that downloads and does not finish: the news server holds its last article and paces the

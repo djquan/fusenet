@@ -644,7 +644,7 @@ async fn the_forms_that_add_an_indexer_wait_for_their_button_and_a_refusal_keeps
         browser
             .eval("document.querySelector('#indexer-new > summary').textContent.trim()")
             .await,
-        "Add an indexer"
+        "Add indexer"
     );
 
     browser.click("#indexer-new > summary").await;
