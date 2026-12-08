@@ -99,11 +99,13 @@ impl Row {
         fmt::bytes(self.fixed.size)
     }
 
+    /// The job's speed, "Starting…" while it downloads and its speed is not measured yet, or
+    /// nothing when it is not downloading.
     pub fn speed_text(&self) -> String {
-        if self.live.speed == 0 {
-            String::new()
-        } else {
-            fmt::rate(self.live.speed)
+        match (self.fixed.status, self.live.speed) {
+            (Status::Downloading | Status::Fetching, 0) => "Starting…".to_owned(),
+            (_, 0) => String::new(),
+            (_, speed) => fmt::rate(speed),
         }
     }
 
@@ -165,7 +167,7 @@ impl Row {
 pub struct Header {
     /// What the engine fetches, in bytes a second.
     pub speed: u64,
-    /// What the jobs that run have left, as long as something is downloading.
+    /// How long `size_left` takes at `speed`, as long as the engine has a speed.
     pub left_secs: Option<u64>,
     /// What is left to download in the jobs that are not paused.
     pub size_left: u64,
@@ -356,7 +358,6 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
     let user_paused = inputs.pause.has(PauseReason::User) && !pause_over(inputs.pause, inputs.now);
     let mut rows = Vec::with_capacity(inputs.rows.len());
     let mut size_left = 0u64;
-    let mut downloading_left = 0u64;
     let mut holds: Vec<(HoldKind, usize)> = Vec::new();
     for job in inputs.rows {
         let status = match slot::classify(job, &live, user_paused) {
@@ -371,11 +372,7 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
             _ => 0,
         };
         if !job.paused || job.priority == Priority::Force {
-            let left = job.bytes_total.saturating_sub(done);
-            size_left = size_left.saturating_add(left);
-            if matches!(status, Status::Downloading | Status::Fetching) {
-                downloading_left = downloading_left.saturating_add(left);
-            }
+            size_left = size_left.saturating_add(job.bytes_total.saturating_sub(done));
         }
         if let Phase::Queued {
             state: Stage::Held(hold),
@@ -415,7 +412,7 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
     QueueState {
         header: Header {
             speed,
-            left_secs: downloading_left.checked_div(speed).filter(|_| speed > 0),
+            left_secs: size_left.checked_div(speed),
             size_left,
             free: fmt::bytes(inputs.free),
         },

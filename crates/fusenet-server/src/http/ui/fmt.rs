@@ -16,9 +16,27 @@ pub fn bytes(n: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
-/// `12.4 MB/s`.
+/// `940 KB/s`, `1.23 MB/s`, `12.3 MB/s`: three significant figures, so a live speed does not
+/// flicker in a place that says nothing. 1,024 to a step, whole bytes under a kilobyte.
 pub fn rate(n: u64) -> String {
-    format!("{}/s", bytes(n))
+    const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
+    if n < 1024 {
+        return format!("{n} B/s");
+    }
+    let mut value = n as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    let decimals = if value < 9.995 {
+        2
+    } else if value < 99.95 {
+        1
+    } else {
+        0
+    };
+    format!("{value:.decimals$} {}/s", UNITS[unit])
 }
 
 /// `0:03:21`, or `2d 05:00:00` from a day on. Whole seconds.
