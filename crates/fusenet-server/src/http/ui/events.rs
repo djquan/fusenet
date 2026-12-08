@@ -66,18 +66,23 @@ fn on_the_beat(period: Duration) -> Interval {
     interval_at(now + until, period)
 }
 
-/// One event, as the bytes to send.
+/// One event, as the bytes to send. Each line of `data`, ended by CRLF, LF or a lone CR as the
+/// stream's own lines are, is a `data:` line of its own, so no text in it ends the event.
 fn event(name: &str, data: &str) -> Bytes {
     // Sized once: the markup of a queue can be a megabyte, and growing to it by doubling leaves
     // each smaller copy behind.
-    let lines = data.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    let breaks = data.bytes().filter(|byte| matches!(byte, b'\n' | b'\r'));
+    let lines = breaks.count() + 1;
     let mut text = String::with_capacity(name.len() + data.len() + lines * "data: \n".len() + 9);
     text.push_str("event: ");
     text.push_str(name);
     text.push('\n');
-    for line in data.split('\n') {
+    let split = data
+        .split('\n')
+        .flat_map(|line| line.strip_suffix('\r').unwrap_or(line).split('\r'));
+    for line in split {
         text.push_str("data: ");
-        text.push_str(line.trim_end_matches('\r'));
+        text.push_str(line);
         text.push('\n');
     }
     text.push('\n');
