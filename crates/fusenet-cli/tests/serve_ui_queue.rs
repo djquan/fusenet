@@ -9,7 +9,9 @@ use crate::support;
 use std::time::Duration;
 
 use fusenet_testserver::Faults;
+use rusqlite::Connection;
 use support::json::Json;
+use support::origin::{Origin, Page};
 use support::sab::nzb;
 use support::serve::Req;
 use support::sse::{Event, Sse};
@@ -292,6 +294,88 @@ async fn the_whole_queue_pauses_resumes_and_pauses_for_a_time() {
     assert!(
         page.contains("Resume"),
         "the page shows the pause that was asked for"
+    );
+}
+
+/// The category and the folder a job's row says it ends in, read from the database the way
+/// another tool would.
+fn category_and_folder(stack: &Stack, id: &str) -> (String, String) {
+    let conn = Connection::open(stack.serve.data_dir().join("fusenet.db")).unwrap();
+    conn.query_row(
+        "SELECT category, COALESCE(output_dir, '') FROM job WHERE nzo_id = ?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .unwrap()
+}
+
+/// The id of the one job the queue lists that is not in `known`, once it is there and fetched.
+async fn the_new_job(stack: &Stack, known: &[String]) -> String {
+    let started = std::time::Instant::now();
+    loop {
+        let queue = stack.call("mode=queue").await;
+        let fresh = queue
+            .get("queue")
+            .get("slots")
+            .arr()
+            .iter()
+            .find(|slot| {
+                slot.get("status").str() == "Queued"
+                    && !known.contains(&slot.get("nzo_id").str().to_owned())
+            })
+            .map(|slot| slot.get("nzo_id").str().to_owned());
+        if let Some(id) = fresh {
+            return id;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "{queue:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_link_added_from_the_queue_page_goes_into_the_category_the_form_sent() {
+    let stack = stack(
+        "queue-link-category",
+        true,
+        "\n[[category]]\nname = \"music\"\ndir = \"music\"\n",
+    )
+    .await;
+    let origin = Origin::start().await;
+    origin.set("/one.nzb", Page::ok(nzb("one", None)));
+    origin.set("/two.nzb", Page::ok(nzb("two", None)));
+    let visit = Visit::of(&stack).await;
+
+    let mut ids = Vec::new();
+    for (path, cat) in [("/one.nzb", "music"), ("/two.nzb", "")] {
+        let response = stack
+            .serve
+            .send(
+                &visit
+                    .htmx(&stack, "/queue/add")
+                    .form(&[("url", &origin.url(path)), ("cat", cat)]),
+            )
+            .await;
+        assert_eq!(response.status, 200, "{}", response.text());
+        ids.push(the_new_job(&stack, &ids).await);
+    }
+
+    let (category, folder) = category_and_folder(&stack, &ids[0]);
+    assert_eq!(category, "music", "the category of the form");
+    assert!(folder.ends_with("/complete/music"), "{folder}");
+    let (category, folder) = category_and_folder(&stack, &ids[1]);
+    assert_eq!(category, "*", "no choice is the default category");
+    assert!(folder.ends_with("/complete"), "{folder}");
+    let queue = stack.call("mode=queue").await;
+    let cats: Vec<String> = queue
+        .get("queue")
+        .get("slots")
+        .arr()
+        .iter()
+        .map(|slot| format!("{}={}", slot.get("nzo_id").str(), slot.get("cat").str()))
+        .collect();
+    assert!(
+        cats.contains(&format!("{}=music", ids[0])),
+        "the API says the same: {cats:?}"
     );
 }
 
