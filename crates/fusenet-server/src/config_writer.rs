@@ -191,10 +191,10 @@ impl ConfigWriter {
     }
 
     /// Reads both files again. The way to take up a change someone made by hand, and to write
-    /// again after one.
+    /// again after one. A file that names a secret whose variable is not set, or whose file is
+    /// missing or empty, is refused (`WriteError::NotReloaded`), and the running settings stay.
     pub async fn reload(&self) -> Result<(), ConfigWriterError> {
-        self.run(|file| file.reload().map_err(WriteError::Read))
-            .await
+        self.run(ConfigFile::reload).await
     }
 
     /// What a changed file asks of the rest of the server.

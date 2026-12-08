@@ -16,7 +16,7 @@ mod values;
 mod write;
 
 pub use env::Env;
-pub use error::{ConfigError, FileKind, Invalid, Located, ValueError, WriteError};
+pub use error::{ConfigError, FileKind, Invalid, Located, Unresolved, ValueError, WriteError};
 pub use file::{ConfigFile, EngineConfig, SecretHome};
 pub use secret::{MASK, Secret, SecretSource, WebSecret, generate_key};
 pub use settings::{
