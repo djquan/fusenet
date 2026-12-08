@@ -39,7 +39,7 @@ An app lists its keys as `********`, so a key that changed cannot be seen in wha
 
 Whose entry is it, in this order:
 
-1. A row of `app_remote` names it and the app still lists it.
+1. A row of `app_remote` names it, the app still lists it, and it still looks like what fusenet wrote: a SABnzbd client at the address of `fusenet_url` or named `fusenet`, or a Newznab indexer at the address fusenet gives that number or with ` (fusenet)` at the end of its name. An app gives numbers again once its database is made again or restored, or `url` names another instance, and an entry of the user's at a number a row names is not fusenet's: the row is forgotten and the entry is neither written nor deleted.
 2. Else it is unmistakably fusenet's own address: an indexer whose `baseUrl` is the one fusenet would give it (compared without a trailing `/`), or a SABnzbd client at the host, port, TLS and base of `fusenet_url`. It is **adopted**: its row is written and its key is set, so a database that was lost does not leave a second copy.
 3. Everything else the app lists is the user's. It is never changed or deleted. Only a name that is taken can stop fusenet making an entry: the app refuses a name that is used, and the line says so.
 
@@ -77,7 +77,7 @@ The chip is **In step**, **Tests pass**, **Needs attention** (a line failed), **
 
 | What | Where | Proves |
 | --- | --- | --- |
-| The diff | `domain/appsync.rs` | Create, keep, update of exactly the fields that differ, a rotated full key and a rotated feed key (the key alone), a renamed indexer under its number, an entry the user deleted made again, adoption by address and only once, delete only what fusenet made, a turned-off indexer, one with no category in common and one whose caps are unknown, a row whose entry is gone, the user's own entries never touched |
+| The diff | `domain/appsync.rs` | Create, keep, update of exactly the fields that differ, a rotated full key and a rotated feed key (the key alone), a renamed indexer under its number, an entry the user deleted made again, adoption by address and only once, delete only what fusenet made, a turned-off indexer, one with no category in common and one whose caps are unknown, a row whose entry is gone, the user's own entries never touched, a user's entry at a number a row names forgotten and not touched, fusenet's entries still its own after `fusenet_url` changes |
 | What an app says and is told | `apps/wire.rs` | The recorded schemas of Sonarr, Radarr and Lidarr turned into a client and an indexer with fusenet's values in the fields each names, no field added or lost, anime categories only where the app has them, an entry written back keeps what is not fusenet's and its masked key |
 | `app_remote` | `tests/app_remote.rs` | Rows read back with their digests across a restart, replaced and not doubled, one app never sees another's, the rows of an app that left the settings dropped |
 | The Apps page | `fusenet-cli`'s `tests/serve_ui_apps.rs` | Each wrong value on its field and nothing written; an app that is another kind, refuses the key, redirects (and the listener behind hears nothing) or is no JSON, refused in words; Connect writing the app and its category with the comments kept and no key in a page or a log; a key from the environment not the form's; an app with sync off asked nothing; disconnect and forget; the token, the same site and a session on every button |
