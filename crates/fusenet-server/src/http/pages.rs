@@ -2,8 +2,6 @@
 //! the same layout as the pages of the signed-in site (`ui/`), and askama escapes every value
 //! they print; nothing here marks a string safe.
 
-use std::path::Path;
-
 use askama::Template;
 
 use super::auth::password::MIN_LEN;
@@ -23,16 +21,11 @@ pub(super) fn render(page: &impl Template) -> String {
 struct Refused<'a> {
     chrome: &'a Chrome,
     host: &'a str,
-    config_path: String,
 }
 
 /// The page for a `Host` that is not allowed. It names the host and the setting that adds it.
-pub fn refused(chrome: &Chrome, host: &str, config_path: &Path) -> String {
-    render(&Refused {
-        chrome,
-        host,
-        config_path: config_path.display().to_string(),
-    })
+pub fn refused(chrome: &Chrome, host: &str) -> String {
+    render(&Refused { chrome, host })
 }
 
 #[derive(Template)]
@@ -208,8 +201,8 @@ mod tests {
 
     #[test]
     fn a_host_name_is_escaped_where_the_refusal_page_prints_it() {
-        assert_escaped(&refused(&chrome(), HOSTILE, Path::new("/c/<b>.toml")));
-        let page = refused(&chrome(), "evil.example.com", Path::new("/c/config.toml"));
+        assert_escaped(&refused(&chrome(), HOSTILE));
+        let page = refused(&chrome(), "evil.example.com");
         assert!(page.contains("Names fusenet answers to"), "{page}");
         assert!(!page.contains("allowed_hosts"), "{page}");
     }
@@ -267,8 +260,8 @@ mod tests {
     }
 
     #[test]
-    fn a_page_with_no_visitor_has_no_navigation_and_no_account_menu_and_only_the_first_run_has_a_script()
-     {
+    fn a_page_with_no_visitor_has_no_navigation_and_no_log_out_and_only_the_first_run_has_a_script()
+    {
         let mut first_run = chrome();
         first_run.htmx = "/static/htmx.0123456789abcdef.js".into();
         first_run.script = "/static/app.0123456789abcdef.js".into();
@@ -278,7 +271,7 @@ mod tests {
                 setup(&first_run, "/setup", &[], None, &SetupForm::default()),
                 2,
             ),
-            (refused(&chrome(), "x.example", Path::new("/c.toml")), 0),
+            (refused(&chrome(), "x.example"), 0),
         ] {
             assert!(!page.contains("<nav"), "{page}");
             assert_eq!(page.matches("<script").count(), scripts, "{page}");

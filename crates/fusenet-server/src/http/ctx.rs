@@ -192,11 +192,7 @@ impl Ctx {
         );
         Some(reply::html(
             StatusCode::FORBIDDEN,
-            crate::http::pages::refused(
-                &Chrome::bare(self),
-                &shown,
-                &self.app.startup().config_path,
-            ),
+            crate::http::pages::refused(&Chrome::bare(self), &shown),
         ))
     }
 

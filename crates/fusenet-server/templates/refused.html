@@ -5,6 +5,6 @@
 <h1 class="gate-mark">fusenet</h1>
 <h2>This request was refused</h2>
 <p>fusenet does not answer requests addressed to the host name <code>{{ host }}</code> here, because a web page on another site could be using that name to reach this server (DNS rebinding).</p>
-<p>If <code>{{ host }}</code> is a name you use for this server, add it to <code>allowed_hosts</code> under <code>[web]</code> in <code>{{ config_path }}</code>, then reload the config. Otherwise use the server's address or its short name.</p>
+<p>Open fusenet by its address, then add <code>{{ host }}</code> in Settings, Security, Names fusenet answers to.</p>
 </main>
 {% endblock %}

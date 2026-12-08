@@ -6,14 +6,9 @@
 <header class="rail">
 <a class="brand" href="{{ chrome.base }}/queue">fusenet</a>
 <nav class="nav" aria-label="Main">
-{% for entry in chrome.nav %}<a href="{{ entry.href }}"{% if entry.current %} aria-current="page"{% endif %}{% if entry.badge > 0 %} title="{{ entry.badge }} to look at"{% endif %}>{{ entry.label }}{% if entry.badge > 0 %}<span class="nav-badge">{{ entry.badge }}</span>{% endif %}</a>
+{% for entry in chrome.nav %}<a href="{{ entry.href }}"{% if entry.current %} aria-current="page"{% endif %}{% if entry.badge > 0 %} aria-label="{{ entry.label }}, {{ entry.badge }} need attention"{% endif %}>{{ entry.label }}{% if entry.badge > 0 %}<span class="nav-badge">{{ entry.badge }}</span>{% endif %}</a>
 {% endfor %}</nav>
-{% if chrome.session %}<details class="account">
-<summary>Account</summary>
-<div class="account-menu">
-<form method="post" action="{{ chrome.base }}/logout"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn btn--quiet" type="submit">Log out</button></form>
-</div>
-</details>
+{% if chrome.session %}<form class="logout" method="post" action="{{ chrome.base }}/logout"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn btn--quiet" type="submit">Log out</button></form>
 {% endif %}</header>
 <main class="page" id="content" tabindex="-1">
 {% block content %}{% endblock %}
