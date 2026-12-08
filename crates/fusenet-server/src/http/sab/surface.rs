@@ -6,7 +6,7 @@ use super::edit::JobEdit;
 use super::error::SabError;
 use super::params::SabParams;
 use super::reply::SabAnswer;
-use crate::dispatch::{HistoryBulk, Which};
+use crate::dispatch::{Files, HistoryBulk, Which};
 
 /// A request of one of these modes, with its values as the client wrote them.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -61,7 +61,11 @@ pub(super) fn history_delete_bulk(params: &SabParams<'_>, archive: bool) -> Opti
         which,
         search: params.text("search").map(str::to_owned),
         archive,
-        del_files: params.flag("del_files"),
+        failed_files: if params.flag("del_files") {
+            Files::Delete
+        } else {
+            Files::Keep
+        },
         archived_too: true,
     }))
 }

@@ -4,7 +4,7 @@
 //! `queue_delete_*`, `queue_priority_*`, `history_delete_*`, `pause_global`).
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fusenet_server::dispatch::{HistoryBulk, Which};
+use fusenet_server::dispatch::{Files, HistoryBulk, Which};
 use fusenet_server::http::body::Params;
 use fusenet_server::http::sab::act;
 use fusenet_server::http::sab::{Action, JobEdit, SabError, SabParams, SabRequest, Surface};
@@ -143,7 +143,11 @@ fn bulk(which: Which, search: Option<&str>, archive: bool, del_files: bool) -> S
         which,
         search: search.map(str::to_owned),
         archive,
-        del_files,
+        failed_files: if del_files {
+            Files::Delete
+        } else {
+            Files::Keep
+        },
         archived_too: true,
     }))
 }
