@@ -1496,3 +1496,38 @@ async fn a_link_that_cannot_be_reached_is_a_row_that_says_so_and_has_no_bar() {
     let page = stack.serve.send(&visit.get("/queue")).await.text();
     assert!(page.contains("Give up"), "{page}");
 }
+
+#[tokio::test]
+async fn a_row_names_its_buttons_and_its_bar_for_a_screen_reader_and_the_free_space_says_whose() {
+    let stack = stack("queue-names", true, "").await;
+    let visit = Visit::of(&stack).await;
+    add(&stack, "Name.Me.S01E01", "nameme").await;
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    for part in [
+        "aria-label=\"Pause Name.Me.S01E01\"",
+        "aria-label=\"More actions for Name.Me.S01E01\"",
+        "aria-label=\"Progress of Name.Me.S01E01\"",
+        "Free space (downloads)",
+    ] {
+        assert!(page.contains(part), "{part}: {page}");
+    }
+}
+
+#[tokio::test]
+async fn an_empty_instance_says_what_to_do_next_and_a_queue_with_no_server_says_so_with_a_button() {
+    let stack = stack("queue-welcome", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    assert!(page.contains("Next steps"), "{page}");
+    for link in ["/indexers", "/settings/apps", "/settings/import"] {
+        assert!(page.contains(&format!("href=\"{link}\"")), "{link}: {page}");
+    }
+    assert!(page.contains("Add a news server"), "{page}");
+    assert!(page.contains("href=\"/settings/servers\""), "{page}");
+    assert!(!page.contains("class=\"done\""), "nothing is done yet: {page}");
+
+    add(&stack, "Not.Empty", "notempty").await;
+    let busy = stack.serve.send(&visit.get("/queue")).await.text();
+    assert!(!busy.contains("Next steps"), "a queue with a job needs no welcome: {busy}");
+    assert!(busy.contains("Add a news server"), "{busy}");
+}

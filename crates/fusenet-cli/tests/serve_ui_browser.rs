@@ -2615,3 +2615,101 @@ async fn retrying_a_failed_job_says_so_in_a_line_with_a_link_and_can_carry_a_pas
         .await;
     browser.assert_clean("the retry line").await;
 }
+
+#[tokio::test]
+async fn an_nzb_dropped_on_the_history_page_is_added_and_the_notice_links_to_the_queue() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("browser-drop-history", true, "").await;
+    let dir = stack.serve.scratch.root.join("drop");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Dropped.Anywhere.nzb");
+    std::fs::write(&file, nzb("dropany", None)).unwrap();
+    let path = file.to_str().unwrap();
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/history")).await;
+    browser
+        .wait_for("document.getElementById('drop-hint') !== null", 15)
+        .await;
+    browser
+        .call(json!({"cmd": "drag", "phase": "dragEnter", "paths": [path]}))
+        .await;
+    browser
+        .wait_for("!document.getElementById('drop-hint').hidden", 5)
+        .await;
+    for phase in ["dragOver", "drop"] {
+        browser
+            .call(json!({"cmd": "drag", "phase": phase, "paths": [path], "x": 600, "y": 400}))
+            .await;
+    }
+    browser
+        .wait_for(
+            "document.getElementById('notice-text').textContent === '1 NZB added'",
+            20,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#notice a').getAttribute('href')")
+            .await,
+        "/queue"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#notice a').textContent")
+            .await,
+        "View in queue"
+    );
+    assert_eq!(
+        browser.eval("document.getElementById('drop-hint').hidden").await,
+        true
+    );
+    let queue = stack.call("mode=queue").await;
+    assert_eq!(
+        queue.get("queue").get("slots").arr()[0].get("filename").str(),
+        "Dropped.Anywhere"
+    );
+    browser.assert_clean("a drop on History").await;
+}
+
+#[tokio::test]
+async fn at_two_thousand_pixels_a_long_name_is_not_cut_and_the_tab_says_what_the_queue_does() {
+    let Some(browser) = Browser::start(2000, 1000, "light").await else {
+        return;
+    };
+    let stack = stack("browser-wide-names", true, "").await;
+    let long = "A.Very.Long.Release.Name.S01E01.The.Whole.Title.2160p.WEB-DL.DDP5.1-GRP";
+    assert!(long.len() >= 60);
+    stack.add_nzb(long, &nzb("longname", None), "").await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for("document.querySelector('#queue .job-name') !== null", 15)
+        .await;
+    assert_eq!(
+        browser
+            .eval("(() => { const e = document.querySelector('#queue .job-name'); return e.scrollWidth <= e.clientWidth; })()")
+            .await,
+        true,
+        "the whole name is on the page at 2000 px"
+    );
+    assert_eq!(
+        browser.eval("document.title").await,
+        "Queue - fusenet",
+        "an idle queue says nothing more"
+    );
+    browser.click("#queue-controls button[hx-post$='/queue/pause']").await;
+    browser
+        .wait_for("document.title === 'Paused - fusenet'", 10)
+        .await;
+    browser.click("#queue-controls button[hx-post$='/queue/resume']").await;
+    browser
+        .wait_for("document.title === 'Queue - fusenet'", 10)
+        .await;
+    browser.assert_clean("a long name on a wide screen").await;
+}

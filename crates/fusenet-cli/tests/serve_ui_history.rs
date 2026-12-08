@@ -1041,3 +1041,76 @@ async fn a_retry_answers_with_a_line_that_says_where_the_job_went_and_takes_a_pa
     assert!(page.contains("data-open=\"retry-job\""), "{page}");
     assert!(page.contains("Retry with password"), "{page}");
 }
+
+#[tokio::test]
+async fn the_filters_work_as_you_type_with_no_button_and_the_archive_is_a_tab_that_gives_jobs_back() {
+    let stack = history_stack("history-tabs").await;
+    let visit = Visit::of(&stack).await;
+    let keep = completed_in(&stack, "Keep.Here", "tv").await;
+    let shelved = completed_in(&stack, "Shelved.One", "tv").await;
+    stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{shelved}/archive")))
+        .await;
+
+    let html = page(&stack, &visit, "").await;
+    assert!(
+        html.contains("input changed delay:300ms"),
+        "the list follows the typing: {html}"
+    );
+    assert!(!html.contains(">Filter</button>"), "no button to press: {html}");
+    assert!(!html.contains("id=\"history-archived\""), "the archive is no checkbox: {html}");
+    assert!(html.contains("Archive (1)"), "{html}");
+    assert!(html.contains("aria-current=\"page\">History"), "{html}");
+    assert!(!html.contains("Clear filters"), "nothing is filtered: {html}");
+    assert!(!html.contains("category=\""), "no empty category in the address: {html}");
+
+    let filtered = page(&stack, &visit, "search=keep").await;
+    assert!(filtered.contains("Clear filters"), "{filtered}");
+    let archive = page(&stack, &visit, "archived=1").await;
+    assert!(archive.contains("aria-current=\"page\">Archive (1)"), "{archive}");
+    assert!(archive.contains("data-act=\"unarchive\""), "{archive}");
+    assert!(archive.contains("Move back to history"), "{archive}");
+    assert_eq!(ids(&archive), [shelved.clone()]);
+
+    let back = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{shelved}/unarchive")))
+        .await;
+    assert_eq!((back.status, back.text().as_str()), (200, ""));
+    let listed = ids(&page(&stack, &visit, "").await);
+    assert!(listed.contains(&shelved) && listed.contains(&keep), "{listed:?}");
+    assert!(ids(&page(&stack, &visit, "archived=1").await).is_empty());
+    assert_eq!(
+        stack
+            .serve
+            .send(&visit.get(&format!("/history/{shelved}/unarchive")))
+            .await
+            .status,
+        404
+    );
+}
+
+#[tokio::test]
+async fn the_pager_is_above_and_below_the_list_the_page_size_is_a_choice_and_totals_are_shown() {
+    let stack = history_stack("history-pager").await;
+    let visit = Visit::of(&stack).await;
+    for n in 0..PAGE + 2 {
+        completed_in(&stack, &format!("Pager.Job.{n:03}"), "tv").await;
+    }
+    let first = page(&stack, &visit, "").await;
+    assert_eq!(ids(&first).len(), PAGE);
+    assert_eq!(first.matches("class=\"pager\"").count(), 2, "above and below");
+    for size in ["50", "100", "200"] {
+        assert!(first.contains(&format!("size={size}")) || size == "50", "{size}: {first}");
+    }
+    let wide = page(&stack, &visit, "size=100").await;
+    assert_eq!(ids(&wide).len(), PAGE + 2, "a page of a hundred holds them all");
+    assert!(!wide.contains("class=\"pager\""), "one page needs no pager: {wide}");
+    let odd = page(&stack, &visit, "size=7").await;
+    assert_eq!(ids(&odd).len(), PAGE, "a size that is not offered is the default");
+    for part in ["Today ", "This week ", "This month "] {
+        assert!(first.contains(part), "{part}: {first}");
+    }
+    assert!(first.contains(">Default</option>") || !first.contains("No category"), "{first}");
+}
