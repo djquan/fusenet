@@ -263,6 +263,26 @@ mod tests {
         );
     }
 
+    /// A post whose 100,000 articles all claim the first byte lands every article but the first
+    /// crowded, and one article of another claim lies there too. Comparing each crowded article
+    /// with every other is 10^10 steps, minutes of an async worker.
+    #[test]
+    fn finding_the_displaced_among_many_crowded_articles_is_not_quadratic() {
+        let mut claims = vec![(0, 1, WIN); 100_000];
+        claims.push((0, 1, LOSE));
+        let mut parts = placed(&claims);
+        for part in &mut parts[1..100_000] {
+            part.crowded = true;
+        }
+        let started = std::time::Instant::now();
+        let found = displaced(&parts, WIN);
+        let took = started.elapsed();
+        assert_eq!(found.len(), 99_999);
+        // timing: a ceiling far beyond the work: sorting and searching 10^5 articles takes
+        // milliseconds, and only the 10^10 steps of a quadratic scan reach it.
+        assert!(took < std::time::Duration::from_secs(5), "{took:?}");
+    }
+
     #[test]
     fn holes_are_the_ranges_the_winning_articles_leave() {
         let found = |parts: &[(u64, u32, FactsId)], size| holes(&placed(parts), WIN, size);
