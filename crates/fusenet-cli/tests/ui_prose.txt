@@ -26,9 +26,11 @@
 /search?q=Show title: Fake
 /search?q=Show title: TV
 /search?q=nothing+has+this empty: No releases found.
+/settings/apps hint: Empty: Lidarr.
+/settings/apps hint: Empty: Radarr.
+/settings/apps hint: Empty: Sonarr.
 /settings/apps hint: Empty: movies.
 /settings/apps hint: Empty: music.
-/settings/apps hint: Empty: the kind of app.
 /settings/apps hint: Empty: tv.
 /settings/apps hint: Use the name Lidarr knows fusenet by, for example http://fusenet:N.
 /settings/apps hint: Use the name Radarr knows fusenet by, for example http://fusenet:N.
@@ -56,16 +58,13 @@
 /settings/servers hint: N is asked first.
 /settings/servers item-sub: N.N.N.N:N, no TLS
 /settings/servers p: No news server is in use.
-/settings/servers placeholder: N
-/settings/servers placeholder: news.example.com
 /setup hint: At least N characters.
-/setup hint: Empty: N with TLS, N without
-/system/log muted: The newest N lines. Times are UTC.
+/setup hint: Empty: N with TLS, N without.
+/system/log muted: The newest N lines.
 /system/orphans muted: No leftover folders.
 /system/orphans muted: The downloader is not running. Turn a news server on.
 /system/status hint: All servers together: N.N KB. Days are in UTC.
 /system/status hint: On
-/system/status hint: fusenet N.N.N, process N.
 /system/status muted: No news server is set up.
 /system/status muted: None.
 /system/status muted: Nothing.
