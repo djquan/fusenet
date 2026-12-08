@@ -1667,3 +1667,58 @@ async fn an_empty_instance_says_what_to_do_next_and_a_queue_with_no_server_says_
     );
     assert!(busy.contains("Add a news server"), "{busy}");
 }
+
+/// A job that downloads and does not finish: the news server holds its last article and paces the
+/// rest, so the engine measures a speed while the test looks.
+async fn downloading_stack(name: &str) -> (Stack, String) {
+    let files = vec![("a.bin", 1_000_000)];
+    let last = support::last_article(&support::files_source(&files, 20_000), 0);
+    let stack = Stack::start(
+        name,
+        Make {
+            files,
+            part_size: 20_000,
+            faults: Faults {
+                slow_bytes_per_sec: Some(20_000),
+                hold: [last].into(),
+                ..Faults::default()
+            },
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    let id = stack.add("Alpha").await;
+    (stack, id)
+}
+
+/// The Queue page as it is now, once its header shows a speed.
+async fn page_with_a_speed(stack: &Stack, visit: &Visit) -> String {
+    let started = std::time::Instant::now();
+    loop {
+        let page = stack.serve.send(&visit.get("/queue")).await.text();
+        if field(&page, "speed") != "0 B/s" {
+            return page;
+        }
+        assert!(
+            started.elapsed() < support::PATIENCE,
+            "the header never showed a speed: {page}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test]
+async fn after_pause_the_next_render_shows_no_speed_and_no_time_left() {
+    let (stack, _) = downloading_stack("queue-pause-zero").await;
+    let visit = Visit::of(&stack).await;
+    let _ = page_with_a_speed(&stack, &visit).await;
+    let paused = stack.serve.send(&visit.htmx(&stack, "/queue/pause")).await;
+    assert_eq!(paused.status, 200, "{}", paused.text());
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    assert_eq!(field(&page, "speed"), "0 B/s", "{page}");
+    assert_eq!(field(&page, "left"), "-", "{page}");
+    let row = &rows(&page)[0];
+    assert_eq!(field(&row.html, "speed"), "", "{}", row.html);
+    assert_eq!(field(&row.html, "eta"), "", "{}", row.html);
+}

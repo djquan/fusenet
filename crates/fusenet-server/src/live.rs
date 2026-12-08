@@ -509,11 +509,24 @@ mod tests {
     }
 
     #[test]
+    fn the_rate_is_nothing_once_its_newest_sample_is_two_seconds_old() {
+        let mut meter = Throughput::default();
+        let start = Instant::now();
+        let end = stream(&mut meter, &id(1), start, 0, MB, 5);
+        assert!(meter.rate(end + Duration::from_millis(1_900)) > 0);
+        assert_eq!(
+            meter.rate(end + Duration::from_millis(2_001)),
+            0,
+            "nothing reported for over 2 s: the job does not fetch"
+        );
+    }
+
+    #[test]
     fn it_falls_to_nothing_once_nothing_was_fetched_for_a_window_and_warms_up_again() {
         let mut meter = Throughput::default();
         let start = Instant::now();
         let end = stream(&mut meter, &id(1), start, 0, MB, 5);
-        assert!(meter.rate(end + Duration::from_secs(5)) > 0);
+        assert!(meter.rate(end + Duration::from_secs(1)) > 0);
         let idle = end + WINDOW + Duration::from_millis(1);
         assert_eq!(meter.rate(idle), 0, "nothing fetched in the last 10 s");
 
