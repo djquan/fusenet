@@ -2381,6 +2381,56 @@ a.chip:hover {
   color: var(--ink-soft);
 }
 
+/* Details ends the row's second line, where it stays when it opens, and its panel spans the
+   row under it. The panel's box (::details-content) takes a place in the row's grid through a
+   subgrid; a browser without it, and a phone, keep Details on a line of its own.
+
+     name ........................................ | actions
+     meta | Details |                              | actions
+     panel ...................................................... */
+@supports selector(::details-content) {
+  @media (width > 47.5rem) {
+    .entry {
+      grid-template-columns: minmax(0, max-content) auto minmax(0, 1fr) auto;
+    }
+
+    .entry-id {
+      display: contents;
+    }
+
+    .entry-name {
+      grid-area: 1 / 1 / 2 / 4;
+    }
+
+    .entry-meta {
+      grid-area: 2 / 1 / 3 / 2;
+    }
+
+    .entry-actions {
+      grid-area: 1 / 4 / 3 / 5;
+    }
+
+    .entry-panel {
+      display: grid;
+      grid-area: 2 / 1 / 4 / 5;
+      grid-template-columns: subgrid;
+      grid-template-rows: subgrid;
+      pointer-events: none;
+    }
+
+    .entry-panel > summary {
+      grid-area: 1 / 2;
+      align-self: baseline;
+      pointer-events: auto;
+    }
+
+    .entry-panel::details-content {
+      grid-area: 2 / 1 / 3 / -1;
+      pointer-events: auto;
+    }
+  }
+}
+
 @media (max-width: 47.5rem) {
   .filters {
     gap: 0.6rem 0.75rem;

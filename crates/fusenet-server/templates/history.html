@@ -31,7 +31,7 @@
 <div><dt>Category</dt><dd>{{ entry.category_label() }}</dd></div>
 <div><dt>Priority</dt><dd>{{ entry.priority }}</dd></div>
 <div><dt>Source</dt><dd class="entry-source" data-f="source">{{ entry.source }}</dd></div>
-{% if let Some(reason) = entry.reason() %}<div><dt>Why it failed</dt><dd data-f="reason">{{ reason }}{% if let Some(raw) = entry.raw_message() %}<small class="entry-message" data-f="message">{{ raw }}</small>{% endif %}</dd></div>{% endif %}
+{% if let Some(reason) = entry.reason() %}<div><dt>Why it failed</dt><dd data-f="reason">{{ reason }}{% if let Some(raw) = entry.raw_message() %}<span class="entry-message" data-f="message">{{ raw }}</span>{% endif %}</dd></div>{% endif %}
 {% if let Some(folder) = entry.folder() %}<div><dt>Folder</dt><dd><code class="entry-storage" data-f="storage">{{ entry.folder_breaks() }}</code> <button class="btn btn--quiet" type="button" data-copy-path="{{ folder }}">Copy</button></dd></div>{% endif %}
 </dl>
 {% if let Some(script) = entry.script.as_ref() %}{% if script.log.is_empty() %}<p class="entry-script" data-f="script">Script: {{ script.line }}</p>{% else %}<details class="entry-script" data-f="script"><summary>Script: {{ script.line }}</summary><pre class="script-log" data-f="script-log">{{ script.log }}</pre></details>{% endif %}{% endif %}
