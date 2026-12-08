@@ -604,6 +604,21 @@ mod tests {
         out
     }
 
+    #[test]
+    fn a_file_of_checksum_packets_of_a_set_with_no_main_packet_keeps_at_most_64_mib_of_them() {
+        let entries = 64 * 1024 / 20;
+        let mut data = Vec::new();
+        for file in 0..1100u32 {
+            let mut body = file.to_le_bytes().to_vec();
+            body.resize(16 + entries * 20, 0);
+            data.extend(packet(&TYPE_IFSC, &body));
+        }
+        let s = scan(&mut Cursor::new(&data)).unwrap();
+        assert_eq!(s.corrupt_packets, 0);
+        let kept: usize = s.checksums.iter().map(|c| 16 + 20 * c.slices.len()).sum();
+        assert!(kept <= 64 << 20, "{kept} bytes of checksums kept");
+    }
+
     fn recovery(exponent: u32, size: usize) -> Vec<u8> {
         let mut body = exponent.to_le_bytes().to_vec();
         body.extend((0..size).map(|i| (i as u32 ^ exponent.wrapping_mul(2_654_435_761)) as u8));
