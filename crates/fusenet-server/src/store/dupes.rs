@@ -33,7 +33,9 @@ pub(super) fn find(
         Ok(conn
             .prepare(&format!(
                 "SELECT EXISTS (SELECT 1 FROM job WHERE {conditions} AND nzo_id != ?3 \
-                 AND (name = ?1 COLLATE NOCASE OR content = ?2))"
+                 AND name = ?1 COLLATE NOCASE) \
+                 OR EXISTS (SELECT 1 FROM job WHERE {conditions} AND nzo_id != ?3 \
+                 AND content = ?2)"
             ))?
             .query_row((name, content, except), |found| found.get(0))?)
     };
