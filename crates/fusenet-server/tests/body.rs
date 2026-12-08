@@ -573,6 +573,31 @@ async fn the_non_file_fields_of_a_keyed_body_are_bounded_in_all() {
 }
 
 #[tokio::test]
+async fn the_framing_of_a_keyed_body_is_bounded() {
+    let total = 50 * MIB;
+    for key in [NZB_KEY, FULL_KEY] {
+        let cases: Vec<(&str, Gen)> = vec![
+            (
+                "a part header that never ends",
+                framed(format!("--{B}\r\nX-Junk: ").into_bytes(), Vec::new(), total),
+            ),
+            (
+                "a preamble with no boundary",
+                framed(Vec::new(), Vec::new(), total),
+            ),
+        ];
+        for (label, body) in cases {
+            let server = start("").await;
+            let target = format!("/api?mode=addfile&apikey={key}");
+            let up = multipart_case(&server, &target, total, body).await;
+            assert_eq!(status(&up), Some(413), "{label}");
+            let read = server.counters.socket_read();
+            assert!(read < 2 * MIB, "{label}: {read} bytes read from the socket");
+        }
+    }
+}
+
+#[tokio::test]
 async fn merge_order_and_bodies_the_rule_does_not_read() {
     let server = start("").await;
     let a = server.addr;

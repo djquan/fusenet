@@ -663,7 +663,7 @@ mod tests {
 
     use axum::http::HeaderValue;
 
-    use super::super::key::testing::{FULL, Keys};
+    use super::super::key::testing::{FULL, Keys, NZB};
     use super::*;
 
     const B: &str = "XfusenetBoundaryX";
@@ -801,6 +801,89 @@ mod tests {
                 "{label}: pulled {pulled} bytes of {TOTAL}"
             );
         }
+    }
+
+    #[tokio::test]
+    async fn the_framing_of_a_keyed_body_is_pulled_to_its_envelope_and_no_further() {
+        let endless_header = format!("--{B}\r\nX-Junk: ");
+        let after_a_file = format!(
+            "{}<nzb/>\r\n--{B}\r\nX-Junk: ",
+            part_head("name", Some("a.nzb"))
+        );
+        let cases = [
+            ("a part header that never ends", endless_header.as_str()),
+            ("a preamble with no boundary", ""),
+            ("a part header after a file part", after_a_file.as_str()),
+        ];
+        for key in [NZB, FULL] {
+            for (label, prefix) in cases {
+                let (reader, _dir) = reader(BodyLimits::default());
+                let (body, pulled) = body_of(prefix, "a");
+                let query = format!("mode=addfile&apikey={key}");
+                let got = reader
+                    .read(&Keys, &multipart(), Some(&query), body)
+                    .await
+                    .unwrap_err();
+                let pulled = pulled.load(Ordering::Relaxed);
+                assert_eq!(got, Refusal::TooLarge, "{label}");
+                assert!(
+                    pulled <= AT_MOST,
+                    "{label}: pulled {pulled} bytes of {TOTAL}"
+                );
+            }
+        }
+
+        let scratch = Scratch::new();
+        let (body, pulled) = body_of(&endless_header, "a");
+        let got = stage_form_file(&scratch.0, &multipart(), body, UPLOAD_CAP)
+            .await
+            .unwrap_err();
+        let pulled = pulled.load(Ordering::Relaxed);
+        assert_eq!(
+            got,
+            Refusal::TooLarge,
+            "a form whose part header never ends"
+        );
+        assert!(
+            pulled <= AT_MOST,
+            "the form: pulled {pulled} bytes of {TOTAL}"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_keyed_body_that_says_it_is_over_the_ceiling_is_not_read() {
+        let (reader, _dir) = reader(BodyLimits::default());
+        let (body, pulled) = body_of(&part_head("name", Some("a.nzb")), "a");
+        let head = head_of(
+            &format!("multipart/form-data; boundary={B}"),
+            Some(UPLOAD_CAP + 2 * 1024 * 1024),
+        );
+        let query = format!("mode=addfile&apikey={NZB}");
+        let got = reader.read(&Keys, &head, Some(&query), body).await;
+        assert_eq!(got.map(|p| p.files.len()), Err(Refusal::TooLarge));
+        assert_eq!(pulled.load(Ordering::Relaxed), 0);
+    }
+
+    #[tokio::test]
+    async fn a_keyed_body_stages_at_most_its_file_parts_and_leaves_nothing_past_them() {
+        let one = format!("{}\r\n", part_head("f", Some("a.nzb")));
+        let query = format!("mode=addfile&apikey={NZB}");
+        for parts in [5, 5_000] {
+            let (reader, dir) = reader(BodyLimits::default());
+            let body = Body::from(format!("{}--{B}--\r\n", one.repeat(parts)));
+            let got = reader.read(&Keys, &multipart(), Some(&query), body).await;
+            assert_eq!(
+                got.map(|p| p.files.len()),
+                Err(Refusal::TooLarge),
+                "{parts} file parts"
+            );
+            assert_eq!(files_in(&dir), 0, "{parts} file parts left files behind");
+        }
+        let (reader, _dir) = reader(BodyLimits::default());
+        let parts = 4;
+        let body = Body::from(format!("{}--{B}--\r\n", one.repeat(parts)));
+        let got = reader.read(&Keys, &multipart(), Some(&query), body).await;
+        assert_eq!(got.map(|p| p.files.len()), Ok(parts));
     }
 
     #[tokio::test]
