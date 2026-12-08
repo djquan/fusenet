@@ -228,7 +228,7 @@ async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
             };
             queue::run(&visit, action, &fields, incoming).await
         }
-        Button::History(action) => history::run(&visit, action).await,
+        Button::History(action) => history::run(&visit, action, &fields).await,
         Button::Search(action) => search::run(&visit, action, &fields).await,
         Button::Indexers(action) => indexers::run(&visit, action, &fields).await,
         Button::Settings(action) => {

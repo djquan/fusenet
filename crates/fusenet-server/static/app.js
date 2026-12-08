@@ -54,6 +54,10 @@
     const { elt, successful } = event.detail;
     if (!successful || elt.id !== 'add-form') return;
     elt.reset();
+    for (const input of ['add-password', 'add-name']) {
+      const field = document.getElementById(input);
+      if (field) field.value = '';
+    }
     elt.closest('details')?.removeAttribute('open');
   });
 
@@ -73,7 +77,14 @@
     document.getElementById('confirm-text').textContent = question;
     yes.textContent = verbOf(trigger);
     dialog.returnValue = '';
-    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'yes'), { once: true });
+    // The close event of an earlier question can arrive after this one has opened: it is not an
+    // answer to this one.
+    const answered = () => {
+      if (dialog.open) return;
+      dialog.removeEventListener('close', answered);
+      resolve(dialog.returnValue === 'yes');
+    };
+    dialog.addEventListener('close', answered);
     dialog.showModal();
   });
   dialog?.addEventListener('click', (event) => {
@@ -146,10 +157,15 @@
   // The action of a row: its buttons post from here, and not from an hx-post each: a queue has
   // hundreds of rows, and htmx sets up every attribute again each time a list is swapped in. The
   // answer replaces the row (and is empty for a row that is gone).
-  const act = async (url, confirmation, row, trigger) => {
-    if (confirmation && !(await ask(confirmation, trigger))) return;
+  // The question of a button names the job it is about: {name} is the row's name and {path}
+  // its folder.
+  const worded = (question, row) => question
+    .replaceAll('{name}', row.querySelector('[data-f="name"]')?.textContent ?? '')
+    .replaceAll('{path}', row.dataset.path ?? '');
+  const act = async (url, confirmation, row, trigger, values) => {
+    if (confirmation && !(await ask(worded(confirmation, row), trigger))) return;
     const target = document.getElementById(row.id) || row;
-    htmx.ajax('POST', url, { source: target, target, swap: 'outerHTML' });
+    htmx.ajax('POST', url, { source: target, target, swap: 'outerHTML', values });
   };
 
   // One menu serves every row: the More button of a row puts it beside itself, and its items
@@ -170,6 +186,11 @@
     menuRow = button.closest('li');
     button.setAttribute('aria-expanded', 'true');
     for (const part of menu.querySelectorAll('[data-move]')) part.hidden = button.dataset.move !== 'true';
+    for (const part of menu.querySelectorAll('[data-for]')) part.hidden = part.dataset.for !== button.dataset.kind;
+    for (const item of menu.querySelectorAll('[data-group]')) {
+      item.setAttribute('aria-checked', String(button.dataset[item.dataset.group] === item.dataset.value));
+    }
+    for (const submenu of menu.querySelectorAll('details.submenu')) submenu.open = false;
     menu.hidden = false;
     const at = button.getBoundingClientRect();
     const left = Math.max(8, Math.min(at.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8));
@@ -195,6 +216,58 @@
     }
   });
 
+  // The dialog that renames a job and sets its password: its form posts for the row it was opened
+  // from, and the answer replaces the row.
+  const editJob = document.getElementById('edit-job');
+  const openEdit = (row) => {
+    editJob.dataset.row = row.id;
+    document.getElementById('edit-name').value = row.querySelector('[data-f="name"]')?.textContent ?? '';
+    document.getElementById('edit-password').value = '';
+    editJob.showModal();
+    document.getElementById('edit-name').select();
+  };
+  editJob?.addEventListener('click', (event) => {
+    if (event.target.closest('button[value="no"]') || event.target === editJob) editJob.close();
+  });
+  document.getElementById('edit-form')?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const row = document.getElementById(editJob.dataset.row);
+    if (row) {
+      const values = { name: document.getElementById('edit-name').value, password: document.getElementById('edit-password').value };
+      act(`${base}/queue/${row.id.slice(4)}/rename`, null, row, null, values);
+    }
+    editJob.close();
+  });
+
+  // The same for a failed job of History that is retried with a password.
+  const retryJob = document.getElementById('retry-job');
+  const openRetry = (row) => {
+    retryJob.dataset.row = row.id;
+    document.getElementById('retry-password').value = '';
+    retryJob.showModal();
+  };
+  retryJob?.addEventListener('click', (event) => {
+    if (event.target.closest('button[value="no"]') || event.target === retryJob) retryJob.close();
+  });
+  document.getElementById('retry-form')?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const row = document.getElementById(retryJob.dataset.row);
+    if (row) {
+      act(`${base}/history/${row.id.slice(4)}/retry`, null, row, null, { password: document.getElementById('retry-password').value });
+    }
+    retryJob.close();
+  });
+
+  // The line a Retry leaves ("Retrying X. It is in the queue.") goes by itself after a while.
+  const retrying = document.getElementById('retrying');
+  if (retrying) {
+    new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) setTimeout(() => node.remove(), 10000);
+      }
+    }).observe(retrying, { childList: true });
+  }
+
   body.addEventListener('click', (event) => {
     const target = event.target;
     const more = target.closest('button[data-menu]');
@@ -204,11 +277,20 @@
       if (!wasOpen) openMenu(more);
       return;
     }
+    const opener = menu && target.closest('#row-menu button[data-open]');
+    if (opener && menuRow) {
+      const row = document.getElementById(menuRow.id) || menuRow;
+      closeMenu();
+      if (opener.dataset.open === 'retry-job') openRetry(row);
+      else openEdit(row);
+      return;
+    }
     const item = menu && target.closest('#row-menu button[data-act]');
     if (item && menuRow) {
       const row = document.getElementById(menuRow.id) || menuRow;
       closeMenu();
-      act(`${base}/${menu.dataset.area}/${row.id.slice(4)}/${item.dataset.act}`, item.dataset.confirm, row, item);
+      const values = 'send' in item.dataset ? { value: item.dataset.value } : undefined;
+      act(`${base}/${menu.dataset.area}/${row.id.slice(4)}/${item.dataset.act}`, item.dataset.confirm, row, item, values);
       return;
     }
     const button = target.closest('button[data-post]');
@@ -216,7 +298,7 @@
       act(button.dataset.post, button.dataset.confirm, button.closest('li'), button);
       return;
     }
-    if (menu && !menu.hidden) closeMenu();
+    if (menu && !menu.hidden && !target.closest('#row-menu summary')) closeMenu();
   });
 
   // The menus of a page that open with a click (Pause for, Add by link, Account) close when you
@@ -307,71 +389,159 @@
 
   // Add NZB: the files of the picker, and the files dropped anywhere on the page, go to the server
   // one request each, in order. The body of a request is the file, and the server answers one
-  // sentence, which is shown beside the file's name as text. The job's row arrives by the stream.
+  // sentence. A batch ends in one notice that says how many were added; the sentences of the files
+  // that were refused wait behind "Show N problems", as text. The jobs' rows arrive by the stream,
+  // and are lit for a moment so that they can be found at the end of a long list.
+  // Every page takes a drop; only the Queue has the picker, the options and the list of problems.
   const upload = document.getElementById('upload');
-  if (upload) {
+  const hint = document.getElementById('drop-hint');
+  if (hint) {
     const picker = document.getElementById('add-file');
+    const problems = document.getElementById('upload-problems');
     const results = document.getElementById('upload-answers');
-    const hint = document.getElementById('drop-hint');
     const category = document.getElementById('add-cat');
+    const pick = document.getElementById('add-pick');
+    const endpoint = upload?.dataset.action ?? `${base}/queue/upload`;
+    const token = upload?.dataset.csrf ?? JSON.parse(body.getAttribute('hx-headers') ?? '{}')['X-CSRF-Token'];
+    const noticeLink = document.getElementById('notice');
+    let linkedFor = null;
+    new MutationObserver(() => {
+      if (linkedFor !== null && noticeText.textContent !== linkedFor) {
+        noticeLink.querySelector('#notice-link')?.remove();
+        linkedFor = null;
+      }
+    }).observe(noticeText, { childList: true, characterData: true, subtree: true });
+    // On a page that is not the Queue, the notice says where the jobs went.
+    const linkToQueue = () => {
+      if (upload) return;
+      const link = document.createElement('a');
+      link.id = 'notice-link';
+      link.href = `${base}/queue`;
+      link.textContent = 'View in queue';
+      noticeText.after(link);
+      linkedFor = noticeText.textContent;
+    };
     const size = (bytes) => (bytes >= 1048576 ? `${Math.round(bytes / 1048576)} MiB` : `${Math.round(bytes / 1024)} KiB`);
 
-    const line = (file) => {
-      const item = document.createElement('li');
-      item.className = 'upload-answer';
-      item.setAttribute('aria-busy', 'true');
-      item.textContent = `${file.name}: Waiting`;
-      results.append(item);
-      return item;
-    };
-    const finish = (item, file, ok, text) => {
-      item.textContent = `${file.name}: ${text}`;
-      item.className = ok ? 'upload-answer upload-answer--ok' : 'upload-answer upload-answer--bad';
-      item.removeAttribute('aria-busy');
-    };
+    // The rows that arrive while a batch is added, and for a while after it, are the batch's.
+    let watching = 0;
+    const list = document.getElementById('queue');
+    if (list) {
+      new MutationObserver((records) => {
+        if (Date.now() > watching) return;
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (node.nodeType !== 1 || !node.matches('li.job')) continue;
+            node.classList.add('job--new');
+            setTimeout(() => node.classList.remove('job--new'), 2000);
+          }
+        }
+      }).observe(list, { childList: true });
+    }
 
-    const send = async (file, item) => {
-      const limit = Number(upload.dataset.max);
-      if (file.size > limit) {
-        finish(item, file, false, `That file is larger than ${size(limit)}.`);
-        return;
-      }
-      item.textContent = `${file.name}: Adding`;
+    const send = async (file, options) => {
+      const limit = Number(upload?.dataset.max ?? Infinity);
+      if (file.size > limit) return { ok: false, status: 413, text: `${file.name} is larger than ${size(limit)}.` };
       try {
-        const query = new URLSearchParams({ name: file.name });
-        if (category?.value) query.set('cat', category.value);
-        const answer = await fetch(`${upload.dataset.action}?${query}`, {
+        const query = new URLSearchParams({ name: file.name, ...options });
+        const answer = await fetch(`${endpoint}?${query}`, {
           method: 'POST',
           body: file,
           credentials: 'same-origin',
           redirect: 'manual',
-          headers: { 'X-CSRF-Token': upload.dataset.csrf, 'Content-Type': 'application/octet-stream' },
+          headers: { 'X-CSRF-Token': token, 'Content-Type': 'application/octet-stream' },
         });
         if (answer.type === 'opaqueredirect' || answer.status === 401) {
           location.assign(`${base}/login`);
-          return;
+          return { ok: true, status: 401, text: '' };
         }
         const text = (await answer.text()).trim().slice(0, 300);
-        finish(item, file, answer.ok, text || `The server answered ${answer.status}.`);
+        return { ok: answer.ok, status: answer.status, text: text || `The server answered ${answer.status}.` };
       } catch {
-        finish(item, file, false, 'The server did not answer. Check that fusenet is running.');
+        return { ok: false, status: 0, text: 'The server did not answer. Check that fusenet is running.' };
       }
     };
 
-    // Batches wait for each other, so that a second drop does not clear lines still at work.
+    // What the options beside the buttons ask of every file of the batch. The name is for one file.
+    const optionsFor = (count) => {
+      const options = {};
+      const value = (id) => document.getElementById(id)?.value.trim() ?? '';
+      if (category?.value) options.cat = category.value;
+      if (value('add-priority')) options.priority = value('add-priority');
+      if (value('add-password')) options.password = value('add-password');
+      if (count === 1 && value('add-name')) options.nzbname = value('add-name');
+      return options;
+    };
+
+    const summary = (added, failures, options) => {
+      if (added === 0 && failures.length === 1) return failures[0].text;
+      const parts = [];
+      if (added > 0) {
+        const where = options.cat ? ` to ${options.cat}` : '';
+        parts.push(failures.length ? `${added} added` : `${added} ${added === 1 ? 'NZB' : 'NZBs'} added${where}`);
+      }
+      if (failures.length) {
+        const notNzb = failures.every((failure) => failure.status === 422);
+        const one = failures.length === 1;
+        parts.push(notNzb
+          ? `${failures.length} ${one ? 'is not an NZB file' : 'are not NZB files'}`
+          : `${failures.length} ${one ? 'was' : 'were'} not added`);
+      }
+      return parts.join(', ');
+    };
+
+    // Batches wait for each other, so that a second drop does not mix with one still at work.
     let batch = Promise.resolve();
     const addFiles = (files) => {
       const chosen = Array.from(files);
       if (!chosen.length) return;
       batch = batch.then(async () => {
-        results.replaceChildren();
-        const items = chosen.map(line);
-        for (const [at, file] of chosen.entries()) await send(file, items[at]);
+        if (problems) problems.hidden = true;
+        results?.replaceChildren();
+        const options = optionsFor(chosen.length);
+        const label = pick?.textContent;
+        if (pick) pick.disabled = true;
+        watching = Infinity;
+        let added = 0;
+        const failures = [];
+        for (const [at, file] of chosen.entries()) {
+          if (pick && chosen.length > 1) pick.textContent = `Adding ${at + 1} of ${chosen.length}…`;
+          const outcome = await send(file, options);
+          if (outcome.ok) added += 1;
+          else failures.push(outcome);
+        }
+        if (pick) {
+          pick.textContent = label;
+          pick.disabled = false;
+        }
+        watching = Date.now() + 20000;
+        for (const input of ['add-password', 'add-name']) {
+          const field = document.getElementById(input);
+          if (field) field.value = '';
+        }
+        if (problems && (failures.length > 1 || (added > 0 && failures.length))) {
+          for (const failure of failures) {
+            const item = document.createElement('li');
+            item.className = 'upload-answer';
+            item.textContent = failure.text;
+            results.append(item);
+          }
+          problems.querySelector('summary').textContent = `Show ${failures.length} problem${failures.length === 1 ? '' : 's'}`;
+          problems.open = false;
+          problems.hidden = false;
+        }
+        say(summary(added, failures, options), failures.length ? 'error' : 'ok');
+        if (added > 0) linkToQueue();
       });
     };
 
-    document.getElementById('add-pick').addEventListener('click', () => picker.click());
-    picker.addEventListener('change', () => {
+    problems?.querySelector('.upload-problems-close').addEventListener('click', () => {
+      problems.hidden = true;
+      results.replaceChildren();
+    });
+
+    pick?.addEventListener('click', () => picker.click());
+    picker?.addEventListener('change', () => {
       const chosen = Array.from(picker.files);
       picker.value = '';
       addFiles(chosen);
@@ -408,6 +578,108 @@
       addFiles(event.dataTransfer.files);
     });
   }
+
+  // The Queue's toolbar and selection. The count, the search box and the category filter work on
+  // the rows the page has, and the rows that arrive by the stream are filtered the same way. The
+  // selection is a set of job ids, not the boxes: a row that is swapped for a new one is ticked
+  // again, and the bar over the list acts on the set.
+  const queueList = document.getElementById('queue');
+  const bar = document.getElementById('bulk');
+  if (queueList && bar) {
+    const picked = new Set();
+    const search = document.getElementById('queue-search');
+    const filter = document.getElementById('queue-cat');
+    const count = document.getElementById('queue-count');
+    const all = document.getElementById('pick-all');
+    const idOf = (row) => row.id.slice(4);
+    const refresh = () => {
+      const needle = search.value.trim().toLowerCase();
+      const rows = Array.from(queueList.children);
+      let shown = 0;
+      let ticked = 0;
+      for (const row of rows) {
+        const name = row.querySelector('[data-f="name"]')?.textContent.toLowerCase() ?? '';
+        const show = (!needle || name.includes(needle)) && (!filter.value || row.dataset.cat === filter.value);
+        row.hidden = !show;
+        const box = row.querySelector('.pick');
+        if (box) box.checked = picked.has(idOf(row));
+        if (show) {
+          shown += 1;
+          if (picked.has(idOf(row))) ticked += 1;
+        }
+      }
+      for (const id of [...picked]) if (!document.getElementById(`job-${id}`)) picked.delete(id);
+      const left = document.querySelector('#queue-readouts [data-f="size_left"]')?.textContent ?? '';
+      count.textContent = shown === rows.length
+        ? `${rows.length} ${rows.length === 1 ? 'job' : 'jobs'}, ${left}`
+        : `${shown} of ${rows.length} jobs`;
+      bar.hidden = picked.size === 0;
+      document.getElementById('bulk-count').textContent = `${picked.size} selected`;
+      all.checked = shown > 0 && ticked === shown;
+      all.indeterminate = ticked > 0 && ticked < shown;
+    };
+    let scheduled = false;
+    const later = () => {
+      if (scheduled) return;
+      scheduled = true;
+      queueMicrotask(() => { scheduled = false; refresh(); });
+    };
+    new MutationObserver(later).observe(queueList, { childList: true });
+    search.addEventListener('input', later);
+    filter.addEventListener('change', later);
+    queueList.addEventListener('change', (event) => {
+      if (!event.target.matches('.pick')) return;
+      const id = idOf(event.target.closest('li'));
+      if (event.target.checked) picked.add(id);
+      else picked.delete(id);
+      later();
+    });
+    all.addEventListener('change', () => {
+      for (const row of queueList.children) {
+        if (row.hidden) continue;
+        if (all.checked) picked.add(idOf(row));
+        else picked.delete(idOf(row));
+      }
+      later();
+    });
+    bar.addEventListener('click', async (event) => {
+      const button = event.target.closest('[data-bulk]');
+      if (!button) return;
+      const what = button.dataset.bulk;
+      const n = picked.size;
+      if (what === 'delete') {
+        const question = n === 1
+          ? 'Delete 1 job? What it downloaded so far is deleted too.'
+          : `Delete ${n} jobs? What they downloaded so far is deleted too.`;
+        if (!(await ask(question, button))) return;
+      }
+      button.closest('details')?.removeAttribute('open');
+      const values = { ids: [...picked].join(',') };
+      if ('value' in button.dataset) values.value = button.dataset.value;
+      htmx.ajax('POST', `${base}/queue/bulk/${what}`, { source: bar, target: queueList, swap: 'none', values });
+    });
+    refresh();
+  }
+
+  // The filters of History put only what is set in the address.
+  body.addEventListener('htmx:configRequest', (event) => {
+    if (event.detail.elt?.id !== 'history-filter') return;
+    for (const key of Object.keys(event.detail.parameters)) {
+      if (event.detail.parameters[key] === '') delete event.detail.parameters[key];
+    }
+  });
+
+  // The Copy button of a History row's folder.
+  body.addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-copy-path]');
+    if (!button) return;
+    try {
+      await navigator.clipboard.writeText(button.dataset.copyPath);
+      say('Folder copied.', 'ok');
+    } catch {
+      say('This browser did not allow the copy.');
+    }
+  });
 
   // A time is written in UTC by the server, and in the visitor's own time here, for each <time>
   // the page has and each one that is swapped in. A time under a day old is said as how long ago
@@ -446,15 +718,31 @@
   };
 
   const readouts = document.getElementById('queue-readouts');
+
+  // The tab says how the queue is doing: the speed and the time left while it downloads, and that
+  // it is paused.
+  const idleTitle = document.title;
+  const retitle = () => {
+    if (!readouts) return;
+    const text = (field) => readouts.querySelector(`[data-f="${field}"]`)?.textContent ?? '';
+    if (document.querySelector('#queue-controls .state--paused')) document.title = 'Paused - fusenet';
+    else if (text('left') !== '-' && text('left') !== '–' && text('left') !== '') document.title = `${text('speed')} - ${text('left')} - fusenet`;
+    else document.title = idleTitle;
+  };
+  body.addEventListener('htmx:oobAfterSwap', retitle);
+  body.addEventListener('htmx:afterSwap', retitle);
+
   const apply = (numbers) => {
     if (readouts) {
-      for (const field of ['speed', 'left', 'size_left', 'free']) write(readouts, field, numbers[field]);
+      for (const field of ['speed', 'left', 'size_left', 'free', 'limit']) write(readouts, field, numbers[field]);
+      retitle();
     }
     for (const [id, permille, percent, done, speed, eta] of numbers.rows) {
       const row = document.getElementById(`job-${id}`);
       if (!row) continue;
       const bar = row.querySelector('[data-f="bar"]');
-      if (bar) bar.value = permille;
+      if (bar && permille === null) bar.removeAttribute('value');
+      else if (bar) bar.value = permille;
       write(row, 'pct', percent);
       write(row, 'done', done);
       write(row, 'speed', speed);

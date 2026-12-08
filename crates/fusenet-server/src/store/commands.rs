@@ -219,6 +219,13 @@ impl Store {
             .await
     }
 
+    /// Brings an archived job back to history's list. A job that is not archived, or is gone, is
+    /// left as it is.
+    pub async fn unarchive(&self, id: &NzoId) -> Result<(), StoreError> {
+        let id = id.clone();
+        self.sql(move |conn| moves::unarchive(conn, &id)).await
+    }
+
     /// Deletes jobs that are not finished, and gives back what it deleted. An id with no such job
     /// is skipped. Removing the folders and the engine's work directories is the caller's.
     pub async fn delete_queued(&self, ids: &[NzoId]) -> Result<Vec<Removed>, StoreError> {

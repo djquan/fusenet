@@ -223,9 +223,18 @@ impl Grabber {
             }
             let snap = self.inner.live.snapshot();
             match self.attempt(url.expose(), url.credential(), &snap).await {
-                Try::Got(reply) => return self.take(&row, &snap, reply).await,
-                Try::Fail(kind, message) => return self.fail(&row, kind, message).await,
+                Try::Got(reply) => {
+                    self.inner.live.note_grab(id, None);
+                    return self.take(&row, &snap, reply).await;
+                }
+                Try::Fail(kind, message) => {
+                    self.inner.live.note_grab(id, None);
+                    return self.fail(&row, kind, message).await;
+                }
                 Try::Again(message, after) => {
+                    self.inner
+                        .live
+                        .note_grab(id, Some(trouble(url.expose(), &message)));
                     let Some(&wait) = self.inner.policy.waits.get(*attempts as usize) else {
                         let message = format!("gave up after {} tries: {message}", attempts + 1);
                         return self.fail(&row, FailKind::FetchFailed, message).await;
@@ -356,6 +365,30 @@ impl Grabber {
             Ok(()) | Err(StoreError::JobMoved { .. } | StoreError::NoSuchJob(_)) => {}
             Err(error) => tracing::warn!(%error, "an addurl job's failure could not be written"),
         }
+    }
+}
+
+/// What a try that did not work comes to, as a sentence about the link's host: `message` is what
+/// the outbound client said, which stays in the log.
+fn trouble(url: &str, message: &str) -> String {
+    let location = url
+        .split_once("://")
+        .map_or(url, |(_, rest)| rest)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    let host = location.rsplit_once('@').map_or(location, |(_, host)| host);
+    let lower = message.to_ascii_lowercase();
+    if lower.contains("connection refused") {
+        format!("Could not reach {host} (nothing answers)")
+    } else if lower.contains("dns") || lower.contains("lookup") || lower.contains("resolve") {
+        format!("Could not reach {host} (the name does not resolve)")
+    } else if lower.contains("timed out") {
+        format!("Could not reach {host} (no answer in time)")
+    } else if let Some(status) = lower.strip_prefix("the server answered ") {
+        format!("{host} answered {status}")
+    } else {
+        format!("Could not reach {host}")
     }
 }
 

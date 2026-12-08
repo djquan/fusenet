@@ -80,7 +80,11 @@ async fn the_page_offers_add_nzb_first_and_a_link_only_behind_a_disclosure() {
         html.contains(&format!("data-max=\"{CAP}\"")),
         "the page knows the cap"
     );
-    assert!(html.contains("id=\"upload-answers\""), "{html}");
+    assert!(html.contains("id=\"upload-problems\""), "{html}");
+    assert!(
+        !html.contains("add-result"),
+        "one place says what happened, the notice: {html}"
+    );
     assert!(html.contains("id=\"drop-hint\""), "a drop state to show");
 
     let details = html
@@ -120,7 +124,7 @@ async fn the_category_select_asks_for_no_category_first_then_each_category_but_t
     let end = html[at..].find("</select>").unwrap() + at;
     let options: Vec<&str> = html[at..end].split("<option value=").skip(1).collect();
     assert!(
-        options[0].starts_with("\"\">Category: automatic"),
+        options[0].starts_with("\"\">Category: Automatic"),
         "{options:?}"
     );
     assert!(
@@ -283,8 +287,28 @@ async fn a_file_that_is_no_nzb_is_refused_with_its_reason_and_nothing_is_added()
             answer.headers
         );
     }
-    assert!(text.text().starts_with("Not an NZB"), "{}", text.text());
-    assert!(bad_zip.text().contains("gzip"), "{}", bad_zip.text());
+    assert_eq!(text.text(), "notes.txt is not an NZB file.");
+    assert_eq!(empty.text(), "empty.nzb is empty.");
+    assert_eq!(bad_zip.text(), "broken.nzb.gz is not a valid gzip file.");
+    assert_eq!(empty_nzb.text(), "nothing.nzb lists no files to download.");
+    let cut = put(
+        &stack,
+        &visit,
+        "Broken.Release.S01E01.nzb",
+        nzb("cut", None)[..200].to_vec(),
+    )
+    .await;
+    assert_eq!(
+        cut.text(),
+        "Broken.Release.S01E01.nzb is damaged (it ends too early)."
+    );
+    for answer in [&text, &empty, &bad_zip, &empty_nzb, &cut] {
+        let words = answer.text();
+        assert!(
+            !words.contains("XML") && !words.contains("byte") && !words.contains("root"),
+            "a parser's words are for the log: {words}"
+        );
+    }
     for answer in [&text, &empty, &bad_zip, &empty_nzb] {
         assert!(!answer.text().is_empty());
         assert!(
@@ -326,10 +350,18 @@ async fn a_hostile_file_name_is_a_name_and_never_a_path_or_markup() {
     assert_eq!(markup.status, 200, "{}", markup.text());
     assert_eq!(path.status, 200, "{}", path.text());
     assert_eq!(refused.status, 422);
+    assert_eq!(
+        refused.text(),
+        format!("{HOSTILE}.txt is not an NZB file."),
+        "the answer names the file, as plain text the page shows with textContent"
+    );
     assert!(
-        !refused.text().contains("onerror"),
-        "an answer does not repeat the name: {}",
-        refused.text()
+        refused
+            .header("content-type")
+            .unwrap()
+            .starts_with("text/plain"),
+        "{:?}",
+        refused.headers
     );
     let all = slots(&stack).await;
     assert_eq!(all.len(), 2);
@@ -458,7 +490,7 @@ async fn a_file_over_100_mib_is_refused_before_it_is_read_and_one_of_100_mib_is_
     // At the cap the file is taken in, and judged by what it holds: this one is no NZB.
     let at = put(&stack, &visit, "Edge.nzb", vec![b' '; CAP]).await;
     assert_eq!(at.status, 422, "{}", at.text());
-    assert!(at.text().starts_with("Not an NZB"), "{}", at.text());
+    assert_eq!(at.text(), "Edge.nzb is not an NZB file.");
     assert_eq!(slots(&stack).await.len(), 0);
 
     let staged = stack.serve.data_dir().join("nzb/tmp");
@@ -497,6 +529,37 @@ async fn a_file_that_duplicates_a_completed_job_is_refused_when_the_settings_dis
 
     let again = put(&stack, &visit, "Second.nzb", stack.nzb.clone().into_bytes()).await;
     assert_eq!(again.status, 409, "{}", again.text());
-    assert!(again.text().contains("duplicate"), "{}", again.text());
+    assert_eq!(
+        again.text(),
+        "Second.nzb is a duplicate of a job that completed, so it was not added."
+    );
     assert_eq!(slots(&stack).await.len(), 0);
+}
+
+#[tokio::test]
+async fn a_file_takes_the_priority_the_password_and_the_name_the_page_sends_with_it() {
+    let stack = stack("upload-options", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let path = format!(
+        "{}&priority=2&password=hunter2&nzbname=Chosen.Name",
+        upload_path("whatever.nzb", None)
+    );
+    let answer = stack
+        .serve
+        .send(&send(&stack, &visit, &path, nzb("opts", None)))
+        .await;
+    assert_eq!((answer.status, answer.text()), (200, "Added".to_owned()));
+    let all = slots(&stack).await;
+    assert_eq!(all.len(), 1);
+    assert_eq!(field(&all[0], "priority"), "Force");
+    assert_eq!(field(&all[0], "password"), "hunter2");
+    assert_eq!(field(&all[0], "filename"), "Chosen.Name");
+
+    let bad = format!("{}&priority=9", upload_path("other.nzb", None));
+    let answer = stack
+        .serve
+        .send(&send(&stack, &visit, &bad, nzb("other", None)))
+        .await;
+    assert_eq!(answer.status, 400, "{}", answer.text());
+    assert_eq!(slots(&stack).await.len(), 1);
 }

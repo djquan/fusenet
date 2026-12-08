@@ -39,6 +39,16 @@ pub(super) struct Call<'a> {
 }
 
 impl<'a> Call<'a> {
+    /// A call made by a button of a page, which brings no files and has no address to note.
+    pub(super) fn inside(app: &'a AppState, snap: &'a Snapshot) -> Self {
+        Self {
+            app,
+            ip: IpAddr::V4(std::net::Ipv4Addr::UNSPECIFIED),
+            snap,
+            files: &[],
+        }
+    }
+
     pub(super) fn of(ctx: &'a Ctx) -> Self {
         Self {
             app: &ctx.app,

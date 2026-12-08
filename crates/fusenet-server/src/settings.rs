@@ -16,7 +16,7 @@
 //! engine exists (HP15), and so are servers the engine refuses: a change to them is saved, and
 //! [`Live::restart_pending`] says the process has not caught up.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -28,6 +28,7 @@ use fusenet_config::{ConfigError, ConfigFile, Secret, Settings};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
+use crate::domain::NzoId;
 use crate::domain::appsync;
 use crate::http::auth::Keys;
 use crate::http::auth::host::HostPolicy;
@@ -84,11 +85,32 @@ pub fn ensure_category(document: &mut DocumentMut, name: &str, newznab: u32) {
     categories.push(table);
 }
 
+/// A rate as a person writes it and `parse_rate` reads it back to the same bytes: in the largest
+/// unit that divides it exactly (`2MiB/s`, `5MB/s`), and plain bytes when no unit does.
+pub fn rate_text(rate: ByteRate) -> String {
+    const UNITS: [(&str, u64); 6] = [
+        ("GiB/s", 1 << 30),
+        ("GB/s", 1_000_000_000),
+        ("MiB/s", 1 << 20),
+        ("MB/s", 1_000_000),
+        ("KiB/s", 1 << 10),
+        ("KB/s", 1_000),
+    ];
+    let bytes = rate.bytes_per_second();
+    UNITS
+        .iter()
+        .find(|(_, size)| bytes.is_multiple_of(*size))
+        .map_or_else(
+            || bytes.to_string(),
+            |(unit, size)| format!("{}{unit}", bytes / size),
+        )
+}
+
 /// Sets the file's `rate_limit` to `rate`, or takes it out for no limit, which is what the speed
 /// limit of the SABnzbd API writes. The engine takes it up when the writer applies the file.
 pub fn set_rate_limit(document: &mut DocumentMut, rate: Option<ByteRate>) {
     match rate {
-        Some(rate) => document["rate_limit"] = value(rate.bytes_per_second().to_string()),
+        Some(rate) => document["rate_limit"] = value(rate_text(rate)),
         None => {
             document.remove("rate_limit");
         }
@@ -428,6 +450,8 @@ pub struct Live {
     /// A digest of the servers the engine has: what it was built with or last given.
     servers_with: Mutex<Option<[u8; 32]>>,
     restart_pending: AtomicBool,
+    /// What the last try of each grabbing job came to, in words: live, and gone with the process.
+    grab_notes: Mutex<HashMap<NzoId, String>>,
 }
 
 impl Live {
@@ -442,10 +466,35 @@ impl Live {
             engine_error: Mutex::new(None),
             servers_with: Mutex::new(None),
             restart_pending: AtomicBool::new(false),
+            grab_notes: Mutex::default(),
         };
         live.redactor.replace(secret_values(file));
         live.fill_engine(file);
         Ok(live)
+    }
+
+    /// Remembers what the last try of the grabbing job `id` came to, or forgets it for `None`.
+    pub fn note_grab(&self, id: &NzoId, note: Option<String>) {
+        let mut notes = self
+            .grab_notes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match note {
+            Some(note) => {
+                notes.insert(id.clone(), note);
+            }
+            None => {
+                notes.remove(id);
+            }
+        }
+    }
+
+    /// What the last try of each grabbing job came to.
+    pub fn grab_notes(&self) -> HashMap<NzoId, String> {
+        self.grab_notes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The settings a request should read.
@@ -649,6 +698,24 @@ mod tests {
     use fusenet_config::Settings;
 
     use super::*;
+
+    #[test]
+    fn a_rate_is_written_in_the_largest_unit_that_divides_it_and_reads_back_to_the_same_bytes() {
+        for (bytes, text) in [
+            (2_097_152, "2MiB/s"),
+            (409_600, "400KiB/s"),
+            (1_073_741_824, "1GiB/s"),
+            (5_000_000, "5MB/s"),
+            (400_000, "400KB/s"),
+            (2_000_000_000, "2GB/s"),
+            (1_234, "1234"),
+            (1, "1"),
+        ] {
+            let rate = ByteRate::new(bytes).unwrap();
+            assert_eq!(rate_text(rate), text, "{bytes}");
+            assert_eq!(fusenet_config::parse_rate(text).unwrap(), rate, "{text}");
+        }
+    }
 
     fn categories(text: &str) -> Vec<(String, String, Vec<u32>)> {
         Settings::parse(text)

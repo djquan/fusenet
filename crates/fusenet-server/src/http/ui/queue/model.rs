@@ -23,8 +23,8 @@ use std::hash::{Hash, Hasher};
 
 use crate::domain::dispatch::pause_over;
 use crate::domain::{
-    Hold, HoldKind, JobRow, NzoId, PauseReason, PauseState, Phase, Priority, QueueState as Stage,
-    Timestamp,
+    Hold, HoldKind, JobRow, LiveStage, NzoId, PauseReason, PauseState, Phase, Pp, Priority,
+    QueueState as Stage, Timestamp,
 };
 use crate::http::sab::live::{JobProgress, LiveProgress};
 use crate::http::sab::slot::{self, Listed, NO_SERVER_LABEL, Status};
@@ -44,6 +44,10 @@ pub struct Fixed {
     /// Whether the user paused this job.
     pub paused: bool,
     pub size: u64,
+    /// How far post-processing goes.
+    pub pp: Pp,
+    /// Whether this is the first job after the one that runs: the page puts a divider above it.
+    pub next: bool,
 }
 
 /// What a row shows that changes every second.
@@ -52,6 +56,9 @@ pub struct Live {
     pub done: u64,
     /// Bytes a second, 0 unless the job is downloading.
     pub speed: u64,
+    /// How far the engine's step has come, in tenths of a percent, for a job that verifies,
+    /// repairs or unpacks, when the engine knows.
+    pub stage: Option<u16>,
 }
 
 /// One job of the queue.
@@ -87,12 +94,50 @@ impl Row {
         fmt::permille(self.live.done, self.fixed.size)
     }
 
+    /// Whether the job has fetched anything or is fetching now: a job that waits has no progress
+    /// to show.
+    fn begun(&self) -> bool {
+        self.live.done > 0 || matches!(self.fixed.status, Status::Downloading | Status::Fetching)
+    }
+
+    /// Where the bar stands, in tenths of a percent. A job in the server's steps shows how far
+    /// the step has come, and nothing (a bar with no end) when the engine does not say.
+    pub fn bar(&self) -> Option<u16> {
+        if self.is_post() {
+            self.live.stage
+        } else {
+            Some(self.permille())
+        }
+    }
+
+    /// The figure beside the bar: empty for a job that has not begun and for a step with no end.
     pub fn percent(&self) -> String {
-        fmt::percent(self.permille())
+        if self.is_post() {
+            return self.live.stage.map(fmt::percent).unwrap_or_default();
+        }
+        if self.begun() {
+            fmt::percent(self.permille())
+        } else {
+            String::new()
+        }
     }
 
     pub fn done_text(&self) -> String {
-        fmt::bytes(self.live.done.min(self.fixed.size))
+        if self.begun() {
+            fmt::bytes(self.live.done.min(self.fixed.size))
+        } else {
+            String::new()
+        }
+    }
+
+    /// What the chip says. The words of the SABnzbd API stay as they are; the page is a little
+    /// clearer about two of them.
+    pub fn status_label(&self) -> &'static str {
+        match self.fixed.status {
+            Status::Running => "Running script",
+            Status::Fetching => "Fetching repair data",
+            status => status.as_str(),
+        }
     }
 
     pub fn size_text(&self) -> String {
@@ -120,6 +165,11 @@ impl Row {
             Some(secs) if self.live.speed > 0 => fmt::duration(secs),
             _ => String::new(),
         }
+    }
+
+    /// The category as a person reads it: the default is not `*`.
+    pub fn category_label(&self) -> &str {
+        fmt::category_label(&self.fixed.category)
     }
 
     pub fn priority_name(&self) -> &'static str {
@@ -174,6 +224,8 @@ pub struct Header {
     /// The free space of the download disk, to a tenth of the unit, so a disk that other
     /// programs write to does not make a message of its own every second.
     pub free: String,
+    /// The speed limit, in bytes a second.
+    pub limit: Option<u64>,
 }
 
 impl Header {
@@ -187,6 +239,13 @@ impl Header {
 
     pub fn size_left_text(&self) -> String {
         fmt::bytes(self.size_left)
+    }
+
+    /// What goes beside the speed when a limit holds it: `of 2.0 MB/s limit`.
+    pub fn limit_note(&self) -> String {
+        self.limit.map_or_else(String::new, |limit| {
+            format!("of {} limit", fmt::rate(limit))
+        })
     }
 }
 
@@ -211,6 +270,9 @@ pub struct Controls {
     pub holds: Vec<Held>,
     /// The speed limit, in bytes a second.
     pub limit: Option<u64>,
+    /// What 100 percent is for a speed limit (`bandwidth_max`), in bytes a second, when the
+    /// settings say.
+    pub line: Option<u64>,
     /// Whether the queue has any job, which the notice about a missing server needs.
     pub has_jobs: bool,
 }
@@ -218,6 +280,19 @@ pub struct Controls {
 impl Controls {
     pub fn limit_text(&self) -> String {
         self.limit.map(fmt::rate).unwrap_or_default()
+    }
+
+    /// What the speed menu's button says: the limit, or that there is none.
+    pub fn speed_label(&self) -> String {
+        self.limit.map_or_else(|| "Unlimited".to_owned(), fmt::rate)
+    }
+
+    /// A share of the line speed as the menu words it: `50% (5.0 MB/s)`.
+    pub fn share_label(&self, percent: u64) -> String {
+        match self.line {
+            Some(line) => format!("{percent}% ({})", fmt::rate(line * percent / 100)),
+            None => format!("{percent}%"),
+        }
     }
 
     pub fn left_text(&self) -> String {
@@ -247,6 +322,7 @@ impl QueueState {
                 left_secs: None,
                 size_left: 0,
                 free: fmt::bytes(0),
+                limit: None,
             },
             controls: Controls {
                 engine: false,
@@ -255,6 +331,7 @@ impl QueueState {
                 disk_paused: false,
                 holds: Vec::new(),
                 limit: None,
+                line: None,
                 has_jobs: false,
             },
             history: 0,
@@ -295,6 +372,10 @@ pub struct Inputs<'a> {
     pub free: u64,
     /// The speed limit, in bytes a second.
     pub limit: Option<u64>,
+    /// What 100 percent is for a speed limit, in bytes a second.
+    pub line: Option<u64>,
+    /// What the last try of each grabbing job came to.
+    pub grabs: &'a HashMap<NzoId, String>,
     /// How many times history had changed when the rows were read.
     pub history: u64,
 }
@@ -327,15 +408,70 @@ fn why(kind: HoldKind) -> &'static str {
     }
 }
 
-fn notes_of(row: &JobRow, status: Status, engine: bool) -> Vec<String> {
+/// How many tries a link gets: the first, and one for each wait of the policy.
+const TRIES: usize = 6;
+
+/// `in 4 min`, from the seconds left: a minute is as fine as the page says, so that a note does
+/// not change every second.
+fn wait_text(secs: i64) -> String {
+    match secs {
+        ..=0 => "now".to_owned(),
+        1..=59 => "under a minute".to_owned(),
+        secs => format!("{} min", (secs + 59) / 60),
+    }
+}
+
+/// A grabbing job's name: the file its link names or the id it asks for, and where from, in place
+/// of the link's text.
+fn grab_title(name: &str) -> String {
+    let Some((_, rest)) = name.split_once("://") else {
+        return name.to_owned();
+    };
+    let (location, tail) = rest
+        .split_once(['/', '?'])
+        .map_or((rest, ""), |(host, tail)| (host, tail));
+    let path = tail.split(['?', '#']).next().unwrap_or_default();
+    let query = tail.split_once('?').map_or("", |(_, query)| query);
+    let file = path
+        .rsplit('/')
+        .next()
+        .map(|last| last.split('.').next().unwrap_or(last))
+        .filter(|last| !last.is_empty() && !matches!(*last, "api" | "get"))
+        .or_else(|| {
+            query
+                .split('&')
+                .find_map(|pair| pair.strip_prefix("id=").filter(|id| !id.is_empty()))
+        });
+    match file {
+        Some(file) => format!("{file} from {location}"),
+        None => format!("Link to {location}"),
+    }
+}
+
+fn notes_of(
+    row: &JobRow,
+    status: Status,
+    engine: bool,
+    now: Timestamp,
+    grabs: &HashMap<NzoId, String>,
+) -> Vec<String> {
     let mut notes: Vec<String> = row
         .label
         .map(|label| label.as_str().to_owned())
         .into_iter()
         .collect();
     match &row.phase {
-        Phase::Grabbing { attempts, .. } => notes.push(if *attempts > 0 {
-            "fetching the NZB, trying again".to_owned()
+        Phase::Grabbing {
+            attempts, next_try, ..
+        } => notes.push(if *attempts > 0 {
+            let tried = format!(
+                "Tried {attempts} of {TRIES}, next in {}",
+                wait_text(next_try.secs() - now.secs())
+            );
+            match grabs.get(&row.nzo_id) {
+                Some(trouble) => format!("{trouble}. {tried}"),
+                None => tried,
+            }
         } else {
             "fetching the NZB".to_owned()
         }),
@@ -357,11 +493,36 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
     let live = progress_of(inputs.view, inputs.engine);
     let user_paused = inputs.pause.has(PauseReason::User) && !pause_over(inputs.pause, inputs.now);
     let mut rows = Vec::with_capacity(inputs.rows.len());
+    let mut active = Vec::with_capacity(inputs.rows.len());
     let mut size_left = 0u64;
     let mut holds: Vec<(HoldKind, usize)> = Vec::new();
     for job in inputs.rows {
         let status = match slot::classify(job, &live, user_paused) {
             Listed::Queue(status) | Listed::History(status) => status,
+        };
+        // The job the engine holds in place because the queue is paused is not paused itself:
+        // the page calls it queued, and says why, where the API says Paused.
+        let held_by_queue = status == Status::Paused && !job.paused && user_paused;
+        let holds_the_engine = inputs.view.job(&job.nzo_id).is_some_and(|job_live| {
+            !matches!(job_live.stage, LiveStage::Submitted | LiveStage::Waiting)
+        });
+        active.push(
+            holds_the_engine
+                || matches!(
+                    status,
+                    Status::Downloading
+                        | Status::Fetching
+                        | Status::Verifying
+                        | Status::Repairing
+                        | Status::Extracting
+                        | Status::Moving
+                        | Status::Running
+                ),
+        );
+        let status = if held_by_queue {
+            Status::Queued
+        } else {
+            status
         };
         let running = inputs.view.job(&job.nzo_id);
         let done = running.map_or(job.bytes_done, |job_live| {
@@ -392,16 +553,55 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
         rows.push(Row {
             id: job.nzo_id.clone(),
             fixed: Fixed {
-                name: job.name.clone(),
+                name: if let Phase::Grabbing { url, .. } = &job.phase {
+                    grab_title(&crate::add::name::blank_url_keys(url.expose()))
+                } else {
+                    job.name.clone()
+                },
                 category: job.category.as_str().to_owned(),
                 priority: job.priority,
                 status,
-                notes: notes_of(job, status, inputs.engine),
+                notes: {
+                    let mut notes = notes_of(job, status, inputs.engine, inputs.now, inputs.grabs);
+                    if held_by_queue {
+                        notes.push("queue paused".to_owned());
+                    }
+                    notes
+                },
                 paused: job.paused,
                 size: job.bytes_total,
+                pp: job.pp,
+                next: false,
             },
-            live: Live { done, speed },
+            live: Live {
+                done,
+                speed,
+                stage: running
+                    .and_then(|job_live| job_live.stage_fraction)
+                    .map(|fraction| (fraction.clamp(0.0, 1.0) * 1000.0).round() as u16),
+            },
         });
+    }
+    // The job that runs is on top whatever the dispatcher's order says, and the one after it is
+    // the next in line: a higher priority waits for its turn to take over, and the page says so.
+    let running = active.iter().filter(|active| **active).count();
+    if running > 0 {
+        if running < rows.len() {
+            let mut keyed: Vec<(bool, Row)> = active.into_iter().zip(rows).collect();
+            keyed.sort_by_key(|(active, _)| !*active);
+            rows = keyed.into_iter().map(|(_, row)| row).collect();
+        }
+        let top = rows[..running].iter().map(|row| row.fixed.priority).max();
+        for row in &mut rows[running..] {
+            if !row.fixed.paused && !user_paused && Some(row.fixed.priority) > top {
+                row.fixed
+                    .notes
+                    .push("higher priority than the job that runs".to_owned());
+            }
+        }
+        if let Some(next) = rows.get_mut(running) {
+            next.fixed.next = true;
+        }
     }
     let speed = inputs.view.speed;
     let minutes_left = inputs.pause.until().filter(|_| user_paused).map(|until| {
@@ -415,6 +615,7 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
             left_secs: size_left.checked_div(speed),
             size_left,
             free: fmt::bytes(inputs.free),
+            limit: inputs.limit,
         },
         controls: Controls {
             engine: inputs.engine,
@@ -429,6 +630,7 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
                 })
                 .collect(),
             limit: inputs.limit,
+            line: inputs.line,
             has_jobs: !rows.is_empty(),
         },
         rows,
@@ -651,6 +853,8 @@ mod tests {
             engine,
             free: 50 * 1024 * 1024 * 1024,
             limit: None,
+            line: None,
+            grabs: &HashMap::new(),
             history: 0,
         })
     }
@@ -694,7 +898,8 @@ mod tests {
             first.live,
             Live {
                 done: 2_500,
-                speed: 500
+                speed: 500,
+                stage: None
             }
         );
         assert_eq!((first.permille(), first.percent().as_str()), (250, "25.0%"));
@@ -702,18 +907,20 @@ mod tests {
         assert_eq!(first.speed_text(), "500 B/s");
         assert_eq!(first.look(), "run");
         let second = &queue.rows[1];
-        assert_eq!(second.live, Live { done: 0, speed: 0 });
+        assert_eq!(
+            second.live,
+            Live {
+                done: 0,
+                speed: 0,
+                stage: None
+            }
+        );
         assert_eq!(
             (second.eta_text().as_str(), second.speed_text().as_str()),
             ("", "")
         );
         assert_eq!(queue.header.speed, 500);
         assert_eq!(queue.header.size_left, 17_500, "what every job has left");
-        assert_eq!(
-            queue.header.left_secs,
-            Some(35),
-            "what every job has left, as To download counts it, at the engine's speed"
-        );
     }
 
     #[test]
@@ -733,6 +940,150 @@ mod tests {
             ),
             ("0 B/s", "-")
         );
+    }
+
+    fn at_stage(n: u32, stage: crate::domain::LiveStage, fraction: Option<f32>) -> View {
+        View {
+            speed: 0,
+            jobs: vec![JobLive {
+                nzo_id: id(n),
+                stage,
+                bytes_done: 10_000,
+                bytes_total: 10_000,
+                bytes_per_sec: 0,
+                stage_fraction: fraction,
+                segments_missing: 0,
+            }],
+            holds: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_header_says_how_long_everything_in_the_queue_takes_at_the_speed_it_has_now() {
+        let rows = [active(1, 10_000), waiting(2, 6_000), waiting(3, 4_000)];
+        let queue = state(&rows, &running(1, 2_000, 500), true);
+        assert_eq!(queue.header.size_left, 18_000);
+        assert_eq!(
+            queue.header.left_secs,
+            Some(36),
+            "18,000 left at 500 a second: the time beside To download, not the one job's 16"
+        );
+        assert_eq!(queue.header.left_text(), "0:00:36");
+        let idle = state(&rows, &View::default(), true);
+        assert_eq!(idle.header.left_secs, None, "nothing downloads: no time");
+    }
+
+    #[test]
+    fn a_job_the_paused_queue_holds_is_queued_and_says_why_while_one_paused_alone_stays_paused() {
+        let mut pause = PauseState::running();
+        pause.pause_user(None);
+        let mut alone = waiting(2, 1000);
+        alone.paused = true;
+        let rows = [active(1, 10_000), alone];
+        let view = at_stage(1, crate::domain::LiveStage::PausedInPlace, None);
+        let queue = build(&Inputs {
+            rows: &rows,
+            pause: &pause,
+            now: Timestamp::from_secs(1_000),
+            view: &view,
+            engine: true,
+            free: 1,
+            limit: None,
+            line: None,
+            grabs: &HashMap::new(),
+            history: 0,
+        });
+        let held = &queue.rows[0];
+        assert_eq!(held.fixed.status, Status::Queued);
+        assert_eq!(held.note(), "queue paused");
+        assert_eq!(
+            held.look(),
+            "wait",
+            "a neutral colour, not the amber of Paused"
+        );
+        assert!(held.can_pause(), "the button matches the chip");
+        let own = &queue.rows[1];
+        assert_eq!(own.fixed.status, Status::Paused);
+        assert_eq!(own.look(), "paused");
+        assert_eq!(own.note(), "");
+    }
+
+    #[test]
+    fn a_job_in_its_server_steps_shows_how_far_the_step_has_come_and_a_bar_with_no_end_when_it_is_not_known()
+     {
+        use crate::domain::LiveStage::{Extracting, Repairing, Running, Verifying};
+        let rows = [active(1, 10_000)];
+        for (stage, label) in [
+            (Verifying, "Verifying"),
+            (Repairing, "Repairing"),
+            (Extracting, "Extracting"),
+        ] {
+            let with = state(&rows, &at_stage(1, stage, Some(0.45)), true);
+            let row = &with.rows[0];
+            assert_eq!(row.status_label(), label);
+            assert_eq!(row.bar(), Some(450), "{label}: the step's own bar");
+            assert_eq!(row.percent(), "45.0%");
+            let without = state(&rows, &at_stage(1, stage, None), true);
+            assert_eq!(without.rows[0].bar(), None, "{label}: no fraction, no end");
+            assert_eq!(without.rows[0].percent(), "");
+        }
+        let script = state(&rows, &at_stage(1, Running, None), true);
+        assert_eq!(script.rows[0].status_label(), "Running script");
+        let fetching = state(
+            &rows,
+            &at_stage(1, crate::domain::LiveStage::Fetching, None),
+            true,
+        );
+        assert_eq!(fetching.rows[0].status_label(), "Fetching repair data");
+        assert!(
+            fetching.rows[0].bar().is_some(),
+            "fetching recovery volumes counts bytes"
+        );
+        let download = state(&rows, &running(1, 2_500, 500), true);
+        assert_eq!(download.rows[0].bar(), Some(250));
+    }
+
+    #[test]
+    fn a_job_that_has_not_started_shows_its_size_and_no_percent() {
+        let queue = state(&[waiting(1, 1000)], &View::default(), true);
+        let row = &queue.rows[0];
+        assert_eq!((row.percent().as_str(), row.done_text().as_str()), ("", ""));
+        assert_eq!(row.size_text(), "1000 B");
+        let mut begun = waiting(2, 1000);
+        begun.bytes_done = 250;
+        let queue = state(&[begun], &View::default(), true);
+        assert_eq!(queue.rows[0].percent(), "25.0%");
+    }
+
+    #[test]
+    fn the_job_that_runs_is_first_and_the_next_in_line_is_marked_and_says_when_it_outranks_it() {
+        let mut high = waiting(2, 1000);
+        high.priority = Priority::High;
+        let rows = [high, waiting(3, 1000), active(1, 10_000)];
+        let queue = state(&rows, &running(1, 100, 10), true);
+        let order: Vec<NzoId> = queue.rows.iter().map(|row| row.id.clone()).collect();
+        assert_eq!(
+            order,
+            [id(1), id(2), id(3)],
+            "the job that downloads stays on top, whatever the dispatcher's order says"
+        );
+        assert!(!queue.rows[0].fixed.next);
+        assert!(
+            queue.rows[1].fixed.next,
+            "the first job after it is the next in line"
+        );
+        assert!(!queue.rows[2].fixed.next);
+        assert_eq!(
+            queue.rows[1].note(),
+            "higher priority than the job that runs"
+        );
+        assert_eq!(queue.rows[2].note(), "");
+        let idle = state(&rows, &View::default(), true);
+        assert!(
+            idle.rows.iter().all(|row| !row.fixed.next),
+            "nothing runs: there is no next, only a queue"
+        );
+        assert_eq!(idle.rows[0].note(), "");
     }
 
     #[test]
@@ -769,6 +1120,8 @@ mod tests {
             engine: true,
             free: 1,
             limit: Some(1_048_576),
+            line: None,
+            grabs: &HashMap::new(),
             history: 0,
         });
         assert!(queue.controls.paused);
@@ -783,6 +1136,8 @@ mod tests {
             engine: true,
             free: 1,
             limit: None,
+            line: None,
+            grabs: &HashMap::new(),
             history: 0,
         });
         assert!(!ended.controls.paused, "a pause that has run out is over");
@@ -797,6 +1152,8 @@ mod tests {
             engine: true,
             free: 1,
             limit: None,
+            line: None,
+            grabs: &HashMap::new(),
             history: 0,
         });
         assert!(with_disk.controls.disk_paused);
@@ -814,6 +1171,8 @@ mod tests {
                 engine: true,
                 free,
                 limit: None,
+                line: None,
+                grabs: &HashMap::new(),
                 history: 0,
             })
         };
@@ -1108,15 +1467,15 @@ mod tests {
             delta.structure,
             Structure::Edit {
                 delete: vec![],
-                replace: vec![1],
+                replace: vec![2],
                 append: vec![],
                 place: vec![]
             }
         );
         assert_eq!(
             delta.moved,
-            [2],
-            "the running job's numbers, not the replaced row's"
+            [0],
+            "the running job's numbers, not the replaced row's: it is on top"
         );
         assert!(delta.header, "the speed moved");
     }
@@ -1132,13 +1491,13 @@ mod tests {
         assert_eq!(delta.structure, Structure::Same);
         let reordered = diff(
             &state(
-                &[waiting(1, 1000), waiting(2, 1000)],
-                &running(1, 100, 50),
+                &[active(3, 10_000), waiting(1, 1000), waiting(2, 1000)],
+                &running(3, 100, 50),
                 true,
             ),
             &state(
-                &[waiting(2, 1000), waiting(1, 1000)],
-                &running(1, 200, 50),
+                &[active(3, 10_000), waiting(2, 1000), waiting(1, 1000)],
+                &running(3, 200, 50),
                 true,
             ),
         );
@@ -1147,7 +1506,7 @@ mod tests {
         );
         assert_eq!(
             reordered.moved,
-            [1],
+            [0],
             "the row that stayed has numbers that moved; the one that was placed has none"
         );
     }

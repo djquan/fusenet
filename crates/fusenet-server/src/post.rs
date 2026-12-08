@@ -195,6 +195,7 @@ fn seconds(duration: Duration) -> String {
 pub fn stage_log(
     source: &Source,
     report: &JobReport,
+    servers: &[String],
     notes: &[String],
     renames: &[Rename],
     moving: Duration,
@@ -225,22 +226,23 @@ pub fn stage_log(
         name: "Download".into(),
         actions: download,
     });
-    let mut servers: Vec<String> = report
+    let mut served: Vec<String> = report
         .servers
         .iter()
         .map(|server| {
-            format!(
-                "server {}: {}",
-                server.server.get() + 1,
-                human_size(server.bytes_fetched)
-            )
+            let at = server.server.get();
+            let name = usize::try_from(at)
+                .ok()
+                .and_then(|at| servers.get(at))
+                .map_or_else(|| format!("server {}", at + 1), Clone::clone);
+            format!("{name}: {}", human_size(server.bytes_fetched))
         })
         .collect();
-    servers.extend(notes.iter().cloned());
-    if !servers.is_empty() {
+    served.extend(notes.iter().cloned());
+    if !served.is_empty() {
         log.push(StageEntry {
             name: "Servers".into(),
-            actions: servers,
+            actions: served,
         });
     }
     let mut repair = Vec::new();
@@ -340,6 +342,7 @@ impl Step<'_> {
         &self,
         source: &Source,
         report: &JobReport,
+        servers: &[String],
         notes: &[String],
     ) -> Result<(), PostError> {
         let started = Instant::now();
@@ -350,7 +353,7 @@ impl Step<'_> {
         self.run(input, started, |moving| {
             report_of(
                 report,
-                stage_log(source, report, notes, &renames, moving),
+                stage_log(source, report, servers, notes, &renames, moving),
                 moving,
             )
         })

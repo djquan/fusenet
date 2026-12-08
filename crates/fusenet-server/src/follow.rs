@@ -130,7 +130,8 @@ pub(crate) async fn follow(job: Follow) -> Followed {
         wake,
     } = job;
     let nzo = row.nzo_id.clone();
-    let mut counting = Counting::new(names_of(handle.servers(), &rules().servers));
+    let server_names = names_of(handle.servers(), &rules().servers);
+    let mut counting = Counting::new(server_names.clone());
     let mut flush_clock = tokio::time::interval_at(Instant::now() + stats_flush, stats_flush);
     flush_clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
     let mut events = handle.events();
@@ -195,7 +196,10 @@ pub(crate) async fn follow(job: Follow) -> Followed {
         permissions: downloads.permissions,
         scripts: downloads.scripts,
     };
-    match step.finish(&row.source, &report, &notes.lines).await {
+    match step
+        .finish(&row.source, &report, &server_names, &notes.lines)
+        .await
+    {
         Ok(()) => Followed::Completed,
         Err(PostError::RowGone) => Followed::RowGone,
         Err(error) => Followed::PostFailed(error),
