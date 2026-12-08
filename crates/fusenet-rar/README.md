@@ -15,7 +15,7 @@ What it refuses with `RarError::UnsupportedArchive`: RAR 4 encryption, the RAR 1
 | --- | --- |
 | `Archive::open(source, &OpenOptions)` | Reads the headers of volume 0 as far as its first entry. Later headers are read when the archive reaches them |
 | `Archive::entry(index)`, `Archive::list_all`, `Archive::entries` | One merged `Entry`, reading headers only as far as it needs; or every header, then the whole list |
-| `Archive::extract(index, writer)` | Streams one entry to a writer, reading the volumes it spans as it goes |
+| `Archive::extract(index, writer)` | Streams one entry to a writer, reading the volumes it spans as it goes. A solid entry that needs a larger window than the entries listed before it is `RarError::ChainOutgrown` rather than a decode of its chain again: list the archive whole first to extract such a set |
 | `VolumeSource`, `VolumeSet` | Where volumes come from. `VolumeSet` holds volumes that are all at hand and orders them by their header volume numbers |
 | `OpenOptions` | The password, and `dictionary_cap`, the largest dictionary an archive may make this crate allocate (`DEFAULT_DICTIONARY_CAP` is 1 GiB) |
 | `group_volume_names`, `volume_order` | Group file names into volume sets, and order volumes |

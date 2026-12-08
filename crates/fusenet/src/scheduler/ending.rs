@@ -155,7 +155,7 @@ impl Scheduler {
     }
 
     pub(super) async fn stop(mut self, stop: Stop) -> Result<JobReport, JobError> {
-        self.direct_stop();
+        self.direct_stop().await;
         match stop {
             Stop::Cancelled => {
                 self.close_connections(false).await;

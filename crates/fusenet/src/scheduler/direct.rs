@@ -336,8 +336,10 @@ impl Scheduler {
             .collect()
     }
 
-    /// Stops unpacking early. What the unpackers made goes with them.
-    pub(super) fn direct_stop(&mut self) {
-        self.direct = Direct::off();
+    /// Stops unpacking early. What the unpackers made goes with them. Each unpacker's thread is
+    /// joined on the blocking pool, since it ends only at its next look at the gate.
+    pub(super) async fn direct_stop(&mut self) {
+        let stopped = std::mem::replace(&mut self.direct, Direct::off());
+        let _ = tokio::task::spawn_blocking(move || drop(stopped)).await;
     }
 }

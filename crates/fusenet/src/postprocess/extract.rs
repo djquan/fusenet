@@ -177,6 +177,9 @@ fn rar_error(error: RarError, archive: &str, path: &Path, entries: &[Entry]) -> 
         RarError::NoSuchEntry { index } => {
             JobError::Internal(format!("{archive} has no entry {index}"))
         }
+        RarError::ChainOutgrown { entry } => JobError::Internal(format!(
+            "{archive} was extracted at entry {entry} before it was listed whole"
+        )),
         RarError::Io(source) => JobError::from_io(path, source),
     }
 }
