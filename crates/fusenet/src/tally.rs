@@ -6,7 +6,9 @@
 //!
 //! The `name` of `=ybegin` is no vote: posters hide a file by giving each of its articles a
 //! random name of its own, and an article's name says nothing about where its bytes go. A claim
-//! takes the name of its earliest article in the file, whatever order the articles arrive in.
+//! keeps the name its articles agree on; once one disagrees, it takes the NZB's name for the
+//! file, as SABnzbd keeps the subject's name over a yEnc name that looks obfuscated. The name
+//! changes at most once, and the same articles name a file the same in any order.
 
 use crate::ids::SegmentIndex;
 use crate::messages::FileFacts;
@@ -21,7 +23,7 @@ pub(crate) const OVERFLOW: FactsId = FactsId(u8::MAX);
 
 #[derive(Debug)]
 pub(crate) struct Claim {
-    /// The size voted for, and the name of the earliest article that voted for it.
+    /// The size voted for, and the name its voters agree on, else the NZB's.
     pub(crate) facts: FileFacts,
     pub(crate) votes: u32,
     /// The lowest segment that voted for it, to break ties the same way on every run.
@@ -31,9 +33,18 @@ pub(crate) struct Claim {
 #[derive(Debug, Default)]
 pub(crate) struct Tally {
     claims: Vec<Claim>,
+    /// The NZB's name for the file, if it is a safe path component.
+    listed: Option<String>,
 }
 
 impl Tally {
+    pub(crate) fn new(listed: Option<String>) -> Self {
+        Self {
+            claims: Vec::new(),
+            listed,
+        }
+    }
+
     /// Records a vote for the size in `facts` and says which claim it went to, or [`OVERFLOW`].
     pub(crate) fn vote(&mut self, facts: FileFacts, segment: SegmentIndex) -> FactsId {
         if let Some(position) = self
@@ -43,9 +54,9 @@ impl Tally {
         {
             let claim = &mut self.claims[position];
             claim.votes += 1;
-            if segment < claim.first {
-                claim.first = segment;
-                claim.facts.name = facts.name;
+            claim.first = claim.first.min(segment);
+            if claim.facts.name != facts.name {
+                claim.facts.name.clone_from(&self.listed);
             }
             return FactsId(position as u8);
         }
@@ -130,27 +141,117 @@ mod tests {
         assert_eq!((id, claim.facts.size, claim.votes), (a, 100, 3));
     }
 
+    fn named(name: Option<&str>) -> FileFacts {
+        FileFacts {
+            name: name.map(str::to_owned),
+            size: 1,
+        }
+    }
+
+    /// The name the claim of `names`, voted in this order, ends with, and every name it had.
+    fn names_of(
+        listed: Option<&str>,
+        names: &[Option<&str>],
+    ) -> (Option<String>, Vec<Option<String>>) {
+        let mut tally = Tally::new(listed.map(str::to_owned));
+        let mut had: Vec<Option<String>> = Vec::new();
+        for (segment, name) in names.iter().enumerate() {
+            tally.vote(named(*name), at(segment as u32));
+            let now = tally.leader().unwrap().1.facts.name.clone();
+            if had.last() != Some(&now) {
+                had.push(now);
+            }
+        }
+        (tally.leader().unwrap().1.facts.name.clone(), had)
+    }
+
     #[test]
-    fn a_claim_is_named_by_its_earliest_article_whatever_order_they_came_in() {
-        let mut tally = Tally::default();
-        tally.vote(facts("seventh", 1), at(7));
-        tally.vote(facts("second", 1), at(2));
-        tally.vote(facts("ninth", 1), at(9));
+    fn articles_that_agree_on_a_name_keep_it_whatever_the_nzb_says() {
+        let same = [Some("Real.Name.mkv"); 5];
         assert_eq!(
-            tally.leader().unwrap().1.facts.name.as_deref(),
-            Some("second")
+            names_of(Some("b082fa0b"), &same).0.as_deref(),
+            Some("Real.Name.mkv")
         );
-        tally.vote(
-            FileFacts {
-                name: None,
-                size: 1,
-            },
-            at(0),
-        );
+        assert_eq!(names_of(None, &same).0.as_deref(), Some("Real.Name.mkv"));
         assert_eq!(
-            tally.leader().unwrap().1.facts.name,
+            names_of(Some("x.bin"), &[None, None]).0,
             None,
-            "an unsafe name in the first article gets the file a generated one"
+            "articles that agree on no safe name get the file a generated one"
+        );
+    }
+
+    #[test]
+    fn articles_that_disagree_take_the_nzb_name_in_every_order() {
+        let names = [Some("a"), Some("b"), Some("a"), None, Some("c")];
+        let mut order: Vec<usize> = (0..names.len()).collect();
+        // Every rotation and its reverse: the first article differs each time.
+        for turn in 0..names.len() {
+            order.rotate_left(1);
+            for reversed in [false, true] {
+                let mut voted: Vec<Option<&str>> = order.iter().map(|&at| names[at]).collect();
+                if reversed {
+                    voted.reverse();
+                }
+                let (name, _) = names_of(Some("posted.mp4"), &voted);
+                assert_eq!(
+                    name.as_deref(),
+                    Some("posted.mp4"),
+                    "turn {turn}: {voted:?}"
+                );
+                assert_eq!(
+                    names_of(None, &voted).0,
+                    None,
+                    "no NZB name: a generated one"
+                );
+            }
+        }
+        assert_eq!(
+            names_of(Some("x.bin"), &[None, Some("a")]).0.as_deref(),
+            Some("x.bin"),
+            "an unsafe name in one article is a disagreement"
+        );
+    }
+
+    #[test]
+    fn a_claim_changes_its_name_at_most_once_so_the_journal_names_it_twice_at_most() {
+        let random: Vec<String> = (0..1000).map(|n| format!("{n:032x}")).collect();
+        let voted: Vec<Option<&str>> = random
+            .iter()
+            .map(|name| Some(name.as_str()))
+            .rev()
+            .collect();
+        let (name, had) = names_of(Some("posted.mp4"), &voted);
+        assert_eq!(name.as_deref(), Some("posted.mp4"));
+        assert_eq!(
+            had,
+            [Some(random[999].clone()), Some("posted.mp4".to_owned())]
+        );
+        let (_, had) = names_of(Some("posted.mp4"), &[Some("posted.mp4"), Some("other")]);
+        assert_eq!(
+            had,
+            [Some("posted.mp4".to_owned())],
+            "the NZB's name from the start"
+        );
+    }
+
+    #[test]
+    fn a_claim_restored_from_the_journal_folds_into_the_same_name() {
+        // A journal records a claim's name as it was: the first article's, or the NZB's once
+        // one disagreed. Voting those back gives the name the articles themselves would.
+        assert_eq!(
+            names_of(
+                Some("posted.mp4"),
+                &[Some("r7"), Some("posted.mp4"), Some("r7")]
+            )
+            .0
+            .as_deref(),
+            Some("posted.mp4")
+        );
+        assert_eq!(
+            names_of(Some("posted.mp4"), &[Some("r7"), Some("r7")])
+                .0
+                .as_deref(),
+            Some("r7")
         );
     }
 

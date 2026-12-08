@@ -47,7 +47,7 @@ use crate::messages::{
     Assignment, ConnId, Control, Failed, FinalFile, FinalizeReport, Finished, Inbound, Landed,
     Phase, WriteReport, WriterCommand,
 };
-use crate::names::{NameRegistry, generated_file_name};
+use crate::names::{NameRegistry, article_file_name, generated_file_name};
 use crate::options::PostProcess;
 use crate::plan::Plan;
 use crate::postprocess::ResultFile;
@@ -347,7 +347,19 @@ impl Scheduler {
     ) -> Self {
         let plan = &job.plan;
         let mut table = SegmentTable::new(&plan.segment_counts);
-        let mut files: Vec<FileState> = plan.files.iter().map(|_| FileState::default()).collect();
+        let mut files: Vec<FileState> = plan
+            .nzb
+            .files
+            .iter()
+            .map(|file| FileState {
+                tally: Tally::new(
+                    file.name_guess
+                        .as_deref()
+                        .and_then(|name| article_file_name(name.as_bytes())),
+                ),
+                ..FileState::default()
+            })
+            .collect();
         let mut counters = Counters {
             unresolved: plan
                 .files

@@ -22,7 +22,7 @@ use crate::segments::SegRef;
 pub(crate) type ConnId = usize;
 
 /// What an article's `=ybegin` line says about its file. Segments of one file vote on the size,
-/// and the majority decides; the earliest article's name names the file.
+/// and the majority decides; the name is theirs if they agree on it, else the NZB's.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct FileFacts {
     /// `None` when the name is not one safe path component.
