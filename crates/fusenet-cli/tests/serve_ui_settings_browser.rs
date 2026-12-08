@@ -1833,6 +1833,53 @@ async fn every_list_opens_from_above_its_rows_and_edit_stays_where_it_is_with_it
 }
 
 #[tokio::test]
+async fn a_rows_test_tests_the_saved_server_and_leaves_what_was_typed_in_its_form() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("settings-browser-row-test-saved", false, "").await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/settings/servers")).await;
+    browser.click("#server-0 .item-edit-box > summary").await;
+    browser
+        .eval("(() => { const form = document.getElementById('form-server-0'); form.querySelector('[name=host]').value = 'typed.invalid'; form.querySelector('[name=port]').value = '9'; return true; })()")
+        .await;
+    browser.click("#server-0 [data-act=test]").await;
+    let tested = browser
+        .wait_for(
+            "document.querySelector('#server-0 .item-result')?.textContent.trim()",
+            30,
+        )
+        .await;
+    assert!(
+        tested
+            .as_str()
+            .unwrap()
+            .starts_with("Connected and logged in"),
+        "the row's Test tests the saved server, not what the form holds: {tested}"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#server-0 .item-edit-box').open")
+            .await,
+        true,
+        "the form stays open"
+    );
+    assert_eq!(
+        browser
+            .eval("[document.querySelector('#form-server-0 [name=host]').value, document.querySelector('#form-server-0 [name=port]').value].join(' ')")
+            .await,
+        "typed.invalid 9",
+        "what was typed is still there"
+    );
+    browser
+        .assert_clean("a row's Test with its form open")
+        .await;
+}
+
+#[tokio::test]
 async fn a_refused_reload_says_why_in_a_notice_on_the_page_that_asked() {
     const UNSET: &str = "FUSENET_TEST_RELOAD_NEVER_SET";
     let Some(browser) = Browser::start(1280, 800, "light").await else {
