@@ -86,14 +86,14 @@ A new kernel follows the same pattern: the allow on the kernel module only, runt
 | One crate | `cargo test -p fusenet-nzb` |
 | README examples | `cargo test --doc` |
 | One file of `fusenet-server` or `fusenet-cli` | `cargo test -p fusenet-server --test server dispatch_suspend::` |
-| The crash points | `cargo test -p fusenet --features crash-points --test crash` |
+| The crash points, as CI runs them | `cargo test -p fusenet --features crash-points --test crash`, `cargo test -p fusenet-server --features crash-points --test server -- crash_points:: dispatch_crash::` and `cargo test -p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers:: dod::` |
 | CI as the runner sees it | `scripts/ci-local/run.sh [fmt\|clippy\|bench\|test\|fuzz]` |
 | The check for timed assertions in tests | `scripts/check-test-timing.sh` |
 | Rewrite `THIRD-PARTY-NOTICES` after `Cargo.lock` changes (the clippy job fails when it is stale) | `python3 -I scripts/third-party-notices.py` |
 
 The browser tests of the UI drive Chrome from Node 22 (`crates/fusenet-cli/tests/browser/drive.mjs`, no npm packages). On a machine with neither they say SKIP and pass; `FUSENET_REQUIRE_BROWSER=1` makes that a failure, and CI and `scripts/ci-local/run.sh` set it. `FUSENET_CHROME` and `FUSENET_NODE` name the programs.
 
-`scripts/ci-local/run.sh test` runs the tests on 2 CPUs (`taskset -c 0-1`, or `CI_LOCAL_CPUS`), as a private repository's runner has, with a target directory and `TMPDIR` of its own on disk, under `~/fusenet-ci-local/<hash of the checkout path>`, so two worktrees never share a build. Where the CPU supports CPUID faulting, it also hides AVX-512, GFNI and VBMI2 from the tests. It builds every test first and fails when the build is over 10 GiB (`TEST_BUILD_BUDGET_GIB`), a size a runner's free disk holds with room to spare; a target directory over it from older builds is emptied and built again once before the verdict. Each CI job prints its CPUs, memory and free disk as its first step.
+`scripts/ci-local/run.sh test` runs the tests on 2 CPUs (`taskset -c 0-1`, or `CI_LOCAL_CPUS`), the floor the tests must pass on (GitHub's runner has 4), with a target directory and `TMPDIR` of its own on disk, under `~/fusenet-ci-local/<hash of the checkout path>`, so two worktrees never share a build. Where the CPU supports CPUID faulting, it also hides AVX-512, GFNI and VBMI2 from the tests. It builds every test first and fails when the build is over 10 GiB (`TEST_BUILD_BUDGET_GIB`), a size a runner's free disk holds with room to spare; a target directory over it from older builds is emptied and built again once before the verdict. Each CI job prints its CPUs, memory and free disk as its first step.
 
 Nine tests are `#[ignore]`d because they take minutes or need extra tools. Each `ignore` reason says how to run it: `crates/fusenet-cli/tests/soak.rs`, `crates/fusenet-cli/tests/memory.rs`, `crates/fusenet-par2/src/gf.rs`, `crates/fusenet-rar/src/unpack3/tests.rs` and `crates/fusenet-rar/tests/compressed/mod.rs`, and the four of `crates/fusenet-cli/tests/serve_ui_load.rs`. The two `child_` tests of `crates/fusenet/tests/crash.rs` are `#[ignore]`d too: they are the processes the other tests of that file start, and a plain run leaves them alone. Seven more are `perf:` tests, speeds the plan promises that a loaded runner cannot keep, each beside a test of the same behaviour that runs in CI: the two of `crates/fusenet/tests/rate.rs`, HP8's poll behind idle sockets in `crates/fusenet-server/tests/accept.rs` and `crates/fusenet-cli/tests/serve_limits.rs`, a limit taking hold in `crates/fusenet-cli/tests/serve_speedlimit.rs`, the 200,000-segment NZB in `crates/fusenet-cli/tests/scale.rs` and the rate flag in `crates/fusenet-cli/tests/download.rs`. Run them on an idle machine.
 
@@ -133,7 +133,7 @@ Nine tests are `#[ignore]`d because they take minutes or need extra tools. Each 
 | --- | --- |
 | `fmt` | `cargo fmt --all --check`, and the same for `fuzz/Cargo.toml` |
 | `clippy` | `cargo clippy --workspace --all-targets -- -D warnings`, and again for `fusenet` with `--features fuzzing` and with `--features crash-points`, and for `fusenet-server` and `fusenet-cli` with `--features crash-points` |
-| `test` | `cargo test --workspace`, `cargo test -p fusenet --features crash-points --test crash`, `cargo test -p fusenet-server --features crash-points --test server -- crash_points:: dispatch_crash::`, and `cargo test -p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers::` |
+| `test` | `cargo test --workspace`, `cargo test -p fusenet --features crash-points --test crash`, `cargo test -p fusenet-server --features crash-points --test server -- crash_points:: dispatch_crash::`, and `cargo test -p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers:: dod::` |
 | `bench` | `cargo bench --workspace --no-run` |
 | `fuzz` | `cargo +nightly fuzz build` |
 

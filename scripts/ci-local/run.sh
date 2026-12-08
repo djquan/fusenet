@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Runs the jobs of .github/workflows/ci.yml on Linux the way a GitHub ubuntu-latest runner does:
-# tests on 2 CPUs, as a private repository's runner has, with a target directory of their own and
-# TMPDIR on disk, and, where the CPU can fault CPUID, with AVX-512, GFNI and VBMI2 hidden from the
-# tests as on the runner's AMD EPYC. The test build must fit in TEST_BUILD_BUDGET_GIB, which a
+# tests on 2 CPUs, the floor they must pass on (the runner has 4), with a target directory of their
+# own and TMPDIR on disk, and, where the CPU can fault CPUID, with AVX-512, GFNI and VBMI2 hidden
+# from the tests as on the runner's AMD EPYC. The test build must fit in TEST_BUILD_BUDGET_GIB, which a
 # runner's free disk holds with room to spare (the workflow's first step prints its CPUs, memory
 # and free disk): a build bigger than that fails here before it fills the runner's disk.
 #
@@ -49,7 +49,8 @@ test_runs=(
     "-p fusenet-cli --features crash-points --test cli -- serve_holds:: serve_suspend:: serve_servers:: dod::"
 )
 TEST_BUILD_BUDGET_GIB=10
-# The CPUs the test job may use: two, as on the runner (its first step prints `nproc`).
+# The CPUs the test job may use: two, the floor the tests must pass on. The runner has four (its
+# first step prints `nproc`).
 TEST_CPUS=${CI_LOCAL_CPUS:-0-1}
 
 build_tests() {
