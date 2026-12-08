@@ -68,28 +68,34 @@
   const verbOf = (trigger) => trigger?.dataset.confirmYes
     || trigger?.textContent.trim().replace(/[….]+$/, '')
     || 'Yes';
+  // The question on screen is the one that waits for an answer. A question that another replaces
+  // is answered no. The close event of an answered question can still be queued when the next one
+  // opens: the dialog is open again by then, and that event answers nothing.
+  let waiting = null;
+  const answer = (said) => {
+    const resolve = waiting;
+    waiting = null;
+    resolve?.(said);
+  };
+  dialog?.addEventListener('close', () => {
+    if (!dialog.open) answer(dialog.returnValue === 'yes');
+  });
   const ask = (question, trigger) => new Promise((resolve) => {
     if (!dialog?.showModal) {
       resolve(false);
       return;
     }
     if (dialog.open) dialog.close('no');
+    answer(dialog.returnValue === 'yes');
     document.getElementById('confirm-text').textContent = question;
     yes.textContent = verbOf(trigger);
     dialog.returnValue = '';
-    // A close event of the dialog that was answered before this one opened can still be queued:
-    // it is not this dialog's answer, and the dialog is open while this one waits.
-    const answered = () => {
-      if (dialog.open) return;
-      dialog.removeEventListener('close', answered);
-      resolve(dialog.returnValue === 'yes');
-    };
-    dialog.addEventListener('close', answered);
+    waiting = resolve;
     dialog.showModal();
   });
   dialog?.addEventListener('click', (event) => {
-    const answer = event.target.closest('button[value]');
-    if (answer) dialog.close(answer.value);
+    const button = event.target.closest('button[value]');
+    if (button) dialog.close(button.value);
     else if (event.target === dialog) dialog.close('no');
   });
 
