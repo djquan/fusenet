@@ -422,6 +422,7 @@ stateDiagram-v2
   Waiting --> Failed: duplicate policy "fail"
   Held --> Failed: Fail now
   Failed --> Waiting: retry (new nzo_id, same NZB, same target)
+  Failed --> Moving: retry of a failed script while its folder is there (same nzo_id)
   Failed --> Grabbing: retry of a failed fetch
   Completed --> [*]
   Failed --> [*]
@@ -1105,7 +1106,7 @@ Formatters, one module, each with its own unit tests: `mb2` (`"%.2f"` of MiB), `
 **Decision.**
 
 - `nzo_id` is `SABnzbd_nzo_` plus 8 random characters from `[a-z0-9]`, unique by a database constraint. Input parsing accepts `[a-z0-9_]`, the alphabet SABnzbd emits (`SABnzbd_nzo__kfizp0n`, [S-A14](reviews/build-security.md)). It survives restarts and stays the same from queue to history, and through a hold ([sabnzbd-api §1.7, H4](research/sabnzbd-api.md)).
-- Retry issues a new `nzo_id` and replaces the old row, as SABnzbd does. The arrs never call retry; LunaSea reads the new id from the reply.
+- A retry that downloads the job again issues a new `nzo_id` and replaces the old row, as SABnzbd does. A retry of a job whose script failed, while its folder is there, runs the script again and keeps the job's id ([sabnzbd-tier2.md](../../crates/fusenet-server/docs/sabnzbd-tier2.md)). The arrs never call retry; LunaSea reads the id from the reply.
 - `JobId` (SHA-256 of the decompressed NZB, `crates/fusenet/src/ids.rs:7-21`) is the `content` column. It names the stored NZB file and the work dir, detects duplicates ([HP14](#hp14-duplicate-handling)), and links an upload to the release it was grabbed as ([HP7](#hp7-grab-links-that-last-days-without-leaking-keys)).
 - Two rows with the same content never run at once: the dispatcher skips a head whose content is engine-owned. The engine would refuse it anyway (`AlreadyRunning`).
 
