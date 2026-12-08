@@ -706,7 +706,7 @@ fn slots(wait: u64, stall: u64) -> Options {
     Options {
         body: BodyLimits {
             keyless_wait: ms(wait),
-            keyless_stall: ms(stall),
+            keyless_time: ms(stall),
             ..BodyLimits::default()
         },
         ..Options::default()

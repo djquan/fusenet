@@ -5,7 +5,7 @@
 //! ```text
 //!   body ──► metered stream ──► multer / urlencoded parser
 //!               │  counts every byte, framing included; no valid key yet: 64 KiB in all
-//!               │  with no key, a read that stalls for `keyless_stall` ends
+//!               │  with no key, a read not done `keyless_time` after its slot was taken ends
 //!               │  multipart: one chunk at a time, and at most 64 KiB held that is not a
 //!               │  field's or a file's bytes (boundaries, part headers, a preamble)
 //!               ▼
@@ -25,6 +25,7 @@ use futures_util::{Stream, StreamExt};
 use thiserror::Error;
 use tokio::io::{AsyncWriteExt, BufWriter};
 use tokio::sync::{OwnedSemaphorePermit, Semaphore};
+use tokio::time::Instant;
 
 use super::key::{Credentials, Presented};
 
@@ -56,9 +57,10 @@ pub struct BodyLimits {
     pub keyless_slots: usize,
     /// How long a caller waits for a slot before it gets a 503.
     pub keyless_wait: Duration,
-    /// How long a caller with no valid key may go without sending a byte of its body. Without
-    /// it, four stalled bodies would hold every slot until their sockets closed.
-    pub keyless_stall: Duration,
+    /// How long a caller with no valid key has to send its whole body, from when it takes its
+    /// slot. Without it, four bodies stalled or sent a byte at a time would hold every slot until
+    /// their sockets closed.
+    pub keyless_time: Duration,
 }
 
 impl Default for BodyLimits {
@@ -72,7 +74,7 @@ impl Default for BodyLimits {
             file_parts: 4,
             keyless_slots: 4,
             keyless_wait: Duration::from_secs(2),
-            keyless_stall: Duration::from_secs(10),
+            keyless_time: Duration::from_secs(10),
         }
     }
 }
@@ -200,7 +202,7 @@ pub enum Refusal {
     /// four others waiting: 503.
     #[error("too many request bodies are being read")]
     Busy,
-    /// A caller with no key stopped sending: 408.
+    /// A caller with no key did not send its body in time: 408.
     #[error("the request body stalled")]
     Stalled,
     /// The body is not what its `Content-Type` says, or the connection ended in it: 400.
@@ -234,26 +236,30 @@ struct Budget {
     handed: AtomicU64,
     limit: AtomicU64,
     framing: u64,
+    deadline: Option<Instant>,
     keyless: AtomicBool,
     over: AtomicBool,
     stalled: AtomicBool,
 }
 
 impl Budget {
-    fn new(limit: u64, framing: u64, keyless: bool) -> Arc<Self> {
+    /// `deadline` is when a caller with no valid key must have sent its body; `None` for one
+    /// with a key.
+    fn new(limit: u64, framing: u64, deadline: Option<Instant>) -> Arc<Self> {
         Arc::new(Self {
             used: AtomicU64::new(0),
             handed: AtomicU64::new(0),
             limit: AtomicU64::new(limit),
             framing,
-            keyless: AtomicBool::new(keyless),
+            deadline,
+            keyless: AtomicBool::new(deadline.is_some()),
             over: AtomicBool::new(false),
             stalled: AtomicBool::new(false),
         })
     }
 
-    /// A valid key arrived: the body's ceiling in place of the cap before a key, and no stall
-    /// clock from here on.
+    /// A valid key arrived: the body's ceiling in place of the cap before a key, and no deadline
+    /// from here on.
     fn lift(&self, ceiling: u64) {
         self.limit.store(ceiling, Ordering::Relaxed);
         self.keyless.store(false, Ordering::Relaxed);
@@ -281,7 +287,7 @@ impl Budget {
 }
 
 /// The request body as a stream that counts every byte before a parser sees it, ends with an
-/// error when the budget is spent, and, while the caller has no valid key, when it stalls.
+/// error when the budget is spent, and, while the caller has no valid key, at its deadline.
 ///
 /// It yields before each chunk, so multer, which pulls a stream for as long as it is ready, takes
 /// one chunk at a time and hands its fields' bytes back out before it asks for more. The framing
@@ -289,7 +295,6 @@ impl Budget {
 fn metered(
     body: Body,
     budget: Arc<Budget>,
-    stall: Duration,
 ) -> impl Stream<Item = Result<Bytes, BodyError>> + Send + 'static {
     let state = (body.into_data_stream(), budget, false);
     futures_util::stream::unfold(state, move |(mut data, budget, failed)| async move {
@@ -301,8 +306,11 @@ fn metered(
             budget.over.store(true, Ordering::Relaxed);
             return Some((Err(BodyError::Over), (data, budget, true)));
         }
-        let next = if budget.keyless.load(Ordering::Relaxed) {
-            match tokio::time::timeout(stall, data.next()).await {
+        let deadline = budget
+            .deadline
+            .filter(|_| budget.keyless.load(Ordering::Relaxed));
+        let next = if let Some(deadline) = deadline {
+            match tokio::time::timeout_at(deadline, data.next()).await {
                 Ok(next) => next,
                 Err(_) => {
                     budget.stalled.store(true, Ordering::Relaxed);
@@ -416,6 +424,11 @@ impl ApiReader {
         }
     }
 
+    /// When a caller with no valid key, which has just taken its slot, must have sent its body.
+    fn deadline(&self, keyless: bool) -> Option<Instant> {
+        keyless.then(|| Instant::now() + self.limits.keyless_time)
+    }
+
     /// How many keyless slots requests hold right now.
     pub fn keyless_slots_taken(&self) -> usize {
         self.limits.keyless_slots - self.keyless.available_permits()
@@ -461,8 +474,8 @@ impl ApiReader {
         } else {
             cap
         };
-        let budget = Budget::new(limit, u64::MAX, keyless);
-        let mut stream = pin!(metered(body, budget.clone(), self.limits.keyless_stall));
+        let budget = Budget::new(limit, u64::MAX, self.deadline(keyless));
+        let mut stream = pin!(metered(body, budget.clone()));
         let mut bytes = Vec::new();
         while let Some(chunk) = stream.next().await {
             match chunk {
@@ -499,8 +512,8 @@ impl ApiReader {
         } else {
             ceiling
         };
-        let budget = Budget::new(limit, FORM_ENVELOPE, keyless);
-        let stream = metered(body, budget.clone(), self.limits.keyless_stall);
+        let budget = Budget::new(limit, FORM_ENVELOPE, self.deadline(keyless));
+        let stream = metered(body, budget.clone());
         let mut multipart = multer::Multipart::new(stream, boundary);
         let mut files = Vec::new();
         let mut file_bytes = 0u64;
@@ -598,8 +611,8 @@ pub async fn stage_body(
     if declared_length(headers).is_some_and(|declared| declared > cap) {
         return Err(Refusal::TooLarge);
     }
-    let budget = Budget::new(cap, u64::MAX, false);
-    let mut stream = Box::pin(metered(body, budget.clone(), Duration::MAX));
+    let budget = Budget::new(cap, u64::MAX, None);
+    let mut stream = Box::pin(metered(body, budget.clone()));
     let mut total = 0;
     stage_stream(
         dir,
@@ -636,8 +649,8 @@ pub async fn stage_form_file(
     if declared_length(headers).is_some_and(|declared| declared > limit) {
         return Err(Refusal::TooLarge);
     }
-    let budget = Budget::new(limit, FORM_ENVELOPE, false);
-    let stream = metered(body, budget.clone(), Duration::MAX);
+    let budget = Budget::new(limit, FORM_ENVELOPE, None);
+    let stream = metered(body, budget.clone());
     let mut multipart = multer::Multipart::new(stream, boundary);
     let mut total = 0;
     loop {
@@ -976,7 +989,7 @@ mod tests {
     #[tokio::test]
     async fn a_keyless_body_that_stops_sending_is_stalled_and_a_keyed_one_is_not() {
         let limits = BodyLimits {
-            keyless_stall: Duration::from_millis(100),
+            keyless_time: Duration::from_millis(100),
             ..BodyLimits::default()
         };
         let (reader, _dir) = reader(limits);
@@ -1007,7 +1020,7 @@ mod tests {
     async fn a_keyless_body_sent_a_byte_at_a_time_has_one_deadline_for_all_of_it() {
         let stall = Duration::from_millis(200);
         let (reader, _dir) = reader(BodyLimits {
-            keyless_stall: stall,
+            keyless_time: stall,
             ..BodyLimits::default()
         });
         let drip = || {
