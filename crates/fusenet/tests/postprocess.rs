@@ -656,3 +656,33 @@ async fn a_par2_set_of_more_slices_than_the_format_numbers_does_not_fail_a_post_
     let error = result.expect_err("a lost article no usable set can rebuild");
     assert!(matches!(error, JobError::Incomplete { .. }), "{error:?}");
 }
+
+/// Every recovery volume repeats the Main and File Description packets that fix the slice count,
+/// so none can make a set of more slices than the format numbers usable. The post is judged on
+/// its articles without one being fetched.
+#[tokio::test]
+async fn a_par2_set_of_more_slices_than_the_format_numbers_fetches_no_recovery_volume() {
+    let payload = noise(7, (32_768 + 1) * 4);
+    let set = support::post::Par2Set::new(4, &[("payload.bin", &payload)]);
+    let source = ArticleSource::Files {
+        files: vec![
+            ("payload.bin".to_owned(), payload.clone()),
+            ("post.par2".to_owned(), set.index()),
+            ("post.vol00+01.par2".to_owned(), set.index()),
+            ("post.vol01+02.par2".to_owned(), set.index()),
+        ],
+        part_size: 10_000,
+    };
+    let volumes: Vec<String> = ["post.vol00+01.par2", "post.vol01+02.par2"]
+        .iter()
+        .flat_map(|name| ids(&source, name))
+        .collect();
+    let rig = Rig::plain(source).await;
+    let report = rig.run(PostProcess::Unpack).await.unwrap();
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
+    assert!(report.repair.is_none());
+    assert_eq!(sha256_file(&rig.output("payload.bin")), sha256(&payload));
+    let stats = rig.server.stats();
+    let fetched = volumes.iter().filter(|id| stats.body_count(id) > 0).count();
+    assert_eq!(fetched, 0, "of {} recovery articles", volumes.len());
+}
