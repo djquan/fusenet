@@ -463,6 +463,38 @@ async fn a_poll_looks_at_a_bounded_number_of_files_and_the_rest_wait_their_turn(
 }
 
 #[tokio::test]
+async fn files_that_are_no_nzb_do_not_count_toward_the_bound_so_the_rest_are_still_seen() {
+    let rig = Rig::new("");
+    // Twice as many files that are no NZB as a poll looks at, in whatever order the folder
+    // lists them.
+    for n in 0..8 {
+        std::fs::write(rig.watch().join(format!("Bad.{n}.nzb")), b"<html>no</html>").unwrap();
+    }
+    let mut watcher = rig.watcher().looking_at(4).stepped();
+    // A file is taken at the second poll that sees it; four polls see each batch twice.
+    for _ in 0..4 {
+        assert!(watcher.poll().await);
+    }
+    assert_eq!(
+        rig.warnings().await.len(),
+        8,
+        "each file that is no NZB is read and said once, however many sit in the folder"
+    );
+
+    let good = rig.watch().join("Good.nzb");
+    std::fs::write(&good, nzb("good")).unwrap();
+    for _ in 0..2 {
+        assert!(watcher.poll().await);
+    }
+    assert_eq!(rig.jobs().await.len(), 1, "a new NZB is still seen");
+    assert!(!good.exists());
+    for _ in 0..3 {
+        assert!(watcher.poll().await);
+    }
+    assert_eq!(rig.warnings().await.len(), 8, "nothing is said twice");
+}
+
+#[tokio::test]
 async fn the_watcher_stops_when_the_store_closes() {
     let rig = Rig::new("");
     std::fs::write(rig.watch().join("TooLate.nzb"), nzb("late")).unwrap();
