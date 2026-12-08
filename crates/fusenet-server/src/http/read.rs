@@ -252,6 +252,7 @@ pub(crate) mod tests {
             complete_disk: DiskSpace { free: 1, total: 1 },
             warnings: Vec::new(),
             folders: Vec::new(),
+            server_errors: Default::default(),
         };
         let facts = Facts {
             settings: &settings,
