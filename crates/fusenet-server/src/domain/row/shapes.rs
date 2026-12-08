@@ -423,23 +423,10 @@ pub(crate) fn forbidden_by_the_table() -> Vec<Shape> {
             c.storage = None;
         }),
         shape(
-            "a failed job's storage with no kind",
-            failed(1, FailKind::Damaged),
-            |c| c.storage_kind = None,
-        ),
-        shape(
             "a failed job's storage of a kind nobody wrote",
             failed(1, FailKind::Damaged),
             |c| c.storage_kind = text("mine"),
         ),
-        shape(
-            "a storage kind with no storage",
-            failed(1, FailKind::Damaged),
-            |c| c.storage = None,
-        ),
-        shape("a storage kind on a completed job", completed(1), |c| {
-            c.storage_kind = text("published");
-        }),
         shape("a completed job with no content", completed(1), |c| {
             c.content = None;
         }),
@@ -468,6 +455,19 @@ pub(crate) fn forbidden_by_the_table() -> Vec<Shape> {
 /// Combinations the table accepts and the parser refuses.
 pub(crate) fn forbidden_by_the_parser_alone() -> Vec<Shape> {
     vec![
+        shape(
+            "a failed job's storage with no kind",
+            failed(1, FailKind::Damaged),
+            |c| c.storage_kind = None,
+        ),
+        shape(
+            "a storage kind with no storage",
+            failed(1, FailKind::Damaged),
+            |c| c.storage = None,
+        ),
+        shape("a storage kind on a completed job", completed(1), |c| {
+            c.storage_kind = text("published");
+        }),
         shape("a grabbing job with a target", grabbing(1), |c| {
             c.output_dir = text("/data");
             c.folder = text("f");
