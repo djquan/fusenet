@@ -418,3 +418,57 @@ async fn what_indexers_send_is_text_in_the_badge_the_copies_and_the_buttons() {
     );
     browser.assert_clean("hostile sources").await;
 }
+
+#[tokio::test]
+async fn the_goes_in_cells_follow_the_category_picked_for_a_grab() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("sources-browser-picker").await;
+    open_search(&browser, &fleet, &visit).await;
+    let lands = "JSON.stringify(Array.from(document.querySelectorAll('#results [data-f=lands]')).map((e) => e.textContent))";
+    let read =
+        |text: Value| -> Vec<String> { serde_json::from_str(text.as_str().unwrap()).unwrap() };
+    let before = read(browser.eval(lands).await);
+    assert_eq!(before.len(), 8);
+    assert!(before.iter().all(|cell| cell == "tv"), "{before:?}");
+
+    let pick = |value: &str| {
+        format!(
+            "(() => {{ const s = document.getElementById('grab-into'); s.value = {}; s.dispatchEvent(new Event('change', {{ bubbles: true }})); return s.value; }})()",
+            serde_json::to_string(value).unwrap()
+        )
+    };
+    browser.eval(&pick("movies")).await;
+    assert!(
+        read(browser.eval(lands).await)
+            .iter()
+            .all(|cell| cell == "movies"),
+        "every row now says where a grab would go"
+    );
+    browser.eval(&pick("*")).await;
+    assert!(
+        read(browser.eval(lands).await)
+            .iter()
+            .all(|cell| cell == "Default")
+    );
+    browser.eval(&pick("")).await;
+    assert_eq!(
+        read(browser.eval(lands).await),
+        before,
+        "Automatic puts each row's own category back"
+    );
+
+    // And the grab goes where the cells said.
+    browser.eval(&pick("movies")).await;
+    browser
+        .eval("document.querySelector('#results tr.release [data-grab]').click(); true")
+        .await;
+    browser
+        .wait_for(
+            "document.querySelector('#results tr.release [data-f=into]')?.textContent === 'in movies'",
+            30,
+        )
+        .await;
+    browser.assert_clean("the picker").await;
+}

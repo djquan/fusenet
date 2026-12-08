@@ -970,3 +970,134 @@ async fn season_and_episode_are_shown_for_tv_only_and_the_categories_follow_the_
         "the category that was asked stays offered, so that the form says what was searched"
     );
 }
+
+fn picker(html: &str) -> &str {
+    let at = html.find("id=\"grab-into\"").unwrap();
+    let rest = &html[at..];
+    &rest[..rest.find("</select>").unwrap()]
+}
+
+#[tokio::test]
+async fn the_category_a_grab_goes_in_is_picked_beside_the_count_and_automatic_is_the_first_choice()
+{
+    let (fleet, visit) = start("ui-search-picker").await;
+    let blank = page(&fleet, &visit, "").await;
+    assert!(
+        !blank.contains("id=\"grab-into\""),
+        "no results, nothing to grab, no picker"
+    );
+    let html = page(&fleet, &visit, "type=search&q=Beta").await;
+    let bar = html
+        .find("class=\"result-bar\"")
+        .expect("a bar over the table");
+    let table = html.find("<table").unwrap();
+    let picker_at = html.find("id=\"grab-into\"").unwrap();
+    assert!(
+        bar < picker_at && picker_at < table,
+        "the picker sits in the bar above the table, with the count"
+    );
+    assert!(
+        html[bar..table].contains("data-f=\"count\""),
+        "beside the result count"
+    );
+    assert!(html.contains("Grab into"), "{html}");
+    assert!(!html.contains("Put a grab in"), "{html}");
+    let options: Vec<(String, String)> = picker(&html)
+        .split("<option value=\"")
+        .skip(1)
+        .map(|option| {
+            let (value, rest) = option.split_once('"').unwrap();
+            let label = rest.split_once('>').unwrap().1.split('<').next().unwrap();
+            (value.to_owned(), label.to_owned())
+        })
+        .collect();
+    assert_eq!(
+        options.first(),
+        Some(&(String::new(), "Automatic (from the release)".to_owned())),
+        "{options:?}"
+    );
+    assert_eq!(
+        options.last(),
+        Some(&("*".to_owned(), "Default".to_owned())),
+        "{options:?}"
+    );
+    assert!(
+        options.iter().any(|(value, _)| value == "movies"),
+        "{options:?}"
+    );
+}
+
+#[tokio::test]
+async fn the_note_under_the_picker_says_what_each_connected_app_watches_and_nothing_with_no_app() {
+    let (fleet, visit) = start("ui-search-note-none").await;
+    let html = page(&fleet, &visit, "type=search&q=Beta").await;
+    assert!(
+        !html.contains("category-note"),
+        "no app is connected, so no note: {html}"
+    );
+
+    let apps = "[[app]]\nname = \"Sonarr 4K\"\nkind = \"sonarr\"\nurl = \"http://127.0.0.1:9\"\n\
+                api_key = \"app-key-0123456789abcdef0123456789\"\nfusenet_url = \"http://fusenet:7272\"\n\
+                category = \"tv\"\nsync = \"off\"\n\n\
+                [[app]]\nname = \"Radarr\"\nkind = \"radarr\"\nurl = \"http://127.0.0.1:9\"\n\
+                api_key = \"app-key-0123456789abcdef0123456789\"\nfusenet_url = \"http://fusenet:7272\"\n\
+                category = \"movies\"\nsync = \"off\"\n";
+    let fleet = Fleet::start_with(
+        "ui-search-note",
+        vec![Spec::new(3, "Beta", 1002)],
+        support::stack::Make {
+            downloads: apps.to_owned(),
+            ..support::stack::Make::default()
+        },
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let html = page(&fleet, &visit, "type=search&q=Beta").await;
+    let lines = attrs(&html, "data-app");
+    assert_eq!(lines, ["Sonarr 4K", "Radarr"], "{html}");
+    let note = html.split("class=\"category-note").nth(1).unwrap();
+    assert!(
+        note.contains("Sonarr 4K watches tv: a grab into tv shows up in Sonarr 4K."),
+        "{note}"
+    );
+    assert!(
+        note.contains("Radarr watches movies: a grab into movies shows up in Radarr."),
+        "{note}"
+    );
+}
+
+#[tokio::test]
+async fn the_chip_of_a_grabbed_release_says_where_the_job_is_and_stays_so_when_it_is_done() {
+    let (fleet, visit) = start("ui-search-chip-in").await;
+    let html = page(&fleet, &visit, "type=search&q=Beta").await;
+    let rows = results(&html);
+    let row = rows[0].clone();
+    let response = grab(&fleet, &visit, row.id, &[("category", "movies")]).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let fragment = response.text();
+    assert_eq!(field(&fragment, "into"), "in movies", "{fragment}");
+    assert!(
+        fragment.contains("class=\"chip chip--") && fragment.contains("Queued"),
+        "{fragment}"
+    );
+    let started = Instant::now();
+    loop {
+        let fragment = state(&fleet, &visit, row.id).await;
+        assert_eq!(
+            field(&fragment, "into"),
+            "in movies",
+            "every state names the category: {fragment}"
+        );
+        if field(&fragment, "mark") == "Completed" {
+            break;
+        }
+        assert!(started.elapsed() < Duration::from_secs(90));
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+    let again = page(&fleet, &visit, "type=search&q=Beta").await;
+    let rows = results(&again);
+    let done = rows.iter().find(|r| r.title == row.title).unwrap();
+    assert_eq!(done.mark.as_deref(), Some("Completed"));
+    assert!(done.html.contains("in movies"), "{}", done.html);
+}
