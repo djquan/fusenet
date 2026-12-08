@@ -221,11 +221,20 @@
 
   // The menus of a page that open with a click (Pause for, Add by link, Account) close when you
   // press anywhere else, and with Escape, which puts the focus back on what opened them.
+  const openDetails = () => document.querySelectorAll('details.menu[open], details.account[open]');
   document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') closeMenu(true);
+    if (event.key !== 'Escape') return;
+    if (menu && !menu.hidden) {
+      closeMenu(true);
+      return;
+    }
+    for (const details of openDetails()) {
+      details.open = false;
+      details.querySelector('summary')?.focus();
+    }
   });
   document.addEventListener('click', (event) => {
-    for (const details of document.querySelectorAll('details.menu[open]')) {
+    for (const details of openDetails()) {
       if (!details.contains(event.target)) details.open = false;
     }
   });

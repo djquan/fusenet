@@ -647,7 +647,10 @@ async fn hostile_titles_and_comments_are_text_and_no_link_carries_an_indexer_key
     );
     for href in attrs(&html, "href") {
         assert!(
-            href.starts_with('/') || href.starts_with("http://") || href.starts_with("https://"),
+            href == "#content"
+                || href.starts_with('/')
+                || href.starts_with("http://")
+                || href.starts_with("https://"),
             "{href}"
         );
         assert!(

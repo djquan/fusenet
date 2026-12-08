@@ -219,8 +219,30 @@ code {
   padding: 1.25rem 1.5rem 3rem;
 }
 
+.page:focus {
+  outline: none;
+}
+
 .page .fields {
   max-width: 60rem;
+}
+
+.skip {
+  position: absolute;
+  top: -4rem;
+  left: 0.5rem;
+  z-index: 20;
+  padding: 0.5rem 0.85rem;
+  border: 1px solid var(--signal);
+  border-radius: 4px;
+  background: var(--panel);
+  color: var(--ink);
+  font-weight: 600;
+  text-decoration: none;
+}
+
+.skip:focus {
+  top: 0.5rem;
 }
 
 /* Buttons and forms */
