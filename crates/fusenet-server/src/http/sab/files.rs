@@ -58,7 +58,8 @@ pub fn none() -> SabAnswer {
 
 /// The files of a job whose NZB has digest `content` and lists `files`. A file's size is the sum
 /// of its articles' sizes, as the job's is, and its age counts from the date the NZB gives it,
-/// which is none when the date is missing or ahead of `now`.
+/// which is none when the date is missing, ahead of `now`, or so far behind that the age is no
+/// number.
 pub fn answer(content: &JobId, files: &[NzbFile], now: Timestamp) -> SabAnswer {
     answer_of(
         files
@@ -71,7 +72,9 @@ pub fn answer(content: &JobId, files: &[NzbFile], now: Timestamp) -> SabAnswer {
                     .fold(0u64, |sum, segment| sum.saturating_add(segment.bytes));
                 let seconds = file
                     .date
-                    .map_or(0, |date| u64::try_from(now.secs() - date).unwrap_or(0));
+                    .and_then(|date| now.secs().checked_sub(date))
+                    .and_then(|age| u64::try_from(age).ok())
+                    .unwrap_or(0);
                 Entry {
                     filename: file
                         .name_guess
