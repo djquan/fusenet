@@ -3,9 +3,14 @@ use std::fmt;
 /// Longest entry name accepted, in bytes.
 pub(crate) const MAX_NAME_BYTES: usize = 8192;
 
+/// Most components an entry name may have. Far deeper than any archive a person makes, and
+/// shallow enough that a caller that keeps an entry's directories, or makes them, does bounded
+/// work for each.
+const MAX_DEPTH: usize = 256;
+
 /// A validated archive entry path: relative, `/`-separated, with no `.` or `..` components, no
-/// empty components, no NUL, and no drive prefix. Joining it onto an output directory cannot
-/// leave that directory.
+/// empty components, no NUL, no drive prefix, and at most 256 components. Joining it onto an
+/// output directory cannot leave that directory.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct EntryPath(String);
 
@@ -20,7 +25,7 @@ impl EntryPath {
         }
         let normalized = name.replace('\\', "/");
         let trimmed = normalized.strip_suffix('/').unwrap_or(&normalized);
-        if trimmed.is_empty() {
+        if trimmed.is_empty() || trimmed.split('/').nth(MAX_DEPTH).is_some() {
             return None;
         }
         let mut components = trimmed.split('/');

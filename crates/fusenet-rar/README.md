@@ -48,7 +48,7 @@ Entry `i` is written to `/tmp/rar-out.i`. Their SHA-256 sums match `fixtures/e2e
 - Headers are bounded and checked before their sizes are trusted, so memory use follows the input, not the claims in it.
 - The decompressor allocates its window as the data needs it, up to the declared dictionary and never past `OpenOptions::dictionary_cap`.
 - Output is bounded only by the entry's declared size, which an archive can set as high as it likes. To limit a decompression bomb, pass a writer that stops accepting bytes.
-- Entry names become `EntryPath`s: relative, with no `.` or `..` component, no NUL and no drive prefix, so joining one onto an output directory cannot leave it. An unsafe name is `RarError::PathTraversal`.
+- Entry names become `EntryPath`s: relative, with no `.` or `..` component, no NUL and no drive prefix, so joining one onto an output directory cannot leave it, and at most 256 components deep, so an entry cannot make a caller create thousands of nested directories. An unsafe name is `RarError::PathTraversal`.
 - The reader is synchronous. A source that waits for a volume makes the calling thread wait.
 
 ## License
