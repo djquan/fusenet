@@ -822,29 +822,45 @@ async fn edit_opens_from_the_row_and_the_delete_inside_it_asks_by_name_and_says_
         )
         .await;
     let edit = "#indexer-4 [data-act=edit]";
-    let form = "document.querySelector('#indexer-4 .indexer-edit-box')";
+    let form = "document.querySelector('#indexer-4 .indexer-edit')";
+    let place = format!(
+        "JSON.stringify((() => {{ const r = document.querySelector('{edit}').getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top)]; }})())"
+    );
+    let word = format!(
+        "Array.from(document.querySelectorAll('{edit} .edit-word, {edit} .close-word')).filter((e) => getComputedStyle(e).visibility === 'visible').map((e) => e.textContent).join()"
+    );
     assert_eq!(
         browser.eval(&format!("{form}.checkVisibility()")).await,
         false
     );
+    assert_eq!(browser.eval(&word).await, "Edit");
+    let before = browser.eval(&place).await;
     browser.click(edit).await;
     assert_eq!(
         browser.eval(&format!("{form}.checkVisibility()")).await,
         true
     );
+    assert_eq!(browser.eval(&word).await, "Close");
     assert_eq!(
-        browser
-            .eval(&format!("document.querySelector('{edit}').textContent"))
-            .await,
-        "Close"
+        browser.eval(&place).await,
+        before,
+        "Edit keeps its place when it opens"
     );
     assert_eq!(
         browser
             .eval(&format!(
-                "document.querySelector('{edit}').getAttribute('aria-expanded')"
+                "{form}.getBoundingClientRect().top >= document.querySelector('{edit}').getBoundingClientRect().bottom \
+                 && {form}.getBoundingClientRect().width > document.querySelector('#indexer-4').getBoundingClientRect().width * 0.9"
             ))
             .await,
-        "true"
+        true,
+        "the form is under the row, as wide as it"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#indexer-4 details.indexer-edit-box').open")
+            .await,
+        true
     );
     // The row refreshes by itself, but not under a form that is open.
     browser
@@ -947,7 +963,7 @@ async fn a_refused_edit_marks_its_field_and_a_failed_add_offers_add_anyway_in_a_
         .await;
     assert_eq!(
         browser
-            .eval("document.querySelector('#indexer-1 .indexer-edit-box').checkVisibility()")
+            .eval("document.querySelector('#indexer-1 .indexer-edit').checkVisibility()")
             .await,
         true,
         "the form is open with the message under the field"

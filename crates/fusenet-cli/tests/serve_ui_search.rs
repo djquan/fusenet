@@ -1842,3 +1842,24 @@ async fn rows_whose_only_source_has_used_its_grab_limit_offer_no_grab_and_say_so
         "a wait of a day is not counted in minutes"
     );
 }
+
+#[tokio::test]
+async fn each_details_link_is_named_for_its_release() {
+    let (fleet, visit) = start("ui-search-details-names").await;
+    let html = page(&fleet, &visit, "type=search&q=Beta").await;
+    for row in results(&html) {
+        let link = row
+            .html
+            .split("<a class=\"result-info\"")
+            .nth(1)
+            .unwrap_or_else(|| panic!("no Details link: {}", row.html))
+            .split('>')
+            .next()
+            .unwrap()
+            .to_owned();
+        assert!(
+            link.contains(&format!("aria-label=\"Details of {}\"", row.title)),
+            "a screen reader tells one Details from another: {link}"
+        );
+    }
+}

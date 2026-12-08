@@ -227,7 +227,7 @@ async fn the_forms_that_add_an_indexer_are_behind_one_button_and_each_indexers_f
         "the button is the first thing in the box"
     );
     assert!(
-        after.contains(">Add an indexer</summary>"),
+        after.contains(">Add indexer</summary>"),
         "the button says what it adds"
     );
     assert!(
@@ -236,16 +236,21 @@ async fn the_forms_that_add_an_indexer_are_behind_one_button_and_each_indexers_f
     );
     assert!(!html.contains("<h2>Add an indexer</h2>"));
     for row in indexers(&html) {
-        let edit = row.html.split("class=\"indexer-edit-box\"").nth(1).unwrap();
+        let edit = row
+            .html
+            .split("<details class=\"item-edit-box indexer-edit-box\"")
+            .nth(1)
+            .unwrap();
         let tag = edit.split('>').next().unwrap();
         assert!(
-            tag.split_whitespace().any(|word| word == "hidden"),
+            !tag.split_whitespace().any(|word| word == "open"),
             "indexer {}'s form is closed: {tag}",
             row.id
         );
+        let summary = edit.split("</summary>").next().unwrap();
         assert!(
-            row.html.contains("data-act=\"edit\"") && row.html.contains("aria-expanded=\"false\""),
-            "and has its Edit button"
+            summary.contains("<summary") && summary.contains("data-act=\"edit\""),
+            "and Edit opens it: {summary}"
         );
     }
 }
@@ -1419,10 +1424,13 @@ async fn the_indexers_page_is_for_a_session_only() {
     );
 }
 
-fn actions_of(row: &IndexerRow) -> &str {
+/// The row's group of actions, without the form behind its Edit.
+fn actions_of(row: &IndexerRow) -> String {
     let from = row.html.find("class=\"indexer-actions\"").unwrap();
     let rest = &row.html[from..];
-    &rest[..rest.find("</div>").unwrap()]
+    let (head, tail) = rest.split_once("<form").unwrap();
+    let after = tail.split_once("</form>").unwrap().1;
+    format!("{head}{}", &after[..after.find("</div>").unwrap()])
 }
 
 #[tokio::test]
@@ -1435,7 +1443,7 @@ async fn a_toolbar_over_the_list_adds_and_tests_all_and_a_row_leads_with_edit_an
     assert!(bar < list, "the toolbar is above the list");
     let toolbar = &html[bar..list];
     assert!(toolbar.contains("id=\"indexer-new\""), "{toolbar}");
-    assert!(toolbar.contains("Add an indexer"), "{toolbar}");
+    assert!(toolbar.contains(">Add indexer</summary>"), "{toolbar}");
     assert!(
         toolbar.contains("hx-post=\"/settings/indexers/test-all\"")
             && toolbar.contains("data-busy=\"Testing…\"")
@@ -1445,8 +1453,8 @@ async fn a_toolbar_over_the_list_adds_and_tests_all_and_a_row_leads_with_edit_an
     let alpha = row(&html, 1);
     let actions = actions_of(&alpha);
     let order: Vec<usize> = [
-        "data-act=\"edit\"",
         "data-act=\"test\"",
+        "data-act=\"edit\"",
         "data-act=\"disable\"",
     ]
     .iter()
@@ -1458,7 +1466,7 @@ async fn a_toolbar_over_the_list_adds_and_tests_all_and_a_row_leads_with_edit_an
     .collect();
     assert!(
         order.windows(2).all(|pair| pair[0] < pair[1]),
-        "Edit comes first: {actions}"
+        "Test, Edit, Turn off, as on every list of Settings: {actions}"
     );
     assert!(
         !actions.contains("delete"),
@@ -1474,11 +1482,17 @@ async fn a_toolbar_over_the_list_adds_and_tests_all_and_a_row_leads_with_edit_an
             .html
             .contains("data-f=\"priority\">Priority 25<")
     );
-    let edit = alpha
-        .html
-        .split("class=\"indexer-edit-box\"")
-        .nth(1)
-        .unwrap();
+    let edit = alpha.html.split("indexer-edit-box\"").nth(1).unwrap();
+    assert!(
+        !edit.contains("data-act=\"cancel\"") && !edit.contains(">Cancel<"),
+        "Close and Escape cancel: {edit}"
+    );
+    let form_end = edit.find("</form>").unwrap();
+    let last_button = edit[..form_end].rfind("<button").unwrap();
+    assert!(
+        edit[last_button..form_end].contains("data-act=\"delete\""),
+        "Delete is the form's last button: {edit}"
+    );
     assert!(
         edit.contains("data-act=\"delete\"")
             && edit.contains("hx-confirm=\"Delete Fake 1? Sonarr, Radarr and Lidarr stop searching it through fusenet.\""),
@@ -2255,5 +2269,39 @@ async fn every_form_names_the_limit_window_one_way_and_holds_no_placeholder() {
     assert!(
         has_line(&table_of(&config(&fleet), 2), "priority = 25"),
         "an empty priority is 25"
+    );
+}
+
+#[tokio::test]
+async fn a_save_refused_for_the_key_empties_the_key_field_and_leaves_the_row_as_saved() {
+    let (fleet, visit) = two("ui-indexers-refused-key-field").await;
+    let elsewhere = fleet.indexer(2).url();
+    let mut form = edit_form(&elsewhere, MASK);
+    form[0] = ("name", "Alpha Moved");
+    let refused = act(&fleet, &visit, "/settings/indexers/1/save", &form).await;
+    assert_eq!(refused.status, 422, "{}", refused.text());
+    let shown = row(&refused.text(), 1);
+    let key = opening_tag(&shown.html, "key-1");
+    assert!(key.contains("value=\"\""), "the mask is no key here: {key}");
+    assert!(key.contains("autofocus"), "{key}");
+    assert!(
+        key.contains("aria-invalid=\"true\""),
+        "the sentence is on it: {key}"
+    );
+    assert_eq!(shown.name, "Fake 1", "the heading is what is saved");
+    assert_eq!(shown.url, fleet.indexer(1).url());
+    let name = opening_tag(&shown.html, "name-1");
+    assert!(
+        name.contains("value=\"Alpha Moved\""),
+        "the form keeps what was typed: {name}"
+    );
+    let url = opening_tag(&shown.html, "url-1");
+    assert!(url.contains(&format!("value=\"{elsewhere}\"")), "{url}");
+    assert!(
+        shown
+            .html
+            .contains("<details class=\"item-edit-box indexer-edit-box\" id=\"edit-1\" open>"),
+        "the form stays open: {}",
+        shown.html
     );
 }
