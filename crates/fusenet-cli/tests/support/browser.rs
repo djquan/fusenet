@@ -218,7 +218,7 @@ impl Browser {
     async fn answer(&self, value: &str) {
         self.question().await;
         self.click(&format!("#confirm button[value={value}]")).await;
-        self.wait_for("document.getElementById('confirm').open === false", 10)
+        self.wait_for("document.getElementById('confirm')?.open !== true", 10)
             .await;
     }
 

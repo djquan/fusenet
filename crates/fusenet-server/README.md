@@ -497,7 +497,7 @@ flowchart LR
 | `http/ui/chrome.rs` | `Chrome`: what every template reads of the site around its page (links' prefix, the file names, the navigation with the current entry marked, the token) |
 | `http/ui/notice.rs`, `http/ui/fmt.rs` | [The kit](#the-kit-what-a-page-applies): `with_notice` and `Kind` for a notice from a handler, and `category_label` and `path_breaks` with the formatting of sizes and times |
 | `http/ui/csrf.rs`, `http/ctx.rs` | The token, and `Ctx::guarded_post`, the one gate of a state change |
-| `http/ui/pages.rs`, `mod.rs` | Which page a path is (`pages::of`), `Visit` (what a page needs of its request, owned, so that it can wait), and the stubs |
+| `http/ui/pages.rs`, `mod.rs` | Which page a path is (`pages::of`; `/settings` and `/system` are redirects to their first page), `Visit` (what a page needs of its request, owned, so that it can wait), and the stubs. A trailing slash is taken off with a 308, and an address that is no page is the styled Not found in the frame for a signed-in browser (a GET that accepts HTML; the router sends it to the UI), and the router's plain 404 for anything else |
 | `http/ui/search/`, `http/ui/indexers/` | The Search and Indexers pages: [below](#the-search-and-indexers-pages) |
 | `http/ui/settings/`, `http/ui/system.rs` | [Settings and System](#settings-and-system): the forms of News servers, Categories, Downloads and Security, and the System page |
 | `http/ui/queue/` | The Queue page: `model.rs` (the state, `build`, `diff`, pure), `view.rs` (askama), `mod.rs` (the page and the buttons) |

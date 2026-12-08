@@ -93,12 +93,34 @@ pub async fn handle(ctx: Ctx) -> Response<Body> {
     }
     let entry = ctx.entry().await;
     if !entry.is_somebody() {
+        if !pages::is_in_a_section(ctx.request.path()) {
+            return reply::text(StatusCode::NOT_FOUND, "not found");
+        }
         return signed_out(&ctx);
     }
     if ctx.is_post() {
         return post(ctx, entry).await;
     }
+    if let Some(moved) = without_slash(&ctx) {
+        return moved;
+    }
     page(ctx, entry).await
+}
+
+/// `/history/` is `/history`: a 308 to the address without its slash, with its query, when that
+/// address is somewhere. An address that is nowhere is left to the Not found page.
+fn without_slash(ctx: &Ctx) -> Option<Response<Body>> {
+    let bare = ctx.request.path().strip_suffix('/')?;
+    if bare.is_empty() || !pages::is_a_place(bare) {
+        return None;
+    }
+    let query = ctx
+        .request
+        .head
+        .uri
+        .query()
+        .map_or_else(String::new, |query| format!("?{query}"));
+    Some(reply::permanent(&ctx.at(&format!("{bare}{query}"))))
 }
 
 /// Where a visitor with no way in goes. A page of htmx is sent there by a header, because the
@@ -210,6 +232,7 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
                 },
             )
         }
+        Page::Redirect(to) => reply::redirect(&ctx.at(to)),
         Page::NotFound => {
             let chrome = Chrome::app(&ctx, &entry, None);
             show(StatusCode::NOT_FOUND, &NotFoundPage { chrome: &chrome })
