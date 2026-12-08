@@ -1008,11 +1008,16 @@ async fn on_a_phone_a_target_is_big_enough_for_a_thumb() {
     };
 
     browser.goto(&format!("{url}/history")).await;
-    for checkbox in ["#history-failed", "#history-archived"] {
-        let got = browser.eval(&size(checkbox)).await;
-        let [w, h]: [f64; 2] = serde_json::from_value(got).unwrap();
-        assert!(w >= 20.0 && h >= 20.0, "{checkbox} is {w} by {h}");
-    }
+    let got = browser.eval(&size("#history-failed")).await;
+    let [w, h]: [f64; 2] = serde_json::from_value(got).unwrap();
+    assert!(w >= 20.0 && h >= 20.0, "Failed only is {w} by {h}");
+    let tabs = browser
+        .eval("Math.min(...Array.from(document.querySelectorAll('.tabs-lite a')).map((a) => a.getBoundingClientRect().height))")
+        .await;
+    assert!(
+        tabs.as_f64().unwrap() >= 44.0,
+        "History and Archive are tabs {tabs} px tall"
+    );
     browser.goto(&format!("{url}/queue")).await;
     for (what, selector) in [
         ("Add NZB", "#add-pick"),
