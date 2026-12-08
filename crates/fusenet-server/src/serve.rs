@@ -25,6 +25,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio::sync::oneshot;
 use tracing::Level;
 
+use crate::add::choice::output_dir;
 use crate::admin;
 use crate::app::{AppState, Startup};
 use crate::apps::AppSync;
@@ -424,8 +425,7 @@ async fn start_dispatcher(store: &Store, live: &Arc<Live>) -> Result<Dispatcher,
                     .settings
                     .categories
                     .iter()
-                    .filter(|category| category.dir.is_absolute())
-                    .map(|category| category.dir.clone())
+                    .map(|category| output_dir(&snapshot.dirs.complete, Some(category)))
                     .collect(),
                 permissions: snapshot.settings.downloads.permissions,
                 download_free: snapshot

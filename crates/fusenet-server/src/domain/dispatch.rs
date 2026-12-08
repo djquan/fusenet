@@ -594,7 +594,8 @@ pub enum Gone {
 /// work directory not the removed job's alone.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct Shared {
-    /// Another row, in any stage and archived or not, has the same output directory and folder.
+    /// Another row, in any stage and archived or not, has the same output directory and folder,
+    /// or an output directory inside that folder.
     pub target: bool,
     /// Another job that is not finished has the same NZB.
     pub content: bool,
@@ -627,7 +628,8 @@ pub fn inside(root: &Path, path: &Path) -> bool {
 /// What to remove from the disk for a job that was removed from its list (HP4's `del_files` row
 /// and HP1's rows for deleting a live job). A published folder, a completed job's or the one a
 /// failed job's server step filled, goes only with [`Files::Delete`], when it is inside one of
-/// `roots` (`complete_dir` and the full path of each category) and no other row names it. A
+/// `roots` (`complete_dir` and the folder of each category), is not one of them nor holds one,
+/// and no other row names it or publishes inside it. A
 /// failed job's work directory is the engine's to discard, never a folder removed by path, and
 /// is kept while another job that is not finished has its NZB. A job the engine finished while
 /// it was removed is acknowledged whatever `files` says, so the engine's record does not outlive
@@ -662,7 +664,10 @@ pub fn cleanup(row: &JobRow, gone: Gone, shared: Shared, files: Files, roots: &[
         }
         (Gone::History, _) => None,
     };
-    out.folder =
-        folder.filter(|folder| roots.iter().any(|root| inside(root, folder)) && !shared.target);
+    out.folder = folder.filter(|folder| {
+        roots.iter().any(|root| inside(root, folder))
+            && !roots.iter().any(|root| root.starts_with(folder))
+            && !shared.target
+    });
     out
 }

@@ -521,7 +521,7 @@ pub(super) fn position_range(conn: &Connection) -> Result<(i64, i64), StoreError
 }
 
 /// Whether a job other than `row` has its target, with the folder compared without regard to
-/// case, as the engine's name registry does.
+/// case, as the engine's name registry does, or publishes inside its folder.
 pub(super) fn target_shared(conn: &Connection, row: &JobRow) -> Result<bool, StoreError> {
     let Some(nzb) = row.nzb() else {
         return Ok(false);
@@ -529,13 +529,23 @@ pub(super) fn target_shared(conn: &Connection, row: &JobRow) -> Result<bool, Sto
     let Some(output_dir) = nzb.target.output_dir.to_str() else {
         return Ok(false);
     };
+    let path = nzb.target.output_dir.join(&nzb.target.folder);
+    let Some(folder) = path.to_str() else {
+        return Ok(false);
+    };
     Ok(conn
         .prepare(
-            "SELECT EXISTS (SELECT 1 FROM job WHERE nzo_id != ?1 AND output_dir = ?2 \
-             AND folder = ?3 COLLATE NOCASE)",
+            "SELECT EXISTS (SELECT 1 FROM job WHERE nzo_id != ?1 AND (\
+             (output_dir = ?2 AND folder = ?3 COLLATE NOCASE) \
+             OR output_dir = ?4 OR substr(output_dir, 1, length(?4) + 1) = ?4 || '/'))",
         )?
         .query_row(
-            (row.nzo_id.as_str(), output_dir, nzb.target.folder.as_str()),
+            (
+                row.nzo_id.as_str(),
+                output_dir,
+                nzb.target.folder.as_str(),
+                folder,
+            ),
             |found| found.get(0),
         )?)
 }

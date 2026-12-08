@@ -35,7 +35,8 @@ pub struct Removed {
     /// The row before it was removed.
     pub row: JobRow,
     /// Whether another row, in any stage and archived or not, has the same output directory and
-    /// folder (the folder compared without regard to case). The folder is not safe to remove then.
+    /// folder (the folder compared without regard to case), or an output directory inside that
+    /// folder. The folder is not safe to remove then.
     pub target_shared: bool,
     /// Whether another job that is not finished has the same NZB. A failed job's work directory is
     /// not safe to discard then.

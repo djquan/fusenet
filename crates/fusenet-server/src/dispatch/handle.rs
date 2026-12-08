@@ -22,9 +22,10 @@ pub struct DownloadRules {
     /// `[downloads] complete_dir`: a folder is deleted only from inside it or from inside one of
     /// `category_dirs`.
     pub complete_dir: PathBuf,
-    /// The `dir` of each `[[category]]` that is a full path, which only a session or the file
-    /// can say. A job added to such a category is published there, so its folder is the
-    /// server's to delete as one in `complete_dir` is.
+    /// The folder of each `[[category]]`, below `complete_dir` or a full path, which only a
+    /// session or the file can say. A job added to a category is published there, so its folder
+    /// is the server's to delete as one in `complete_dir` is; the category's folder itself, and
+    /// any that holds it, never is.
     pub category_dirs: Vec<PathBuf>,
     /// `[downloads] permissions`, for the folder of a finished job and everything in it.
     pub permissions: Option<FileMode>,
