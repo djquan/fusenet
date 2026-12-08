@@ -316,18 +316,34 @@ const PP_LEVELS: [(&str, &str); 5] = [
     ("3", "3 Download, repair, unpack and delete the archives"),
 ];
 
-fn priorities() -> Vec<(&'static str, &'static str)> {
-    vec![
-        ("default", "Whatever the job has"),
-        ("low", "Low"),
-        ("normal", "Normal"),
-        ("high", "High"),
-        ("force", "Force"),
-    ]
+/// What an empty level means on the default category: the downloads setting, named with its level.
+fn default_pp_label(default_pp: Pp) -> String {
+    let number = default_pp.number().to_string();
+    let level = PP_LEVELS
+        .iter()
+        .find(|(value, _)| *value == number)
+        .map_or("", |(_, label)| *label);
+    format!("Same as Settings, Downloads ({level})")
+}
+
+/// The choices of a priority. A job's own priority always wins; this one is for a job that asks
+/// none. A named category then falls back to the default category, and that one to Normal.
+fn priorities(is_default: bool) -> Vec<(&'static str, &'static str)> {
+    let first = if is_default {
+        ("default", "Normal")
+    } else {
+        ("default", "Same as the default category")
+    };
+    let mut choices = vec![first, ("low", "Low")];
+    if !is_default {
+        choices.push(("normal", "Normal"));
+    }
+    choices.extend([("high", "High"), ("force", "Force")]);
+    choices
 }
 
 fn card(
-    base: &str,
+    visit: &Visit,
     target: Target,
     was: &str,
     values: &Values,
@@ -335,6 +351,9 @@ fn card(
     fixed: bool,
     lands_in: String,
 ) -> Card {
+    let base = &visit.base;
+    let default_pp = visit.snap.settings.downloads.default_pp;
+    let is_default = fixed || was == DEFAULT;
     let (prefix, anchor, path) = match target {
         Target::Index(i) => (format!("c{i}"), format!("category-{i}"), i.to_string()),
         Target::New if fixed => ("cdef".into(), "category-default".into(), "new".into()),
@@ -350,26 +369,35 @@ fn card(
     }
     fields.push(
         Field::text(&prefix, "dir", "Folder", &values.dir)
-            .placeholder(if fixed || was == DEFAULT {
-                ""
+            .placeholder(if is_default { "" } else { "the name" })
+            .hint(if is_default {
+                "Below the finished folder, or a full path like /media/books that fusenet can write to. Empty is the finished folder itself."
             } else {
-                "the name"
-            })
-            .hint("Below the finished folder, or a full path like /media/books that fusenet can write to. Empty is the category's name."),
+                "Below the finished folder, or a full path like /media/books that fusenet can write to. Empty is the category's name."
+            }),
     );
+    let own_label = default_pp_label(default_pp);
+    let mut levels = PP_LEVELS;
+    if is_default {
+        levels[0].1 = &own_label;
+    }
     fields.push(Field::select(
         &prefix,
         "pp",
         "After downloading",
         &values.pp,
-        &PP_LEVELS,
+        &levels,
     ));
+    let priority = match values.priority.as_str() {
+        "normal" if is_default => "default",
+        other => other,
+    };
     fields.push(Field::select(
         &prefix,
         "priority",
         "Priority",
-        &values.priority,
-        &priorities(),
+        priority,
+        &priorities(is_default),
     ));
     fields.push(
         Field::text(&prefix, "newznab", "Newznab categories", &values.newznab)
@@ -423,7 +451,6 @@ async fn view(
 ) -> Response<Body> {
     let frame = Frame::of(visit, "categories").await;
     let categories = &visit.snap.settings.categories;
-    let base = &visit.base;
     let mut cards = Vec::new();
     let default_at = categories.iter().position(|c| c.name == DEFAULT);
     if default_at.is_none() {
@@ -437,7 +464,7 @@ async fn view(
         let (values, errors) = on_this.map_or((&own, &NO_ERRORS), |e| (&e.values, &e.errors));
         let lands_in = output_dir(&visit.snap.dirs.complete, None);
         cards.push(card(
-            base,
+            visit,
             Target::New,
             DEFAULT,
             values,
@@ -451,7 +478,7 @@ async fn view(
         let on_this = edited.as_ref().filter(|e| e.target == Target::Index(index));
         let (values, errors) = on_this.map_or((&own, &NO_ERRORS), |e| (&e.values, &e.errors));
         cards.push(card(
-            base,
+            visit,
             Target::Index(index),
             &category.name,
             values,
@@ -472,7 +499,7 @@ async fn view(
         .as_ref()
         .filter(|e| e.target == Target::New && e.values.name != DEFAULT);
     let (values, errors) = new_edit.map_or((&blank, &NO_ERRORS), |e| (&e.values, &e.errors));
-    let new = card(base, Target::New, "", values, errors, false, String::new());
+    let new = card(visit, Target::New, "", values, errors, false, String::new());
     reply::html(
         status,
         render(&Page {

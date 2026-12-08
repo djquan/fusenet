@@ -1051,7 +1051,7 @@ textarea:focus-visible {
   gap: 0.5rem;
 }
 
-.results {
+.upload-answers {
   display: grid;
   gap: 0.25rem;
   max-width: 44rem;
@@ -1060,24 +1060,24 @@ textarea:focus-visible {
   list-style: none;
 }
 
-.results:empty,
+.upload-answers:empty,
 #add-result:empty {
   display: none;
 }
 
-.result {
+.upload-answer {
   padding: 0.3rem 0.75rem;
   border-left: 3px solid var(--signal);
   background: color-mix(in srgb, var(--signal) 8%, transparent);
   overflow-wrap: anywhere;
 }
 
-.result--bad {
+.upload-answer--bad {
   border-left-color: var(--red);
   background: color-mix(in srgb, var(--red) 8%, transparent);
 }
 
-.result[aria-busy] {
+.upload-answer[aria-busy] {
   border-left-color: var(--rule);
   background: transparent;
   color: var(--ink-soft);

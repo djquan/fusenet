@@ -104,14 +104,14 @@
   const upload = document.getElementById('upload');
   if (upload) {
     const picker = document.getElementById('add-file');
-    const results = document.getElementById('upload-results');
+    const results = document.getElementById('upload-answers');
     const hint = document.getElementById('drop-hint');
     const category = document.getElementById('add-cat');
     const size = (bytes) => (bytes >= 1048576 ? `${Math.round(bytes / 1048576)} MiB` : `${Math.round(bytes / 1024)} KiB`);
 
     const line = (file) => {
       const item = document.createElement('li');
-      item.className = 'result';
+      item.className = 'upload-answer';
       item.setAttribute('aria-busy', 'true');
       item.textContent = `${file.name}: Waiting`;
       results.append(item);
@@ -119,7 +119,7 @@
     };
     const finish = (item, file, ok, text) => {
       item.textContent = `${file.name}: ${text}`;
-      item.className = ok ? 'result result--ok' : 'result result--bad';
+      item.className = ok ? 'upload-answer upload-answer--ok' : 'upload-answer upload-answer--bad';
       item.removeAttribute('aria-busy');
     };
 

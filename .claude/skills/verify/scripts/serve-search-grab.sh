@@ -160,6 +160,15 @@ shoot() { # PAGE: the page's four screenshots
 }
 shoot search
 expect "the four screenshots of the Search page were written" test "$(ls "$shots"/search-*.png | wc -l)" = 4
+b_viewport 2000 900 > /dev/null
+b_scheme light > /dev/null
+b_shot "$shots/wide-search-light.png" > /dev/null
+b_scheme dark > /dev/null
+b_shot "$shots/wide-search-dark.png" > /dev/null
+b_scheme light > /dev/null
+b_viewport 1280 800 > /dev/null
+expect "the Search results span the page's width at 2000 px" \
+  test "$(b_eval "(() => { const l = document.getElementById('results'); return l.getBoundingClientRect().width > 1000; })()")" = true
 
 sab 'mode=resume' > /dev/null
 expect "the row says Downloading once the queue runs" b_wait "$(row_of 'Show.S01E02')?.querySelector('[data-f=mark]')?.textContent === 'Downloading'" 30

@@ -142,11 +142,11 @@ sed 's#</nzb>#<!-- upload one --></nzb>#' "$RUN/c.nzb" > "$up/Upload.One.nzb"
 sed 's#</nzb>#<!-- upload two --></nzb>#' "$RUN/c.nzb" | gzip -c > "$up/Upload.Two.nzb.gz"
 sed 's#</nzb>#<!-- upload three --></nzb>#' "$RUN/c.nzb" > "$up/Dropped.nzb"
 printf 'not an nzb\n' > "$up/notes.txt"
-results() { b_eval "Array.from(document.querySelectorAll('#upload-results li')).map((e) => e.textContent).join('|')"; }
+results() { b_eval "Array.from(document.querySelectorAll('#upload-answers li')).map((e) => e.textContent).join('|')"; }
 b_eval "window.__marker = 'same page'; true" > /dev/null
 b_files '#add-file' "$(jq -nc --arg d "$up" '[$d + "/Upload.One.nzb", $d + "/Upload.Two.nzb.gz", $d + "/notes.txt"]')" > /dev/null
 expect "each of the three files is answered" \
-  b_wait "document.querySelectorAll('#upload-results li').length === 3 && !document.querySelector('#upload-results li[aria-busy]')" 30
+  b_wait "document.querySelectorAll('#upload-answers li').length === 3 && !document.querySelector('#upload-answers li[aria-busy]')" 30
 upload_lines_ok() {
   local got
   got=$(results)
@@ -184,7 +184,7 @@ expect "a file dragged over the page raises the drop state" b_wait "!document.ge
 settled_shot "$shots/upload-drop.png"
 b_drag drop "$(jq -nc --arg d "$up" '[$d + "/Dropped.nzb"]')" > /dev/null
 expect "a file dropped on the page is added, and the drop state ends" \
-  b_wait "document.getElementById('drop-hint').hidden && document.querySelector('#upload-results').textContent === 'Dropped.nzb: Added'" 20
+  b_wait "document.getElementById('drop-hint').hidden && document.querySelector('#upload-answers').textContent === 'Dropped.nzb: Added'" 20
 expect "its row arrives too" b_wait "document.querySelectorAll('#queue > li').length === 7" 20
 
 b_click '.add-link > summary' > /dev/null
@@ -196,7 +196,7 @@ expect "and closes it" b_wait "!document.querySelector('.add-link').open" 10
 sab "mode=queue&name=delete&value=$(upload_ids)" > /dev/null
 expect "the three uploaded jobs are deleted again" b_wait "document.querySelectorAll('#queue > li').length === 4" 20
 expect "and the API agrees" test -z "$(upload_ids)"
-b_eval "document.getElementById('upload-results').replaceChildren(); true" > /dev/null
+b_eval "document.getElementById('upload-answers').replaceChildren(); true" > /dev/null
 
 b_click "#job-$h button[data-menu]" > /dev/null
 b_click "#row-menu button[data-act='move/last']" > /dev/null
