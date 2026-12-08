@@ -1,0 +1,18 @@
+{% extends "app.html" %}
+{% import "settings_macros.html" as m %}
+{% block title %}Import - Settings - fusenet{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% call m::tabs(frame.tabs, "Settings") %}{% endcall %}
+{% call m::notices(frame.notices, frame.reload, chrome.csrf) %}{% endcall %}
+<h2>Import</h2>
+{%- if done %}
+<section class="panel" id="import-done"><p class="alert alert--ok" role="status">Imported. The password or a key changed, so other browsers are logged out.</p></section>
+{%- endif %}
+<form id="import-form" method="post" action="{{ upload }}" enctype="multipart/form-data" hx-post="{{ upload }}" hx-encoding="multipart/form-data" hx-target="#import-result" hx-swap="innerHTML">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<div class="fields"><div class="field"><label for="import-file">File</label><input id="import-file" type="file" name="file" required><span class="hint">sabnzbd.ini, or a Prowlarr backup (.zip).</span></div></div>
+<p class="actions"><button class="btn btn--primary" type="submit" data-busy="Reading…">Read file</button></p>
+</form>
+<div id="import-result" aria-live="polite"></div>
+{% endblock %}

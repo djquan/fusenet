@@ -43,7 +43,7 @@ use super::pages::render;
 use super::reply;
 use crate::app::AppState;
 use crate::settings::Snapshot;
-use pages::{NotFoundPage, Page, StubPage};
+use pages::{NotFoundPage, Page};
 
 /// What a page or a button needs of its request, owned: a page waits on the store and the
 /// dispatcher, and the request, whose body cannot be shared between threads, cannot be held
@@ -127,6 +127,7 @@ enum Button {
     Search(search::Action),
     Indexers(indexers::Action),
     Settings(settings::Action),
+    Import(settings::import::Action),
     System(system::Action),
 }
 
@@ -136,6 +137,7 @@ fn button(path: &str) -> Option<Button> {
         .or_else(|| history::parse(path).map(Button::History))
         .or_else(|| search::parse(path).map(Button::Search))
         .or_else(|| indexers::parse(path).map(Button::Indexers))
+        .or_else(|| settings::import::parse(path).map(Button::Import))
         .or_else(|| settings::parse(path).map(Button::Settings))
         .or_else(|| system::parse(path).map(Button::System))
 }
@@ -165,6 +167,15 @@ async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
             let chrome = Chrome::app(&ctx, &entry, Some(Nav::Settings));
             let who = settings::Who::of(&ctx, &entry);
             settings::run(&visit, &chrome, &who, action, &fields).await
+        }
+        Button::Import(action) => {
+            let chrome = Chrome::app(&ctx, &entry, Some(Nav::Settings));
+            let who = settings::Who::of(&ctx, &entry);
+            let incoming = settings::import::Incoming {
+                headers: ctx.request.head.headers.clone(),
+                body: std::mem::take(&mut ctx.request.body),
+            };
+            settings::import::run(&visit, &chrome, &who, action, &fields, incoming).await
         }
         Button::System(action) => {
             let chrome = Chrome::app(&ctx, &entry, Some(Nav::System));
@@ -208,19 +219,6 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
         Page::SystemOrphans => {
             let chrome = Chrome::app(&ctx, &entry, Some(Nav::System));
             system::orphans::page(&Visit::of(&ctx), &chrome).await
-        }
-        Page::Stub(stub) => {
-            let chrome = Chrome::app(&ctx, &entry, Some(stub.nav));
-            show(
-                StatusCode::OK,
-                &StubPage {
-                    chrome: &chrome,
-                    name: stub.nav.label(),
-                    sub: stub.sub,
-                    what: stub.what,
-                    tabs: pages::tabs_of(&stub, ctx.prefix()),
-                },
-            )
         }
         Page::NotFound => {
             let chrome = Chrome::app(&ctx, &entry, None);

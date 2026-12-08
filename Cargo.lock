@@ -816,6 +816,7 @@ dependencies = [
  "fs4",
  "fusenet",
  "fusenet-config",
+ "fusenet-import",
  "fusenet-newznab",
  "fusenet-testserver",
  "futures-util",

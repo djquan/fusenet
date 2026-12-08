@@ -9,10 +9,11 @@ use std::process::ExitCode;
 use clap::{Args, Subcommand};
 use fusenet_config::{ConfigFile, Env, SecretHome, WebSecret};
 use fusenet_import::{
-    Applied, Destination, Found, ImportError, Options, Passwords, Target, apply, plan,
-    read_prowlarr, read_sabnzbd, render,
+    Applied, Destination, Found, ImportError, Options, Target, apply, plan, read_prowlarr,
+    read_sabnzbd, render,
 };
 use fusenet_server::admin::{self, Changed};
+use fusenet_server::import::ServerPasswords;
 use fusenet_server::reload::Reloaded;
 use fusenet_server::settings::{DEFAULT_LISTEN, first_run_text};
 
@@ -52,23 +53,6 @@ pub struct ImportArgs {
     /// key and other values, use the imported values. Without it those are left alone and listed.
     #[arg(long)]
     replace: bool,
-}
-
-/// The web UI's password rules, from the server that owns them.
-struct ServerPasswords;
-
-impl Passwords for ServerPasswords {
-    fn check(&self, plain: &str) -> Result<(), String> {
-        admin::check_password(plain)
-    }
-
-    fn hash(&self, plain: &str) -> Result<String, String> {
-        admin::hash_password(plain)
-    }
-
-    fn matches(&self, plain: &str, stored: &str) -> bool {
-        admin::password_matches(plain, stored)
-    }
 }
 
 /// What is imported from.

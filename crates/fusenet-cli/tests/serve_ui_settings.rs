@@ -2858,7 +2858,7 @@ async fn a_sabnzbd_ini_shows_the_lists_the_cli_dry_run_prints_and_writes_nothing
         assert!(!html.contains(secret), "{secret} is on the page");
     }
     assert!(
-        !html.contains("fusenet-import") && !html.contains("/import/"),
+        !html.contains(&stack.serve.data_dir().display().to_string()),
         "no path of the server's is on the page"
     );
 }
@@ -3148,7 +3148,8 @@ async fn a_token_that_is_not_one_this_server_gave_touches_nothing() {
             "/settings/import/cancel",
         ] {
             let answer = press(&stack, &visit, path, &[("upload", token)]).await;
-            assert_eq!(answer.status, 422, "{path} {token:?}: {}", answer.text());
+            let wanted = if path.ends_with("/cancel") { 200 } else { 422 };
+            assert_eq!(answer.status, wanted, "{path} {token:?}: {}", answer.text());
         }
     }
     assert_eq!(config(&stack), before);

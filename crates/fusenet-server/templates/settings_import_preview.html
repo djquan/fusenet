@@ -1,0 +1,42 @@
+{#- What an uploaded file would bring, and what an import brought. The names and details are text
+    from a file that anyone may have written, and are escaped like every value. -#}
+{%- macro list(items) -%}
+<ul class="steps">{% for item in items %}<li class="step"><span class="chip">{{ item.kind }}</span><span class="step-subject">{{ item.name }}</span>{% if !item.detail.is_empty() %}<span class="step-text">{{ item.detail }}</span>{% endif %}</li>{% endfor %}</ul>
+{%- endmacro -%}
+
+{%- macro preview(p, csrf) -%}
+<section class="panel" id="import-preview">
+<header class="panel-head"><h3>{{ p.source }}: {{ p.file_name }}</h3></header>
+<form method="post" action="{{ p.apply }}" hx-post="{{ p.apply }}" hx-target="#import-result" hx-swap="innerHTML">
+<input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="upload" value="{{ p.token }}"><input type="hidden" name="file_name" value="{{ p.file_name }}">
+<h3>Would import {{ p.imported.len() }}</h3>
+{% call list(p.imported) %}{% endcall %}
+<h3>Not imported {{ p.skipped.len() }}</h3>
+{% call list(p.skipped) %}{% endcall %}
+{%- if p.credentials %}
+<p class="alert alert--info" role="status">This changes the password or a key, so other browsers are logged out.</p>
+{%- endif %}
+<div class="fields"><div class="field field--check"><label for="import-replace"><input id="import-replace" type="checkbox" name="replace" value="on"{% if p.replace %} checked{% endif %} hx-post="{{ p.preview }}" hx-trigger="change" hx-target="#import-result" hx-swap="innerHTML"> Replace what differs</label></div></div>
+<p class="actions">
+{%- if p.changes %}<button class="btn btn--primary" type="submit" data-busy="Importing…"{% if p.replace %} hx-confirm="Replace the settings that differ with the imported ones? The values you have now are overwritten."{% endif %}>Import</button>
+{%- else %}<button class="btn btn--primary" type="submit" disabled>Import</button> <span class="muted">Nothing new.</span>
+{%- endif %}
+<button class="btn" type="submit" formaction="{{ p.cancel }}" hx-post="{{ p.cancel }}" hx-target="#import-result" hx-swap="innerHTML">Cancel</button></p>
+</form>
+</section>
+{%- endmacro -%}
+
+{%- macro done(d) -%}
+<section class="panel" id="import-done">
+<h3>Imported {{ d.imported.len() }}</h3>
+{% call list(d.imported) %}{% endcall %}
+<h3>Not imported {{ d.skipped.len() }}</h3>
+{% call list(d.skipped) %}{% endcall %}
+{%- if d.secrets_file %}
+<p class="muted">Some keys are kept in secrets.toml, beside config.toml.</p>
+{%- endif %}
+{%- if !d.links.is_empty() %}
+<p class="actions">{% for link in d.links %}<a class="btn" href="{{ link.1 }}">{{ link.0 }}</a> {% endfor %}</p>
+{%- endif %}
+</section>
+{%- endmacro -%}
