@@ -179,7 +179,8 @@ expect "its name is the heading's text and no element" \
   test "$(b_eval "Array.from(document.querySelectorAll('#categories .item-name')).map((e) => e.textContent).includes($(jq -nc --arg n "$HOSTILE" '$n')) && document.querySelectorAll('img').length === 0 && window.__xss === undefined")" = true
 last=$(python3 -I -c 'import sys, tomllib; print(len(tomllib.load(open(sys.argv[1], "rb"))["category"]) - 1)' "$config")
 b_click "#category-$last button[hx-post\$='/delete']" > /dev/null
-expect "Delete (the browser says yes) takes it away" \
+b_confirm
+expect "Delete (the page's dialog says yes) takes it away" \
   b_wait "document.querySelectorAll('#categories .item').length === $((last + 1))" 15
 
 # --- Downloads
@@ -206,7 +207,8 @@ expect "the page shows the feed key" test "$(b_eval "document.querySelector('#ke
 expect "no other page shows a key, the password or its hash" \
   test "$(for p in /settings/servers /settings/categories /settings/downloads /system/status; do page "$session" "$p"; done | grep -c -E "$feed|$key|verify-pw|$password|pbkdf2-sha256")" = 0
 b_click "#keys form[action\$='/rotate/feed'] button" > /dev/null
-expect "a new feed key (the browser says yes) is shown, and the browser is still signed in" \
+b_confirm
+expect "a new feed key (the page's dialog says yes) is shown, and the browser is still signed in" \
   b_wait "!document.querySelector('#keys').textContent.includes('$feed') && location.pathname === '/settings/security'" 15
 expect "config.toml has another feed key" test "$(web_value feed_key)" != "$feed"
 expect "the old session of curl ended with it" test "$(curl -s -m 20 -o /dev/null -w '%{http_code}' -b "fusenet_session=$session" "$WEB_URL/queue")" = 303
@@ -256,6 +258,7 @@ expect "the twenty-four screenshots of the Servers and Categories lists were wri
 b_problems > "$d/problems.json"
 expect "no CSP violation in any page of the journey" test "$(jq -c .csp "$d/problems.json")" = '[]'
 expect "no script error in any page of the journey" test "$(jq -c .errors "$d/problems.json")" = '[]'
+expect "no native alert, confirm or prompt opened: the page asks in its own dialog" test "$(jq -c .dialogs "$d/problems.json")" = '[]'
 expect "the only console errors are the refusals of a form with a wrong value (422)" \
   test "$(jq -r '[.console[] | select(contains("status of 422") | not)] | length' "$d/problems.json")" = 0
 finish

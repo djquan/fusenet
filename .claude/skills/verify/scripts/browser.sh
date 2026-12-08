@@ -44,6 +44,10 @@ b_files() { b "$(jq -nc --arg selector "$1" --argjson paths "$2" '{cmd: "files",
 # b_drag PHASE PATHS_JSON: a drag of files over the page (dragEnter, dragOver or drop).
 b_drag() { b "$(jq -nc --arg phase "$1" --argjson paths "$2" '{cmd: "drag", phase: $phase, paths: $paths, x: 700, y: 500}')"; }
 b_problems() { b '{"cmd": "problems"}'; }
+# b_confirm: waits for the page's confirmation dialog and says yes to it. b_decline says no.
+# A native confirm is not accepted: the driver lists it under `dialogs` in b_problems.
+b_confirm() { b_wait "document.getElementById('confirm')?.open === true" 10 > /dev/null && b_click "#confirm button[value=yes]" > /dev/null && b_wait "document.getElementById('confirm')?.open !== true" 10 > /dev/null; }
+b_decline() { b_wait "document.getElementById('confirm')?.open === true" 10 > /dev/null && b_click "#confirm button[value=no]" > /dev/null && b_wait "document.getElementById('confirm')?.open !== true" 10 > /dev/null; }
 
 # list_shots NAME URL EDIT ADD DIR: the screenshots of a page that lists items, with each form
 # behind a toggle: the page as it loads, and with the form of the item EDIT names open and the box

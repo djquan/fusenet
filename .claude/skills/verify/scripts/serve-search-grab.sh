@@ -262,6 +262,7 @@ expect "Test lifts the hold: Other is Working, and the row says what it offers" 
 b_problems > "$d/problems.json"
 expect "no CSP violation in either page" test "$(jq -c .csp "$d/problems.json")" = '[]'
 expect "no script error in either page" test "$(jq -c .errors "$d/problems.json")" = '[]'
+expect "no native alert, confirm or prompt opened: the page asks in its own dialog" test "$(jq -c .dialogs "$d/problems.json")" = '[]'
 expect "no indexer key is in a log, an output or a database page of the server" \
   sh -c "! grep -rqF -e 'verify-ui-' -e '$INDEXER_KEY' '$WEB_DIR/fusenet.db'* '$WEB_DIR/logs' '$RUN/web.out' '$RUN/web.err'"
 finish

@@ -207,7 +207,13 @@ expect "the page and the API have the same order" test "$(dom_ids)" = "$(queue_i
 
 b_click "#job-$h button[data-menu]" > /dev/null
 b_click "#row-menu button[data-act='delete/files']" > /dev/null
-expect "Delete the job and its files (the browser says yes) takes the row off the page" b_wait "$(row "$h") === null" 10
+b_decline
+expect "Delete the job and its files asks first, and No keeps the row and the job" \
+  test "$(b_eval "$(row "$h") !== null")" = true -a -n "$(status_of "$h")"
+b_click "#job-$h button[data-menu]" > /dev/null
+b_click "#row-menu button[data-act='delete/files']" > /dev/null
+b_confirm
+expect "Delete the job and its files (the page's dialog says yes) takes the row off the page" b_wait "$(row "$h") === null" 10
 expect "and the job out of the API's queue" test -z "$(status_of "$h")"
 
 b_click "#queue-controls button[hx-post\$='/queue/pause']" > /dev/null
@@ -307,17 +313,18 @@ expect "and the API has it in the archive" test "$(sab "mode=history&archive=1&n
 expect "the job's files are there before Delete and its files" test -d "$folder"
 b_click "#job-$a button[data-menu]" > /dev/null
 b_click "#row-menu button[data-act='delete/files']" > /dev/null
-expect "Delete and its files (the browser says yes) takes the row off the page" b_wait "$(hrow "$a") === null" 15
+b_confirm
+expect "Delete and its files (the page's dialog says yes) takes the row off the page" b_wait "$(hrow "$a") === null" 15
 expect "the API's history has not got it" test -z "$(history_status "$a")"
 expect "and its folder is gone" test ! -e "$folder"
 b_eval "document.querySelector('#history-archived').click(); true" > /dev/null
 expect "Archived lists the archive: the hostile job is in it" b_wait "$(hrow "$h2") !== null" 15
 
-# --- log out everywhere
+# --- log out everywhere (on Settings, Security: the account menu logs this browser out only)
 second=$(curl -si -m 20 -H "Origin: $WEB_URL" -d "password=$password" "$WEB_URL/login" | sed -n 's/^set-cookie: *fusenet_session=\([0-9a-f]*\);.*/\1/Ip' | head -1)
 expect "a second session, made with curl, works" test "$(curl -s -m 20 -o /dev/null -w '%{http_code}' -b "fusenet_session=$second" "$WEB_URL/queue")" = 200
-b_click '.account summary' > /dev/null
-b_click "form[action\$='/logout/everywhere'] button" > /dev/null
+b_goto "$WEB_URL/settings/security" > /dev/null
+b_click "#sessions form[action\$='/logout/everywhere'] button" > /dev/null
 expect "Log out everywhere sends the browser to the login" b_wait "location.pathname === '/login'" 15
 expect "the session made with curl is dead too" \
   test "$(curl -s -m 20 -o /dev/null -w '%{http_code} %{redirect_url}' -b "fusenet_session=$second" "$WEB_URL/queue")" = "303 $WEB_URL/login"
@@ -326,6 +333,7 @@ expect "the session made with curl is dead too" \
 b_problems > "$d/problems.json"
 expect "no CSP violation in any page of the journey" test "$(jq -c .csp "$d/problems.json")" = '[]'
 expect "no script error in any page of the journey" test "$(jq -c .errors "$d/problems.json")" = '[]'
+expect "no native alert, confirm or prompt opened: the page asks in its own dialog" test "$(jq -c .dialogs "$d/problems.json")" = '[]'
 expect "the only console errors are the stream's 401 once the session ended, and the 422 of the file that is no NZB" \
   test "$(jq -r '[.console[] | select(contains("status of 401") or contains("status of 422") | not)] | length' "$d/problems.json")" = 0
 finish

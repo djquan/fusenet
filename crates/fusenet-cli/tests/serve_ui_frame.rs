@@ -471,6 +471,8 @@ async fn a_request_that_carries_a_session_that_has_ended_writes_no_warning_and_a
     let warning = "a /native/v1 request without a key or a session was refused";
     let log = || serve.log() + &serve.stderr_text();
     let started = std::time::Instant::now();
+    // timing: this only ends a wait, it asserts nothing; a slow machine can make the wait too short
+    // to see a line (a pass that missed it), never a failure of a line that is not there.
     while started.elapsed() < std::time::Duration::from_millis(300) {
         assert!(
             !log().contains(warning),
