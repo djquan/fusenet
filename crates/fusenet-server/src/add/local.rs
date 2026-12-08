@@ -66,6 +66,34 @@ const OPEN_FLAGS: i32 = 0o400_000 | 0o4_000;
 #[cfg(not(target_os = "linux"))]
 const OPEN_FLAGS: i32 = 0;
 
+/// Opens `path` for reading with [`OPEN_FLAGS`]: a last component that is a link is refused, and
+/// a FIFO opens at once. What it opened is for the caller to judge by the descriptor.
+pub fn open_unfollowed(path: &Path) -> std::io::Result<File> {
+    OpenOptions::new()
+        .read(true)
+        .custom_flags(OPEN_FLAGS)
+        .open(path)
+}
+
+/// Opens `path` for reading if it is a regular file and not a link to one, without waiting on a
+/// FIFO.
+pub fn open_regular(path: &Path) -> std::io::Result<File> {
+    let file = open_unfollowed(path)?;
+    if !file.metadata()?.is_file() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidInput,
+            "not a regular file",
+        ));
+    }
+    Ok(file)
+}
+
+/// A path that names what `file` is open on, whatever has been renamed or swapped on the way to
+/// it since: `/proc/self/fd/<n>`. A path below it, when `file` is a folder, is below that folder.
+pub fn through(file: &File) -> PathBuf {
+    PathBuf::from(format!("/proc/self/fd/{}", file.as_raw_fd()))
+}
+
 /// Whether `path` is a root or lies below one. Only a real path can say it: a `..` below a root
 /// might leave it, so no path that has one is under it.
 pub fn is_under(path: &Path, roots: &[PathBuf]) -> bool {
@@ -96,11 +124,7 @@ pub fn open(roots: &[PathBuf], requested: &Path) -> Result<LocalNzb, Refused> {
     if !is_under(&real, &roots) {
         return Err(Refused);
     }
-    let file = OpenOptions::new()
-        .read(true)
-        .custom_flags(OPEN_FLAGS)
-        .open(&real)
-        .map_err(|_| Refused)?;
+    let file = open_unfollowed(&real).map_err(|_| Refused)?;
     let file = check(file, &roots)?;
     Ok(LocalNzb { file, shown: real })
 }
@@ -112,8 +136,7 @@ pub fn open(roots: &[PathBuf], requested: &Path) -> Result<LocalNzb, Refused> {
 /// path may have been swapped for a link since the path was judged, and the descriptor then names
 /// the file it really is.
 pub fn check(file: File, roots: &[PathBuf]) -> Result<File, Refused> {
-    let real =
-        std::fs::read_link(format!("/proc/self/fd/{}", file.as_raw_fd())).map_err(|_| Refused)?;
+    let real = std::fs::read_link(through(&file)).map_err(|_| Refused)?;
     if !is_under(&real, roots) || !file.metadata().map_err(|_| Refused)?.is_file() {
         return Err(Refused);
     }

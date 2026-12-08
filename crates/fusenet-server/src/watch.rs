@@ -39,7 +39,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
 use crate::add::name::without_nzb_extension;
-use crate::add::{AddError, Adder};
+use crate::add::{AddError, Adder, local};
 use tokio::sync::Notify;
 
 use crate::domain::Timestamp;
@@ -209,7 +209,9 @@ pub fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
     unreachable!("a u32 of names were taken")
 }
 
-/// Moves `path` into `dir/added/`, which it makes, under a name nothing has there.
+/// Moves `path` into `dir/added/`, which it makes, under a name nothing has there. `added/` must
+/// be a folder and not a link to one, and the move goes through its descriptor, so a link put in
+/// its place after the check is not followed either.
 fn shelve(dir: &Path, path: &Path, name: &str) -> std::io::Result<PathBuf> {
     let added = dir.join(ADDED);
     match std::fs::create_dir(&added) {
@@ -217,11 +219,19 @@ fn shelve(dir: &Path, path: &Path, name: &str) -> std::io::Result<PathBuf> {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error),
     }
-    let target = added.join(free_name(name, |candidate| {
-        added.join(candidate).symlink_metadata().is_ok()
-    }));
-    std::fs::rename(path, &target)?;
-    Ok(target)
+    let folder = local::open_unfollowed(&added)?;
+    if !folder.metadata()?.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotADirectory,
+            "it is not a folder",
+        ));
+    }
+    let inside = local::through(&folder);
+    let free = free_name(name, |candidate| {
+        inside.join(candidate).symlink_metadata().is_ok()
+    });
+    std::fs::rename(path, inside.join(&free))?;
+    Ok(added.join(free))
 }
 
 /// How often the process polls: the plan's 5 s, and 200 ms in a build with `crash-points` that

@@ -172,7 +172,7 @@ impl Adder {
         let from = path.to_owned();
         let intake = self
             .parses
-            .run(move || Intake::from_file(&from))
+            .run(move || Intake::from_open(local::open_regular(&from).map_err(IntakeError::Read)?))
             .await
             .ok_or(StoreError::Closed)??;
         if JobId::from_nzb_bytes(&intake.bytes) != content {
@@ -202,7 +202,7 @@ impl Adder {
         let path = upload.to_owned();
         let intake = self
             .parses
-            .run(move || Intake::from_file(&path))
+            .run(move || Intake::from_open(local::open_regular(&path).map_err(IntakeError::Read)?))
             .await
             .ok_or_else(|| StoreError::Closed)??;
         self.add_named(snap, intake, file_name, wanted, source)
