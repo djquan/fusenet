@@ -16,6 +16,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/003_script_log.sql"),
     include_str!("migrations/004_app_remote_key.sql"),
     include_str!("migrations/005_indexer_hold_kind.sql"),
+    include_str!("migrations/008_job_read_indexes.sql"),
 ];
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
@@ -134,6 +135,7 @@ mod tests {
                 "grab_content",
                 "indexer_event_window",
                 "job_content",
+                "job_finished",
                 "job_history",
                 "job_queue",
                 "job_target"
@@ -367,6 +369,50 @@ mod tests {
             .is_err(),
             "the column holds the three kinds and nothing else"
         );
+    }
+
+    #[test]
+    fn the_indexes_of_the_reads_of_jobs_are_built_over_the_jobs_a_version_5_store_holds() {
+        let dir = TempDir::new("migrate-job-reads");
+        let backups = dir.path().join("backups");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        migrate(&mut conn, &MIGRATIONS[..5], &backups).unwrap();
+        conn.execute(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300) \
+             INSERT INTO job (nzo_id, content, name, output_dir, folder, category, priority, \
+             position, pp, source, added, phase, outcome, storage, finished, archived) \
+             SELECT printf('SABnzbd_nzo_%08d', i), randomblob(32), 'Show.' || i, '/o', \
+             'f' || i, 'tv', 0, i, 3, 'upload', i, 'finished', \
+             CASE WHEN i % 3 = 0 THEN 'failed' ELSE 'completed' END, '/o/f' || i, i, \
+             i % 10 = 0 FROM n",
+            [],
+        )
+        .unwrap();
+        conn.execute(
+            &job_row(
+                "phase, content, output_dir, folder",
+                "'waiting', randomblob(32), '/o', 'w'",
+            ),
+            [],
+        )
+        .unwrap();
+
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+        assert_eq!(version(&conn), MIGRATIONS.len() as u32);
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(count("SELECT COUNT(*) FROM job"), 301, "every row stays");
+        assert_eq!(
+            count(
+                "SELECT COUNT(*) FROM job INDEXED BY job_finished \
+                 WHERE phase = 'finished' AND archived = 0 AND outcome = 'failed'"
+            ),
+            90,
+            "the index holds the finished jobs that were there"
+        );
+        let check: String = conn
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(check, "ok");
     }
 
     #[test]
