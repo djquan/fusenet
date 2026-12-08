@@ -266,6 +266,7 @@ fn open_added(dir: &Path, added: &Path) -> std::io::Result<Named> {
                 "it is a link that someone other than the watched folder's owner made or may replace",
             ));
         }
+        owner_judged();
         Named::open_followed(added)?
     } else {
         entry
@@ -278,6 +279,19 @@ fn open_added(dir: &Path, added: &Path) -> std::io::Result<Named> {
     }
     Ok(folder)
 }
+
+/// Where a test swaps the link at `added/` once its owner is judged.
+#[cfg(test)]
+fn owner_judged() {
+    tests::SWAP.with(|swap| {
+        if let Some(swap) = swap.take() {
+            swap();
+        }
+    });
+}
+
+#[cfg(not(test))]
+fn owner_judged() {}
 
 /// Whether a link at `added/` is followed, by the owner of the link, and the owner and mode of the
 /// watched folder: when the link is the folder owner's or root's, and no one else may rename in
@@ -614,6 +628,46 @@ mod tests {
             assert!(!may_follow(1000, 1000, mode), "{mode:o}");
             assert!(!may_follow(0, 1000, mode), "root's link, {mode:o}");
         }
+    }
+
+    thread_local! {
+        pub(super) static SWAP: std::cell::Cell<Option<Box<dyn FnOnce()>>> =
+            const { std::cell::Cell::new(None) };
+    }
+
+    /// The owner's link at `added/` is swapped for another, to a folder of the same owner, once
+    /// its owner is judged and before it is followed: what is followed is not what was judged, so
+    /// nothing is moved through it.
+    #[test]
+    fn a_link_at_added_swapped_once_its_owner_is_judged_is_not_followed() {
+        use std::os::unix::fs::{PermissionsExt, symlink};
+        let dir = crate::store::testing::TempDir::new("watch-added-swap");
+        let watched = dir.path().join("watch");
+        let (judged, swapped) = (dir.path().join("judged"), dir.path().join("swapped"));
+        for folder in [&watched, &judged, &swapped] {
+            std::fs::create_dir(folder).unwrap();
+            std::fs::set_permissions(folder, std::fs::Permissions::from_mode(0o755)).unwrap();
+        }
+        let added = watched.join(ADDED);
+        symlink(&judged, &added).unwrap();
+        let file = watched.join("Some.nzb");
+        std::fs::write(&file, b"<nzb/>").unwrap();
+        SWAP.with(|swap| {
+            swap.set(Some(Box::new(move || {
+                std::fs::remove_file(&added).unwrap();
+                symlink(&swapped, &added).unwrap();
+            })));
+        });
+        let moved = shelve(&watched, &file, "Some.nzb");
+        assert!(
+            SWAP.with(|swap| swap.take()).is_none(),
+            "the swap was never made"
+        );
+        let landed = |folder: &Path| std::fs::read_dir(folder).unwrap().count();
+        assert_eq!(landed(&dir.path().join("swapped")), 0, "{moved:?}");
+        assert_eq!(landed(&dir.path().join("judged")), 0, "{moved:?}");
+        assert!(moved.is_err());
+        assert!(file.exists(), "the file stays where it was");
     }
 
     /// A tracker looked at every `WINDOW`, as the poll looks at it: what the old rule called two
