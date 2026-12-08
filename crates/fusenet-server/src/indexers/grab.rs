@@ -363,17 +363,30 @@ impl Indexers {
     }
 }
 
+/// The releases whose NZB is being obtained, each with how many grabs hold its turn.
+pub(super) type Obtaining = Mutex<HashMap<i64, Place>>;
+
+/// A release being obtained: the grabs that hold its slot, and the turn they take one at a time.
+#[derive(Default)]
+pub(super) struct Place {
+    holders: usize,
+    turn: Arc<tokio::sync::Mutex<()>>,
+}
+
 /// A release's place in `obtaining`, which it leaves when its last holder drops it, so the map
 /// holds only the releases being obtained.
 struct Slot<'a> {
-    map: &'a Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
+    map: &'a Obtaining,
     release: i64,
     turn: Arc<tokio::sync::Mutex<()>>,
 }
 
 impl<'a> Slot<'a> {
-    fn take(map: &'a Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>, release: i64) -> Self {
-        let turn = Arc::clone(lock(map).entry(release).or_default());
+    fn take(map: &'a Obtaining, release: i64) -> Self {
+        let mut places = lock(map);
+        let place = places.entry(release).or_default();
+        place.holders += 1;
+        let turn = Arc::clone(&place.turn);
         Self { map, release, turn }
     }
 }
@@ -381,9 +394,11 @@ impl<'a> Slot<'a> {
 impl Drop for Slot<'_> {
     fn drop(&mut self) {
         let mut map = lock(self.map);
-        // The map's reference and this one: no other grab holds or waits for the slot.
-        if Arc::strong_count(&self.turn) == 2 {
-            map.remove(&self.release);
+        if let Some(place) = map.get_mut(&self.release) {
+            place.holders -= 1;
+            if place.holders == 0 {
+                map.remove(&self.release);
+            }
         }
     }
 }

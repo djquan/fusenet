@@ -102,7 +102,7 @@ struct Inner {
     aggregates: Mutex<Cache<Merged>>,
     /// A slot for each release whose NZB is being obtained: a second grab of it waits for the
     /// first, so the indexer is asked once.
-    obtaining: Mutex<HashMap<i64, Arc<tokio::sync::Mutex<()>>>>,
+    obtaining: grab::Obtaining,
     parses: Parses,
     used: Mutex<BTreeSet<u16>>,
 }
