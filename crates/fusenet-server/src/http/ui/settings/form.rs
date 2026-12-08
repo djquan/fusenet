@@ -382,10 +382,9 @@ pub fn settle(
         Ok(Err(Rejected::Stale)) => Saved::Stale,
         Ok(Err(Rejected::Message(message))) => Saved::Failed(Errors::one(message)),
         Err(ConfigWriterError::Write(WriteError::Changed { path })) => {
-            let mut errors = Errors::one(format!(
-                "{} changed on disk after this page was made, so nothing was saved. Reload the config, then make the change again.",
-                path.display()
-            ));
+            tracing::info!(path = %path.display(), "a save was refused: the file changed on disk");
+            let mut errors =
+                Errors::one("config.toml was changed outside fusenet, so nothing was saved.");
             errors.changed = true;
             Saved::Failed(errors)
         }

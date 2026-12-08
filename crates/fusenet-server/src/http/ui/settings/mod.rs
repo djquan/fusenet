@@ -29,7 +29,7 @@ use axum::http::{HeaderValue, Response, StatusCode, header};
 use super::pages::SETTINGS;
 use super::{Chrome, Visit};
 use crate::http::body::Params;
-use crate::http::ctx::{Ctx, Entry};
+use crate::http::ctx::{Ctx, Entry, field};
 use crate::http::reply;
 
 /// Which page of Settings a path is.
@@ -208,6 +208,15 @@ pub async fn run(
     action: Action,
     fields: &[(String, String)],
 ) -> Response<Body> {
+    if field(fields, "reload_first") == "1"
+        && let Err(error) = visit.app.writer().reload().await
+    {
+        tracing::warn!(%error, "the settings could not be reloaded; the old ones stay");
+        return plain(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("The settings file could not be read, so nothing was saved: {error}"),
+        );
+    }
     match action {
         Action::Servers(action) => servers::run(visit, chrome, who, action, fields).await,
         Action::Categories(action) => categories::run(visit, chrome, who, action, fields).await,
@@ -223,7 +232,7 @@ async fn reload(visit: &Visit, back: &str) -> Response<Body> {
     match visit.app.writer().reload().await {
         Ok(()) => {
             tracing::info!("the settings were reloaded from the settings page");
-            go(visit, &format!("/settings/{back}"))
+            done_at(visit, &format!("/settings/{back}"), None, &Done::Reloaded)
         }
         Err(error) => {
             tracing::warn!(%error, "the settings could not be reloaded; the old ones stay");
@@ -268,6 +277,8 @@ pub(super) enum Done {
     Connected(String),
     Disconnected(String),
     Removed(String),
+    /// The settings file was read again.
+    Reloaded,
 }
 
 impl Done {
@@ -275,6 +286,7 @@ impl Done {
     fn query(&self) -> String {
         let (code, name) = match self {
             Self::Saved => return "saved=1".to_owned(),
+            Self::Reloaded => return "done=reloaded".to_owned(),
             Self::Deleted(name) => ("deleted", name),
             Self::TurnedOn(name) => ("on", name),
             Self::TurnedOff(name) => ("off", name),
@@ -291,6 +303,9 @@ impl Done {
             return Some(Self::Saved);
         }
         let name = params.get("name").unwrap_or_default().to_owned();
+        if params.get("done") == Some("reloaded") {
+            return Some(Self::Reloaded);
+        }
         Some(match params.get("done")? {
             "deleted" => Self::Deleted(name),
             "on" => Self::TurnedOn(name),
@@ -312,6 +327,7 @@ impl Done {
             Self::Connected(name) => format!("Connected {name}."),
             Self::Disconnected(name) => format!("Disconnected {name}."),
             Self::Removed(name) => format!("Removed {name} from fusenet."),
+            Self::Reloaded => "Read config.toml again.".to_owned(),
         }
     }
 }

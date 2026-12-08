@@ -2446,6 +2446,10 @@ input:disabled {
   margin-bottom: 1rem;
 }
 
+main:has(.form-changed) .alert--changed {
+  display: none;
+}
+
 .nav-badge {
   display: inline-block;
   min-width: 1.25rem;

@@ -2659,13 +2659,51 @@ async fn a_file_changed_outside_is_found_on_the_page_refuses_a_save_and_is_taken
     .await;
     assert_eq!(refused.status, 422);
     let html = refused.text();
-    assert!(html.contains("changed on disk"), "{html}");
-    assert!(html.contains("Reload config"));
+    assert!(
+        html.contains("config.toml was changed outside fusenet, so nothing was saved."),
+        "{html}"
+    );
+    assert!(
+        html.contains(
+            "name=\"reload_first\" value=\"1\">Reload the file and save my change</button>"
+        ),
+        "one button reads the file again and saves what was typed: {html}"
+    );
+    assert!(
+        html.contains("class=\"form-changed\""),
+        "the page-top note gives way: {html}"
+    );
     assert_eq!(config(&stack), text, "the outside edit stands");
+
+    let both = post(
+        &stack,
+        &visit,
+        "/settings/downloads/save",
+        &[
+            ("no_dupes", "pause"),
+            ("retention", "all"),
+            ("reload_first", "1"),
+        ],
+    )
+    .await;
+    assert_eq!(both.status, 303, "{}", both.text());
+    let saved = config(&stack);
+    assert!(
+        saved.contains("# edited by hand")
+            && saved.contains("by-hand")
+            && saved.contains("no_dupes = \"pause\""),
+        "the outside edit and the typed change are both in the file: {saved}"
+    );
+    std::fs::write(&stack.serve.config, &text).unwrap();
 
     let reloaded = post(&stack, &visit, "/settings/reload/downloads", &[]).await;
     assert_eq!(reloaded.status, 303);
-    assert!(location(&reloaded).ends_with("/settings/downloads"));
+    assert!(location(&reloaded).ends_with("/settings/downloads?done=reloaded"));
+    assert!(
+        page(&stack, &visit, "/settings/downloads?done=reloaded")
+            .await
+            .contains("data-done>Read config.toml again.</p>")
+    );
     assert!(
         !page(&stack, &visit, "/settings/servers")
             .await

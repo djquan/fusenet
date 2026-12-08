@@ -22,7 +22,7 @@
 <p class="alert alert--ok" role="status" data-done>{{ n.done }}</p>
 {%- endif %}
 {%- if n.file_changed %}
-<div class="alert" role="alert"><p>config.toml was changed outside fusenet, so a change made here is refused until fusenet reads it again.</p>{% call reload(reload_action, csrf) %}{% endcall %}</div>
+<div class="alert alert--changed" role="alert"><p>config.toml was changed outside fusenet.</p>{% call reload(reload_action, csrf) %}{% endcall %}</div>
 {%- endif %}
 {%- if !n.restart.is_empty() %}
 <div class="alert alert--info" role="status">{% for cause in n.restart %}<p>{{ cause }}</p>{% endfor %}{% call restart_button(n.restart_action, csrf) %}{% endcall %}</div>
@@ -79,14 +79,14 @@
 {%- for message in card.errors %}
 <p class="alert" role="alert">{{ message }}</p>
 {%- endfor %}
-{%- if card.changed %}<div class="alert">{% call reload(reload_action, csrf) %}{% endcall %}</div>{% endif %}
+{%- if card.changed %}<span class="form-changed" hidden></span>{% endif %}
 {%- if let Some(probe) = card.tested %}
 {% include "server_test.html" %}
 {%- endif %}
 <form method="post" action="{{ card.save }}">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}">
 <div class="fields">{% for f in card.fields %}{% call field(f) %}{% endcall %}{% endfor %}</div>
-<p class="actions"><button class="btn btn--primary" type="submit">{% if card.is_new %}Add server{% else %}Save{% endif %}</button>
+<p class="actions">{% if card.changed %}<button class="btn btn--primary" type="submit" name="reload_first" value="1">Reload the file and save my change</button> {% endif %}<button class="btn btn--primary" type="submit">{% if card.is_new %}Add server{% else %}Save{% endif %}</button>
 <button class="btn" type="submit" formaction="{{ card.test }}" hx-post="{{ card.test }}" hx-target="#{{ card.result }}" hx-swap="innerHTML" data-busy="Testing…">Test connection</button>
 {%- if !card.is_new %}
 <button class="btn btn--quiet btn--danger" type="submit" formaction="{{ card.delete }}" hx-post="{{ card.delete }}" hx-confirm="Delete the news server {{ card.title }}? Jobs already in the queue keep waiting for another server.">Delete</button>
@@ -115,12 +115,12 @@
 {%- for message in card.errors %}
 <p class="alert" role="alert">{{ message }}</p>
 {%- endfor %}
-{%- if card.changed %}<div class="alert">{% call reload(reload_action, csrf) %}{% endcall %}</div>{% endif %}
+{%- if card.changed %}<span class="form-changed" hidden></span>{% endif %}
 <form method="post" action="{{ card.save }}">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}">
 {%- if !card.fixed_name.is_empty() %}<input type="hidden" name="name" value="{{ card.fixed_name }}">{% endif %}
 <div class="fields">{% for f in card.fields %}{% call field(f) %}{% endcall %}{% endfor %}</div>
-<p class="actions"><button class="btn btn--primary" type="submit"{% if card.is_new %} data-busy="Adding…">Add{% else %} data-busy="Saving…">Save{% endif %}</button>
+<p class="actions">{% if card.changed %}<button class="btn btn--primary" type="submit" name="reload_first" value="1">Reload the file and save my change</button> {% endif %}<button class="btn btn--primary" type="submit"{% if card.is_new %} data-busy="Adding…">Add{% else %} data-busy="Saving…">Save{% endif %}</button>
 {%- if card.can_delete %}
 <button class="btn btn--quiet btn--danger" type="submit" formaction="{{ card.delete }}" hx-post="{{ card.delete }}" hx-confirm="Delete the category {{ card.title }}? Jobs already in the queue keep its name.">Delete</button>
 {%- endif %}</p>
@@ -156,11 +156,11 @@
 {%- for message in card.errors %}
 <p class="alert" role="alert">{{ message }}</p>
 {%- endfor %}
-{%- if card.changed %}<div class="alert">{% call reload(reload_action, csrf) %}{% endcall %}</div>{% endif %}
+{%- if card.changed %}<span class="form-changed" hidden></span>{% endif %}
 <form method="post" action="{{ card.save }}">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}">
 <div class="fields fields--wide">{% for f in card.fields %}{% call field(f) %}{% endcall %}{% endfor %}</div>
-<p class="actions"><button class="btn btn--primary" type="submit"{% if card.is_new %} data-busy="Connecting…"{% else %} data-busy="Saving…"{% endif %}>{% if card.is_new %}Connect{% else %}Save{% endif %}</button></p>
+<p class="actions">{% if card.changed %}<button class="btn btn--primary" type="submit" name="reload_first" value="1">Reload the file and save my change</button> {% endif %}<button class="btn btn--primary" type="submit"{% if card.is_new %} data-busy="Connecting…"{% else %} data-busy="Saving…"{% endif %}>{% if card.is_new %}Connect{% else %}Save{% endif %}</button></p>
 </form>
 {%- endmacro -%}
 
