@@ -47,7 +47,7 @@ async fn before_a_password_is_set_a_foreign_host_is_refused_on_every_ui_route_an
         assert_eq!(response.status, 403, "{path}");
         let page = response.text();
         assert!(
-            page.contains("evil.example.com") && page.contains("allowed_hosts"),
+            page.contains("evil.example.com") && page.contains("Names fusenet answers to"),
             "{path}: {page}"
         );
     }
