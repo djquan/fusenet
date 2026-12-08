@@ -343,6 +343,7 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
     tokio::spawn(sweep_sessions(store.clone()));
     indexers.spawn_upkeep();
     apps.spawn();
+    app.server_status().refresh(&app.snapshot());
     Watcher::new(Arc::clone(&live), app.adder().clone(), store.clone())
         .asked_by(app.scan_now().clone())
         .spawn();

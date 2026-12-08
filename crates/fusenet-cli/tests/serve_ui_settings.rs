@@ -530,7 +530,7 @@ async fn a_test_of_a_server_without_a_script_comes_back_with_its_form_open() {
     .await;
     assert_eq!(answer.status, 200);
     let html = answer.text();
-    assert!(html.contains("accepted the connection"), "{html}");
+    assert!(html.contains("Connected and logged in ("), "{html}");
     assert!(
         edit_open(&html, "server-0"),
         "the answer is in the form, which is open"
@@ -1112,7 +1112,7 @@ async fn test_server_logs_in_with_what_the_form_holds_and_with_the_stored_passwo
         "{html}"
     );
     assert!(
-        html.contains("<small>"),
+        html.contains("<small class=\"muted\">"),
         "the raw detail is muted under the words: {html}"
     );
 

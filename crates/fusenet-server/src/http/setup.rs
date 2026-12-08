@@ -11,11 +11,9 @@
 //! cannot hold the token or a password (the page never prints one), and says so.
 
 use std::path::{Path, PathBuf};
-use std::time::Duration;
 
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
-use fusenet::{Config, Credentials, Engine, ServerConfig, TlsMode};
 use fusenet_config::toml_edit::{ArrayOfTables, DocumentMut, Item, Table, value};
 use fusenet_config::{Secret, WebSecret, WriteError};
 use sha2::{Digest, Sha256};
@@ -27,11 +25,9 @@ use super::reply;
 use super::ui::Chrome;
 use crate::app::AppState;
 use crate::domain::Timestamp;
+use crate::server_status::{self, Probe, Problem, Target};
 use crate::settings::default_folders;
 use crate::store::MetaKey;
-
-/// How long the page's Test waits for a news server.
-const TEST_TIME: Duration = Duration::from_secs(20);
 
 /// The hash of a setup token, as `meta.setup_token_hash` holds it.
 pub fn token_hash(token: &str) -> [u8; 32] {
@@ -157,7 +153,7 @@ fn stay(
     action: &str,
     status: StatusCode,
     errors: &[String],
-    tested: Option<&str>,
+    tested: Option<&Probe>,
     form: &SetupForm,
 ) -> Response<Body> {
     if in_place(ctx) {
@@ -268,46 +264,23 @@ fn server_of(form: &SetupForm, password: &str) -> Result<NewServer, String> {
     })
 }
 
-/// Connects and logs in to the server, as a job's connections would, and says what happened.
-async fn test_server(server: Option<&NewServer>) -> String {
+/// Connects and logs in to the server, as the Servers page's Test does, and says what happened.
+async fn test_server(server: Option<&NewServer>) -> Probe {
     let Some(server) = server else {
-        return "No news server to test: fill in its host first.".to_owned();
+        return Probe::Failed(Problem {
+            text: "There is no news server to test.".to_owned(),
+            next: "Fill in its host first.".to_owned(),
+            detail: String::new(),
+            login: false,
+        });
     };
-    let mut config = ServerConfig::new(&server.host, server.port);
-    config.tls = if server.tls {
-        TlsMode::Implicit
-    } else {
-        TlsMode::None
-    };
-    config.credentials = match (&server.username, &server.password) {
-        (Some(user), Some(password)) => Some(Credentials::new(user, password)),
-        _ => None,
-    };
-    config.max_connections = 1;
-    let engine = match Engine::new(Config::new(vec![config], std::env::temp_dir())) {
-        Ok(engine) => engine,
-        Err(error) => return format!("The news server cannot be used: {error}"),
-    };
-    let checks = tokio::time::timeout(TEST_TIME, engine.check_servers()).await;
-    engine.shutdown().await;
-    match checks {
-        Ok(checks) => match checks.first().map(|check| &check.outcome) {
-            Some(Ok(())) => format!(
-                "{}:{} accepted the connection and the login.",
-                server.host, server.port
-            ),
-            Some(Err(failure)) => {
-                format!("{}:{} did not work: {failure}", server.host, server.port)
-            }
-            None => "The test did not report.".to_owned(),
-        },
-        Err(_) => format!(
-            "{}:{} did not answer in {} seconds.",
-            server.host,
-            server.port,
-            TEST_TIME.as_secs()
-        ),
-    }
+    server_status::probe(&Target {
+        host: server.host.clone(),
+        port: server.port,
+        tls: server.tls,
+        login: server.username.clone().zip(server.password.clone()),
+    })
+    .await
 }
 
 async fn save(ctx: Ctx, submitted: Submitted, action: &str) -> Response<Body> {

@@ -96,11 +96,13 @@ impl Chrome {
         }
     }
 
-    /// The first-run page: a page with no visitor that loads htmx, so that **Test the news
-    /// server** answers in place and the form keeps what was typed.
+    /// The first-run page: a page with no visitor that loads htmx, so that **Test connection**
+    /// answers in place and the form keeps what was typed, and the page script, for the busy
+    /// button and the check of the two passwords.
     pub fn first_run(ctx: &Ctx) -> Self {
         let mut chrome = Self::bare(ctx);
         chrome.htmx = Self::asset(ctx, File::Htmx);
+        chrome.script = Self::asset(ctx, File::Script);
         chrome
     }
 

@@ -285,7 +285,7 @@ async fn testing_the_news_server_on_the_first_run_page_keeps_everything_that_was
     );
     assert!(
         browser
-            .eval("document.querySelector('.actions').textContent")
+            .eval("document.querySelector('.actions').nextElementSibling.textContent")
             .await
             .as_str()
             .unwrap()

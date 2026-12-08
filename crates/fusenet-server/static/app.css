@@ -20,6 +20,7 @@
   --on-signal: #ffffff;
   --amber: #93590a;
   --red: #b42318;
+  --green: #1a7f37;
   --on-red: #ffffff;
   --violet: #5b4fc7;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -38,6 +39,7 @@
     --on-signal: #08262b;
     --amber: #e5a94a;
     --red: #f0786e;
+    --green: #4ac26b;
     --on-red: #2b0a07;
     --violet: #a79bf5;
   }
@@ -1842,8 +1844,8 @@ textarea:focus-visible {
 }
 
 .alert--ok {
-  border-left-color: var(--signal);
-  background: color-mix(in srgb, var(--signal) 10%, transparent);
+  border-left-color: var(--green);
+  background: color-mix(in srgb, var(--green) 10%, transparent);
 }
 
 .alert p {

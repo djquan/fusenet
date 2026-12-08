@@ -12,11 +12,8 @@
 //! A server is told apart by its place in the file and the name it had when the page was made
 //! (`was`): a page that is out of date is refused, not applied to another server.
 
-use std::time::Duration;
-
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
-use fusenet::{Credentials, ServerConfig, TlsMode, Tuning};
 use fusenet_config::toml_edit::{DocumentMut, Table, Value};
 use fusenet_config::{MASK, SecretSource, Server, WriteError};
 
@@ -29,10 +26,8 @@ use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
 use crate::http::ui::{Chrome, Visit, fmt};
+use crate::server_status::{self, Probe, Problem, Target as Asked};
 use askama::Template;
-
-/// How long a test waits for the server: a connection that is not answered in this time is told of.
-const TEST_TIME: Duration = Duration::from_secs(20);
 
 /// The form's keys of the file, and the field each is.
 const KEYS: [(&str, &str); 9] = [
@@ -374,7 +369,7 @@ pub struct Card {
     pub enabled: bool,
     pub fields: Vec<Field>,
     pub errors: Vec<String>,
-    pub tested: String,
+    pub tested: Option<Probe>,
     pub was: String,
     pub save: String,
     pub test: String,
@@ -446,7 +441,7 @@ fn card(
         enabled,
         fields,
         errors: errors.general.clone(),
-        tested: String::new(),
+        tested: None,
         was: was.to_owned(),
         save: at("save"),
         test: at("test"),
@@ -526,7 +521,7 @@ pub struct Edited {
     target: Target,
     values: Values,
     errors: Errors,
-    tested: Option<String>,
+    tested: Option<Probe>,
 }
 
 #[derive(Template)]
@@ -540,9 +535,9 @@ struct Page<'a> {
 }
 
 #[derive(Template)]
-#[template(path = "settings_test.html")]
+#[template(path = "server_test.html")]
 struct Tested<'a> {
-    message: &'a str,
+    probe: &'a Probe,
 }
 
 async fn view(
@@ -578,7 +573,7 @@ async fn view(
             );
             card.open = on_this.is_some();
             if let Some(tested) = on_this.and_then(|e| e.tested.clone()) {
-                card.tested = tested;
+                card.tested = Some(tested);
             }
             card
         })
@@ -595,7 +590,7 @@ async fn view(
                 None,
             );
             if let Some(tested) = e.tested.clone() {
-                card.tested = tested;
+                card.tested = Some(tested);
             }
             card
         }
@@ -852,16 +847,26 @@ async fn test(
             .map(|secret| secret.expose().to_owned()),
         Target::New => None,
     };
-    let message = match check(&values, had_password(visit, target)) {
-        Err(errors) => {
-            let mut all = errors.all_messages();
-            all.insert(0, "Fix the form first.".to_owned());
-            all.join(" ")
+    let found = match check(&values, had_password(visit, target)) {
+        Err(errors) => Probe::Failed(Problem {
+            text: format!("Fix the form first. {}", errors.all_messages().join(" ")),
+            next: String::new(),
+            detail: String::new(),
+            login: false,
+        }),
+        Ok(change) => {
+            let (asked, found) = probe(&change, stored).await;
+            if let Target::Index(index) = target {
+                visit
+                    .app
+                    .server_status()
+                    .tested(&visit.snap, index, &asked, &found);
+            }
+            found
         }
-        Ok(change) => probe(&change, stored).await,
     };
     if visit.htmx {
-        return reply::html(StatusCode::OK, render(&Tested { message: &message }));
+        return reply::html(StatusCode::OK, render(&Tested { probe: &found }));
     }
     view(
         visit,
@@ -871,46 +876,27 @@ async fn test(
             target,
             values,
             errors: Errors::default(),
-            tested: Some(message),
+            tested: Some(found),
         }),
     )
     .await
 }
 
-async fn probe(change: &Change, stored: Option<String>) -> String {
+async fn probe(change: &Change, stored: Option<String>) -> (Asked, Probe) {
     let port = change.port.unwrap_or(if change.tls { 563 } else { 119 });
-    let mut config = ServerConfig::new(&change.host, port);
-    config.tls = if change.tls {
-        TlsMode::Implicit
-    } else {
-        TlsMode::None
-    };
     let password = match &change.password {
         PasswordChange::Keep => stored,
         PasswordChange::Clear => None,
         PasswordChange::Set(password) => Some(password.clone()),
     };
-    config.credentials = match (&change.username, password) {
-        (Some(user), Some(password)) => Some(Credentials::new(user, password)),
-        _ => None,
+    let target = Asked {
+        host: change.host.clone(),
+        port,
+        tls: change.tls,
+        login: change.username.clone().zip(password),
     };
-    let at = format!("{}:{port}", change.host);
-    let checked = tokio::time::timeout(
-        TEST_TIME,
-        fusenet::check_server(&config, &Tuning::default()),
-    )
-    .await;
-    match checked {
-        Ok(Ok(check)) => match check.outcome {
-            Ok(()) => format!(
-                "{at} accepted the connection and the login in {} ms.",
-                check.elapsed.as_millis()
-            ),
-            Err(failure) => format!("{at} did not work: {failure}"),
-        },
-        Ok(Err(error)) => format!("{at} cannot be used: {error}"),
-        Err(_) => format!("{at} did not answer in {} seconds.", TEST_TIME.as_secs()),
-    }
+    let found = server_status::probe(&target).await;
+    (target, found)
 }
 
 #[cfg(test)]

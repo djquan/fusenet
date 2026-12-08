@@ -685,7 +685,7 @@ async fn a_test_on_the_first_run_page_with_no_script_says_which_fields_to_type_a
     let response = serve.send(&setup_test(&token, false)).await;
     assert_eq!(response.status, 200, "{}", response.text());
     let page = response.text();
-    assert!(page.contains("No news server to test"), "{page}");
+    assert!(page.contains("There is no news server to test"), "{page}");
     assert!(
         page.contains("Type these again, because fusenet never sends a secret back")
             && page
@@ -712,7 +712,7 @@ async fn a_test_that_htmx_sends_is_answered_with_the_result_alone_and_a_wrong_to
     let response = serve.send(&setup_test(&token, true)).await;
     assert_eq!(response.status, 200, "{}", response.text());
     let piece = response.text();
-    assert!(piece.contains("No news server to test"), "{piece}");
+    assert!(piece.contains("There is no news server to test"), "{piece}");
     for page_part in ["<html", "<form", "<input", "Type these again"] {
         assert!(!piece.contains(page_part), "{page_part}: {piece}");
     }

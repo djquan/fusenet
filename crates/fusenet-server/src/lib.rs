@@ -28,6 +28,7 @@ pub mod release;
 pub mod reload;
 pub mod retry;
 pub mod serve;
+pub mod server_status;
 pub mod settings;
 pub mod stop;
 pub mod store;

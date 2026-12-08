@@ -60,14 +60,14 @@
 <p class="alert" role="alert">{{ message }}</p>
 {%- endfor %}
 {%- if card.changed %}<div class="alert">{% call reload(reload_action, csrf) %}{% endcall %}</div>{% endif %}
-{%- if !card.tested.is_empty() %}
-<p class="alert alert--info" role="status">{{ card.tested }}</p>
+{%- if let Some(probe) = card.tested %}
+{% include "server_test.html" %}
 {%- endif %}
 <form method="post" action="{{ card.save }}">
 <input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}">
 <div class="fields">{% for f in card.fields %}{% call field(f) %}{% endcall %}{% endfor %}</div>
 <p class="actions"><button class="btn btn--primary" type="submit">{% if card.is_new %}Add server{% else %}Save{% endif %}</button>
-<button class="btn" type="submit" formaction="{{ card.test }}" hx-post="{{ card.test }}" hx-target="#{{ card.result }}" hx-swap="innerHTML">Test server</button>
+<button class="btn" type="submit" formaction="{{ card.test }}" hx-post="{{ card.test }}" hx-target="#{{ card.result }}" hx-swap="innerHTML" data-busy="Testing…">Test connection</button>
 {%- if !card.is_new %}
 <button class="btn btn--quiet btn--danger" type="submit" formaction="{{ card.delete }}" hx-post="{{ card.delete }}" hx-confirm="Delete the news server {{ card.title }}? Jobs already in the queue keep waiting for another server.">Delete</button>
 {%- endif %}</p>

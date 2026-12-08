@@ -8,6 +8,7 @@ use askama::Template;
 
 use super::auth::password::MIN_LEN;
 use super::ui::Chrome;
+use crate::server_status::Probe;
 
 /// A page as text. A template that fails to render answers with a sentence, never a panic.
 pub(super) fn render(page: &impl Template) -> String {
@@ -68,7 +69,7 @@ struct Setup<'a> {
     chrome: &'a Chrome,
     action: &'a str,
     errors: &'a [String],
-    tested: Option<&'a str>,
+    tested: Option<&'a Probe>,
     form: &'a SetupForm,
     min_password: usize,
 }
@@ -77,12 +78,12 @@ struct Setup<'a> {
 #[template(path = "setup_result.html")]
 struct SetupResult<'a> {
     errors: &'a [String],
-    tested: Option<&'a str>,
+    tested: Option<&'a Probe>,
 }
 
 /// What the first-run form's last submit found, as the piece htmx puts in the page: what is wrong
 /// with the form, or what the test of the news server said.
-pub fn setup_result(errors: &[String], tested: Option<&str>) -> String {
+pub fn setup_result(errors: &[String], tested: Option<&Probe>) -> String {
     render(&SetupResult { errors, tested })
 }
 
@@ -91,7 +92,7 @@ pub fn setup(
     chrome: &Chrome,
     action: &str,
     errors: &[String],
-    tested: Option<&str>,
+    tested: Option<&Probe>,
     form: &SetupForm,
 ) -> String {
     render(&Setup {
@@ -107,6 +108,7 @@ pub fn setup(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::server_status::Problem;
 
     const HOSTILE: &str = "<img src=x onerror=alert(1)>\"'&";
 
@@ -154,7 +156,12 @@ mod tests {
             &chrome(),
             "/setup",
             &[HOSTILE.to_owned()],
-            Some(HOSTILE),
+            Some(&Probe::Failed(Problem {
+                text: HOSTILE.to_owned(),
+                next: HOSTILE.to_owned(),
+                detail: HOSTILE.to_owned(),
+                login: false,
+            })),
             &form,
         );
         assert_escaped(&page);
@@ -186,11 +193,12 @@ mod tests {
      {
         let mut first_run = chrome();
         first_run.htmx = "/static/htmx.0123456789abcdef.js".into();
+        first_run.script = "/static/app.0123456789abcdef.js".into();
         for (page, scripts) in [
             (login(&chrome(), "/login", None), 0),
             (
                 setup(&first_run, "/setup", &[], None, &SetupForm::default()),
-                1,
+                2,
             ),
             (refused(&chrome(), "x.example", Path::new("/c.toml")), 0),
         ] {
@@ -217,15 +225,19 @@ mod tests {
         assert!(page.contains(
             r#"<div id="setup-result" class="test-result" role="status" aria-live="polite"></div>"#
         ));
+        assert!(
+            page.find("class=\"actions\"") < page.find("id=\"setup-result\""),
+            "the result is under the buttons"
+        );
         assert!(!page.contains("Type these again"));
         let after = setup(
             &first_run,
             "/setup",
             &[],
-            Some("it worked"),
+            Some(&Probe::Ok { ms: 12 }),
             &SetupForm::default(),
         );
-        let piece = setup_result(&[], Some("it worked"));
+        let piece = setup_result(&[], Some(&Probe::Ok { ms: 12 }));
         assert!(after.contains(&piece), "{after}");
         assert!(after.contains("Type these again"), "{after}");
         assert!(!piece.contains("Type these again"), "{piece}");

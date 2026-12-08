@@ -21,6 +21,7 @@ use crate::http::sab::server_test::AT_ONCE;
 use crate::http::ui::Hub;
 use crate::indexers::Indexers;
 use crate::logging::Logs;
+use crate::server_status::ServerStatus;
 use crate::settings::{Live, Snapshot};
 use crate::stop::StopRequest;
 use crate::store::Store;
@@ -75,6 +76,7 @@ struct Inner {
     dispatcher: Dispatcher,
     indexers: Indexers,
     apps: AppSync,
+    server_status: ServerStatus,
     hasher: Hasher,
     hub: Hub,
     logins: Mutex<LoginThrottle>,
@@ -147,6 +149,7 @@ impl AppState {
                 dispatcher,
                 indexers,
                 apps,
+                server_status: ServerStatus::default(),
                 hasher: Hasher::default(),
                 hub,
                 logins: Mutex::default(),
@@ -190,6 +193,11 @@ impl AppState {
     /// Connecting Sonarr, Radarr and Lidarr, and keeping them in step.
     pub fn apps(&self) -> &AppSync {
         &self.inner.apps
+    }
+
+    /// What fusenet last found of each news server.
+    pub fn server_status(&self) -> &ServerStatus {
+        &self.inner.server_status
     }
 
     pub fn writer(&self) -> &ConfigWriter {
