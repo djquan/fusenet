@@ -22,8 +22,8 @@ use std::time::{Duration, SystemTime};
 
 use fusenet_config::ConfigFile;
 use fusenet_import::{
-    CategoryFolders, Found, ImportError, InPlace, Line, Options, Origin, Passwords, Plan, Target,
-    apply_to, plan, read_prowlarr_in, read_sabnzbd_bytes,
+    COPY_DIR_PREFIX, CategoryFolders, Found, ImportError, InPlace, Line, Options, Origin,
+    Passwords, Plan, Target, apply_to, plan, read_prowlarr_in, read_sabnzbd_bytes,
 };
 
 use crate::admin;
@@ -82,13 +82,26 @@ impl Staging {
             return;
         };
         for entry in entries.flatten() {
-            let old = entry
-                .metadata()
-                .and_then(|meta| meta.modified())
+            // Not followed: a link is old or not by its own time, and is removed, not its target.
+            let Ok(meta) = entry.metadata() else {
+                continue;
+            };
+            let old = meta
+                .modified()
                 .ok()
                 .and_then(|modified| SystemTime::now().duration_since(modified).ok())
                 .is_some_and(|age| age >= STALE);
-            if old {
+            if !old {
+                continue;
+            }
+            let copy = meta.is_dir()
+                && entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.starts_with(COPY_DIR_PREFIX));
+            if copy {
+                remove_copy(&entry.path());
+            } else {
                 remove(&entry.path());
             }
         }
@@ -124,6 +137,16 @@ impl Staging {
     /// The folder a backup is copied under while it is read.
     pub fn temp(&self) -> &Path {
         &self.dir
+    }
+}
+
+/// Removes the folder of a backup's copy that a read left: one the process stopped in, before the
+/// read could remove it.
+fn remove_copy(path: &Path) {
+    if let Err(error) = fs::remove_dir_all(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, "an import file could not be removed");
     }
 }
 
