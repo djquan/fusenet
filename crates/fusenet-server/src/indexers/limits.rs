@@ -80,17 +80,21 @@ impl Counter {
 
     /// How many requests are inside the window that ends at `now`.
     pub fn count(&mut self, now: i64, unit: LimitsUnit) -> usize {
+        self.forget_older_than_a_day(now);
         self.stamps.len() - self.first_inside(now, unit)
     }
 
-    /// Where the requests inside the window that ends at `now` start. A request older than a
-    /// day, the longest window a limit counts over, is forgotten: one counted by the hour today
-    /// may be counted by the day once the settings change.
-    fn first_inside(&mut self, now: i64, unit: LimitsUnit) -> usize {
+    /// Forgets the requests older than a day, the longest window a limit counts over: one
+    /// counted by the hour today may be counted by the day once the settings change.
+    fn forget_older_than_a_day(&mut self, now: i64) {
         let day = now.saturating_sub(window(LimitsUnit::Day));
         while self.stamps.front().is_some_and(|stamp| *stamp <= day) {
             self.stamps.pop_front();
         }
+    }
+
+    /// Where the requests inside the window that ends at `now` start.
+    fn first_inside(&self, now: i64, unit: LimitsUnit) -> usize {
         let start = now.saturating_sub(window(unit));
         self.stamps.partition_point(|stamp| *stamp <= start)
     }
@@ -128,6 +132,7 @@ impl Counter {
                 });
             }
         }
+        self.forget_older_than_a_day(now);
         let first = self.first_inside(now, unit);
         let used = self.stamps.len() - first;
         let Some(limit) = limit else {
