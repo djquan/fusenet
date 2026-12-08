@@ -5,6 +5,8 @@
 use std::collections::HashMap;
 use std::sync::Arc;
 
+use super::search::buffer;
+
 struct Entry<V> {
     value: Arc<V>,
     bytes: usize,
@@ -46,10 +48,12 @@ impl<V> Cache<V> {
         Some(Arc::clone(&entry.value))
     }
 
-    /// Keeps `value`, which takes `bytes`, under `key`. A value bigger than the whole cache is
-    /// not kept. Whatever was used longest ago goes until the new entry fits.
+    /// Keeps `value`, which takes `bytes`, under `key`. The key and the entry count as well. An
+    /// entry bigger than the whole cache is not kept. Whatever was used longest ago goes until
+    /// the new entry fits.
     pub fn put(&mut self, key: String, value: V, bytes: usize, now: i64) -> Arc<V> {
         let value = Arc::new(value);
+        let bytes = bytes + buffer(key.capacity()) + size_of::<(String, Entry<V>)>();
         if let Some(old) = self.entries.remove(&key) {
             self.bytes -= old.bytes;
         }
