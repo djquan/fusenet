@@ -52,7 +52,8 @@ pub enum JobAction {
     Resume,
     Priority(Priority),
     Move(Place),
-    Delete(Files),
+    /// Takes the job and what it downloaded so far: the page has one delete.
+    Delete,
 }
 
 fn number(text: &str) -> Option<i64> {
@@ -86,8 +87,7 @@ pub fn parse(path: &str) -> Option<Action> {
                 ["priority", n] => JobAction::Priority(Priority::from_number(number(n)?)?),
                 ["move", "first"] => JobAction::Move(Place::First),
                 ["move", "last"] => JobAction::Move(Place::Last),
-                ["delete"] => JobAction::Delete(Files::Keep),
-                ["delete", "files"] => JobAction::Delete(Files::Delete),
+                ["delete"] => JobAction::Delete,
                 _ => return None,
             };
             Some(Action::Job(id, action))
@@ -222,8 +222,8 @@ pub async fn run(
                     .await
                     .map(|()| dispatcher.wake())
                     .map_err(DispatchError::from),
-                JobAction::Delete(files) => dispatcher
-                    .delete_queued(vec![id.clone()], files)
+                JobAction::Delete => dispatcher
+                    .delete_queued(vec![id.clone()], Files::Delete)
                     .await
                     .map(|_| ()),
             };
@@ -386,14 +386,7 @@ mod tests {
             parse(&format!("/queue/{ID}/move/last")),
             job(JobAction::Move(Place::Last))
         );
-        assert_eq!(
-            parse(&format!("/queue/{ID}/delete")),
-            job(JobAction::Delete(Files::Keep))
-        );
-        assert_eq!(
-            parse(&format!("/queue/{ID}/delete/files")),
-            job(JobAction::Delete(Files::Delete))
-        );
+        assert_eq!(parse(&format!("/queue/{ID}/delete")), job(JobAction::Delete));
     }
 
     #[test]
@@ -424,6 +417,7 @@ mod tests {
             "/queue/SABnzbd_nzo_abcd1234/priority/high",
             "/queue/SABnzbd_nzo_abcd1234/move/up",
             "/queue/SABnzbd_nzo_abcd1234/delete/everything",
+            "/queue/SABnzbd_nzo_abcd1234/delete/files",
             "/history/SABnzbd_nzo_abcd1234/pause",
             "/queue/..%2f/pause",
         ] {

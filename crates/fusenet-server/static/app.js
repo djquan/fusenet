@@ -146,8 +146,13 @@
   // The action of a row: its buttons post from here, and not from an hx-post each: a queue has
   // hundreds of rows, and htmx sets up every attribute again each time a list is swapped in. The
   // answer replaces the row (and is empty for a row that is gone).
+  // The question of a button names the job it is about: {name} is the row's name and {path}
+  // its folder.
+  const worded = (question, row) => question
+    .replaceAll('{name}', row.querySelector('[data-f="name"]')?.textContent ?? '')
+    .replaceAll('{path}', row.dataset.path ?? '');
   const act = async (url, confirmation, row, trigger) => {
-    if (confirmation && !(await ask(confirmation, trigger))) return;
+    if (confirmation && !(await ask(worded(confirmation, row), trigger))) return;
     const target = document.getElementById(row.id) || row;
     htmx.ajax('POST', url, { source: target, target, swap: 'outerHTML' });
   };
@@ -166,6 +171,7 @@
     menuRow = button.closest('li');
     button.setAttribute('aria-expanded', 'true');
     for (const part of menu.querySelectorAll('[data-move]')) part.hidden = button.dataset.move !== 'true';
+    for (const part of menu.querySelectorAll('[data-for]')) part.hidden = part.dataset.for !== button.dataset.kind;
     menu.hidden = false;
     const at = button.getBoundingClientRect();
     const left = Math.max(8, Math.min(at.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8));

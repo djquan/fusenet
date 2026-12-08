@@ -1172,7 +1172,7 @@ async fn the_buttons_of_the_page_act_with_the_token_htmx_sends() {
     // Deleting asks first, in the page's dialog, and the answer is yes.
     browser.click(&format!("#job-{b} button[data-menu]")).await;
     browser
-        .click("#row-menu button[data-act='delete/files']")
+        .click("#row-menu button[data-act='delete']")
         .await;
     browser.confirm().await;
     browser

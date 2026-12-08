@@ -219,6 +219,19 @@ impl Entry {
 
     /// The folder to show under the message: not when the message already says where the files are,
     /// as a failed job's does.
+    /// Where the job's files are, for the sentence that names the folder a delete takes.
+    pub fn path(&self) -> &str {
+        self.storage.as_deref().unwrap_or_default()
+    }
+
+    /// Which menu the row's More button opens: what a delete does depends on how it ended.
+    pub fn kind(&self) -> &'static str {
+        match self.how {
+            How::Completed => "completed",
+            How::Failed => "failed",
+        }
+    }
+
     pub fn storage_line(&self) -> Option<&str> {
         self.storage
             .as_deref()

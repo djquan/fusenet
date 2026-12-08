@@ -39,7 +39,8 @@ pub enum Action {
     Retry(NzoId),
     /// Take the job out of the list and keep it in the archive.
     Archive(NzoId),
-    /// Take the job out of history, with its files or without.
+    /// Take the job out of history. `Files::Leftovers` removes what a failed job left in the
+    /// work folder and keeps a completed job's folder; `Files::Delete` takes that folder too.
     Delete(NzoId, Files),
 }
 
@@ -54,7 +55,7 @@ pub fn parse(path: &str) -> Option<Action> {
     match rest {
         ["retry"] => Some(Action::Retry(id)),
         ["archive"] => Some(Action::Archive(id)),
-        ["delete"] => Some(Action::Delete(id, Files::Keep)),
+        ["delete"] => Some(Action::Delete(id, Files::Leftovers)),
         ["delete", "files"] => Some(Action::Delete(id, Files::Delete)),
         _ => None,
     }
@@ -208,7 +209,7 @@ mod tests {
         );
         assert_eq!(
             parse(&format!("/history/{ID}/delete")),
-            Some(Action::Delete(id(), Files::Keep))
+            Some(Action::Delete(id(), Files::Leftovers))
         );
         assert_eq!(
             parse(&format!("/history/{ID}/delete/files")),
