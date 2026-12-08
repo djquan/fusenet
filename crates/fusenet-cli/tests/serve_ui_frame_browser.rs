@@ -831,3 +831,49 @@ async fn escape_closes_every_menu_that_opens_with_a_click_and_the_first_tab_reac
     );
     browser.assert_clean("the menus").await;
 }
+
+#[tokio::test]
+async fn on_a_phone_every_settings_and_system_tab_is_on_the_screen() {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    browser
+        .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
+        .await;
+    let (_fleet, visit, url) = fleet("frame-tabs").await;
+    browser.sign_in(&url, &visit.session).await;
+    for path in ["/settings/servers", "/settings/security", "/system/status"] {
+        browser.goto(&format!("{url}{path}")).await;
+        let tabs = browser
+            .eval(
+                "JSON.stringify({ count: document.querySelectorAll('.tabs a').length, \
+                 right: Math.max(...Array.from(document.querySelectorAll('.tabs a')).map((a) => a.getBoundingClientRect().right)), \
+                 left: Math.min(...Array.from(document.querySelectorAll('.tabs a')).map((a) => a.getBoundingClientRect().left)), \
+                 rows: new Set(Array.from(document.querySelectorAll('.tabs a')).map((a) => Math.round(a.getBoundingClientRect().top))).size, \
+                 scrolls: document.querySelector('.tabs').scrollWidth > document.querySelector('.tabs').clientWidth, \
+                 current: document.querySelector('.tabs a[aria-current]').getBoundingClientRect().right, \
+                 page: document.documentElement.scrollWidth > innerWidth })",
+            )
+            .await;
+        let tabs: Value = serde_json::from_str(tabs.as_str().unwrap()).unwrap();
+        assert!(tabs["count"].as_u64().unwrap() >= 2, "{path}: {tabs}");
+        assert!(
+            tabs["right"].as_f64().unwrap() <= 390.0 && tabs["left"].as_f64().unwrap() >= 0.0,
+            "{path}: no tab is off the screen: {tabs}"
+        );
+        assert_eq!(tabs["scrolls"], false, "{path}: nothing to scroll: {tabs}");
+        assert_eq!(tabs["page"], false, "{path}: {tabs}");
+        assert!(
+            tabs["current"].as_f64().unwrap() <= 390.0,
+            "{path}: the current tab shows whole: {tabs}"
+        );
+        if tabs["count"].as_u64().unwrap() > 4 {
+            assert!(
+                tabs["rows"].as_u64().unwrap() >= 2,
+                "{path}: the tabs went on to a second line: {tabs}"
+            );
+        }
+    }
+    photograph(&browser, "tabs", 390, 844).await;
+    browser.assert_clean("the tabs on a phone").await;
+}
