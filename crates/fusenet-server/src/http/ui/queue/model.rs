@@ -921,6 +921,31 @@ mod tests {
     }
 
     #[test]
+    fn the_job_that_runs_is_first_and_the_next_in_line_is_marked_and_says_when_it_outranks_it() {
+        let mut high = waiting(2, 1000);
+        high.priority = Priority::High;
+        let rows = [high, waiting(3, 1000), active(1, 10_000)];
+        let queue = state(&rows, &running(1, 100, 10), true);
+        let order: Vec<NzoId> = queue.rows.iter().map(|row| row.id.clone()).collect();
+        assert_eq!(
+            order,
+            [id(1), id(2), id(3)],
+            "the job that downloads stays on top, whatever the dispatcher's order says"
+        );
+        assert!(!queue.rows[0].fixed.next);
+        assert!(queue.rows[1].fixed.next, "the first job after it is the next in line");
+        assert!(!queue.rows[2].fixed.next);
+        assert_eq!(queue.rows[1].note(), "higher priority than the job that runs");
+        assert_eq!(queue.rows[2].note(), "");
+        let idle = state(&rows, &View::default(), true);
+        assert!(
+            idle.rows.iter().all(|row| !row.fixed.next),
+            "nothing runs: there is no next, only a queue"
+        );
+        assert_eq!(idle.rows[0].note(), "");
+    }
+
+    #[test]
     fn progress_never_goes_back_to_the_bytes_the_row_stored() {
         let mut stored = active(1, 10_000);
         stored.bytes_done = 6_000;

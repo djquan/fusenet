@@ -1261,3 +1261,96 @@ async fn the_speed_menu_offers_a_percent_only_when_there_is_a_line_speed_to_take
     assert!(page.contains("value=\"10M\""), "{page}");
     assert!(!page.contains("value=\"50%\""), "{page}");
 }
+
+#[tokio::test]
+async fn the_row_menu_edits_a_job_as_the_api_does_and_names_each_choice_with_what_it_does() {
+    let stack = stack("queue-row-edits", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let id = add(&stack, "Edit.Me.S01E01", "editme").await;
+    let post = async |path: String, fields: &[(&str, &str)]| {
+        stack
+            .serve
+            .send(&visit.htmx(&stack, &path).form(fields))
+            .await
+    };
+
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    for part in [
+        "id=\"edit-job\"",
+        "data-act=\"category\" data-value=\"*\"",
+        "data-act=\"category\" data-value=\"movies\"",
+        "data-act=\"pp\" data-value=\"0\"",
+        "Download only",
+        "Repair, unpack, delete archives",
+        "starts now, even when paused",
+        "next in line",
+        "Rename or set password",
+    ] {
+        assert!(page.contains(part), "{part}: {page}");
+    }
+
+    let answer = post(format!("/queue/{id}/category"), &[("value", "movies")]).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(rows(&answer.text())[0].category, "movies");
+    let slot = api_slot(&stack, &id).await.unwrap();
+    assert_eq!(slot.get("cat").str(), "movies");
+    let (category, folder) = category_and_folder(&stack, &id);
+    assert_eq!(category, "movies");
+    assert!(folder.ends_with("/complete/movies"), "{folder}");
+
+    let answer = post(format!("/queue/{id}/category"), &[("value", "*")]).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(rows(&answer.text())[0].category, "Default", "the default has one name");
+    assert_eq!(api_slot(&stack, &id).await.unwrap().get("cat").str(), "*");
+
+    let answer = post(format!("/queue/{id}/pp"), &[("value", "1")]).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(api_slot(&stack, &id).await.unwrap().get("unpackopts").str(), "1");
+
+    let answer = post(
+        format!("/queue/{id}/rename"),
+        &[("name", "Renamed.S01E01"), ("password", "hunter2")],
+    )
+    .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(rows(&answer.text())[0].name, "Renamed.S01E01");
+    let slot = api_slot(&stack, &id).await.unwrap();
+    assert_eq!(slot.get("filename").str(), "Renamed.S01E01");
+    assert_eq!(slot.get("password").str(), "hunter2");
+
+    let answer = post(
+        format!("/queue/{id}/rename"),
+        &[("name", HOSTILE), ("password", "")],
+    )
+    .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert!(answer.text().contains(HOSTILE_ESCAPED) && !answer.text().contains("<img"));
+    assert_eq!(
+        api_slot(&stack, &id).await.unwrap().get("password").str(),
+        "",
+        "an empty password is the password taken away"
+    );
+
+    for (path, fields) in [
+        (format!("/queue/{id}/category"), vec![("value", "no such one")]),
+        (format!("/queue/{id}/category"), vec![]),
+        (format!("/queue/{id}/pp"), vec![("value", "9")]),
+        (format!("/queue/{id}/pp"), vec![("value", "x")]),
+        (format!("/queue/{id}/rename"), vec![("name", "  ")]),
+        (format!("/queue/{id}/rename"), vec![]),
+    ] {
+        let refused = post(path.clone(), &fields).await;
+        assert_eq!(refused.status, 400, "{path} {fields:?}: {}", refused.text());
+    }
+    let gone = post(
+        "/queue/SABnzbd_nzo_zzzzzzzz/category".to_owned(),
+        &[("value", "movies")],
+    )
+    .await;
+    assert_eq!(gone.status, 404);
+    assert_eq!(
+        api_slot(&stack, &id).await.unwrap().get("filename").str(),
+        HOSTILE,
+        "a refusal changed nothing"
+    );
+}

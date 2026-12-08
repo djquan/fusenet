@@ -2297,3 +2297,113 @@ async fn a_link_and_a_file_take_the_options_beside_them_and_the_link_says_so_in_
     assert_eq!(linked.get("password").str(), "hunter2");
     browser.assert_clean("the add options").await;
 }
+
+#[tokio::test]
+async fn a_job_is_recategorised_renamed_and_given_a_password_from_its_row_menu() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("browser-row-edits", true, "").await;
+    let id = stack
+        .add_nzb("Edit.Me.S01E01", &nzb("editme", None), "")
+        .await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for(&format!("{} !== null", row_of(&id)), 15)
+        .await;
+    let more = format!("#job-{id} button[data-menu]");
+
+    // Category: the one the job has is checked, and choosing another changes the row at once.
+    browser.click(&more).await;
+    browser.click("#row-menu details.submenu--category > summary").await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#row-menu [data-act=category][data-value=tv]').getAttribute('aria-checked')")
+            .await,
+        "true",
+        "the current category is marked"
+    );
+    browser
+        .click("#row-menu [data-act=category][data-value=movies]")
+        .await;
+    browser
+        .wait_for(
+            &format!("{}.querySelector('[data-f=category]').textContent === 'movies'", row_of(&id)),
+            10,
+        )
+        .await;
+    let queue = stack.call("mode=queue").await;
+    assert_eq!(
+        queue.get("queue").get("slots").arr()[0].get("cat").str(),
+        "movies",
+        "{queue:?}"
+    );
+    browser.click(&more).await;
+    browser.click("#row-menu details.submenu--category > summary").await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#row-menu [data-act=category][data-value=movies]').getAttribute('aria-checked')")
+            .await,
+        "true"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#row-menu [data-act=category][data-value=tv]').getAttribute('aria-checked')")
+            .await,
+        "false"
+    );
+
+    // The dialog: its name starts as the job's, and Save changes the name and the password.
+    browser.click("#row-menu [data-open=edit-job]").await;
+    browser
+        .wait_for("document.getElementById('edit-job').open === true", 5)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('edit-name').value")
+            .await,
+        "Edit.Me.S01E01"
+    );
+    browser
+        .eval("(() => { document.getElementById('edit-name').value = 'Renamed.S01E01'; document.getElementById('edit-password').value = 'hunter2'; return true; })()")
+        .await;
+    browser.click("#edit-job button[type=submit]").await;
+    browser
+        .wait_for(
+            &format!("{}.querySelector('[data-f=name]').textContent === 'Renamed.S01E01'", row_of(&id)),
+            10,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('edit-job').open")
+            .await,
+        false
+    );
+    let queue = stack.call("mode=queue").await;
+    let slot = queue.get("queue").get("slots").arr()[0].clone();
+    assert_eq!(slot.get("filename").str(), "Renamed.S01E01");
+    assert_eq!(slot.get("password").str(), "hunter2");
+
+    // Post-processing is another submenu.
+    browser.click(&more).await;
+    browser.click("#row-menu details.submenu--pp > summary").await;
+    browser
+        .click("#row-menu [data-act=pp][data-value='0']")
+        .await;
+    browser
+        .wait_for(
+            &format!("document.querySelector('#job-{id} button[data-menu]').dataset.pp === '0'"),
+            10,
+        )
+        .await;
+    let queue = stack.call("mode=queue").await;
+    assert_eq!(
+        queue.get("queue").get("slots").arr()[0].get("unpackopts").str(),
+        "0"
+    );
+    browser.assert_clean("the row edits").await;
+}
