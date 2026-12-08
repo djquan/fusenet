@@ -103,32 +103,54 @@ mod tests {
     }
 
     #[test]
-    fn name_and_size_are_voted_on_together() {
+    fn only_the_size_is_voted_on() {
         let mut tally = Tally::default();
         let a = tally.vote(facts("a.bin", 100), at(0));
         let b = tally.vote(facts("b.bin", 100), at(1));
-        let c = tally.vote(facts("a.bin", 200), at(2));
-        assert!(a != b && b != c && a != c);
         let none = FileFacts {
             name: None,
             size: 100,
         };
-        let d = tally.vote(none, at(3));
-        assert!(![a, b, c].contains(&d));
+        assert_eq!(tally.vote(none, at(2)), a);
+        assert_eq!(a, b, "posters give each article a name of its own");
+        assert_ne!(tally.vote(facts("a.bin", 200), at(3)), a);
+        let (id, claim) = tally.leader().unwrap();
+        assert_eq!((id, claim.facts.size, claim.votes), (a, 100, 3));
     }
 
     #[test]
-    fn a_tie_goes_to_the_claim_that_starts_earlier_in_the_file_not_the_one_that_arrived_first() {
+    fn a_claim_is_named_by_its_earliest_article_whatever_order_they_came_in() {
         let mut tally = Tally::default();
-        tally.vote(facts("late", 1), at(7));
-        let early = tally.vote(facts("early", 1), at(2));
-        let (id, claim) = tally.leader().unwrap();
-        assert_eq!(id, early);
-        assert_eq!(claim.facts.name.as_deref(), Some("early"));
-        tally.vote(facts("late", 1), at(1));
-        tally.vote(facts("early", 1), at(9));
-        let (_, claim) = tally.leader().unwrap();
-        assert_eq!(claim.facts.name.as_deref(), Some("late"));
+        tally.vote(facts("seventh", 1), at(7));
+        tally.vote(facts("second", 1), at(2));
+        tally.vote(facts("ninth", 1), at(9));
+        assert_eq!(
+            tally.leader().unwrap().1.facts.name.as_deref(),
+            Some("second")
+        );
+        tally.vote(
+            FileFacts {
+                name: None,
+                size: 1,
+            },
+            at(0),
+        );
+        assert_eq!(
+            tally.leader().unwrap().1.facts.name,
+            None,
+            "an unsafe name in the first article gets the file a generated one"
+        );
+    }
+
+    #[test]
+    fn a_tie_goes_to_the_size_whose_earliest_article_is_first_in_the_file() {
+        let mut tally = Tally::default();
+        tally.vote(facts("x", 70), at(7));
+        let early = tally.vote(facts("x", 20), at(2));
+        assert_eq!(tally.leader().unwrap().0, early);
+        tally.vote(facts("x", 70), at(1));
+        tally.vote(facts("x", 20), at(9));
+        assert_eq!(tally.leader().unwrap().1.facts.size, 70);
     }
 
     #[test]

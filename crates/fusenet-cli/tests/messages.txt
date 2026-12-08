@@ -722,11 +722,11 @@ warning: file 2 has a name that is not safe to use, so it got a generated one
 json kind: unsafe_file_name
 
 ## download: DisputedFileLayout { file: FileIndex(2), rejected_segments: 1 }
-warning: the articles of file 2 disagree about its name or size; 1 segment was outvoted and rejected
+warning: the articles of file 2 disagree about its size; 1 segment was outvoted and rejected
 json kind: disputed_file_layout
 
 ## download: DisputedFileLayout { file: FileIndex(2), rejected_segments: 4 }
-warning: the articles of file 2 disagree about its name or size; 4 segments were outvoted and rejected
+warning: the articles of file 2 disagree about its size; 4 segments were outvoted and rejected
 json kind: disputed_file_layout
 
 ## download: InconsistentFileLayout { file: FileIndex(2), overlapping: true, uncovered: true }
