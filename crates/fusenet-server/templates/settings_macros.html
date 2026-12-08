@@ -103,8 +103,9 @@
 {%- endmacro -%}
 
 {#- A server's row: its name, where it is, whether it is in use, and what it has sent, then its
-    actions: Test (the saved server, through its form), Edit (the form, under the row) and Turn
-    off. Test and Turn off swap the row with htmx, and post the page without it. -#}
+    actions: Test (the saved server), Edit (the form, under the row) and Turn off. Test and Turn
+    off swap the row with htmx, and post the page without it. The swap keeps the form as it is
+    (`hx-preserve`), open and with what was typed. -#}
 {%- macro server_item(card, csrf, reload_action) -%}
 <li class="item{% if !card.enabled %} item--off{% endif %}" id="{{ card.anchor }}">
 <div class="item-id"><div class="item-title"><span class="item-name">{{ card.title }}</span><span class="chip chip--{% if card.enabled %}on{% else %}off{% endif %}">{% if card.enabled %}On{% else %}Off{% endif %}</span></div>
@@ -112,8 +113,8 @@
 {%- if card.tested.is_none() %}{% if let Some(health) = card.health %}<span class="item-health item-health--{{ health.look }}" data-f="health">{{ health.lead }} <time datetime="{{ health.at.iso }}" data-ts="{{ health.at.secs }}">{{ health.at.iso }}</time>{% if !health.problem.is_empty() %}: {{ health.problem }}{% endif %}</span>{% endif %}{% endif %}</div>
 {% call facts(card) %}{% endcall %}
 <div class="item-actions">
-<button class="btn btn--quiet" type="submit" form="form-{{ card.anchor }}" formaction="{{ card.test }}" name="where" value="row" data-act="test" data-busy="Testing…" hx-post="{{ card.test }}" hx-include="#form-{{ card.anchor }}" hx-target="#{{ card.anchor }}" hx-swap="outerHTML">Test<span class="sr-only"> {{ card.title }}</span></button>
-<details class="item-edit-box"{% if card.open %} open{% endif %}>
+<button class="btn btn--quiet" type="submit" form="form-{{ card.anchor }}" formaction="{{ card.test }}" name="where" value="row" data-act="test" data-busy="Testing…" hx-post="{{ card.test }}" hx-include="#form-{{ card.anchor }} [name=was]" hx-target="#{{ card.anchor }}" hx-swap="outerHTML">Test<span class="sr-only"> {{ card.title }}</span></button>
+<details class="item-edit-box" id="edit-{{ card.anchor }}" hx-preserve{% if card.open %} open{% endif %}>
 <summary class="btn btn--quiet"><span class="edit-word">Edit</span><span class="close-word">Close</span><span class="sr-only"> {{ card.title }}</span></summary>
 {% call server_form(card, csrf, reload_action) %}{% endcall %}
 </details>

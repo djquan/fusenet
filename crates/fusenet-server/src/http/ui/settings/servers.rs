@@ -909,7 +909,7 @@ async fn enable(
 /// Connects to the server the form describes and logs in, as a job's connections do, and says
 /// what happened. A password the form leaves as the mask is the stored one, at the address it was
 /// stored for; at another nothing is connected to, and the page asks for the password as a save
-/// does.
+/// does. A row's Test (`where=row`) tests the server as it is saved, whatever its form holds.
 async fn test(
     visit: &Visit,
     chrome: &Chrome,
@@ -917,7 +917,17 @@ async fn test(
     fields: &[(String, String)],
 ) -> Response<Body> {
     let values = Values::from_form(fields);
-    let ready = check(&values, had_password(visit, target))
+    let saved = match target {
+        Target::Index(index) if field(fields, "where") == "row" => {
+            visit.snap.settings.servers.get(index)
+        }
+        _ => None,
+    };
+    let probed = saved.map_or_else(
+        || values.clone(),
+        |server| Values::of(server, server.name != server.host),
+    );
+    let ready = check(&probed, had_password(visit, target))
         .map_err(|errors| format!("Fix the form first. {}", errors.all_messages().join(" ")))
         .and_then(|change| {
             let kept = match target {
