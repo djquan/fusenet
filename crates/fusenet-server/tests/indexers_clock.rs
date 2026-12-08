@@ -1039,3 +1039,29 @@ mod one_fetch_per_release {
         assert_eq!(second.bytes, rig.nzb);
     }
 }
+
+mod grab_rows {
+    use super::*;
+
+    #[tokio::test]
+    async fn grabs_go_after_90_days_and_the_count_of_grabs_served_keeps_them() {
+        let rig = rig("").await;
+        let tokens = rig.tokens().await;
+        for _ in 0..3 {
+            let answer = rig.download(&tokens[0]).await;
+            assert_eq!(answer.status, 200, "{}", answer.text());
+        }
+        rig.clock.advance(89 * DAY);
+        let recent = rig.tokens().await;
+        let answer = rig.download(&recent[1]).await;
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        rig.clock.advance(2 * DAY);
+        rig.indexers.prune().await.unwrap();
+        assert_eq!(
+            rig.count("SELECT COUNT(*) FROM grab"),
+            1,
+            "the three grabs of 91 days ago went, the one of 2 days ago stayed"
+        );
+        assert_eq!(rig.store.scrape().await.unwrap().grabs, [(3, 4)]);
+    }
+}
