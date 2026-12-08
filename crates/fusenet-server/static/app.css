@@ -1636,10 +1636,27 @@ a.chip:hover {
   display: none;
 }
 
-.row-menu .submenu > summary {
+.row-menu {
+  max-height: calc(100vh - 1rem);
+  overflow-y: auto;
+}
+
+/* Every item of the row menu starts on one left edge, with room for the check of the current
+   choice; a submenu's items are one indent further, one under the other. */
+.row-menu .btn {
   display: block;
+  width: 100%;
+  padding-left: 1.4rem;
+  text-align: left;
+}
+
+.row-menu .submenu > summary {
   cursor: pointer;
   list-style: none;
+}
+
+.row-menu .submenu > summary::-webkit-details-marker {
+  display: none;
 }
 
 .row-menu .submenu > summary::after {
@@ -1651,11 +1668,13 @@ a.chip:hover {
 }
 
 .row-menu .submenu > .btn {
-  padding-left: 1.5rem;
+  padding-left: 2.4rem;
 }
 
 .row-menu [aria-checked="true"]::before {
-  content: "✓ ";
+  content: "✓";
+  display: inline-block;
+  width: 1.1rem;
   margin-left: -1.1rem;
 }
 
@@ -1765,9 +1784,18 @@ a.chip:hover {
   font-size: 0.875rem;
 }
 
+.listbar .find {
+  font-size: 0.875rem;
+  font-weight: 600;
+}
+
 .listbar input[type="search"] {
   width: min(16rem, 100%);
   padding-block: 0.4rem;
+}
+
+.controls .alert {
+  overflow-wrap: anywhere;
 }
 
 .listbar select {
@@ -1941,12 +1969,11 @@ a.chip:hover {
   grid-area: actions;
 }
 
+/* A name breaks after its dots, underscores and dashes (D26), so it is never cut. */
 .job-name {
   display: block;
-  overflow: hidden;
   font-weight: 600;
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  overflow-wrap: anywhere;
 }
 
 .job-meta {
@@ -2175,9 +2202,62 @@ a.chip:hover {
     gap: 0.6rem;
   }
 
-  .job-name {
-    white-space: normal;
-    overflow-wrap: break-word;
+  /* The four readouts are one line: 307 KB/s · 0:00:52 · 15.7 MB left (D30). */
+  .readouts {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0 0.4rem;
+    padding: 0.4rem 0;
+  }
+
+  .readout,
+  .readout:first-child,
+  .readout--speed,
+  .readout:nth-child(2) {
+    padding: 0;
+    border: 0;
+  }
+
+  .readout dt {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .readout dd,
+  .readout--speed dd {
+    font-size: 1rem;
+    font-weight: 500;
+    letter-spacing: 0;
+    line-height: 1.4;
+  }
+
+  .readout + .readout dd::before {
+    content: "· ";
+    color: var(--ink-soft);
+  }
+
+  .readout:nth-child(3) dd::after {
+    content: " left";
+  }
+
+  .readout:nth-child(4) {
+    display: none;
+  }
+
+  .controls-row {
+    gap: 0.5rem;
+  }
+
+  .listbar {
+    gap: 0.4rem 0.5rem;
+  }
+
+  .listbar .count {
+    flex: 1 1 100%;
   }
 }
 
