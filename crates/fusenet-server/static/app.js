@@ -1,21 +1,38 @@
 // fusenet's page script. It writes text with textContent and numbers into <progress>, and never
 // builds markup: markup comes from the server, escaped by askama, and htmx swaps it in. The one
 // thing it makes itself is a line of text for each file it sends (<li>, text only).
+//
+// The first part is the frame every page shares, and a page applies it with attributes:
+//
+//   hx-confirm="Delete Alpha?"      htmx asks in the page's own dialog before it sends
+//   data-confirm="Delete Alpha?"    a plain form or a row's button asks the same way (the label
+//                                   of the button is the dialog's yes, or data-confirm-yes)
+//   data-busy="Testing…"            the button says so, and is off, while its request runs
+//   HX-Trigger: {"notice": ...}     what the server answers with to have a notice shown
 (() => {
   'use strict';
 
   const body = document.body;
   const base = body.dataset.base || '';
+
+  // Notices. An error is red and stays until it is closed; an ok notice is teal and goes by itself.
   const notice = document.getElementById('notice');
+  const noticeText = document.getElementById('notice-text');
   let hideNotice = 0;
 
-  const say = (text) => {
+  const say = (text, kind = 'error') => {
     if (!notice) return;
-    notice.textContent = text;
+    noticeText.textContent = text;
+    notice.dataset.kind = kind;
+    notice.setAttribute('aria-live', kind === 'error' ? 'assertive' : 'polite');
     notice.hidden = false;
     clearTimeout(hideNotice);
-    hideNotice = setTimeout(() => { notice.hidden = true; }, 8000);
+    if (kind !== 'error') hideNotice = setTimeout(() => { notice.hidden = true; }, 5000);
   };
+  document.getElementById('notice-close')?.addEventListener('click', () => {
+    clearTimeout(hideNotice);
+    notice.hidden = true;
+  });
 
   // A request that fails says why, in the words the server gave.
   body.addEventListener('htmx:responseError', (event) => {
@@ -24,6 +41,12 @@
   });
   body.addEventListener('htmx:sendError', () => {
     say('The server did not answer. Check that fusenet is running.');
+    lostContact();
+  });
+  // An answer that went well and has words to say sends them in HX-Trigger.
+  body.addEventListener('notice', (event) => {
+    const { kind, text } = event.detail ?? {};
+    if (text) say(text, kind === 'ok' ? 'ok' : 'error');
   });
 
   // The link form is empty again, and its disclosure closed, once its link was taken.
@@ -34,12 +57,99 @@
     elt.closest('details')?.removeAttribute('open');
   });
 
-  // The buttons of a row post from here, and not from an hx-post each: a queue has hundreds of
-  // rows, and htmx sets up every attribute again each time a list is swapped in. The answer
-  // replaces the row (and is empty for a row that is gone).
-  const act = (url, confirmation, row) => {
-    if (confirmation && !window.confirm(confirmation)) return;
-    htmx.ajax('POST', url, { source: row, target: row, swap: 'outerHTML' });
+  // Asking before a button does what cannot be undone. One <dialog> serves every page: the
+  // question is its text, and its yes button wears the verb of the button that asked.
+  const dialog = document.getElementById('confirm');
+  const yes = document.getElementById('confirm-yes');
+  const verbOf = (trigger) => trigger?.dataset.confirmYes
+    || trigger?.textContent.trim().replace(/[….]+$/, '')
+    || 'Yes';
+  const ask = (question, trigger) => new Promise((resolve) => {
+    if (!dialog?.showModal) {
+      resolve(false);
+      return;
+    }
+    if (dialog.open) dialog.close('no');
+    document.getElementById('confirm-text').textContent = question;
+    yes.textContent = verbOf(trigger);
+    dialog.returnValue = '';
+    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'yes'), { once: true });
+    dialog.showModal();
+  });
+  dialog?.addEventListener('click', (event) => {
+    const answer = event.target.closest('button[value]');
+    if (answer) dialog.close(answer.value);
+    else if (event.target === dialog) dialog.close('no');
+  });
+
+  // htmx asks (hx-confirm) before it sends: the request goes out when the answer is yes.
+  body.addEventListener('htmx:confirm', (event) => {
+    const { question, issueRequest, elt, triggeringEvent } = event.detail;
+    if (!question) return;
+    event.preventDefault();
+    const trigger = elt.tagName === 'FORM' ? (triggeringEvent?.submitter ?? elt) : elt;
+    ask(question, trigger).then((answer) => { if (answer) issueRequest(true); });
+  });
+
+  // A plain form asks (data-confirm on the form or on its button) before it posts, and posts for
+  // real once the answer is yes.
+  const confirmed = new WeakSet();
+  document.addEventListener('submit', (event) => {
+    const form = event.target;
+    if (event.defaultPrevented) return;
+    if (confirmed.delete(form)) return;
+    const submitter = event.submitter ?? form.querySelector('[type="submit"]');
+    const question = submitter?.dataset.confirm ?? form.dataset.confirm;
+    if (!question) return;
+    event.preventDefault();
+    ask(question, submitter ?? form).then((answer) => {
+      if (!answer) return;
+      confirmed.add(form);
+      form.requestSubmit(submitter?.form === form ? submitter : undefined);
+    });
+  });
+
+  // Busy buttons: a button with data-busy says so and is off while its request runs, whether htmx
+  // sends the request or the form posts for real. The page comes back from the cache (the back
+  // button) with them all idle again.
+  const busy = new Map();
+  const setBusy = (button) => {
+    if (!button?.dataset.busy || busy.has(button)) return;
+    busy.set(button, button.textContent);
+    button.textContent = button.dataset.busy;
+    button.disabled = true;
+    (button.closest('form') ?? button).setAttribute('aria-busy', 'true');
+  };
+  const clearBusy = (button) => {
+    if (!busy.has(button)) return;
+    button.textContent = busy.get(button);
+    button.disabled = false;
+    (button.closest('form') ?? button).removeAttribute('aria-busy');
+    busy.delete(button);
+  };
+  const buttonOf = (event) => {
+    const { elt, requestConfig } = event.detail;
+    return elt.tagName === 'FORM' ? requestConfig?.triggeringEvent?.submitter : elt;
+  };
+  body.addEventListener('htmx:beforeRequest', (event) => setBusy(buttonOf(event)));
+  body.addEventListener('htmx:afterRequest', (event) => clearBusy(buttonOf(event)));
+  document.addEventListener('submit', (event) => {
+    if (event.defaultPrevented) return;
+    const submitter = event.submitter ?? event.target.querySelector('[type="submit"][data-busy]');
+    // After the browser has read the form: a button that is off sends no value.
+    setTimeout(() => setBusy(submitter), 0);
+  });
+  window.addEventListener('pageshow', () => {
+    for (const button of [...busy.keys()]) clearBusy(button);
+  });
+
+  // The action of a row: its buttons post from here, and not from an hx-post each: a queue has
+  // hundreds of rows, and htmx sets up every attribute again each time a list is swapped in. The
+  // answer replaces the row (and is empty for a row that is gone).
+  const act = async (url, confirmation, row, trigger) => {
+    if (confirmation && !(await ask(confirmation, trigger))) return;
+    const target = document.getElementById(row.id) || row;
+    htmx.ajax('POST', url, { source: target, target, swap: 'outerHTML' });
   };
 
   // One menu serves every row: the More button of a row puts it beside itself, and its items
@@ -77,25 +187,68 @@
     if (item && menuRow) {
       const row = document.getElementById(menuRow.id) || menuRow;
       closeMenu();
-      act(`${base}/${menu.dataset.area}/${row.id.slice(4)}/${item.dataset.act}`, item.dataset.confirm, row);
+      act(`${base}/${menu.dataset.area}/${row.id.slice(4)}/${item.dataset.act}`, item.dataset.confirm, row, item);
       return;
     }
     const button = target.closest('button[data-post]');
     if (button) {
-      act(button.dataset.post, button.dataset.confirm, button.closest('li'));
+      act(button.dataset.post, button.dataset.confirm, button.closest('li'), button);
       return;
     }
     if (menu && !menu.hidden) closeMenu();
   });
+
+  // The menus of a page that open with a click (Pause for, Add by link, Account) close when you
+  // press anywhere else, and with Escape, which puts the focus back on what opened them.
   document.addEventListener('keydown', (event) => {
     if (event.key === 'Escape') closeMenu();
   });
-
-  // The menu of the pause button closes when you press anywhere else.
   document.addEventListener('click', (event) => {
     for (const details of document.querySelectorAll('details.menu[open]')) {
       if (!details.contains(event.target)) details.open = false;
     }
+  });
+
+  // The server does not answer: the live numbers say so instead of standing still as if they
+  // were true, and a banner tells the visitor, until the server is heard again.
+  const offline = document.getElementById('offline');
+  const live = '#queue-readouts [data-f], #queue [data-f="pct"], #queue [data-f="done"], #queue [data-f="speed"], #queue [data-f="eta"]';
+  let leaving = false;
+  let probe = 0;
+  window.addEventListener('pagehide', () => { leaving = true; });
+  window.addEventListener('pageshow', () => { leaving = false; });
+  const heardAgain = () => {
+    if (!offline || offline.hidden) return;
+    offline.hidden = true;
+    clearInterval(probe);
+    for (const readout of document.querySelectorAll('.stale')) {
+      readout.textContent = readout.dataset.live;
+      delete readout.dataset.live;
+      readout.classList.remove('stale');
+    }
+    say('Back online.', 'ok');
+  };
+  const lostContact = () => {
+    if (!offline || !offline.hidden || leaving) return;
+    offline.hidden = false;
+    for (const readout of document.querySelectorAll(live)) {
+      readout.dataset.live = readout.textContent;
+      readout.textContent = '–';
+      readout.classList.add('stale');
+    }
+    // A page with no stream has nothing else to tell it the server is back.
+    probe = setInterval(async () => {
+      try {
+        await fetch(`${base}/ping`, { cache: 'no-store' });
+        heardAgain();
+      } catch {
+        // Still gone.
+      }
+    }, 4000);
+  };
+  body.addEventListener('htmx:sseOpen', heardAgain);
+  body.addEventListener('htmx:afterRequest', (event) => {
+    if (event.detail.xhr?.status > 0) heardAgain();
   });
 
   // Add NZB: the files of the picker, and the files dropped anywhere on the page, go to the server
@@ -203,17 +356,28 @@
   }
 
   // A time is written in UTC by the server, and in the visitor's own time here, for each <time>
-  // the page has and each one that is swapped in.
+  // the page has and each one that is swapped in. A time under a day old is said as how long ago
+  // it was, and the full time is its title.
+  const ago = (seconds) => {
+    if (seconds < 60) return 'just now';
+    if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+    return `${Math.floor(seconds / 3600)} h ago`;
+  };
   const localize = (root) => {
+    const now = Date.now();
     for (const time of root.querySelectorAll?.('time[data-ts]') ?? []) {
       const at = new Date(Number(time.dataset.ts) * 1000);
-      const text = at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+      const age = (now - at.getTime()) / 1000;
+      const text = age >= 0 && age < 86400
+        ? ago(age)
+        : at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
       if (time.textContent !== text) time.textContent = text;
-      time.title = at.toISOString();
+      time.title = at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
     }
   };
   localize(document);
   body.addEventListener('htmx:load', (event) => localize(event.target));
+  setInterval(() => localize(document), 30000);
 
   // An indexer was added: the list is made again with the forms shut, and the focus goes back to
   // the button that opened them, where the notice says what was added.
@@ -302,8 +466,9 @@
     try {
       const answer = await fetch(`${base}/native/v1/status`, { credentials: 'same-origin', cache: 'no-store' });
       if (answer.status === 401) location.assign(`${base}/login`);
+      else heardAgain();
     } catch {
-      // The server is not there; htmx tries again, backing off.
+      lostContact();
     } finally {
       setTimeout(() => { asking = false; }, 5000);
     }

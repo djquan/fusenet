@@ -15,10 +15,12 @@
   --ink: #1b2730;
   --ink-soft: #52616b;
   --rule: #d0d8dc;
-  --signal: #0a7e8c;
+  --edge: #7a8a94;
+  --signal: #08707c;
   --on-signal: #ffffff;
   --amber: #93590a;
   --red: #b42318;
+  --on-red: #ffffff;
   --violet: #5b4fc7;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
   --rail: 11.5rem;
@@ -31,10 +33,12 @@
     --ink: #e2e9ec;
     --ink-soft: #9db0ba;
     --rule: #26333b;
+    --edge: #617480;
     --signal: #47c2d1;
     --on-signal: #08262b;
     --amber: #e5a94a;
     --red: #f0786e;
+    --on-red: #2b0a07;
     --violet: #a79bf5;
   }
 }
@@ -101,6 +105,7 @@ code {
 }
 
 .hint {
+  max-width: 70ch;
   font-size: 0.8125rem;
 }
 
@@ -110,7 +115,7 @@ code {
 }
 
 .lede {
-  max-width: 60ch;
+  max-width: 70ch;
 }
 
 /* The site: a rail on the left, the page beside it. On a phone the rail's links are the tab bar. */
@@ -201,6 +206,7 @@ code {
   margin: 0;
 }
 
+
 .account-note {
   margin: 0.25rem 0 0;
   color: var(--ink-soft);
@@ -209,8 +215,12 @@ code {
 
 .page {
   width: 100%;
-  max-width: 74rem;
+  max-width: 100rem;
   padding: 1.25rem 1.5rem 3rem;
+}
+
+.page .fields {
+  max-width: 60rem;
 }
 
 /* Buttons and forms */
@@ -218,7 +228,7 @@ code {
 .btn {
   display: inline-block;
   padding: 0.4rem 0.85rem;
-  border: 1px solid var(--rule);
+  border: 1px solid var(--edge);
   border-radius: 4px;
   background: transparent;
   color: var(--ink);
@@ -255,9 +265,33 @@ code {
   color: var(--ink);
 }
 
+.btn--danger {
+  color: var(--red);
+}
+
 .btn--danger:hover {
   border-color: var(--red);
   color: var(--red);
+}
+
+.btn--confirm {
+  border-color: var(--red);
+  background: var(--red);
+  color: var(--on-red);
+  font-weight: 600;
+}
+
+.btn--confirm:hover {
+  border-color: var(--red);
+  filter: brightness(1.08);
+}
+
+button:disabled {
+  opacity: 0.6;
+}
+
+button[data-busy]:disabled {
+  cursor: progress;
 }
 
 .field {
@@ -280,7 +314,7 @@ select,
 textarea {
   width: 100%;
   padding: 0.5rem 0.6rem;
-  border: 1px solid var(--rule);
+  border: 1px solid var(--edge);
   border-radius: 4px;
   background: var(--panel);
   color: var(--ink);
@@ -319,7 +353,7 @@ textarea:focus-visible {
 }
 
 .alert {
-  max-width: 34rem;
+  max-width: 70ch;
   margin: 0 0 1rem;
   padding: 0.5rem 0.75rem;
   border-left: 3px solid var(--red);
@@ -361,24 +395,107 @@ textarea:focus-visible {
   box-shadow: 0 0 8px var(--signal);
 }
 
-/* A message the script shows when a request fails */
+/* What the script tells the visitor: a notice (red until it is closed, teal for five seconds), the
+   banner of a server that does not answer, and the dialog that asks before a button deletes */
 
 .notice-live {
   position: fixed;
   right: 1rem;
   bottom: 1rem;
   z-index: 10;
+  display: flex;
+  align-items: flex-start;
+  gap: 0.75rem;
   max-width: min(26rem, calc(100vw - 2rem));
-  padding: 0.6rem 0.85rem;
+  padding: 0.6rem 0.5rem 0.6rem 0.85rem;
   border: 1px solid var(--red);
   border-radius: 4px;
   background: var(--panel);
   box-shadow: 0 4px 16px rgb(0 0 0 / 0.18);
-  white-space: pre-line;
+}
+
+.notice-live[data-kind="ok"] {
+  border-color: var(--signal);
 }
 
 .notice-live[hidden] {
   display: none;
+}
+
+.notice-text {
+  flex: 1 1 auto;
+  min-width: 0;
+  white-space: pre-line;
+  overflow-wrap: break-word;
+}
+
+.notice-close {
+  flex: none;
+  width: 1.75rem;
+  height: 1.75rem;
+  margin: -0.2rem 0 0;
+  padding: 0;
+  border: 0;
+  border-radius: 4px;
+  background: transparent;
+  color: var(--ink-soft);
+  font: inherit;
+  cursor: pointer;
+}
+
+.notice-close::before {
+  content: "\00d7";
+  font-size: 1.4rem;
+  line-height: 1;
+}
+
+.notice-close:hover {
+  color: var(--ink);
+}
+
+.offline {
+  position: fixed;
+  top: 0;
+  left: var(--rail);
+  right: 0;
+  z-index: 8;
+  padding: 0.5rem 1.5rem;
+  background: var(--amber);
+  color: var(--bg);
+  font-weight: 600;
+  text-align: center;
+}
+
+.offline[hidden] {
+  display: none;
+}
+
+.stale {
+  opacity: 0.45;
+}
+
+.confirm {
+  width: min(28rem, calc(100vw - 2rem));
+  padding: 1.25rem;
+  border: 1px solid var(--edge);
+  border-radius: 6px;
+  background: var(--panel);
+  color: var(--ink);
+  box-shadow: 0 12px 40px rgb(0 0 0 / 0.3);
+}
+
+.confirm::backdrop {
+  background: rgb(0 0 0 / 0.5);
+}
+
+.confirm-text {
+  margin: 0 0 1.25rem;
+  white-space: pre-line;
+  overflow-wrap: break-word;
+}
+
+.confirm-actions {
+  justify-content: flex-end;
 }
 
 @media (max-width: 47.5rem) {
@@ -448,6 +565,11 @@ textarea:focus-visible {
 
   .notice-live {
     bottom: 4.5rem;
+  }
+
+  .offline {
+    left: 0;
+    padding-inline: 1rem;
   }
 }
 

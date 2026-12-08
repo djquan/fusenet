@@ -46,6 +46,8 @@ async fn photograph(browser: &Browser, name: &str, width: u32, height: u32) {
         browser
             .call(json!({"cmd": "viewport", "width": w, "height": h, "mobile": mobile}))
             .await;
+        // The buttons fade their colours over a tenth of a second when the scheme changes.
+        tokio::time::sleep(Duration::from_millis(400)).await;
         browser
             .call(json!({"cmd": "screenshot", "path": evidence().join(format!("{name}-{scheme}-{size}.png"))}))
             .await;
@@ -337,10 +339,10 @@ async fn an_error_notice_stays_until_it_is_closed_and_an_ok_notice_goes_by_itsel
         (json!(false), json!("Second.")),
         "{last}"
     );
-    drop(fleet);
     browser
-        .assert_clean_but("the notices", &["status of 4"])
+        .assert_clean_but("the notices", &["status of 404", "Error Code 404"])
         .await;
+    drop(fleet);
 }
 
 #[tokio::test]
@@ -493,7 +495,7 @@ async fn the_page_says_when_the_server_does_not_answer_and_when_it_is_back() {
     browser
         .assert_clean_but(
             "the offline banner",
-            &["ERR_CONNECTION", "status of", "EventSource", "net::"],
+            &["ERR_CONNECTION", "[object Event]", "status of"],
         )
         .await;
 }
@@ -599,10 +601,10 @@ async fn a_time_under_a_day_old_reads_as_minutes_ago_with_the_full_time_in_its_t
     let times = browser
         .eval(
             "(() => { const now = Math.floor(Date.now() / 1000); \
-             document.querySelector('main').insertAdjacentHTML('beforeend', \
-             [20, 90, 12 * 60, 3 * 3600, 30 * 3600, -600].map((age, at) => `<time id=\"t${at}\" data-ts=\"${now - age}\"></time>`).join('')); \
-             for (const t of document.querySelectorAll('main > time')) t.dispatchEvent(new CustomEvent('htmx:load', { bubbles: true })); \
-             return JSON.stringify(Array.from(document.querySelectorAll('main > time')).map((t) => [t.textContent, t.title])); })()",
+             document.querySelector('main').insertAdjacentHTML('beforeend', '<div id=\"swapped\">' + \
+             [20, 90, 12 * 60, 3 * 3600, 30 * 3600, -600].map((age, at) => `<time id=\"t${at}\" data-ts=\"${now - age}\"></time>`).join('') + '</div>'); \
+             document.getElementById('swapped').dispatchEvent(new CustomEvent('htmx:load', { bubbles: true })); \
+             return JSON.stringify(Array.from(document.querySelectorAll('#swapped > time')).map((t) => [t.textContent, t.title])); })()",
         )
         .await;
     let times: Vec<(String, String)> = serde_json::from_str(times.as_str().unwrap()).unwrap();

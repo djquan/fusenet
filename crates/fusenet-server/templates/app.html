@@ -19,7 +19,13 @@
 <main class="page">
 {% block content %}{% endblock %}
 </main>
-<div id="notice" class="notice-live" role="status" aria-live="polite" hidden></div>
+<div id="drop-hint" class="drop-hint" hidden><p>Drop NZB files to add them</p></div>
+<div id="offline" class="offline" role="status" hidden>Lost contact with fusenet. Retrying…</div>
+<div id="notice" class="notice-live" role="status" aria-live="polite" hidden><span id="notice-text" class="notice-text"></span><button id="notice-close" class="notice-close" type="button" aria-label="Close"></button></div>
+<dialog id="confirm" class="confirm" aria-labelledby="confirm-text">
+<p id="confirm-text" class="confirm-text"></p>
+<div class="actions confirm-actions"><button class="btn" type="button" value="no" autofocus>Cancel</button><button id="confirm-yes" class="btn btn--confirm" type="button" value="yes">Yes</button></div>
+</dialog>
 </div>
 {% endblock %}
 {% block scripts %}<script src="{{ chrome.htmx }}"></script>
