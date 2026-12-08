@@ -745,6 +745,81 @@ async fn a_category_is_added_edited_and_deleted_and_the_default_cannot_be() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_default_categorys_card_says_what_empty_means_there_and_a_named_ones_says_it_falls_back_to_the_default()
+ {
+    let (stack, visit) = signed_in("settings-category-words", true, "").await;
+    let html = page(&stack, &visit, "/settings/categories").await;
+    let star = section(&html, "category-default");
+    assert!(
+        star.contains(
+            "Same as Settings, Downloads (3 Download, repair, unpack and delete the archives)"
+        ),
+        "{star}"
+    );
+    assert!(!star.contains("Same as the default category"), "{star}");
+    assert!(!star.contains("Whatever the job has"), "{star}");
+    assert_eq!(star.matches(">Normal</option>").count(), 1, "{star}");
+    assert!(star.contains("value=\"default\""), "{star}");
+    assert!(!star.contains("value=\"normal\""), "{star}");
+    assert!(!star.contains("Empty is the category&#39;s name"), "{star}");
+    assert!(
+        star.contains("Empty is the finished folder itself"),
+        "{star}"
+    );
+
+    let tv = section(&html, "category-0");
+    assert!(tv.contains("Same as the default category"), "{tv}");
+    assert!(!tv.contains("Whatever the job has"), "{tv}");
+    assert!(tv.contains("value=\"default\""), "{tv}");
+    assert!(tv.contains("value=\"normal\""), "{tv}");
+    assert!(
+        tv.contains(">Same as the default category</option>"),
+        "{tv}"
+    );
+    assert!(tv.contains("Empty is the category&#39;s name"), "{tv}");
+
+    let downloads = [
+        ("complete_dir", ""),
+        ("default_pp", "1"),
+        ("no_dupes", "off"),
+        ("retention", "all"),
+    ];
+    let saved = post(&stack, &visit, "/settings/downloads/save", &downloads).await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    let html = page(&stack, &visit, "/settings/categories").await;
+    let star = section(&html, "category-default");
+    assert!(
+        star.contains("Same as Settings, Downloads (1 Download and repair)"),
+        "{star}"
+    );
+
+    let made = [
+        ("name", "*"),
+        ("dir", ""),
+        ("pp", ""),
+        ("priority", "normal"),
+        ("newznab", ""),
+    ];
+    let saved = post(&stack, &visit, "/settings/categories/new/save", &made).await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    let html = page(&stack, &visit, "/settings/categories").await;
+    let star = section(&html, "category-4");
+    assert!(
+        star.contains("Same as Settings, Downloads (1 Download and repair)"),
+        "{star}"
+    );
+    assert_eq!(star.matches(">Normal</option>").count(), 1, "{star}");
+    assert!(
+        star.contains("value=\"default\" selected"),
+        "a stored normal shows as the one Normal choice: {star}"
+    );
+    assert!(
+        star.contains("Empty is the finished folder itself"),
+        "{star}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_category_the_form_or_the_file_refuses_is_shown_on_its_field_and_nothing_is_written() {
     let (stack, visit) = signed_in("settings-category-errors", true, "").await;
     let before = config(&stack);
