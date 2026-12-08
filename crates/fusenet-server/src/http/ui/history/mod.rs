@@ -217,8 +217,9 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
     }
 }
 
-/// Every failed job, with what it left in the work folder, or every completed one, with its
-/// files kept: gone from history, as `history` `delete` with `failed` or `completed` makes it.
+/// Every failed job the list shows, with what it left in the work folder, or every completed one,
+/// with its files kept: gone from history, as `history` `delete` with `failed` or `completed`
+/// makes it, except that the archive is left as it is, since the button counts only the list.
 async fn bulk(visit: &Visit, which: Which) -> Response<Body> {
     let failed_ones = which == Which::Failed;
     let bulk = HistoryBulk {
@@ -226,6 +227,7 @@ async fn bulk(visit: &Visit, which: Which) -> Response<Body> {
         search: None,
         archive: false,
         del_files: failed_ones,
+        archived_too: false,
     };
     match delete_history_bulk(visit.app.store(), visit.app.dispatcher(), &bulk).await {
         Ok(taken) => {

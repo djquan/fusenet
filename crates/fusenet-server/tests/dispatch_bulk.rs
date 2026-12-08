@@ -28,6 +28,7 @@ fn bulk(which: Which) -> HistoryBulk {
         search: None,
         archive: true,
         del_files: false,
+        archived_too: true,
     }
 }
 

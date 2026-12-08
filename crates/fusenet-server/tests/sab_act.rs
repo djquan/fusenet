@@ -144,6 +144,7 @@ fn bulk(which: Which, search: Option<&str>, archive: bool, del_files: bool) -> S
         search: search.map(str::to_owned),
         archive,
         del_files,
+        archived_too: true,
     }))
 }
 

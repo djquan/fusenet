@@ -62,6 +62,7 @@ pub(super) fn history_delete_bulk(params: &SabParams<'_>, archive: bool) -> Opti
         search: params.text("search").map(str::to_owned),
         archive,
         del_files: params.flag("del_files"),
+        archived_too: true,
     }))
 }
 
