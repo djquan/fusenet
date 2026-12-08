@@ -164,7 +164,7 @@ pub async fn notices(visit: &Visit) -> Vec<Notice> {
     {
         notices.push(Notice::at(
             super::hub::disk_room(snap).await.sentence(),
-            visit.at("/settings/downloads#download_free"),
+            visit.at("/settings/downloads#d-download_free"),
             "Edit limit",
         ));
     }

@@ -75,7 +75,7 @@
 <p class="alert">No news server answers. {{ down.name }}: {{ down.problem }} <a class="btn" href="{{ base }}/settings/servers#server-{{ down.index }}">Edit server</a></p>
 {%- endif -%}
 {%- if let Some(disk) = c.disk -%}
-<p class="alert">{{ disk.sentence() }} <a class="btn" href="{{ base }}/settings/downloads#download_free">Edit limit</a></p>
+<p class="alert">{{ disk.sentence() }} <a class="btn" href="{{ base }}/settings/downloads#d-download_free">Edit limit</a></p>
 {%- endif -%}
 {%- if !c.engine -%}
 <p class="alert alert--info">There is no news server. <a class="btn btn--primary" href="{{ base }}/settings/servers">Add server</a></p>
