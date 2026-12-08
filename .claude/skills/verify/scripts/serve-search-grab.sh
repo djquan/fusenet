@@ -6,6 +6,9 @@
 #   - a search over three indexers lists the releases the aggregate API lists, in its order, once
 #     each (one post that two indexers list is one row, the better priority's copy, with a badge
 #     that names its two sources and a disclosure of both), each with where a grab would put it;
+#   - the headers of the results table sort it: a click on Title orders the rows by title and puts
+#     the sort in the address, a second click reverses it, Age is the default again with nothing in
+#     the address, a reload keeps the sort and a sort that is no column is a sentence;
 #   - an indexer that is rate limited is named above the results with its error, and the others
 #     are still listed;
 #   - one click on Grab adds the job (with the release linked, in the category its number picks),
@@ -123,6 +126,43 @@ expect "each has a size, an age and a Grab button, and no mark" \
   test "$(b_eval "Array.from(document.querySelectorAll('#results tr.release')).every((li) => li.querySelector('[data-f=size]').textContent.endsWith('B') && li.querySelector('[data-f=age]').textContent !== '' && li.querySelector('button[data-grab]') !== null && li.querySelector('[data-f=mark]') === null)")" = true
 expect "no link of the page carries an indexer key" \
   test "$(b_eval "Array.from(document.querySelectorAll('a')).filter((a) => a.href.includes('verify-')).length")" = 0
+
+# --- the headers sort the table, and the address holds the sort
+jq -r 'sort_by(.title | ascii_downcase | gsub("[^a-z0-9]"; "")) | .[].title' \
+  <(curl -s -m 30 -H "X-Api-Key: $full" "$WEB_URL/api/v1/search?type=search") > "$d/api-titles-by-title.txt"
+sorted_to() { # SORT ORDER: waits until the address and the header say so
+  b_wait "new URL(location.href).searchParams.get('sort') === '$1' && new URL(location.href).searchParams.get('order') === '$2' && document.querySelector('#results th[aria-sort]').textContent.trim().toLowerCase() === '$1' && document.querySelectorAll('#results tr.release').length === 14" 15
+}
+expect "the Title header is a link, and Age, the newest first, is the column in use" \
+  test "$(b_eval "document.querySelector('#results th a[data-sort=title]') !== null && document.querySelector('#results th[aria-sort=ascending]').textContent.trim()")" = Age
+b_click "#results th a[data-sort=title]" > /dev/null
+expect "a click on Title puts sort=title&order=asc in the address and marks the header" sorted_to title asc
+dom_titles > "$d/page-titles-by-title.txt"
+expect "the rows are the API's releases by title, as letters and digits in lower case" cmp -s "$d/api-titles-by-title.txt" "$d/page-titles-by-title.txt"
+expect "the form carries the sort to the next search" \
+  test "$(b_eval "document.querySelector('#search-form [name=sort]').value + ' ' + document.querySelector('#search-form [name=order]').value")" = 'title asc'
+b_click "#results th a[data-sort=title]" > /dev/null
+expect "a second click on Title reverses it" sorted_to title desc
+dom_titles > "$d/page-titles-by-title-desc.txt"
+expect "and the rows are the same list the other way" \
+  test "$(tac "$d/api-titles-by-title.txt" | cmp - "$d/page-titles-by-title-desc.txt" && echo same)" = same
+b_eval "location.reload(); true" > /dev/null
+expect "a reload keeps the sort" sorted_to title desc
+expect "a sort of the whole search of 14 releases says nothing of what it left out" \
+  test "$(b_eval "document.querySelector('[data-f=count]').textContent + '|' + (document.querySelector('[data-f=sort-note]') === null)")" = '14 releases|true'
+b_click "#results th a[data-sort=age]" > /dev/null
+expect "Age is the default again: nothing in the address, the API's order" \
+  b_wait "!new URL(location.href).searchParams.has('sort') && document.querySelectorAll('#results tr.release').length === 14" 15
+dom_titles > "$d/page-titles-again.txt"
+expect "and the rows are the API's" cmp -s "$d/api-titles.txt" "$d/page-titles-again.txt"
+b_goto "$WEB_URL/search?type=search&q=&sort=grabs&order=asc" > /dev/null
+expect "a link with a sort in it opens sorted: the Grabs header says ascending" \
+  b_wait "document.querySelector('#results th[aria-sort=ascending]')?.textContent.trim() === 'Grabs'" 15
+b_goto "$WEB_URL/search?type=search&q=&sort=bogus" > /dev/null
+expect "a sort that is no column is a sentence and no row" \
+  b_wait "(document.querySelector('[data-f=problem]')?.textContent ?? '').startsWith('Sort by') && document.querySelectorAll('#results tr.release').length === 0" 15
+b_goto "$WEB_URL/search?type=search&q=" > /dev/null
+b_wait "document.querySelectorAll('#results tr.release').length === 14" 30 > /dev/null
 
 # --- an indexer that is rate limited is named, and the others are still listed
 echo '--rate-limit 30' > "$RUN/indexer-4.faults"
