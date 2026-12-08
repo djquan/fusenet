@@ -13,6 +13,8 @@
 
 pub mod assets;
 mod chrome;
+#[cfg(test)]
+mod contrast;
 pub mod csrf;
 pub mod events;
 mod fmt;

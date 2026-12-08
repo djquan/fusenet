@@ -1,0 +1,628 @@
+//! The frame every page shares, in a real browser: the confirmation dialog, the notices, the busy
+//! buttons, the banner for a server that does not answer, the width of a page, the colours that
+//! have to be readable, and a time in the visitor's words. Headless Chrome against the real
+//! `fusenet serve`.
+//!
+//! Each test photographs what it proved into `target/verify-evidence/ux-l1/`, in the light and
+//! the dark scheme on a desktop and on a phone, for a person to look at.
+//!
+//! A machine with no Chrome or no Node 22 skips them with a message, and `FUSENET_REQUIRE_BROWSER`
+//! turns that into a failure (CI sets it).
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use crate::support;
+
+use std::path::PathBuf;
+use std::time::Duration;
+
+use fusenet_testserver::IndexerFaults;
+use serde_json::{Value, json};
+use support::browser::Browser;
+use support::fleet::{Fleet, Spec};
+use support::sab::nzb;
+use support::stack::Make;
+use support::ui::{Visit, set_password};
+
+/// Where the photographs go: `target/verify-evidence/ux-l1/`, beside the journeys'.
+fn evidence() -> PathBuf {
+    let dir = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../target/verify-evidence/ux-l1");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The page as it is, in the light and the dark scheme at a desktop's size and a phone's, named
+/// `{name}-{scheme}-{size}.png`. The window ends as it began.
+async fn photograph(browser: &Browser, name: &str, width: u32, height: u32) {
+    for (scheme, size, w, h, mobile) in [
+        ("light", "desktop", 1280, 800, false),
+        ("dark", "desktop", 1280, 800, false),
+        ("light", "phone", 390, 844, true),
+        ("dark", "phone", 390, 844, true),
+    ] {
+        browser
+            .call(json!({"cmd": "scheme", "value": scheme}))
+            .await;
+        browser
+            .call(json!({"cmd": "viewport", "width": w, "height": h, "mobile": mobile}))
+            .await;
+        browser
+            .call(json!({"cmd": "screenshot", "path": evidence().join(format!("{name}-{scheme}-{size}.png"))}))
+            .await;
+    }
+    browser
+        .call(json!({"cmd": "scheme", "value": "light"}))
+        .await;
+    browser
+        .call(json!({"cmd": "viewport", "width": width, "height": height, "mobile": false}))
+        .await;
+}
+
+/// A fleet of two indexers on a stack with no news server, so that a job waits, and a visit.
+async fn fleet(name: &str) -> (Fleet, Visit, String) {
+    let fleet = Fleet::start_with(
+        name,
+        vec![Spec::new(1, "Alpha", 1001), Spec::new(2, "Beta", 1002)],
+        Make {
+            no_server: true,
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let url = format!("http://{}", fleet.stack.serve.addr);
+    (fleet, visit, url)
+}
+
+fn element(selector: &str) -> String {
+    format!(
+        "document.querySelector({})",
+        serde_json::to_string(selector).unwrap()
+    )
+}
+
+#[tokio::test]
+async fn a_button_that_deletes_asks_in_the_pages_own_dialog_and_no_keeps_what_it_would_delete() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let (fleet, visit, url) = fleet("frame-confirm").await;
+    let stack = &fleet.stack;
+    let job = stack
+        .add_nzb("Keep.Me.S01E01", &nzb("keep", None), "")
+        .await;
+    browser.sign_in(&url, &visit.session).await;
+
+    // A button of a row menu with a question of its own (data-confirm).
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for(
+            &format!("document.getElementById('job-{job}') !== null"),
+            15,
+        )
+        .await;
+    browser
+        .click(&format!("#job-{job} button[data-menu]"))
+        .await;
+    let label = browser
+        .eval("document.querySelector('#row-menu button[data-act=\"delete/files\"]').textContent.trim()")
+        .await;
+    browser
+        .click("#row-menu button[data-act='delete/files']")
+        .await;
+    let question = browser.question().await;
+    assert!(!question.trim().is_empty(), "the dialog asks something");
+    assert!(
+        question.contains(
+            browser
+                .eval("document.querySelector('#row-menu button[data-act=\"delete/files\"]').dataset.confirm")
+                .await
+                .as_str()
+                .unwrap()
+        ),
+        "it asks what the button says: {question}"
+    );
+    let yes = browser
+        .eval("JSON.stringify({ text: document.getElementById('confirm-yes').textContent, bg: getComputedStyle(document.getElementById('confirm-yes')).backgroundColor, modal: document.getElementById('confirm').matches(':modal') })")
+        .await;
+    let yes: Value = serde_json::from_str(yes.as_str().unwrap()).unwrap();
+    assert_eq!(
+        yes["text"].as_str().unwrap(),
+        label.as_str().unwrap().trim_end_matches('…'),
+        "the yes button says the verb of the button that asked: {yes}"
+    );
+    assert_eq!(yes["bg"], "rgb(180, 35, 24)", "and it is red: {yes}");
+    assert_eq!(yes["modal"], true, "the page behind it waits: {yes}");
+    assert_eq!(
+        browser.eval("document.activeElement.value").await,
+        "no",
+        "the focus starts on the safe answer"
+    );
+    photograph(&browser, "confirm", 1280, 800).await;
+
+    browser.decline().await;
+    assert!(
+        stack.find(&job).await.is_some(),
+        "No keeps the job in the queue"
+    );
+    assert_eq!(
+        browser
+            .eval(&format!("document.getElementById('job-{job}') !== null"))
+            .await,
+        true,
+        "and its row on the page"
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('row-menu').hidden")
+            .await,
+        true,
+        "the menu closed when it was used"
+    );
+
+    browser
+        .click(&format!("#job-{job} button[data-menu]"))
+        .await;
+    browser
+        .click("#row-menu button[data-act='delete/files']")
+        .await;
+    browser.confirm().await;
+    browser
+        .wait_for(
+            &format!("document.getElementById('job-{job}') === null"),
+            15,
+        )
+        .await;
+    assert!(stack.find(&job).await.is_none(), "Yes deletes it");
+
+    // A button that htmx sends with a question of its own (hx-confirm).
+    browser.goto(&format!("{url}/indexers")).await;
+    browser
+        .wait_for(
+            "document.querySelector('#indexer-1 button[data-act=delete]') !== null",
+            15,
+        )
+        .await;
+    browser.click("#indexer-1 button[data-act=delete]").await;
+    let question = browser.question().await;
+    assert!(question.contains("indexer"), "{question}");
+    browser.decline().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#indexer-1') !== null")
+            .await,
+        true,
+        "No sends nothing: the indexer is still listed"
+    );
+    assert!(
+        std::fs::read_to_string(&stack.serve.config)
+            .unwrap()
+            .contains("Fake 1"),
+        "and still in the file"
+    );
+    browser.click("#indexer-1 button[data-act=delete]").await;
+    browser.confirm().await;
+    browser
+        .wait_for("document.querySelector('#indexer-1') === null", 15)
+        .await;
+    assert!(
+        !std::fs::read_to_string(&stack.serve.config)
+            .unwrap()
+            .contains("Fake 1")
+    );
+
+    // A plain form that carries its question (data-confirm) posts only after Yes.
+    browser
+        .eval(
+            "(() => { const token = JSON.parse(document.body.getAttribute('hx-headers'))['X-CSRF-Token']; \
+             document.querySelector('main').insertAdjacentHTML('beforeend', \
+             '<form id=\"ask\" method=\"post\" action=\"' + document.body.dataset.base + '/logout/everywhere\" data-confirm=\"Log out every browser, this one too?\">' + \
+             '<input type=\"hidden\" name=\"csrf\" value=\"' + token + '\"><button type=\"submit\">Log out everywhere</button></form>'); return true; })()",
+        )
+        .await;
+    browser.click("#ask button").await;
+    assert_eq!(
+        browser.question().await,
+        "Log out every browser, this one too?"
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('confirm-yes').textContent")
+            .await,
+        "Log out everywhere"
+    );
+    browser.decline().await;
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert_eq!(
+        browser.eval("location.pathname").await,
+        "/indexers",
+        "No leaves the form unsent"
+    );
+    assert!(
+        fleet.stack.serve.send(&visit.get("/queue")).await.status == 200,
+        "and the session stands"
+    );
+    browser.click("#ask button").await;
+    browser.confirm().await;
+    browser.wait_for("location.pathname === '/login'", 15).await;
+    assert_eq!(
+        fleet.stack.serve.send(&visit.get("/queue")).await.status,
+        303,
+        "Yes posted it: every session ended"
+    );
+    browser
+        .assert_clean_but("the dialog", &["status of 4"])
+        .await;
+}
+
+#[tokio::test]
+async fn an_error_notice_stays_until_it_is_closed_and_an_ok_notice_goes_by_itself() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let (fleet, visit, url) = fleet("frame-notice").await;
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    let state = "JSON.stringify({ hidden: document.getElementById('notice').hidden, kind: document.getElementById('notice').dataset.kind, text: document.getElementById('notice').textContent.trim() })";
+
+    // A refused request says why, in red, and the notice stays.
+    browser
+        .eval("htmx.ajax('POST', document.body.dataset.base + '/queue/nothing-here/pause', { source: 'body', target: 'body', swap: 'none' }); true")
+        .await;
+    browser
+        .wait_for("document.getElementById('notice').hidden === false", 15)
+        .await;
+    let error: Value = serde_json::from_str(browser.eval(state).await.as_str().unwrap()).unwrap();
+    assert_eq!(error["kind"], "error", "{error}");
+    assert!(!error["text"].as_str().unwrap().is_empty(), "{error}");
+    let border = browser
+        .eval("getComputedStyle(document.getElementById('notice')).borderTopColor")
+        .await;
+    assert_eq!(border, "rgb(180, 35, 24)", "red");
+    photograph(&browser, "notice-error", 1280, 800).await;
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('notice').hidden")
+            .await,
+        false,
+        "an error is still there after the time an ok notice has gone"
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('notice-close').getAttribute('aria-label')")
+            .await,
+        "Close"
+    );
+    browser.click("#notice-close").await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('notice').hidden")
+            .await,
+        true,
+        "its close button closes it"
+    );
+
+    // What a handler sends in HX-Trigger arrives as a `notice` event, and an ok notice is teal
+    // and hides itself.
+    browser
+        .eval("document.body.dispatchEvent(new CustomEvent('notice', { detail: { kind: 'ok', text: 'Saved.' }, bubbles: true })); true")
+        .await;
+    let ok: Value = serde_json::from_str(browser.eval(state).await.as_str().unwrap()).unwrap();
+    assert_eq!(
+        (ok["hidden"].clone(), ok["kind"].clone(), ok["text"].clone()),
+        (json!(false), json!("ok"), json!("Saved.")),
+        "{ok}"
+    );
+    let border = browser
+        .eval("getComputedStyle(document.getElementById('notice')).borderTopColor")
+        .await;
+    assert_eq!(border, "rgb(8, 112, 124)", "teal");
+    photograph(&browser, "notice-ok", 1280, 800).await;
+    browser
+        .wait_for("document.getElementById('notice').hidden === true", 30)
+        .await;
+
+    // A later notice replaces an earlier one, and an ok notice does not hide the error that came
+    // after it.
+    browser
+        .eval("document.body.dispatchEvent(new CustomEvent('notice', { detail: { kind: 'ok', text: 'First.' }, bubbles: true })); document.body.dispatchEvent(new CustomEvent('notice', { detail: { kind: 'error', text: 'Second.' }, bubbles: true })); true")
+        .await;
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    let last: Value = serde_json::from_str(browser.eval(state).await.as_str().unwrap()).unwrap();
+    assert_eq!(
+        (last["hidden"].clone(), last["text"].clone()),
+        (json!(false), json!("Second.")),
+        "{last}"
+    );
+    drop(fleet);
+    browser
+        .assert_clean_but("the notices", &["status of 4"])
+        .await;
+}
+
+#[tokio::test]
+async fn a_busy_button_is_disabled_with_its_busy_label_while_a_slow_request_runs() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let (fleet, visit, url) = fleet("frame-busy").await;
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/indexers")).await;
+    for id in [1, 2] {
+        browser
+            .wait_for(
+                &format!("document.querySelector('#indexer-{id} [data-f=status]')?.textContent === 'Working'"),
+                20,
+            )
+            .await;
+    }
+
+    // Slow from now on: the indexer answers a test in four seconds.
+    fleet.indexer(1).set_faults(IndexerFaults {
+        api_delay: Some(Duration::from_secs(4)),
+        ..IndexerFaults::default()
+    });
+    let test = "#indexer-1 button[data-act=test]";
+    browser.click(test).await;
+    browser
+        .wait_for(&format!("{}.disabled === true", element(test)), 5)
+        .await;
+    assert_eq!(
+        browser
+            .eval(&format!("{}.textContent", element(test)))
+            .await,
+        "Testing…",
+        "the button says what it does"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#indexer-1 button[data-act=test]').getAttribute('aria-busy') ?? document.querySelector('#indexer-1 button[data-act=test]').closest('[aria-busy]')?.getAttribute('aria-busy')")
+            .await,
+        "true",
+        "and a screen reader is told"
+    );
+    let photo = browser
+        .eval(&format!("getComputedStyle({}).opacity", element(test)))
+        .await;
+    assert!(
+        photo.as_str().unwrap().parse::<f64>().unwrap() < 1.0,
+        "a busy button is dimmed: {photo}"
+    );
+    photograph(&browser, "busy", 1280, 800).await;
+    // The answer replaces the row, whose button is idle again with its own label.
+    browser
+        .wait_for(
+            &format!(
+                "{0}?.disabled === false && {0}.textContent === 'Test'",
+                element(test)
+            ),
+            30,
+        )
+        .await;
+
+    // A plain form posts and the page waits for the answer: its button is busy the same way.
+    // Posted to an iframe, so that the page stays for the test to look at.
+    fleet.indexer(2).set_faults(IndexerFaults {
+        api_delay: Some(Duration::from_secs(4)),
+        ..IndexerFaults::default()
+    });
+    browser
+        .eval(
+            "(() => { const token = JSON.parse(document.body.getAttribute('hx-headers'))['X-CSRF-Token']; \
+             document.querySelector('main').insertAdjacentHTML('beforeend', \
+             '<iframe name=\"sink\" hidden></iframe><form id=\"slow\" method=\"post\" target=\"sink\" action=\"' + document.body.dataset.base + '/indexers/2/test\">' + \
+             '<input type=\"hidden\" name=\"csrf\" value=\"' + token + '\"><button id=\"slow-go\" type=\"submit\" data-busy=\"Testing…\">Test it</button></form>'); return true; })()",
+        )
+        .await;
+    browser.click("#slow-go").await;
+    browser
+        .wait_for(
+            "document.getElementById('slow-go').disabled === true && document.getElementById('slow-go').textContent === 'Testing…' && document.getElementById('slow').getAttribute('aria-busy') === 'true'",
+            10,
+        )
+        .await;
+    browser.assert_clean("the busy buttons").await;
+}
+
+#[tokio::test]
+async fn the_page_says_when_the_server_does_not_answer_and_when_it_is_back() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let (mut fleet, visit, url) = fleet("frame-offline").await;
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('offline').hidden")
+            .await,
+        true,
+        "no banner while the server answers"
+    );
+    let speed = browser
+        .eval("document.querySelector('#queue-readouts [data-f=speed]').textContent")
+        .await;
+
+    fleet.stack.serve.stop().await;
+    browser
+        .wait_for("document.getElementById('offline').hidden === false", 30)
+        .await;
+    let banner = browser
+        .eval("document.getElementById('offline').textContent.trim()")
+        .await;
+    assert_eq!(banner, "Lost contact with fusenet. Retrying…");
+    assert_eq!(
+        browser
+            .eval("document.getElementById('offline').getAttribute('role')")
+            .await,
+        "status"
+    );
+    let readouts = browser
+        .eval("JSON.stringify(Array.from(document.querySelectorAll('#queue-readouts [data-f]')).map((e) => [e.textContent, e.classList.contains('stale')]))")
+        .await;
+    let readouts: Vec<(String, bool)> = serde_json::from_str(readouts.as_str().unwrap()).unwrap();
+    assert_eq!(readouts.len(), 4);
+    assert!(
+        readouts.iter().all(|(text, stale)| text == "–" && *stale),
+        "the numbers are dashes and dimmed, not the last ones as if they were live: {readouts:?}"
+    );
+    photograph(&browser, "offline", 1280, 800).await;
+
+    fleet.stack.serve.restart().await;
+    browser
+        .wait_for("document.getElementById('offline').hidden === true", 90)
+        .await;
+    browser
+        .wait_for(
+            "document.getElementById('notice').hidden === false && document.getElementById('notice').dataset.kind === 'ok' && document.getElementById('notice').textContent.includes('Back online.')",
+            30,
+        )
+        .await;
+    browser
+        .wait_for(
+            &format!(
+                "document.querySelector('#queue-readouts [data-f=speed]').textContent === {} && document.querySelectorAll('.stale').length === 0",
+                serde_json::to_string(speed.as_str().unwrap()).unwrap()
+            ),
+            30,
+        )
+        .await;
+    browser
+        .assert_clean_but(
+            "the offline banner",
+            &["ERR_CONNECTION", "status of", "EventSource", "net::"],
+        )
+        .await;
+}
+
+#[tokio::test]
+async fn a_page_uses_the_width_of_a_wide_screen_and_the_light_tokens_are_readable() {
+    let Some(browser) = Browser::start(2000, 1000, "light").await else {
+        return;
+    };
+    let (fleet, visit, url) = fleet("frame-width").await;
+    fleet
+        .stack
+        .add_nzb(
+            "A.Release.Name.With.Sixty.Characters.In.It.S01E01.2160p.WEB-DL-GROUP",
+            &nzb("wide", None),
+            "",
+        )
+        .await;
+    browser.sign_in(&url, &visit.session).await;
+    for path in [
+        "/queue",
+        "/history",
+        "/search",
+        "/indexers",
+        "/settings/servers",
+        "/system/status",
+    ] {
+        browser.goto(&format!("{url}{path}")).await;
+        let width = browser
+            .eval("Math.round(document.querySelector('main.page').getBoundingClientRect().width)")
+            .await;
+        assert_eq!(
+            width, 1600,
+            "{path}: one rule gives every page 100rem, not 74rem (1184 px)"
+        );
+    }
+    browser.goto(&format!("{url}/queue")).await;
+    photograph(&browser, "wide", 2000, 1000).await;
+
+    // Prose keeps a readable line.
+    browser.goto(&format!("{url}/settings/servers")).await;
+    let lede = browser
+        .eval("Math.round(document.querySelector('.lede').getBoundingClientRect().width)")
+        .await;
+    assert!(
+        lede.as_f64().unwrap() < 1000.0,
+        "a lede stays a line a person can read: {lede}"
+    );
+
+    // The colours.
+    for (scheme, edge, red, signal) in [
+        (
+            "light",
+            "rgb(122, 138, 148)",
+            "rgb(180, 35, 24)",
+            "rgb(8, 112, 124)",
+        ),
+        (
+            "dark",
+            "rgb(97, 116, 128)",
+            "rgb(240, 120, 110)",
+            "rgb(71, 194, 209)",
+        ),
+    ] {
+        browser
+            .call(json!({"cmd": "scheme", "value": scheme}))
+            .await;
+        browser.goto(&format!("{url}/queue")).await;
+        let seen = browser
+            .eval(
+                "(() => { document.querySelector('main').insertAdjacentHTML('beforeend', \
+                 '<a id=\"t-a\" href=\"#\">x</a><button id=\"t-b\" class=\"btn\">x</button><input id=\"t-i\" type=\"text\">\
+                  <select id=\"t-s\"></select><textarea id=\"t-t\"></textarea><button id=\"t-d\" class=\"btn btn--quiet btn--danger\">x</button>'); \
+                 const css = (id, prop) => getComputedStyle(document.getElementById(id))[prop]; \
+                 return JSON.stringify({ link: css('t-a', 'color'), btn: css('t-b', 'borderTopColor'), input: css('t-i', 'borderTopColor'), \
+                 select: css('t-s', 'borderTopColor'), textarea: css('t-t', 'borderTopColor'), danger: css('t-d', 'color') }); })()",
+            )
+            .await;
+        let seen: Value = serde_json::from_str(seen.as_str().unwrap()).unwrap();
+        assert_eq!(seen["link"], signal, "{scheme}: {seen}");
+        for control in ["btn", "input", "select", "textarea"] {
+            assert_eq!(
+                seen[control], edge,
+                "{scheme}: the edge of a {control}: {seen}"
+            );
+        }
+        assert_eq!(
+            seen["danger"], red,
+            "{scheme}: a destructive button is red before the pointer is on it: {seen}"
+        );
+    }
+    browser.assert_clean("the wide page").await;
+}
+
+#[tokio::test]
+async fn a_time_under_a_day_old_reads_as_minutes_ago_with_the_full_time_in_its_title() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let (_fleet, visit, url) = fleet("frame-time").await;
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    let times = browser
+        .eval(
+            "(() => { const now = Math.floor(Date.now() / 1000); \
+             document.querySelector('main').insertAdjacentHTML('beforeend', \
+             [20, 90, 12 * 60, 3 * 3600, 30 * 3600, -600].map((age, at) => `<time id=\"t${at}\" data-ts=\"${now - age}\"></time>`).join('')); \
+             for (const t of document.querySelectorAll('main > time')) t.dispatchEvent(new CustomEvent('htmx:load', { bubbles: true })); \
+             return JSON.stringify(Array.from(document.querySelectorAll('main > time')).map((t) => [t.textContent, t.title])); })()",
+        )
+        .await;
+    let times: Vec<(String, String)> = serde_json::from_str(times.as_str().unwrap()).unwrap();
+    let words: Vec<&str> = times.iter().map(|(text, _)| text.as_str()).collect();
+    assert_eq!(
+        &words[..4],
+        ["just now", "1 min ago", "12 min ago", "3 h ago"]
+    );
+    for (text, title) in &times[..4] {
+        assert!(
+            title.contains("2026") || title.contains("20"),
+            "{text}: the title holds the full time: {title}"
+        );
+        assert!(title.contains(':'), "{text}: with the time of day: {title}");
+    }
+    for (text, _) in &times[4..] {
+        assert!(
+            !text.contains("ago") && text.contains(','),
+            "a time a day old or more, or in the future, is written out: {text}"
+        );
+    }
+    browser.assert_clean("the times").await;
+}

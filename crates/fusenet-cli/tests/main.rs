@@ -89,6 +89,7 @@ mod serve_tls;
 mod serve_ui;
 mod serve_ui_apps;
 mod serve_ui_browser;
+mod serve_ui_frame_browser;
 mod serve_ui_history;
 mod serve_ui_indexers;
 mod serve_ui_load;
