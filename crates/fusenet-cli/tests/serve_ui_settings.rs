@@ -3221,6 +3221,107 @@ async fn a_file_changed_outside_is_found_on_the_page_refuses_a_save_and_is_taken
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_secret_never_set_or_on_a_turned_off_server_does_not_block_a_reload_or_a_save() {
+    const OFF: &str = "FUSENET_TEST_OFF_SERVER_NEVER_SET";
+    const KEY: &str = "FUSENET_TEST_INDEXER_KEY_NEVER_SET";
+    let mut stack = stack("settings-reload-unset-at-start", false, "").await;
+    let mut text = config(&stack);
+    text.push_str(&format!(
+        "\n[[server]]\nname = \"off\"\nhost = \"off.example\"\nusername = \"u\"\npassword_env = \"{OFF}\"\nenabled = false\n\
+         \n[[indexer]]\nid = 1\nname = \"Unset\"\nurl = \"http://127.0.0.1:9\"\napi_key_env = \"{KEY}\"\nallow_private = true\n"
+    ));
+    std::fs::write(&stack.serve.config, &text).unwrap();
+    stack.serve.stop().await;
+    stack.serve.restart().await;
+    let visit = Visit::another(&stack, "/settings/servers").await;
+    let by_hand = |n: usize| {
+        let mut text = config(&stack);
+        text.push_str(&format!("\n[[category]]\nname = \"by-hand-{n}\"\n"));
+        std::fs::write(&stack.serve.config, text).unwrap();
+    };
+
+    by_hand(1);
+    let reloaded = post(&stack, &visit, "/settings/reload/servers", &[]).await;
+    assert_eq!(reloaded.status, 303, "{}", reloaded.text());
+    assert!(
+        page(&stack, &visit, "/settings/categories")
+            .await
+            .contains("by-hand-1")
+    );
+    let html = page(&stack, &visit, "/settings/indexers").await;
+    assert!(html.contains(&format!("{KEY} is not set.")), "{html}");
+
+    by_hand(2);
+    let reloaded = stack.serve.reload().await;
+    assert_eq!(reloaded.status, 200, "{}", reloaded.text());
+
+    by_hand(3);
+    let refused = post(
+        &stack,
+        &visit,
+        "/settings/downloads/save",
+        &[("no_dupes", "pause"), ("retention", "all")],
+    )
+    .await;
+    assert_eq!(refused.status, 422);
+    let both = post(
+        &stack,
+        &visit,
+        "/settings/downloads/save",
+        &[
+            ("no_dupes", "pause"),
+            ("retention", "all"),
+            ("reload_first", "1"),
+        ],
+    )
+    .await;
+    assert_eq!(both.status, 303, "{}", both.text());
+    let saved = config(&stack);
+    assert!(
+        saved.contains("by-hand-3") && saved.contains("no_dupes = \"pause\""),
+        "{saved}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn reload_and_save_says_a_refused_reload_in_the_words_reload_config_uses() {
+    const UNSET: &str = "FUSENET_TEST_SAVE_RELOAD_NEVER_SET";
+    let (stack, visit) = signed_in("settings-reload-first-refused", false, "").await;
+    let text = config(&stack);
+    let moved: String = text
+        .lines()
+        .map(|line| {
+            if line.starts_with("password = ") {
+                format!("password_env = \"{UNSET}\"\n")
+            } else {
+                format!("{line}\n")
+            }
+        })
+        .collect();
+    assert!(moved.contains(UNSET), "{text}");
+    std::fs::write(&stack.serve.config, moved).unwrap();
+
+    let refused = post(
+        &stack,
+        &visit,
+        "/settings/downloads/save",
+        &[
+            ("no_dupes", "pause"),
+            ("retention", "all"),
+            ("reload_first", "1"),
+        ],
+    )
+    .await;
+    assert_eq!(refused.status, 422);
+    assert_eq!(
+        refused.text(),
+        format!(
+            "Not reloaded: the environment variable {UNSET} is not set. Set it and restart fusenet, or put the value back in config.toml."
+        )
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_servers_page_says_so_when_the_downloader_has_no_server() {
     let (stack, visit) = signed_in("settings-no-server", true, "").await;
     let html = page(&stack, &visit, "/settings/servers").await;
