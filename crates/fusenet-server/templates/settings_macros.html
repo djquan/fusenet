@@ -7,7 +7,7 @@
 {%- endmacro -%}
 
 {%- macro reload(action, csrf) -%}
-<form class="inline" method="post" action="{{ action }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" type="submit">Reload config</button></form>
+<form class="inline" method="post" action="{{ action }}" hx-post="{{ action }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn" type="submit">Reload config</button></form>
 {%- endmacro -%}
 
 {#- The button that restarts fusenet. It asks first, because a fusenet that was started by hand

@@ -254,10 +254,12 @@ async fn reload(visit: &Visit, back: &str) -> Response<Body> {
         }
         Err(error) => {
             tracing::warn!(%error, "the settings could not be reloaded; the old ones stay");
-            plain(
-                StatusCode::UNPROCESSABLE_ENTITY,
-                format!("The settings file could not be read, so the old settings stay: {error}"),
-            )
+            let said = if error.is_not_reloaded() {
+                error.to_string()
+            } else {
+                format!("The settings file could not be read, so the old settings stay: {error}")
+            };
+            plain(StatusCode::UNPROCESSABLE_ENTITY, said)
         }
     }
 }

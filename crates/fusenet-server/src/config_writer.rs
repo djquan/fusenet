@@ -54,6 +54,14 @@ pub enum ConfigWriterError {
     Stopped,
 }
 
+impl ConfigWriterError {
+    /// Whether a reload refused a file that names a secret whose source gives nothing. Its
+    /// sentence says what to do, so a page shows it as it is.
+    pub fn is_not_reloaded(&self) -> bool {
+        matches!(self, Self::Write(WriteError::NotReloaded(_)))
+    }
+}
+
 type Job = Box<dyn FnOnce(&mut ConfigFile, &Live) + Send>;
 
 /// A handle to the writer. Cloning shares it; the thread ends when the last handle is dropped.

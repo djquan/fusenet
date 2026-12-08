@@ -305,6 +305,12 @@ pub async fn run(visit: &Visit, chrome: &Chrome, action: Action) -> Response<Bod
             Ok(()) => back(visit),
             Err(error) => {
                 tracing::warn!(%error, "the settings could not be reloaded; the old ones stay");
+                if error.is_not_reloaded() {
+                    return super::settings::plain(
+                        StatusCode::UNPROCESSABLE_ENTITY,
+                        error.to_string(),
+                    );
+                }
                 reply::text(
                     StatusCode::UNPROCESSABLE_ENTITY,
                     "The settings file could not be read, so the old settings stay. Its error is in the log.",
