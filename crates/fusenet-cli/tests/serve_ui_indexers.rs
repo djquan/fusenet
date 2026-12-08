@@ -2109,3 +2109,92 @@ async fn a_phone_row_keeps_its_counts_in_two_columns_under_its_name() {
     );
     assert_eq!(alpha.html.matches("<dt").count(), 2);
 }
+
+#[tokio::test]
+async fn a_test_sends_one_search_with_the_key_so_a_wrong_key_is_refused_at_once() {
+    let (fleet, visit) = two("ui-indexers-test-key").await;
+    let asked = fleet.searches(1).len();
+    let response = act(&fleet, &visit, "/settings/indexers/1/test", &[]).await;
+    assert_eq!(row(&response.text(), 1).status, "Working");
+    let searched = &fleet.searches(1)[asked..];
+    assert_eq!(searched.len(), 1, "a test is one search: {searched:?}");
+    assert_eq!(searched[0].param("apikey"), Some(fleet.spec(1).key()));
+    assert_eq!(searched[0].param("limit").as_deref(), Some("1"));
+
+    let url = fleet.indexer(2).url();
+    let wrong = "not-the-right-key-0123456789";
+    let response = act(
+        &fleet,
+        &visit,
+        "/settings/indexers/2/save",
+        &edit_form(&url, wrong),
+    )
+    .await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let saved = row(&response.text(), 2);
+    assert_eq!(saved.status, "Key refused", "{}", saved.html);
+    assert!(!saved.html.contains("Working"), "{}", saved.html);
+
+    let asked = fleet.searches(2).len();
+    let response = act(&fleet, &visit, "/settings/indexers/2/test", &[]).await;
+    assert_eq!(row(&response.text(), 2).status, "Key refused");
+    assert_eq!(
+        fleet.searches(2).len() - asked,
+        1,
+        "the test asked one search with the key"
+    );
+
+    let response = act(
+        &fleet,
+        &visit,
+        "/settings/indexers/2/check",
+        &edit_form(&url, wrong),
+    )
+    .await;
+    assert!(
+        response.text().contains("The API key was refused."),
+        "Test connection tries the key: {}",
+        response.text()
+    );
+
+    let response = act(
+        &fleet,
+        &visit,
+        "/settings/indexers/add",
+        &[
+            ("form", "add-url"),
+            ("name", "Third"),
+            ("url", &fleet.indexer(1).url()),
+            ("api_path", "/api"),
+            ("api_key", wrong),
+            ("allow_private", "on"),
+        ],
+    )
+    .await;
+    let text = response.text();
+    assert!(text.contains("The API key was refused."), "{text}");
+    assert!(!text.contains("Working"), "{text}");
+    assert!(
+        !config(&fleet).contains("Third"),
+        "an indexer whose key is refused is not added without Add anyway"
+    );
+}
+
+#[tokio::test]
+async fn a_test_spends_no_search_the_users_own_limit_does_not_allow() {
+    let (fleet, visit) = start(
+        "ui-indexers-test-limit",
+        vec![Spec::new(1, "Alpha", 1001).config("query_limit = 1")],
+    )
+    .await;
+    fleet
+        .stack
+        .serve
+        .send(&visit.get("/search?q=Alpha"))
+        .await;
+    let asked = fleet.searches(1).len();
+    assert_eq!(asked, 1);
+    let response = act(&fleet, &visit, "/settings/indexers/1/test", &[]).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(fleet.searches(1).len(), asked, "the limit is used up");
+}

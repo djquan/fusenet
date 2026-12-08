@@ -1648,3 +1648,59 @@ async fn a_grab_over_the_limit_says_whose_limit_and_when_it_resets_in_the_row() 
     );
     assert_eq!(fleet.jobs(), 1);
 }
+
+/// The form of an indexer's edit that moves Fake `id` to `url`, with its key typed again.
+fn moved_to<'a>(fleet: &'a Fleet, id: u16, url: &'a str) -> Vec<(&'static str, String)> {
+    vec![
+        ("name", fleet.spec(id).name()),
+        ("url", url.to_owned()),
+        ("api_path", "/api".to_owned()),
+        ("api_key", fleet.spec(id).key()),
+        ("priority", fleet.spec(id).priority.to_string()),
+        ("query_limit", String::new()),
+        ("grab_limit", String::new()),
+        ("limits_unit", "day".to_owned()),
+        ("allow_private", "on".to_owned()),
+    ]
+}
+
+#[tokio::test]
+async fn a_search_after_an_indexer_moved_asks_it_at_its_new_address_and_its_releases_are_grabbed()
+{
+    let (fleet, visit) = start("ui-search-moved").await;
+    let title = fleet.spec(3).title(2);
+    let before = page(&fleet, &visit, "type=search&q=Beta").await;
+    assert!(row_titled(&results(&before), &title).button);
+
+    let moved = fleet.indexer(3).url().replace("127.0.0.1", "localhost");
+    assert_ne!(moved, fleet.indexer(3).url());
+    let form = moved_to(&fleet, 3, &moved);
+    let fields: Vec<(&str, &str)> = form.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let saved = fleet
+        .stack
+        .serve
+        .send(
+            &visit
+                .htmx(&fleet.stack, "/settings/indexers/3/save")
+                .form(&fields),
+        )
+        .await;
+    assert_eq!(saved.status, 200, "{}", saved.text());
+
+    let asked = fleet.searches(3).len();
+    let after = page(&fleet, &visit, "type=search&q=Beta").await;
+    assert!(
+        fleet.searches(3).len() > asked,
+        "the search after the move is asked of the indexer at its new address, not answered \
+         from what the old one listed"
+    );
+    let row = row_titled(&results(&after), &title).clone();
+    let response = grab(&fleet, &visit, row.id, &[]).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let fragment = response.text();
+    assert!(
+        !fragment.contains("address changed") && !fragment.contains("data-f=\"refused\""),
+        "{fragment}"
+    );
+    assert_eq!(fleet.jobs_named(&title).len(), 1, "the grab queued the job");
+}
