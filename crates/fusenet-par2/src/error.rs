@@ -65,7 +65,8 @@ pub enum Inconsistency {
         /// Entries in the checksum packet.
         found: u64,
     },
-    /// The set has more slices than fit in a `u32`.
+    /// The set has more than 32768 input slices, which the format has no recovery constants
+    /// for.
     #[error("the set has too many slices")]
     TooManySlices,
 }

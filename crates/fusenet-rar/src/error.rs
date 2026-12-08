@@ -65,6 +65,15 @@ pub enum RarError {
         /// The index that was asked for.
         index: usize,
     },
+    /// A solid entry needs a larger dictionary or a newer algorithm than the entries listed
+    /// before it, which its chain was started with, so decoding it would decode the chain again
+    /// from its first entry. An archive listed whole
+    /// ([`Archive::list_all`](crate::Archive::list_all)) before it is extracted never fails so.
+    #[error("entry {entry} needs a larger window than its solid chain was started with")]
+    ChainOutgrown {
+        /// Index into [`Archive::entries`](crate::Archive::entries).
+        entry: usize,
+    },
     /// Reading a volume or writing the output failed.
     #[error(transparent)]
     Io(#[from] io::Error),

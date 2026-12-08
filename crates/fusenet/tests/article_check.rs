@@ -160,6 +160,51 @@ async fn a_server_that_sends_the_article_too_slowly_fails_at_the_article_deadlin
     );
 }
 
+/// The server sends every reply a byte at a time, 20 ms apart, so its greeting and login take
+/// 1.6 s, each byte far inside the read-idle timeout of 0.4 s. A job's connection gives the
+/// greeting and the login three read-idle timeouts, 1.2 s, and so does the check: it stops there,
+/// says that logging in ran out, and never asks for the body.
+#[tokio::test]
+async fn the_article_check_gives_logging_in_what_a_job_connection_gives_it_and_no_more() {
+    let source = source();
+    let id = source.message_id(0, 1);
+    let mut tuning = steady();
+    tuning.read_idle_timeout = Duration::from_millis(400);
+    tuning.article_deadline_floor = Duration::from_secs(1);
+    let trickling = Faults {
+        slow_bytes_per_sec: Some(1),
+        ..Faults::default()
+    };
+    let farm = Farm::start(source, vec![trickling], 2, tuning).await;
+
+    let checks = farm.engine.check_article(&id).await;
+    assert_eq!(farm.servers[0].stats().bodies_read, 0, "{checks:?}");
+    let ServerFailure::Unreachable(text) = failing(&checks[0]) else {
+        panic!("{:?}", checks[0]);
+    };
+    assert!(text.contains("logging in"), "{text}");
+}
+
+/// Each command is answered 1.5 s after it arrives, so logging in takes 3 s and the body 1.5 s.
+/// The article deadline of 2.9 s is for the body: the login has what a job's connection gives
+/// it, three read-idle timeouts of 3 s, and the server that delivers is not called silent.
+#[tokio::test]
+async fn a_server_that_logs_in_slowly_and_delivers_the_article_passes_the_check() {
+    let source = source();
+    let id = source.message_id(0, 1);
+    let mut tuning = steady();
+    tuning.article_deadline_floor = Duration::from_millis(2_900);
+    let slow_login = Faults {
+        latency: Some(Duration::from_millis(1_500)),
+        ..Faults::default()
+    };
+    let farm = Farm::start(source, vec![slow_login], 2, tuning).await;
+
+    let checks = farm.engine.check_article(&id).await;
+    assert_eq!(checks[0].outcome, Ok(true), "{checks:?}");
+    assert_eq!(farm.servers[0].stats().bodies_finished, 1);
+}
+
 /// The job's two connections are each kept on an article the server holds, so the check can only
 /// get its answer on a connection of its own. `Rig` keeps the default tuning, under which a held
 /// article is not taken for a dead connection.

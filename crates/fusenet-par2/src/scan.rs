@@ -14,6 +14,11 @@ const HEADER_LEN: u64 = 64;
 /// Largest whole packet kept in memory (Main, File Description, IFSC, Creator).
 const MAX_PACKET_LEN: u64 = 64 * 1024 * 1024;
 const CREATOR_CAP: usize = 1024;
+/// Most bytes of Main, File Description, checksum and Creator packets one scan keeps. A set the
+/// format allows, at most 32768 slices, needs a few MiB of them; the packets past this are
+/// dropped, so a file stuffed with packets of sets it does not use holds no more memory than
+/// this whatever its length.
+const MAX_KEPT: usize = 64 * 1024 * 1024;
 
 const TYPE_MAIN: [u8; 16] = *b"PAR 2.0\0Main\0\0\0\0";
 const TYPE_FILE_DESC: [u8; 16] = *b"PAR 2.0\0FileDesc";
@@ -56,7 +61,8 @@ pub(crate) struct RecoveryRef {
 /// Everything one PAR2 file (an index or a recovery volume) holds.
 ///
 /// Recovery slice data is not kept: only the exponent and where the data sits in the file.
-/// Packets that repeat byte for byte inside the file are kept once.
+/// Packets that repeat byte for byte inside the file are kept once, and the other packets only
+/// up to 64 MiB of them.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Scan {
     pub(crate) mains: Vec<Main>,
@@ -82,7 +88,15 @@ impl Scan {
         ids
     }
 
-    fn absorb(&mut self, hash: [u8; 16], parsed: Option<Parsed>, seen: &mut HashSet<[u8; 16]>) {
+    /// Keeps a parsed packet unless the file had it already, or the packets kept so far, `kept`
+    /// bytes of them, leave no room for it.
+    fn absorb(
+        &mut self,
+        hash: [u8; 16],
+        parsed: Option<Parsed>,
+        seen: &mut HashSet<[u8; 16]>,
+        kept: &mut usize,
+    ) {
         let Some(parsed) = parsed else {
             self.corrupt_packets = self.corrupt_packets.saturating_add(1);
             return;
@@ -90,6 +104,11 @@ impl Scan {
         if !seen.insert(hash) {
             return;
         }
+        let size = parsed.held_bytes();
+        if MAX_KEPT - *kept < size {
+            return;
+        }
+        *kept += size;
         match parsed {
             Parsed::Main(m) => self.mains.push(m),
             Parsed::Description(d) => self.descriptions.push(d),
@@ -132,6 +151,7 @@ fn scan_from<R: Read + Seek>(reader: &mut R, mut ahead: Ahead) -> Result<Scan, P
     let len = src.len();
     let mut out = Scan::default();
     let mut seen = HashSet::new();
+    let mut kept = 0;
     let mut budget = len.saturating_mul(4).saturating_add(1 << 20);
     let mut pos = 0;
     while pos < len {
@@ -144,7 +164,7 @@ fn scan_from<R: Read + Seek>(reader: &mut R, mut ahead: Ahead) -> Result<Scan, P
         };
         match outcome {
             Outcome::Packet { end, hash, parsed } => {
-                out.absorb(hash, parsed, &mut seen);
+                out.absorb(hash, parsed, &mut seen, &mut kept);
                 pos = end;
             }
             Outcome::Bad => {
@@ -177,6 +197,19 @@ enum Parsed {
     Recovery(RecoveryRef),
     Creator(SetId, String),
     Unknown,
+}
+
+impl Parsed {
+    /// The bytes of the packet's own data that keeping it holds, as [`MAX_KEPT`] counts them.
+    fn held_bytes(&self) -> usize {
+        match self {
+            Self::Main(main) => 12 + 16 * main.recoverable.len(),
+            Self::Description(description) => 56 + description.name.len(),
+            Self::Checksums(checksums) => 16 + 20 * checksums.slices.len(),
+            Self::Creator(_, text) => text.len(),
+            Self::Recovery(_) | Self::Unknown => 0,
+        }
+    }
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -602,6 +635,21 @@ mod tests {
         out.extend_from_slice(&Md5::digest(&tail));
         out.extend_from_slice(&tail);
         out
+    }
+
+    #[test]
+    fn a_file_of_checksum_packets_of_a_set_with_no_main_packet_keeps_at_most_64_mib_of_them() {
+        let entries = 64 * 1024 / 20;
+        let mut data = Vec::new();
+        for file in 0..1100u32 {
+            let mut body = file.to_le_bytes().to_vec();
+            body.resize(16 + entries * 20, 0);
+            data.extend(packet(&TYPE_IFSC, &body));
+        }
+        let s = scan(&mut Cursor::new(&data)).unwrap();
+        assert_eq!(s.corrupt_packets, 0);
+        let kept: usize = s.checksums.iter().map(|c| 16 + 20 * c.slices.len()).sum();
+        assert!(kept <= 64 << 20, "{kept} bytes of checksums kept");
     }
 
     fn recovery(exponent: u32, size: usize) -> Vec<u8> {

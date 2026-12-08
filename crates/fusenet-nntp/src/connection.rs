@@ -57,7 +57,8 @@ impl<S> fmt::Debug for Connection<S> {
 }
 
 impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
-    /// Reads the greeting (`200` or `201`) and authenticates when credentials are given.
+    /// Reads the greeting (`200` or `201`) and authenticates when credentials are given, all of
+    /// it within [`Timeouts::handshake`].
     ///
     /// Credentials go out as clear text; use TLS unless the network is trusted.
     pub async fn handshake(
@@ -75,13 +76,20 @@ impl<S: AsyncRead + AsyncWrite + Unpin> Connection<S> {
             writable: true,
             pending: 0,
         };
-        let greeting = connection.read_status().await?;
-        if !GREETING_OK.contains(&greeting.code) {
-            return Err(greeting.into_error());
-        }
-        if let Some(credentials) = credentials {
-            connection.authenticate(credentials).await?;
-        }
+        let deadline = timeouts.handshake();
+        let greeted = async {
+            let greeting = connection.read_status().await?;
+            if !GREETING_OK.contains(&greeting.code) {
+                return Err(greeting.into_error());
+            }
+            if let Some(credentials) = credentials {
+                connection.authenticate(credentials).await?;
+            }
+            Ok(())
+        };
+        tokio::time::timeout(deadline, greeted)
+            .await
+            .map_err(|_| NntpError::timeout("greeting and logging in", deadline))??;
         Ok(connection)
     }
 

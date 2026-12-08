@@ -76,17 +76,13 @@ pub(crate) fn publish_results(
         fs::create_dir_all(parent).map_err(fail(parent))?;
     }
     let continuing = WorkDir::was_publishing(&work.root, target);
-    let made = match fs::create_dir(target) {
-        Ok(()) => true,
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            let empty = fs::read_dir(target).map_err(fail(target))?.next().is_none();
-            if !empty && !continuing {
-                return Err(fail(target)(error));
-            }
-            false
+    let made = make_dir(target).map_err(fail(target))?;
+    if !made && !continuing {
+        let empty = fs::read_dir(target).map_err(fail(target))?.next().is_none();
+        if !empty {
+            return Err(fail(target)(io::ErrorKind::AlreadyExists.into()));
         }
-        Err(error) => return Err(fail(target)(error)),
-    };
+    }
     if !continuing && let Err(error) = work.mark_publishing(target) {
         if made {
             let _ = fs::remove_dir(target);
@@ -106,12 +102,13 @@ pub(crate) fn publish_results(
         } else {
             Ok(false)
         };
+        if let Ok(false) = found
+            && let Err((dir, error)) = make_dirs(target, &result.relative)
+        {
+            return Err(fail(&dir)(error));
+        }
         let moved = found.and_then(|found| {
             if !found {
-                match to.parent() {
-                    Some(parent) => fs::create_dir_all(parent),
-                    None => Ok(()),
-                }?;
                 link_or_copy_unless(&result.path, &to, cancelled)?;
                 if let Err(error) = work.record_placed(&result.relative) {
                     tracing::warn!(dir = %work.root.display(), %error, "could not record a published file");
@@ -208,6 +205,36 @@ fn take_back(target: &Path, placed: &[PathBuf], made: bool) {
     }
 }
 
+/// Makes `dir`, or finds it there as a real directory, not a link to one. Says whether it made
+/// it.
+fn make_dir(dir: &Path) -> io::Result<bool> {
+    match fs::create_dir(dir) {
+        Ok(()) => Ok(true),
+        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
+            if fs::symlink_metadata(dir)?.is_dir() {
+                Ok(false)
+            } else {
+                Err(error)
+            }
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// Makes the directories under `target` that the result at `relative` goes in, one at a time,
+/// so none of them is a link that would place the result somewhere else. On failure, names the
+/// directory.
+fn make_dirs(target: &Path, relative: &Path) -> Result<(), (PathBuf, io::Error)> {
+    let mut dir = target.to_owned();
+    for part in relative.parent().into_iter().flat_map(Path::components) {
+        dir.push(part);
+        if let Err(error) = make_dir(&dir) {
+            return Err((dir, error));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -262,6 +289,61 @@ mod tests {
         assert_eq!(placed, [target.join("a"), target.join("b")]);
         assert_eq!(fs::read(target.join("b")).unwrap(), b"2");
         assert!(!work.root.exists());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn a_target_that_links_to_an_empty_directory_is_refused_and_nothing_lands_there() {
+        let base = scratch("linked");
+        let (work, sources) = job(&base, &[("a", b"1")]);
+        let elsewhere = base.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        fs::create_dir_all(base.join("out")).unwrap();
+        let target = base.join("out/release");
+        std::os::unix::fs::symlink(&elsewhere, &target).unwrap();
+        let Err(PublishError::Failed(failure)) = publish(&work, &target, &sources, &|| false)
+        else {
+            panic!("the link was followed");
+        };
+        assert_eq!(failure.path, target);
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
+        assert!(sources[0].exists());
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    /// A subdirectory of the results is swapped for a link once the first file is placed.
+    #[test]
+    fn a_subdirectory_that_turns_into_a_link_is_refused_and_nothing_lands_there() {
+        let base = scratch("linked-sub");
+        let (work, sources) = job(&base, &[("a", b"1"), ("b", b"2")]);
+        let elsewhere = base.join("elsewhere");
+        fs::create_dir_all(&elsewhere).unwrap();
+        let target = base.join("out/release");
+        let results = [
+            ResultFile {
+                file: None,
+                path: sources[0].clone(),
+                relative: PathBuf::from("a"),
+            },
+            ResultFile {
+                file: None,
+                path: sources[1].clone(),
+                relative: PathBuf::from("sub/deeper/b"),
+            },
+        ];
+        let plant = || {
+            if target.join("a").exists() && !target.join("sub").exists() {
+                std::os::unix::fs::symlink(&elsewhere, target.join("sub")).unwrap();
+            }
+            false
+        };
+        let Err(PublishError::Failed(failure)) =
+            publish_results(&work, &target, &results, true, &plant)
+        else {
+            panic!("the link was followed");
+        };
+        assert_eq!(failure.path, target.join("sub"));
+        assert_eq!(fs::read_dir(&elsewhere).unwrap().count(), 0);
         fs::remove_dir_all(&base).unwrap();
     }
 

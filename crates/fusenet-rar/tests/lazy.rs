@@ -7,7 +7,7 @@
 
 mod support;
 
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::fs;
 use std::io::{self, Cursor, Read, Seek, SeekFrom, Write};
@@ -707,7 +707,8 @@ fn with_dictionary(block: &[u8], shift: u64) -> Vec<u8> {
 }
 
 #[test]
-fn a_solid_entry_that_needs_a_bigger_dictionary_than_the_chain_so_far_starts_the_chain_again() {
+fn a_solid_entry_that_needs_a_bigger_dictionary_than_the_chain_read_so_far_fails_and_nothing_is_decoded_again()
+ {
     let case = "rar5-solid-mixed";
     let single = fs::read(case_dir(case).join("archive.rar")).unwrap();
     // The first entry, 150,000 bytes, says its dictionary is 256 KiB, as an archive whose
@@ -740,19 +741,107 @@ fn a_solid_entry_that_needs_a_bigger_dictionary_than_the_chain_so_far_starts_the
         .map(|index| extract_to_vec(&mut whole, index))
         .collect();
 
-    let (source, asked) = Recording::new(one_entry_per_volume(&changed));
-    let mut archive = Archive::open(source, &cap_free()).unwrap();
-    assert_eq!(archive.entries().len(), 1, "only volume 0 is listed");
-    for (index, want) in eager.iter().enumerate() {
-        assert_eq!(&extract_to_vec(&mut archive, index), want, "entry {index}");
-    }
-    assert_eq!(furthest(&asked), Some(eager.len() as u32 - 1));
     for (name, hash) in expected(case) {
-        let index = archive
+        let index = whole
             .entries()
             .iter()
             .position(|e| e.path.as_str() == name)
             .unwrap();
         assert_eq!(sha256_hex(&eager[index]), hash, "{name}");
+    }
+
+    // Read as it arrives, the chain was started with the first entry's 256 KiB: the second
+    // entry cannot be decoded without decoding the first again in a larger window, which an
+    // archive of such entries would make quadratic. It fails instead, and the caller unpacks
+    // the set once it is listed whole.
+    let volumes = one_entry_per_volume(&changed);
+    let reached = (volumes[0].len() + volumes[1].len()) as u64;
+    let (source, read) = Counted::new(volumes);
+    let mut archive = Archive::open(source, &cap_free()).unwrap();
+    assert_eq!(extract_to_vec(&mut archive, 0), eager[0]);
+    let outgrown = archive.extract(1, &mut Vec::new());
+    assert!(
+        read.get() <= reached,
+        "{} bytes read of the {reached} the two volumes hold",
+        read.get()
+    );
+    assert!(outgrown.is_err(), "{outgrown:?}");
+}
+
+#[test]
+fn decoding_the_entries_a_solid_entry_depends_on_stops_at_a_writer_that_refuses_to_go_on() {
+    let single = fs::read(case_dir("rar5-solid-m5").join("archive.rar")).unwrap();
+    let volumes = one_entry_per_volume(&single);
+    assert_eq!(volumes.len(), 3);
+    let first = volumes[0].len() as u64;
+    let (source, read) = Counted::new(volumes);
+    let mut archive = Archive::open(source, &cap_free()).unwrap();
+    archive.list_all().unwrap();
+    let listed = read.get();
+    let refused = archive.extract(2, &mut Refusing);
+    assert!(refused.is_err(), "{refused:?}");
+    assert!(
+        read.get() - listed < first,
+        "{} bytes of data read before the refusal, the first entry is {first}",
+        read.get() - listed
+    );
+}
+
+/// Hands out the volumes it was given and counts the bytes read from them.
+struct Counted {
+    volumes: Vec<CountedReader>,
+}
+
+struct CountedReader {
+    inner: Cursor<Vec<u8>>,
+    read: Rc<Cell<u64>>,
+}
+
+impl Counted {
+    fn new(volumes: Vec<Vec<u8>>) -> (Self, Rc<Cell<u64>>) {
+        let read = Rc::new(Cell::new(0));
+        let volumes = volumes
+            .into_iter()
+            .map(|bytes| CountedReader {
+                inner: Cursor::new(bytes),
+                read: Rc::clone(&read),
+            })
+            .collect();
+        (Self { volumes }, read)
+    }
+}
+
+impl VolumeSource for Counted {
+    type Reader = CountedReader;
+
+    fn volume(&mut self, number: u32) -> io::Result<Option<&mut Self::Reader>> {
+        Ok(self.volumes.get_mut(number as usize))
+    }
+}
+
+impl Read for CountedReader {
+    fn read(&mut self, buf: &mut [u8]) -> io::Result<usize> {
+        let n = self.inner.read(buf)?;
+        self.read.set(self.read.get() + n as u64);
+        Ok(n)
+    }
+}
+
+impl Seek for CountedReader {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(to)
+    }
+}
+
+/// A writer that refuses every write, as one does that has been told to stop.
+struct Refusing;
+
+impl Write for Refusing {
+    fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        Err(io::Error::other("stopped"))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        Ok(())
     }
 }

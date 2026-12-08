@@ -283,20 +283,34 @@ impl Scheduler {
             .collect();
         let displaced = layout::displaced(&self.files[file.index()].placed, leader);
         // An article the tally refused was disowned when it landed; once the articles it may
-        // have displaced are found, it is no longer in the file in any way.
-        self.files[file.index()]
-            .placed
-            .retain(|article| article.claim != OVERFLOW);
+        // have displaced are found, it is no longer in the file in any way. The rejected are
+        // taken out in the same pass, each segment's first placement.
+        let mut rejected: HashMap<SegmentIndex, Option<Placed>> = outliers
+            .iter()
+            .map(|&position| SegmentIndex::new(position as u32))
+            .chain(displaced.iter().copied())
+            .map(|segment| (segment, None))
+            .collect();
+        self.files[file.index()].placed.retain(|article| {
+            if article.claim == OVERFLOW {
+                return false;
+            }
+            match rejected.get_mut(&article.segment) {
+                Some(taken @ None) => {
+                    *taken = Some(*article);
+                    false
+                }
+                _ => true,
+            }
+        });
         let mut asked_again = false;
-        for &position in &outliers {
-            let segment = SegRef {
-                file,
-                segment: SegmentIndex::new(position as u32),
-            };
-            asked_again |= self.reject_outlier(segment, refetch, true)?;
-        }
-        for &segment in &displaced {
-            asked_again |= self.reject_outlier(SegRef { file, segment }, refetch, false)?;
+        let blamed = outliers
+            .iter()
+            .map(|&position| (SegmentIndex::new(position as u32), true));
+        for (segment, blamed) in blamed.chain(displaced.iter().map(|&segment| (segment, false))) {
+            let placed = rejected.remove(&segment).flatten();
+            asked_again |=
+                self.reject_outlier(SegRef { file, segment }, placed, refetch, blamed)?;
         }
         if !outliers.is_empty() {
             self.warn(JobWarning::DisputedFileLayout {
@@ -360,12 +374,14 @@ impl Scheduler {
     }
 
     /// The article of a segment is not to stay in its file: it disagrees with the rest of it
-    /// (`blamed`), or such an article's bytes kept some of its place. Its bytes are disowned.
-    /// A server gets to try again if there is one that may, which for a blamed article is one
-    /// that has not delivered it; else it is missing. Returns whether it was asked for again.
-    pub(super) fn reject_outlier(
+    /// (`blamed`), or such an article's bytes kept some of its place. Its bytes, `placed`, are
+    /// disowned. A server gets to try again if there is one that may, which for a blamed article
+    /// is one that has not delivered it; else it is missing. Returns whether it was asked for
+    /// again.
+    fn reject_outlier(
         &mut self,
         segment: SegRef,
+        placed: Option<Placed>,
         refetch: bool,
         blamed: bool,
     ) -> Result<bool, Stop> {
@@ -382,12 +398,6 @@ impl Scheduler {
         } else {
             self.table.displaced(segment, usable)?
         };
-        let state = &mut self.files[segment.file.index()];
-        let at = state
-            .placed
-            .iter()
-            .position(|placed| placed.segment == segment.segment);
-        let placed = at.map(|at| state.placed.swap_remove(at));
         let len = placed.map_or(0, |placed| u64::from(placed.len));
         if let Some(placed) = placed {
             self.disown(segment, placed.offset, len)?;

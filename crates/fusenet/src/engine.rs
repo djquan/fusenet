@@ -481,8 +481,8 @@ impl Engine {
     /// which it throws away. A server that lets a client in and then cannot deliver, which
     /// [`check_servers`](Self::check_servers) does not see, fails here. Nothing is stored, and
     /// no job is started or disturbed: the check opens connections of its own, with the job's
-    /// credentials and timeouts, and a body that takes longer than
-    /// [`Tuning::article_deadline_floor`] is a failure.
+    /// credentials and timeouts. Connecting and logging in have what a job's connection has for
+    /// them, and a body that takes longer than [`Tuning::article_deadline_floor`] is a failure.
     ///
     /// `message_id` is the id as the NZB gives it, without the angle brackets. An id that
     /// cannot be sent to a server, because it is empty, longer than 248 bytes, or holds a
@@ -564,7 +564,9 @@ async fn log_in(server: ServerId, connector: &Connector) -> ServerCheck {
 }
 
 /// Asks the server for the article's body on a connection of its own and throws it away.
-/// `Ok(true)` if it arrived whole within `deadline`, `Ok(false)` if the server does not have it.
+/// `Ok(true)` if it arrived whole within `deadline`, and `Ok(false)` if the server does not have
+/// it. The connect, TLS and login are bounded by the connector's own timeouts, and a failure
+/// says which step ran out.
 async fn fetch_body(
     connector: &Connector,
     article: &ArticleId,
@@ -585,7 +587,7 @@ async fn fetch_body(
         Ok(Err(BodyError::Nntp(error))) => Err(failure_from(&error)),
         Ok(Err(BodyError::Sink(never))) => match never {},
         Err(_) => Err(ServerFailure::Unreachable(format!(
-            "the article took longer than {deadline:?}"
+            "the article's body took longer than {deadline:?}"
         ))),
     };
     if outcome.is_ok() {
@@ -752,32 +754,25 @@ async fn blocking<T: Send + 'static>(
         })
 }
 
-/// `OutputExists` for a directory that has something in it.
+/// `OutputExists` for anything there but an empty directory: a file, a link (to a directory
+/// too, whose target the job's files would land in), or a directory with something in it.
 fn refuse_occupied(target: &Path) -> Result<(), SubmitError> {
-    match fs::read_dir(target) {
-        Ok(mut entries) => {
-            if entries.next().is_some() {
-                Err(SubmitError::OutputExists {
-                    path: target.to_owned(),
-                })
-            } else {
-                Ok(())
-            }
-        }
-        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
-        Err(error)
-            if error.kind() == std::io::ErrorKind::NotADirectory
-                && fs::symlink_metadata(target).is_ok() =>
-        {
-            Err(SubmitError::OutputExists {
-                path: target.to_owned(),
-            })
-        }
-        Err(source) => Err(SubmitError::Io {
+    let failed = |source| SubmitError::Io {
+        path: target.to_owned(),
+        source,
+    };
+    let occupied = match fs::symlink_metadata(target) {
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => false,
+        Err(source) => return Err(failed(source)),
+        Ok(meta) if !meta.is_dir() => true,
+        Ok(_) => fs::read_dir(target).map_err(failed)?.next().is_some(),
+    };
+    if occupied {
+        return Err(SubmitError::OutputExists {
             path: target.to_owned(),
-            source,
-        }),
+        });
     }
+    Ok(())
 }
 
 /// Threads of the post-processing pool: one per physical core this process may run on. PAR2

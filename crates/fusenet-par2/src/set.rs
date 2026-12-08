@@ -1,9 +1,11 @@
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::io::Read;
 
 use md5::{Digest, Md5};
 
 use crate::error::{Inconsistency, Par2Error};
+use crate::gf::MAX_INPUT_SLICES;
 use crate::ids::{FileId, SetId};
 use crate::scan::{Checksums, Description, Main, Scan};
 
@@ -85,16 +87,18 @@ impl RecoverySet {
     ///
     /// [`Par2Error::NoMainPacket`] when no scan holds a Main packet,
     /// [`Par2Error::MultipleRecoverySets`] when they hold Main packets of several sets, and
-    /// [`Par2Error::Inconsistent`] when the chosen set contradicts itself or has a file with no
-    /// description or checksums.
-    pub fn from_scans(scans: impl IntoIterator<Item = Scan>) -> Result<Self, Par2Error> {
-        let scans: Vec<Scan> = scans.into_iter().collect();
-        let mut ids: Vec<SetId> = scans.iter().flat_map(Scan::set_ids).collect();
+    /// [`Par2Error::Inconsistent`] when the chosen set contradicts itself, has a file with no
+    /// description or checksums, or has more than 32768 slices.
+    pub fn from_scans(
+        scans: impl IntoIterator<Item = impl Borrow<Scan>>,
+    ) -> Result<Self, Par2Error> {
+        let scans: Vec<_> = scans.into_iter().collect();
+        let mut ids: Vec<SetId> = scans.iter().flat_map(|s| s.borrow().set_ids()).collect();
         ids.sort_unstable();
         ids.dedup();
         match ids.as_slice() {
             [] => Err(Par2Error::NoMainPacket),
-            [id] => Self::build(*id, scans),
+            [id] => Self::build(*id, &scans),
             _ => Err(Par2Error::MultipleRecoverySets(ids)),
         }
     }
@@ -107,13 +111,14 @@ impl RecoverySet {
     /// Main packet of `id`.
     pub fn from_scans_for(
         id: SetId,
-        scans: impl IntoIterator<Item = Scan>,
+        scans: impl IntoIterator<Item = impl Borrow<Scan>>,
     ) -> Result<Self, Par2Error> {
-        Self::build(id, scans.into_iter().collect())
+        Self::build(id, &scans.into_iter().collect::<Vec<_>>())
     }
 
-    fn build(id: SetId, scans: Vec<Scan>) -> Result<Self, Par2Error> {
-        let main = pick_main(id, &scans)?.clone();
+    /// Builds the set `id`, copying only its own packets out of `scans`.
+    fn build(id: SetId, scans: &[impl Borrow<Scan>]) -> Result<Self, Par2Error> {
+        let main = pick_main(id, scans)?.clone();
         let slice_size = main.slice_size;
         if slice_size == 0 || !slice_size.is_multiple_of(4) || slice_size > MAX_SLICE_SIZE {
             return Err(inconsistent(Inconsistency::SliceSize(slice_size)));
@@ -129,36 +134,37 @@ impl RecoverySet {
         let mut checksums: HashMap<FileId, Checksums> = HashMap::new();
         let mut recovery: BTreeMap<u32, (usize, u64)> = BTreeMap::new();
         let mut creator = None;
-        for (source, scan) in scans.into_iter().enumerate() {
-            for d in scan.descriptions {
+        for (source, scan) in scans.iter().enumerate() {
+            let scan = scan.borrow();
+            for d in &scan.descriptions {
                 if d.set != id || !wanted.contains(&d.id) {
                     continue;
                 }
                 match descriptions.get(&d.id) {
-                    Some(prev) if *prev != d => {
+                    Some(prev) if prev != d => {
                         return Err(inconsistent(Inconsistency::ConflictingDescription(d.id)));
                     }
                     Some(_) => {}
                     None => {
-                        descriptions.insert(d.id, d);
+                        descriptions.insert(d.id, d.clone());
                     }
                 }
             }
-            for c in scan.checksums {
+            for c in &scan.checksums {
                 if c.set != id || !wanted.contains(&c.id) {
                     continue;
                 }
                 match checksums.get(&c.id) {
-                    Some(prev) if *prev != c => {
+                    Some(prev) if prev != c => {
                         return Err(inconsistent(Inconsistency::ConflictingChecksums(c.id)));
                     }
                     Some(_) => {}
                     None => {
-                        checksums.insert(c.id, c);
+                        checksums.insert(c.id, c.clone());
                     }
                 }
             }
-            for r in scan.recovery {
+            for r in &scan.recovery {
                 if r.set == id && r.data_len == slice_size && r.exponent < EXPONENT_LIMIT {
                     recovery.entry(r.exponent).or_insert((source, r.offset));
                 }
@@ -166,9 +172,9 @@ impl RecoverySet {
             if creator.is_none() {
                 creator = scan
                     .creators
-                    .into_iter()
+                    .iter()
                     .find(|(s, _)| *s == id)
-                    .map(|(_, t)| t);
+                    .map(|(_, t)| t.clone());
             }
         }
 
@@ -192,7 +198,7 @@ impl RecoverySet {
                 }));
             }
             total_slices += expected;
-            if total_slices > u64::from(u32::MAX) {
+            if total_slices > MAX_INPUT_SLICES as u64 {
                 return Err(inconsistent(Inconsistency::TooManySlices));
             }
             files.push(FileDescription {
@@ -282,8 +288,11 @@ fn inconsistent(reason: Inconsistency) -> Par2Error {
     Par2Error::Inconsistent { reason }
 }
 
-fn pick_main(id: SetId, scans: &[Scan]) -> Result<&Main, Par2Error> {
-    let mut mains = scans.iter().flat_map(|s| &s.mains).filter(|m| m.set == id);
+fn pick_main(id: SetId, scans: &[impl Borrow<Scan>]) -> Result<&Main, Par2Error> {
+    let mut mains = scans
+        .iter()
+        .flat_map(|s| &s.borrow().mains)
+        .filter(|m| m.set == id);
     let first = mains.next().ok_or(Par2Error::NoMainPacket)?;
     if mains.any(|m| m != first) {
         return Err(inconsistent(Inconsistency::ConflictingMain));

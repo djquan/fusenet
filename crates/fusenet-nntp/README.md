@@ -49,7 +49,7 @@ This example compiles as a doctest (`cargo test -p fusenet-nntp --doc`). To deco
 
 ## Safety
 
-- Every stage runs under a timeout: connect, TLS handshake, and each read or write (`Timeouts`).
+- Every stage runs under a timeout: connect, TLS handshake, each read or write, and the greeting and login together (three read timeouts, `Timeouts::handshake`).
 - A status line is limited to 2048 bytes (`MAX_STATUS_LINE` in `src/connection.rs`). A body has no length limit here: bound it in your `BodySink`. The engine's sink refuses an article past 16 MiB decoded.
 - Credentials go out as clear text on a connection without TLS.
 - The responses that map to each `ErrorKind` are decided in one function, `classify`, in `src/error.rs`.

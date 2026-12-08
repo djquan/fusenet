@@ -295,6 +295,37 @@ async fn connecting_to_an_address_that_never_answers_ends_in_a_transient_error_i
     assert!(started.elapsed() < Duration::from_secs(20));
 }
 
+/// The server sends every reply a byte at a time, 20 ms apart, far inside the read-idle
+/// timeout of 300 ms: its greeting takes 600 ms and its `381` 440 more. The greeting and the
+/// login together get three read-idle timeouts, 900 ms, so the client gives up before it can
+/// send its password, however slow the machine: the server's own pacing makes the `381` end
+/// after the deadline. A client that timed each read alone logs in, and would wait as long for
+/// a line of 2047 bytes: 16 hours a stage with the default timeout.
+#[tokio::test]
+async fn a_server_that_trickles_its_greeting_and_login_is_given_up_on_before_the_password() {
+    let rig = Rig::start(
+        Transport::Tcp,
+        ServerConfig {
+            credentials: Some((support::USER.into(), support::PASSWORD.into())),
+            ..faults(Faults {
+                slow_bytes_per_sec: Some(1),
+                ..Faults::default()
+            })
+        },
+    )
+    .await;
+    let timeouts = fusenet_nntp::Timeouts {
+        read_idle: Duration::from_millis(300),
+        ..patient()
+    };
+    let error = rig.connect_with(Some(credentials()), timeouts).await.err();
+    let stats = rig.server.stats();
+    assert_eq!(stats.connections_opened, 1);
+    assert_eq!(stats.auth_attempts, 0, "the password was sent: {error:?}");
+    assert_eq!(error.unwrap().kind, ErrorKind::Transient);
+    rig.server.shutdown().await;
+}
+
 #[tokio::test]
 async fn wrong_credentials_are_auth_failed() {
     for transport in BOTH {

@@ -232,27 +232,12 @@ fn a_damaged_file_with_nothing_wrong_needs_no_write() {
 }
 
 #[test]
-fn the_slice_limit_is_32768_and_applies_only_when_blocks_are_needed() {
+fn a_set_at_the_slice_limit_plans_the_repair_of_its_last_slice() {
     let at_limit = Built::new(4, &[("big.bin", bytes(3, 4 * 32768))]);
     let set = set_of(&at_limit, &[0]);
     assert_eq!(set.total_slices(), 32768);
     set.plan_repair(&report(&set, vec![damaged(&[32767])]))
         .unwrap();
-
-    let past = Built::new(4, &[("big.bin", bytes(3, 4 * 32768 + 1))]);
-    let set = set_of(&past, &[0]);
-    assert_eq!(set.total_slices(), 32769);
-    let err = set
-        .plan_repair(&report(&set, vec![damaged(&[5])]))
-        .unwrap_err();
-    assert!(
-        matches!(err, RepairError::TooManySlices { slices: 32769 }),
-        "{err:?}"
-    );
-    let plan = set
-        .plan_repair(&report(&set, vec![FileState::Complete]))
-        .unwrap();
-    assert_eq!(plan.blocks_needed(), 0);
 }
 
 #[test]

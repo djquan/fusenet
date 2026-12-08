@@ -412,3 +412,22 @@ fn file_lookup_by_id() {
     assert!(set.file(fusenet_par2::FileId::new([0; 16])).is_none());
     assert_eq!(set.total_slices(), 3 + 1 + 4);
 }
+
+#[test]
+fn a_set_of_more_slices_than_the_format_numbers_is_refused() {
+    let at_most = Built::new(4, &[("a.bin", bytes(4, 32_768 * 4))]);
+    let set = RecoverySet::from_scans([scan_bytes(&at_most.index())]).unwrap();
+    assert_eq!(set.total_slices(), 32_768);
+
+    let over = Built::new(
+        4,
+        &[
+            ("a.bin", bytes(5, 32_000 * 4)),
+            ("b.bin", bytes(6, 769 * 4)),
+        ],
+    );
+    assert_eq!(
+        reason(RecoverySet::from_scans([scan_bytes(&over.index())])),
+        Inconsistency::TooManySlices
+    );
+}

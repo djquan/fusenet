@@ -953,6 +953,35 @@ async fn an_output_path_that_is_a_file_is_refused_too() {
     assert_eq!(std::fs::read(&target).unwrap(), b"a file");
 }
 
+/// Someone who can write the output directory makes the job's folder a link to an empty
+/// directory elsewhere before the job is added. The job's files must not land there.
+#[tokio::test]
+async fn an_output_path_that_links_to_an_empty_directory_is_refused_and_nothing_lands_there() {
+    let rig = Rig::plain(files_source(&[("a.bin", 200_000)], 100_000)).await;
+    let elsewhere = rig.scratch.root.join("elsewhere");
+    std::fs::create_dir_all(&elsewhere).unwrap();
+    std::fs::create_dir_all(rig.scratch.out()).unwrap();
+    let target = rig.scratch.out().join("job");
+    std::os::unix::fs::symlink(&elsewhere, &target).unwrap();
+    let submitted = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
+        .await;
+    if let Ok(handle) = submitted {
+        let _ = patiently(handle.wait()).await;
+        panic!(
+            "the job was taken, and left {} files in the linked directory",
+            std::fs::read_dir(&elsewhere).unwrap().count()
+        );
+    }
+    assert!(
+        matches!(submitted, Err(SubmitError::OutputExists { .. })),
+        "{:?}",
+        submitted.err()
+    );
+    assert_eq!(std::fs::read_dir(&elsewhere).unwrap().count(), 0);
+}
+
 #[tokio::test]
 async fn a_file_where_the_output_directory_should_be_is_an_io_error_naming_the_target() {
     let rig = Rig::plain(files_source(&[("a.bin", 200_000)], 100_000)).await;

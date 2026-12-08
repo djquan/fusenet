@@ -411,7 +411,8 @@ fn faults(source: &ArticleSource, rng: &mut Seeded) -> (Faults, String) {
     let mut counts: BTreeMap<&str, u32> = BTreeMap::new();
     let files = source.file_count().min(400);
     for file in 0..files {
-        let parts = source.part_count(file).unwrap_or(0).min(200);
+        let listed = source.part_count(file).unwrap_or(0);
+        let parts = listed.min(200);
         for part in 1..=parts {
             if rng.between(0, 100) >= rate {
                 continue;
@@ -443,7 +444,14 @@ fn faults(source: &ArticleSource, rng: &mut Seeded) -> (Faults, String) {
                     "wrong_name"
                 }
                 6 => {
-                    faults.wrong_file_size.insert(id, rng.between(1, 1 << 40));
+                    // Most lies fit what the file's articles can hold, so the tally sets them
+                    // aside as outliers; one in eight is past any file, and the sink refuses it.
+                    let size = if rng.between(0, 8) == 0 {
+                        1 << 40
+                    } else {
+                        rng.between(1, u64::from(listed) * (16 << 20))
+                    };
+                    faults.wrong_file_size.insert(id, size);
                     "wrong_file_size"
                 }
                 7 if slow_ones < 3 => {

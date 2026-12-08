@@ -627,3 +627,32 @@ async fn an_obfuscated_post_whose_articles_each_have_a_random_name_and_no_par2_i
         .collect();
     assert_eq!(published, ["tq05LozKLab.mp4"]);
 }
+
+/// The format numbers at most 32,768 input slices, and repair has constants for no more. A set
+/// of more, which no common creator makes, is no usable recovery data: a post whose files came
+/// whole completes on its articles alone, and one that lost an article still fails.
+#[tokio::test]
+async fn a_par2_set_of_more_slices_than_the_format_numbers_does_not_fail_a_post_whose_files_are_whole()
+ {
+    let payload = noise(7, (32_768 + 1) * 4);
+    let set = support::post::Par2Set::new(4, &[("payload.bin", &payload)]);
+    let source = ArticleSource::Files {
+        files: vec![
+            ("payload.bin".to_owned(), payload.clone()),
+            ("post.par2".to_owned(), set.index()),
+        ],
+        part_size: 10_000,
+    };
+    let rig = Rig::plain(source.clone()).await;
+    let report = rig.run(PostProcess::Unpack).await.unwrap();
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
+    assert!(report.repair.is_none());
+    assert_eq!(sha256_file(&rig.output("payload.bin")), sha256(&payload));
+
+    let rig = Rig::plain(source.clone()).await;
+    let lost = &ids(&source, "payload.bin")[3];
+    let nzb = without_segments_containing(&rig.nzb(), lost);
+    let (result, _) = rig.run_nzb_observed(nzb, PostProcess::Unpack).await;
+    let error = result.expect_err("a lost article no usable set can rebuild");
+    assert!(matches!(error, JobError::Incomplete { .. }), "{error:?}");
+}

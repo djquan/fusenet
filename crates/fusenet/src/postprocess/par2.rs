@@ -100,7 +100,9 @@ pub(super) fn scan_file(path: &Path) -> Result<Scan, JobError> {
     scan(&mut file).map_err(|error| par2_error(path, "scanning a PAR2 file", error))
 }
 
-/// The recovery set the scans describe, or `None` when they hold no usable one.
+/// The recovery set the scans describe, or `None` when they hold no usable one: no Main packet,
+/// a file with no description or checksums, or more slices than the format numbers. The post is
+/// then judged on its articles alone.
 ///
 /// # Errors
 ///
@@ -108,11 +110,11 @@ pub(super) fn scan_file(path: &Path) -> Result<Scan, JobError> {
 /// other.
 pub(super) fn build_set(scans: &[Scanned]) -> Result<Option<RecoverySet>, JobError> {
     use fusenet_par2::Inconsistency as Gap;
-    match RecoverySet::from_scans(scans.iter().map(|scanned| scanned.scan.clone())) {
+    match RecoverySet::from_scans(scans.iter().map(|scanned| &scanned.scan)) {
         Ok(set) => Ok(Some(set)),
         Err(Par2Error::NoMainPacket) => Ok(None),
         Err(Par2Error::Inconsistent {
-            reason: Gap::MissingDescription(_) | Gap::MissingChecksums(_),
+            reason: Gap::MissingDescription(_) | Gap::MissingChecksums(_) | Gap::TooManySlices,
         }) => Ok(None),
         Err(Par2Error::MultipleRecoverySets(ids)) => Err(JobError::RepairFailed {
             reason: RepairFailure::MultipleRecoverySets {
