@@ -51,7 +51,13 @@
 {%- else if !f.hint.is_empty() %}<span class="hint" id="{{ f.id }}-note">{{ f.hint }}</span>
 {%- endif %}
 {%- for h in f.by_kind %}<span class="hint kind-hint" data-kind="{{ h.kind }}">{{ h.text }}</span>{% endfor %}
+{%- call was(f) %}{% endcall %}
 </div>
+{%- endmacro -%}
+
+{#- What a field sent when its page was loaded, which a save compares with what it sends now. -#}
+{%- macro was(f) -%}
+{%- if let Some(was) = f.was %}<input type="hidden" name="was_{{ f.name }}" value="{{ was }}">{% endif -%}
 {%- endmacro -%}
 
 {#- A choice and the number that goes with it, in one row: `which` is the select, `count` the
@@ -65,6 +71,7 @@
 {%- if !which.error.is_empty() %}<span class="field-error" id="{{ which.id }}-note">{{ which.error }}</span>
 {%- else if !count.error.is_empty() %}<span class="field-error" id="{{ count.id }}-note">{{ count.error }}</span>
 {%- endif %}
+{%- call was(which) %}{% endcall %}{% call was(count) %}{% endcall %}
 </div>
 {%- endmacro -%}
 

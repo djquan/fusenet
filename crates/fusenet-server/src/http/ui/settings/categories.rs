@@ -11,6 +11,9 @@
 //! The folder is a path below the finished folder, as the SABnzbd API may set it, or a full path,
 //! which only a session may set (`category_dir`). A full path is looked at on the disk before it
 //! is written, and a folder the form does not touch is kept as the file has it.
+//!
+//! A field the visitor left as the page showed it is not written, so what an app set with
+//! `set_config` after the page was loaded stays.
 
 use askama::Template;
 use axum::body::Body;
@@ -19,7 +22,9 @@ use fusenet_config::toml_edit::{DocumentMut, Table, Value};
 use fusenet_config::{Category, Pp, Priority};
 use fusenet_newznab::category_name;
 
-use super::form::{Errors, Fact, Field, NO_ERRORS, Rejected, Saved, entries, settle};
+use super::form::{
+    Errors, Fact, Field, NO_ERRORS, Rejected, Saved, Unchanged, entries, remember, settle,
+};
 use super::{Done, Frame, Who, done_at, plain, saved_at};
 use crate::add::choice::output_dir;
 use crate::category_dir::{CategoryDir, OwnFolders, Refusal};
@@ -104,13 +109,15 @@ impl Values {
         }
     }
 
-    fn from_form(fields: &[(String, String)]) -> Self {
+    /// The values of the form's fields whose names start with `prefix`.
+    fn from_form(fields: &[(String, String)], prefix: &str) -> Self {
+        let text = |name| field(fields, &format!("{prefix}{name}"));
         Self {
-            name: field(fields, "name").trim().to_owned(),
-            dir: field(fields, "dir").trim().to_owned(),
-            pp: field(fields, "pp").trim().to_owned(),
-            priority: field(fields, "priority").trim().to_owned(),
-            newznab: field(fields, "newznab").to_owned(),
+            name: text("name").trim().to_owned(),
+            dir: text("dir").trim().to_owned(),
+            pp: text("pp").trim().to_owned(),
+            priority: text("priority").trim().to_owned(),
+            newznab: text("newznab").to_owned(),
         }
     }
 }
@@ -253,41 +260,51 @@ async fn probe(visit: &Visit, dir: &Dir) -> Result<(), Errors> {
     })
 }
 
-fn write(table: &mut Table, change: &Change) {
-    match &change.dir {
-        Dir::Keep => {}
-        Dir::Clear => {
-            table.remove("dir");
-        }
-        Dir::Set(dir) => put(table, "dir", Value::from(dir.as_str())),
-    }
-    match change.pp {
-        Some(pp) => put(table, "pp", Value::from(i64::from(pp.number()))),
-        None => {
-            table.remove("pp");
+/// Writes the fields the visitor changed, and leaves the rest as the file has them.
+fn write(table: &mut Table, change: &Change, unchanged: &Unchanged) {
+    let edited = |name: &str| !unchanged.all(&[name]);
+    if edited("dir") {
+        match &change.dir {
+            Dir::Keep => {}
+            Dir::Clear => {
+                table.remove("dir");
+            }
+            Dir::Set(dir) => put(table, "dir", Value::from(dir.as_str())),
         }
     }
-    if change.priority != Priority::Default || table.contains_key("priority") {
+    if edited("pp") {
+        match change.pp {
+            Some(pp) => put(table, "pp", Value::from(i64::from(pp.number()))),
+            None => {
+                table.remove("pp");
+            }
+        }
+    }
+    if edited("priority")
+        && (change.priority != Priority::Default || table.contains_key("priority"))
+    {
         put(table, "priority", Value::from(change.priority.name()));
     }
-    if change.newznab.is_empty() {
-        table.remove("newznab");
-    } else {
-        put(
-            table,
-            "newznab",
-            Value::from(
-                change
-                    .newznab
-                    .iter()
-                    .copied()
-                    .collect::<fusenet_config::toml_edit::Array>(),
-            ),
-        );
+    if edited("newznab") {
+        if change.newznab.is_empty() {
+            table.remove("newznab");
+        } else {
+            put(
+                table,
+                "newznab",
+                Value::from(
+                    change
+                        .newznab
+                        .iter()
+                        .copied()
+                        .collect::<fusenet_config::toml_edit::Array>(),
+                ),
+            );
+        }
     }
 }
 
-fn apply(document: &mut DocumentMut, index: Option<usize>, change: &Change) {
+fn apply(document: &mut DocumentMut, index: Option<usize>, change: &Change, unchanged: &Unchanged) {
     let Some(categories) = tables(document, "category", true) else {
         return;
     };
@@ -301,7 +318,7 @@ fn apply(document: &mut DocumentMut, index: Option<usize>, change: &Change) {
         }
     };
     if let Some(table) = categories.get_mut(at) {
-        write(table, change);
+        write(table, change, unchanged);
     }
 }
 
@@ -451,34 +468,25 @@ fn borrowed(choices: &[(String, String)]) -> Vec<(&str, &str)> {
         .collect()
 }
 
-fn card(
-    visit: &Visit,
+/// The fields of a category's form, holding `values`.
+fn draw(
+    prefix: &str,
     target: Target,
-    was: &str,
-    values: &Values,
-    errors: &Errors,
     fixed: bool,
-    lands_in: String,
-) -> Card {
-    let base = &visit.base;
-    let inherited = Inherited::of(&visit.snap.settings);
-    let is_default = fixed || was == DEFAULT;
-    let (prefix, anchor, path) = match target {
-        Target::Index(i) => (format!("c{i}"), format!("category-{i}"), i.to_string()),
-        Target::New if fixed => ("cdef".into(), "category-default".into(), "new".into()),
-        Target::New => ("cnew".into(), "category-new".into(), "new".to_owned()),
-    };
-    let at = |action: &str| format!("{base}/settings/categories/{path}/{action}");
+    is_default: bool,
+    inherited: Inherited,
+    values: &Values,
+) -> Vec<Field> {
     let mut fields = Vec::new();
     if target == Target::New && !fixed {
         fields.push(
-            Field::text(&prefix, "name", "Name", &values.name).hint("It cannot be changed later."),
+            Field::text(prefix, "name", "Name", &values.name).hint("It cannot be changed later."),
         );
     } else if matches!(target, Target::Index(_)) && !is_default {
-        fields.push(Field::text(&prefix, "name", "Name", &values.name).disabled(""));
+        fields.push(Field::text(prefix, "name", "Name", &values.name).disabled(""));
     }
     fields.push(
-        Field::text(&prefix, "dir", "Folder", &values.dir).hint(if is_default {
+        Field::text(prefix, "dir", "Folder", &values.dir).hint(if is_default {
             "Empty: the finished folder itself."
         } else {
             "Empty: the category's name."
@@ -495,7 +503,7 @@ fn card(
         (pp_choices(Some(inherited.pp)), values.pp.clone())
     };
     fields.push(Field::select(
-        &prefix,
+        prefix,
         "pp",
         "After downloading",
         &level,
@@ -503,16 +511,43 @@ fn card(
     ));
     let order = priorities((!is_default).then_some(inherited.priority));
     fields.push(Field::select(
-        &prefix,
+        prefix,
         "priority",
         "Priority",
         shown_priority(&values.priority, is_default),
         &borrowed(&order),
     ));
     fields.push(
-        Field::text(&prefix, "newznab", "Indexer categories", &values.newznab)
+        Field::text(prefix, "newznab", "Indexer categories", &values.newznab)
             .hint("Numbers, separated by commas. 5000 covers every 5xxx."),
     );
+    fields
+}
+
+/// A category's card: its form holds `own`, the values of the file, or what `edited` sent.
+fn card(
+    visit: &Visit,
+    target: Target,
+    was: &str,
+    own: &Values,
+    edited: Option<&Edited>,
+    fixed: bool,
+    lands_in: String,
+) -> Card {
+    let (values, shown, errors) =
+        edited.map_or((own, own, &NO_ERRORS), |e| (&e.values, &e.shown, &e.errors));
+    let base = &visit.base;
+    let inherited = Inherited::of(&visit.snap.settings);
+    let is_default = fixed || was == DEFAULT;
+    let (prefix, anchor, path) = match target {
+        Target::Index(i) => (format!("c{i}"), format!("category-{i}"), i.to_string()),
+        Target::New if fixed => ("cdef".into(), "category-default".into(), "new".into()),
+        Target::New => ("cnew".into(), "category-new".into(), "new".to_owned()),
+    };
+    let at = |action: &str| format!("{base}/settings/categories/{path}/{action}");
+    let draw = |values: &Values| draw(&prefix, target, fixed, is_default, inherited, values);
+    let mut fields = draw(values);
+    remember(&mut fields, &draw(shown));
     let fields = fields.into_iter().map(|f| f.with_error(errors)).collect();
     let (title, fixed_name) = if fixed {
         (fmt::category_label(DEFAULT).to_owned(), DEFAULT.to_owned())
@@ -580,6 +615,8 @@ fn facts(own: &Category, is_default: bool, inherited: Inherited) -> Vec<Fact> {
 pub struct Edited {
     target: Target,
     values: Values,
+    /// What the page the form came from was loaded with.
+    shown: Values,
     errors: Errors,
 }
 
@@ -612,11 +649,10 @@ async fn view(
         let on_this = edited
             .as_ref()
             .filter(|e| e.target == Target::New && e.values.name == DEFAULT);
-        let (values, errors) = on_this.map_or((&own, &NO_ERRORS), |e| (&e.values, &e.errors));
         let lands_in = output_dir(&visit.snap.dirs.complete, None)
             .display()
             .to_string();
-        let mut card = card(visit, Target::New, DEFAULT, values, errors, true, lands_in);
+        let mut card = card(visit, Target::New, DEFAULT, &own, on_this, true, lands_in);
         card.open = on_this.is_some();
         let none = Category {
             name: DEFAULT.into(),
@@ -633,7 +669,6 @@ async fn view(
     for (index, category) in categories.iter().enumerate() {
         let own = Values::of(category);
         let on_this = edited.as_ref().filter(|e| e.target == Target::Index(index));
-        let (values, errors) = on_this.map_or((&own, &NO_ERRORS), |e| (&e.values, &e.errors));
         let lands_in = output_dir(&visit.snap.dirs.complete, Some(category))
             .display()
             .to_string();
@@ -641,8 +676,8 @@ async fn view(
             visit,
             Target::Index(index),
             &category.name,
-            values,
-            errors,
+            &own,
+            on_this,
             false,
             lands_in,
         );
@@ -660,8 +695,15 @@ async fn view(
     let new_edit = edited
         .as_ref()
         .filter(|e| e.target == Target::New && e.values.name != DEFAULT);
-    let (values, errors) = new_edit.map_or((&blank, &NO_ERRORS), |e| (&e.values, &e.errors));
-    let mut new = card(visit, Target::New, "", values, errors, false, String::new());
+    let mut new = card(
+        visit,
+        Target::New,
+        "",
+        &blank,
+        new_edit,
+        false,
+        String::new(),
+    );
     new.open = new_edit.is_some();
     reply::html(
         status,
@@ -708,7 +750,8 @@ async fn save(
     target: Target,
     fields: &[(String, String)],
 ) -> Response<Body> {
-    let mut values = Values::from_form(fields);
+    let mut values = Values::from_form(fields, "");
+    let unchanged = Unchanged::of(fields);
     let was = field(fields, "was").to_owned();
     let categories = &visit.snap.settings.categories;
     let now = match target {
@@ -721,18 +764,33 @@ async fn save(
     if let Some(category) = now {
         category.name.clone_into(&mut values.name);
     }
+    let shown = if fields.iter().any(|(name, _)| name.starts_with("was_")) {
+        Values {
+            name: values.name.clone(),
+            ..Values::from_form(fields, "was_")
+        }
+    } else {
+        now.map_or_else(
+            || Values {
+                name: values.name.clone(),
+                ..Values::blank()
+            },
+            Values::of,
+        )
+    };
     let failed = |errors: Errors| {
-        let errors = errors.in_words();
+        let edited = Edited {
+            target,
+            values: values.clone(),
+            shown: shown.clone(),
+            errors: errors.in_words(),
+        };
         async {
             view(
                 visit,
                 chrome,
                 StatusCode::UNPROCESSABLE_ENTITY,
-                Some(Edited {
-                    target,
-                    values: values.clone(),
-                    errors,
-                }),
+                Some(edited),
             )
             .await
         }
@@ -741,7 +799,9 @@ async fn save(
         Ok(change) => change,
         Err(errors) => return failed(errors).await,
     };
-    if let Err(errors) = probe(visit, &change.dir).await {
+    if !unchanged.all(&["dir"])
+        && let Err(errors) = probe(visit, &change.dir).await
+    {
         return failed(errors).await;
     }
     let index = match target {
@@ -773,7 +833,7 @@ async fn save(
                     there.name
                 ))));
             }
-            file.edit(|document| apply(document, index, &change))
+            file.edit(|document| apply(document, index, &change, &unchanged))
                 .map(|()| Ok(()))
         })
         .await;
@@ -842,6 +902,7 @@ async fn delete(
                 Some(Edited {
                     target: Target::Index(index),
                     values: Values::of(category),
+                    shown: Values::of(category),
                     errors: errors.in_words(),
                 }),
             )
@@ -1016,7 +1077,7 @@ mod tests {
             Pp::UnpackDelete,
         )
         .unwrap();
-        apply(&mut doc, Some(0), &change);
+        apply(&mut doc, Some(0), &change, &Unchanged::default());
         let text = doc.to_string();
         assert!(text.starts_with("# my categories\n"));
         assert!(text.contains("name = \"tv\"  # shows"));
@@ -1042,7 +1103,7 @@ mod tests {
             Pp::UnpackDelete,
         )
         .unwrap();
-        apply(&mut doc, Some(0), &change);
+        apply(&mut doc, Some(0), &change, &Unchanged::default());
         let text = doc.to_string();
         assert!(
             !text.contains("pp") && !text.contains("newznab") && !text.contains("priority"),
@@ -1051,12 +1112,40 @@ mod tests {
     }
 
     #[test]
+    fn a_field_left_as_the_page_showed_it_keeps_what_the_file_has_now() {
+        let text =
+            "[[category]]\nname = \"tv\"\ndir = \"elsewhere\"\npp = 1\npriority = \"high\"\n";
+        let mut doc: DocumentMut = text.parse().unwrap();
+        let form: Vec<(String, String)> = [
+            ("dir", "tv"),
+            ("was_dir", "tv"),
+            ("pp", ""),
+            ("was_pp", ""),
+            ("priority", "default"),
+            ("was_priority", "default"),
+            ("newznab", "5030"),
+            ("was_newznab", ""),
+        ]
+        .iter()
+        .map(|(name, value)| ((*name).to_owned(), (*value).to_owned()))
+        .collect();
+        let change = check(
+            &Values::from_form(&form, ""),
+            Some(&category(text)),
+            Pp::UnpackDelete,
+        )
+        .unwrap();
+        apply(&mut doc, Some(0), &change, &Unchanged::of(&form));
+        assert_eq!(doc.to_string(), format!("{text}newznab = [5030]\n"));
+    }
+
+    #[test]
     fn a_new_category_is_added_at_the_end_in_the_order_the_file_reads() {
         let mut doc: DocumentMut = "[[category]]\nname = \"tv\"\n".parse().unwrap();
         let mut new = values("", "3", "low", "2000");
         new.name = "Movies HD".into();
         let change = check(&new, None, Pp::UnpackDelete).unwrap();
-        apply(&mut doc, None, &change);
+        apply(&mut doc, None, &change, &Unchanged::default());
         let settings = fusenet_config::Settings::parse(&doc.to_string()).unwrap();
         assert_eq!(settings.categories[1].name, "Movies HD");
         assert_eq!(settings.categories[1].newznab, [2000]);

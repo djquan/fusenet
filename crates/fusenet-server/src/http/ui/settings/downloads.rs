@@ -7,7 +7,9 @@
 //!
 //! A save writes only the keys whose value is not the one the file already has, compared as the
 //! file reads it: a rate typed as `50MiB/s` is the `50MiB/s` that was there, and a save of a form
-//! nobody touched leaves the file as the user wrote it, byte for byte.
+//! nobody touched leaves the file as the user wrote it, byte for byte. A field the visitor left
+//! as the page showed it is not written either, so a speed limit the Queue page or an app set
+//! after the page was loaded stays.
 //!
 //! `work_dir` is fixed when the engine is built (HP15), so a change is saved and waits for a
 //! restart, and it is refused while a queued, held or running job has its files in the folder the
@@ -24,7 +26,7 @@ use fusenet_config::{
     ByteSize, FileMode, HistoryRetention, NoDupes, Settings, parse_rate, parse_size,
 };
 
-use super::form::{Errors, Field, NO_ERRORS, Saved, settle};
+use super::form::{Errors, Field, NO_ERRORS, Saved, Unchanged, remember, settle};
 use super::{Done, Frame, done_at};
 use crate::config_edit::put;
 use crate::domain::PhaseKind;
@@ -117,8 +119,9 @@ impl Values {
         }
     }
 
-    fn from_form(fields: &[(String, String)]) -> Self {
-        let text = |name| field(fields, name).trim().to_owned();
+    /// The values of the form's fields whose names start with `prefix`.
+    fn from_form(fields: &[(String, String)], prefix: &str) -> Self {
+        let text = |name| field(fields, &format!("{prefix}{name}")).trim().to_owned();
         Self {
             work_dir: text("work_dir"),
             rate_limit: text("rate_limit"),
@@ -249,31 +252,62 @@ fn text_key(table: &mut dyn fusenet_config::toml_edit::TableLike, key: &str, tex
     }
 }
 
-/// Writes what differs from `now`, the settings as the file has them, and nothing else. A key the
-/// form leaves as it is keeps its text, its place and its comment, and `[downloads]` is not made
-/// for a file that has none unless a key goes in it.
-fn apply(document: &mut DocumentMut, change: &Change, now: &Settings) {
+/// Writes what the visitor changed and differs from `now`, the settings as the file has them, and
+/// nothing else. A key the form leaves as it is keeps its text, its place and its comment, and
+/// `[downloads]` is not made for a file that has none unless a key goes in it.
+fn apply(document: &mut DocumentMut, change: &Change, now: &Settings, unchanged: &Unchanged) {
     let values = &change.values;
     let was = &now.downloads;
+    let edited = |differs: bool, fields: &[&str]| differs && !unchanged.all(fields);
     let root = document.as_table_mut();
-    if values.work_dir != path_text(&now.work_dir) {
+    if edited(values.work_dir != path_text(&now.work_dir), &["work_dir"]) {
         text_key(root, "work_dir", &values.work_dir);
     }
-    if change.rate_limit != now.rate_limit {
+    if edited(change.rate_limit != now.rate_limit, &["rate_limit"]) {
         text_key(root, "rate_limit", &values.rate_limit);
     }
     let edits = [
         (
-            values.complete_dir != path_text(&was.complete_dir),
+            edited(
+                values.complete_dir != path_text(&was.complete_dir),
+                &["complete_dir"],
+            ),
             "complete_dir",
         ),
-        (values.watch_dir != path_text(&was.watch_dir), "watch_dir"),
-        (change.download_free != was.download_free, "download_free"),
-        (change.bandwidth_max != was.bandwidth_max, "bandwidth_max"),
-        (change.permissions != was.permissions, "permissions"),
-        (change.no_dupes != was.no_dupes, "no_dupes"),
         (
-            change.retention != was.history_retention,
+            edited(
+                values.watch_dir != path_text(&was.watch_dir),
+                &["watch_dir"],
+            ),
+            "watch_dir",
+        ),
+        (
+            edited(
+                change.download_free != was.download_free,
+                &["download_free"],
+            ),
+            "download_free",
+        ),
+        (
+            edited(
+                change.bandwidth_max != was.bandwidth_max,
+                &["bandwidth_max"],
+            ),
+            "bandwidth_max",
+        ),
+        (
+            edited(change.permissions != was.permissions, &["permissions"]),
+            "permissions",
+        ),
+        (
+            edited(change.no_dupes != was.no_dupes, &["no_dupes"]),
+            "no_dupes",
+        ),
+        (
+            edited(
+                change.retention != was.history_retention,
+                &["retention", "retention_count"],
+            ),
             "history_retention",
         ),
     ];
@@ -309,7 +343,25 @@ struct Fields {
     keep_count: Field,
 }
 
-fn fields(values: &Values, errors: &Errors) -> Fields {
+/// The fields of `values`, each remembering what it sent when the page was loaded with `shown`.
+fn fields(values: &Values, shown: &Values, errors: &Errors) -> Fields {
+    let mut fields = draw(values, errors);
+    let shown = draw(shown, &NO_ERRORS);
+    remember(&mut fields.folders, &shown.folders);
+    remember(&mut fields.speed, &shown.speed);
+    remember(&mut fields.jobs, &shown.jobs);
+    remember(
+        std::slice::from_mut(&mut fields.keep),
+        std::slice::from_ref(&shown.keep),
+    );
+    remember(
+        std::slice::from_mut(&mut fields.keep_count),
+        std::slice::from_ref(&shown.keep_count),
+    );
+    fields
+}
+
+fn draw(values: &Values, errors: &Errors) -> Fields {
     let p = "d";
     let all = |fields: Vec<Field>| fields.into_iter().map(|f| f.with_error(errors)).collect();
     let mut keep_count = Field::number(
@@ -393,25 +445,32 @@ async fn view(
     visit: &Visit,
     chrome: &Chrome,
     status: StatusCode,
-    edited: Option<(Values, Errors)>,
+    edited: Option<Edited>,
 ) -> Response<Body> {
     let frame = Frame::of(visit, "downloads").await;
     let own = Values::of(&visit.snap.settings);
-    let (values, errors) = match &edited {
-        Some((values, errors)) => (values, errors),
-        None => (&own, &NO_ERRORS),
+    let (values, shown, errors) = match &edited {
+        Some(edited) => (&edited.values, &edited.shown, &edited.errors),
+        None => (&own, &own, &NO_ERRORS),
     };
     reply::html(
         status,
         render(&Page {
             chrome,
             frame: &frame,
-            fields: fields(values, errors),
+            fields: fields(values, shown, errors),
             errors: errors.general.clone(),
             changed: errors.changed,
             save: format!("{}/settings/downloads/save", visit.base),
         }),
     )
+}
+
+/// A submit that comes back: what it sent, what its page was loaded with, and what was wrong.
+struct Edited {
+    values: Values,
+    shown: Values,
+    errors: Errors,
 }
 
 pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
@@ -455,15 +514,25 @@ async fn watch_problem(visit: &Visit, text: &str) -> Option<String> {
 }
 
 pub async fn run(visit: &Visit, chrome: &Chrome, fields: &[(String, String)]) -> Response<Body> {
-    let values = Values::from_form(fields);
+    let values = Values::from_form(fields, "");
+    let unchanged = Unchanged::of(fields);
+    let shown = if fields.iter().any(|(name, _)| name.starts_with("was_")) {
+        Values::from_form(fields, "was_")
+    } else {
+        Values::of(&visit.snap.settings)
+    };
     let refuse = |errors: Errors| {
-        let values = values.clone();
+        let edited = Edited {
+            values: values.clone(),
+            shown: shown.clone(),
+            errors: errors.in_words(),
+        };
         async move {
             view(
                 visit,
                 chrome,
                 StatusCode::UNPROCESSABLE_ENTITY,
-                Some((values, errors.in_words())),
+                Some(edited),
             )
             .await
         }
@@ -473,13 +542,17 @@ pub async fn run(visit: &Visit, chrome: &Chrome, fields: &[(String, String)]) ->
         Err(errors) => (None, errors),
     };
     let now = Values::of(&visit.snap.settings);
-    if values.work_dir != now.work_dir && work_dir_in_use(visit).await {
+    if values.work_dir != now.work_dir
+        && !unchanged.all(&["work_dir"])
+        && work_dir_in_use(visit).await
+    {
         errors.field(
             "work_dir",
             "Jobs are waiting or running, and their files are in the folder the engine works in now. Let them finish or delete them, then change the folder.",
         );
     }
     if values.watch_dir != now.watch_dir
+        && !unchanged.all(&["watch_dir"])
         && !values.watch_dir.is_empty()
         && let Some(message) = watch_problem(visit, &values.watch_dir).await
     {
@@ -493,7 +566,7 @@ pub async fn run(visit: &Visit, chrome: &Chrome, fields: &[(String, String)]) ->
         .writer()
         .run(move |file| {
             let now = file.settings().clone();
-            file.edit(|document| apply(document, &change, &now))
+            file.edit(|document| apply(document, &change, &now, &unchanged))
                 .map(|()| Ok(()))
         })
         .await;
@@ -573,7 +646,12 @@ mod tests {
         let mut doc: DocumentMut = "[web]\n# keep\nlisten = \"0.0.0.0:7272\"\n"
             .parse()
             .unwrap();
-        apply(&mut doc, &check(&values).unwrap(), &Settings::default());
+        apply(
+            &mut doc,
+            &check(&values).unwrap(),
+            &Settings::default(),
+            &Unchanged::default(),
+        );
         let again = settings(&doc.to_string());
         assert_eq!(again.work_dir, before.work_dir);
         assert_eq!(again.rate_limit, before.rate_limit);
@@ -606,7 +684,7 @@ mod tests {
         let mut doc: DocumentMut = text.parse().unwrap();
         let values = Values::of(&Settings::default());
         let change = check(&values).unwrap();
-        apply(&mut doc, &change, &settings(text));
+        apply(&mut doc, &change, &settings(text), &Unchanged::default());
         let out = doc.to_string();
         for key in [
             "work_dir",
@@ -629,7 +707,12 @@ mod tests {
 
         let bare = "# only a comment\n";
         let mut doc: DocumentMut = bare.parse().unwrap();
-        apply(&mut doc, &check(&values).unwrap(), &settings(bare));
+        apply(
+            &mut doc,
+            &check(&values).unwrap(),
+            &settings(bare),
+            &Unchanged::default(),
+        );
         assert_eq!(doc.to_string(), bare, "nothing changed, nothing written");
     }
 
@@ -641,13 +724,28 @@ mod tests {
         assert_eq!(values.download_free, "1GiB");
         assert_eq!(values.permissions, "0775");
         let mut doc: DocumentMut = text.parse().unwrap();
-        apply(&mut doc, &check(&values).unwrap(), &settings(text));
+        apply(
+            &mut doc,
+            &check(&values).unwrap(),
+            &settings(text),
+            &Unchanged::default(),
+        );
         assert_eq!(doc.to_string(), text);
         "52428800/s".clone_into(&mut values.bandwidth_max);
-        apply(&mut doc, &check(&values).unwrap(), &settings(text));
+        apply(
+            &mut doc,
+            &check(&values).unwrap(),
+            &settings(text),
+            &Unchanged::default(),
+        );
         assert_eq!(doc.to_string(), text, "the same rate, in other words");
         "60MiB/s".clone_into(&mut values.bandwidth_max);
-        apply(&mut doc, &check(&values).unwrap(), &settings(text));
+        apply(
+            &mut doc,
+            &check(&values).unwrap(),
+            &settings(text),
+            &Unchanged::default(),
+        );
         assert_eq!(
             doc.to_string(),
             text.replace("50MiB/s", "60MiB/s"),
@@ -690,6 +788,44 @@ mod tests {
         values.no_dupes = "off".into();
         values.retention = "forever".into();
         assert!(check(&values).unwrap_err().of("retention").is_some());
+    }
+
+    #[test]
+    fn a_field_left_as_the_page_showed_it_is_not_written_though_the_file_moved_since() {
+        let loaded = Settings::default();
+        let mut form: Vec<(String, String)> = Vec::new();
+        let shown = Values::of(&loaded);
+        let mut sent = shown.clone();
+        "0775".clone_into(&mut sent.permissions);
+        "days".clone_into(&mut sent.retention);
+        "3".clone_into(&mut sent.retention_count);
+        for (name, was, now) in [
+            ("rate_limit", &shown.rate_limit, &sent.rate_limit),
+            ("permissions", &shown.permissions, &sent.permissions),
+            ("no_dupes", &shown.no_dupes, &sent.no_dupes),
+            ("retention", &shown.retention, &sent.retention),
+            (
+                "retention_count",
+                &shown.retention_count,
+                &sent.retention_count,
+            ),
+        ] {
+            form.push((name.to_owned(), now.clone()));
+            form.push((format!("was_{name}"), was.clone()));
+        }
+        let text = "rate_limit = \"5MB/s\"\n[downloads]\nno_dupes = \"fail\"\n";
+        let mut doc: DocumentMut = text.parse().unwrap();
+        apply(
+            &mut doc,
+            &check(&Values::from_form(&form, "")).unwrap(),
+            &settings(text),
+            &Unchanged::of(&form),
+        );
+        assert_eq!(
+            doc.to_string(),
+            "rate_limit = \"5MB/s\"\n[downloads]\nno_dupes = \"fail\"\npermissions = \"0775\"\nhistory_retention = \"days:3\"\n",
+            "the limit and the duplicates set since stay, and the two fields changed are written"
+        );
     }
 
     #[test]
