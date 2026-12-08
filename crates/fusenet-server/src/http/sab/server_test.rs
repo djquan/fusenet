@@ -41,7 +41,8 @@ const MASKED: &str = "Password masked in ******, please re-enter";
 pub enum Password {
     /// What the request gave, which may be empty.
     Given(String),
-    /// Only stars, which stand for the password stored for the server `server` names.
+    /// Only stars, which stand for the password stored for the server `server` names, at the
+    /// address it was stored for.
     Masked { server: String },
 }
 

@@ -65,7 +65,7 @@ Whose entry is it, in this order:
 | Button | Posts | Does |
 | --- | --- | --- |
 | Connect | `/settings/apps/new/connect` | The checks of the form, the probe, the `[[app]]` and its category in one edit, then a sync. The address of fusenet starts as the one the visitor used (`public_url` when there is one), which the page says may not be the one the app needs |
-| Save | `/settings/apps/{n}/save` | The same for an app that is connected; a typed key or a changed address is probed first. A key that comes from an environment variable or a file is refused with the variable named; the mask or nothing keeps the key |
+| Save | `/settings/apps/{n}/save` | The same for an app that is connected; a typed key or a changed address is probed first. A key that comes from an environment variable or a file is refused with the variable named; the mask or nothing keeps the key, at the scheme, host and port it was stored for; with a new address the key is typed again |
 | Sync now | `/settings/apps/{n}/sync` | A run now |
 | Test | `/settings/apps/{n}/test` | The app's own test of each entry fusenet made |
 | Disconnect | `/settings/apps/{n}/disconnect` | Above |

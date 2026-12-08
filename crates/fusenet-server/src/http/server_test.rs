@@ -8,6 +8,8 @@
 //!   (`outbound::classify`): a name with one private address among public ones is refused whole,
 //!   since the engine would choose among them itself. A refused target is answered at once and
 //!   nothing connects to it.
+//! - A masked password is the stored one only at the host, port and TLS it was stored for
+//!   (`masked`). At any other address the test runs with no password.
 //! - One connection, one login, then goodbye. No other port is tried, as 4.5.4 tries 80, 119 and
 //!   563 to guess what a failure meant.
 //! - A test takes the time the request says up to 15 seconds, the lookup included, and at most two
@@ -25,6 +27,7 @@ use fusenet::{Credentials, ServerConfig, TlsMode, Tuning};
 use super::api::Call;
 use super::sab::SabAnswer;
 use super::sab::server_test::{Outcome, Password, ServerTest};
+use crate::masked::{Address, Stored};
 use crate::outbound::{Class, classify};
 use crate::settings::Snapshot;
 
@@ -34,11 +37,17 @@ pub(super) async fn run(call: &Call<'_>, test: ServerTest) -> SabAnswer {
     };
     let password = match &test.password {
         Password::Given(password) => password.clone(),
-        Password::Masked { server } => call
-            .snap
-            .server_password(server)
-            .unwrap_or_default()
-            .to_owned(),
+        Password::Masked { server } => {
+            let at = Address::new(test.ssl, &test.host, test.port);
+            call.snap
+                .settings
+                .servers
+                .iter()
+                .position(|stored| stored.name == *server)
+                .and_then(|index| call.snap.kept(Stored::Server(index), &at).secret())
+                .map(|secret| secret.expose().to_owned())
+                .unwrap_or_default()
+        }
     };
     let outcome = tokio::time::timeout(test.timeout, check(call.snap, &test, &password))
         .await

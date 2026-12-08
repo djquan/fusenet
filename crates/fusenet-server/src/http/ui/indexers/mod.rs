@@ -20,7 +20,7 @@ mod view;
 
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
-use fusenet_config::{Indexer, IndexerId, MASK, SecretSource};
+use fusenet_config::{Indexer, IndexerId, MASK, Secret, SecretSource};
 use fusenet_newznab::Caps;
 use std::collections::HashMap;
 
@@ -34,6 +34,7 @@ use crate::indexer_edit::{self, Change, Fields, Raw};
 use crate::indexers::classify::Failure;
 use crate::indexers::presets::{self, PRESETS};
 use crate::indexers::{Overview, Who};
+use crate::masked::{Address, Kept, Stored};
 use view::{Panel, Row, Tested, Trial};
 
 /// What a button of the page asks.
@@ -593,8 +594,18 @@ async fn save(visit: &Visit, id: IndexerId, fields: &[(String, String)]) -> Resp
             Some(SecretSource::Inline(_)) | None => {}
         }
     }
-    let kept = visit.snap.indexer(id.get()).and_then(|(_, stored)| stored);
-    let would_have = key.as_deref().or(kept);
+    let kept = match parsed.indexer(id, Some(cfg)) {
+        Some(edited) => visit
+            .snap
+            .kept(Stored::Indexer(id.get()), &Address::of_url(&edited.url)),
+        None => Kept::Elsewhere,
+    };
+    if key.is_none()
+        && let Err(text) = kept.saved("API key")
+    {
+        return edit_refused(visit, id, fields, ("api_key", text)).await;
+    }
+    let would_have = key.as_deref().or(kept.secret().map(Secret::expose));
     if let Err(problem) = indexer_edit::clash(&visit.snap, Some(id), &parsed, would_have) {
         return edit_refused(visit, id, fields, problem).await;
     }
@@ -656,7 +667,7 @@ async fn check(
     };
     let (cfg, key) = match id {
         Some(id) => {
-            let Some((stored, kept)) = visit.snap.indexer(id.get()) else {
+            let Some((stored, _)) = visit.snap.indexer(id.get()) else {
                 return not_found(visit, id);
             };
             let raw = Raw {
@@ -673,8 +684,17 @@ async fn check(
                 Ok(parsed) => parsed,
                 Err((_, text)) => return said(false, text),
             };
+            let Some(cfg) = parsed.indexer(id, Some(stored)) else {
+                return said(false, "The address is not one fusenet can use.".to_owned());
+            };
             let key = match typed_key(fields) {
-                Ok(typed) => typed.or_else(|| kept.map(str::to_owned)),
+                Ok(typed) => typed.or_else(|| {
+                    visit
+                        .snap
+                        .kept(Stored::Indexer(id.get()), &Address::of_url(&cfg.url))
+                        .secret()
+                        .map(|key| key.expose().to_owned())
+                }),
                 Err(text) => return said(false, text),
             };
             let Some(key) = key else {
@@ -682,9 +702,6 @@ async fn check(
                     false,
                     "This indexer has no key to try. Type one.".to_owned(),
                 );
-            };
-            let Some(cfg) = parsed.indexer(id, Some(stored)) else {
-                return said(false, "The address is not one fusenet can use.".to_owned());
             };
             (cfg, key)
         }
