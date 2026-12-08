@@ -285,3 +285,49 @@ fn fusenet_auth_tells_of_a_holder_that_recorded_no_address_that_nothing_was_sent
         "it holds the data directory but has not recorded where it listens, so nothing was sent to it"
     );
 }
+
+/// Takes the lock `lock_holder` takes while it looks for a server, and holds it.
+fn look_and_hold(dir: &std::path::Path) -> std::fs::File {
+    let file = std::fs::File::open(dir.join(LOCK_FILE)).unwrap();
+    fs4::FileExt::try_lock_shared(&file).unwrap();
+    file
+}
+
+/// Whether a thread of this process is waiting for a lock, as the kernel lists it.
+fn waits_for_a_lock() -> bool {
+    let me = std::process::id().to_string();
+    std::fs::read_to_string("/proc/locks")
+        .unwrap()
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .any(|fields| fields.get(1) == Some(&"->") && fields.get(5) == Some(&me.as_str()))
+}
+
+#[test]
+fn a_server_that_starts_while_fusenet_auth_looks_still_gets_the_data_directory() {
+    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(90);
+    let _turn = one_at_a_time();
+    let dir = TempDir::new("lock-look");
+    drop(DataDirLock::acquire(dir.path()).unwrap());
+
+    let looking = look_and_hold(dir.path());
+    let server = std::thread::spawn({
+        let dir = dir.path().to_owned();
+        move || DataDirLock::acquire(&dir)
+    });
+    let started = std::time::Instant::now();
+    while !server.is_finished() && !waits_for_a_lock() {
+        assert!(
+            started.elapsed() < PATIENCE,
+            "the server neither started nor waited"
+        );
+        std::thread::yield_now();
+    }
+    drop(looking);
+    let lock = server.join().unwrap();
+    assert!(
+        lock.is_ok(),
+        "the server was refused the data directory: {}",
+        lock.unwrap_err()
+    );
+}
