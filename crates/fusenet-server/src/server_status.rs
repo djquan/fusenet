@@ -51,6 +51,9 @@ pub struct Problem {
     pub detail: String,
     /// Whether the server was reached and refused the login, as against not being reached.
     pub login: bool,
+    /// Whether trying the login again can lock the account: the server refused the user name or
+    /// password. The recheck timer leaves such a server alone.
+    pub lockout: bool,
 }
 
 /// What a probe found.
@@ -120,6 +123,7 @@ pub async fn probe(target: &Target) -> Probe {
             next: "Check the host and the port.".to_owned(),
             detail: error.to_string(),
             login: false,
+            lockout: false,
         }),
         Err(_) => Probe::Failed(problem_of(
             &ServerFailure::Unreachable("timed out".to_owned()),
@@ -208,6 +212,7 @@ pub fn problem_of(failure: &ServerFailure, target: &Target, waited: Duration) ->
         next,
         detail: failure.to_string(),
         login,
+        lockout: matches!(failure, ServerFailure::AuthFailed(_)),
     }
 }
 
@@ -311,11 +316,13 @@ impl ServerStatus {
 
     /// [`refresh`](Self::refresh), and probes again each server whose last outcome is a failure,
     /// whether a probe or a job found it: a failure ends when the server answers, with no job to
-    /// show it.
+    /// show it. A refused login is not tried again, as some providers lock an account after
+    /// repeated bad logins; a change to the server, a Test or a job ends it.
     pub fn recheck(&self, snap: &Snapshot) {
-        self.probe_where(snap, |entry| {
-            matches!(entry.checked.probe, Probe::Failed(_))
-        });
+        self.probe_where(
+            snap,
+            |entry| matches!(&entry.checked.probe, Probe::Failed(problem) if !problem.lockout),
+        );
     }
 
     /// Probes in the background each enabled server of `snap` that has no outcome, was probed as
@@ -480,21 +487,24 @@ mod tests {
     }
 
     #[test]
-    fn a_refused_login_and_a_full_server_are_logins_and_the_rest_are_not() {
+    fn a_refused_login_and_a_full_server_are_logins_and_only_the_refused_login_can_lock_out() {
         let t = target("news.example.com", 563, true);
         let waited = Duration::from_secs(3);
         let wrong = problem_of(&ServerFailure::AuthFailed("481 no".into()), &t, waited);
         assert_eq!(wrong.text, "Wrong user name or password.");
         assert!(wrong.login);
+        assert!(wrong.lockout);
         let full = problem_of(&ServerFailure::ConnectionLimit("502".into()), &t, waited);
         assert_eq!(full.text, "The server refused: too many connections.");
         assert!(full.login);
+        assert!(!full.lockout);
         let slow = problem_of(
             &ServerFailure::Unreachable("connecting: timed out after 10s".into()),
             &t,
             waited,
         );
         assert_eq!(slow.text, "No answer in 3 s.");
+        assert!(!slow.lockout);
         let cert = problem_of(
             &ServerFailure::Protocol(
                 "in the TLS handshake: invalid peer certificate: UnknownIssuer".into(),
