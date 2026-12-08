@@ -278,6 +278,17 @@ impl Claims {
         }
     }
 
+    /// The bytes of the names the claims keep.
+    #[cfg(test)]
+    fn held_bytes(&self) -> usize {
+        self.files
+            .iter()
+            .chain(&self.dirs)
+            .chain(self.next.keys())
+            .map(String::len)
+            .sum()
+    }
+
     /// Gives `relative`, a path that an unpacking made under another directory, to the file that
     /// made it, if it is still free. Claiming it would have numbered it otherwise, and a path
     /// that is taken must not move: nothing is claimed then.
@@ -667,6 +678,22 @@ mod tests {
         let mut claims = Claims::default();
         claims.reserve("movie.mkv");
         assert!(claims.claim(&path("movie.mkv/part")).is_err());
+    }
+
+    #[test]
+    fn claims_keep_memory_linear_in_the_bytes_of_the_paths_they_were_given() {
+        let mut claims = Claims::default();
+        let mut given = 0;
+        for i in 0..64 {
+            let name = format!("e{i}/{}f", "a/".repeat(200));
+            given += name.len();
+            claims.claim(&path(&name)).unwrap();
+        }
+        let held = claims.held_bytes();
+        assert!(
+            held <= given,
+            "{held} bytes held for {given} bytes of paths"
+        );
     }
 
     #[test]

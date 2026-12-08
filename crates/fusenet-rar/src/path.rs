@@ -86,6 +86,15 @@ mod tests {
     }
 
     #[test]
+    fn rejects_names_deeper_than_256_components() {
+        let deep = |depth: usize, separator: &str| vec!["a"; depth].join(separator);
+        assert_eq!(ok(&deep(256, "/")), deep(256, "/"));
+        assert_eq!(EntryPath::new(&deep(257, "/")), None);
+        assert_eq!(EntryPath::new(&deep(257, "\\")), None);
+        assert_eq!(EntryPath::new(&deep(4096, "/")), None);
+    }
+
+    #[test]
     fn backslash_is_a_separator() {
         assert_eq!(ok("dir\\sub\\file"), "dir/sub/file");
         assert_eq!(ok("dir\\"), "dir");
