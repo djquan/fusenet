@@ -23,9 +23,11 @@
 /queue title: Waiting.Job
 /search empty: No indexer yet. Add an indexer
 /search?q=Show p: Grab into
+/search?q=Show p: Searching N indexer…
 /search?q=Show title: Fake
 /search?q=Show title: TV
 /search?q=nothing+has+this empty: No releases found.
+/search?q=nothing+has+this p: Searching N indexer…
 /settings/apps hint: Empty: movies.
 /settings/apps hint: Empty: music.
 /settings/apps hint: Empty: the kind of app.

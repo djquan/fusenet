@@ -302,7 +302,9 @@ async fn the_form_keeps_what_was_asked_and_a_request_that_makes_no_sense_asks_no
     assert!(html.contains("value=\"Alpha\""));
     assert!(html.contains("<option value=\"tv\" selected"), "{html}");
     assert!(html.contains("<option value=\"2\" selected"), "{html}");
-    assert_eq!(attrs(&html, "name").iter().filter(|n| *n == "q").count(), 1);
+    let form = html.split("id=\"search-form\"").nth(1).unwrap();
+    let form = &form[..form.find("</form>").unwrap()];
+    assert_eq!(attrs(form, "name").iter().filter(|n| *n == "q").count(), 1);
 
     let hostile = "\"><script>window.x=1</script>";
     let html = page(
@@ -372,7 +374,7 @@ async fn a_page_of_results_is_fifty_releases_and_the_links_walk_the_rest() {
     let second = fleet
         .stack
         .serve
-        .send(&visit.get(&unescape(&next)))
+        .send(&visit.htmx_get(&unescape(&next)))
         .await
         .text();
     let more = results(&second);
@@ -1123,6 +1125,7 @@ fn said(html: &str, key: &str) -> String {
         .nth(1)
         .unwrap_or_else(|| panic!("no {key} on the page: {html}"));
     let inner = rest.split("</p>").next().unwrap();
+    let inner = inner.split("</summary>").next().unwrap();
     let mut text = String::new();
     let mut tag = false;
     for c in inner.chars() {
@@ -1342,7 +1345,7 @@ async fn the_pager_says_where_you_are_and_what_the_next_page_holds_above_and_bel
     let second = fleet
         .stack
         .serve
-        .send(&visit.get(&unescape(&next)))
+        .send(&visit.htmx_get(&unescape(&next)))
         .await
         .text();
     let top = &second[second.find("<nav class=\"pages").unwrap()..second.find("<table").unwrap()];
@@ -1355,7 +1358,7 @@ async fn the_pager_says_where_you_are_and_what_the_next_page_holds_above_and_bel
 }
 
 #[tokio::test]
-async fn each_row_links_to_its_details_and_the_page_can_be_filtered_by_title_words() {
+async fn each_row_links_to_its_details_and_the_results_have_a_find_box() {
     let fleet = Fleet::start("ui-search-words", vec![Spec::new(1, "Alpha", 1001)]).await;
     set_password(&fleet.stack);
     let visit = Visit::of(&fleet.stack).await;
@@ -1364,19 +1367,18 @@ async fn each_row_links_to_its_details_and_the_page_can_be_filtered_by_title_wor
         html.contains(">Details ↗</a>") && !html.contains(">Page</a>"),
         "{html}"
     );
-    let input = tag_with(&html, "id=\"results-filter\"");
-    assert!(input.contains("type=\"search\""), "{input}");
+    let input = tag_with(&html, "id=\"results-find\"");
     assert!(
-        html.contains("Filter these results"),
-        "the box is named: {html}"
+        input.contains("type=\"search\"") && input.contains("name=\"find\""),
+        "{input}"
     );
     let blank = page(&fleet, &visit, "").await;
     assert!(
-        !blank.contains("results-filter"),
-        "nothing to filter before a search"
+        !blank.contains("results-find"),
+        "nothing to find in before a search"
     );
     let none = page(&fleet, &visit, "type=search&q=zzzznotfound").await;
-    assert!(!none.contains("results-filter"), "or with no result");
+    assert!(!none.contains("results-find"), "or with no result");
 }
 
 #[tokio::test]

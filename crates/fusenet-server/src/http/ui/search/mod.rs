@@ -53,7 +53,7 @@ use order::{Column, WINDOW};
 use sources::{MAX_COPIES, Sources};
 use view::{
     CategoryGroup, CategoryOption, Choice, CopyRow, Failed, FormView, Found, Head, Into, Mark,
-    Note, Outcome, ResultRow, Sentence,
+    Note, Outcome, Pending, ResultRow, Sentence,
 };
 
 /// What the Search page's buttons and fragments ask.
@@ -110,8 +110,13 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         form::Visit::Search(asked) => {
             let found = if closed.is_some() {
                 Outcome::Blank
-            } else {
+            } else if visit.htmx {
                 Outcome::Found(Box::new(search(visit, &asked).await))
+            } else {
+                Outcome::Pending(Pending {
+                    query: asked.query(asked.offset),
+                    text: searching(settings, &asked),
+                })
             };
             (
                 Typed {
@@ -146,6 +151,22 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
             outcome: &outcome,
         }),
     )
+}
+
+/// What the results region says while it waits for its search: the page is answered at once, and
+/// the region asks for the search itself, so a slow indexer never holds the whole page.
+fn searching(settings: &Settings, asked: &Asked) -> String {
+    match asked
+        .indexer
+        .and_then(|id| settings.indexers.iter().find(|i| i.id.get() == id))
+    {
+        Some(indexer) => format!("Searching {}…", indexer.name),
+        None => {
+            let count = enabled(settings);
+            let noun = if count == 1 { "indexer" } else { "indexers" };
+            format!("Searching {count} {noun}…")
+        }
+    }
 }
 
 /// Why a search cannot be made at all: no indexer is turned on.
@@ -388,9 +409,12 @@ fn into_choices(settings: &Settings) -> Vec<Into> {
 }
 
 /// The search of one page: the aggregate's answer, each failure by name, and each release with
-/// its mark. In the default order the page is a page of the aggregate's list. In any other the
-/// newest [`WINDOW`] releases are read and sorted, and the page is a page of that.
+/// its mark. In the default order with nothing to find, the page is a page of the aggregate's
+/// list. Else the newest [`WINDOW`] releases are read, those whose titles have the words of Find
+/// kept, and sorted, and the page is a page of that: a count of one page would be a wrong count,
+/// and the default order reads the indexers a page at a time.
 async fn search(visit: &Visit, asked: &Asked) -> Found {
+    let paged = asked.order.is_default() && asked.find.is_empty();
     let settings = &visit.snap.settings;
     let request = asked.request(settings);
     let only = asked.indexer.map(|id| [id]);
@@ -403,7 +427,7 @@ async fn search(visit: &Visit, asked: &Asked) -> Found {
         scope,
         who: &who,
     };
-    let searched = if asked.order.is_default() {
+    let searched = if paged {
         indexers.search(search).await
     } else {
         indexers.search_newest(search, WINDOW).await
@@ -431,24 +455,35 @@ async fn search(visit: &Visit, asked: &Asked) -> Found {
     };
     let now = indexers.clock().now().secs();
     let from = asked.offset;
-    let (page, total, sort_note) = if asked.order.is_default() {
+    let (page, total, sort_note) = if paged {
         (adjacent(&posts), total, String::new())
     } else {
         let covered = u32::try_from(posts.len()).unwrap_or(u32::MAX);
-        let mut ordered: Vec<&Post> = posts.iter().collect();
+        let words: Vec<String> = asked
+            .find
+            .split_whitespace()
+            .map(str::to_lowercase)
+            .collect();
+        let mut ordered: Vec<&Post> = posts
+            .iter()
+            .filter(|post| has_words(post, &words))
+            .collect();
         asked.order.sort(&mut ordered, settings);
+        let found = u32::try_from(ordered.len()).unwrap_or(u32::MAX);
         let page = ordered
             .into_iter()
             .skip(usize::try_from(from).unwrap_or(usize::MAX))
             .take(PAGE_SIZE as usize)
             .collect();
         let whole = complete && total == covered;
-        (page, covered, sort_note(whole, covered))
+        (page, found, window_note(whole, covered, words.is_empty()))
     };
     let rows = rows_of(visit, page, now).await;
     let shown = u32::try_from(rows.len()).unwrap_or(u32::MAX);
     let next_at = from.saturating_add(shown);
     Found {
+        find: asked.find.clone(),
+        keep: asked.kept_by_find(),
         count: count_text(from, shown, total),
         empty: empty_text(settings, asked, broken.len(), asked_of),
         prev: (from > 0).then(|| asked.query(from.saturating_sub(PAGE_SIZE))),
@@ -462,14 +497,20 @@ async fn search(visit: &Visit, asked: &Asked) -> Found {
     }
 }
 
-/// What a sort covered, when it did not cover the whole search: a sort cannot order releases that
-/// were never read, and the page says so instead of pretending.
-fn sort_note(whole: bool, covered: u32) -> String {
-    if whole {
-        String::new()
-    } else {
-        format!("Sorted among the newest {covered} releases.")
+/// What a sort or a Find covered, when it did not cover the whole search: neither reaches releases
+/// that were never read, and the page says so instead of pretending.
+fn window_note(whole: bool, covered: u32, sorted_only: bool) -> String {
+    match (whole, sorted_only) {
+        (true, _) => String::new(),
+        (false, true) => format!("Sorted among the newest {covered} releases."),
+        (false, false) => format!("Found among the newest {covered} releases."),
     }
+}
+
+/// Whether the title of `post` has every one of `words`, which are in lower case.
+fn has_words(post: &Post, words: &[String]) -> bool {
+    let title = post.best().item.title.to_lowercase();
+    words.iter().all(|word| title.contains(word.as_str()))
 }
 
 /// The table's headers: each sortable column links to the search in the order a click on it asks
@@ -520,10 +561,10 @@ fn enabled(settings: &Settings) -> usize {
         .count()
 }
 
-/// `2 of 5 indexers could not be searched:`
+/// `2 of 5 indexers could not be searched`
 fn failed_head(failed: usize, asked: usize) -> String {
     let noun = if asked == 1 { "indexer" } else { "indexers" };
-    format!("{failed} of {asked} {noun} could not be searched:")
+    format!("{failed} of {asked} {noun} could not be searched")
 }
 
 /// The words of the link from a failed indexer's line to its row on the Indexers page, or none
@@ -559,6 +600,9 @@ fn empty_text(settings: &Settings, asked: &Asked, failed: usize, asked_of: usize
     }
     if asked.offset > 0 {
         return Sentence::plain("There are no more releases.".to_owned());
+    }
+    if !asked.find.is_empty() {
+        return Sentence::plain(format!("No release has {} in its title.", asked.find));
     }
     let mut text = "No releases found.".to_owned();
     if failed > 0 {

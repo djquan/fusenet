@@ -1106,13 +1106,17 @@ a.chip:hover {
   margin: 0;
 }
 
-.release[hidden] {
-  display: none;
+.result-find {
+  max-width: 24rem;
+  margin: 0.75rem 0 0.6rem;
 }
 
-.result-filter {
-  max-width: 24rem;
-  margin: 0 0 0.6rem;
+.search-notes > summary {
+  cursor: pointer;
+}
+
+.search-notes > ul {
+  margin: 0.4rem 0 0;
 }
 
 .copies .copy-act .btn {

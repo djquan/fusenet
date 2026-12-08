@@ -265,7 +265,7 @@ indexer_list_shots() {
     b_viewport 1280 800 false > /dev/null
     b_goto "$WEB_URL/settings/indexers" > /dev/null
     if [ "$state" = open ]; then
-      b_click "#indexer-3 button[data-act=edit]" > /dev/null
+      b_click "#indexer-3 [data-act=edit]" > /dev/null
       b_click "#indexer-new > summary" > /dev/null
     fi
     for scheme in light dark; do

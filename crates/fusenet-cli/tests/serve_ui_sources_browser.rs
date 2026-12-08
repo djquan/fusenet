@@ -763,47 +763,44 @@ async fn on_a_phone_an_indexer_with_a_long_error_keeps_its_name_and_address_on_o
 }
 
 #[tokio::test]
-async fn the_filter_box_shows_only_the_rows_whose_titles_have_every_word_typed() {
+async fn find_lists_only_the_releases_whose_titles_have_every_word_typed_and_keeps_them_in_the_address()
+ {
     let Some(browser) = Browser::start(1280, 900, "light").await else {
         return;
     };
     let (fleet, visit) = fleet("sources-browser-filter").await;
     open_search(&browser, &fleet, &visit).await;
-    let shown = "Array.from(document.querySelectorAll('#results tr.release')).filter((r) => r.checkVisibility()).length";
-    let say = |text: &str| {
+    let rows = "document.querySelectorAll('#results tr.release').length";
+    let find = |text: &str| {
         format!(
-            "(() => {{ const i = document.getElementById('results-filter'); i.value = {}; i.dispatchEvent(new Event('input', {{ bubbles: true }})); return true; }})()",
+            "(() => {{ const i = document.getElementById('results-find'); i.value = {}; i.form.requestSubmit(); return true; }})()",
             serde_json::to_string(text).unwrap()
         )
     };
-    assert_eq!(browser.eval(shown).await, 8);
-    browser.eval(&say("harbor part")).await;
-    assert_eq!(browser.eval(shown).await, 4);
+    let found = |param: &str, count: usize| {
+        format!(
+            "new URL(location.href).searchParams.get('find') === {} && document.getElementById('results') !== null && {rows} === {count}",
+            serde_json::to_string(param).unwrap()
+        )
+    };
+    assert_eq!(browser.eval(rows).await, 8);
+    browser.eval(&find("harbor part")).await;
+    browser.wait_for(&found("harbor part", 4), 30).await;
     assert_eq!(
         browser
-            .eval("document.getElementById('results-filter-count').textContent")
+            .eval("document.querySelector('[data-f=count]').textContent")
             .await,
-        "4 of 8 shown"
+        "4 releases"
     );
-    browser.eval(&say("HARBOR s01e02")).await;
-    assert_eq!(browser.eval(shown).await, 1, "case and order do not matter");
-    browser.eval(&say("nothing like it")).await;
-    assert_eq!(browser.eval(shown).await, 0);
-    browser.eval(&say("")).await;
-    assert_eq!(browser.eval(shown).await, 8);
-    assert_eq!(
-        browser
-            .eval("document.getElementById('results-filter-count').textContent")
-            .await,
-        ""
-    );
-    // On a phone a row is a card; a filtered one still goes.
+    browser.eval(&find("HARBOR s01e02")).await;
+    browser.wait_for(&found("HARBOR s01e02", 1), 30).await;
+    // On a phone a row is a card, and Find is the same.
     browser
         .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
         .await;
-    browser.eval(&say("harbor")).await;
-    assert_eq!(browser.eval(shown).await, 4);
-    browser.assert_clean("the filter box").await;
+    browser.eval(&find("harbor")).await;
+    browser.wait_for(&found("harbor", 4), 30).await;
+    browser.assert_clean("Find").await;
 }
 
 #[tokio::test]

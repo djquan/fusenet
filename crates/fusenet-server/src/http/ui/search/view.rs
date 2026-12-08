@@ -263,6 +263,10 @@ pub struct Head {
 /// A search that was made.
 #[derive(Debug, Clone, Default)]
 pub struct Found {
+    /// The words of the Find box, which every title listed has.
+    pub find: String,
+    /// What the Find box sends with its words: the search, in its order, from its first page.
+    pub keep: Vec<(&'static str, String)>,
     pub heads: Vec<Head>,
     /// What a sort left out, when it did not cover the whole search, else empty.
     pub sort_note: String,
@@ -288,8 +292,19 @@ pub enum Outcome {
     Blank,
     /// A search that cannot be made.
     Problem(String),
+    /// A search the results region asks for once the page is shown.
+    Pending(Pending),
     /// A search that was.
     Found(Box<Found>),
+}
+
+/// A search that the page loads after itself.
+#[derive(Debug, Clone)]
+pub struct Pending {
+    /// The query string of the search, which the results region asks for.
+    pub query: String,
+    /// `Searching 3 indexers…`
+    pub text: String,
 }
 
 /// What the form holds.

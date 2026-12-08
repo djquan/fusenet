@@ -534,7 +534,8 @@ async fn on_a_phone_the_failures_fold_into_one_line_and_the_first_result_is_abov
     browser.goto(&format!("{url}/search?q=")).await;
     browser
         .wait_for(
-            "document.querySelectorAll('#results tr.release').length === 4",
+            "document.querySelectorAll('#results tr.release').length === 4 \
+             && document.getElementById('search-notes')?.open === false",
             30,
         )
         .await;

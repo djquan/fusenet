@@ -29,24 +29,28 @@
 {% if let Some(read) = form.read %}<p class="search-read" data-f="read">{{ read }}</p>
 {% endif %}{% if let Some(closed) = form.closed %}<p class="empty" data-f="closed">{{ closed.before }}<a href="{{ chrome.base }}/settings/indexers">{{ closed.link }}</a>{{ closed.after }}</p>
 {% endif %}<p id="search-status" class="search-status" role="status" hidden></p>
-<div id="search-results">
+<div id="search-results"{% if let Outcome::Pending(pending) = outcome %} hx-get="{{ chrome.base }}/search?{{ pending.query }}" hx-trigger="load" hx-select="#search-results" hx-target="this" hx-swap="outerHTML" aria-busy="true"{% endif %}>
 {% match outcome %}
 {% when Outcome::Blank %}
+{% when Outcome::Pending with (pending) %}
+<p class="search-status" role="status" data-f="searching">{{ pending.text }}</p>
 {% when Outcome::Problem with (problem) %}
 <p class="alert" role="alert" data-f="problem">{{ problem }}</p>
 {% when Outcome::Found with (found) %}
-{% if let Some(failed) = found.failed %}<div id="search-notes" class="alert" role="alert">
-<p data-f="failed-head">{{ failed.head }}</p>
+{% if let Some(failed) = found.failed %}<details id="search-notes" class="alert search-notes" role="alert" open>
+<summary data-f="failed-head">{{ failed.head }}</summary>
 <ul>{% for note in failed.notes %}<li data-indexer="{{ note.indexer }}">{{ note.text }}{% if let Some(fix) = note.fix %} <a href="{{ chrome.base }}/settings/indexers#indexer-{{ note.indexer }}">{{ fix }}</a>{% endif %}</li>
 {% endfor %}</ul>
-</div>
+</details>
+{% endif %}{% if !found.rows.is_empty() || !found.find.is_empty() %}<form class="result-find field" method="get" action="{{ chrome.base }}/search">
+{% for (name, value) in found.keep %}<input type="hidden" name="{{ name }}" value="{{ value }}">{% endfor %}<label for="results-find">Find</label><input id="results-find" type="search" name="find" value="{{ found.find }}" autocomplete="off">
+</form>
 {% endif %}{% if found.rows.is_empty() %}<p class="empty" data-f="empty">{{ found.empty.before }}{% if !found.empty.link.is_empty() %}<a href="{{ chrome.base }}/settings/indexers">{{ found.empty.link }}</a>{{ found.empty.after }}{% endif %}</p>
 {% else %}<div class="result-bar">
 <nav class="pages pages--top" aria-label="Pages of results">{% if let Some(prev) = found.prev %}<a class="page-prev" href="{{ chrome.base }}/search?{{ prev }}">{{ found.prev_label }}</a>{% endif %}<span class="result-count" data-f="count">{{ found.count }}</span>{% if let Some(next) = found.next %}<a class="page-next" href="{{ chrome.base }}/search?{{ next }}">{{ found.next_label }}</a>{% endif %}</nav>
 </div>
 {% if !found.sort_note.is_empty() %}<p class="result-note" data-f="sort-note">{{ found.sort_note }}</p>
-{% endif %}<div class="result-filter field"><label for="results-filter">Filter these results</label><input id="results-filter" type="search" autocomplete="off"><span id="results-filter-count" class="hint" role="status"></span></div>
-<table id="results" class="releases">
+{% endif %}<table id="results" class="releases">
 <thead><tr>{% for head in found.heads %}<th scope="col" class="col-{{ head.key }}"{% if !head.aria.is_empty() %} aria-sort="{{ head.aria }}"{% endif %}>{% if let Some(link) = head.link %}<a href="{{ chrome.base }}/search?{{ link }}" data-sort="{{ head.key }}">{{ head.label }}</a>{% else %}{{ head.label }}{% endif %}</th>{% endfor %}</tr></thead>
 <tbody>
 {% for row in found.rows %}<tr class="release" id="release-{{ row.id }}">

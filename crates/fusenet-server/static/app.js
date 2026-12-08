@@ -771,22 +771,16 @@
     });
   }
 
-  // Filter these results: the rows whose titles do not have every word typed are put away.
-  const filterBox = document.getElementById('results-filter');
-  if (filterBox) {
-    const counted = document.getElementById('results-filter-count');
-    filterBox.addEventListener('input', () => {
-      const words = filterBox.value.toLowerCase().split(/\s+/).filter(Boolean);
-      const rows = document.querySelectorAll('#results tr.release');
-      let shown = 0;
-      for (const row of rows) {
-        const title = row.querySelector('.result-title')?.textContent.toLowerCase() ?? '';
-        row.hidden = !words.every((word) => title.includes(word));
-        if (!row.hidden) shown += 1;
-      }
-      counted.textContent = words.length ? `${shown} of ${rows.length} shown` : '';
-    });
-  }
+  // The indexers a search could not reach are one line on a phone, which opens to name them; on a
+  // desktop they are listed. The results come after the page, so each that comes is fitted too.
+  const notesPhone = matchMedia('(max-width: 47.5rem)');
+  const fitNotes = () => {
+    const notes = document.getElementById('search-notes');
+    if (notes) notes.open = !notesPhone.matches;
+  };
+  notesPhone.addEventListener('change', fitNotes);
+  body.addEventListener('htmx:load', fitNotes);
+  fitNotes();
 
   // The numbers of the live stream: a message a second at most, naming only what moved.
   const write = (root, field, text) => {
