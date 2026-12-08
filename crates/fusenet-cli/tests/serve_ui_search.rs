@@ -527,8 +527,38 @@ async fn a_release_that_cannot_be_had_says_why_adds_no_job_and_keeps_its_button(
         ..IndexerFaults::default()
     });
     let response = grab(&fleet, &visit, row.id, &[]).await;
-    assert_eq!(response.status, 409, "{}", response.text());
-    assert!(!response.text().trim().is_empty());
+    assert_eq!(response.status, 200, "{}", response.text());
+    let cell = response.text();
+    assert_eq!(
+        field(&cell, "refused"),
+        "Not grabbed: Fake 3 has removed this release.",
+        "{cell}"
+    );
+    assert!(
+        cell.contains("data-grab") && cell.contains(">Grab again<"),
+        "the cell offers the Grab again: {cell}"
+    );
+    assert!(
+        cell.contains("id=\"state-"),
+        "it is the row's state cell: {cell}"
+    );
+    let plain = fleet
+        .stack
+        .serve
+        .send(
+            &Req::post(&format!("/search/grab/{}", row.id))
+                .cookie(&visit.session)
+                .header("Origin", &format!("http://{}", fleet.stack.serve.addr))
+                .header("X-CSRF-Token", &visit.token)
+                .form(&[]),
+        )
+        .await;
+    assert_eq!(
+        plain.status,
+        409,
+        "a plain post is the API's answer: {}",
+        plain.text()
+    );
     assert_eq!(fleet.jobs(), 0);
 
     let unknown = grab(&fleet, &visit, 9_999_999, &[]).await;
@@ -1462,4 +1492,28 @@ async fn each_row_has_a_grab_into_menu_of_every_category_and_a_grab_there_says_w
         row.html.contains(&format!("id=\"lands-{}\"", row.id)),
         "the page's cell can be swapped"
     );
+}
+
+#[tokio::test]
+async fn a_grab_over_the_limit_says_whose_limit_and_when_it_resets_in_the_row() {
+    let fleet = Fleet::start(
+        "ui-search-grab-limit",
+        vec![Spec::new(1, "Alpha", 1001).config("grab_limit = 1")],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let html = page(&fleet, &visit, "type=search&q=Alpha").await;
+    let rows = results(&html);
+    assert_eq!(grab(&fleet, &visit, rows[0].id, &[]).await.status, 200);
+    let response = grab(&fleet, &visit, rows[1].id, &[]).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let said = field(&response.text(), "refused");
+    assert!(
+        said.starts_with(
+            "Not grabbed: Fake 1: your limit of 1 grab a day is used up. It resets in "
+        ),
+        "{said}"
+    );
+    assert_eq!(fleet.jobs(), 1);
 }

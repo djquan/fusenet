@@ -14,8 +14,8 @@ use std::time::{Duration, Instant};
 
 use fusenet_testserver::{IndexerFaults, Release, Takedown, dated_episodes};
 use support::fleet::{Fleet, Spec};
-use support::markup::{Result as Row, field, results};
-use support::serve::Resp;
+use support::markup::{Result as Row, field, results, unescape};
+use support::serve::{Req, Resp};
 use support::ui::{HOSTILE, HOSTILE_ESCAPED, Visit, set_password};
 
 /// How many episodes each Alpha indexer lists, a day apart.
@@ -105,6 +105,21 @@ async fn click(fleet: &Fleet, visit: &Visit, url: &str, fields: &[(&str, &str)])
         .stack
         .serve
         .send(&visit.htmx(&fleet.stack, url).form(fields))
+        .await
+}
+
+/// The same button as a plain form posts it: no htmx, so the answer is the API's.
+async fn plain_click(fleet: &Fleet, visit: &Visit, url: &str) -> Resp {
+    fleet
+        .stack
+        .serve
+        .send(
+            &Req::post(url)
+                .cookie(&visit.session)
+                .header("Origin", &format!("http://{}", fleet.stack.serve.addr))
+                .header("X-CSRF-Token", &visit.token)
+                .form(&[]),
+        )
         .await
 }
 
@@ -604,30 +619,40 @@ mod grab {
             ..IndexerFaults::default()
         });
         let response = click(&fleet, &visit, row.grab.as_deref().unwrap(), &[]).await;
-        assert_eq!(response.status, 409, "{}", response.text());
-        let text = response.text();
-        let lines: Vec<&str> = text.lines().collect();
-        assert_eq!(
-            lines.len(),
-            4,
-            "one line to say it and one for each source: {text}"
-        );
-        assert!(lines[0].contains('3'), "{text}");
+        assert_eq!(response.status, 200, "{}", response.text());
+        let cell = response.text();
+        let lines: Vec<String> = cell
+            .split("<li data-source>")
+            .skip(1)
+            .map(|part| unescape(part.split("</li>").next().unwrap()))
+            .collect();
+        assert_eq!(lines.len(), 3, "a line for each source: {cell}");
         assert!(
-            lines[1].starts_with("Fake 2: "),
-            "in the order they were tried: {text}"
-        );
-        assert!(lines[2].starts_with("Fake 3: "), "{text}");
-        assert!(lines[3].starts_with("Fake 1: "), "{text}");
-        assert!(
-            lines[1].to_lowercase().contains("no such item")
-                && lines[3].to_lowercase().contains("no such item"),
-            "a takedown says so: {text}"
+            field(&cell, "refused").contains('3'),
+            "the head says how many: {cell}"
         );
         assert!(
-            lines[2].to_lowercase().contains("nzb"),
-            "a page that is no NZB says so: {text}"
+            lines[0].starts_with("Fake 2 "),
+            "in the order they were tried: {lines:?}"
         );
+        assert!(lines[1].starts_with("Fake 3 "), "{lines:?}");
+        assert!(lines[2].starts_with("Fake 1 "), "{lines:?}");
+        assert!(
+            lines[0].contains("removed") && lines[2].contains("removed"),
+            "a takedown says so: {lines:?}"
+        );
+        assert!(
+            lines[1].to_lowercase().contains("nzb"),
+            "a page that is no NZB says so: {lines:?}"
+        );
+        assert!(
+            cell.contains("data-grab") && cell.contains(">Grab again<"),
+            "{cell}"
+        );
+        // The APIs keep their own words, one line for each source.
+        let plain = plain_click(&fleet, &visit, row.grab.as_deref().unwrap()).await;
+        assert_eq!(plain.status, 409, "{}", plain.text());
+        assert_eq!(plain.text().lines().count(), 4, "{}", plain.text());
         assert_eq!(fleet.jobs(), 0);
         assert_eq!(downloads(&fleet), [1, 1, 1, 0]);
         let cell = state(&fleet, &visit, &state_url(row)).await.text();
@@ -725,10 +750,14 @@ mod grab {
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o500)).unwrap();
         let response = click(&fleet, &visit, row.grab.as_deref().unwrap(), &[]).await;
         std::fs::set_permissions(&tmp, std::fs::Permissions::from_mode(0o700)).unwrap();
-        assert_eq!(response.status, 409, "{}", response.text());
-        assert_eq!(
-            response.text().lines().count(),
-            1,
+        assert_eq!(response.status, 200, "{}", response.text());
+        assert!(
+            field(&response.text(), "refused").starts_with("Not grabbed: "),
+            "{}",
+            response.text()
+        );
+        assert!(
+            !response.text().contains("data-source"),
             "one reason, not a list: {}",
             response.text()
         );
@@ -769,12 +798,14 @@ mod grab {
         });
         let second = row.copies[1].grab.clone().unwrap();
         let response = click(&fleet, &visit, &second, &[]).await;
-        assert_eq!(response.status, 409, "{}", response.text());
-        assert!(
-            !response.text().contains("sources"),
+        assert_eq!(response.status, 200, "{}", response.text());
+        assert_eq!(
+            field(&response.text(), "refused"),
+            "Not grabbed: Fake 1 has removed this release.",
             "one copy was asked for, so one reason is given: {}",
             response.text()
         );
+        assert!(!response.text().contains("data-source"));
         assert_eq!(fleet.jobs(), 1);
         assert_eq!(downloads(&fleet), [1, 0, 1, 0], "no other copy was asked");
     }

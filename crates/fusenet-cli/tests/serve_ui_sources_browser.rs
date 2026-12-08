@@ -312,28 +312,33 @@ async fn the_disclosure_opens_a_copy_grabs_alone_and_the_row_follows_it_with_no_
             "{fourth}.querySelector('.result-state [data-grab]').click(); true"
         ))
         .await;
+    let cell = format!("{fourth}.querySelector('.result-state')");
     browser
-        .wait_for("document.getElementById('notice').hidden === false", 30)
-        .await;
-    let notice = browser
-        .eval(
-            "(() => { const n = document.getElementById('notice'); \
-             return JSON.stringify({ text: n.textContent, lines: n.getClientRects()[0].height / parseFloat(getComputedStyle(n).lineHeight) }); })()",
+        .wait_for(
+            &format!("{cell}.querySelector('[data-f=refused]') !== null"),
+            30,
         )
         .await;
-    let notice: Value = serde_json::from_str(notice.as_str().unwrap()).unwrap();
-    let text = notice["text"].as_str().unwrap();
+    let lines = browser
+        .eval(&format!(
+            "JSON.stringify(Array.from({cell}.querySelectorAll('[data-source]')).map((e) => e.textContent))"
+        ))
+        .await;
+    let lines: Vec<String> = serde_json::from_str(lines.as_str().unwrap()).unwrap();
     assert_eq!(
-        text.lines().count(),
-        4,
-        "a line to say it and a line for each of the three sources: {notice}"
+        lines.len(),
+        3,
+        "a line for each of the three sources: {lines:?}"
     );
-    for name in ["Fake 2: ", "Fake 3: ", "Fake 1: "] {
-        assert!(text.contains(name), "{name} is in the notice: {text}");
+    for (line, name) in lines.iter().zip(["Fake 2 ", "Fake 3 ", "Fake 1 "]) {
+        assert!(line.starts_with(name), "{line}");
     }
-    assert!(
-        notice["lines"].as_f64().unwrap() > 3.0,
-        "the notice shows the lines apart: {notice}"
+    assert_eq!(
+        browser
+            .eval("document.getElementById('notice').hidden")
+            .await,
+        true,
+        "a refusal is in the row, not in a notice that goes away"
     );
     assert_eq!(fleet.jobs(), 2, "nothing was added by the refused grab");
     assert_eq!(
@@ -348,9 +353,7 @@ async fn the_disclosure_opens_a_copy_grabs_alone_and_the_row_follows_it_with_no_
     browser
         .call(json!({"cmd": "screenshot", "path": evidence().join("refused-desktop-light.png")}))
         .await;
-    browser
-        .assert_clean_but("every copy refused", &["409"])
-        .await;
+    browser.assert_clean("every copy refused").await;
 }
 
 #[tokio::test]
