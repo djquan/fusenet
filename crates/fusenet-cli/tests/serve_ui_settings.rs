@@ -2042,6 +2042,144 @@ async fn a_file_with_no_downloads_table_gains_none_from_a_save_of_the_untouched_
     assert_eq!(config(&stack), bare);
 }
 
+/// Every field a browser posts from the form whose action ends in `action`, hidden ones
+/// included, with the value the page gave it: no field that is turned off, no box left unticked,
+/// and no `csrf`, which [`post`] adds.
+fn form_as_sent(html: &str, action: &str) -> Vec<(String, String)> {
+    let start = html
+        .match_indices("<form ")
+        .map(|(at, _)| at)
+        .find(|at| {
+            let tag = &html[*at..*at + html[*at..].find('>').unwrap()];
+            tag.contains(&format!("{action}\""))
+        })
+        .unwrap_or_else(|| panic!("no form posts to {action}"));
+    let form = &html[start..start + html[start..].find("</form>").unwrap()];
+    let mut fields = Vec::new();
+    for (at, _) in form.match_indices('<') {
+        let rest = &form[at + 1..];
+        let tag = &rest[..rest.find('>').unwrap()];
+        let Some(kind) = ["input ", "select ", "textarea "]
+            .into_iter()
+            .find(|kind| tag.starts_with(kind))
+        else {
+            continue;
+        };
+        let Some(name) = support::markup::attr(tag, "name") else {
+            continue;
+        };
+        if tag.contains(" disabled")
+            || name == "csrf"
+            || (tag.contains("type=\"checkbox\"") && !tag.contains(" checked"))
+        {
+            continue;
+        }
+        let value = match kind {
+            "input " => support::markup::attr(tag, "value").unwrap_or_default(),
+            "select " => {
+                let options = &rest[..rest.find("</select>").unwrap()];
+                support::markup::attr(
+                    options
+                        .split("<option")
+                        .find(|option| option.split_once('>').unwrap().0.contains(" selected"))
+                        .unwrap_or_else(|| panic!("nothing is chosen in {name}")),
+                    "value",
+                )
+                .unwrap()
+            }
+            _ => {
+                let body = &rest[rest.find('>').unwrap() + 1..];
+                body[..body.find("</textarea>").unwrap()].to_owned()
+            }
+        };
+        fields.push((
+            support::markup::unescape(&name),
+            support::markup::unescape(&value),
+        ));
+    }
+    fields
+}
+
+fn set(fields: &mut [(String, String)], name: &str, value: &str) {
+    let field = fields
+        .iter_mut()
+        .find(|(key, _)| key == name)
+        .unwrap_or_else(|| panic!("no field {name}"));
+    value.clone_into(&mut field.1);
+}
+
+async fn post_sent(stack: &Stack, visit: &Visit, path: &str, fields: &[(String, String)]) -> Resp {
+    let fields: Vec<(&str, &str)> = fields
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    post(stack, visit, path, &fields).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_downloads_save_keeps_a_speed_limit_set_elsewhere_after_the_page_was_loaded() {
+    let (stack, visit) = signed_in("settings-downloads-lost-update", true, "").await;
+    let html = page(&stack, &visit, "/settings/downloads").await;
+    let mut fields = form_as_sent(&html, "/settings/downloads/save");
+    assert!(
+        !table(&stack).contains_key("rate_limit"),
+        "the page was loaded with no limit"
+    );
+
+    let speed = stack
+        .serve
+        .send(&visit.htmx(&stack, "/queue/speed").form(&[("value", "5M")]))
+        .await;
+    assert!(speed.status < 400, "{}", speed.text());
+    let limit = table(&stack)["rate_limit"].clone();
+
+    set(&mut fields, "permissions", "0775");
+    let saved = post_sent(&stack, &visit, "/settings/downloads/save", &fields).await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    let table = table(&stack);
+    assert_eq!(
+        table["downloads"]["permissions"].as_str(),
+        Some("0775"),
+        "the field that was changed is saved"
+    );
+    assert_eq!(
+        table.get("rate_limit"),
+        Some(&limit),
+        "the limit the Queue page set after the Downloads page was loaded stays"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_category_save_keeps_what_the_api_set_after_the_page_was_loaded() {
+    let (stack, visit) = signed_in("settings-categories-lost-update", true, "").await;
+    let html = page(&stack, &visit, "/settings/categories").await;
+    let mut fields = form_as_sent(&html, "/settings/categories/0/save");
+    assert!(fields.contains(&("was".to_owned(), "tv".to_owned())));
+
+    stack
+        .call("mode=set_config&section=categories&name=tv&dir=shows/elsewhere&priority=1&pp=1")
+        .await;
+    let before = table(&stack)["category"][0].clone();
+    assert_eq!(before["pp"].as_integer(), Some(1), "{before:?}");
+
+    set(&mut fields, "newznab", "5030");
+    let saved = post_sent(&stack, &visit, "/settings/categories/0/save", &fields).await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    let after = table(&stack)["category"][0].clone();
+    assert_eq!(
+        after["newznab"].as_array().map(Vec::len),
+        Some(1),
+        "the field that was changed is saved: {after:?}"
+    );
+    for key in ["dir", "pp", "priority"] {
+        assert_eq!(
+            after.get(key),
+            before.get(key),
+            "{key}, which the API set after the page was loaded, stays"
+        );
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn every_bad_field_of_the_downloads_form_is_said_at_once_in_plain_words() {
     let (stack, visit) = signed_in("settings-downloads-three", true, "").await;
