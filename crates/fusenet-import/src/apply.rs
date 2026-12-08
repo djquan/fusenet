@@ -8,6 +8,7 @@ use fusenet_config::toml_edit::DocumentMut;
 use fusenet_config::{ConfigFile, Env, Secret, SecretHome, WebSecret};
 
 use crate::error::ImportError;
+use crate::model::Said;
 use crate::plan::{Line, Passwords, Plan, Verdict};
 
 /// Where a plan is written.
@@ -130,15 +131,17 @@ fn write(
                 {
                     secrets_file = true;
                     if let Some(line) = lines.get_mut(at) {
-                        line.detail =
-                            join(&line.detail, "kept in secrets.toml, beside the config file");
+                        line.detail = std::mem::take(&mut line.detail).and(Said::new(
+                            "kept in secrets.toml, beside the config file",
+                            "Kept in secrets.toml, beside config.toml.",
+                        ));
                     }
                 }
             }
             Err(error) => {
                 if let Some(line) = lines.get_mut(at) {
                     line.verdict = Verdict::Skipped;
-                    line.detail = error.to_string();
+                    line.detail = error.to_string().into();
                 }
             }
         }
@@ -158,7 +161,7 @@ fn write(
             Err(reason) => {
                 if let Some(line) = lines.get_mut(at) {
                     line.verdict = Verdict::Skipped;
-                    line.detail = reason;
+                    line.detail = reason.into();
                 }
             }
         }
@@ -167,12 +170,4 @@ fn write(
         file.ensure_keys()?;
     }
     Ok((lines, secrets_file))
-}
-
-fn join(detail: &str, more: &str) -> String {
-    if detail.is_empty() {
-        more.to_owned()
-    } else {
-        format!("{detail}; {more}")
-    }
 }

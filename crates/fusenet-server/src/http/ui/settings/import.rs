@@ -17,7 +17,7 @@
 use askama::Template;
 use axum::body::Body;
 use axum::http::{HeaderMap, Response, StatusCode};
-use fusenet_import::{Kind, Line};
+use fusenet_import::{Kind, Line, Verdict, listed};
 
 use super::{Frame, Who};
 use crate::download_dirs::work_dir_in_use;
@@ -70,20 +70,32 @@ impl Item {
     fn of(line: &Line) -> Self {
         Self {
             kind: line.kind.label(),
-            name: line.name.clone(),
-            detail: in_the_pages_words(&line.detail),
+            name: line.label.clone(),
+            detail: line.detail.web.clone(),
         }
     }
 }
 
-/// The importer's detail with its flag named as the page's box is.
-fn in_the_pages_words(detail: &str) -> String {
-    detail
-        .replace(
-            "run with --replace to use",
-            "tick Replace what differs to use",
-        )
-        .replace("--replace", "Replace what differs")
+/// The question Import asks before it replaces what differs, naming what it changes. `None` when
+/// it replaces nothing.
+fn confirm(lines: &[Line], source: Source) -> Option<String> {
+    let from = match source {
+        Source::Sabnzbd => "SABnzbd",
+        Source::Prowlarr => "Prowlarr",
+    };
+    let changes: Vec<String> = lines
+        .iter()
+        .filter(|line| line.verdict == Verdict::Replaced)
+        .map(|line| match line.kind {
+            Kind::Password => format!("your fusenet password to {from}'s"),
+            Kind::Key => format!("the {} apps use", line.label),
+            Kind::Setting => line.label.clone(),
+            kind => format!("the {} {}", kind.label(), line.label),
+        })
+        .collect();
+    let changes: Vec<&str> = changes.iter().map(String::as_str).collect();
+    (!changes.is_empty())
+        .then(|| format!("Replace what differs? This changes {}.", listed(&changes)))
 }
 
 #[derive(Debug, Clone)]
@@ -92,6 +104,8 @@ pub struct Preview {
     pub file_name: String,
     pub source: &'static str,
     pub replace: bool,
+    /// What Import asks before it replaces what differs.
+    pub confirm: Option<String>,
     pub imported: Vec<Item>,
     pub skipped: Vec<Item>,
     pub changes: bool,
@@ -315,6 +329,7 @@ async fn preview(
             file_name: name.to_owned(),
             source: source.label(),
             replace,
+            confirm: confirm(&planned.lines, source),
             imported: items(&planned.lines, true),
             skipped: items(&planned.lines, false),
             changes: planned.changes,
@@ -440,21 +455,6 @@ mod tests {
         ] {
             assert_eq!(parse(path), None, "{path}");
         }
-    }
-
-    #[test]
-    fn the_importers_flag_is_the_pages_box() {
-        assert_eq!(
-            in_the_pages_words(
-                "the config has another password; run with --replace to use the imported one"
-            ),
-            "the config has another password; tick Replace what differs to use the imported one"
-        );
-        assert_eq!(
-            in_the_pages_words("by --replace"),
-            "by Replace what differs"
-        );
-        assert_eq!(in_the_pages_words("kept"), "kept");
     }
 
     #[test]
