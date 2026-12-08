@@ -3869,6 +3869,49 @@ async fn the_page_imports_no_script_and_checks_a_category_folder_as_settings_cat
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn without_replace_a_category_folder_that_would_not_be_written_is_not_checked() {
+    let (stack, visit) = signed_in(
+        "import-kept-folder",
+        false,
+        "\n[[category]]\nname = \"tv\"\ndir = \"shows\"\n",
+    )
+    .await;
+    let data = stack.serve.data_dir().display().to_string();
+    let ini = format!("[categories]\n[[tv]]\nname = tv\ndir = {data}\n");
+    let uploaded = upload(&stack, &visit, "sabnzbd.ini", ini.as_bytes()).await;
+    assert_eq!(uploaded.status, 200, "{}", uploaded.text());
+    let token = token_of(&uploaded.text());
+    let keeping = press(
+        &stack,
+        &visit,
+        "/settings/import/preview",
+        &[("upload", token.as_str())],
+    )
+    .await;
+    let replacing = press(
+        &stack,
+        &visit,
+        "/settings/import/preview",
+        &[("upload", token.as_str()), ("replace", "on")],
+    )
+    .await;
+    for (preview, why, not) in [
+        (&keeping, "differs in dir", "fusenet's own data folder"),
+        (&replacing, "fusenet's own data folder", "differs in dir"),
+    ] {
+        assert_eq!(preview.status, 200, "{}", preview.text());
+        let html = preview.text();
+        let not_imported = listed(&html, "Not imported");
+        assert!(
+            not_imported.contains(&("category".to_owned(), "tv".to_owned())),
+            "{not_imported:?}"
+        );
+        let text = unescaped(&html);
+        assert!(text.contains(why) && !text.contains(not), "{why}: {text}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn the_page_checks_the_work_and_watched_folders_as_settings_downloads_does() {
     let (stack, visit) = signed_in("import-folders", false, "").await;
     let work = stack.serve.scratch.root.join("other-work");
