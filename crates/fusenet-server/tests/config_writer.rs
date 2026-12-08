@@ -238,6 +238,127 @@ async fn a_reload_of_a_file_that_is_now_invalid_keeps_the_old_settings() {
     assert_eq!(rig.live.snapshot().settings.categories[0].name, "kept");
 }
 
+/// What a refused reload says of a variable that is not set.
+fn variable_not_set(variable: &str) -> String {
+    format!(
+        "Not reloaded: the environment variable {variable} is not set. Set it and restart fusenet, or put the value back in config.toml."
+    )
+}
+
+/// What a refused reload says of a file that is missing or empty.
+fn file_missing(path: &std::path::Path) -> String {
+    format!(
+        "Not reloaded: {} is missing or empty. Put the value in it, or put the value back in config.toml.",
+        path.display()
+    )
+}
+
+#[tokio::test]
+async fn a_reload_of_a_file_whose_secret_source_gives_nothing_is_refused_and_the_old_settings_stay()
+{
+    let rig = rig(HEADER);
+    let written = std::fs::read_to_string(&rig.path).unwrap();
+    let line = |key: &str| {
+        written
+            .lines()
+            .find(|line| line.starts_with(&format!("{key} = ")))
+            .unwrap()
+            .to_owned()
+    };
+    let api_key = line("api_key").split('"').nth(1).unwrap().to_owned();
+    rig.store
+        .create_session([5; 32], Timestamp::now(), [0; 32])
+        .await
+        .unwrap();
+    let absent = rig.dir.path().join("absent.key");
+    std::fs::write(rig.dir.path().join("empty.key"), "\n").unwrap();
+    let empty = rig.dir.path().join("empty.key");
+    let cases = [
+        (
+            "the full key from a variable",
+            written.replace(&line("api_key"), "api_key_env = \"FUSENET_TEST_NEVER_SET\""),
+            variable_not_set("FUSENET_TEST_NEVER_SET"),
+        ),
+        (
+            "the NZB key from a file that is missing",
+            written.replace(&line("nzb_key"), "nzb_key_file = \"absent.key\""),
+            file_missing(&absent),
+        ),
+        (
+            "the password hash from a variable",
+            format!("{written}password_hash_env = \"FUSENET_TEST_HASH\"\n"),
+            variable_not_set("FUSENET_TEST_HASH"),
+        ),
+        (
+            "a news server's password",
+            format!(
+                "{written}\n[[server]]\nhost = \"127.0.0.1\"\nport = 9\ntls = false\nusername = \"u\"\npassword_env = \"FUSENET_TEST_NEWS_PW\"\n"
+            ),
+            variable_not_set("FUSENET_TEST_NEWS_PW"),
+        ),
+        (
+            "an indexer's key",
+            format!(
+                "{written}\n[[indexer]]\nid = 3\nname = \"Indexer\"\nurl = \"https://indexer.example\"\napi_key_env = \"FUSENET_TEST_INDEXER_KEY\"\n"
+            ),
+            variable_not_set("FUSENET_TEST_INDEXER_KEY"),
+        ),
+        (
+            "an app's key from a file that is empty",
+            format!(
+                "{written}\n[[app]]\nname = \"sonarr\"\nkind = \"sonarr\"\nurl = \"http://sonarr:8989\"\napi_key_file = \"empty.key\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\n"
+            ),
+            file_missing(&empty),
+        ),
+    ];
+    for (case, text, said) in cases {
+        std::fs::write(&rig.path, &text).unwrap();
+        let refused = rig.writer.reload().await;
+        assert_eq!(
+            refused.as_ref().map_err(ToString::to_string).err(),
+            Some(said),
+            "{case}"
+        );
+        let snapshot = rig.live.snapshot();
+        assert_eq!(
+            snapshot.keys.level(&api_key, KeySource::Header),
+            Some(KeyLevel::Full),
+            "{case}: the running key still opens the API"
+        );
+        assert!(
+            snapshot.settings.servers.is_empty()
+                && snapshot.settings.indexers.is_empty()
+                && snapshot.settings.apps.is_empty(),
+            "{case}: the running settings stay"
+        );
+        assert!(
+            rig.store.session([5; 32]).await.unwrap().is_some(),
+            "{case}: no session ended"
+        );
+    }
+    std::fs::write(&rig.path, &written).unwrap();
+    rig.writer.reload().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_variable_that_is_not_set_still_reloads_while_secrets_toml_holds_its_key() {
+    let rig = rig(&format!(
+        "{HEADER}api_key_env = \"FUSENET_TEST_NEVER_SET\"\n"
+    ));
+    let secrets = std::fs::read_to_string(rig.dir.path().join("secrets.toml")).unwrap();
+    let key = secrets
+        .lines()
+        .find_map(|line| line.strip_prefix("api_key = \""))
+        .and_then(|rest| rest.strip_suffix('"'))
+        .unwrap()
+        .to_owned();
+    rig.writer.reload().await.unwrap();
+    assert_eq!(
+        rig.live.snapshot().keys.level(&key, KeySource::Header),
+        Some(KeyLevel::Full)
+    );
+}
+
 #[tokio::test]
 async fn the_generated_keys_are_live_with_the_levels_the_plan_gives() {
     let rig = rig(HEADER);
