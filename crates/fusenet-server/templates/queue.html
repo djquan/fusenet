@@ -3,7 +3,7 @@
 {% block title %}Queue - fusenet{% endblock %}
 {% block content %}
 <div id="queue-live" hx-ext="sse" sse-connect="{{ chrome.base }}/native/v1/events?rev={{ rev }}">
-<i sse-swap="queue" hx-swap="none" hidden></i><i sse-swap="gone" hx-swap="none" hidden></i><i sse-swap="place" hx-swap="none" hidden></i><i sse-swap="controls" hx-swap="none" hidden></i><i sse-swap="numbers" hx-swap="none" hidden></i>
+<i sse-swap="queue" hx-swap="none" hidden></i><i sse-swap="gone" hx-swap="none" hidden></i><i sse-swap="place" hx-swap="none" hidden></i><i sse-swap="controls" hx-swap="none" hidden></i><i sse-swap="numbers" hx-swap="none" hidden></i><i sse-swap="notice" hx-swap="none" hidden></i>
 <div class="queue-head">
 <h1>Queue</h1>
 <div id="upload" class="add-actions" data-csrf="{{ chrome.csrf }}" data-max="{{ upload_cap }}" data-action="{{ chrome.base }}/queue/upload">
@@ -43,8 +43,8 @@
 {% call q::controls(state.controls, chrome.base, false) %}{% endcall %}
 <div id="queue-bar" class="listbar">
 <input id="pick-all" class="pick" type="checkbox" aria-label="Select all the jobs shown" data-pick-all>
-<span id="queue-count" class="count" aria-live="polite">{{ state.rows.len() }} job{% if state.rows.len() != 1 %}s{% endif %}, {{ state.header.size_left_text() }}</span>
-<input id="queue-search" type="search" placeholder="Find a job" aria-label="Find a job in the queue" autocomplete="off">
+<span id="queue-count" class="count" aria-live="polite">{{ state.rows.len() }} job{% if state.rows.len() != 1 %}s{% endif %}</span>
+<label class="find" for="queue-search">Find</label><input id="queue-search" type="search" autocomplete="off">
 <select id="queue-cat" aria-label="Show one category"><option value="">All categories</option><option value="*">Default</option>{% for name in categories %}<option value="{{ name }}">{{ name }}</option>{% endfor %}</select>
 </div>
 <div id="bulk" class="bulkbar" role="region" aria-label="Selected jobs" hidden>
@@ -64,6 +64,7 @@
 {%- endfor %}
 </div></details>
 <button class="btn btn--quiet btn--danger" type="button" data-bulk="delete">Delete…</button>
+<button class="btn btn--quiet" type="button" data-bulk="clear">Clear</button>
 </div>
 <ol id="queue" class="jobs">{% for row in state.rows %}{% call q::job(row, chrome.base, false) %}{% endcall %}{% endfor %}</ol>
 <div class="empty"><p>The queue is empty.</p>

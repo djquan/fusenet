@@ -79,6 +79,7 @@ use crate::domain::{
 use crate::follow::{Follow, Followed, follow};
 use crate::live::Board;
 use crate::post::{PostError, Step, engine_options};
+use crate::server_status::ServerStatus;
 use crate::settings::EngineSlot;
 use crate::store::{Removed, Store, StoreError};
 use owed::{Owing, Then};
@@ -306,6 +307,8 @@ struct Actor {
     rules: Rules,
     timing: Timing,
     board: Board,
+    /// What each news server's health is, which the followers write from the engine's events.
+    status: ServerStatus,
     wake: Arc<Notify>,
     commands: mpsc::Receiver<Command>,
     /// What runs each active row in this process.
@@ -316,6 +319,9 @@ struct Actor {
     /// The engine has other servers since the held ones were last asked, so they are asked at
     /// once, with the new list.
     probe_now: bool,
+    /// The engine has other servers since the job that downloads was submitted, so it is
+    /// submitted again with them.
+    servers_changed: bool,
     deadline: Option<Instant>,
     /// When a wake last made a pass.
     woken: Option<Instant>,
@@ -392,9 +398,10 @@ impl Actor {
         let _ = self.stopped.send(true);
     }
 
-    /// The engine has other servers: a probe in flight asked the old ones, so it is dropped, and
-    /// the held queue is probed again at once.
+    /// The engine has other servers: a probe in flight asked the old ones, so it is dropped, the
+    /// held queue is probed again at once, and the job that downloads is submitted again.
     fn servers_replaced(&mut self) {
+        self.servers_changed = true;
         if let Some(probe) = self
             .questions
             .asking
@@ -501,8 +508,12 @@ impl Actor {
                 owned: &owned,
                 running: &running,
                 preemption: self.timing.preemption,
+                servers_changed: self.servers_changed,
             };
             let downloads = downloading(&world).map(|(row, _)| row.nzo_id.clone());
+            if downloads.is_none() {
+                self.servers_changed = false;
+            }
             if downloads.is_none() && self.release_due(&rows, now, engine.as_ref()).await? {
                 continue;
             }
@@ -516,6 +527,7 @@ impl Actor {
                     self.submit(row, engine).await?;
                 }
                 Next::Suspend(why) => {
+                    self.servers_changed = false;
                     let Some(nzo) = downloads else {
                         return Ok(None);
                     };
@@ -796,6 +808,7 @@ impl Actor {
             rules: Arc::clone(&self.rules),
             stats_flush: self.timing.stats_flush,
             wake: Arc::clone(&self.wake),
+            status: self.status.clone(),
         }));
         self.runs.push(Run::Following(Following {
             nzo,

@@ -142,7 +142,13 @@ impl AppState {
         let wake = Wake::new();
         let woken = dispatcher.clone();
         wake.set(Arc::new(move || woken.wake()));
-        let hub = Hub::spawn(store.clone(), dispatcher.board().clone(), Arc::clone(&live));
+        let server_status = dispatcher.server_status().clone();
+        let hub = Hub::spawn(
+            store.clone(),
+            dispatcher.board().clone(),
+            server_status.clone(),
+            Arc::clone(&live),
+        );
         Self {
             inner: Arc::new(Inner {
                 adder: Adder::new(store.clone(), Arc::clone(&live), wake),
@@ -152,7 +158,7 @@ impl AppState {
                 dispatcher,
                 indexers,
                 apps,
-                server_status: ServerStatus::default(),
+                server_status,
                 hasher: Hasher::default(),
                 hub,
                 logins: Mutex::default(),

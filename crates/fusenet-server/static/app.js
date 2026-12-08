@@ -195,7 +195,11 @@
   let menuRow = null;
   // An item is any kind of menu item that shows: not one of a part hidden for this row, nor one
   // inside a closed submenu.
-  const items = () => (menu ? [...menu.querySelectorAll('[role^="menuitem"]')].filter((item) => item.getClientRects().length > 0) : []);
+  const items = () => (menu ? [...menu.querySelectorAll('[role^="menuitem"]')].filter((item) => {
+    if (item.getClientRects().length === 0) return false;
+    const shut = item.parentElement.closest('details:not([open])');
+    return !shut || (item.tagName === 'SUMMARY' && item.parentElement === shut);
+  }) : []);
   const closeMenu = (refocus = false) => {
     if (!menu || menu.hidden) return;
     menu.hidden = true;
@@ -244,7 +248,7 @@
   const openEdit = (row) => {
     editJob.dataset.row = row.id;
     document.getElementById('edit-name').value = row.querySelector('[data-f="name"]')?.textContent ?? '';
-    document.getElementById('edit-password').value = '';
+    document.getElementById('edit-password').value = row.querySelector('[data-menu]')?.dataset.password ?? '';
     editJob.showModal();
     document.getElementById('edit-name').select();
   };
@@ -529,6 +533,7 @@
         if (problems) problems.hidden = true;
         results?.replaceChildren();
         const options = optionsFor(chosen.length);
+        const nameTyped = (document.getElementById('add-name')?.value.trim() ?? '') !== '';
         const label = pick?.textContent;
         if (pick) pick.disabled = true;
         watching = Infinity;
@@ -545,7 +550,7 @@
           pick.disabled = false;
         }
         watching = Date.now() + 20000;
-        for (const input of ['add-password', 'add-name']) {
+        for (const input of ['add-priority', 'add-password', 'add-name']) {
           const field = document.getElementById(input);
           if (field) field.value = '';
         }
@@ -560,7 +565,8 @@
           problems.open = false;
           problems.hidden = false;
         }
-        say(summary(added, failures, options), failures.length ? 'error' : 'ok');
+        const unnamed = chosen.length > 1 && nameTyped ? ' Name is for one file; each kept its own.' : '';
+        say(summary(added, failures, options) + unnamed, failures.length ? 'error' : 'ok');
         if (added > 0) linkToQueue();
       });
     };
@@ -611,8 +617,9 @@
 
   // The Queue's toolbar and selection. The count, the search box and the category filter work on
   // the rows the page has, and the rows that arrive by the stream are filtered the same way. The
-  // selection is a set of job ids, not the boxes: a row that is swapped for a new one is ticked
-  // again, and the bar over the list acts on the set.
+  // filters live in the address, with History's names (search=, category=). The selection is a
+  // set of job ids, not the boxes: a row that is swapped for a new one is ticked again, and the
+  // bar over the list acts on the set. It is what is shown: a row the filters hide leaves it.
   const queueList = document.getElementById('queue');
   const bar = document.getElementById('bulk');
   if (queueList && bar) {
@@ -622,31 +629,40 @@
     const count = document.getElementById('queue-count');
     const all = document.getElementById('pick-all');
     const idOf = (row) => row.id.slice(4);
+    const asked = new URLSearchParams(location.search);
+    search.value = asked.get('search') ?? '';
+    if ([...filter.options].some((option) => option.value === asked.get('category'))) filter.value = asked.get('category');
+    const remember = () => {
+      const address = new URL(location.href);
+      for (const [key, value] of [['search', search.value.trim()], ['category', filter.value]]) {
+        if (value) address.searchParams.set(key, value);
+        else address.searchParams.delete(key);
+      }
+      if (address.href !== location.href) history.replaceState(history.state, '', address);
+    };
+    let mixed = false;
     const refresh = () => {
       const needle = search.value.trim().toLowerCase();
       const rows = Array.from(queueList.children);
       let shown = 0;
-      let ticked = 0;
       for (const row of rows) {
         const name = row.querySelector('[data-f="name"]')?.textContent.toLowerCase() ?? '';
         const show = (!needle || name.includes(needle)) && (!filter.value || row.dataset.cat === filter.value);
         row.hidden = !show;
+        if (show) shown += 1;
+        else picked.delete(idOf(row));
         const box = row.querySelector('.pick');
         if (box) box.checked = picked.has(idOf(row));
-        if (show) {
-          shown += 1;
-          if (picked.has(idOf(row))) ticked += 1;
-        }
       }
       for (const id of [...picked]) if (!document.getElementById(`job-${id}`)) picked.delete(id);
-      const left = document.querySelector('#queue-readouts [data-f="size_left"]')?.textContent ?? '';
       count.textContent = shown === rows.length
-        ? `${rows.length} ${rows.length === 1 ? 'job' : 'jobs'}, ${left}`
+        ? `${rows.length} ${rows.length === 1 ? 'job' : 'jobs'}`
         : `${shown} of ${rows.length} jobs`;
       bar.hidden = picked.size === 0;
       document.getElementById('bulk-count').textContent = `${picked.size} selected`;
-      all.checked = shown > 0 && ticked === shown;
-      all.indeterminate = ticked > 0 && ticked < shown;
+      all.checked = shown > 0 && picked.size === shown;
+      mixed = picked.size > 0 && picked.size < shown;
+      all.indeterminate = mixed;
     };
     let scheduled = false;
     const later = () => {
@@ -654,9 +670,13 @@
       scheduled = true;
       queueMicrotask(() => { scheduled = false; refresh(); });
     };
+    const clear = () => {
+      picked.clear();
+      later();
+    };
     new MutationObserver(later).observe(queueList, { childList: true });
-    search.addEventListener('input', later);
-    filter.addEventListener('change', later);
+    search.addEventListener('input', () => { remember(); later(); });
+    filter.addEventListener('change', () => { remember(); later(); });
     queueList.addEventListener('change', (event) => {
       if (!event.target.matches('.pick')) return;
       const id = idOf(event.target.closest('li'));
@@ -664,27 +684,45 @@
       else picked.delete(id);
       later();
     });
+    // Select all picks what is shown; with some picked, a click clears them.
     all.addEventListener('change', () => {
-      for (const row of queueList.children) {
-        if (row.hidden) continue;
-        if (all.checked) picked.add(idOf(row));
-        else picked.delete(idOf(row));
+      if (mixed || !all.checked) {
+        clear();
+        return;
       }
+      for (const row of queueList.children) if (!row.hidden) picked.add(idOf(row));
       later();
     });
+    document.addEventListener('keydown', (event) => {
+      if (event.key !== 'Escape' || picked.size === 0) return;
+      if (document.querySelector('dialog[open], details.menu[open]') || (menu && !menu.hidden)) return;
+      clear();
+    });
+    // A question names the jobs it is about: three at most, then how many more.
+    const named = (ids) => {
+      const names = ids.map((id) => document.querySelector(`#job-${id} [data-f="name"]`)?.textContent ?? id);
+      const shown = names.slice(0, 3);
+      if (names.length > 3) return `${shown.join(', ')} and ${names.length - 3} more`;
+      if (shown.length === 1) return shown[0];
+      return `${shown.slice(0, -1).join(', ')} and ${shown[shown.length - 1]}`;
+    };
     bar.addEventListener('click', async (event) => {
       const button = event.target.closest('[data-bulk]');
       if (!button) return;
       const what = button.dataset.bulk;
-      const n = picked.size;
+      if (what === 'clear') {
+        clear();
+        return;
+      }
+      const ids = [...picked];
       if (what === 'delete') {
-        const question = n === 1
-          ? 'Delete 1 job? What it downloaded so far is deleted too.'
-          : `Delete ${n} jobs? What they downloaded so far is deleted too.`;
+        const question = ids.length === 1
+          ? `Delete ${named(ids)}? What it downloaded so far is deleted too.`
+          : `Delete ${named(ids)}? What they downloaded so far is deleted too.`;
         if (!(await ask(question, button))) return;
       }
       button.closest('details')?.removeAttribute('open');
-      const values = { ids: [...picked].join(',') };
+      const values = { ids: ids.join(',') };
       if ('value' in button.dataset) values.value = button.dataset.value;
       htmx.ajax('POST', `${base}/queue/bulk/${what}`, { source: bar, target: queueList, swap: 'none', values });
     });
@@ -902,12 +940,13 @@
   // nothing to remove.
   body.addEventListener('htmx:sseBeforeMessage', (event) => {
     const { type, data } = event.detail;
-    if (type !== 'numbers' && type !== 'gone' && type !== 'place') return;
+    if (type !== 'numbers' && type !== 'gone' && type !== 'place' && type !== 'notice') return;
     event.preventDefault();
     try {
       const message = JSON.parse(data);
       if (type === 'numbers') apply(message);
       else if (type === 'place') place(message);
+      else if (type === 'notice') say(message.text, message.kind);
       else for (const id of message) document.getElementById(`job-${id}`)?.remove();
     } catch (error) {
       console.error(`a ${type} message that does not parse`, error);

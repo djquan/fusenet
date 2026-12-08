@@ -17,7 +17,6 @@
 /queue p: Rename or set a password
 /queue p: The queue is empty.
 /queue p: There is no news server. Add a news server
-/queue placeholder: Find a job
 /queue small: starts now, even when paused
 /queue title: Waiting.Job
 /search empty: No indexer yet. Add an indexer

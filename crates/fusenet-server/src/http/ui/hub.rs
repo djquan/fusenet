@@ -3,7 +3,8 @@
 //!
 //! ```text
 //!   store ───rows, when something was committed───┐
-//!   dispatcher's Board ──what the engine does─────┼─► build ─► QueueState ─┐
+//!   dispatcher's Board ──what the engine does─────┤
+//!   ServerStatus ──every server failing?──────────┼─► build ─► QueueState ─┐
 //!   disk, settings ───────────────────────────────┘                        │ differs?
 //!                                                                          ▼
 //!   page view, new stream, the tick ──► Hub::refresh ──► Frame { state, delta, numbers }
@@ -17,13 +18,16 @@
 //! one after the frame it has, and is sent the whole state: nothing is queued per client.
 //!
 //! The history counter rides along: it is read when the rows are, and a change of it is a frame, so
-//! that a stream of the History page is told (`QueueState::history`, `events::Feed`).
+//! that a stream of the History page is told (`QueueState::history`, `events::Feed`). So do the
+//! links added from the page that failed since the last read: a frame names each, and the stream
+//! shows it as an error notice (queue-13 of the second UX sprint).
 //!
 //! Nothing runs while nobody watches. The tick does nothing with no stream connected, and the
 //! rows are read again only when a commit has changed a row of `job` since the last read (what the
 //! servers sent, a warning or a session do not count), so a queue that sits still costs a
 //! `statvfs`, the pause and a comparison a second.
 
+use std::path::PathBuf;
 use std::sync::{Arc, Weak};
 use std::time::Duration;
 
@@ -32,10 +36,12 @@ use fusenet_config::Settings;
 use serde_json::json;
 use tokio::sync::{Mutex, watch};
 
-use super::queue::model::{self, Delta, Inputs, QueueState};
-use crate::domain::{JobRow, PauseState, PhaseKind, Timestamp};
+use super::fmt;
+use super::queue::model::{self, Delta, DiskRoom, Inputs, QueueState, ServersDown};
+use crate::domain::{JobRow, NzoId, Outcome, PauseReason, PauseState, Phase, PhaseKind, Timestamp};
 use crate::live::Board;
-use crate::settings::Live;
+use crate::server_status::ServerStatus;
+use crate::settings::{Live, Snapshot};
 use crate::store::Store;
 
 /// How often the queue is looked at while someone watches.
@@ -62,6 +68,8 @@ pub struct Frame {
     /// The message of the numbers that changed, encoded once for every stream. `None` when none
     /// did.
     pub numbers: Option<Bytes>,
+    /// The links that failed since the frame before, each as the sentence of an error notice.
+    pub failed_links: Vec<String>,
 }
 
 struct Builder {
@@ -80,7 +88,10 @@ struct Shared {
     builder: Mutex<Builder>,
     store: Store,
     board: Board,
+    status: ServerStatus,
     live: Arc<Live>,
+    /// The links added from the page that are still in the queue, by job, with their host.
+    links: std::sync::Mutex<Vec<(NzoId, String)>>,
 }
 
 /// The shared live view of the queue. Cloning shares it.
@@ -135,7 +146,7 @@ impl Frame {
 }
 
 /// The free space on the disk of `path`, or of the nearest folder above it that exists.
-async fn free_space(path: std::path::PathBuf) -> u64 {
+async fn free_space(path: PathBuf) -> u64 {
     tokio::task::spawn_blocking(move || {
         path.ancestors()
             .find_map(|dir| fs4::statvfs(dir).ok())
@@ -149,16 +160,96 @@ fn limit_of(settings: &Settings) -> Option<u64> {
     settings.rate_limit.map(|rate| rate.bytes_per_second())
 }
 
+/// The disk the watchdog judges with the least room, of the complete and the work folders, and
+/// Keep disk free, as the alert of a disk hold says them.
+pub(crate) async fn disk_room(snapshot: &Snapshot) -> DiskRoom {
+    let mut least: Option<(PathBuf, u64)> = None;
+    for dir in [snapshot.dirs.complete.clone(), snapshot.dirs.work.clone()] {
+        let free = free_space(dir.clone()).await;
+        if least.as_ref().is_none_or(|(_, room)| free < *room) {
+            least = Some((dir, free));
+        }
+    }
+    let (folder, free) = least.unwrap_or_default();
+    let limit = snapshot
+        .settings
+        .downloads
+        .download_free
+        .map_or(0, |limit| limit.bytes());
+    DiskRoom {
+        free: fmt::bytes(free),
+        folder: folder.display().to_string(),
+        limit: fmt::bytes(limit),
+    }
+}
+
+/// The first enabled server, when every enabled server fails.
+fn servers_down(status: &ServerStatus, settings: &Settings) -> Option<ServersDown> {
+    let failing = status.failing();
+    let mut first = None;
+    for (index, server) in settings.servers.iter().enumerate() {
+        if !server.enabled {
+            continue;
+        }
+        let (_, problem, _) = failing.iter().find(|(name, ..)| *name == server.name)?;
+        first.get_or_insert_with(|| ServersDown {
+            index,
+            name: server.name.clone(),
+            problem: problem.text.clone(),
+        });
+    }
+    first
+}
+
+/// `host:port` of a link, without the user and password it may carry.
+pub fn host_of(link: &str) -> &str {
+    let location = link
+        .split_once("://")
+        .map_or(link, |(_, rest)| rest)
+        .split(['/', '?', '#'])
+        .next()
+        .unwrap_or_default();
+    location.rsplit_once('@').map_or(location, |(_, host)| host)
+}
+
+/// What became of the links added from the page that the queue no longer lists: the sentence of
+/// an error notice for each that failed. Each is looked at once.
+async fn failed_links(
+    store: &Store,
+    links: &mut Vec<(NzoId, String)>,
+    now: &[JobRow],
+) -> Vec<String> {
+    let mut failed = Vec::new();
+    let mut left = Vec::new();
+    for (id, host) in links.drain(..) {
+        if now.iter().any(|row| row.nzo_id == id) {
+            left.push((id, host));
+            continue;
+        }
+        if let Ok(Some(ended)) = store.job(&id).await
+            && let Phase::Finished(Outcome::Failed { message, .. }) = &ended.phase
+        {
+            failed.push(format!(
+                "Could not fetch the NZB from {host}: {}.",
+                message.trim_end_matches('.')
+            ));
+        }
+    }
+    *links = left;
+    failed
+}
+
 impl Hub {
     /// The hub of a server whose queue lives in `store`, whose engine reports to `board`, and
     /// whose settings are `live`'s. Starts its tick.
-    pub fn spawn(store: Store, board: Board, live: Arc<Live>) -> Self {
+    pub fn spawn(store: Store, board: Board, status: ServerStatus, live: Arc<Live>) -> Self {
         let first = Frame {
             seq: 0,
             prev: 0,
             state: Arc::new(QueueState::empty()),
             delta: model::diff(&QueueState::empty(), &QueueState::empty()),
             numbers: None,
+            failed_links: Vec::new(),
         };
         let (frames, _) = watch::channel(Arc::new(first));
         let (stop, _) = watch::channel(false);
@@ -173,10 +264,22 @@ impl Hub {
             }),
             store,
             board,
+            status,
             live,
+            links: std::sync::Mutex::default(),
         });
         tokio::spawn(tick(Arc::downgrade(&shared)));
         Self { shared }
+    }
+
+    /// Follows the link of job `id`, added from the page, until it leaves the queue: a frame names
+    /// it if it failed, and the stream shows that as an error notice.
+    pub fn follow_link(&self, id: NzoId, link: &str) {
+        self.shared
+            .links
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .push((id, host_of(link).to_owned()));
     }
 
     /// A receiver of the frames, which holds the newest at once.
@@ -207,11 +310,24 @@ impl Hub {
         let mut builder = shared.builder.lock().await;
         // Read the count before the rows: a commit that lands in between is read again next time.
         let changes = shared.store.job_changes();
+        let mut failed = Vec::new();
         if builder.read_at != Some(changes) {
             match shared.store.jobs_in(&STAGES).await {
                 Ok(rows) => {
                     builder.rows = rows;
                     builder.read_at = Some(changes);
+                    let mut links = std::mem::take(
+                        &mut *shared
+                            .links
+                            .lock()
+                            .unwrap_or_else(std::sync::PoisonError::into_inner),
+                    );
+                    failed = failed_links(&shared.store, &mut links, &builder.rows).await;
+                    shared
+                        .links
+                        .lock()
+                        .unwrap_or_else(std::sync::PoisonError::into_inner)
+                        .extend(links);
                 }
                 Err(error) => {
                     tracing::warn!(%error, "the queue could not be read: the page keeps what it had");
@@ -234,6 +350,12 @@ impl Hub {
         }
         let snapshot = shared.live.snapshot();
         let free = free_space(snapshot.dirs.work.clone()).await;
+        let disk = if builder.pause.has(PauseReason::Disk) {
+            Some(disk_room(&snapshot).await)
+        } else {
+            None
+        };
+        let down = servers_down(&shared.status, &snapshot.settings);
         let view = shared.board.view();
         let state = model::build(&Inputs {
             rows: &builder.rows,
@@ -250,9 +372,11 @@ impl Hub {
                 .bandwidth_max
                 .map(|rate| rate.bytes_per_second()),
             history: builder.history,
+            servers_down: down.as_ref(),
+            disk: disk.as_ref(),
         });
         let latest = self.latest();
-        if *latest.state == state {
+        if *latest.state == state && failed.is_empty() {
             return latest;
         }
         let delta = model::diff(&latest.state, &state);
@@ -264,6 +388,7 @@ impl Hub {
             state: Arc::new(state),
             delta,
             numbers,
+            failed_links: failed,
         });
         shared.frames.send_replace(Arc::clone(&frame));
         frame
@@ -299,6 +424,13 @@ mod tests {
     use std::collections::HashMap;
 
     #[test]
+    fn a_link_s_host_is_named_without_its_login() {
+        assert_eq!(host_of("http://127.0.0.1:9/get?id=1"), "127.0.0.1:9");
+        assert_eq!(host_of("https://user:pw@nzb.example/x.nzb"), "nzb.example");
+        assert_eq!(host_of("https://nzb.example#top"), "nzb.example");
+    }
+
+    #[test]
     fn the_numbers_of_a_row_in_a_server_step_name_a_bar_with_no_end_as_null() {
         let rows = [shapes::active(1)];
         let mut state = build(&Inputs {
@@ -312,6 +444,8 @@ mod tests {
             line: None,
             grabs: &HashMap::new(),
             history: 0,
+            servers_down: None,
+            disk: None,
         });
         state.rows[0].fixed.status = Status::Verifying;
         state.rows[0].live.stage = None;
