@@ -152,7 +152,7 @@ pub fn folder_of(
                 .flatten()
                 .find_map(|text| folder_name(&scan_password(text).0))
         })
-        .unwrap_or_else(|| format!("job-{}", &content.to_string()[..12]))
+        .unwrap_or_else(|| nameless(content))
 }
 
 /// The name an `addurl` URL ends in, when that is a file name: the last segment of its path
@@ -169,10 +169,21 @@ pub fn name_in_url(url: &str) -> Option<String> {
 }
 
 /// What a grabbing job is called until its NZB brings a name: the file the URL names, or else
-/// the URL as it may be shown, with control characters made spaces as in every job's name.
+/// the URL as it may be shown, with control characters made spaces as in every job's name. A
+/// link that is nothing once those are gone is named as a nameless job, by the link's bytes as a
+/// job is by its NZB's.
 pub fn grab_placeholder(shown_url: &str) -> String {
-    let name = without_controls(&name_in_url(shown_url).unwrap_or_else(|| shown_url.to_owned()));
-    cut(name.trim(), MAX_NAME_BYTES).to_owned()
+    [name_in_url(shown_url), Some(shown_url.to_owned())]
+        .into_iter()
+        .flatten()
+        .map(|text| cut(without_controls(&text).trim(), MAX_NAME_BYTES).to_owned())
+        .find(|name| !name.is_empty())
+        .unwrap_or_else(|| nameless(JobId::from_nzb_bytes(shown_url.as_bytes())))
+}
+
+/// The name of a job that brings none: `job-` and the first 12 hex digits of its id.
+pub fn nameless(content: JobId) -> String {
+    format!("job-{}", &content.to_string()[..12])
 }
 
 /// The file name of a `Content-Disposition` header's value, from `filename*` (RFC 5987, UTF-8)

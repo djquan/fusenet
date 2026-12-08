@@ -12,7 +12,7 @@ use super::grab::{Grabber, RetryPolicy};
 use super::intake::{Intake, IntakeError};
 use super::local;
 use super::name::{
-    Named, blank_url_keys, folder_of, grab_placeholder, name_job, password_list,
+    Named, blank_url_keys, folder_of, grab_placeholder, name_job, nameless, password_list,
     without_nzb_extension,
 };
 use super::{Parses, Wake};
@@ -263,7 +263,7 @@ impl Adder {
                 .flatten(),
         )
         .unwrap_or_else(|| Named {
-            name: format!("job-{}", &content.to_string()[..12]),
+            name: nameless(content),
             password: None,
         });
         let chosen = choose(
