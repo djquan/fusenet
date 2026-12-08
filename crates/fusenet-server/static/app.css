@@ -2488,6 +2488,10 @@ main:has(.form-changed) .alert--changed {
   }
 }
 
+#status .actions {
+  margin: 0.5rem 0 1.25rem;
+}
+
 .nav-badge {
   display: inline-block;
   min-width: 1.25rem;

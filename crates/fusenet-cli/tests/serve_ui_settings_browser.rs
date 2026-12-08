@@ -1132,3 +1132,79 @@ async fn on_a_phone_the_server_table_of_system_is_cards_and_a_path_does_not_brea
     );
     browser.assert_clean("System on a phone").await;
 }
+
+/// Where the photographs of Setup, Servers, Apps and System go: `target/verify-evidence/ux-l4b/`.
+fn evidence_l4b() -> std::path::PathBuf {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/verify-evidence/ux-l4b");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+#[tokio::test]
+async fn setup_servers_apps_and_system_are_photographed_wide_and_on_a_phone_in_both_schemes() {
+    use support::serve::{Opts, Serve};
+    for (scheme, width, height, mobile) in [
+        ("light", 1280, 1400, false),
+        ("dark", 1280, 1400, false),
+        ("light", 390, 2200, true),
+        ("dark", 390, 2200, true),
+    ] {
+        let Some(browser) = Browser::start(width, height, scheme).await else {
+            return;
+        };
+        if mobile {
+            browser
+                .call(json!({"cmd": "viewport", "width": width, "height": height, "mobile": true}))
+                .await;
+        }
+        let setup = Serve::start(&format!("photos-setup-{scheme}-{width}"), Opts::default()).await;
+        let url = format!("http://{}", setup.addr);
+        browser.goto(&format!("{url}/setup")).await;
+        browser
+            .call(json!({"cmd": "screenshot", "path": evidence_l4b().join(format!("setup-{width}-{scheme}.png"))}))
+            .await;
+        browser.assert_clean("setup").await;
+
+        let dead = {
+            let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            format!("http://{}", listener.local_addr().unwrap())
+        };
+        let extra = format!(
+            "[[server]]\nname = \"Primary\"\nhost = \"nothing.invalid\"\nport = 563\ntls = true\nconnections = 2\n\n[[app]]\nname = \"sonarr\"\nkind = \"sonarr\"\nurl = \"{dead}\"\napi_key = \"0123456789abcdef0123456789abcdef\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\n"
+        );
+        let stack = stack(&format!("photos-l4b-{scheme}-{width}"), false, &extra).await;
+        let visit = Visit::of(&stack).await;
+        let url = base(&stack);
+        browser.sign_in(&url, &visit.session).await;
+        let sync = Visit::another(&stack, "/settings/apps").await;
+        let _ = sync;
+        browser.goto(&format!("{url}/settings/apps")).await;
+        browser
+            .eval("document.querySelector('#app-0 button[data-act=sync]').click(); true")
+            .await;
+        browser
+            .wait_for(
+                "document.querySelector('#app-0 [data-f=sync]') !== null",
+                30,
+            )
+            .await;
+        browser
+            .wait_for(
+                "(async () => { const r = await fetch('/settings/servers'); return (await r.text()).includes('does not resolve'); })()",
+                30,
+            )
+            .await;
+        for (name, path) in [
+            ("servers", "/settings/servers"),
+            ("apps", "/settings/apps"),
+            ("system", "/system/status"),
+        ] {
+            browser.goto(&format!("{url}{path}")).await;
+            browser
+                .call(json!({"cmd": "screenshot", "path": evidence_l4b().join(format!("{name}-{width}-{scheme}.png"))}))
+                .await;
+            browser.assert_clean(name).await;
+        }
+    }
+}
