@@ -3863,6 +3863,68 @@ async fn the_page_imports_no_script_and_checks_a_category_folder_as_settings_cat
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_page_checks_the_work_and_watched_folders_as_settings_downloads_does() {
+    let (stack, visit) = signed_in("import-folders", false, "").await;
+    let work = stack.serve.scratch.root.join("other-work");
+    let work = work.to_str().unwrap();
+    let missing = stack.serve.scratch.root.join("no/such/watch");
+    let missing = missing.to_str().unwrap();
+    stack.call("mode=pause").await;
+    stack.add("Waiting.Job").await;
+    let before = config(&stack);
+
+    let refused = post(
+        &stack,
+        &visit,
+        "/settings/downloads/save",
+        &[
+            ("work_dir", work),
+            ("watch_dir", missing),
+            ("no_dupes", "off"),
+            ("retention", "all"),
+        ],
+    )
+    .await;
+    assert_eq!(refused.status, 422);
+    let said = |id: &str| unescaped(&error_of(&refused.text(), id).unwrap());
+    let (said_work, said_watch) = (said("d-work_dir"), said("d-watch_dir"));
+
+    let ini = format!("[misc]\ndownload_dir = {work}\ndirscan_dir = {missing}\n");
+    let uploaded = upload(&stack, &visit, "sabnzbd.ini", ini.as_bytes()).await;
+    assert_eq!(uploaded.status, 200, "{}", uploaded.text());
+    let token = token_of(&uploaded.text());
+    // Replace what differs: the config has a work_dir of its own.
+    let replacing = [("upload", token.as_str()), ("replace", "on")];
+    let preview = press(&stack, &visit, "/settings/import/preview", &replacing).await;
+    assert_eq!(preview.status, 200, "{}", preview.text());
+    let html = preview.text();
+    let done = press(&stack, &visit, "/settings/import/apply", &replacing).await;
+    assert_eq!(done.status, 200, "{}", done.text());
+    let after = config(&stack);
+    assert!(
+        after == before,
+        "what Settings, Downloads refuses is not written: {}",
+        after
+            .lines()
+            .filter(|line| line.contains("_dir"))
+            .collect::<Vec<_>>()
+            .join(" | ")
+    );
+    for report in [&html, &done.text()] {
+        let not = listed(report, "Not imported");
+        for key in ["work_dir", "watch_dir"] {
+            assert!(
+                not.contains(&("setting".to_owned(), key.to_owned())),
+                "{key} not in {not:?}"
+            );
+        }
+        let text = unescaped(report);
+        assert!(text.contains(&said_work), "{said_work}: {text}");
+        assert!(text.contains(&said_watch), "{said_watch}: {text}");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_prowlarr_backup_zip_imports_through_the_page_and_leaves_nothing_behind() {
     let (stack, visit) = signed_in("import-zip", false, "").await;
     let DryRun { would, not, .. } = cli_dry_run(&stack, "prowlarr", BACKUP, false);
