@@ -52,6 +52,13 @@ fn read_backup(backup: &Backup) -> Result<Vec<Found>, ImportError> {
     let connection = open_database(&backup.db)?;
     let not_prowlarr =
         |error: rusqlite::Error| ImportError::Source(format!("not a Prowlarr database: {error}"));
+    for table in TABLES_READ {
+        if let Some(kind) = not_a_table(&connection, table).map_err(not_prowlarr)? {
+            return Err(ImportError::Source(format!(
+                "not a Prowlarr database: {table} is a {kind}, not a table"
+            )));
+        }
+    }
     indexers(&connection, &mut found).map_err(not_prowlarr)?;
     applications(&connection, &mut found).map_err(not_prowlarr)?;
     left_behind(&connection, &mut found);
@@ -81,6 +88,29 @@ fn open_database(path: &Path) -> Result<Connection, ImportError> {
         })
         .map_err(wrong)?;
     Ok(connection)
+}
+
+/// Every table a query of the importer names.
+const TABLES_READ: [&str; 6] = [
+    "Indexers",
+    "Applications",
+    "DownloadClients",
+    "IndexerProxies",
+    "Notifications",
+    "Users",
+];
+
+/// What `name` is, if the database has it and it is not a plain table. A view or a virtual table
+/// runs whatever its schema says when it is read, a recursive query that never ends among it, and
+/// no `LIMIT` stops one that gives no row.
+fn not_a_table(connection: &Connection, name: &str) -> rusqlite::Result<Option<String>> {
+    let mut statement = connection.prepare(
+        "SELECT type FROM pragma_table_list WHERE schema = 'main' AND name = ?1 COLLATE NOCASE",
+    )?;
+    let kinds = statement
+        .query_map([name], |row| row.get::<_, String>(0))?
+        .collect::<rusqlite::Result<Vec<_>>>()?;
+    Ok(kinds.into_iter().find(|kind| kind != "table"))
 }
 
 /// Prowlarr's `ApiKey`, and the address it listened on, from `config.xml`.

@@ -50,7 +50,7 @@ The grammar is `configobj`'s (BSD-3-Clause, by Michael Foord and Nicola Larosa; 
 - `src/configobj/tests.rs` holds the differential tests above, and the limits: a file over 8 MiB, a line over 16 KiB, sections nested too deep, too many keys, a list over 300 members, and a line built to make the matching exponential.
 - `src/sabnzbd/tests.rs` covers `decode_password` (against what SABnzbd's own `encode_password` made), SABnzbd's size units, and every mapping of the ini, one rule at a time.
 - `src/backup/tests.rs` makes zips by hand (`crates/fusenet-cli/tests/support/stored_zip.rs`) for the backups no tool would write: names that climb out of a folder, a member that claims 3 GB or is larger than it claims, too many entries, a link where a database should be, and checks that nothing is left in the temporary folder.
-- `tests/prowlarr.rs` reads the real backup of `fixtures/import/prowlarr/` field by field, and copies of its database that have been changed into the shapes a real or hostile one has (a number over 999, a settings text over a megabyte, a table gone, 5,200 rows).
+- `tests/prowlarr.rs` reads the real backup of `fixtures/import/prowlarr/` field by field, and copies of its database that have been changed into the shapes a real or hostile one has (a number over 999, a settings text over a megabyte, a table gone, a table that is a view that never ends, 5,200 rows).
 - `tests/plan.rs` holds the rules of the comparison: what is added, left alone, replaced and unchanged, the numbers of indexers, the keys, the password, and that a second plan changes nothing.
 - The imports through the real binary, field by field against `Settings`, are `crates/fusenet-cli/tests/import.rs`; the journey is `.claude/skills/verify/scripts/serve-import.sh`.
 
