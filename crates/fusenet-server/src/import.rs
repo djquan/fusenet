@@ -407,6 +407,38 @@ fn writer_said(error: ConfigWriterError) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::download_dirs::held::Hold;
+    use crate::download_dirs::tests::{PATIENCE, a_write_completes, writer};
+    use crate::store::testing::TempDir;
+
+    /// A category folder that hangs when the import probes it holds the Import page's request,
+    /// not the config writer: every other write goes on meanwhile.
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn a_config_write_completes_while_the_probe_of_a_category_folder_hangs() {
+        let dir = TempDir::new("import-held");
+        let places = TempDir::new("import-held-places");
+        let folder = places.path().join("shows");
+        fs::create_dir(&folder).unwrap();
+        let writer = writer(dir.path());
+        let ini = format!(
+            "[categories]\n[[shows]]\nname = shows\ndir = {}\n",
+            folder.display()
+        );
+        let found = read_sabnzbd_bytes(ini.as_bytes(), dir.path()).unwrap();
+        let hold = Hold::new(&folder);
+        let previewing = {
+            let writer = writer.clone();
+            tokio::spawn(async move { preview(&writer, found, false, false).await })
+        };
+        tokio::time::timeout(PATIENCE, hold.reached())
+            .await
+            .expect("the probe never came to the folder");
+        a_write_completes(&writer).await;
+        assert!(!previewing.is_finished(), "the probe was not held");
+        drop(hold);
+        let planned = previewing.await.unwrap().unwrap();
+        assert!(planned.changes, "{:?}", planned.lines);
+    }
 
     fn scratch(name: &str) -> PathBuf {
         let dir =

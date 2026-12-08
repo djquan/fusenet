@@ -76,6 +76,7 @@ impl AbsoluteDir {
     /// runs it with `spawn_blocking`.
     pub fn probe(&self, own: &OwnFolders) -> Result<(), Refusal> {
         let path = Path::new(&self.0);
+        crate::download_dirs::held::at(path);
         match fs::metadata(path) {
             Ok(found) if found.is_dir() => {}
             Ok(_) => return Err(Refusal::NotAFolder(self.0.clone())),
