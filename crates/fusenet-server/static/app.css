@@ -2303,6 +2303,26 @@ input:disabled {
   }
 }
 
+/* Downloads: the folders get a row each, and a choice that has a number puts it beside itself. */
+
+.fields--paths {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.pair {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.pair select {
+  flex: 0 1 14rem;
+}
+
+.pair input {
+  flex: 0 0 6rem;
+  width: 6rem;
+}
+
 /* Apps: what the last run did to each entry, one line each. */
 
 .standing {

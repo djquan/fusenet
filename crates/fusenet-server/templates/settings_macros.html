@@ -47,6 +47,20 @@
 </div>
 {%- endmacro -%}
 
+{#- A choice and the number that goes with it, in one row: `which` is the select, `count` the
+    number, and the number is off while the choice is `off` (the page's script does that when the
+    choice changes). -#}
+{%- macro field_pair(id, which, count, off) -%}
+<div class="field field--pair{% if !which.error.is_empty() || !count.error.is_empty() %} field--bad{% endif %}" id="{{ id }}">
+<label for="{{ which.id }}">{{ which.label }}</label>
+<span class="pair"><select id="{{ which.id }}" name="{{ which.name }}" data-enables="{{ count.id }}" data-off="{{ off }}"{% if !which.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ which.id }}-note">{% for choice in which.choices %}<option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}</select>
+<input id="{{ count.id }}" type="text" name="{{ count.name }}" value="{{ count.value }}" inputmode="numeric" autocomplete="off" spellcheck="false" aria-label="{{ count.label }}"{% if count.disabled %} disabled{% endif %}{% if !count.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ count.id }}-note"></span>
+{%- if !which.error.is_empty() %}<span class="field-error" id="{{ which.id }}-note">{{ which.error }}</span>
+{%- else if !count.error.is_empty() %}<span class="field-error" id="{{ count.id }}-note">{{ count.error }}</span>
+{%- endif %}
+</div>
+{%- endmacro -%}
+
 {#- A list row's facts: what the page knows of an item, which a visitor reads without opening
     its form. -#}
 {%- macro facts(card) -%}

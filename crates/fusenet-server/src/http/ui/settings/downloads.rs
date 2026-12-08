@@ -1,18 +1,30 @@
-//! Settings, Downloads: where jobs are kept and published, the disk guard, the speed limit, what
-//! a job gets when nothing else says, how duplicates and history are handled, and the watched
-//! folder. One form, one save.
+//! Settings, Downloads: where jobs are kept and published, the disk guard, the speed limit, how
+//! duplicates and history are handled, and the watched folder. One form, one save.
+//!
+//! The level a job gets when no category says is the default category's (`*`, which the engine
+//! reads first), so the form has no second field for it and the file's own `default_pp` stays as
+//! the file has it.
+//!
+//! A save writes only the keys whose value is not the one the file already has, compared as the
+//! file reads it: a rate typed as `50MiB/s` is the `50MiB/s` that was there, and a save of a form
+//! nobody touched leaves the file as the user wrote it, byte for byte.
 //!
 //! `work_dir` is fixed when the engine is built (HP15), so a change is saved and waits for a
 //! restart, and it is refused while a queued, held or running job has its files in the folder the
 //! engine works in now.
 
+use std::path::{Path, PathBuf};
+
 use askama::Template;
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
-use fusenet_config::toml_edit::{DocumentMut, Item, Table, Value, value};
-use fusenet_config::{HistoryRetention, NoDupes, Pp, Settings};
+use fusenet::ByteRate;
+use fusenet_config::toml_edit::{DocumentMut, Item, Table, Value};
+use fusenet_config::{
+    ByteSize, FileMode, HistoryRetention, NoDupes, Settings, parse_rate, parse_size,
+};
 
-use super::form::{Errors, Field, Group, NO_ERRORS, Saved, settle};
+use super::form::{Errors, Field, NO_ERRORS, Saved, settle};
 use super::{Frame, saved_at};
 use crate::config_edit::put;
 use crate::domain::PhaseKind;
@@ -21,28 +33,46 @@ use crate::http::pages::render;
 use crate::http::reply;
 use crate::http::ui::{Chrome, Visit};
 
-const KEYS: [(&str, &str); 10] = [
+const KEYS: [(&str, &str); 9] = [
     ("work_dir", "work_dir"),
     ("rate_limit", "rate_limit"),
     ("complete_dir", "complete_dir"),
     ("watch_dir", "watch_dir"),
     ("download_free", "download_free"),
     ("bandwidth_max", "bandwidth_max"),
-    ("default_pp", "default_pp"),
     ("permissions", "permissions"),
     ("no_dupes", "no_dupes"),
     ("history_retention", "retention_count"),
 ];
 
-/// `10GB`: the largest decimal unit the file's parsers know that holds the number exactly, else
-/// the bytes.
+/// `10GB`, `50MiB`: the largest unit the file's parsers know that holds the number exactly, a
+/// decimal one before a binary one of the same size, else the bytes.
 fn size_text(bytes: u64) -> String {
-    for (unit, name) in [(1_000_000_000, "GB"), (1_000_000, "MB"), (1_000, "KB")] {
+    const UNITS: [(u64, &str); 6] = [
+        (1_000_000_000, "GB"),
+        (1 << 30, "GiB"),
+        (1_000_000, "MB"),
+        (1 << 20, "MiB"),
+        (1_000, "KB"),
+        (1 << 10, "KiB"),
+    ];
+    for (unit, name) in UNITS {
         if bytes >= unit && bytes.is_multiple_of(unit) {
             return format!("{}{name}", bytes / unit);
         }
     }
     bytes.to_string()
+}
+
+fn rate_text(rate: Option<ByteRate>) -> String {
+    rate.map(|rate| format!("{}/s", size_text(rate.bytes_per_second())))
+        .unwrap_or_default()
+}
+
+fn path_text(path: &Option<PathBuf>) -> String {
+    path.as_ref()
+        .map(|path| path.display().to_string())
+        .unwrap_or_default()
 }
 
 #[derive(Debug, Clone)]
@@ -53,7 +83,6 @@ pub struct Values {
     watch_dir: String,
     download_free: String,
     bandwidth_max: String,
-    default_pp: String,
     permissions: String,
     no_dupes: String,
     retention: String,
@@ -63,33 +92,21 @@ pub struct Values {
 impl Values {
     fn of(settings: &Settings) -> Self {
         let downloads = &settings.downloads;
-        let text = |path: &Option<std::path::PathBuf>| {
-            path.as_ref()
-                .map(|path| path.display().to_string())
-                .unwrap_or_default()
-        };
         let (retention, count) = match downloads.history_retention {
             HistoryRetention::All => ("all", String::new()),
             HistoryRetention::Days(n) => ("days", n.to_string()),
             HistoryRetention::Number(n) => ("number", n.to_string()),
         };
         Self {
-            work_dir: text(&settings.work_dir),
-            rate_limit: settings
-                .rate_limit
-                .map(|rate| format!("{}/s", size_text(rate.bytes_per_second())))
-                .unwrap_or_default(),
-            complete_dir: text(&downloads.complete_dir),
-            watch_dir: text(&downloads.watch_dir),
+            work_dir: path_text(&settings.work_dir),
+            rate_limit: rate_text(settings.rate_limit),
+            complete_dir: path_text(&downloads.complete_dir),
+            watch_dir: path_text(&downloads.watch_dir),
             download_free: downloads
                 .download_free
                 .map(|size| size_text(size.bytes()))
                 .unwrap_or_default(),
-            bandwidth_max: downloads
-                .bandwidth_max
-                .map(|rate| format!("{}/s", size_text(rate.bytes_per_second())))
-                .unwrap_or_default(),
-            default_pp: downloads.default_pp.number().to_string(),
+            bandwidth_max: rate_text(downloads.bandwidth_max),
             permissions: downloads
                 .permissions
                 .map(|mode| mode.to_string())
@@ -109,7 +126,6 @@ impl Values {
             watch_dir: text("watch_dir"),
             download_free: text("download_free"),
             bandwidth_max: text("bandwidth_max"),
-            default_pp: text("default_pp"),
             permissions: text("permissions"),
             no_dupes: text("no_dupes"),
             retention: text("retention"),
@@ -118,29 +134,56 @@ impl Values {
     }
 }
 
-/// The form, checked as far as it can be without the file.
+/// The form, checked as far as it can be without the file: each value as the file will read it.
 #[derive(Debug, Clone)]
 struct Change {
     values: Values,
-    default_pp: Pp,
+    rate_limit: Option<ByteRate>,
+    bandwidth_max: Option<ByteRate>,
+    download_free: Option<ByteSize>,
+    permissions: Option<FileMode>,
     retention: HistoryRetention,
     no_dupes: NoDupes,
 }
 
+/// What an empty field means is no value; a field with text must read as one.
+fn parsed<T, E: ToString>(
+    errors: &mut Errors,
+    name: &str,
+    text: &str,
+    parse: impl FnOnce(&str) -> Result<T, E>,
+) -> Option<T> {
+    if text.is_empty() {
+        return None;
+    }
+    match parse(text) {
+        Ok(value) => Some(value),
+        Err(error) => {
+            errors.field(name, error.to_string());
+            None
+        }
+    }
+}
+
+/// Every field, and every message: a form with three things wrong is answered once.
 fn check(values: &Values) -> Result<Change, Errors> {
     let mut errors = Errors::default();
-    let default_pp = values
-        .default_pp
-        .parse::<u8>()
-        .ok()
-        .and_then(Pp::from_number)
-        .unwrap_or_else(|| {
-            errors.field(
-                "default_pp",
-                "Post-processing is one of the levels in the list.",
-            );
-            Pp::UnpackDelete
-        });
+    let rate_limit = parsed(&mut errors, "rate_limit", &values.rate_limit, parse_rate);
+    let bandwidth_max = parsed(
+        &mut errors,
+        "bandwidth_max",
+        &values.bandwidth_max,
+        parse_rate,
+    );
+    let download_free = parsed(
+        &mut errors,
+        "download_free",
+        &values.download_free,
+        parse_size,
+    );
+    let permissions = parsed(&mut errors, "permissions", &values.permissions, |text| {
+        text.parse::<FileMode>()
+    });
     let no_dupes = NoDupes::ALL
         .iter()
         .copied()
@@ -177,7 +220,10 @@ fn check(values: &Values) -> Result<Change, Errors> {
     if errors.is_empty() {
         Ok(Change {
             values: values.clone(),
-            default_pp,
+            rate_limit,
+            bandwidth_max,
+            download_free,
+            permissions,
             retention,
             no_dupes,
         })
@@ -203,17 +249,36 @@ fn text_key(table: &mut dyn fusenet_config::toml_edit::TableLike, key: &str, tex
     }
 }
 
-fn apply(document: &mut DocumentMut, change: &Change) {
+/// Writes what differs from `now`, the settings as the file has them, and nothing else. A key the
+/// form leaves as it is keeps its text, its place and its comment, and `[downloads]` is not made
+/// for a file that has none unless a key goes in it.
+fn apply(document: &mut DocumentMut, change: &Change, now: &Settings) {
     let values = &change.values;
-    if values.work_dir.is_empty() {
-        document.remove("work_dir");
-    } else {
-        document["work_dir"] = value(values.work_dir.as_str());
+    let was = &now.downloads;
+    let root = document.as_table_mut();
+    if values.work_dir != path_text(&now.work_dir) {
+        text_key(root, "work_dir", &values.work_dir);
     }
-    if values.rate_limit.is_empty() {
-        document.remove("rate_limit");
-    } else {
-        document["rate_limit"] = value(values.rate_limit.as_str());
+    if change.rate_limit != now.rate_limit {
+        text_key(root, "rate_limit", &values.rate_limit);
+    }
+    let edits = [
+        (
+            values.complete_dir != path_text(&was.complete_dir),
+            "complete_dir",
+        ),
+        (values.watch_dir != path_text(&was.watch_dir), "watch_dir"),
+        (change.download_free != was.download_free, "download_free"),
+        (change.bandwidth_max != was.bandwidth_max, "bandwidth_max"),
+        (change.permissions != was.permissions, "permissions"),
+        (change.no_dupes != was.no_dupes, "no_dupes"),
+        (
+            change.retention != was.history_retention,
+            "history_retention",
+        ),
+    ];
+    if edits.iter().all(|(edited, _)| !edited) {
+        return;
     }
     let item = document
         .entry("downloads")
@@ -221,117 +286,110 @@ fn apply(document: &mut DocumentMut, change: &Change) {
     let Some(table) = item.as_table_like_mut() else {
         return;
     };
-    text_key(table, "complete_dir", &values.complete_dir);
-    text_key(table, "watch_dir", &values.watch_dir);
-    text_key(table, "download_free", &values.download_free);
-    text_key(table, "bandwidth_max", &values.bandwidth_max);
-    text_key(table, "permissions", &values.permissions);
-    if change.default_pp != Pp::UnpackDelete || table.contains_key("default_pp") {
-        put(
-            table,
-            "default_pp",
-            Value::from(i64::from(change.default_pp.number())),
-        );
-    }
-    if change.no_dupes != NoDupes::Off || table.contains_key("no_dupes") {
-        put(table, "no_dupes", Value::from(change.no_dupes.name()));
-    }
-    if change.retention != HistoryRetention::All || table.contains_key("history_retention") {
-        put(
-            table,
-            "history_retention",
-            Value::from(retention_text(change.retention)),
-        );
+    for (_, key) in edits.iter().filter(|(edited, _)| *edited) {
+        match *key {
+            "complete_dir" => text_key(table, key, &values.complete_dir),
+            "watch_dir" => text_key(table, key, &values.watch_dir),
+            "download_free" => text_key(table, key, &values.download_free),
+            "bandwidth_max" => text_key(table, key, &values.bandwidth_max),
+            "permissions" => text_key(table, key, &values.permissions),
+            "no_dupes" => put(table, key, Value::from(change.no_dupes.name())),
+            _ => put(table, key, Value::from(retention_text(change.retention))),
+        }
     }
 }
 
-fn pp_choices() -> [(&'static str, &'static str); 4] {
-    [
-        ("0", "0 Download only"),
-        ("1", "1 Download and repair"),
-        ("2", "2 Download, repair and unpack"),
-        ("3", "3 Download, repair, unpack and delete the archives"),
-    ]
+/// What a person reads before a folder: where an empty field leads.
+fn empty_is(dir: &Path) -> String {
+    format!("Empty: {}.", dir.display())
 }
 
-/// The form's fields in their groups, with what the settings do today when a folder is left empty.
-fn groups(values: &Values, errors: &Errors, visit: &Visit) -> Vec<Group> {
+/// The three folders, the speed and disk fields, the jobs' and the history's, as the page draws
+/// them: the folders one to a row, and the history as one row.
+struct Fields {
+    folders: Vec<Field>,
+    speed: Vec<Field>,
+    jobs: Vec<Field>,
+    keep: Field,
+    keep_count: Field,
+}
+
+fn fields(values: &Values, errors: &Errors, visit: &Visit) -> Fields {
     let dirs = &visit.snap.dirs;
     let p = "d";
-    vec![
-        Group::new(
-            "Folders",
-            vec![
-                Field::text(p, "work_dir", "Downloads in progress", &values.work_dir)
-                    .placeholder(&dirs.work.display().to_string())
-                    .hint("Takes effect after a restart, and only while no job is waiting or running."),
-                Field::text(p, "complete_dir", "Finished downloads", &values.complete_dir)
-                    .placeholder(&dirs.complete.display().to_string())
-                    .hint("Each category's folder is below it."),
-                Field::text(p, "watch_dir", "Watched folder", &values.watch_dir)
-                    .hint("An NZB dropped here becomes a job, and moves to its added folder."),
+    let all = |fields: Vec<Field>| fields.into_iter().map(|f| f.with_error(errors)).collect();
+    let mut keep_count = Field::number(
+        p,
+        "retention_count",
+        "Days or jobs to keep",
+        &values.retention_count,
+    )
+    .with_error(errors);
+    keep_count.disabled = values.retention == "all";
+    Fields {
+        folders: all(vec![
+            Field::text(p, "work_dir", "Downloads in progress", &values.work_dir).hint(&format!(
+                "{} Takes effect after a restart, and only while no job is waiting or running.",
+                empty_is(&dirs.work)
+            )),
+            Field::text(
+                p,
+                "complete_dir",
+                "Finished downloads",
+                &values.complete_dir,
+            )
+            .hint(&format!(
+                "{} Each category's folder is below it.",
+                empty_is(&dirs.complete)
+            )),
+            Field::text(p, "watch_dir", "Watched folder", &values.watch_dir)
+                .hint("NZB files saved here are added, then moved to its added folder."),
+        ]),
+        speed: all(vec![
+            Field::text(p, "rate_limit", "Speed limit", &values.rate_limit)
+                .hint("Empty: no limit. For example 50MB/s."),
+            Field::text(p, "bandwidth_max", "Line speed", &values.bandwidth_max)
+                .hint("Apps that set the limit as a percentage use this as 100%."),
+            Field::text(p, "download_free", "Keep disk free", &values.download_free)
+                .hint("Empty: never pause. For example 10GB."),
+        ]),
+        jobs: all(vec![
+            Field::text(
+                p,
+                "permissions",
+                "Permissions of finished jobs",
+                &values.permissions,
+            )
+            .hint("Empty: leave the files as they are. For example 0775."),
+            Field::select(
+                p,
+                "no_dupes",
+                "Duplicates",
+                &values.no_dupes,
+                &[
+                    ("off", "Add it"),
+                    ("discard", "Discard it"),
+                    ("pause", "Add it paused"),
+                    ("fail", "Add it as a failure"),
+                    ("tag", "Add it, labelled DUPLICATE"),
+                ],
+            )
+            .hint("Same name or NZB as a job in the queue or history."),
+        ]),
+        keep: Field::select(
+            p,
+            "retention",
+            "Keep",
+            &values.retention,
+            &[
+                ("all", "Every job"),
+                ("days", "Last N days"),
+                ("number", "Last N jobs"),
             ],
-            errors,
-        ),
-        Group::new(
-            "Speed and disk",
-            vec![
-                Field::text(p, "rate_limit", "Speed limit", &values.rate_limit)
-                    .placeholder("50MB/s")
-                    .hint("Empty is no limit. The Queue's speed limit sets the same value."),
-                Field::text(p, "bandwidth_max", "Full speed", &values.bandwidth_max)
-                    .placeholder("100MB/s")
-                    .hint("What 100 percent of a speed limit means to an app."),
-                Field::text(p, "download_free", "Keep this much disk free", &values.download_free)
-                    .placeholder("10GB")
-                    .hint("Downloading pauses below it."),
-            ],
-            errors,
-        ),
-        Group::new(
-            "Jobs",
-            vec![
-                Field::select(p, "default_pp", "After downloading", &values.default_pp, &pp_choices())
-                    .hint("For a job that no category says otherwise about."),
-                Field::text(p, "permissions", "Permissions of finished jobs", &values.permissions)
-                    .placeholder("0775")
-                    .hint("Octal. Empty leaves what the files have."),
-                Field::select(
-                    p,
-                    "no_dupes",
-                    "A job that is a duplicate",
-                    &values.no_dupes,
-                    &[
-                        ("off", "Is added as any other"),
-                        ("discard", "Is discarded"),
-                        ("pause", "Is added paused"),
-                        ("fail", "Is added as a failure"),
-                        ("tag", "Is added and marked"),
-                    ],
-                ),
-            ],
-            errors,
-        ),
-        Group::new(
-            "History",
-            vec![
-                Field::select(
-                    p,
-                    "retention",
-                    "History keeps",
-                    &values.retention,
-                    &[
-                        ("all", "Every finished job"),
-                        ("days", "Jobs from the last days"),
-                        ("number", "The last jobs"),
-                    ],
-                ),
-                Field::number(p, "retention_count", "Days or jobs to keep", &values.retention_count)
-                    .hint("Only when History keeps days or a number of jobs."),
-            ],
-            errors,
-        ),
-    ]
+        )
+        .with_error(errors),
+        keep_count,
+    }
 }
 
 #[derive(Template)]
@@ -339,7 +397,7 @@ fn groups(values: &Values, errors: &Errors, visit: &Visit) -> Vec<Group> {
 struct Page<'a> {
     chrome: &'a Chrome,
     frame: &'a Frame,
-    groups: Vec<Group>,
+    fields: Fields,
     errors: Vec<String>,
     changed: bool,
     save: String,
@@ -362,7 +420,7 @@ async fn view(
         render(&Page {
             chrome,
             frame: &frame,
-            groups: groups(values, errors, visit),
+            fields: fields(values, errors, visit),
             errors: errors.general.clone(),
             changed: errors.changed,
             save: format!("{}/settings/downloads/save", visit.base),
@@ -384,35 +442,72 @@ async fn work_dir_in_use(visit: &Visit) -> bool {
         .map_or(true, |rows| !rows.is_empty())
 }
 
+/// Looks at the disk for a watched folder the form names, away from the thread that serves the
+/// page: a relative one is below the file's own folder, as the engine reads it.
+async fn watch_problem(visit: &Visit, text: &str) -> Option<String> {
+    let asked = PathBuf::from(text);
+    let resolved = visit
+        .app
+        .writer()
+        .inspect(move |file| file.path_in_file(&asked))
+        .await;
+    let path = match resolved {
+        Ok(Ok(path)) => path,
+        Ok(Err(reason)) => return Some(format!("{text} cannot be used: {reason}")),
+        Err(_) => {
+            return Some("The settings could not be looked at just now. Try again.".to_owned());
+        }
+    };
+    match tokio::fs::metadata(&path).await {
+        Ok(found) if found.is_dir() => None,
+        Ok(_) => Some(format!("{text} is not a folder.")),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Some(format!(
+            "There is no folder at {text}. Make it first. If fusenet runs in Docker, mount it into the container too."
+        )),
+        Err(_) => Some(format!("fusenet cannot look at the folder {text}.")),
+    }
+}
+
 pub async fn run(visit: &Visit, chrome: &Chrome, fields: &[(String, String)]) -> Response<Body> {
     let values = Values::from_form(fields);
-    let refuse = |errors| async {
-        view(
-            visit,
-            chrome,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Some((values.clone(), errors)),
-        )
-        .await
+    let refuse = |errors: Errors| {
+        let values = values.clone();
+        async move {
+            view(
+                visit,
+                chrome,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some((values, errors.in_words())),
+            )
+            .await
+        }
     };
-    let change = match check(&values) {
-        Ok(change) => change,
-        Err(errors) => return refuse(errors).await,
+    let (change, mut errors) = match check(&values) {
+        Ok(change) => (Some(change), Errors::default()),
+        Err(errors) => (None, errors),
     };
     let now = Values::of(&visit.snap.settings);
     if values.work_dir != now.work_dir && work_dir_in_use(visit).await {
-        let mut errors = Errors::default();
         errors.field(
             "work_dir",
             "Jobs are waiting or running, and their files are in the folder the engine works in now. Let them finish or delete them, then change the folder.",
         );
-        return refuse(errors).await;
     }
+    if values.watch_dir != now.watch_dir
+        && !values.watch_dir.is_empty()
+        && let Some(message) = watch_problem(visit, &values.watch_dir).await
+    {
+        errors.field("watch_dir", message);
+    }
+    let Some(change) = change.filter(|_| errors.is_empty()) else {
+        return refuse(errors).await;
+    };
     let answer = visit
         .app
         .writer()
         .run(move |file| {
-            file.edit(|document| apply(document, &change))
+            let now = file.settings().clone();
+            file.edit(|document| apply(document, &change, &now))
                 .map(|()| Ok(()))
         })
         .await;
@@ -425,8 +520,6 @@ pub async fn run(visit: &Visit, chrome: &Chrome, fields: &[(String, String)]) ->
 
 #[cfg(test)]
 mod tests {
-    use fusenet_config::{parse_rate, parse_size};
-
     use super::*;
 
     fn settings(text: &str) -> Settings {
@@ -490,12 +583,12 @@ mod tests {
         assert_eq!(values.retention, "days");
         assert_eq!(values.retention_count, "30");
         assert_eq!(values.permissions, "0775");
+        let before = settings(text);
         let mut doc: DocumentMut = "[web]\n# keep\nlisten = \"0.0.0.0:7272\"\n"
             .parse()
             .unwrap();
-        apply(&mut doc, &check(&values).unwrap());
+        apply(&mut doc, &check(&values).unwrap(), &Settings::default());
         let again = settings(&doc.to_string());
-        let before = settings(text);
         assert_eq!(again.work_dir, before.work_dir);
         assert_eq!(again.rate_limit, before.rate_limit);
         assert_eq!(again.downloads.complete_dir, before.downloads.complete_dir);
@@ -507,50 +600,120 @@ mod tests {
             again.downloads.bandwidth_max,
             before.downloads.bandwidth_max
         );
-        assert_eq!(again.downloads.default_pp, before.downloads.default_pp);
+        assert_eq!(again.downloads.permissions, before.downloads.permissions);
         assert_eq!(again.downloads.no_dupes, before.downloads.no_dupes);
         assert_eq!(
             again.downloads.history_retention,
             before.downloads.history_retention
         );
+        assert_eq!(
+            again.downloads.default_pp,
+            Settings::default().downloads.default_pp,
+            "the form does not write the level of a job with no category"
+        );
         assert!(doc.to_string().contains("[web]\n# keep\nlisten"));
     }
 
     #[test]
-    fn an_empty_field_takes_its_key_out_and_defaults_are_not_written() {
-        let mut doc: DocumentMut = "work_dir = \"/w\"\nrate_limit = \"1MB/s\"\n[downloads]\ncomplete_dir = \"c\"\nwatch_dir = \"w\"\nhistory_retention = \"days:3\"\n# comment\n".parse().unwrap();
+    fn an_empty_field_takes_its_key_out_and_what_is_as_it_was_is_not_touched() {
+        let text = "work_dir = \"/w\"\nrate_limit = \"1MB/s\"\n[downloads]\ncomplete_dir = \"c\"\nwatch_dir = \"w\"\ndefault_pp = 1\nhistory_retention = \"days:3\"\n# comment\n";
+        let mut doc: DocumentMut = text.parse().unwrap();
         let values = Values::of(&Settings::default());
         let change = check(&values).unwrap();
-        apply(&mut doc, &change);
-        let text = doc.to_string();
+        apply(&mut doc, &change, &settings(text));
+        let out = doc.to_string();
         for key in [
             "work_dir",
             "rate_limit",
             "complete_dir",
             "watch_dir",
-            "default_pp",
             "no_dupes",
         ] {
-            assert!(!text.contains(key), "{key}: {text}");
+            assert!(!out.contains(key), "{key}: {out}");
         }
         assert!(
-            text.contains("history_retention = \"all\""),
-            "a key that was there is set, not left: {text}"
+            out.contains("default_pp = 1"),
+            "a key the form does not know stays: {out}"
         );
-        assert!(text.contains("# comment"));
+        assert!(
+            out.contains("history_retention = \"all\""),
+            "a key that was there is set, not left: {out}"
+        );
+        assert!(out.contains("# comment"));
+
+        let bare = "# only a comment\n";
+        let mut doc: DocumentMut = bare.parse().unwrap();
+        apply(&mut doc, &check(&values).unwrap(), &settings(bare));
+        assert_eq!(doc.to_string(), bare, "nothing changed, nothing written");
+    }
+
+    #[test]
+    fn a_value_is_compared_as_the_file_reads_it_and_only_a_different_one_is_written() {
+        let text = "[downloads]\nbandwidth_max = \"50MiB/s\"  # line\ndownload_free = \"1 GiB\"\npermissions = \"775\"\n";
+        let mut values = Values::of(&settings(text));
+        assert_eq!(values.bandwidth_max, "50MiB/s");
+        assert_eq!(values.download_free, "1GiB");
+        assert_eq!(values.permissions, "0775");
+        let mut doc: DocumentMut = text.parse().unwrap();
+        apply(&mut doc, &check(&values).unwrap(), &settings(text));
+        assert_eq!(doc.to_string(), text);
+        "52428800/s".clone_into(&mut values.bandwidth_max);
+        apply(&mut doc, &check(&values).unwrap(), &settings(text));
+        assert_eq!(doc.to_string(), text, "the same rate, in other words");
+        "60MiB/s".clone_into(&mut values.bandwidth_max);
+        apply(&mut doc, &check(&values).unwrap(), &settings(text));
+        assert_eq!(
+            doc.to_string(),
+            text.replace("50MiB/s", "60MiB/s"),
+            "the comment stays"
+        );
+    }
+
+    #[test]
+    fn every_field_that_is_wrong_is_said_in_one_answer() {
+        let mut values = Values::of(&Settings::default());
+        values.rate_limit = "fast".into();
+        values.bandwidth_max = "100Mbps".into();
+        values.download_free = "10 gigs".into();
+        values.permissions = "rwx".into();
+        values.no_dupes = "explode".into();
+        values.retention = "days".into();
+        let errors = check(&values).unwrap_err();
+        for name in [
+            "rate_limit",
+            "bandwidth_max",
+            "download_free",
+            "permissions",
+            "no_dupes",
+            "retention_count",
+        ] {
+            assert!(errors.of(name).is_some(), "{name}");
+        }
+        let words = errors.in_words();
+        assert!(
+            words
+                .of("rate_limit")
+                .unwrap()
+                .starts_with("fast is not a rate")
+        );
+        assert!(!words.of("download_free").unwrap().contains('`'));
+        values.rate_limit = String::new();
+        values.bandwidth_max = String::new();
+        values.download_free = String::new();
+        values.permissions = String::new();
+        values.no_dupes = "off".into();
+        values.retention = "forever".into();
+        assert!(check(&values).unwrap_err().of("retention").is_some());
     }
 
     #[test]
     fn the_form_is_checked_for_its_choices_and_the_count() {
         let mut values = Values::of(&Settings::default());
-        values.default_pp = "9".into();
         values.no_dupes = "explode".into();
         values.retention = "days".into();
         let errors = check(&values).unwrap_err();
-        assert!(errors.of("default_pp").is_some());
         assert!(errors.of("no_dupes").is_some());
         assert!(errors.of("retention_count").is_some());
-        values.default_pp = "3".into();
         values.no_dupes = "off".into();
         values.retention_count = "0".into();
         assert!(check(&values).unwrap_err().of("retention_count").is_some());

@@ -474,3 +474,16 @@
     }
   });
 })();
+
+// Settings. A choice that has a number beside it turns the number off when its choice has none
+// (data-enables names the number, data-off the choice without one).
+(() => {
+  'use strict';
+
+  document.addEventListener('change', (event) => {
+    const choice = event.target;
+    if (!choice.matches?.('select[data-enables]')) return;
+    const number = document.getElementById(choice.dataset.enables);
+    if (number) number.disabled = choice.value === choice.dataset.off;
+  });
+})();

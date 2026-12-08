@@ -199,22 +199,6 @@ impl Fact {
     }
 }
 
-/// A titled run of fields.
-#[derive(Debug, Clone)]
-pub struct Group {
-    pub title: &'static str,
-    pub fields: Vec<Field>,
-}
-
-impl Group {
-    pub fn new(title: &'static str, fields: Vec<Field>, errors: &Errors) -> Self {
-        Self {
-            title,
-            fields: fields.into_iter().map(|f| f.with_error(errors)).collect(),
-        }
-    }
-}
-
 /// No errors, for a form that is shown as it is.
 pub static NO_ERRORS: Errors = Errors {
     fields: Vec::new(),
@@ -258,6 +242,22 @@ impl Errors {
         let mut errors = Self::default();
         errors.general(message);
         errors
+    }
+
+    /// The same errors in words: a message that the settings file wrote for itself has its
+    /// `quotes` taken off, which a person reads as code.
+    #[must_use]
+    pub fn in_words(&self) -> Self {
+        let plain = |message: &String| message.replace('`', "");
+        Self {
+            fields: self
+                .fields
+                .iter()
+                .map(|(field, message)| (field.clone(), plain(message)))
+                .collect(),
+            general: self.general.iter().map(plain).collect(),
+            changed: self.changed,
+        }
     }
 
     /// The same errors with each field message also in the general list, for a page that lists
