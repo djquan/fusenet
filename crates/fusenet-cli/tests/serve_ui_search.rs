@@ -1276,7 +1276,7 @@ async fn with_no_indexer_turned_on_the_page_says_so_and_the_form_is_off() {
         let html = page(&none, &visit, query).await;
         assert_eq!(
             said(&html, "closed"),
-            "No indexer yet. Add an indexer",
+            "No indexer yet. Add indexer",
             "{html}"
         );
         assert!(html.contains("href=\"/settings/indexers\""), "{html}");
