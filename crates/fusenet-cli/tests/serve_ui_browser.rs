@@ -411,6 +411,7 @@ async fn the_login_form_signs_in_and_log_out_everywhere_ends_this_browsers_sessi
     browser
         .click("form[action$='/logout/everywhere'] button")
         .await;
+    browser.confirm().await;
     browser.wait_for("location.pathname === '/login'", 15).await;
     let status = browser
         .eval("fetch('/native/v1/status', {credentials: 'same-origin'}).then((r) => r.status)")
