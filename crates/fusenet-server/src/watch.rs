@@ -49,8 +49,10 @@ use crate::store::{Store, StoreError};
 /// How often the folder is read: the plan's 5 s.
 pub const POLL: Duration = Duration::from_secs(5);
 
-/// The most candidates one poll looks at, so a folder with a million names is not held in memory.
-/// What it leaves is looked at once the files before it have gone.
+/// The most candidates one poll takes up besides the files it has handled already, so a folder
+/// with a million new names is not held in memory. What it leaves is looked at once the files
+/// before it have gone. A handled file that stays, one that is no NZB, does not count, so however
+/// many sit in the folder the files after them are still seen.
 pub const MOST_FILES: usize = 4096;
 
 /// How long a file must have been unchanged for the look that `watched_now` asks for to take it.
@@ -147,6 +149,13 @@ impl Tracker {
         }
     }
 
+    /// Whether `path` was handled at `stamp`, so a look has nothing to do with it.
+    pub fn is_handled(&self, path: &Path, stamp: Stamp) -> bool {
+        self.files
+            .get(path)
+            .is_some_and(|seen| seen.state == State::Handled && seen.stamp == stamp)
+    }
+
     /// Forgets every file, as when the folder is not watched.
     pub fn clear(&mut self) {
         self.files.clear();
@@ -160,10 +169,16 @@ pub fn is_nzb_name(name: &str) -> bool {
     !name.starts_with('.') && !stem.is_empty() && stem.len() < name.len()
 }
 
-/// The files of `dir` that may be NZBs, with what they look like now, at most `most` of them. A
-/// link, a directory and any file that is not a plain one is no candidate.
-pub fn list(dir: &Path, most: usize) -> std::io::Result<Vec<(PathBuf, Stamp)>> {
+/// The files of `dir` that may be NZBs, with what they look like now: each that `handled` says was
+/// dealt with as it is, and at most `most` others. A link, a directory and any file that is not a
+/// plain one is no candidate.
+pub fn list(
+    dir: &Path,
+    most: usize,
+    handled: impl Fn(&Path, Stamp) -> bool,
+) -> std::io::Result<Vec<(PathBuf, Stamp)>> {
     let mut found = Vec::new();
+    let mut fresh = 0;
     for entry in std::fs::read_dir(dir)? {
         let Ok(entry) = entry else { continue };
         if !is_nzb_name(&entry.file_name().to_string_lossy()) {
@@ -173,14 +188,18 @@ pub fn list(dir: &Path, most: usize) -> std::io::Result<Vec<(PathBuf, Stamp)>> {
             continue;
         }
         let Ok(meta) = entry.metadata() else { continue };
-        found.push((
+        let (path, stamp) = (
             entry.path(),
             Stamp {
                 len: meta.len(),
                 modified: meta.modified().ok(),
             },
-        ));
-        if found.len() >= most {
+        );
+        if !handled(&path, stamp) {
+            fresh += 1;
+        }
+        found.push((path, stamp));
+        if fresh >= most {
             break;
         }
     }
@@ -390,12 +409,17 @@ impl Watcher {
             return Ok(());
         };
         let most = self.most;
-        let listing = {
+        let (known, listing) = {
             let dir = dir.clone();
-            tokio::task::spawn_blocking(move || list(&dir, most))
-                .await
-                .map_err(|_| Stopped)?
+            let known = std::mem::take(tracker);
+            tokio::task::spawn_blocking(move || {
+                let listing = list(&dir, most, |path, stamp| known.is_handled(path, stamp));
+                (known, listing)
+            })
+            .await
+            .map_err(|_| Stopped)?
         };
+        *tracker = known;
         let listing = match listing {
             Ok(listing) => {
                 *said = None;
