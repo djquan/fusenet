@@ -3375,3 +3375,71 @@ async fn a_page_says_what_was_done_in_fixed_words_and_a_made_up_note_says_nothin
     let plain = page(&stack, &visit, "/settings/servers").await;
     assert!(!plain.contains("data-done"));
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_form_has_host_first_the_name_last_no_use_this_server_box_and_a_row_that_says_close()
+ {
+    let (stack, visit) = signed_in("settings-server-form", false, "").await;
+    let html = page(&stack, &visit, "/settings/servers").await;
+    let add = section(&html, "server-new");
+    let order: Vec<usize> = [
+        "host",
+        "port",
+        "tls",
+        "username",
+        "password",
+        "connections",
+        "priority",
+        "name",
+    ]
+    .iter()
+    .map(|field| {
+        add.find(&format!("id=\"snew-{field}\""))
+            .unwrap_or_else(|| panic!("no field {field}"))
+    })
+    .collect();
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
+    assert!(
+        !html.contains("name=\"enabled\""),
+        "the row's Turn off is the one way: {html}"
+    );
+    assert!(
+        !add.contains("Kept as it is unless you change it."),
+        "{add}"
+    );
+    let row = section(&html, "server-0");
+    assert!(
+        row.contains("<span class=\"edit-word\">Edit</span>"),
+        "{row}"
+    );
+
+    let off = post(
+        &stack,
+        &visit,
+        "/settings/servers/0/disable",
+        &[("was", "news")],
+    )
+    .await;
+    assert_eq!(off.status, 303);
+    let saved = post(
+        &stack,
+        &visit,
+        "/settings/servers/0/save",
+        &[
+            ("was", "news"),
+            ("host", "127.0.0.1"),
+            ("port", &stack.news.addr().port().to_string()),
+            ("username", USER),
+            ("password", MASK),
+            ("connections", "3"),
+            ("priority", "0"),
+        ],
+    )
+    .await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    assert_eq!(
+        table(&stack)["server"][0]["enabled"].as_bool(),
+        Some(false),
+        "a save leaves a server that is off off"
+    );
+}

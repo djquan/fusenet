@@ -70,11 +70,15 @@ async fn the_page_says_what_the_server_is_and_where_its_files_and_disks_are() {
     let status = section(&html, "status");
     let config = stack.serve.config.display().to_string();
     let data = stack.serve.data_dir().display().to_string();
+    let broken = |path: &str| path.replace('/', "/<wbr>");
     assert!(
-        status.contains(&format!("<code>{config}</code>")),
+        status.contains(&format!("<code>{}</code>", broken(&config))),
+        "a path breaks after a slash and nowhere else: {status}"
+    );
+    assert!(
+        status.contains(&format!("<code>{}</code>", broken(&data))),
         "{status}"
     );
-    assert!(status.contains(&format!("<code>{data}</code>")), "{status}");
     assert!(status.contains(&format!("<code>{}</code>", stack.serve.addr)));
     assert_eq!(status.matches("<progress").count(), 2, "both disks");
     assert!(status.contains("free of"));
@@ -115,9 +119,9 @@ async fn each_news_server_shows_what_it_sent_and_the_articles_it_answered_today(
     );
     let row = servers.split("<tbody>").nth(1).unwrap();
     let cells: Vec<&str> = row
-        .split("<td>")
+        .split("<td ")
         .skip(1)
-        .map(|c| c.split("</td>").next().unwrap())
+        .map(|c| c.split_once('>').unwrap().1.split("</td>").next().unwrap())
         .collect();
     assert_eq!(cells.len(), 5);
     assert!(cells[3] != "0 B", "all time: {cells:?}");

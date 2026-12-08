@@ -30,7 +30,7 @@ use crate::server_status::{self, Checked, Probe, Problem, Target as Asked};
 use askama::Template;
 
 /// The form's keys of the file, and the field each is.
-const KEYS: [(&str, &str); 9] = [
+const KEYS: [(&str, &str); 8] = [
     ("name", "name"),
     ("host", "host"),
     ("port", "port"),
@@ -39,7 +39,6 @@ const KEYS: [(&str, &str); 9] = [
     ("password", "password"),
     ("connections", "connections"),
     ("priority", "priority"),
-    ("enabled", "enabled"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -88,7 +87,6 @@ pub struct Values {
     password: Option<String>,
     connections: String,
     priority: String,
-    enabled: bool,
 }
 
 impl Values {
@@ -102,7 +100,6 @@ impl Values {
             password: Some(String::new()),
             connections: "10".into(),
             priority: "0".into(),
-            enabled: true,
         }
     }
 
@@ -129,7 +126,6 @@ impl Values {
             },
             connections: server.connections.to_string(),
             priority: server.priority.to_string(),
-            enabled: server.enabled,
         }
     }
 
@@ -144,7 +140,6 @@ impl Values {
             password: has("password").then(|| field(fields, "password").to_owned()),
             connections: field(fields, "connections").trim().to_owned(),
             priority: field(fields, "priority").trim().to_owned(),
-            enabled: has("enabled"),
         }
     }
 }
@@ -168,7 +163,6 @@ struct Change {
     password: PasswordChange,
     connections: Option<u16>,
     priority: Option<u8>,
-    enabled: bool,
 }
 
 fn number<T: std::str::FromStr + PartialOrd + From<u8>>(text: &str) -> Result<Option<T>, ()> {
@@ -250,7 +244,6 @@ fn check(values: &Values, had_password: bool) -> Result<Change, Errors> {
         password,
         connections,
         priority,
-        enabled: values.enabled,
     })
 }
 
@@ -282,9 +275,6 @@ fn apply(document: &mut DocumentMut, index: Option<usize>, change: &Change) {
         return;
     };
     set(table, "name", change.name.clone().map(Value::from));
-    if !change.enabled || table.contains_key("enabled") {
-        put(table, "enabled", Value::from(change.enabled));
-    }
     put(table, "host", Value::from(change.host.clone()));
     set(
         table,
@@ -438,18 +428,17 @@ fn card(
         password = password.disabled(&password_note.unwrap_or_default());
     }
     let fields = vec![
-        Field::text(&prefix, "name", "Name", &values.name),
         Field::text(&prefix, "host", "Host", &values.host).placeholder("news.example.com"),
         Field::number(&prefix, "port", "Port", &values.port)
             .placeholder(default_port)
-            .hint("Empty is 563 with TLS and 119 without."),
+            .hint("Empty: 563 with TLS, 119 without."),
         Field::check(&prefix, "tls", "Use TLS", values.tls),
         Field::text(&prefix, "username", "User name", &values.username),
         password,
         Field::number(&prefix, "connections", "Connections", &values.connections),
         Field::number(&prefix, "priority", "Priority", &values.priority)
             .hint("0 is asked first. A higher number only fills what lower ones lack."),
-        Field::check(&prefix, "enabled", "Use this server", values.enabled),
+        Field::text(&prefix, "name", "Name", &values.name),
     ]
     .into_iter()
     .map(|f| f.with_error(errors))
@@ -955,7 +944,6 @@ mod tests {
             password: PasswordChange::Keep,
             connections: Some(8),
             priority: Some(0),
-            enabled: true,
         }
     }
 
@@ -1074,7 +1062,6 @@ mod tests {
         next.username = Some("u2".into());
         next.password = PasswordChange::Set("new".into());
         next.tls = true;
-        next.enabled = false;
         apply(&mut doc, Some(0), &next);
         let text = doc.to_string();
         assert!(text.contains("ca_file = \"ca.pem\"") && text.contains("pipeline_depth = 4"));
@@ -1086,7 +1073,7 @@ mod tests {
         let server = &settings.servers[0];
         assert_eq!(server.host, "b");
         assert_eq!(server.username.as_deref(), Some("u2"));
-        assert!(!server.enabled);
+        assert!(server.enabled, "an edit leaves a server on or off as it is");
     }
 
     #[test]

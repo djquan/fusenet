@@ -1093,3 +1093,42 @@ async fn the_note_of_a_button_goes_from_the_address_and_a_refused_form_goes_back
         .assert_clean_but("the address after a button", &["status of 422"])
         .await;
 }
+
+#[tokio::test]
+async fn on_a_phone_the_server_table_of_system_is_cards_and_a_path_does_not_break_inside_a_word() {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let stack = stack("settings-browser-system-phone", false, "").await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/system/status")).await;
+    assert_eq!(
+        browser
+            .eval("getComputedStyle(document.querySelector('.stats tbody tr')).display")
+            .await,
+        "block",
+        "a server is a card"
+    );
+    assert_eq!(
+        browser
+            .eval("getComputedStyle(document.querySelector('.stats thead')).display")
+            .await,
+        "none"
+    );
+    assert_eq!(
+        browser
+            .eval("getComputedStyle(document.querySelector('.stats .col-extra')).display")
+            .await,
+        "none",
+        "week and month are left out on a phone"
+    );
+    assert_eq!(
+        browser
+            .eval("document.documentElement.scrollWidth <= window.innerWidth")
+            .await,
+        true
+    );
+    browser.assert_clean("System on a phone").await;
+}

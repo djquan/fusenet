@@ -65,7 +65,7 @@ fn disk(label: &'static str, path: &std::path::Path, space: DiskSpace) -> Disk {
     };
     Disk {
         label,
-        path: path.display().to_string(),
+        path: fmt::path_breaks(&path.display().to_string()).to_string(),
         free: fmt::bytes(space.free),
         total: fmt::bytes(space.total),
         used,
@@ -221,8 +221,8 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
             engine,
             queue,
             listen: startup.listen.to_string(),
-            data_dir: startup.data_dir.display().to_string(),
-            config_path: startup.config_path.display().to_string(),
+            data_dir: fmt::path_breaks(&startup.data_dir.display().to_string()).to_string(),
+            config_path: fmt::path_breaks(&startup.config_path.display().to_string()).to_string(),
             disks: vec![
                 disk(
                     "Downloads in progress",

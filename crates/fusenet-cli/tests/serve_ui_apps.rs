@@ -711,7 +711,7 @@ async fn each_app_is_a_row_with_its_form_shut_and_the_connect_form_opens_only_fo
             "Disconnect is inside Edit: {row}"
         );
         assert!(
-            edit.contains("<summary class=\"btn btn--quiet\">Edit"),
+            edit.contains("<summary class=\"btn btn--quiet\"><span class=\"edit-word\">Edit"),
             "{edit}"
         );
         assert!(edit.contains("data-act=\"disconnect\""), "{edit}");

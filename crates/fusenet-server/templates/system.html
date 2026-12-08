@@ -20,22 +20,22 @@
 <div class="readout"><dt>Queue</dt><dd>{{ queue }}</dd></div>
 </dl>
 <dl class="facts">
-<div><dt>Data folder</dt><dd><code>{{ data_dir }}</code></dd></div>
-<div><dt>Config file</dt><dd><code>{{ config_path }}</code></dd></div>
+<div><dt>Data folder</dt><dd><code>{{ data_dir|safe }}</code></dd></div>
+<div><dt>Config file</dt><dd><code>{{ config_path|safe }}</code></dd></div>
 <div><dt>Listening on</dt><dd><code>{{ listen }}</code></dd></div>
 </dl>
 <p class="hint">fusenet {{ version }}, process {{ pid }}.</p>
 <div class="actions">{% call m::restart_button(restart, chrome.csrf) %}{% endcall %}</div>
 <h3>Disk space</h3>
-<ul class="disks">{% for disk in disks %}<li><span class="disk-name">{{ disk.label }}</span> <code>{{ disk.path }}</code><span class="disk-numbers">{{ disk.free }} free of {{ disk.total }}</span><progress max="100" value="{{ disk.used }}" aria-label="{{ disk.label }} used"></progress></li>
+<ul class="disks">{% for disk in disks %}<li><span class="disk-name">{{ disk.label }}</span> <code>{{ disk.path|safe }}</code><span class="disk-numbers">{{ disk.free }} free of {{ disk.total }}</span><progress max="100" value="{{ disk.used }}" aria-label="{{ disk.label }} used"></progress></li>
 {% endfor %}</ul>
 </section>
 <section class="panel" id="servers">
 <header class="panel-head"><h2>News servers</h2></header>
 {% if servers.is_empty() %}<p class="muted">No news server is set up.</p>
 {% else %}<div class="table-wrap"><table class="stats">
-<thead><tr><th scope="col">Server</th><th scope="col">Today</th><th scope="col">This week</th><th scope="col">This month</th><th scope="col">All time</th><th scope="col">Articles found today</th></tr></thead>
-<tbody>{% for row in servers %}<tr><th scope="row">{{ row.name }} <span class="hint">{{ row.state }}</span></th><td>{{ row.today }}</td><td>{{ row.week }}</td><td>{{ row.month }}</td><td>{{ row.total }}</td><td>{{ row.articles }}</td></tr>
+<thead><tr><th scope="col">Server</th><th scope="col">Today</th><th class="col-extra" scope="col">This week</th><th class="col-extra" scope="col">This month</th><th scope="col">All time</th><th scope="col">Articles found today</th></tr></thead>
+<tbody>{% for row in servers %}<tr><th scope="row">{{ row.name }} <span class="hint">{{ row.state }}</span></th><td data-label="Today">{{ row.today }}</td><td class="col-extra" data-label="This week">{{ row.week }}</td><td class="col-extra" data-label="This month">{{ row.month }}</td><td data-label="All time">{{ row.total }}</td><td data-label="Articles found today">{{ row.articles }}</td></tr>
 {% endfor %}</tbody></table></div>
 <p class="hint">All servers together: {{ totals }}. Days are in UTC.</p>
 {% endif %}</section>

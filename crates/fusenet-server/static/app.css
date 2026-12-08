@@ -2450,6 +2450,44 @@ main:has(.form-changed) .alert--changed {
   display: none;
 }
 
+@media (max-width: 47.5rem) {
+  .stats thead {
+    display: none;
+  }
+
+  .stats tr,
+  .stats tbody {
+    display: block;
+  }
+
+  .stats tr {
+    padding: 0.5rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .stats th[scope="row"] {
+    display: block;
+    text-align: left;
+  }
+
+  .stats td {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    border: 0;
+    padding: 0.1rem 0;
+  }
+
+  .stats td::before {
+    content: attr(data-label);
+    color: var(--ink-soft);
+  }
+
+  .stats .col-extra {
+    display: none;
+  }
+}
+
 .nav-badge {
   display: inline-block;
   min-width: 1.25rem;
