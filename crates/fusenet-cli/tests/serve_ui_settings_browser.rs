@@ -268,10 +268,7 @@ async fn the_buttons_of_the_settings_pages_work_with_htmx_its_confirmations_and_
         .eval("document.querySelector('#s0-connections').value = '7'; document.querySelector('#server-0 form[action$=\"/save\"]').requestSubmit(); true")
         .await;
     browser
-        .wait_for(
-            "location.search === '?saved=1' && document.querySelector('.alert--ok') !== null",
-            15,
-        )
+        .wait_for("document.querySelector('[data-done]') !== null", 15)
         .await;
     assert_eq!(
         browser
@@ -324,9 +321,11 @@ async fn the_buttons_of_the_settings_pages_work_with_htmx_its_confirmations_and_
         "/settings/security"
     );
     assert_eq!(
-        browser.eval("location.search").await,
-        "?saved=1",
-        "the page is made again, with the note that it was saved"
+        browser
+            .eval("document.querySelector('[data-done]').textContent")
+            .await,
+        "Saved. It takes effect when fusenet restarts.",
+        "the page is made again, with the note that it was saved, and a folder is waiting for a restart"
     );
 
     // A new password through the form, and the browser is still signed in.
@@ -340,7 +339,7 @@ async fn the_buttons_of_the_settings_pages_work_with_htmx_its_confirmations_and_
         .await;
     browser
         .wait_for(
-            "location.search === '?saved=1' && document.querySelector('#pw-new') !== null",
+            "document.querySelector('[data-done]') !== null && document.querySelector('#pw-new') !== null",
             20,
         )
         .await;
@@ -480,7 +479,7 @@ async fn the_add_form_of_a_server_and_of_a_category_waits_for_its_button_and_edi
         .await;
     browser
         .wait_for(
-            "location.search === '?saved=1' && location.hash === '#server-0'",
+            "document.querySelector('[data-done]') !== null && location.hash === '#server-0'",
             15,
         )
         .await;

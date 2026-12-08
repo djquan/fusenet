@@ -73,7 +73,14 @@
     document.getElementById('confirm-text').textContent = question;
     yes.textContent = verbOf(trigger);
     dialog.returnValue = '';
-    dialog.addEventListener('close', () => resolve(dialog.returnValue === 'yes'), { once: true });
+    // A close event of the dialog that was answered before this one opened can still be queued:
+    // it is not this dialog's answer, and the dialog is open while this one waits.
+    const answered = () => {
+      if (dialog.open) return;
+      dialog.removeEventListener('close', answered);
+      resolve(dialog.returnValue === 'yes');
+    };
+    dialog.addEventListener('close', answered);
     dialog.showModal();
   });
   dialog?.addEventListener('click', (event) => {
