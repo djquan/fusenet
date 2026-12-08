@@ -160,7 +160,7 @@ stats_idle
 auth_before=$(counter auth_successes)
 get setup-test "${setup_fields[@]}" --data-urlencode "action=test" "$WEB_URL/setup"
 stats_idle
-expect "Test says the news server accepted the login" body_has setup-test 'accepted the connection and the login'
+expect "Test says the news server accepted the login" body_has setup-test 'Connected and logged in'
 expect "the news server counted that login" test "$(( $(counter auth_successes) - auth_before ))" -ge 1
 expect "Test saved nothing" test "$(status_json | jq -r .auth.password_set)" = false
 get setup-save "${setup_fields[@]}" --data-urlencode "action=save" "$WEB_URL/setup"
