@@ -194,7 +194,7 @@ impl Source {
 
 /// Reads the upload: a zip is a Prowlarr backup, and any other file is read as a `sabnzbd.ini`.
 /// Blocking. The refusal is a sentence for the page, and names the file by `shown`, never by
-/// where it is kept.
+/// where it is kept. Why a file is not a `sabnzbd.ini` is parser text, which goes to the log.
 pub fn read(
     path: &Path,
     shown: &str,
@@ -217,7 +217,10 @@ pub fn read(
         .map_err(|error| format!("The file cannot be read: {error}."))?;
     read_sabnzbd_bytes(&bytes, data_dir)
         .map(|found| (Source::Sabnzbd, found))
-        .map_err(|error| format!("{shown} is not a SABnzbd config file: {error}"))
+        .map_err(|error| {
+            tracing::debug!(%error, "an import file is not a sabnzbd.ini");
+            "This is not a sabnzbd.ini or a Prowlarr backup.".to_owned()
+        })
 }
 
 /// What the importer said of a file, with the place the server keeps it replaced by the name the
