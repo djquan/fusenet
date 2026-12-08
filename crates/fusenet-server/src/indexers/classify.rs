@@ -195,18 +195,22 @@ pub enum Why {
     Failed(String),
 }
 
+/// What the web UI says of the indexer called `name` while the backoff holds it (D17): what went
+/// wrong last, and the seconds until it is asked again.
+pub fn failing(name: &str, error: &str, wait: u64) -> String {
+    let again = format!("fusenet tries again in {}.", plain::wait(wait));
+    if error.is_empty() {
+        format!("{name} is failing. {again}")
+    } else {
+        format!("{name} is failing: {error} {again}")
+    }
+}
+
 impl Why {
     /// The whole sentence the web UI shows for the indexer called `name`.
     pub fn sentence(&self, name: &str) -> String {
         match self {
-            Self::Backoff { wait, error, .. } => {
-                let again = format!("fusenet tries again in {}.", plain::wait(*wait));
-                if error.is_empty() {
-                    format!("{name} is failing. {again}")
-                } else {
-                    format!("{name} is failing: {error} {again}")
-                }
-            }
+            Self::Backoff { wait, error, .. } => failing(name, error, *wait),
             Self::IndexerLimit { wait } => format!(
                 "{name} says its request limit is reached. Try again in {}.",
                 plain::wait(*wait)

@@ -11,6 +11,8 @@
 
 use super::Visit;
 use crate::domain::{PauseReason, Timestamp};
+use crate::indexers::classify;
+use crate::indexers::health::Hold;
 
 /// How far back a failed job still counts.
 const FAILED_FOR: i64 = 24 * 3600;
@@ -126,10 +128,16 @@ pub async fn notices(visit: &Visit) -> Vec<Notice> {
         };
         let standing = overview.standing(cfg, now);
         if standing.look == "bad" {
-            let text = if standing.error.is_empty() {
-                format!("{}: {}.", cfg.name, lower(standing.chip))
-            } else {
-                format!("{}: {}", cfg.name, standing.error)
+            let text = match overview.hold {
+                Some(Hold::Backoff { until }) => classify::failing(
+                    &cfg.name,
+                    overview.last_error.as_deref().unwrap_or_default(),
+                    u64::try_from(until.saturating_sub(now)).unwrap_or(0),
+                ),
+                _ if standing.error.is_empty() => {
+                    format!("{}: {}.", cfg.name, lower(standing.chip))
+                }
+                _ => format!("{}: {}", cfg.name, standing.error),
             };
             notices.push(
                 Notice::at(text, visit.at("/settings/indexers"), "Open Indexers").about(&cfg.name),
