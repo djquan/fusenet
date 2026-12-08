@@ -796,3 +796,85 @@ async fn test_all_tests_every_indexer_and_says_how_many_work() {
     );
     browser.assert_clean("test all").await;
 }
+
+#[tokio::test]
+async fn a_refused_edit_marks_its_field_and_a_failed_add_offers_add_anyway_in_a_real_browser() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("sources-browser-forms").await;
+    let url = base(&fleet);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/indexers")).await;
+    browser
+        .wait_for(
+            "[1, 2, 3, 4].every((id) => document.querySelector('#indexer-' + id + ' [data-f=status]')?.textContent === 'Working')",
+            30,
+        )
+        .await;
+    browser.click("#indexer-1 [data-act=edit]").await;
+    browser
+        .eval("document.querySelector('#indexer-1 [name=priority]').value = '99'; document.querySelector('#indexer-1 .indexer-edit button[type=submit]').click(); true")
+        .await;
+    browser
+        .wait_for(
+            "document.querySelector('#indexer-1 [name=priority]')?.getAttribute('aria-invalid') === 'true'",
+            15,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#indexer-1 .indexer-edit-box').checkVisibility()")
+            .await,
+        true,
+        "the form is open with the message under the field"
+    );
+    assert!(
+        browser
+            .eval("document.querySelector('#indexer-1 .field-error').textContent")
+            .await
+            .as_str()
+            .unwrap()
+            .starts_with("Priority is a whole number from 1 to 50."),
+    );
+
+    browser.click("#indexer-new > summary").await;
+    let server = fleet.indexer(1).url();
+    browser
+        .eval(&format!(
+            "(() => {{ const f = document.getElementById('add-url'); f.name.value = 'Delta'; f.url.value = {}; f.api_key.value = 'a-key-the-indexer-refuses'; f.allow_private.checked = true; return true; }})()",
+            serde_json::to_string(&server).unwrap()
+        ))
+        .await;
+    browser
+        .eval("document.querySelector('#add-url button[type=submit]').click(); true")
+        .await;
+    browser
+        .wait_for(
+            "document.querySelector('#add-url-result button[data-anyway]') !== null",
+            15,
+        )
+        .await;
+    assert!(
+        browser
+            .eval("document.getElementById('add-url-result').textContent")
+            .await
+            .as_str()
+            .unwrap()
+            .contains("Test failed:")
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('add-url').name.value")
+            .await,
+        "Delta",
+        "the form kept what was typed"
+    );
+    browser.click("#add-url-result button[data-anyway]").await;
+    browser
+        .wait_for("document.getElementById('indexer-5') !== null", 15)
+        .await;
+    browser
+        .assert_clean_but("the forms", &["status of 422", "status of 200"])
+        .await;
+}
