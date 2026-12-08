@@ -72,7 +72,7 @@ async fn run(
 const CHILD_ENV: &str = "FUSENET_MEMORY_CHILD";
 
 #[test]
-fn a_streamed_file_is_not_buffered_and_a_part_header_that_never_ends_is_not_held() {
+fn a_streamed_file_is_not_buffered_where_a_field_of_its_size_is() {
     let run = rerun_as_child("memory::child_measures_the_body_rule")
         .env(CHILD_ENV, "1")
         .output()
@@ -84,55 +84,46 @@ fn a_streamed_file_is_not_buffered_and_a_part_header_that_never_ends_is_not_held
     assert!(out.contains("1 passed"), "the child ran no test: {out}");
 }
 
+/// A part header that never ends is not measured here: the reader's framing budget stops it
+/// after a bounded read, with a key or without, which `body.rs` counts from the socket.
 #[tokio::test]
 async fn child_measures_the_body_rule() {
     if std::env::var_os(CHILD_ENV).is_none() {
         return;
     }
     let total = 50 * MIB;
+    let target = format!("/api?mode=addfile&apikey={FULL_KEY}");
+    let end = format!("\r\n--{B}--\r\n");
     let base = peak_rss_kib();
     let file_part = format!(
         "--{B}\r\nContent-Disposition: form-data; name=\"name\"; filename=\"a.nzb\"\r\n\r\n"
     );
-    let status = run(
-        BodyLimits::default(),
-        &format!("/api?mode=addfile&apikey={FULL_KEY}"),
-        total,
-        &file_part,
-        &format!("\r\n--{B}--\r\n"),
-    )
-    .await;
+    let status = run(BodyLimits::default(), &target, total, &file_part, &end).await;
     assert_eq!(status, Some(200));
     let after_file = peak_rss_kib();
     println!("memory: 50 MiB file part with a key: peak RSS {base} KiB -> {after_file} KiB");
-
-    let junk = format!("--{B}\r\nX-Junk: ");
-    let status = run(BodyLimits::default(), "/api?mode=addfile", total, &junk, "").await;
-    assert_eq!(status, Some(413));
-    let after_capped = peak_rss_kib();
-    println!("memory: 50 MiB part header, no key: peak RSS -> {after_capped} KiB");
-
     assert!(
         after_file - base < 16 * 1024,
         "a streamed file must not be buffered: {base} -> {after_file} KiB"
     );
-    assert!(
-        after_capped - after_file < 16 * 1024,
-        "an endless part header was held: {after_file} -> {after_capped} KiB"
-    );
 
-    // Without the cap before a key, multer holds the whole header: the reason the cap exists.
-    let uncapped = BodyLimits {
-        prekey_total: u64::MAX,
+    // A field's value is held whole, so a field as large as the file, allowed for this run,
+    // must show in the peak: the measure can see a buffered body.
+    let wide = BodyLimits {
+        field: 64 * MIB as usize,
+        fields_total: 64 * MIB as usize,
         ..BodyLimits::default()
     };
-    let status = run(uncapped, "/api?mode=addfile", total, &junk, "").await;
-    let after_uncapped = peak_rss_kib();
-    println!(
-        "memory: 50 MiB part header, no cap (status {status:?}): peak RSS -> {after_uncapped} KiB"
+    let field_part = format!("--{B}\r\nContent-Disposition: form-data; name=\"junk\"\r\n\r\n");
+    let status = run(wide, &target, total, &field_part, &end).await;
+    let after_field = peak_rss_kib();
+    println!("memory: 50 MiB field with a key (status {status:?}): peak RSS -> {after_field} KiB");
+    assert!(
+        status.is_some_and(|status| status != 413),
+        "the field was refused, not read: {status:?}"
     );
     assert!(
-        after_uncapped - after_capped > 40 * 1024,
+        after_field - after_file > 40 * 1024,
         "the control did not grow: the test measures nothing"
     );
 }
