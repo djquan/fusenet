@@ -450,7 +450,11 @@ async fn renewed(visit: &Visit, who: &Who, anchor: &str) -> Response<Body> {
     if !matches!(who.entry, Entry::Session(_)) {
         return response;
     }
-    match visit.app.begin_session().await {
+    match visit
+        .app
+        .begin_session(visit.app.snapshot().credentials_digest())
+        .await
+    {
         Ok(token) => reply::with_cookie(
             response,
             &session::set_cookie(&token, &who.cookie_path, who.secure),

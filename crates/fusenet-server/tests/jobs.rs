@@ -484,7 +484,7 @@ async fn the_store_counts_the_commits_that_change_a_job_and_the_sessions_that_en
         .await
         .unwrap();
     store
-        .create_session([1; 32], Timestamp::now())
+        .create_session([1; 32], Timestamp::now(), [0; 32])
         .await
         .unwrap();
     assert_eq!(store.job_changes(), 0, "meta, a warning and a session");
@@ -511,11 +511,11 @@ async fn the_store_counts_the_commits_that_change_a_job_and_the_sessions_that_en
     store.delete_session([1; 32]).await.unwrap();
     assert_eq!(store.session_ends(), 1);
     store
-        .create_session([2; 32], Timestamp::now())
+        .create_session([2; 32], Timestamp::now(), [0; 32])
         .await
         .unwrap();
     store
-        .create_session([3; 32], Timestamp::now())
+        .create_session([3; 32], Timestamp::now(), [0; 32])
         .await
         .unwrap();
     store.delete_sessions().await.unwrap();

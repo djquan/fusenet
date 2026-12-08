@@ -294,13 +294,15 @@ impl AppState {
             .map(|(peer, _)| peer)
     }
 
-    /// A new session: its token for the cookie. The database keeps only the token's hash.
-    pub async fn begin_session(&self) -> Result<String, String> {
+    /// A new session: its token for the cookie. The database keeps only the token's hash, and the
+    /// session is good while the credentials are those whose digest is `made_under`: the snapshot
+    /// a password was checked against, or the live one after a change.
+    pub async fn begin_session(&self, made_under: [u8; 32]) -> Result<String, String> {
         let token = session::new_token().map_err(|error| error.to_string())?;
         let hash = session::token_hash(&token).ok_or("the session token is malformed")?;
         self.inner
             .store
-            .create_session(hash, Timestamp::now())
+            .create_session(hash, Timestamp::now(), made_under)
             .await
             .map_err(|error| error.to_string())?;
         Ok(token)

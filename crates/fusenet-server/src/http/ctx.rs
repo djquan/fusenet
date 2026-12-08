@@ -443,15 +443,21 @@ pub fn field<'a>(form: &'a [(String, String)], name: &str) -> &'a str {
         .map_or("", |(_, value)| value.as_str())
 }
 
-/// Whether the session with this token hash is good. A session past its limits is removed here;
-/// one not used for an hour has its time written.
+/// Whether the session with this token hash is good. A session past its limits, or made under
+/// credentials that are not the live ones, is removed here; one not used for an hour has its time
+/// written.
 pub(crate) async fn lookup_session(app: &AppState, hash: [u8; 32]) -> bool {
     let Ok(Some(row)) = app.store().session(hash).await else {
         return false;
     };
     let now = Timestamp::now();
     let store = app.store().clone();
-    match session::standing(&row, now) {
+    let standing = if row.credentials == Some(app.snapshot().credentials_digest()) {
+        session::standing(&row, now)
+    } else {
+        Standing::Expired
+    };
+    match standing {
         Standing::Fresh => true,
         Standing::Stale => {
             tokio::spawn(async move {

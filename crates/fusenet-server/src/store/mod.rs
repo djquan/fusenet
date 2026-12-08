@@ -250,15 +250,18 @@ impl Store {
         self.write(|reply| Command::DeleteMeta { key, reply }).await
     }
 
-    /// Records a new UI session by the SHA-256 of its token.
+    /// Records a new UI session by the SHA-256 of its token, made under the credentials whose
+    /// digest is `credentials`.
     pub async fn create_session(
         &self,
         token_hash: [u8; 32],
         now: Timestamp,
+        credentials: [u8; 32],
     ) -> Result<(), StoreError> {
         self.write(|reply| Command::CreateSession {
             token_hash,
             now,
+            credentials,
             reply,
         })
         .await

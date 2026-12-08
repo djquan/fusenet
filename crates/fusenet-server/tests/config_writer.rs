@@ -269,11 +269,11 @@ async fn the_generated_keys_are_live_with_the_levels_the_plan_gives() {
 async fn setting_the_password_ends_every_session_and_a_new_session_survives() {
     let rig = rig(HEADER);
     rig.store
-        .create_session([1; 32], Timestamp::now())
+        .create_session([1; 32], Timestamp::now(), [0; 32])
         .await
         .unwrap();
     rig.store
-        .create_session([2; 32], Timestamp::now())
+        .create_session([2; 32], Timestamp::now(), [0; 32])
         .await
         .unwrap();
     let hash = Secret::new("pbkdf2-sha256$600000$aa$bb");
@@ -285,7 +285,7 @@ async fn setting_the_password_ends_every_session_and_a_new_session_survives() {
     assert_eq!(rig.store.session([1; 32]).await.unwrap(), None);
     assert_eq!(rig.store.session([2; 32]).await.unwrap(), None);
     rig.store
-        .create_session([3; 32], Timestamp::now())
+        .create_session([3; 32], Timestamp::now(), [0; 32])
         .await
         .unwrap();
     rig.writer
@@ -310,7 +310,7 @@ async fn rotating_a_key_ends_the_sessions_and_the_old_key_stops_working_at_once(
         key
     };
     rig.store
-        .create_session([9; 32], Timestamp::now())
+        .create_session([9; 32], Timestamp::now(), [0; 32])
         .await
         .unwrap();
     let new = fusenet_config::generate_key().unwrap();

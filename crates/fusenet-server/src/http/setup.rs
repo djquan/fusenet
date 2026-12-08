@@ -453,7 +453,11 @@ async fn save(ctx: Ctx, submitted: Submitted, action: &str) -> Response<Body> {
     }
     ctx.app.stash_news_password(None);
     tracing::info!("setup is done: the password is set");
-    match ctx.app.begin_session().await {
+    match ctx
+        .app
+        .begin_session(ctx.app.snapshot().credentials_digest())
+        .await
+    {
         Ok(token) => reply::with_cookie(
             reply::redirect(&ctx.at("/")),
             &session::set_cookie(&token, ctx.cookie_path(), ctx.secure()),
