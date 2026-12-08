@@ -217,6 +217,32 @@ async fn every_page_has_its_tabs_the_headers_and_a_token_in_each_form() {
     );
 }
 
+/// The labels of the tab row of a page.
+fn tab_labels(html: &str) -> Vec<String> {
+    let nav = html.split("<nav class=\"tabs\"").nth(1).unwrap();
+    let nav = nav.split("</nav>").next().unwrap();
+    nav.split("</a>")
+        .filter_map(|link| link.rsplit('>').next())
+        .filter(|label| !label.is_empty())
+        .map(str::to_owned)
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_settings_tabs_are_pages_that_exist_and_advanced_is_not_one_of_them() {
+    let (stack, visit) = signed_in("settings-tabs", false, "").await;
+    for path in PAGES.iter().filter(|path| path.starts_with("/settings/")) {
+        let labels = tab_labels(&page(&stack, &visit, path).await);
+        assert!(
+            !labels.iter().any(|label| label == "Advanced"),
+            "{path}: {labels:?}"
+        );
+    }
+    let advanced = stack.serve.send(&visit.get("/settings/advanced")).await;
+    assert_eq!(advanced.status, 404, "Advanced has no page and no tab");
+    assert!(!advanced.text().contains("not built yet"));
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn every_post_of_every_page_is_refused_without_the_visitors_token_or_from_another_site() {
     let (stack, visit) = signed_in("settings-csrf", false, "").await;
