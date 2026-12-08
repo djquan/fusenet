@@ -1662,6 +1662,41 @@ async fn a_link_that_cannot_be_reached_is_a_row_that_says_so_and_has_no_bar() {
 }
 
 #[tokio::test]
+async fn a_grabbing_row_never_shows_the_key_of_a_link_whose_key_follows_an_ampersand() {
+    const KEY: &str = "SECRETKEY";
+    let stack = stack("queue-grabbing-key", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let closed = support::ClosedPort::new();
+    let port = closed.port;
+    let link = format!("http://127.0.0.1:{port}/getnzb/abc.nzb&i=42&r={KEY}");
+    let answer = stack
+        .serve
+        .send(
+            &visit
+                .htmx(&stack, "/queue/add")
+                .form(&[("url", link.as_str())]),
+        )
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+
+    let started = std::time::Instant::now();
+    let page = loop {
+        let page = stack.serve.send(&visit.get("/queue")).await.text();
+        if rows(&page)
+            .iter()
+            .any(|row| row.status == "Grabbing" && row.note.contains("Tried 1 of 6"))
+        {
+            break page;
+        }
+        assert!(started.elapsed() < support::PATIENCE, "{page}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert!(!page.contains(KEY), "{page}");
+    let queue = stack.call("mode=queue").await;
+    assert!(!format!("{queue:?}").contains(KEY), "{queue:?}");
+}
+
+#[tokio::test]
 async fn a_row_names_its_buttons_and_its_bar_for_a_screen_reader_and_the_free_space_says_whose() {
     let stack = stack("queue-names", true, "").await;
     let visit = Visit::of(&stack).await;

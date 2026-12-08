@@ -279,6 +279,28 @@ mod links {
     }
 
     #[test]
+    fn a_key_after_an_ampersand_with_no_question_mark_is_blanked_too() {
+        for (url, shown) in [
+            (
+                "https://indexer.example/getnzb/abc.nzb&i=42&r=SECRETKEY",
+                "https://indexer.example/getnzb/abc.nzb&i=42&r=",
+            ),
+            (
+                "https://h/getnzb/abc.nzb&APIKEY=K&id=3",
+                "https://h/getnzb/abc.nzb&APIKEY=&id=3",
+            ),
+            (
+                "https://h/getnzb/abc.nzb&Token=K&nzbkey=K&key=K&password=K&api=K",
+                "https://h/getnzb/abc.nzb&Token=&nzbkey=&key=&password=&api=",
+            ),
+            ("https://h/x&r=K?apikey=K", "https://h/x&r=?apikey="),
+            ("https://h/a&b=c", "https://h/a&b=c"),
+        ] {
+            assert_eq!(blank_url_keys(url), shown, "{url}");
+        }
+    }
+
+    #[test]
     fn a_key_whose_name_is_percent_encoded_or_plussed_is_blanked_too() {
         assert_eq!(
             blank_url_keys("http://h/g?api%6Bey=K&%61pi=K&to%6Ben=K"),
