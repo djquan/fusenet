@@ -241,8 +241,8 @@ all_synced
 b_goto "$WEB_URL/search?type=search&q=S01E03" > /dev/null
 b_wait "document.querySelectorAll('#search-notes li').length === 1" 30 > /dev/null
 b_goto "$WEB_URL/settings/indexers" > /dev/null
-expect "each indexer says what it was asked as a label over a number, and has Edit first of its buttons" \
-  test "$(b_eval "Array.from(document.querySelectorAll('#indexer-3 .indexer-stats dt')).map((e) => e.textContent).join('|') + '|' + document.querySelector('#indexer-3 .indexer-actions button').textContent")" = 'Searches, last 24 h|Grabs, last 24 h|Edit'
+expect "each indexer says what it was asked as a label over a number, and has Test, Edit and Turn off in that order" \
+  test "$(b_eval "Array.from(document.querySelectorAll('#indexer-3 .indexer-stats dt, #indexer-3 .indexer-actions > button, #indexer-3 .indexer-actions > details > summary .edit-word')).map((e) => e.textContent).join('|')")" = 'Searches, last 24 h|Grabs, last 24 h|Test|Edit|Turn off'
 expect "the Indexers page lists the three indexers in the order of the file" \
   test "$(b_eval "Array.from(document.querySelectorAll('#indexers li.indexer')).map((li) => li.id).join(' ')")" = 'indexer-3 indexer-4 indexer-5'
 expect "Fake and Dup are Working" \

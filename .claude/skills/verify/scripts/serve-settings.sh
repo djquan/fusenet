@@ -90,7 +90,7 @@ expect "the row says its connections, priority and the bytes it sent" \
 b_click "#server-0 .item-edit-box > summary" > /dev/null
 expect "Edit opens that server's form, and not the form to add" \
   test "$(b_eval "[document.querySelector('#s0-host'), document.querySelector('#snew-host')].map((e) => e.checkVisibility()).join(' ')")" = 'true false'
-b_click "#server-0 button[hx-post\$='/test']" > /dev/null
+b_click "#server-0 form button[hx-post\$='/test']" > /dev/null
 expect "Test connection logs in with the stored password, in place" \
   b_wait "document.querySelector('#test-s0').textContent.includes('Connected and logged in')" 20
 b_eval "document.querySelector('#s0-connections').value = '2'; document.querySelector('#server-0 form[action\$=\"/save\"]').requestSubmit(); true" > /dev/null
@@ -200,7 +200,7 @@ expect "a save of the form nobody touched is saved" b_wait "document.querySelect
 expect "and leaves config.toml byte for byte as it was" test "$(cat "$config")" = "$before_untouched"
 b_eval "document.querySelector('#d-download_free').value = 'lots'; document.querySelector('form[action\$=\"/downloads/save\"]').requestSubmit(); true" > /dev/null
 expect "a size that is none is refused on its field in words, with no backtick" \
-  b_wait "document.querySelector('#d-download_free-note.field-error') !== null && document.querySelector('#d-download_free-note').textContent.includes('lots') && !document.querySelector('#d-download_free-note').textContent.includes('\`')" 15
+  b_wait "document.querySelector('#d-download_free-note.field-error')?.textContent === 'Write a size like 10GB.'" 15
 expect "and config.toml still says 10GB" grep -q '^download_free = "10GB"' "$config"
 b_goto "$WEB_URL/settings/downloads" > /dev/null
 b_eval "document.querySelector('#d-rate_limit').value = ''; document.querySelector('#d-download_free').value = ''; document.querySelector('form[action\$=\"/downloads/save\"]').requestSubmit(); true" > /dev/null
