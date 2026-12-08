@@ -2371,6 +2371,79 @@ async fn a_link_and_a_file_take_the_options_beside_them_and_the_link_says_so_in_
 }
 
 #[tokio::test]
+async fn a_rename_from_the_queue_keeps_every_password_the_job_has() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("browser-rename-passwords", true, "").await;
+    let id = stack
+        .add_nzb(
+            "Two.Passwords {{second}}",
+            &nzb("twopasswords", None),
+            "&password=first",
+        )
+        .await;
+    let stored = || -> String {
+        let conn = rusqlite::Connection::open(stack.serve.data_dir().join("fusenet.db")).unwrap();
+        conn.query_row(
+            "SELECT passwords FROM job WHERE nzo_id = ?1",
+            [&id],
+            |row| row.get(0),
+        )
+        .unwrap()
+    };
+    assert_eq!(stored(), "[\"first\",\"second\"]");
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for(&format!("{} !== null", row_of(&id)), 15)
+        .await;
+
+    browser.click(&format!("#job-{id} button[data-menu]")).await;
+    browser.click("#row-menu [data-open=edit-job]").await;
+    browser
+        .wait_for("document.getElementById('edit-job').open === true", 5)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('edit-password').value")
+            .await,
+        "first"
+    );
+    browser
+        .eval("(() => { document.getElementById('edit-name').value = 'Renamed.Keeps.Both'; return true; })()")
+        .await;
+    browser.click("#edit-job button[type=submit]").await;
+    browser
+        .wait_for(
+            &format!(
+                "{}.querySelector('[data-f=name]').textContent === 'Renamed.Keeps.Both'",
+                row_of(&id)
+            ),
+            10,
+        )
+        .await;
+    let slot = stack
+        .call("mode=queue")
+        .await
+        .get("queue")
+        .get("slots")
+        .arr()[0]
+        .clone();
+    assert_eq!(slot.get("password").str(), "first");
+    assert_eq!(
+        stored(),
+        "[\"first\",\"second\"]",
+        "a rename that left the password alone keeps both"
+    );
+    browser
+        .assert_clean("a rename that keeps the passwords")
+        .await;
+}
+
+#[tokio::test]
 async fn a_job_is_recategorised_renamed_and_given_a_password_from_its_row_menu() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {
         return;
