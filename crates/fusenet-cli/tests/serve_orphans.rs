@@ -23,7 +23,7 @@ const ARTICLES: u64 = (FILE / PART) as u64;
 /// A server whose news server sends 20 kB/s on each of four connections and holds the last
 /// article of every file, so no job finishes until the test lets the articles go
 /// ([`release`]).
-async fn stack(name: &str, files: usize) -> Stack {
+pub(crate) async fn stack(name: &str, files: usize) -> Stack {
     let names = ["a.bin", "b.bin", "c.bin", "d.bin"];
     let files: Vec<(&str, usize)> = names[..files].iter().map(|name| (*name, FILE)).collect();
     let source = support::files_source(&files, PART);
@@ -47,11 +47,11 @@ async fn stack(name: &str, files: usize) -> Stack {
 }
 
 /// Lets the held articles go, so the jobs that run can finish.
-fn release(stack: &Stack) {
+pub(crate) fn release(stack: &Stack) {
     stack.news.set_faults(Faults::default());
 }
 
-fn dirs(stack: &Stack) -> BTreeSet<String> {
+pub(crate) fn dirs(stack: &Stack) -> BTreeSet<String> {
     std::fs::read_dir(&stack.work)
         .map(|entries| {
             entries
@@ -64,9 +64,14 @@ fn dirs(stack: &Stack) -> BTreeSet<String> {
 /// Adds file `file` as `name`, waits until it has fetched some, pauses it so that the engine
 /// stops it with its work kept, and deletes it keeping the files. What is left is the orphan, and
 /// its name is said.
-async fn orphan(stack: &Stack, name: &str, file: usize) -> String {
+pub(crate) async fn orphan(stack: &Stack, name: &str, file: usize) -> String {
+    orphan_of(stack, name, &stack.nzb_of(file)).await
+}
+
+/// [`orphan`] for an NZB the caller made.
+pub(crate) async fn orphan_of(stack: &Stack, name: &str, nzb: &[u8]) -> String {
     let before = dirs(stack);
-    let id = stack.add_nzb(name, &stack.nzb_of(file), "").await;
+    let id = stack.add_nzb(name, nzb, "").await;
     stack
         .until(&id, "half fetched", |list, slot| {
             list == "queue"

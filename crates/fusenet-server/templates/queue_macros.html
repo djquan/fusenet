@@ -10,22 +10,26 @@
     Its More button opens the one menu of the page (`#row-menu` in queue.html), which app.js
     puts beside it, so no row carries the menu's dozen elements. -#}
 {%- macro job(row, base, oob) -%}
-<li class="job job--{{ row.look() }}" id="job-{{ row.id }}"{% if oob %} hx-swap-oob="true"{% endif %}>
+<li class="job job--{{ row.look() }}" id="job-{{ row.id }}" data-cat="{{ row.fixed.category }}"{% if oob %} hx-swap-oob="true"{% endif %}>
+<input class="pick" type="checkbox" aria-label="Select {{ row.fixed.name }}" data-pick>
 <div class="job-id">
+{%- if row.fixed.next -%}<span class="job-next">Next in line</span>{%- endif -%}
 <span class="job-name" title="{{ row.fixed.name }}" data-f="name">{{ row.fixed.name }}</span>
-<span class="job-meta"><span class="chip" data-f="status">{{ row.fixed.status.as_str() }}</span><span data-f="category">{{ row.fixed.category }}</span><span data-f="priority">{{ row.priority_name() }}</span><span class="job-note" data-f="note">{{ row.note() }}</span></span>
+<span class="job-meta"><span class="chip" data-f="status">{{ row.status_label() }}</span><span data-f="category">{{ row.category_label() }}</span><span data-f="priority">{{ row.priority_name() }}</span><span class="job-note" data-f="note">{{ row.note() }}</span></span>
 </div>
-<div class="job-wire"><progress max="1000" value="{{ row.permille() }}" data-f="bar"></progress><b data-f="pct">{{ row.percent() }}</b></div>
-<div class="job-num job-num--size"><span data-f="done">{{ row.done_text() }}</span><span class="of"> of <span data-f="size">{{ row.size_text() }}</span></span></div>
+{%- if !row.is_grabbing() -%}
+<div class="job-wire"><progress max="1000"{% if let Some(bar) = row.bar() %} value="{{ bar }}"{% endif %} data-f="bar" aria-label="Progress of {{ row.fixed.name }}"></progress><b data-f="pct">{{ row.percent() }}</b></div>
+<div class="job-num job-num--size"><span data-f="done">{{ row.done_text() }}</span><span class="of"><span class="of-sep"> of </span><span data-f="size">{{ row.size_text() }}</span></span></div>
+{%- endif -%}
 <div class="job-num job-num--rate"><span data-f="speed">{{ row.speed_text() }}</span><span class="of" data-f="eta">{{ row.eta_text() }}</span></div>
 <div class="job-actions">
 {%- if !row.is_post() -%}
 {%- if row.fixed.paused -%}
-<button class="btn btn--quiet" type="button" data-post="{{ base }}/queue/{{ row.id }}/resume">Resume</button>
+<button class="btn btn--quiet" type="button" data-post="{{ base }}/queue/{{ row.id }}/resume" aria-label="Resume {{ row.fixed.name }}">Resume</button>
 {%- else if row.can_pause() -%}
-<button class="btn btn--quiet" type="button" data-post="{{ base }}/queue/{{ row.id }}/pause">Pause</button>
+<button class="btn btn--quiet" type="button" data-post="{{ base }}/queue/{{ row.id }}/pause" aria-label="Pause {{ row.fixed.name }}">Pause</button>
 {%- endif -%}
-<button class="btn btn--quiet" type="button" data-menu data-move="{{ row.can_move() }}" aria-haspopup="menu" aria-expanded="false">More</button>
+<button class="btn btn--quiet" type="button" data-menu aria-label="More actions for {{ row.fixed.name }}" data-move="{{ row.can_move() }}" data-cat="{{ row.fixed.category }}" data-pp="{{ row.fixed.pp.number() }}" data-priority="{{ row.fixed.priority.number() }}" data-kind="{% if row.is_grabbing() %}grabbing{% else %}job{% endif %}" aria-haspopup="menu" aria-expanded="false">More</button>
 {%- endif -%}
 </div>
 </li>
@@ -49,15 +53,29 @@
 </div>
 </details>
 {%- endif -%}
-{%- if c.limit.is_some() -%}
-<span class="state">Limit {{ c.limit_text() }}</span>
+<details class="menu speed-menu">
+<summary class="btn btn--quiet">Speed: {{ c.speed_label() }}</summary>
+<div class="menu-items">
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/speed" name="value" value="0" hx-target="#queue-controls" hx-swap="outerHTML"{% if c.limit.is_none() %} aria-current="true"{% endif %}>Unlimited</button>
+{%- if c.line.is_some() -%}
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/speed" name="value" value="50%" hx-target="#queue-controls" hx-swap="outerHTML">{{ c.share_label(50) }}</button>
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/speed" name="value" value="25%" hx-target="#queue-controls" hx-swap="outerHTML">{{ c.share_label(25) }}</button>
 {%- endif -%}
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/speed" name="value" value="10M" hx-target="#queue-controls" hx-swap="outerHTML">10 MB/s</button>
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/speed" name="value" value="5M" hx-target="#queue-controls" hx-swap="outerHTML">5 MB/s</button>
+<button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/speed" name="value" value="1M" hx-target="#queue-controls" hx-swap="outerHTML">1 MB/s</button>
+<form class="speed-custom" hx-post="{{ base }}/queue/speed" hx-target="#queue-controls" hx-swap="outerHTML">
+<label for="speed-custom">Custom</label>
+<span class="add-row"><input id="speed-custom" type="number" name="mb" min="0.1" step="any" inputmode="decimal" required><span class="of">MB/s</span><button class="btn btn--primary" type="submit">Set</button></span>
+</form>
+</div>
+</details>
 </div>
 {%- if c.disk_paused -%}
 <p class="alert">Downloading is paused because the disk is nearly full. It starts again when space is free.</p>
 {%- endif -%}
-{%- if !c.engine && c.has_jobs -%}
-<p class="alert alert--info">There is no news server, so these downloads wait. Add one in Settings.</p>
+{%- if !c.engine -%}
+<p class="alert alert--info">There is no news server. <a class="btn btn--primary" href="{{ base }}/settings/servers">Add a news server</a></p>
 {%- endif -%}
 {%- for held in c.holds -%}
 <p class="alert">{{ held.jobs }} held: {{ held.why }}.</p>

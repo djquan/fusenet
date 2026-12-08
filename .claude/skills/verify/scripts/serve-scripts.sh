@@ -185,8 +185,8 @@ expect "the History page loads" b_goto "$WEB_URL/history"
 hrow() { echo "document.querySelector('#job-$1')"; }
 expect "the rows of the two script jobs are on the page" \
   b_wait "$(hrow "$ran") !== null && $(hrow "$failed") !== null" 15
-log_of() { b_eval "$(hrow "$1").querySelector('details [data-f=script-log]').textContent"; }
-summary_of() { b_eval "$(hrow "$1").querySelector('details summary').textContent"; }
+log_of() { b_eval "$(hrow "$1").querySelector('details.entry-script [data-f=script-log]').textContent"; }
+summary_of() { b_eval "$(hrow "$1").querySelector('details.entry-script summary').textContent"; }
 expect "scripts-ui: the run's summary says Script and the line history shows" \
   test "$(summary_of "$ran")" = "Script: imported $name"
 expect "scripts-ui: its output is what the script wrote, in order" \
@@ -196,10 +196,11 @@ expect "scripts-ui: the failed script's summary is the Exit(2) line" \
 expect "scripts-ui: its output has standard output and then standard error, as written" \
   test "$(log_of "$failed")" = "$(printf 'calling the app\nthe app said no\n')"
 expect "scripts-ui: the output is closed until the summary is clicked" \
-  test "$(b_eval "$(hrow "$ran").querySelector('details').open || $(hrow "$ran").querySelector('pre').checkVisibility()")" = false
-b_click "#job-$ran details summary" > /dev/null
-expect "scripts-ui: the click opens it, and the text shows" \
-  b_wait "$(hrow "$ran").querySelector('details').open && $(hrow "$ran").querySelector('pre').checkVisibility()" 5
+  test "$(b_eval "$(hrow "$ran").querySelector('details.entry-script').open || $(hrow "$ran").querySelector('pre').checkVisibility()")" = false
+b_click "#job-$ran details.entry-panel > summary" > /dev/null
+b_click "#job-$ran details.entry-script > summary" > /dev/null
+expect "scripts-ui: the click on the row's Details, then on Script, opens it, and the text shows" \
+  b_wait "$(hrow "$ran").querySelector('details.entry-script').open && $(hrow "$ran").querySelector('pre').checkVisibility()" 5
 b_eval "document.querySelector('#history').outerHTML" > "$d/history-rows.html"
 b_problems > "$d/problems.json"
 expect "no CSP violation and no script error on the page" \

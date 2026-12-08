@@ -23,13 +23,16 @@ pub mod view;
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
 
+use super::notice::{Kind, with_notice};
 use super::{Chrome, Visit};
 use crate::dispatch::Files;
+use crate::dispatch::{HistoryBulk, Which, delete_history_bulk};
 use crate::domain::NzoId;
+use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
 use crate::retry::{Retrier, RetryError};
-use crate::store::{Removal, Store, StoreError};
+use crate::store::{HistoryQuery, Removal, Store, StoreError};
 use model::{Filter, Listing, pages_of};
 
 /// What a button of the page asks.
@@ -39,7 +42,12 @@ pub enum Action {
     Retry(NzoId),
     /// Take the job out of the list and keep it in the archive.
     Archive(NzoId),
-    /// Take the job out of history, with its files or without.
+    /// Bring an archived job back to the list.
+    Unarchive(NzoId),
+    /// Take every failed or every completed job out of history.
+    Bulk(Which),
+    /// Take the job out of history. `Files::Leftovers` removes what a failed job left in the
+    /// work folder and keeps a completed job's folder; `Files::Delete` takes that folder too.
     Delete(NzoId, Files),
 }
 
@@ -47,6 +55,11 @@ pub enum Action {
 pub fn parse(path: &str) -> Option<Action> {
     let rest = path.strip_prefix("/history/")?;
     let parts: Vec<&str> = rest.split('/').collect();
+    match parts.as_slice() {
+        ["bulk", "failed"] => return Some(Action::Bulk(Which::Failed)),
+        ["bulk", "completed"] => return Some(Action::Bulk(Which::Completed)),
+        _ => {}
+    }
     let [id, rest @ ..] = parts.as_slice() else {
         return None;
     };
@@ -54,8 +67,9 @@ pub fn parse(path: &str) -> Option<Action> {
     match rest {
         ["retry"] => Some(Action::Retry(id)),
         ["archive"] => Some(Action::Archive(id)),
-        ["delete"] => Some(Action::Delete(id, Files::Keep)),
+        ["delete"] => Some(Action::Delete(id, Files::Leftovers)),
         ["delete", "files"] => Some(Action::Delete(id, Files::Delete)),
+        ["unarchive"] => Some(Action::Unarchive(id)),
         _ => None,
     }
 }
@@ -68,12 +82,12 @@ async fn read(store: &Store, filter: &Filter) -> Result<Listing, StoreError> {
             return Ok(Listing::none());
         };
         let read = store.history(query).await?;
-        let last = pages_of(read.total);
+        let last = pages_of(read.total, filter.size);
         if page > last {
             page = last;
             continue;
         }
-        return Ok(Listing::new(&read.jobs, read.total, page));
+        return Ok(Listing::sized(&read.jobs, read.total, page, filter.size));
     }
 }
 
@@ -92,6 +106,32 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         Err(error) => return unread(&error),
     };
     let categories = view::category_options(&visit.snap.settings.categories, &filter.category);
+    let totals = |failed_only: bool| async move {
+        store
+            .history(HistoryQuery {
+                limit: 0,
+                failed_only,
+                completed_only: !failed_only,
+                ..HistoryQuery::default()
+            })
+            .await
+            .map_or(0, |page| page.total)
+    };
+    let (failed_total, completed_total) = (totals(true).await, totals(false).await);
+    let archived_total = store
+        .history(HistoryQuery {
+            limit: 1,
+            archived: true,
+            ..HistoryQuery::default()
+        })
+        .await
+        .map_or(0, |page| page.total);
+    let sizes = store
+        .server_sums(crate::domain::stats::Calendar::of(
+            crate::domain::Timestamp::now(),
+        ))
+        .await
+        .ok();
     reply::html(
         StatusCode::OK,
         render(&view::Page {
@@ -107,6 +147,16 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
             listing: &listing,
             counter: read_at,
             categories,
+            failed_total,
+            completed_total,
+            archived_total,
+            sizes: sizes.map(|sums| {
+                [
+                    crate::http::ui::fmt::bytes(sums.day),
+                    crate::http::ui::fmt::bytes(sums.week),
+                    crate::http::ui::fmt::bytes(sums.month),
+                ]
+            }),
         }),
     )
 }
@@ -138,11 +188,18 @@ fn left(visit: &Visit) -> Response<Body> {
 }
 
 /// Does what a button of the page asks, for a request that has passed the gate.
-pub async fn run(visit: &Visit, action: Action) -> Response<Body> {
+pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> Response<Body> {
     let app = &visit.app;
     let dispatcher = app.dispatcher();
     let done = match action {
-        Action::Retry(id) => return retry(visit, &id).await,
+        Action::Retry(id) => return retry(visit, &id, field(fields, "password")).await,
+        Action::Bulk(which) => return bulk(visit, which).await,
+        Action::Unarchive(id) => app
+            .store()
+            .unarchive(&id)
+            .await
+            .map(|()| Vec::new())
+            .map_err(crate::dispatch::DispatchError::from),
         Action::Archive(id) => {
             dispatcher
                 .delete_history(vec![id], Removal::Archive, Files::Keep)
@@ -160,8 +217,41 @@ pub async fn run(visit: &Visit, action: Action) -> Response<Body> {
     }
 }
 
+/// Every failed job, with what it left in the work folder, or every completed one, with its
+/// files kept: gone from history, as `history` `delete` with `failed` or `completed` makes it.
+async fn bulk(visit: &Visit, which: Which) -> Response<Body> {
+    let failed_ones = which == Which::Failed;
+    let bulk = HistoryBulk {
+        which,
+        search: None,
+        archive: false,
+        del_files: failed_ones,
+    };
+    match delete_history_bulk(visit.app.store(), visit.app.dispatcher(), &bulk).await {
+        Ok(taken) => {
+            let text = if failed_ones {
+                format!(
+                    "Deleted {taken} failed job{}.",
+                    if taken == 1 { "" } else { "s" }
+                )
+            } else {
+                format!(
+                    "Removed {taken} completed job{} from history.",
+                    if taken == 1 { "" } else { "s" }
+                )
+            };
+            if visit.htmx {
+                with_notice(reply::html(StatusCode::OK, String::new()), Kind::Ok, &text)
+            } else {
+                reply::redirect(&visit.at("/history"))
+            }
+        }
+        Err(error) => failed(&error),
+    }
+}
+
 /// Retry: the failed job becomes a new job, as `mode=retry` makes it.
-async fn retry(visit: &Visit, id: &NzoId) -> Response<Body> {
+async fn retry(visit: &Visit, id: &NzoId, password: &str) -> Response<Body> {
     let app = &visit.app;
     let retrier = Retrier::new(
         app.store(),
@@ -169,7 +259,20 @@ async fn retry(visit: &Visit, id: &NzoId) -> Response<Body> {
         app.adder().grabber(),
         app.dispatcher(),
     );
-    match retrier.retry(id, None).await {
+    let password = (!password.is_empty()).then_some(password);
+    let name = match visit.app.store().job(id).await {
+        Ok(Some(row)) => row.name,
+        _ => String::new(),
+    };
+    match retrier.retry(id, password).await {
+        Ok(_) if visit.htmx => reply::html(
+            StatusCode::OK,
+            render(&view::Retrying {
+                id,
+                base: &visit.base,
+                name: &name,
+            }),
+        ),
         Ok(_) => left(visit),
         Err(RetryError::NothingToRetry(_)) => reply::text(
             StatusCode::NOT_FOUND,
@@ -208,7 +311,7 @@ mod tests {
         );
         assert_eq!(
             parse(&format!("/history/{ID}/delete")),
-            Some(Action::Delete(id(), Files::Keep))
+            Some(Action::Delete(id(), Files::Leftovers))
         );
         assert_eq!(
             parse(&format!("/history/{ID}/delete/files")),

@@ -5,23 +5,21 @@ use super::assets::{Assets, File};
 use super::csrf;
 use crate::http::ctx::{Ctx, Entry};
 
-/// The six places the navigation goes, in the order it lists them.
+/// The five places the navigation goes, in the order it lists them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Nav {
     Queue,
     History,
     Search,
-    Indexers,
     Settings,
     System,
 }
 
 impl Nav {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 5] = [
         Self::Queue,
         Self::History,
         Self::Search,
-        Self::Indexers,
         Self::Settings,
         Self::System,
     ];
@@ -31,7 +29,6 @@ impl Nav {
             Self::Queue => "Queue",
             Self::History => "History",
             Self::Search => "Search",
-            Self::Indexers => "Indexers",
             Self::Settings => "Settings",
             Self::System => "System",
         }
@@ -44,7 +41,6 @@ impl Nav {
             Self::Queue => "/queue",
             Self::History => "/history",
             Self::Search => "/search",
-            Self::Indexers => "/indexers",
             Self::Settings => "/settings/servers",
             Self::System => "/system/status",
         }
@@ -54,9 +50,12 @@ impl Nav {
 /// One entry of the navigation as a template prints it.
 #[derive(Debug, Clone)]
 pub struct NavEntry {
+    pub nav: Nav,
     pub label: &'static str,
     pub href: String,
     pub current: bool,
+    /// How many things need attention, for the entry that says so (System). Zero shows nothing.
+    pub badge: usize,
 }
 
 /// What a template reads of the site around its page.
@@ -77,6 +76,17 @@ pub struct Chrome {
 }
 
 impl Chrome {
+    /// This page with `count` things that need attention on the rail's System entry.
+    #[must_use]
+    pub fn needing_attention(mut self, count: usize) -> Self {
+        for entry in &mut self.nav {
+            if entry.nav == Nav::System {
+                entry.badge = count;
+            }
+        }
+        self
+    }
+
     fn asset(ctx: &Ctx, file: File) -> String {
         format!("{}/static/{}", ctx.prefix(), Assets::all().name(file))
     }
@@ -96,11 +106,13 @@ impl Chrome {
         }
     }
 
-    /// The first-run page: a page with no visitor that loads htmx, so that **Test the news
-    /// server** answers in place and the form keeps what was typed.
+    /// The first-run page: a page with no visitor that loads htmx, so that **Test connection**
+    /// answers in place and the form keeps what was typed, and the page script, for the busy
+    /// button and the check of the two passwords.
     pub fn first_run(ctx: &Ctx) -> Self {
         let mut chrome = Self::bare(ctx);
         chrome.htmx = Self::asset(ctx, File::Htmx);
+        chrome.script = Self::asset(ctx, File::Script);
         chrome
     }
 
@@ -116,9 +128,11 @@ impl Chrome {
         chrome.nav = Nav::ALL
             .iter()
             .map(|nav| NavEntry {
+                nav: *nav,
                 label: nav.label(),
                 href: ctx.at(nav.path()),
                 current: Some(*nav) == current,
+                badge: 0,
             })
             .collect();
         chrome

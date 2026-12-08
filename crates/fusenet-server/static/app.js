@@ -1,21 +1,38 @@
 // fusenet's page script. It writes text with textContent and numbers into <progress>, and never
 // builds markup: markup comes from the server, escaped by askama, and htmx swaps it in. The one
 // thing it makes itself is a line of text for each file it sends (<li>, text only).
+//
+// The first part is the frame every page shares, and a page applies it with attributes:
+//
+//   hx-confirm="Delete Alpha?"      htmx asks in the page's own dialog before it sends
+//   data-confirm="Delete Alpha?"    a plain form or a row's button asks the same way (the label
+//                                   of the button is the dialog's yes, or data-confirm-yes)
+//   data-busy="Testing…"            the button says so, and is off, while its request runs
+//   HX-Trigger: {"notice": ...}     what the server answers with to have a notice shown
 (() => {
   'use strict';
 
   const body = document.body;
   const base = body.dataset.base || '';
+
+  // Notices. An error is red and stays until it is closed; an ok notice is teal and goes by itself.
   const notice = document.getElementById('notice');
+  const noticeText = document.getElementById('notice-text');
   let hideNotice = 0;
 
-  const say = (text) => {
+  const say = (text, kind = 'error') => {
     if (!notice) return;
-    notice.textContent = text;
+    noticeText.textContent = text;
+    notice.dataset.kind = kind;
+    notice.setAttribute('aria-live', kind === 'error' ? 'assertive' : 'polite');
     notice.hidden = false;
     clearTimeout(hideNotice);
-    hideNotice = setTimeout(() => { notice.hidden = true; }, 8000);
+    if (kind !== 'error') hideNotice = setTimeout(() => { notice.hidden = true; }, 5000);
   };
+  document.getElementById('notice-close')?.addEventListener('click', () => {
+    clearTimeout(hideNotice);
+    notice.hidden = true;
+  });
 
   // A request that fails says why, in the words the server gave.
   body.addEventListener('htmx:responseError', (event) => {
@@ -24,6 +41,12 @@
   });
   body.addEventListener('htmx:sendError', () => {
     say('The server did not answer. Check that fusenet is running.');
+    lostContact();
+  });
+  // An answer that went well and has words to say sends them in HX-Trigger.
+  body.addEventListener('notice', (event) => {
+    const { kind, text } = event.detail ?? {};
+    if (text) say(text, kind === 'ok' ? 'ok' : 'error');
   });
 
   // The link form is empty again, and its disclosure closed, once its link was taken.
@@ -31,38 +54,227 @@
     const { elt, successful } = event.detail;
     if (!successful || elt.id !== 'add-form') return;
     elt.reset();
+    for (const input of ['add-password', 'add-name']) {
+      const field = document.getElementById(input);
+      if (field) field.value = '';
+    }
     elt.closest('details')?.removeAttribute('open');
   });
 
-  // The buttons of a row post from here, and not from an hx-post each: a queue has hundreds of
-  // rows, and htmx sets up every attribute again each time a list is swapped in. The answer
-  // replaces the row (and is empty for a row that is gone).
-  const act = (url, confirmation, row) => {
-    if (confirmation && !window.confirm(confirmation)) return;
-    htmx.ajax('POST', url, { source: row, target: row, swap: 'outerHTML' });
+  // Asking before a button does what cannot be undone. One <dialog> serves every page: the
+  // question is its text, and its yes button wears the verb of the button that asked.
+  const dialog = document.getElementById('confirm');
+  const yes = document.getElementById('confirm-yes');
+  const verbOf = (trigger) => trigger?.dataset.confirmYes
+    || trigger?.textContent.trim().replace(/[….]+$/, '')
+    || 'Yes';
+  // The question on screen is the one that waits for an answer. A question that another replaces
+  // is answered no. The close event of an answered question can still be queued when the next one
+  // opens: the dialog is open again by then, and that event answers nothing.
+  let waiting = null;
+  const answer = (said) => {
+    const resolve = waiting;
+    waiting = null;
+    resolve?.(said);
+  };
+  dialog?.addEventListener('close', () => {
+    if (!dialog.open) answer(dialog.returnValue === 'yes');
+  });
+  const ask = (question, trigger) => new Promise((resolve) => {
+    if (!dialog?.showModal) {
+      resolve(false);
+      return;
+    }
+    if (dialog.open) dialog.close('no');
+    answer(dialog.returnValue === 'yes');
+    document.getElementById('confirm-text').textContent = question;
+    yes.textContent = verbOf(trigger);
+    dialog.returnValue = '';
+    waiting = resolve;
+    dialog.showModal();
+  });
+  dialog?.addEventListener('click', (event) => {
+    const button = event.target.closest('button[value]');
+    if (button) dialog.close(button.value);
+    else if (event.target === dialog) dialog.close('no');
+  });
+
+  // htmx asks (hx-confirm) before it sends: the request goes out when the answer is yes.
+  body.addEventListener('htmx:confirm', (event) => {
+    const { question, issueRequest, elt, triggeringEvent } = event.detail;
+    if (!question) return;
+    event.preventDefault();
+    const trigger = elt.tagName === 'FORM' ? (triggeringEvent?.submitter ?? elt) : elt;
+    ask(question, trigger).then((answer) => { if (answer) issueRequest(true); });
+  });
+
+  // A plain form asks (data-confirm on the form or on its button) before it posts, and posts for
+  // real once the answer is yes.
+  const confirmed = new WeakSet();
+  document.addEventListener('submit', (event) => {
+    const form = event.target;
+    if (event.defaultPrevented) return;
+    if (confirmed.delete(form)) return;
+    const submitter = event.submitter ?? form.querySelector('[type="submit"]');
+    const question = submitter?.dataset.confirm ?? form.dataset.confirm;
+    if (!question) return;
+    event.preventDefault();
+    ask(question, submitter ?? form).then((answer) => {
+      if (!answer) return;
+      confirmed.add(form);
+      form.requestSubmit(submitter?.form === form ? submitter : undefined);
+    });
+  });
+
+  // Busy buttons: a button with data-busy says so and is off while its request runs, whether htmx
+  // sends the request or the form posts for real. The page comes back from the cache (the back
+  // button) with them all idle again.
+  const busy = new Map();
+  const setBusy = (button) => {
+    if (!button?.dataset.busy || busy.has(button)) return;
+    busy.set(button, button.textContent);
+    button.textContent = button.dataset.busy;
+    button.disabled = true;
+    (button.closest('form') ?? button).setAttribute('aria-busy', 'true');
+  };
+  const clearBusy = (button) => {
+    if (!busy.has(button)) return;
+    button.textContent = busy.get(button);
+    button.disabled = false;
+    (button.closest('form') ?? button).removeAttribute('aria-busy');
+    busy.delete(button);
+  };
+  const buttonOf = (event) => {
+    const { elt, requestConfig } = event.detail;
+    return elt.tagName === 'FORM' ? requestConfig?.triggeringEvent?.submitter : elt;
+  };
+  body.addEventListener('htmx:beforeRequest', (event) => setBusy(buttonOf(event)));
+  body.addEventListener('htmx:afterRequest', (event) => clearBusy(buttonOf(event)));
+  document.addEventListener('submit', (event) => {
+    if (event.defaultPrevented) return;
+    const submitter = event.submitter ?? event.target.querySelector('[type="submit"][data-busy]');
+    // After the browser has read the form: a button that is off sends no value.
+    setTimeout(() => setBusy(submitter), 0);
+  });
+  window.addEventListener('pageshow', () => {
+    for (const button of [...busy.keys()]) clearBusy(button);
+  });
+
+  // The action of a row: its buttons post from here, and not from an hx-post each: a queue has
+  // hundreds of rows, and htmx sets up every attribute again each time a list is swapped in. The
+  // answer replaces the row (and is empty for a row that is gone).
+  // The question of a button names the job it is about: {name} is the row's name and {path}
+  // its folder.
+  const worded = (question, row) => question
+    .replaceAll('{name}', row.querySelector('[data-f="name"]')?.textContent ?? '')
+    .replaceAll('{path}', row.dataset.path ?? '');
+  const act = async (url, confirmation, row, trigger, values) => {
+    if (confirmation && !(await ask(worded(confirmation, row), trigger))) return;
+    const target = document.getElementById(row.id) || row;
+    htmx.ajax('POST', url, { source: target, target, swap: 'outerHTML', values });
   };
 
   // One menu serves every row: the More button of a row puts it beside itself, and its items
-  // post for that row.
+  // post for that row. A keyboard opens it on its first item, walks it with the arrows, Home and
+  // End, and leaves it with Escape or Tab, back on More.
   const menu = document.getElementById('row-menu');
   let menuRow = null;
-  const closeMenu = () => {
-    if (!menu) return;
+  // An item is any kind of menu item that shows: not one of a part hidden for this row, nor one
+  // inside a closed submenu.
+  const items = () => (menu ? [...menu.querySelectorAll('[role^="menuitem"]')].filter((item) => item.getClientRects().length > 0) : []);
+  const closeMenu = (refocus = false) => {
+    if (!menu || menu.hidden) return;
     menu.hidden = true;
-    if (menuRow) menuRow.querySelector('[data-menu]')?.setAttribute('aria-expanded', 'false');
+    const more = menuRow?.querySelector('[data-menu]');
+    more?.setAttribute('aria-expanded', 'false');
+    if (refocus) more?.focus();
     menuRow = null;
   };
   const openMenu = (button) => {
     menuRow = button.closest('li');
     button.setAttribute('aria-expanded', 'true');
     for (const part of menu.querySelectorAll('[data-move]')) part.hidden = button.dataset.move !== 'true';
+    for (const part of menu.querySelectorAll('[data-for]')) part.hidden = part.dataset.for !== button.dataset.kind;
+    for (const item of menu.querySelectorAll('[data-group]')) {
+      item.setAttribute('aria-checked', String(button.dataset[item.dataset.group] === item.dataset.value));
+    }
+    for (const submenu of menu.querySelectorAll('details.submenu')) submenu.open = false;
     menu.hidden = false;
     const at = button.getBoundingClientRect();
     const left = Math.max(8, Math.min(at.right - menu.offsetWidth, window.innerWidth - menu.offsetWidth - 8));
     const room = window.innerHeight - at.bottom;
     menu.style.left = `${left}px`;
     menu.style.top = `${room > menu.offsetHeight + 8 ? at.bottom + 4 : Math.max(8, at.top - menu.offsetHeight - 4)}px`;
+    items()[0]?.focus();
   };
+  menu?.addEventListener('keydown', (event) => {
+    const all = items();
+    const at = all.indexOf(document.activeElement);
+    const to = {
+      ArrowDown: all[(at + 1) % all.length],
+      ArrowUp: all[(at - 1 + all.length) % all.length],
+      Home: all[0],
+      End: all[all.length - 1],
+    }[event.key];
+    if (to) {
+      event.preventDefault();
+      to.focus();
+    } else if (event.key === 'Tab') {
+      closeMenu(true);
+    }
+  });
+
+  // The dialog that renames a job and sets its password: its form posts for the row it was opened
+  // from, and the answer replaces the row.
+  const editJob = document.getElementById('edit-job');
+  const openEdit = (row) => {
+    editJob.dataset.row = row.id;
+    document.getElementById('edit-name').value = row.querySelector('[data-f="name"]')?.textContent ?? '';
+    document.getElementById('edit-password').value = '';
+    editJob.showModal();
+    document.getElementById('edit-name').select();
+  };
+  editJob?.addEventListener('click', (event) => {
+    if (event.target.closest('button[value="no"]') || event.target === editJob) editJob.close();
+  });
+  document.getElementById('edit-form')?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const row = document.getElementById(editJob.dataset.row);
+    if (row) {
+      const values = { name: document.getElementById('edit-name').value, password: document.getElementById('edit-password').value };
+      act(`${base}/queue/${row.id.slice(4)}/rename`, null, row, null, values);
+    }
+    editJob.close();
+  });
+
+  // The same for a failed job of History that is retried with a password.
+  const retryJob = document.getElementById('retry-job');
+  const openRetry = (row) => {
+    retryJob.dataset.row = row.id;
+    document.getElementById('retry-password').value = '';
+    retryJob.showModal();
+  };
+  retryJob?.addEventListener('click', (event) => {
+    if (event.target.closest('button[value="no"]') || event.target === retryJob) retryJob.close();
+  });
+  document.getElementById('retry-form')?.addEventListener('submit', (event) => {
+    event.preventDefault();
+    const row = document.getElementById(retryJob.dataset.row);
+    if (row) {
+      act(`${base}/history/${row.id.slice(4)}/retry`, null, row, null, { password: document.getElementById('retry-password').value });
+    }
+    retryJob.close();
+  });
+
+  // The line a Retry leaves ("Retrying X. It is in the queue.") goes by itself after a while.
+  const retrying = document.getElementById('retrying');
+  if (retrying) {
+    new MutationObserver((records) => {
+      for (const record of records) {
+        for (const node of record.addedNodes) setTimeout(() => node.remove(), 10000);
+      }
+    }).observe(retrying, { childList: true });
+  }
 
   body.addEventListener('click', (event) => {
     const target = event.target;
@@ -73,98 +285,274 @@
       if (!wasOpen) openMenu(more);
       return;
     }
+    const opener = menu && target.closest('#row-menu button[data-open]');
+    if (opener && menuRow) {
+      const row = document.getElementById(menuRow.id) || menuRow;
+      closeMenu();
+      if (opener.dataset.open === 'retry-job') openRetry(row);
+      else openEdit(row);
+      return;
+    }
     const item = menu && target.closest('#row-menu button[data-act]');
     if (item && menuRow) {
       const row = document.getElementById(menuRow.id) || menuRow;
       closeMenu();
-      act(`${base}/${menu.dataset.area}/${row.id.slice(4)}/${item.dataset.act}`, item.dataset.confirm, row);
+      const values = 'send' in item.dataset ? { value: item.dataset.value } : undefined;
+      act(`${base}/${menu.dataset.area}/${row.id.slice(4)}/${item.dataset.act}`, item.dataset.confirm, row, item, values);
       return;
     }
     const button = target.closest('button[data-post]');
     if (button) {
-      act(button.dataset.post, button.dataset.confirm, button.closest('li'));
+      act(button.dataset.post, button.dataset.confirm, button.closest('li'), button);
       return;
     }
-    if (menu && !menu.hidden) closeMenu();
-  });
-  document.addEventListener('keydown', (event) => {
-    if (event.key === 'Escape') closeMenu();
+    if (menu && !menu.hidden && !target.closest('#row-menu summary')) closeMenu();
   });
 
-  // The menu of the pause button closes when you press anywhere else.
+  // The menus of a page that open with a click (Pause for, Add by link, Account) close when you
+  // press anywhere else, and with Escape, which puts the focus back on what opened them.
+  const openDetails = () => document.querySelectorAll('details.menu[open], details.account[open]');
+  document.addEventListener('keydown', (event) => {
+    if (event.key !== 'Escape') return;
+    if (menu && !menu.hidden) {
+      closeMenu(true);
+      return;
+    }
+    for (const details of openDetails()) {
+      details.open = false;
+      details.querySelector('summary')?.focus();
+    }
+  });
   document.addEventListener('click', (event) => {
-    for (const details of document.querySelectorAll('details.menu[open]')) {
+    for (const details of openDetails()) {
       if (!details.contains(event.target)) details.open = false;
     }
   });
 
+  // A settings form that was typed in and is left with the link of another page asks first.
+  // A form that is sent is not left behind: it is posted. A file chosen is not typed: Import
+  // reads it as soon as it is sent, and choosing it again costs nothing.
+  let sending = false;
+  const edited = (form) => [...form.elements].some((field) => {
+    if (field.type === 'file') return false;
+    if (field.type === 'checkbox' || field.type === 'radio') return field.checked !== field.defaultChecked;
+    if (field.tagName === 'SELECT') return [...field.options].some((option) => option.selected !== option.defaultSelected);
+    return field.defaultValue !== undefined && field.value !== field.defaultValue;
+  });
+  // The attribute, as a field named action (the first-run page's buttons) hides the property.
+  const guarded = () => [...document.querySelectorAll('main form[method="post"]')]
+    .filter((form) => new URL(form.getAttribute('action') ?? '', location.href).pathname.startsWith(`${base}/settings/`));
+  document.addEventListener('submit', () => { sending = true; });
+  body.addEventListener('htmx:beforeRequest', (event) => {
+    if (event.detail.elt.closest('form')) sending = true;
+  });
+  body.addEventListener('htmx:afterRequest', (event) => {
+    if (!event.detail.xhr?.getResponseHeader('HX-Redirect')) sending = false;
+  });
+  window.addEventListener('pageshow', () => { sending = false; });
+  window.addEventListener('beforeunload', (event) => {
+    if (sending || !guarded().some(edited)) return;
+    event.preventDefault();
+    event.returnValue = '';
+  });
+
+  // The server does not answer: the live numbers say so instead of standing still as if they
+  // were true, and a banner tells the visitor, until the server is heard again.
+  const offline = document.getElementById('offline');
+  const live = '#queue-readouts [data-f], #queue [data-f="pct"], #queue [data-f="done"], #queue [data-f="speed"], #queue [data-f="eta"]';
+  let leaving = false;
+  let probe = 0;
+  window.addEventListener('pagehide', () => { leaving = true; });
+  window.addEventListener('pageshow', () => { leaving = false; });
+  const heardAgain = () => {
+    if (!offline || offline.hidden) return;
+    offline.hidden = true;
+    clearInterval(probe);
+    for (const readout of document.querySelectorAll('.stale')) {
+      readout.textContent = readout.dataset.live;
+      delete readout.dataset.live;
+      readout.classList.remove('stale');
+    }
+    say('Back online.', 'ok');
+  };
+  const lostContact = () => {
+    if (!offline || !offline.hidden || leaving) return;
+    offline.hidden = false;
+    for (const readout of document.querySelectorAll(live)) {
+      readout.dataset.live = readout.textContent;
+      readout.textContent = '–';
+      readout.classList.add('stale');
+    }
+    // A page with no stream has nothing else to tell it the server is back.
+    probe = setInterval(async () => {
+      try {
+        await fetch(`${base}/ping`, { cache: 'no-store' });
+        heardAgain();
+      } catch {
+        // Still gone.
+      }
+    }, 4000);
+  };
+  body.addEventListener('htmx:sseOpen', heardAgain);
+  body.addEventListener('htmx:afterRequest', (event) => {
+    if (event.detail.xhr?.status > 0) heardAgain();
+  });
+
   // Add NZB: the files of the picker, and the files dropped anywhere on the page, go to the server
   // one request each, in order. The body of a request is the file, and the server answers one
-  // sentence, which is shown beside the file's name as text. The job's row arrives by the stream.
+  // sentence. A batch ends in one notice that says how many were added; the sentences of the files
+  // that were refused wait behind "Show N problems", as text. The jobs' rows arrive by the stream,
+  // and are lit for a moment so that they can be found at the end of a long list.
+  // Every page takes a drop; only the Queue has the picker, the options and the list of problems.
   const upload = document.getElementById('upload');
-  if (upload) {
+  const hint = document.getElementById('drop-hint');
+  if (hint) {
     const picker = document.getElementById('add-file');
+    const problems = document.getElementById('upload-problems');
     const results = document.getElementById('upload-answers');
-    const hint = document.getElementById('drop-hint');
     const category = document.getElementById('add-cat');
+    const pick = document.getElementById('add-pick');
+    const endpoint = upload?.dataset.action ?? `${base}/queue/upload`;
+    const token = upload?.dataset.csrf ?? JSON.parse(body.getAttribute('hx-headers') ?? '{}')['X-CSRF-Token'];
+    const noticeLink = document.getElementById('notice');
+    let linkedFor = null;
+    new MutationObserver(() => {
+      if (linkedFor !== null && noticeText.textContent !== linkedFor) {
+        noticeLink.querySelector('#notice-link')?.remove();
+        linkedFor = null;
+      }
+    }).observe(noticeText, { childList: true, characterData: true, subtree: true });
+    // On a page that is not the Queue, the notice says where the jobs went.
+    const linkToQueue = () => {
+      if (upload) return;
+      const link = document.createElement('a');
+      link.id = 'notice-link';
+      link.href = `${base}/queue`;
+      link.textContent = 'View in queue';
+      noticeText.after(link);
+      linkedFor = noticeText.textContent;
+    };
     const size = (bytes) => (bytes >= 1048576 ? `${Math.round(bytes / 1048576)} MiB` : `${Math.round(bytes / 1024)} KiB`);
 
-    const line = (file) => {
-      const item = document.createElement('li');
-      item.className = 'upload-answer';
-      item.setAttribute('aria-busy', 'true');
-      item.textContent = `${file.name}: Waiting`;
-      results.append(item);
-      return item;
-    };
-    const finish = (item, file, ok, text) => {
-      item.textContent = `${file.name}: ${text}`;
-      item.className = ok ? 'upload-answer upload-answer--ok' : 'upload-answer upload-answer--bad';
-      item.removeAttribute('aria-busy');
-    };
+    // The rows that arrive while a batch is added, and for a while after it, are the batch's.
+    let watching = 0;
+    const list = document.getElementById('queue');
+    if (list) {
+      new MutationObserver((records) => {
+        if (Date.now() > watching) return;
+        for (const record of records) {
+          for (const node of record.addedNodes) {
+            if (node.nodeType !== 1 || !node.matches('li.job')) continue;
+            node.classList.add('job--new');
+            setTimeout(() => node.classList.remove('job--new'), 2000);
+          }
+        }
+      }).observe(list, { childList: true });
+    }
 
-    const send = async (file, item) => {
-      const limit = Number(upload.dataset.max);
-      if (file.size > limit) {
-        finish(item, file, false, `That file is larger than ${size(limit)}.`);
-        return;
-      }
-      item.textContent = `${file.name}: Adding`;
+    const send = async (file, options) => {
+      const limit = Number(upload?.dataset.max ?? Infinity);
+      if (file.size > limit) return { ok: false, status: 413, text: `${file.name} is larger than ${size(limit)}.` };
       try {
-        const query = new URLSearchParams({ name: file.name });
-        if (category?.value) query.set('cat', category.value);
-        const answer = await fetch(`${upload.dataset.action}?${query}`, {
+        const query = new URLSearchParams({ name: file.name, ...options });
+        const answer = await fetch(`${endpoint}?${query}`, {
           method: 'POST',
           body: file,
           credentials: 'same-origin',
           redirect: 'manual',
-          headers: { 'X-CSRF-Token': upload.dataset.csrf, 'Content-Type': 'application/octet-stream' },
+          headers: { 'X-CSRF-Token': token, 'Content-Type': 'application/octet-stream' },
         });
         if (answer.type === 'opaqueredirect' || answer.status === 401) {
           location.assign(`${base}/login`);
-          return;
+          return { ok: true, status: 401, text: '' };
         }
         const text = (await answer.text()).trim().slice(0, 300);
-        finish(item, file, answer.ok, text || `The server answered ${answer.status}.`);
+        return { ok: answer.ok, status: answer.status, text: text || `The server answered ${answer.status}.` };
       } catch {
-        finish(item, file, false, 'The server did not answer. Check that fusenet is running.');
+        return { ok: false, status: 0, text: 'The server did not answer. Check that fusenet is running.' };
       }
     };
 
-    // Batches wait for each other, so that a second drop does not clear lines still at work.
+    // What the options beside the buttons ask of every file of the batch. The name is for one file.
+    const optionsFor = (count) => {
+      const options = {};
+      const value = (id) => document.getElementById(id)?.value.trim() ?? '';
+      if (category?.value) options.cat = category.value;
+      if (value('add-priority')) options.priority = value('add-priority');
+      if (value('add-password')) options.password = value('add-password');
+      if (count === 1 && value('add-name')) options.nzbname = value('add-name');
+      return options;
+    };
+
+    const summary = (added, failures, options) => {
+      if (added === 0 && failures.length === 1) return failures[0].text;
+      const parts = [];
+      if (added > 0) {
+        const where = options.cat ? ` to ${options.cat}` : '';
+        parts.push(failures.length ? `${added} added` : `${added} ${added === 1 ? 'NZB' : 'NZBs'} added${where}`);
+      }
+      if (failures.length) {
+        const notNzb = failures.every((failure) => failure.status === 422);
+        const one = failures.length === 1;
+        parts.push(notNzb
+          ? `${failures.length} ${one ? 'is not an NZB file' : 'are not NZB files'}`
+          : `${failures.length} ${one ? 'was' : 'were'} not added`);
+      }
+      return parts.join(', ');
+    };
+
+    // Batches wait for each other, so that a second drop does not mix with one still at work.
     let batch = Promise.resolve();
     const addFiles = (files) => {
       const chosen = Array.from(files);
       if (!chosen.length) return;
       batch = batch.then(async () => {
-        results.replaceChildren();
-        const items = chosen.map(line);
-        for (const [at, file] of chosen.entries()) await send(file, items[at]);
+        if (problems) problems.hidden = true;
+        results?.replaceChildren();
+        const options = optionsFor(chosen.length);
+        const label = pick?.textContent;
+        if (pick) pick.disabled = true;
+        watching = Infinity;
+        let added = 0;
+        const failures = [];
+        for (const [at, file] of chosen.entries()) {
+          if (pick && chosen.length > 1) pick.textContent = `Adding ${at + 1} of ${chosen.length}…`;
+          const outcome = await send(file, options);
+          if (outcome.ok) added += 1;
+          else failures.push(outcome);
+        }
+        if (pick) {
+          pick.textContent = label;
+          pick.disabled = false;
+        }
+        watching = Date.now() + 20000;
+        for (const input of ['add-password', 'add-name']) {
+          const field = document.getElementById(input);
+          if (field) field.value = '';
+        }
+        if (problems && (failures.length > 1 || (added > 0 && failures.length))) {
+          for (const failure of failures) {
+            const item = document.createElement('li');
+            item.className = 'upload-answer';
+            item.textContent = failure.text;
+            results.append(item);
+          }
+          problems.querySelector('summary').textContent = `Show ${failures.length} problem${failures.length === 1 ? '' : 's'}`;
+          problems.open = false;
+          problems.hidden = false;
+        }
+        say(summary(added, failures, options), failures.length ? 'error' : 'ok');
+        if (added > 0) linkToQueue();
       });
     };
 
-    document.getElementById('add-pick').addEventListener('click', () => picker.click());
-    picker.addEventListener('change', () => {
+    problems?.querySelector('.upload-problems-close').addEventListener('click', () => {
+      problems.hidden = true;
+      results.replaceChildren();
+    });
+
+    pick?.addEventListener('click', () => picker.click());
+    picker?.addEventListener('change', () => {
       const chosen = Array.from(picker.files);
       picker.value = '';
       addFiles(chosen);
@@ -202,24 +590,223 @@
     });
   }
 
+  // The Queue's toolbar and selection. The count, the search box and the category filter work on
+  // the rows the page has, and the rows that arrive by the stream are filtered the same way. The
+  // selection is a set of job ids, not the boxes: a row that is swapped for a new one is ticked
+  // again, and the bar over the list acts on the set.
+  const queueList = document.getElementById('queue');
+  const bar = document.getElementById('bulk');
+  if (queueList && bar) {
+    const picked = new Set();
+    const search = document.getElementById('queue-search');
+    const filter = document.getElementById('queue-cat');
+    const count = document.getElementById('queue-count');
+    const all = document.getElementById('pick-all');
+    const idOf = (row) => row.id.slice(4);
+    const refresh = () => {
+      const needle = search.value.trim().toLowerCase();
+      const rows = Array.from(queueList.children);
+      let shown = 0;
+      let ticked = 0;
+      for (const row of rows) {
+        const name = row.querySelector('[data-f="name"]')?.textContent.toLowerCase() ?? '';
+        const show = (!needle || name.includes(needle)) && (!filter.value || row.dataset.cat === filter.value);
+        row.hidden = !show;
+        const box = row.querySelector('.pick');
+        if (box) box.checked = picked.has(idOf(row));
+        if (show) {
+          shown += 1;
+          if (picked.has(idOf(row))) ticked += 1;
+        }
+      }
+      for (const id of [...picked]) if (!document.getElementById(`job-${id}`)) picked.delete(id);
+      const left = document.querySelector('#queue-readouts [data-f="size_left"]')?.textContent ?? '';
+      count.textContent = shown === rows.length
+        ? `${rows.length} ${rows.length === 1 ? 'job' : 'jobs'}, ${left}`
+        : `${shown} of ${rows.length} jobs`;
+      bar.hidden = picked.size === 0;
+      document.getElementById('bulk-count').textContent = `${picked.size} selected`;
+      all.checked = shown > 0 && ticked === shown;
+      all.indeterminate = ticked > 0 && ticked < shown;
+    };
+    let scheduled = false;
+    const later = () => {
+      if (scheduled) return;
+      scheduled = true;
+      queueMicrotask(() => { scheduled = false; refresh(); });
+    };
+    new MutationObserver(later).observe(queueList, { childList: true });
+    search.addEventListener('input', later);
+    filter.addEventListener('change', later);
+    queueList.addEventListener('change', (event) => {
+      if (!event.target.matches('.pick')) return;
+      const id = idOf(event.target.closest('li'));
+      if (event.target.checked) picked.add(id);
+      else picked.delete(id);
+      later();
+    });
+    all.addEventListener('change', () => {
+      for (const row of queueList.children) {
+        if (row.hidden) continue;
+        if (all.checked) picked.add(idOf(row));
+        else picked.delete(idOf(row));
+      }
+      later();
+    });
+    bar.addEventListener('click', async (event) => {
+      const button = event.target.closest('[data-bulk]');
+      if (!button) return;
+      const what = button.dataset.bulk;
+      const n = picked.size;
+      if (what === 'delete') {
+        const question = n === 1
+          ? 'Delete 1 job? What it downloaded so far is deleted too.'
+          : `Delete ${n} jobs? What they downloaded so far is deleted too.`;
+        if (!(await ask(question, button))) return;
+      }
+      button.closest('details')?.removeAttribute('open');
+      const values = { ids: [...picked].join(',') };
+      if ('value' in button.dataset) values.value = button.dataset.value;
+      htmx.ajax('POST', `${base}/queue/bulk/${what}`, { source: bar, target: queueList, swap: 'none', values });
+    });
+    refresh();
+  }
+
+  // The filters of History put only what is set in the address.
+  body.addEventListener('htmx:configRequest', (event) => {
+    if (event.detail.elt?.id !== 'history-filter') return;
+    for (const key of Object.keys(event.detail.parameters)) {
+      if (event.detail.parameters[key] === '') delete event.detail.parameters[key];
+    }
+  });
+
+  // The Copy button of a History row's folder.
+  body.addEventListener('click', async (event) => {
+    const button = event.target.closest('button[data-copy-path]');
+    if (!button) return;
+    try {
+      await navigator.clipboard.writeText(button.dataset.copyPath);
+      say('Folder copied.', 'ok');
+    } catch {
+      say('This browser did not allow the copy.');
+    }
+  });
+
   // A time is written in UTC by the server, and in the visitor's own time here, for each <time>
-  // the page has and each one that is swapped in.
+  // the page has and each one that is swapped in. A time under a day old is said as how long ago
+  // it was, and the full time is its title.
+  const ago = (seconds) => {
+    if (seconds < 60) return 'just now';
+    if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
+    return `${Math.floor(seconds / 3600)} h ago`;
+  };
   const localize = (root) => {
+    const now = Date.now();
     for (const time of root.querySelectorAll?.('time[data-ts]') ?? []) {
       const at = new Date(Number(time.dataset.ts) * 1000);
-      const text = at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+      const age = (now - at.getTime()) / 1000;
+      const text = age >= 0 && age < 86400
+        ? ago(age)
+        : at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
       if (time.textContent !== text) time.textContent = text;
-      time.title = at.toISOString();
+      time.title = at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
     }
   };
   localize(document);
   body.addEventListener('htmx:load', (event) => localize(event.target));
+  setInterval(() => localize(document), 30000);
 
   // An indexer was added: the list is made again with the forms shut, and the focus goes back to
   // the button that opened them, where the notice says what was added.
   body.addEventListener('htmx:load', (event) => {
-    if (event.target.id === 'indexers-panel') document.querySelector('#indexer-new > summary')?.focus();
+    if (event.target.id !== 'indexers-panel') return;
+    document.querySelector('#indexer-new > summary')?.focus();
+    document.querySelector('#indexers [data-fresh]')?.scrollIntoView({ block: 'nearest' });
   });
+
+  // A form of the Indexers page that is refused answers with the form itself and a 422, with the
+  // sentence on its field: that answer is swapped in, and is no error for the notice.
+  body.addEventListener('htmx:beforeSwap', (event) => {
+    const { xhr } = event.detail;
+    if (xhr.status === 422 && xhr.getResponseHeader('X-Fragment') === '1') {
+      event.detail.shouldSwap = true;
+      event.detail.isError = false;
+    }
+  });
+
+  // Cancel closes the edit form again.
+  body.addEventListener('click', (event) => {
+    const cancel = event.target.closest('button[data-act="cancel"]');
+    if (cancel) document.querySelector(`button[data-act="edit"][aria-controls="${cancel.getAttribute('aria-controls')}"]`)?.click();
+  });
+
+  // The Edit button of an indexer's row opens its form below the row and reads Close while it is
+  // open.
+  body.addEventListener('click', (event) => {
+    const edit = event.target.closest('button[data-act="edit"]');
+    if (!edit) return;
+    const form = document.getElementById(edit.getAttribute('aria-controls'));
+    const opening = form.hidden;
+    form.hidden = !opening;
+    edit.setAttribute('aria-expanded', String(opening));
+    edit.textContent = opening ? 'Close' : 'Edit';
+    edit.setAttribute('aria-label', `${edit.textContent} ${edit.dataset.name}`);
+    if (opening) form.querySelector('input')?.focus();
+  });
+
+  // The list of indexers asks for itself every 30 seconds, so that a hold counts down and ends,
+  // unless a form is open or a request is at work.
+  if (document.getElementById('indexers')) {
+    setInterval(() => {
+      const busy = document.querySelector('#indexers-panel .htmx-request, #indexer-new[open], .indexer-edit-box:not([hidden])');
+      if (document.hidden || busy || !document.getElementById('indexers')) return;
+      htmx.ajax('GET', location.pathname, { target: '#indexers', select: '#indexers', swap: 'outerHTML' });
+    }, 30000);
+  }
+
+  // The Search form. On a phone the filters are behind a disclosure; on a desktop they are all
+  // there. A Season and Episode that the category hides are not sent, and a search that waits for
+  // its indexers says so.
+  const searchForm = document.getElementById('search-form');
+  if (searchForm) {
+    const indexer = document.getElementById('search-indexer');
+    const status = document.getElementById('search-status');
+    const filters = searchForm.querySelector('details.search-filters');
+    const phone = matchMedia('(max-width: 47.5rem)');
+    const fit = () => { filters.open = !phone.matches; };
+    phone.addEventListener('change', fit);
+    fit();
+    searchForm.addEventListener('submit', () => {
+      for (const field of searchForm.querySelectorAll('.tv-only input')) {
+        if (!field.checkVisibility()) field.disabled = true;
+      }
+      const one = indexer.value ? indexer.selectedOptions[0].textContent.replace(/ \([^)]*\)$/, '') : '';
+      const count = Number(searchForm.dataset.indexers);
+      status.textContent = `Searching ${one || `${count} ${count === 1 ? 'indexer' : 'indexers'}`}…`;
+      status.hidden = false;
+      document.getElementById('search-results')?.setAttribute('aria-busy', 'true');
+    });
+    window.addEventListener('pageshow', () => {
+      for (const field of searchForm.querySelectorAll('.tv-only input')) field.disabled = false;
+    });
+  }
+
+  // Filter these results: the rows whose titles do not have every word typed are put away.
+  const filterBox = document.getElementById('results-filter');
+  if (filterBox) {
+    const counted = document.getElementById('results-filter-count');
+    filterBox.addEventListener('input', () => {
+      const words = filterBox.value.toLowerCase().split(/\s+/).filter(Boolean);
+      const rows = document.querySelectorAll('#results tr.release');
+      let shown = 0;
+      for (const row of rows) {
+        const title = row.querySelector('.result-title')?.textContent.toLowerCase() ?? '';
+        row.hidden = !words.every((word) => title.includes(word));
+        if (!row.hidden) shown += 1;
+      }
+      counted.textContent = words.length ? `${shown} of ${rows.length} shown` : '';
+    });
+  }
 
   // The numbers of the live stream: a message a second at most, naming only what moved.
   const write = (root, field, text) => {
@@ -228,15 +815,31 @@
   };
 
   const readouts = document.getElementById('queue-readouts');
+
+  // The tab says how the queue is doing: the speed and the time left while it downloads, and that
+  // it is paused.
+  const idleTitle = document.title;
+  const retitle = () => {
+    if (!readouts) return;
+    const text = (field) => readouts.querySelector(`[data-f="${field}"]`)?.textContent ?? '';
+    if (document.querySelector('#queue-controls .state--paused')) document.title = 'Paused - fusenet';
+    else if (text('left') !== '-' && text('left') !== '–' && text('left') !== '') document.title = `${text('speed')} - ${text('left')} - fusenet`;
+    else document.title = idleTitle;
+  };
+  body.addEventListener('htmx:oobAfterSwap', retitle);
+  body.addEventListener('htmx:afterSwap', retitle);
+
   const apply = (numbers) => {
     if (readouts) {
-      for (const field of ['speed', 'left', 'size_left', 'free']) write(readouts, field, numbers[field]);
+      for (const field of ['speed', 'left', 'size_left', 'free', 'limit']) write(readouts, field, numbers[field]);
+      retitle();
     }
     for (const [id, permille, percent, done, speed, eta] of numbers.rows) {
       const row = document.getElementById(`job-${id}`);
       if (!row) continue;
       const bar = row.querySelector('[data-f="bar"]');
-      if (bar) bar.value = permille;
+      if (bar && permille === null) bar.removeAttribute('value');
+      else if (bar) bar.value = permille;
       write(row, 'pct', percent);
       write(row, 'done', done);
       write(row, 'speed', speed);
@@ -302,10 +905,166 @@
     try {
       const answer = await fetch(`${base}/native/v1/status`, { credentials: 'same-origin', cache: 'no-store' });
       if (answer.status === 401) location.assign(`${base}/login`);
+      else heardAgain();
     } catch {
-      // The server is not there; htmx tries again, backing off.
+      lostContact();
     } finally {
       setTimeout(() => { asking = false; }, 5000);
     }
+  });
+
+  // How long fusenet has been running: the page says it when it is made, and this keeps it true.
+  const since = document.querySelector('[data-since]');
+  if (since) {
+    const start = Number(since.dataset.since);
+    const tick = () => {
+      const left = Math.max(0, Math.floor(Date.now() / 1000 - start));
+      const two = (n) => String(n).padStart(2, '0');
+      const days = Math.floor(left / 86400);
+      const hours = Math.floor(left / 3600) % 24;
+      const clock = `${two(Math.floor(left / 60) % 60)}:${two(left % 60)}`;
+      since.textContent = days > 0 ? `${days}d ${two(hours)}:${clock}` : `${hours}:${clock}`;
+    };
+    tick();
+    setInterval(tick, 1000);
+  }
+
+  // After Restart now: wait for fusenet to go down and come back, then go to the page it named.
+  // When nothing starts it again, say so, because a fusenet that was started by hand stays down.
+  const restarting = document.getElementById('restarting');
+  if (restarting) {
+    const text = document.getElementById('restarting-text');
+    const began = Date.now();
+    let wentDown = false;
+    const alive = async () => {
+      try {
+        const answer = await fetch(`${base}/ping`, { cache: 'no-store' });
+        return answer.ok;
+      } catch {
+        return false;
+      }
+    };
+    const look = async () => {
+      if (await alive()) {
+        if (wentDown) {
+          location.assign(restarting.dataset.next);
+          return;
+        }
+      } else {
+        wentDown = true;
+      }
+      if (Date.now() - began > 90000) {
+        text.textContent = wentDown
+          ? 'fusenet stopped and has not come back. If you started it by hand, start it again, then open this page.'
+          : 'fusenet did not stop. Reload this page to see where it stands.';
+        return;
+      }
+      setTimeout(look, 1000);
+    };
+    setTimeout(look, 500);
+  }
+
+  // The first-run page: the two passwords are checked against each other before anything is
+  // posted, so a typo costs no round trip.
+  const confirmField = document.getElementById('password-again');
+  const firstPassword = document.getElementById('password');
+  if (confirmField && firstPassword) {
+    const same = () => confirmField.setCustomValidity(
+      confirmField.value === firstPassword.value ? '' : 'The two passwords are not the same.',
+    );
+    confirmField.addEventListener('input', same);
+    firstPassword.addEventListener('input', same);
+  }
+})();
+
+// Settings. A choice that has a number beside it turns the number off when its choice has none
+// (data-enables names the number, data-off the choice without one), and a Copy button puts the
+// text of the key beside it on the clipboard.
+(() => {
+  'use strict';
+
+  document.addEventListener('change', (event) => {
+    const choice = event.target;
+    if (!choice.matches?.('select[data-enables]')) return;
+    const number = document.getElementById(choice.dataset.enables);
+    if (number) number.disabled = choice.value === choice.dataset.off;
+  });
+
+  // The clipboard API needs a secure page, and fusenet is often opened as http://192.168.x.x:
+  // there the text is selected and copied the old way.
+  const copy = async (source) => {
+    const text = source.textContent.trim();
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(source);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return document.execCommand('copy');
+    }
+  };
+  const resting = new WeakMap();
+  document.addEventListener('click', async (event) => {
+    const button = event.target.closest?.('button[data-copy]');
+    const source = button?.closest('dd')?.querySelector('.key-value');
+    if (!source) return;
+    if (!resting.has(button)) resting.set(button, button.textContent);
+    button.textContent = await copy(source) ? 'Copied' : 'Select it and press Ctrl+C';
+    setTimeout(() => { button.textContent = resting.get(button); }, 2500);
+  });
+
+  // After a button of Settings: the note is on the page, so the address no longer needs to say
+  // what was done (a reload would say it again), and a refused form that was posted to
+  // `/settings/servers/0/save` goes back to the page's own address (a reload would post again).
+  const here = document.querySelector('.tabs a[aria-current]')?.getAttribute('href');
+  if (here) {
+    const address = new URL(location.href);
+    const own = new URL(here, location.href).pathname;
+    if (address.pathname.startsWith(`${own}/`)) {
+      history.replaceState(null, '', own);
+    } else if (document.querySelector('[data-done]')) {
+      for (const key of ['saved', 'done', 'name']) address.searchParams.delete(key);
+      history.replaceState(null, '', `${address.pathname}${address.search}${address.hash}`);
+    }
+  }
+})();
+
+// System, Log: the page holds the newest lines, and the two controls hide the ones that do not
+// match. The server sends every line with its level, and this only sets `hidden` on each <li>.
+(() => {
+  'use strict';
+
+  const tools = document.getElementById('log-tools');
+  if (!tools) return;
+  const level = document.getElementById('log-level');
+  const find = document.getElementById('log-find');
+
+  const apply = () => {
+    const count = document.getElementById('log-count');
+    const text = find.value.trim().toLowerCase();
+    const lines = document.querySelectorAll('#log-lines li');
+    let shown = 0;
+    for (const line of lines) {
+      const at = line.dataset.level;
+      const wanted = level.value === '' || at === 'error' || (level.value === 'warn' && at === 'warn');
+      line.hidden = !(wanted && (text === '' || line.textContent.toLowerCase().includes(text)));
+      if (!line.hidden) shown += 1;
+    }
+    if (!count) return;
+    count.dataset.all ??= count.textContent;
+    count.textContent = level.value === '' && text === ''
+      ? count.dataset.all
+      : `${shown} of ${lines.length} lines match.`;
+  };
+
+  tools.hidden = false;
+  level.addEventListener('change', apply);
+  find.addEventListener('input', apply);
+  // Refresh swaps the lines in, and the filters are still the visitor's.
+  document.body.addEventListener('htmx:load', (event) => {
+    if (event.target.id === 'log-body') apply();
   });
 })();

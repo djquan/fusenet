@@ -130,13 +130,18 @@ async fn a_percent_and_an_absolute_limit_set_mid_job_hold_the_measured_rate_with
     let full = stack.call("mode=fullstatus&skip_dashboard=1").await;
     assert_eq!(full.get("status").get("speedlimit").str(), "50");
     assert_eq!(full.get("status").get("speedlimit_abs").str(), "500000");
-    assert_eq!(rate_limit_in(&stack).as_deref(), Some("500000"));
+    assert_eq!(rate_limit_in(&stack).as_deref(), Some("500KB/s"));
 
     // Up, to an absolute rate that is not a percent of anything: 1M is 1 MiB.
     let answer = stack.call("mode=config&name=speedlimit&value=1M").await;
     assert!(status(&answer), "{answer:?}");
     follows(&stack, "1M", 1_048_576.0).await;
     assert_eq!(header(&stack, "speedlimit_abs").await, "1048576");
+    assert_eq!(
+        rate_limit_in(&stack).as_deref(),
+        Some("1MiB/s"),
+        "the file says what was meant, in the units the settings page reads back"
+    );
 
     // Down, by a percent with its sign.
     let answer = stack.call("mode=config&name=speedlimit&value=25%25").await;
@@ -188,7 +193,7 @@ async fn a_limit_is_kept_in_the_file_and_holds_after_a_restart() {
     let mut stack = start("speedlimit-restart", "bandwidth_max = \"4MB/s\"\n").await;
     let answer = stack.call("mode=config&name=speedlimit&value=10").await;
     assert!(status(&answer), "{answer:?}");
-    assert_eq!(rate_limit_in(&stack).as_deref(), Some("400000"));
+    assert_eq!(rate_limit_in(&stack).as_deref(), Some("400KB/s"));
     stack.serve.stop().await;
     stack.serve.restart().await;
     assert_eq!(header(&stack, "speedlimit").await, "10");
@@ -215,7 +220,7 @@ async fn a_percent_with_no_bandwidth_max_changes_nothing_and_says_why_in_a_warni
     // An absolute rate needs no maximum.
     let answer = stack.call("mode=config&name=speedlimit&value=500K").await;
     assert!(status(&answer), "{answer:?}");
-    assert_eq!(rate_limit_in(&stack).as_deref(), Some("512000"));
+    assert_eq!(rate_limit_in(&stack).as_deref(), Some("500KiB/s"));
     assert_eq!(header(&stack, "speedlimit_abs").await, "512000");
 }
 

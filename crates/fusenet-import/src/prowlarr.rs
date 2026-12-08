@@ -12,7 +12,7 @@ use rusqlite::config::DbConfig;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value as Json;
 
-use crate::backup::{self, Backup};
+use crate::backup::{self, Backup, Limits};
 use crate::error::ImportError;
 use crate::model::{AppIntent, Found, IndexerIntent, Intent, Kind, UNUSABLE_KEY, is_usable_key};
 
@@ -26,6 +26,16 @@ const MAX_SETTINGS: usize = 1024 * 1024;
 /// Reads the backup at `path`, a zip or a folder.
 pub fn read(path: &Path) -> Result<Vec<Found>, ImportError> {
     let backup = backup::open(path)?;
+    read_backup(&backup)
+}
+
+/// Reads the backup at `path`, with the private copy of its database made in `temp`.
+pub fn read_in(path: &Path, temp: &Path) -> Result<Vec<Found>, ImportError> {
+    let limits = Limits {
+        temp: temp.to_path_buf(),
+        ..Limits::default()
+    };
+    let backup = backup::open_with(path, &limits)?;
     read_backup(&backup)
 }
 

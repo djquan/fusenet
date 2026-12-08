@@ -1,0 +1,5 @@
+{%- match probe %}{% when Probe::Ok with { ms } -%}
+<p class="alert alert--ok" role="status">Connected and logged in ({{ ms }} ms).</p>
+{%- when Probe::Failed with (problem) -%}
+<p class="alert" role="alert">{{ problem.text }}{% if !problem.next.is_empty() %} {{ problem.next }}{% endif %}{% if !problem.detail.is_empty() %}<br><small class="muted">{{ problem.detail }}</small>{% endif %}</p>
+{%- endmatch %}

@@ -562,6 +562,47 @@ pub async fn stage_body(
     .await
 }
 
+/// What a multipart form may hold besides its file, and the boundaries: the most of the body
+/// that is not file.
+const FORM_ENVELOPE: u64 = 64 * 1024;
+
+/// Streams the first file part of a multipart form into a new file of `dir`, as [`stage_body`]
+/// does a whole body. For a caller whose session is already checked: the bytes of the body are
+/// held to `cap` and the envelope, and a file over `cap` leaves nothing behind. The parts before
+/// the file are read and dropped, and the body after it is not read.
+pub async fn stage_form_file(
+    dir: &Path,
+    headers: &HeaderMap,
+    body: Body,
+    cap: u64,
+) -> Result<StagedFile, Refusal> {
+    let boundary = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|value| value.to_str().ok())
+        .and_then(|value| multer::parse_boundary(value).ok())
+        .ok_or_else(|| Refusal::Malformed("the body is not a multipart form".to_owned()))?;
+    let limit = cap + FORM_ENVELOPE;
+    if declared_length(headers).is_some_and(|declared| declared > limit) {
+        return Err(Refusal::TooLarge);
+    }
+    let budget = Budget::new(limit, false);
+    let stream = metered(body, budget.clone(), Duration::MAX);
+    let mut multipart = multer::Multipart::new(stream, boundary);
+    let mut total = 0;
+    loop {
+        let mut field = match multipart.next_field().await {
+            Ok(Some(field)) => field,
+            Ok(None) => return Err(Refusal::Malformed("the form has no file".to_owned())),
+            Err(error) => return Err(budget.refusal(error)),
+        };
+        let Some(filename) = field.file_name().map(str::to_owned) else {
+            continue;
+        };
+        let name = field.name().unwrap_or_default().to_owned();
+        return stage_stream(dir, &mut field, name, filename, &mut total, cap, &budget).await;
+    }
+}
+
 /// Writes `chunks` to a new file of `dir`, flushed and synced. `total` counts file bytes across
 /// the file parts of one request, and is held to `cap`.
 async fn stage_stream<E: Display>(

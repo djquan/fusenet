@@ -36,6 +36,7 @@ struct Row {
 /// The text of the element with `data-f="key"` in `html`, as the page escaped it.
 fn field(html: &str, key: &str) -> String {
     let marker = format!("data-f=\"{key}\"");
+    let html = html.replace("<wbr>", "");
     html.split(&marker)
         .nth(1)
         .and_then(|rest| rest.split_once('>'))
@@ -304,7 +305,7 @@ async fn the_filters_keep_the_rows_the_api_keeps_for_the_same_filters() {
     );
     let archive = page(&stack, &visit, "archived=1").await;
     assert!(
-        archive.contains("name=\"archived\" value=\"1\" checked"),
+        archive.contains("aria-current=\"page\">Archive ("),
         "{archive}"
     );
     assert!(
@@ -507,6 +508,45 @@ async fn each_button_does_what_the_same_change_through_the_api_does() {
 }
 
 #[tokio::test]
+async fn removing_a_failed_job_from_history_takes_its_work_folder_and_a_completed_ones_folder_stays()
+ {
+    let stack = history_stack("history-remove-leftovers").await;
+    let visit = Visit::of(&stack).await;
+
+    let failed = failed_in(&stack, "Never.Arrived", "never", "tv").await;
+    let work = std::path::PathBuf::from(
+        api_slots(&stack, &format!("nzo_ids={failed}")).await[0]
+            .get("storage")
+            .str(),
+    );
+    assert!(work.starts_with(&stack.work) && work.is_dir(), "{work:?}");
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{failed}/delete")))
+        .await;
+    assert_eq!((answer.status, answer.text().as_str()), (200, ""));
+    assert_eq!(where_is(&stack, &failed).await, None);
+    assert!(
+        !work.exists(),
+        "what a failed job left in the work folder is nobody's: no page lists it, so it goes"
+    );
+
+    let done = completed_in(&stack, "Arrived.Whole", "tv").await;
+    let folder = std::path::PathBuf::from(
+        api_slots(&stack, &format!("nzo_ids={done}")).await[0]
+            .get("storage")
+            .str(),
+    );
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{done}/delete")))
+        .await;
+    assert_eq!((answer.status, answer.text().as_str()), (200, ""));
+    assert_eq!(where_is(&stack, &done).await, None);
+    assert!(folder.is_dir(), "a completed job's folder is the user's");
+}
+
+#[tokio::test]
 async fn retry_makes_the_failed_job_a_new_one_and_refuses_what_is_not_a_failure() {
     let stack = history_stack("history-retry").await;
     let visit = Visit::of(&stack).await;
@@ -517,7 +557,13 @@ async fn retry_makes_the_failed_job_a_new_one_and_refuses_what_is_not_a_failure(
         .serve
         .send(&visit.htmx(&stack, &format!("/history/{broken}/retry")))
         .await;
-    assert_eq!((answer.status, answer.text().as_str()), (200, ""));
+    assert_eq!(answer.status, 200);
+    assert!(
+        answer.text().contains("<li class=\"retrying-line\"")
+            && answer.text().contains("hx-swap-oob=\"delete\""),
+        "the row goes and a line says where the job went: {}",
+        answer.text()
+    );
     assert_eq!(
         where_is(&stack, &broken).await,
         None,
@@ -788,4 +834,351 @@ async fn a_history_stream_ends_with_its_session() {
         .await;
     assert_eq!(out.status, 303);
     assert!(sse.ends_within(Duration::from_secs(12)).await);
+}
+
+#[tokio::test]
+async fn delete_all_failed_and_clear_completed_take_one_kind_with_a_count_in_the_page() {
+    let stack = history_stack("history-bulk").await;
+    let visit = Visit::of(&stack).await;
+    let page_text = |html: &str| html.to_owned();
+    let empty = stack.serve.send(&visit.get("/history")).await.text();
+    assert!(
+        !page_text(&empty).contains("data-bulk"),
+        "with nothing in history there is nothing to clear: {empty}"
+    );
+
+    let ok_one = completed_in(&stack, "Whole.One", "tv").await;
+    let ok_two = completed_in(&stack, "Whole.Two", "tv").await;
+    let bad_one = failed_in(&stack, "Broken.One", "bone", "tv").await;
+    let bad_two = failed_in(&stack, "Broken.Two", "btwo", "tv").await;
+    let storage = |slot: &Json| std::path::PathBuf::from(slot.get("storage").str());
+    let ok_folder = storage(&api_slots(&stack, &format!("nzo_ids={ok_one}")).await[0]);
+    let bad_work = storage(&api_slots(&stack, &format!("nzo_ids={bad_one}")).await[0]);
+
+    let page = stack.serve.send(&visit.get("/history")).await.text();
+    assert!(page.contains("data-bulk=\"failed\""), "{page}");
+    assert!(page.contains("Delete all failed (2)…"), "{page}");
+    assert!(page.contains("Clear completed (2)…"), "{page}");
+    assert!(page.contains("Delete all 2 failed jobs and what they left in the work folder?"));
+    assert!(page.contains("Remove all 2 completed jobs from history? Their files stay."));
+
+    let post = async |what: &str| {
+        stack
+            .serve
+            .send(&visit.htmx(&stack, &format!("/history/bulk/{what}")))
+            .await
+    };
+    let answer = post("failed").await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert!(
+        answer
+            .header("hx-trigger")
+            .unwrap_or_default()
+            .contains("Deleted 2 failed jobs."),
+        "{:?}",
+        answer.headers
+    );
+    assert_eq!(where_is(&stack, &bad_one).await, None);
+    assert_eq!(where_is(&stack, &bad_two).await, None);
+    assert!(!bad_work.exists(), "what a failed job left is gone");
+    assert!(
+        where_is(&stack, &ok_one).await.is_some(),
+        "a completed row stays"
+    );
+
+    let answer = post("completed").await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(where_is(&stack, &ok_one).await, None);
+    assert_eq!(where_is(&stack, &ok_two).await, None);
+    assert!(ok_folder.is_dir(), "a completed job's folder is the user's");
+    assert_eq!(post("everything").await.status, 404);
+    assert_eq!(
+        stack
+            .serve
+            .send(&visit.get("/history/bulk/failed"))
+            .await
+            .status,
+        404,
+        "a GET never acts"
+    );
+}
+
+#[tokio::test]
+async fn a_row_opens_to_the_stage_log_with_the_servers_name_and_what_the_job_ran_with() {
+    let stack = history_stack("history-panel").await;
+    let visit = Visit::of(&stack).await;
+    let id = completed_in(&stack, "Panel.Whole.S01E01", "tv").await;
+    let folder = stack.folder("Panel.Whole.S01E01");
+    let html = page(&stack, &visit, "").await;
+    let row = html
+        .split("<li class=\"entry")
+        .find(|chunk| chunk.contains(&id))
+        .unwrap()
+        .split("</details>\n</li>")
+        .next()
+        .unwrap()
+        .to_owned();
+    assert!(row.contains("<details class=\"entry-panel\""), "{row}");
+    for part in [
+        "Source",
+        "Downloaded ",
+        "Moving",
+        "news: ",
+        "data-copy-path",
+        "Category",
+        "Priority",
+        "Normal",
+    ] {
+        assert!(row.contains(part), "{part}: {row}");
+    }
+    assert!(!row.contains("server 1"), "the server has a name: {row}");
+    assert!(
+        row.contains(folder.to_str().unwrap())
+            || row.contains(&folder.to_str().unwrap().replace('/', "/<wbr>")),
+        "the folder is in the panel: {row}"
+    );
+    let lines = row
+        .split_once("<div class=\"entry-id\">")
+        .unwrap()
+        .1
+        .split("<details class=\"entry-panel\"")
+        .next()
+        .unwrap();
+    assert!(
+        !lines.contains(folder.to_str().unwrap()),
+        "and not in the two lines of the row: {lines}"
+    );
+
+    // The API's own stage log says the same.
+    let slot = &api_slots(&stack, &format!("nzo_ids={id}")).await[0];
+    let log = slot.get("stage_log");
+    let servers = log
+        .arr()
+        .iter()
+        .find(|entry| entry.get("name").str() == "Servers")
+        .unwrap();
+    assert!(
+        servers.get("actions").arr()[0].str().starts_with("news: "),
+        "{servers:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_row_says_what_went_wrong_in_a_few_words_and_keeps_the_long_message_in_its_panel()
+{
+    let stack = history_stack("history-headline").await;
+    let visit = Visit::of(&stack).await;
+    let id = failed_in(&stack, "Nothing.Arrived", "nothing", "tv").await;
+    let html = page(&stack, &visit, "").await;
+    let row = html
+        .split("<li class=\"entry")
+        .find(|chunk| chunk.contains(&id))
+        .unwrap()
+        .split("</details>\n</li>")
+        .next()
+        .unwrap()
+        .to_owned();
+    let headline = field(&row, "headline");
+    assert_eq!(headline, "Missing articles");
+    assert!(
+        !headline.contains('/') && !headline.contains("partial files"),
+        "no path in the line of the row: {headline}"
+    );
+    let message = field(&row, "message");
+    assert!(
+        message.contains("segments are missing") && message.contains("partial files are in"),
+        "the whole message is in the panel: {message}"
+    );
+    assert!(
+        row.find("data-f=\"headline\"").unwrap()
+            < row.find("<details class=\"entry-panel\"").unwrap(),
+        "the headline is in the row and the message behind it"
+    );
+    assert!(
+        !row.contains("data-f=\"storage\""),
+        "nothing was downloaded, so the folder is not offered: {row}"
+    );
+}
+
+#[tokio::test]
+async fn a_retry_answers_with_a_line_that_says_where_the_job_went_and_takes_a_password() {
+    let stack = history_stack("history-retry-says").await;
+    let visit = Visit::of(&stack).await;
+    let page = stack.serve.send(&visit.get("/history")).await.text();
+    assert!(
+        page.contains("id=\"retrying\""),
+        "a place for the line: {page}"
+    );
+    let broken = failed_in(&stack, "Retry.Plain", "retryplain", "tv").await;
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{broken}/retry")))
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let body = answer.text();
+    assert!(
+        body.contains("hx-swap-oob=\"beforeend:#retrying\"")
+            && body.contains("Retrying Retry.Plain")
+            && body.contains("href=\"/queue\""),
+        "{body}"
+    );
+
+    let word = failed_in(&stack, "Retry.Word", "retryword", "tv").await;
+    let answer = stack
+        .serve
+        .send(
+            &visit
+                .htmx(&stack, &format!("/history/{word}/retry"))
+                .form(&[("password", "hunter2")]),
+        )
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let queue = stack.call("mode=queue").await;
+    let with_password = queue
+        .get("queue")
+        .get("slots")
+        .arr()
+        .iter()
+        .chain(api_slots(&stack, "").await.iter())
+        .any(|slot| slot.get("password").str() == "hunter2");
+    let rows = stack
+        .call("mode=queue")
+        .await
+        .get("queue")
+        .get("slots")
+        .arr()
+        .iter()
+        .map(|slot| {
+            (
+                slot.get("filename").str().to_owned(),
+                slot.get("password").str().to_owned(),
+            )
+        })
+        .collect::<Vec<_>>();
+    assert!(
+        with_password
+            || rows
+                .iter()
+                .any(|(name, word)| name == "Retry.Word" && word == "hunter2"),
+        "the retried job has the password: {rows:?}"
+    );
+
+    let page = stack.serve.send(&visit.get("/history")).await.text();
+    assert!(page.contains("data-open=\"retry-job\""), "{page}");
+    assert!(page.contains("Retry with password"), "{page}");
+}
+
+#[tokio::test]
+async fn the_filters_work_as_you_type_with_no_button_and_the_archive_is_a_tab_that_gives_jobs_back()
+{
+    let stack = history_stack("history-tabs").await;
+    let visit = Visit::of(&stack).await;
+    let keep = completed_in(&stack, "Keep.Here", "tv").await;
+    let shelved = completed_in(&stack, "Shelved.One", "tv").await;
+    stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{shelved}/archive")))
+        .await;
+
+    let html = page(&stack, &visit, "").await;
+    assert!(
+        html.contains("input changed delay:300ms"),
+        "the list follows the typing: {html}"
+    );
+    assert!(
+        !html.contains(">Filter</button>"),
+        "no button to press: {html}"
+    );
+    assert!(
+        !html.contains("id=\"history-archived\""),
+        "the archive is no checkbox: {html}"
+    );
+    assert!(html.contains("Archive (1)"), "{html}");
+    assert!(html.contains("aria-current=\"page\">History"), "{html}");
+    assert!(
+        !html.contains("Clear filters"),
+        "nothing is filtered: {html}"
+    );
+    assert!(
+        !html.contains("category=\""),
+        "no empty category in the address: {html}"
+    );
+
+    let filtered = page(&stack, &visit, "search=keep").await;
+    assert!(filtered.contains("Clear filters"), "{filtered}");
+    let archive = page(&stack, &visit, "archived=1").await;
+    assert!(
+        archive.contains("aria-current=\"page\">Archive (1)"),
+        "{archive}"
+    );
+    assert!(archive.contains("data-act=\"unarchive\""), "{archive}");
+    assert!(archive.contains("Move back to history"), "{archive}");
+    assert_eq!(ids(&archive), std::slice::from_ref(&shelved));
+
+    let back = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{shelved}/unarchive")))
+        .await;
+    assert_eq!((back.status, back.text().as_str()), (200, ""));
+    let listed = ids(&page(&stack, &visit, "").await);
+    assert!(
+        listed.contains(&shelved) && listed.contains(&keep),
+        "{listed:?}"
+    );
+    assert!(ids(&page(&stack, &visit, "archived=1").await).is_empty());
+    assert_eq!(
+        stack
+            .serve
+            .send(&visit.get(&format!("/history/{shelved}/unarchive")))
+            .await
+            .status,
+        404
+    );
+}
+
+#[tokio::test]
+async fn the_pager_is_above_and_below_the_list_the_page_size_is_a_choice_and_totals_are_shown() {
+    let stack = history_stack("history-pager").await;
+    let visit = Visit::of(&stack).await;
+    for n in 0..PAGE + 2 {
+        completed_in(&stack, &format!("Pager.Job.{n:03}"), "tv").await;
+    }
+    let first = page(&stack, &visit, "").await;
+    assert_eq!(ids(&first).len(), PAGE);
+    assert_eq!(
+        first.matches("class=\"pager\"").count(),
+        2,
+        "above and below"
+    );
+    for size in ["50", "100", "200"] {
+        assert!(
+            first.contains(&format!("size={size}")) || size == "50",
+            "{size}: {first}"
+        );
+    }
+    let wide = page(&stack, &visit, "size=100").await;
+    assert_eq!(
+        ids(&wide).len(),
+        PAGE + 2,
+        "a page of a hundred holds them all"
+    );
+    assert!(wide.contains("Page 1 of 1"), "{wide}");
+    assert_eq!(
+        wide.matches("class=\"pager\"").count(),
+        2,
+        "the size can be changed back"
+    );
+    let odd = page(&stack, &visit, "size=7").await;
+    assert_eq!(
+        ids(&odd).len(),
+        PAGE,
+        "a size that is not offered is the default"
+    );
+    for part in ["Today ", "This week ", "This month "] {
+        assert!(first.contains(part), "{part}: {first}");
+    }
+    assert!(
+        first.contains(">Default</option>") || !first.contains("No category"),
+        "{first}"
+    );
 }

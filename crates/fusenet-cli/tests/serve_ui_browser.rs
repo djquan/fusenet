@@ -20,6 +20,7 @@ use serde_json::{Value, json};
 use support::browser::Browser;
 use support::fleet::{Fleet, Spec};
 use support::indexers::NEWEST;
+use support::origin::{Origin, Page};
 use support::sab::{added, nzb, upload, urlencode};
 use support::serve::{Opts, Req, Serve};
 use support::stack::{Make, Stack};
@@ -50,7 +51,7 @@ const QUEUE_DOM: &str = "JSON.stringify({
   svgs: document.querySelectorAll('svg').length,
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload')).length,
-  foreign: Array.from(document.querySelectorAll('#queue *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'PROGRESS', 'B', 'DETAILS', 'SUMMARY', 'BUTTON', 'P'].includes(t)),
+  foreign: Array.from(document.querySelectorAll('#queue *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'PROGRESS', 'B', 'DETAILS', 'SUMMARY', 'BUTTON', 'P', 'INPUT'].includes(t)),
   xss: window.__xss ?? null,
 })";
 
@@ -113,7 +114,7 @@ async fn every_page_loads_with_no_csp_violation_and_no_script_error_in_light_and
             ("/queue", "Queue"),
             ("/history", "History"),
             ("/search", "Search"),
-            ("/indexers", "Indexers"),
+            ("/settings/indexers", "Settings"),
             ("/settings/servers", "Settings"),
             ("/system/status", "System"),
             ("/settings/nothing", "Not found"),
@@ -134,7 +135,7 @@ async fn every_page_loads_with_no_csp_violation_and_no_script_error_in_light_and
                 seen["shell"], "grid",
                 "{path}: the stylesheet applies: {seen}"
             );
-            assert_eq!(seen["nav"], 6, "{path}");
+            assert_eq!(seen["nav"], 5, "{path}");
             if heading == "Queue" {
                 // The empty-queue sentence is for an empty queue: it shows when the list has no row
                 // and not when it has some.
@@ -269,13 +270,33 @@ async fn testing_the_news_server_on_the_first_run_page_keeps_everything_that_was
     };
     let first = FirstRun::start("browser-setup-test-keeps").await;
     first.type_into(&browser).await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('button[value=test]').dataset.busy")
+            .await,
+        "Testing\u{2026}"
+    );
+    assert_eq!(
+        browser
+            .eval("!!(document.querySelector('.actions').compareDocumentPosition(document.querySelector('#setup-result')) & Node.DOCUMENT_POSITION_FOLLOWING)")
+            .await,
+        true,
+        "the result sits under the buttons, where the eye is after pressing Test"
+    );
     browser.click("button[value=test]").await;
     browser
         .wait_for(
-            "document.body.innerText.includes('accepted the connection and the login')",
+            "document.body.innerText.includes('Connected and logged in (')",
             15,
         )
         .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#setup-result .alert--ok') !== null")
+            .await,
+        true,
+        "a pass is green"
+    );
     first
         .typed_still(
             &browser,
@@ -317,7 +338,10 @@ async fn a_test_that_fails_on_the_first_run_page_says_why_and_keeps_everything_t
         .await;
     browser.click("button[value=test]").await;
     browser
-        .wait_for("document.body.innerText.includes('did not work')", 15)
+        .wait_for(
+            "document.body.innerText.includes('Wrong user name or password.')",
+            15,
+        )
         .await;
     browser
         .eval(&format!(
@@ -373,11 +397,21 @@ async fn the_login_form_signs_in_and_log_out_everywhere_ends_this_browsers_sessi
     );
     browser.assert_clean("after the login").await;
 
-    // The menu is two forms, each with the token, which a browser posts from the page's own origin.
+    // The account menu logs this browser out and nothing else. Log out everywhere is on Security.
     browser.click(".account summary").await;
+    assert_eq!(
+        browser
+            .eval("document.querySelectorAll('.account-menu form').length")
+            .await,
+        1
+    );
+    browser
+        .goto(&format!("{}/settings/security", base(&stack)))
+        .await;
     browser
         .click("form[action$='/logout/everywhere'] button")
         .await;
+    browser.confirm().await;
     browser.wait_for("location.pathname === '/login'", 15).await;
     let status = browser
         .eval("fetch('/native/v1/status', {credentials: 'same-origin'}).then((r) => r.status)")
@@ -510,7 +544,7 @@ const HISTORY_DOM: &str = "JSON.stringify({
   svgs: document.querySelectorAll('svg').length,
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload')).length,
-  foreign: Array.from(document.querySelectorAll('#history *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'CODE', 'TIME', 'BUTTON', 'P', 'B', 'DETAILS', 'SUMMARY', 'PRE'].includes(t)),
+  foreign: Array.from(document.querySelectorAll('#history *')).map((e) => e.tagName).filter((t) => !['LI', 'DIV', 'SPAN', 'CODE', 'TIME', 'BUTTON', 'P', 'B', 'DETAILS', 'SUMMARY', 'PRE', 'DL', 'DT', 'DD', 'OL', 'WBR'].includes(t)),
   xss: window.__xss ?? null,
   marker: window.__marker ?? null,
 })";
@@ -602,7 +636,7 @@ async fn the_history_page_is_text_only_changes_in_place_and_shows_a_finished_job
         .await;
     assert_eq!(
         browser.eval("location.search").await,
-        "?search=live&category=",
+        "?search=live",
         "the form's address is the page's"
     );
     let filtered = history_dom(&browser).await;
@@ -700,6 +734,7 @@ async fn the_history_page_is_text_only_changes_in_place_and_shows_a_finished_job
     browser
         .click("#row-menu button[data-act='delete/files']")
         .await;
+    browser.confirm().await;
     browser
         .wait_for(&format!("{} === null", row_of(&live)), 15)
         .await;
@@ -764,7 +799,7 @@ async fn a_finished_jobs_script_output_is_text_in_a_row_of_the_history_page() {
 
     let facts = |id: &str| {
         format!(
-            "JSON.stringify((() => {{ const d = document.querySelector('#job-{id} details'); \
+            "JSON.stringify((() => {{ const d = document.querySelector('#job-{id} details.entry-script'); \
              return d && {{ open: d.open, summary: d.querySelector('summary').textContent, \
              log: d.querySelector('pre[data-f=script-log]').textContent, \
              shown: d.querySelector('pre').checkVisibility() }}; }})())"
@@ -806,16 +841,27 @@ async fn a_finished_jobs_script_output_is_text_in_a_row_of_the_history_page() {
 
     assert_eq!(
         browser
-            .eval(&format!("{}.querySelector('details')", row_of(&silent)))
+            .eval(&format!(
+                "{}.querySelector('details.entry-script')",
+                row_of(&silent)
+            ))
             .await,
         Value::Null,
         "a job that ran no script has no output to show"
     );
 
-    browser.click(&format!("#job-{ran} details summary")).await;
+    browser
+        .click(&format!("#job-{ran} details.entry-panel > summary"))
+        .await;
+    browser
+        .click(&format!("#job-{ran} details.entry-script > summary"))
+        .await;
     browser
         .wait_for(
-            &format!("{}.querySelector('details').open", row_of(&ran)),
+            &format!(
+                "{}.querySelector('details.entry-script').open",
+                row_of(&ran)
+            ),
             5,
         )
         .await;
@@ -869,9 +915,13 @@ async fn a_running_job_moves_in_the_page_as_text_and_in_its_progress_element() {
     let parse = |text: Value| -> Value { serde_json::from_str(text.as_str().unwrap()).unwrap() };
     let first = parse(browser.eval(&read_expr).await);
     // Wait for the numbers to move: the bar, its text, and the speed readout, from the stream.
+    // The job says Starting… until the engine has measured its speed, so the wait covers that.
     browser
         .wait_for(
-            &format!("{row}.querySelector('progress').value > {}", first["bar"]),
+            &format!(
+                "{row}.querySelector('progress').value > {} && {row}.querySelector('[data-f=speed]').textContent.endsWith('/s')",
+                first["bar"]
+            ),
             20,
         )
         .await;
@@ -1146,7 +1196,7 @@ async fn the_buttons_of_the_page_act_with_the_token_htmx_sends() {
         .await;
     browser
         .wait_for(
-            "document.querySelector('#add-result').textContent.startsWith('Added')",
+            "document.getElementById('notice-text').textContent.startsWith('Link added')",
             10,
         )
         .await;
@@ -1167,11 +1217,10 @@ async fn the_buttons_of_the_page_act_with_the_token_htmx_sends() {
         .await;
     assert_eq!(refused, true);
 
-    // Deleting asks first, and the browser here says yes.
+    // Deleting asks first, in the page's dialog, and the answer is yes.
     browser.click(&format!("#job-{b} button[data-menu]")).await;
-    browser
-        .click("#row-menu button[data-act='delete/files']")
-        .await;
+    browser.click("#row-menu button[data-act='delete']").await;
+    browser.confirm().await;
     browser
         .wait_for(&format!("{} === null", row_of(&b)), 10)
         .await;
@@ -1347,45 +1396,25 @@ async fn files_chosen_in_the_picker_or_dropped_on_the_page_are_added_and_each_an
         "the Add NZB button is on the page"
     );
 
-    // The picker: four files at once. Each is answered in its own line, in the order chosen.
+    // The picker: four files at once. One notice says how many were added, and the one that is no
+    // NZB waits behind a disclosure, as text.
     browser
         .call(json!({"cmd": "files", "selector": "#add-file", "paths": [one, two, notes, markup]}))
         .await;
     browser
         .wait_for(
-            "document.querySelectorAll('#upload-answers li').length === 4 && !document.querySelector('#upload-answers li[aria-busy]')",
+            "document.getElementById('notice-text').textContent.startsWith('3 added')",
             20,
         )
         .await;
     let after = upload_dom(&browser).await;
     let lines = results(&after);
-    assert_eq!(lines[0], "Pick.One.nzb: Added", "{after}");
-    assert_eq!(lines[1], "Pick.Two.nzb.gz: Added", "{after}");
-    assert!(lines[2].starts_with("notes.txt: Not an NZB"), "{after}");
+    assert_eq!(lines, ["notes.txt is not an NZB file."], "{after}");
     assert_eq!(
-        lines[3],
-        format!("{hostile}.nzb: Added"),
-        "a name is text: {after}"
-    );
-    let classes: Vec<&str> = after["results"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|line| line[1].as_str().unwrap())
-        .collect();
-    assert!(
-        classes[0].contains("upload-answer--ok") && classes[2].contains("upload-answer--bad"),
-        "{classes:?}"
-    );
-    let look = browser
-        .eval(
-            "JSON.stringify(Array.from(document.querySelectorAll('#upload-answers li')).map((e) => getComputedStyle(e).borderLeftWidth + ' ' + getComputedStyle(e).borderLeftColor))",
-        )
-        .await;
-    let look: Vec<String> = serde_json::from_str(look.as_str().unwrap()).unwrap();
-    assert!(
-        look.iter().all(|edge| edge.starts_with("3px ")) && look[0] != look[2],
-        "each answer keeps its edge, and a refusal is not the colour of an addition: {look:?}"
+        browser
+            .eval("document.getElementById('notice-text').textContent")
+            .await,
+        "3 added, 1 is not an NZB file"
     );
     assert_eq!(after["images"], 0);
     assert_eq!(after["handlers"], 0);
@@ -1436,7 +1465,7 @@ async fn files_chosen_in_the_picker_or_dropped_on_the_page_are_added_and_each_an
             .as_array()
             .unwrap()
             .len(),
-        4,
+        1,
         "a drag that is not dropped changes nothing"
     );
 
@@ -1451,7 +1480,7 @@ async fn files_chosen_in_the_picker_or_dropped_on_the_page_are_added_and_each_an
         .await;
     browser
         .wait_for(
-            "document.querySelectorAll('#upload-answers li').length === 1 && document.querySelector('#upload-answers li').textContent === 'Dropped.nzb: Added'",
+            "document.getElementById('notice-text').textContent === '1 NZB added'",
             20,
         )
         .await;
@@ -1473,12 +1502,10 @@ async fn files_chosen_in_the_picker_or_dropped_on_the_page_are_added_and_each_an
         .await;
     browser
         .wait_for(
-            "document.querySelectorAll('#upload-answers li').length === 1 && document.querySelector('#upload-answers li').textContent.startsWith('Too.Big.nzb: ')",
+            "document.getElementById('notice-text').textContent.startsWith('Too.Big.nzb is larger than')",
             10,
         )
         .await;
-    let line = results(&upload_dom(&browser).await).remove(0);
-    assert!(line.contains("larger than"), "{line}");
     assert_eq!(
         stack
             .call("mode=queue")
@@ -1499,7 +1526,7 @@ async fn files_chosen_in_the_picker_or_dropped_on_the_page_are_added_and_each_an
         .await;
     browser
         .wait_for(
-            "document.querySelector('#add-result').textContent.startsWith('Added')",
+            "document.getElementById('notice-text').textContent.startsWith('Link added')",
             10,
         )
         .await;
@@ -1529,7 +1556,7 @@ const SEARCH_DOM: &str = "JSON.stringify({
   scripts: Array.from(document.scripts).filter((s) => !s.src).length,
   handlers: Array.from(document.querySelectorAll('*')).filter((e) => e.hasAttribute('onerror') || e.hasAttribute('onload') || e.hasAttribute('onmouseover')).length,
   jslinks: Array.from(document.querySelectorAll('a')).filter((a) => a.href.toLowerCase().startsWith('javascript:')).length,
-  foreign: Array.from(document.querySelectorAll('#results *')).map((e) => e.tagName).filter((t) => !['DIV', 'SPAN', 'B', 'A', 'BUTTON', 'P', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD'].includes(t)),
+  foreign: Array.from(document.querySelectorAll('#results *')).map((e) => e.tagName).filter((t) => !['DIV', 'SPAN', 'B', 'A', 'BUTTON', 'P', 'TABLE', 'THEAD', 'TBODY', 'TR', 'TH', 'TD', 'DETAILS', 'SUMMARY'].includes(t)),
   xss: window.__xss ?? null,
 })";
 
@@ -1711,7 +1738,7 @@ async fn hostile_titles_and_comments_an_indexer_sends_are_text_on_the_search_pag
         "the other indexer's hostile title is text too: {titles:?}"
     );
     assert!(
-        browser.eval("location.search.includes('type=')").await == Value::Bool(true),
+        browser.eval("location.search.includes('q=')").await == Value::Bool(true),
         "the search is in the address, so that it can be bookmarked and the back button works"
     );
 
@@ -1794,7 +1821,7 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
     let status =
         |id: u16| format!("document.querySelector('#indexer-{id} [data-f=status]')?.textContent");
 
-    browser.goto(&format!("{url}/indexers")).await;
+    browser.goto(&format!("{url}/settings/indexers")).await;
     for id in [1, 2] {
         browser
             .wait_for(&format!("{} === 'Working'", status(id)), 20)
@@ -1837,13 +1864,17 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
         .wait_for(&format!("{} !== 'Off'", status(3)), 15)
         .await;
 
-    // A bad edit says what is wrong in the notice and keeps the form as it was typed.
+    // A bad edit says what is wrong on the field and keeps the form as it was typed.
     wait_ready(&browser, "#indexer-3 form.indexer-edit").await;
+    browser.click("#indexer-3 button[data-act=edit]").await;
     browser
-        .eval("(() => { const f = document.querySelector('#indexer-3 form.indexer-edit'); f.closest('details').open = true; f.querySelector('[name=priority]').value = '0'; f.requestSubmit(); return true; })()")
+        .eval("(() => { const f = document.querySelector('#indexer-3 form.indexer-edit'); f.querySelector('[name=priority]').value = '0'; f.requestSubmit(); return true; })()")
         .await;
     browser
-        .wait_for("document.getElementById('notice').hidden === false && document.getElementById('notice').textContent.includes('riority')", 15)
+        .wait_for(
+            "document.querySelector('#indexer-3 .field-error')?.textContent.includes('riority')",
+            15,
+        )
         .await;
     assert_eq!(
         browser
@@ -1852,6 +1883,9 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
         "0",
         "the form keeps what was typed"
     );
+    // The answer replaced the row: its form is sent by htmx once htmx has taken it up, and a
+    // form sent before that would post by itself, with no token in the answer to carry.
+    wait_ready(&browser, "#indexer-3 form.indexer-edit").await;
     browser
         .eval("(() => { const f = document.querySelector('#indexer-3 form.indexer-edit'); f.querySelector('[name=priority]').value = '7'; f.querySelector('[name=name]').value = 'Delta 7'; f.requestSubmit(); return true; })()")
         .await;
@@ -1864,8 +1898,10 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
     let file = std::fs::read_to_string(&stack.serve.config).unwrap();
     assert!(file.contains("priority = 7"), "{file}");
 
-    // Delete: the browser says yes.
+    // Delete asks in the page's own dialog, and the answer is yes.
+    browser.click("#indexer-3 button[data-act=edit]").await;
     browser.click("#indexer-3 button[data-act=delete]").await;
+    browser.confirm().await;
     browser
         .wait_for("document.querySelector('#indexer-3') === null", 15)
         .await;
@@ -1876,5 +1912,944 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
     );
     browser
         .assert_clean_but("the Indexers page", &["status of 422", "Error Code 422"])
+        .await;
+}
+
+#[tokio::test]
+async fn a_link_added_in_the_browser_goes_into_the_category_picked_beside_it() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack(
+        "browser-link-category",
+        true,
+        "\n[[category]]\nname = \"music\"\ndir = \"music\"\n",
+    )
+    .await;
+    let origin = Origin::start().await;
+    origin.set("/album.nzb", Page::ok(nzb("album", None)));
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for("document.getElementById('add-cat') !== null", 15)
+        .await;
+
+    browser
+        .eval("(() => { const pick = document.getElementById('add-cat'); pick.value = 'music'; pick.dispatchEvent(new Event('change', { bubbles: true })); return pick.value; })()")
+        .await;
+    browser.click("details.add-link summary").await;
+    browser
+        .eval(&format!(
+            "(() => {{ const f = document.getElementById('add-form'); f.querySelector('[name=url]').value = {}; f.requestSubmit(); return true; }})()",
+            serde_json::to_string(&origin.url("/album.nzb")).unwrap()
+        ))
+        .await;
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 1", 20)
+        .await;
+    let queue = stack.call("mode=queue").await;
+    let slots = queue.get("queue").get("slots");
+    assert_eq!(slots.arr().len(), 1, "{queue:?}");
+    assert_eq!(slots.arr()[0].get("cat").str(), "music", "{queue:?}");
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#queue [data-f=category]').textContent")
+            .await,
+        "music",
+        "the row says the same"
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('add-cat').value")
+            .await,
+        "music",
+        "the choice stays for the next file or link"
+    );
+    browser.assert_clean("adding a link into a category").await;
+}
+
+#[tokio::test]
+async fn an_indexer_that_answers_not_found_is_asked_once_by_the_open_indexers_page() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let fleet = Fleet::start(
+        "browser-indexers-no-loop",
+        vec![Spec::new(1, "Alpha", 1001).config("api_path = \"/missing\"")],
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let url = base(&fleet.stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/settings/indexers")).await;
+    browser
+        .wait_for(
+            "document.querySelector('#indexer-1')?.textContent.includes('Test failed')",
+            15,
+        )
+        .await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(
+        fleet.indexer(1).requests().len(),
+        1,
+        "the page asked the indexer again and again: {:?}",
+        fleet.indexer(1).requests()
+    );
+    browser
+        .assert_clean("the Indexers page with an indexer that is not found")
+        .await;
+}
+
+#[tokio::test]
+async fn a_delete_in_the_queue_and_in_history_asks_in_the_dialog_that_names_the_job() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("browser-delete-asks", false, "").await;
+    let done = finished_from(&stack, "Whole.One.S01E01", "whole.nzb").await;
+    let broken = failed_from(&stack, "Broken.One.S01E02", "brokenone").await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+
+    // History: a completed row's menu has "Remove from history" and "Delete with files", a
+    // failed row's has the first alone; each question names the job.
+    browser.goto(&format!("{url}/history")).await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#history > li').length === 2",
+            15,
+        )
+        .await;
+    let visible = |what: &str| {
+        format!(
+            "Array.from(document.querySelectorAll('#row-menu button[data-act]')).filter((b) => !b.hidden).map((b) => b.textContent.trim()).join('|') === {what:?}"
+        )
+    };
+    browser
+        .click(&format!("#job-{broken} button[data-menu]"))
+        .await;
+    browser
+        .wait_for(&visible("Archive|Remove from history"), 5)
+        .await;
+    browser
+        .click("#row-menu button[data-act='delete']:not([hidden])")
+        .await;
+    let question = browser.question().await;
+    assert_eq!(
+        question,
+        "Remove Broken.One.S01E02 from history? Its partial download is deleted."
+    );
+    browser.decline().await;
+    assert!(stack.find(&broken).await.is_some(), "No keeps the job");
+    browser
+        .click(&format!("#job-{done} button[data-menu]"))
+        .await;
+    browser
+        .wait_for(&visible("Archive|Remove from history|Delete with files"), 5)
+        .await;
+    browser
+        .click("#row-menu button[data-act='delete/files']")
+        .await;
+    let question = browser.question().await;
+    assert!(
+        question.starts_with("Delete Whole.One.S01E01 and its folder ")
+            && question.contains(stack.folder("Whole.One.S01E01").to_str().unwrap()),
+        "{question}"
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('confirm-yes').textContent")
+            .await,
+        "Delete with files"
+    );
+    browser.confirm().await;
+    browser
+        .wait_for(&format!("{} === null", row_of(&done)), 10)
+        .await;
+    assert!(!stack.folder("Whole.One.S01E01").exists());
+    browser
+        .click(&format!("#job-{broken} button[data-menu]"))
+        .await;
+    browser
+        .click("#row-menu button[data-act='delete']:not([hidden])")
+        .await;
+    browser.confirm().await;
+    browser
+        .wait_for(&format!("{} === null", row_of(&broken)), 10)
+        .await;
+    assert!(stack.find(&broken).await.is_none());
+
+    // The queue: one Delete item, and it asks with the job's name. The queue is paused so that
+    // the job, whose articles the news server lacks, stays.
+    stack.call("mode=pause").await;
+    let alpha = stack.add_nzb("Alpha.S01E01", &nzb("alpha", None), "").await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for(&format!("{} !== null", row_of(&alpha)), 15)
+        .await;
+    browser
+        .click(&format!("#job-{alpha} button[data-menu]"))
+        .await;
+    assert_eq!(
+        browser
+            .eval("Array.from(document.querySelectorAll('#row-menu button[data-act]')).filter((b) => !b.hidden && b.dataset.act.startsWith('delete')).map((b) => b.textContent.trim()).join('|')")
+            .await,
+        "Delete…"
+    );
+    browser.click("#row-menu button[data-act='delete']").await;
+    assert_eq!(
+        browser.question().await,
+        "Delete Alpha.S01E01? What it downloaded so far is deleted too."
+    );
+    browser.decline().await;
+    assert!(stack.find(&alpha).await.is_some(), "No keeps the job");
+    browser
+        .click(&format!("#job-{alpha} button[data-menu]"))
+        .await;
+    browser.click("#row-menu button[data-act='delete']").await;
+    browser.confirm().await;
+    browser
+        .wait_for(&format!("{} === null", row_of(&alpha)), 10)
+        .await;
+    assert!(stack.find(&alpha).await.is_none());
+    browser
+        .assert_clean("the deletes of Queue and History")
+        .await;
+}
+
+#[tokio::test]
+async fn a_batch_of_files_gives_one_notice_and_the_failures_wait_behind_one_disclosure() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("browser-upload-summary", true, "").await;
+    let dir = stack.serve.scratch.root.join("batch");
+    std::fs::create_dir_all(&dir).unwrap();
+    let write = |name: &str, bytes: Vec<u8>| {
+        let path = dir.join(name);
+        std::fs::write(&path, bytes).unwrap();
+        path.to_str().unwrap().to_owned()
+    };
+    let good: Vec<String> = (0..24)
+        .map(|n| {
+            write(
+                &format!("Batch.S01E{n:02}.nzb"),
+                nzb(&format!("batch{n}"), None),
+            )
+        })
+        .collect();
+    let notes = write("notes.txt", b"not an nzb\n".to_vec());
+    let empty = write("empty.nzb", Vec::new());
+    let more = write("Extra.nzb", nzb("extra", None));
+
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for("document.getElementById('add-file') !== null", 15)
+        .await;
+    browser
+        .eval("(() => { const pick = document.getElementById('add-cat'); pick.value = 'tv'; return pick.value; })()")
+        .await;
+
+    // 24 files, all good: one notice, no line for each file, and the rows that arrive are lit.
+    browser
+        .eval("window.__lit = new Set(); new MutationObserver((list) => { for (const row of document.querySelectorAll('#queue > li.job--new')) window.__lit.add(row.id); }).observe(document.getElementById('queue'), { subtree: true, childList: true, attributes: true }); true")
+        .await;
+    browser
+        .call(json!({"cmd": "files", "selector": "#add-file", "paths": good}))
+        .await;
+    browser
+        .wait_for(
+            "document.getElementById('notice').hidden === false && document.getElementById('notice-text').textContent.includes('added')",
+            30,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('notice-text').textContent")
+            .await,
+        "24 NZBs added to tv"
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('notice').dataset.kind")
+            .await,
+        "ok"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelectorAll('#upload-answers li').length")
+            .await,
+        0,
+        "a file that went well has no line of its own"
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('upload-problems').hidden")
+            .await,
+        true
+    );
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 24", 30)
+        .await;
+    assert!(
+        browser.eval("window.__lit.size").await.as_u64().unwrap() >= 1,
+        "the rows that arrived are lit for a moment"
+    );
+    browser
+        .wait_for(
+            "document.querySelectorAll('#queue > li.job--new').length === 0",
+            10,
+        )
+        .await;
+
+    // Two that are no NZB and one that is: the summary says so, and the two are behind a
+    // disclosure that names how many.
+    browser
+        .call(json!({"cmd": "files", "selector": "#add-file", "paths": [notes, empty, more]}))
+        .await;
+    browser
+        .wait_for(
+            "document.getElementById('notice-text').textContent.startsWith('1 added')",
+            20,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('notice-text').textContent")
+            .await,
+        "1 added, 2 are not NZB files"
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('notice').dataset.kind")
+            .await,
+        "error",
+        "a refusal stays until it is closed"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#upload-problems summary').textContent")
+            .await,
+        "Show 2 problems"
+    );
+    browser.click("#upload-problems summary").await;
+    let lines = browser
+        .eval("JSON.stringify(Array.from(document.querySelectorAll('#upload-answers li')).map((e) => e.textContent))")
+        .await;
+    let lines: Vec<String> = serde_json::from_str(lines.as_str().unwrap()).unwrap();
+    assert_eq!(
+        lines,
+        ["notes.txt is not an NZB file.", "empty.nzb is empty."]
+    );
+    // A second batch that goes well takes the old problems away.
+    browser
+        .click("#upload-problems .upload-problems-close")
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('upload-problems').hidden")
+            .await,
+        true
+    );
+    browser
+        .assert_clean_but("a batch of uploads", &["status of 422"])
+        .await;
+}
+
+#[tokio::test]
+async fn a_link_and_a_file_take_the_options_beside_them_and_the_link_says_so_in_a_notice() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("browser-add-options", true, "").await;
+    let origin = Origin::start().await;
+    origin.set("/opts.nzb", Page::ok(nzb("opts", None)));
+    let dir = stack.serve.scratch.root.join("opts");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Picked.nzb");
+    std::fs::write(&file, nzb("picked", None)).unwrap();
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for("document.getElementById('add-options') !== null", 15)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#add-cat option').textContent")
+            .await,
+        "Category: Automatic"
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('add-options').checkVisibility()")
+            .await,
+        false,
+        "the options are behind their disclosure"
+    );
+    browser.click("details.add-options > summary").await;
+    browser
+        .eval("(() => { document.getElementById('add-priority').value = '1'; document.getElementById('add-password').value = 'hunter2'; document.getElementById('add-name').value = 'Chosen.Name'; return true; })()")
+        .await;
+    browser
+        .call(json!({"cmd": "files", "selector": "#add-file", "paths": [file.to_str().unwrap()]}))
+        .await;
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 1", 20)
+        .await;
+    let slot =
+        |queue: &support::json::Json, at: usize| queue.get("queue").get("slots").arr()[at].clone();
+    let queue = stack.call("mode=queue").await;
+    let first = slot(&queue, 0);
+    assert_eq!(first.get("priority").str(), "High", "{queue:?}");
+    assert_eq!(first.get("password").str(), "hunter2");
+    assert_eq!(first.get("filename").str(), "Chosen.Name");
+
+    assert_eq!(
+        browser
+            .eval("document.getElementById('add-password').value + document.getElementById('add-name').value")
+            .await,
+        "",
+        "a password and a name are for one add, a priority stays"
+    );
+    browser.click("details.add-link > summary").await;
+    browser
+        .eval(&format!(
+            "(() => {{ document.getElementById('add-password').value = 'hunter2'; const f = document.getElementById('add-form'); f.querySelector('[name=url]').value = {}; f.requestSubmit(); return true; }})()",
+            serde_json::to_string(&origin.url("/opts.nzb")).unwrap()
+        ))
+        .await;
+    browser
+        .wait_for(
+            "document.getElementById('notice').hidden === false && document.getElementById('notice-text').textContent.startsWith('Link added')",
+            10,
+        )
+        .await;
+    assert_eq!(
+        browser.eval("document.getElementById('add-result')").await,
+        Value::Null,
+        "there is one place for what happened: the notice"
+    );
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 2", 20)
+        .await;
+    let queue = stack.call("mode=queue").await;
+    let linked = queue
+        .get("queue")
+        .get("slots")
+        .arr()
+        .iter()
+        .find(|slot| slot.get("filename").str() != "Chosen.Name")
+        .cloned()
+        .unwrap();
+    assert_eq!(linked.get("priority").str(), "High", "{queue:?}");
+    assert_eq!(linked.get("password").str(), "hunter2");
+    browser.assert_clean("the add options").await;
+}
+
+#[tokio::test]
+async fn a_job_is_recategorised_renamed_and_given_a_password_from_its_row_menu() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("browser-row-edits", true, "").await;
+    let id = stack
+        .add_nzb("Edit.Me.S01E01", &nzb("editme", None), "")
+        .await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for(&format!("{} !== null", row_of(&id)), 15)
+        .await;
+    let more = format!("#job-{id} button[data-menu]");
+
+    // Category: the one the job has is checked, and choosing another changes the row at once.
+    browser.click(&more).await;
+    browser
+        .click("#row-menu details.submenu--category > summary")
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#row-menu [data-act=category][data-value=tv]').getAttribute('aria-checked')")
+            .await,
+        "true",
+        "the current category is marked"
+    );
+    browser
+        .click("#row-menu [data-act=category][data-value=movies]")
+        .await;
+    browser
+        .wait_for(
+            &format!(
+                "{}.querySelector('[data-f=category]').textContent === 'movies'",
+                row_of(&id)
+            ),
+            10,
+        )
+        .await;
+    let queue = stack.call("mode=queue").await;
+    assert_eq!(
+        queue.get("queue").get("slots").arr()[0].get("cat").str(),
+        "movies",
+        "{queue:?}"
+    );
+    browser.click(&more).await;
+    browser
+        .click("#row-menu details.submenu--category > summary")
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#row-menu [data-act=category][data-value=movies]').getAttribute('aria-checked')")
+            .await,
+        "true"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#row-menu [data-act=category][data-value=tv]').getAttribute('aria-checked')")
+            .await,
+        "false"
+    );
+
+    // The dialog: its name starts as the job's, and Save changes the name and the password.
+    browser.click("#row-menu [data-open=edit-job]").await;
+    browser
+        .wait_for("document.getElementById('edit-job').open === true", 5)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('edit-name').value")
+            .await,
+        "Edit.Me.S01E01"
+    );
+    browser
+        .eval("(() => { document.getElementById('edit-name').value = 'Renamed.S01E01'; document.getElementById('edit-password').value = 'hunter2'; return true; })()")
+        .await;
+    browser.click("#edit-job button[type=submit]").await;
+    browser
+        .wait_for(
+            &format!(
+                "{}.querySelector('[data-f=name]').textContent === 'Renamed.S01E01'",
+                row_of(&id)
+            ),
+            10,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('edit-job').open")
+            .await,
+        false
+    );
+    let queue = stack.call("mode=queue").await;
+    let slot = queue.get("queue").get("slots").arr()[0].clone();
+    assert_eq!(slot.get("filename").str(), "Renamed.S01E01");
+    assert_eq!(slot.get("password").str(), "hunter2");
+
+    // Post-processing is another submenu.
+    browser.click(&more).await;
+    browser
+        .click("#row-menu details.submenu--pp > summary")
+        .await;
+    browser
+        .click("#row-menu [data-act=pp][data-value='0']")
+        .await;
+    browser
+        .wait_for(
+            &format!("document.querySelector('#job-{id} button[data-menu]').dataset.pp === '0'"),
+            10,
+        )
+        .await;
+    let queue = stack.call("mode=queue").await;
+    assert_eq!(
+        queue.get("queue").get("slots").arr()[0]
+            .get("unpackopts")
+            .str(),
+        "0"
+    );
+    browser.assert_clean("the row edits").await;
+}
+
+#[tokio::test]
+async fn the_queue_counts_its_jobs_filters_them_and_acts_on_a_selection() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("browser-queue-select", true, "").await;
+    let mut ids = Vec::new();
+    for name in [
+        "Alpha.S01E01",
+        "Bravo.S01E02",
+        "Charlie.S01E03",
+        "Delta.S01E04",
+    ] {
+        ids.push(stack.add_nzb(name, &nzb(name, None), "").await);
+    }
+    stack
+        .call(&format!("mode=change_cat&value={}&value2=movies", ids[1]))
+        .await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 4", 15)
+        .await;
+    let count = || "document.getElementById('queue-count').textContent";
+    let visible = "Array.from(document.querySelectorAll('#queue > li')).filter((li) => !li.hidden).map((li) => li.querySelector('[data-f=name]').textContent).join(',')";
+    assert!(
+        browser
+            .eval(count())
+            .await
+            .as_str()
+            .unwrap()
+            .starts_with("4 jobs, "),
+        "the count and what is left to download"
+    );
+    assert_eq!(
+        browser.eval("document.getElementById('bulk').hidden").await,
+        true,
+        "no selection, no bar"
+    );
+
+    // Search: as you type, on the name.
+    browser
+        .eval("(() => { const box = document.getElementById('queue-search'); box.value = 'rav'; box.dispatchEvent(new Event('input', { bubbles: true })); return true; })()")
+        .await;
+    assert_eq!(browser.eval(visible).await, "Bravo.S01E02");
+    assert_eq!(browser.eval(count()).await, "1 of 4 jobs");
+    browser
+        .eval("(() => { const box = document.getElementById('queue-search'); box.value = ''; box.dispatchEvent(new Event('input', { bubbles: true })); return true; })()")
+        .await;
+    // The category filter.
+    browser
+        .eval("(() => { const pick = document.getElementById('queue-cat'); pick.value = 'tv'; pick.dispatchEvent(new Event('change', { bubbles: true })); return true; })()")
+        .await;
+    assert_eq!(
+        browser.eval(visible).await,
+        "Alpha.S01E01,Charlie.S01E03,Delta.S01E04"
+    );
+    assert_eq!(browser.eval(count()).await, "3 of 4 jobs");
+
+    // Select all picks what is shown, and the bar says how many.
+    browser.click("#pick-all").await;
+    browser
+        .wait_for("document.getElementById('bulk').hidden === false", 5)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('bulk-count').textContent")
+            .await,
+        "3 selected"
+    );
+    assert_eq!(
+        browser
+            .eval(&format!(
+                "document.querySelector('#job-{} .pick').checked",
+                ids[1]
+            ))
+            .await,
+        false,
+        "a job the filter hides is not selected"
+    );
+    // One off: two selected. Pause them.
+    browser.click(&format!("#job-{} .pick", ids[0])).await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('bulk-count').textContent")
+            .await,
+        "2 selected"
+    );
+    browser.click("#bulk [data-bulk=pause]").await;
+    browser
+        .wait_for(
+            "document.getElementById('notice-text').textContent === 'Paused 2 jobs.'",
+            10,
+        )
+        .await;
+    for (id, status) in [
+        (&ids[0], "Queued"),
+        (&ids[2], "Paused"),
+        (&ids[3], "Paused"),
+    ] {
+        assert_eq!(
+            stack.find(id).await.unwrap().1.get("status").str(),
+            status,
+            "{id}"
+        );
+    }
+    // The selection survives the rows being swapped for the paused ones.
+    browser
+        .wait_for(
+            &format!(
+                "document.querySelector('#job-{} [data-f=status]').textContent === 'Paused'",
+                ids[2]
+            ),
+            10,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('bulk-count').textContent")
+            .await,
+        "2 selected"
+    );
+    browser.click("#bulk [data-bulk=resume]").await;
+    browser
+        .wait_for(
+            "document.getElementById('notice-text').textContent === 'Resumed 2 jobs.'",
+            10,
+        )
+        .await;
+
+    // Delete asks first, with the number, and No keeps them.
+    browser.click("#bulk [data-bulk=delete]").await;
+    assert_eq!(
+        browser.question().await,
+        "Delete 2 jobs? What they downloaded so far is deleted too."
+    );
+    browser.decline().await;
+    assert!(stack.find(&ids[2]).await.is_some());
+    browser.click("#bulk [data-bulk=delete]").await;
+    browser.confirm().await;
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 2", 10)
+        .await;
+    assert!(stack.find(&ids[2]).await.is_none() && stack.find(&ids[3]).await.is_none());
+    assert_eq!(
+        browser.eval("document.getElementById('bulk').hidden").await,
+        true,
+        "what was selected is gone, so the bar is"
+    );
+    browser.assert_clean("selecting in the queue").await;
+}
+
+#[tokio::test]
+async fn retrying_a_failed_job_says_so_in_a_line_with_a_link_and_can_carry_a_password() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("browser-retry", false, "").await;
+    let first = failed_from(&stack, "Retry.One", "retryone").await;
+    let second = failed_from(&stack, "Retry.Two", "retrytwo").await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/history")).await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#history > li').length === 2",
+            15,
+        )
+        .await;
+    browser
+        .click(&format!("#job-{first} button[data-post$='/retry']"))
+        .await;
+    browser
+        .wait_for(
+            "document.querySelector('#retrying li') !== null && document.querySelector('#retrying li').textContent.startsWith('Retrying Retry.One')",
+            10,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#retrying li a').getAttribute('href')")
+            .await,
+        "/queue"
+    );
+    assert!(
+        browser.eval(&row_of(&first)).await.is_null(),
+        "the failed row left the list"
+    );
+    // The password way.
+    browser
+        .click(&format!("#job-{second} button[data-menu]"))
+        .await;
+    browser.click("#row-menu button[data-open=retry-job]").await;
+    browser
+        .wait_for("document.getElementById('retry-job').open === true", 5)
+        .await;
+    browser
+        .eval("document.getElementById('retry-password').value = 'hunter2'; true")
+        .await;
+    browser.click("#retry-job button[type=submit]").await;
+    browser
+        .wait_for(
+            "Array.from(document.querySelectorAll('#retrying li')).some((li) => li.textContent.startsWith('Retrying Retry.Two'))",
+            10,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('retry-job').open")
+            .await,
+        false
+    );
+    browser
+        .wait_for("document.querySelectorAll('#retrying li').length === 0", 20)
+        .await;
+    browser.assert_clean("the retry line").await;
+}
+
+#[tokio::test]
+async fn an_nzb_dropped_on_the_history_page_is_added_and_the_notice_links_to_the_queue() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("browser-drop-history", true, "").await;
+    let dir = stack.serve.scratch.root.join("drop");
+    std::fs::create_dir_all(&dir).unwrap();
+    let file = dir.join("Dropped.Anywhere.nzb");
+    std::fs::write(&file, nzb("dropany", None)).unwrap();
+    let path = file.to_str().unwrap();
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/history")).await;
+    browser
+        .wait_for("document.getElementById('drop-hint') !== null", 15)
+        .await;
+    browser
+        .call(json!({"cmd": "drag", "phase": "dragEnter", "paths": [path]}))
+        .await;
+    browser
+        .wait_for("!document.getElementById('drop-hint').hidden", 5)
+        .await;
+    for phase in ["dragOver", "drop"] {
+        browser
+            .call(json!({"cmd": "drag", "phase": phase, "paths": [path], "x": 600, "y": 400}))
+            .await;
+    }
+    browser
+        .wait_for(
+            "document.getElementById('notice-text').textContent === '1 NZB added'",
+            20,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#notice a').getAttribute('href')")
+            .await,
+        "/queue"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#notice a').textContent")
+            .await,
+        "View in queue"
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('drop-hint').hidden")
+            .await,
+        true
+    );
+    let queue = stack.call("mode=queue").await;
+    assert_eq!(
+        queue.get("queue").get("slots").arr()[0]
+            .get("filename")
+            .str(),
+        "Dropped.Anywhere"
+    );
+    browser.assert_clean("a drop on History").await;
+}
+
+#[tokio::test]
+async fn at_two_thousand_pixels_a_long_name_is_not_cut_and_the_tab_says_what_the_queue_does() {
+    let Some(browser) = Browser::start(2000, 1000, "light").await else {
+        return;
+    };
+    let stack = stack("browser-wide-names", true, "").await;
+    let long = "A.Very.Long.Release.Name.S01E01.The.Whole.Title.2160p.WEB-DL.DDP5.1-GRP";
+    assert!(long.len() >= 60);
+    stack.add_nzb(long, &nzb("longname", None), "").await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for("document.querySelector('#queue .job-name') !== null", 15)
+        .await;
+    assert_eq!(
+        browser
+            .eval("(() => { const e = document.querySelector('#queue .job-name'); return e.scrollWidth <= e.clientWidth; })()")
+            .await,
+        true,
+        "the whole name is on the page at 2000 px"
+    );
+    assert_eq!(
+        browser.eval("document.title").await,
+        "Queue - fusenet",
+        "an idle queue says nothing more"
+    );
+    browser
+        .click("#queue-controls button[hx-post$='/queue/pause']")
+        .await;
+    browser
+        .wait_for("document.title === 'Paused - fusenet'", 10)
+        .await;
+    browser
+        .click("#queue-controls button[hx-post$='/queue/resume']")
+        .await;
+    browser
+        .wait_for("document.title === 'Queue - fusenet'", 10)
+        .await;
+    browser.assert_clean("a long name on a wide screen").await;
+}
+
+#[tokio::test]
+async fn two_passwords_that_differ_are_caught_before_the_form_is_posted() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let first = FirstRun::start("browser-setup-mismatch").await;
+    first.type_into(&browser).await;
+    // A click in the second password's field is a click in a field: the frame's confirmation
+    // dialog shares its id and is not on this page.
+    browser.click("[name=confirm]").await;
+    browser
+        .eval("document.querySelector('[name=confirm]').value = 'not the same one'; document.querySelector('[name=confirm]').dispatchEvent(new Event('input', { bubbles: true })); true")
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('[name=confirm]').validationMessage")
+            .await,
+        "The two passwords are not the same."
+    );
+    browser.click("button[value=save]").await;
+    assert_eq!(
+        browser.eval("window.__typed").await,
+        "the page the person typed into",
+        "the page was not replaced: nothing was posted"
+    );
+    assert!(
+        !first
+            .serve
+            .status()
+            .await
+            .get("auth")
+            .get("password_set")
+            .bool()
+    );
+    browser
+        .eval("document.querySelector('[name=confirm]').value = document.querySelector('[name=password]').value; document.querySelector('[name=confirm]').dispatchEvent(new Event('input', { bubbles: true })); true")
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('[name=confirm]').validationMessage")
+            .await,
+        ""
+    );
+    browser
+        .assert_clean("a mismatch on the first-run page")
         .await;
 }

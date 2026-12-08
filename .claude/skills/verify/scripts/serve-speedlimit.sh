@@ -92,7 +92,7 @@ expect "the reload is accepted (200)" test "$(reload_web)" = 200
 answer=$(sab 'mode=config&name=speedlimit&value=50' | tee "$d/speedlimit-50.json")
 expect "speedlimit value=50 answers {\"status\":true}" answer_is "$answer" '{"status":true}'
 expect "ssl-header: after 50, speedlimit is 50 and speedlimit_abs 500000, in the queue header and in fullstatus" limit_is 50 500000
-expect "ssl-percent: the file names rate_limit 500000" test "$(rate_in_file)" = 500000
+expect "ssl-percent: the file names rate_limit 500KB/s" test "$(rate_in_file)" = 500KB/s
 job=$(add Speed.Limited)
 expect "addfile answers one id" test -n "$job"
 expect "the job is Downloading" wait_until 30 queue_is "$job" Downloading
@@ -102,14 +102,14 @@ held_at "ssl-percent: 50 of 1MB/s" 500000
 answer=$(sab 'mode=config&name=speedlimit&value=2M' | tee "$d/speedlimit-2M.json")
 expect "speedlimit value=2M answers {\"status\":true}" answer_is "$answer" '{"status":true}'
 expect "ssl-header: after 2M, speedlimit_abs is 2097152 and speedlimit is 100, the most a percent is" limit_is 100 2097152
-expect "ssl-absolute: the file names rate_limit 2097152" test "$(rate_in_file)" = 2097152
+expect "ssl-absolute: the file names rate_limit 2MiB/s" test "$(rate_in_file)" = 2MiB/s
 held_at "ssl-absolute: 2M" 2097152
 
 # --- the limit goes down again, as a percent with its sign (%25)
 answer=$(sab 'mode=config&name=speedlimit&value=25%25' | tee "$d/speedlimit-25pc.json")
 expect "speedlimit value=25% answers {\"status\":true}" answer_is "$answer" '{"status":true}'
 expect "ssl-header: after 25%, speedlimit is 25 and speedlimit_abs 250000" limit_is 25 250000
-expect "ssl-percent: the file names rate_limit 250000" test "$(rate_in_file)" = 250000
+expect "ssl-percent: the file names rate_limit 250KB/s" test "$(rate_in_file)" = 250KB/s
 held_at "ssl-percent: 25% of 1MB/s" 250000
 expect "the job is still Downloading, nowhere near done under a limit" queue_is "$job" Downloading
 sab mode=queue | jq . > "$d/queue-limited.json"

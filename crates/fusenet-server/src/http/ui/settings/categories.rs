@@ -1,6 +1,12 @@
 //! Settings, Categories: a category's folder, post-processing level, priority and the Newznab
 //! categories it covers. `*`, the category a job gets when none is asked for, is always the first
-//! and cannot be deleted. A name is not edited: a job keeps the name it was added under.
+//! and cannot be deleted; the page calls it Default, and the rest follow by name. A name is shown
+//! and not edited: an app asks for a category by it, and a job keeps the name it was added under.
+//!
+//! The default category is where the level of a job with no category is set: the engine reads
+//! the category's `pp`, then `*`'s, then `[downloads] default_pp`, which this page leaves as the
+//! file has it. So the default's form has no empty choice and shows the level that applies, and
+//! choosing what it already shows writes no `pp`.
 //!
 //! The folder is a path below the finished folder, as the SABnzbd API may set it, or a full path,
 //! which only a session may set (`category_dir`). A full path is looked at on the disk before it
@@ -11,15 +17,17 @@ use axum::body::Body;
 use axum::http::{Response, StatusCode};
 use fusenet_config::toml_edit::{DocumentMut, Table, Value};
 use fusenet_config::{Category, Pp, Priority};
+use fusenet_newznab::category_name;
 
 use super::form::{Errors, Fact, Field, NO_ERRORS, Rejected, Saved, entries, settle};
-use super::{Frame, Who, plain, saved_at};
+use super::{Done, Frame, Who, done_at, plain, saved_at};
 use crate::add::choice::output_dir;
 use crate::category_dir::{CategoryDir, OwnFolders, Refusal};
 use crate::config_edit::{put, tables};
 use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
+use crate::http::ui::fmt::{self, PathBreaks};
 use crate::http::ui::{Chrome, Visit};
 
 const KEYS: [(&str, &str); 5] = [
@@ -125,13 +133,33 @@ struct Change {
     newznab: Vec<i64>,
 }
 
+/// Why a name cannot be a category's, in the words a person reads.
+fn bad_name(name: &str) -> Option<&'static str> {
+    if name.is_empty() {
+        Some("Give the category a name.")
+    } else if name.chars().count() > 64 {
+        Some("The name is longer than 64 characters.")
+    } else if name == "." || name == ".." {
+        Some("The name cannot be . or ..")
+    } else if name.contains(['/', '\\']) {
+        Some("The name cannot contain / or \\.")
+    } else if name.chars().any(char::is_control) {
+        Some("The name cannot contain control characters.")
+    } else {
+        None
+    }
+}
+
 /// `values` as a change. `now` is the category as the file has it, if it has it, so that a folder
-/// the form does not touch is kept.
-fn check(values: &Values, now: Option<&Category>) -> Result<Change, Errors> {
+/// the form does not touch is kept. `default_pp` is the level `[downloads]` gives a job that no
+/// category says anything about.
+fn check(values: &Values, now: Option<&Category>, default_pp: Pp) -> Result<Change, Errors> {
     let mut errors = Errors::default();
     let name = now.map_or_else(|| values.name.clone(), |category| category.name.clone());
-    if name.is_empty() {
-        errors.field("name", "Give the category a name.");
+    if now.is_none()
+        && let Some(message) = bad_name(&name)
+    {
+        errors.field("name", message);
     }
     let dir = match now {
         Some(category) if category.dir.display().to_string() == values.dir => Dir::Keep,
@@ -149,10 +177,16 @@ fn check(values: &Values, now: Option<&Category>) -> Result<Change, Errors> {
         level => match level.parse::<u8>().ok().and_then(Pp::from_number) {
             Some(pp) => Some(pp),
             None => {
-                errors.field("pp", "Post-processing is one of the levels in the list.");
+                errors.field("pp", "After downloading is one of the levels in the list.");
                 None
             }
         },
+    };
+    // The default category shows the level that applies. Leaving it as shown says nothing new.
+    let pp = if name == DEFAULT && now.is_none_or(|category| category.pp.is_none()) {
+        pp.filter(|level| *level != default_pp)
+    } else {
+        pp
     };
     let priority = Priority::ALL
         .iter()
@@ -173,7 +207,7 @@ fn check(values: &Values, now: Option<&Category>) -> Result<Change, Errors> {
             Some(number) => newznab.push(number),
             None => errors.field(
                 "newznab",
-                "Newznab categories are numbers like 5000, separated by commas.",
+                "Indexer categories are numbers like 5000, separated by commas.",
             ),
         }
     }
@@ -295,6 +329,8 @@ pub struct Card {
     pub anchor: String,
     pub title: String,
     pub is_new: bool,
+    /// The default category: its row says what it is for, and its form has no name.
+    pub is_default: bool,
     /// The name of the default category, which the form sends as it is.
     pub fixed_name: String,
     pub can_delete: bool,
@@ -308,42 +344,96 @@ pub struct Card {
     pub changed: bool,
     /// Whether the form is open: it is the one a submit came back to.
     pub open: bool,
-    /// What the row says without the form, from what is saved.
+    /// What the row says besides its folder, from what is saved.
     pub facts: Vec<Fact>,
 }
 
-const PP_LEVELS: [(&str, &str); 5] = [
-    ("", "Same as the default category"),
-    ("0", "0 Download only"),
-    ("1", "1 Download and repair"),
-    ("2", "2 Download, repair and unpack"),
-    ("3", "3 Download, repair, unpack and delete the archives"),
-];
-
-/// What an empty level means on the default category: the downloads setting, named with its level.
-fn default_pp_label(default_pp: Pp) -> String {
-    let number = default_pp.number().to_string();
-    let level = PP_LEVELS
-        .iter()
-        .find(|(value, _)| *value == number)
-        .map_or("", |(_, label)| *label);
-    format!("Same as Settings, Downloads ({level})")
+impl Card {
+    /// The folder, which may break after each `/` and nowhere else.
+    pub fn lands_view(&self) -> PathBreaks<'_> {
+        fmt::path_breaks(&self.lands_in)
+    }
 }
 
-/// The choices of a priority. A job's own priority always wins; this one is for a job that asks
-/// none. A named category then falls back to the default category, and that one to Normal.
-fn priorities(is_default: bool) -> Vec<(&'static str, &'static str)> {
-    let first = if is_default {
-        ("default", "Normal")
-    } else {
-        ("default", "Same as the default category")
-    };
-    let mut choices = vec![first, ("low", "Low")];
-    if !is_default {
-        choices.push(("normal", "Normal"));
+/// What the default category gives a job that its own category says nothing about: the level and
+/// the priority a named category falls back to, as the engine reads them.
+#[derive(Debug, Clone, Copy)]
+struct Inherited {
+    pp: Pp,
+    priority: Priority,
+}
+
+impl Inherited {
+    fn of(settings: &fusenet_config::Settings) -> Self {
+        let star = settings.categories.iter().find(|c| c.name == DEFAULT);
+        Self {
+            pp: star
+                .and_then(|c| c.pp)
+                .unwrap_or(settings.downloads.default_pp),
+            priority: star.map_or(Priority::Default, |c| c.priority),
+        }
     }
-    choices.extend([("high", "High"), ("force", "Force")]);
+}
+
+const LEVELS: [Pp; 4] = [Pp::Download, Pp::Repair, Pp::Unpack, Pp::UnpackDelete];
+
+fn pp_label(pp: Pp) -> &'static str {
+    match pp {
+        Pp::Download => "Download only",
+        Pp::Repair => "Repair",
+        Pp::Unpack => "Repair and unpack",
+        Pp::UnpackDelete => "Repair, unpack, delete archives",
+    }
+}
+
+/// The choices of a level. A named category may take the default's, which is named with what it
+/// is now; the default itself has no such choice, because it is where the level is set.
+fn pp_choices(inherited: Option<Pp>) -> Vec<(String, String)> {
+    let mut choices = Vec::new();
+    if let Some(pp) = inherited {
+        choices.push((String::new(), format!("Default ({})", pp_label(pp))));
+    }
+    choices.extend(
+        LEVELS
+            .iter()
+            .map(|pp| (pp.number().to_string(), pp_label(*pp).to_owned())),
+    );
     choices
+}
+
+/// A priority as a person says it. No priority at all is Normal.
+fn priority_label(priority: Priority) -> &'static str {
+    match priority {
+        Priority::Default | Priority::Normal => "Normal",
+        Priority::Low => "Low",
+        Priority::High => "High",
+        Priority::Force => "Force",
+    }
+}
+
+/// The choices of a priority, the strongest first. A job's own priority always wins; this one is
+/// for a job that asks none. A named category then falls back to the default category, and that
+/// one to Normal.
+fn priorities(inherited: Option<Priority>) -> Vec<(String, String)> {
+    let own = |value: &str, words: &str| (value.to_owned(), words.to_owned());
+    match inherited {
+        Some(priority) => vec![
+            (
+                "default".to_owned(),
+                format!("Default ({})", priority_label(priority)),
+            ),
+            own("force", "Force"),
+            own("high", "High"),
+            own("normal", "Normal"),
+            own("low", "Low"),
+        ],
+        None => vec![
+            own("force", "Force"),
+            own("high", "High"),
+            own("default", "Normal"),
+            own("low", "Low"),
+        ],
+    }
 }
 
 /// The priority a select shows: on the default category, Normal is the same as no priority.
@@ -352,6 +442,13 @@ fn shown_priority(value: &str, is_default: bool) -> &str {
         "normal" if is_default => "default",
         other => other,
     }
+}
+
+fn borrowed(choices: &[(String, String)]) -> Vec<(&str, &str)> {
+    choices
+        .iter()
+        .map(|(value, words)| (value.as_str(), words.as_str()))
+        .collect()
 }
 
 fn card(
@@ -364,7 +461,7 @@ fn card(
     lands_in: String,
 ) -> Card {
     let base = &visit.base;
-    let default_pp = visit.snap.settings.downloads.default_pp;
+    let inherited = Inherited::of(&visit.snap.settings);
     let is_default = fixed || was == DEFAULT;
     let (prefix, anchor, path) = match target {
         Target::Index(i) => (format!("c{i}"), format!("category-{i}"), i.to_string()),
@@ -375,55 +472,60 @@ fn card(
     let mut fields = Vec::new();
     if target == Target::New && !fixed {
         fields.push(
-            Field::text(&prefix, "name", "Name", &values.name)
-                .hint("What an app or a release names it. It cannot be changed later."),
+            Field::text(&prefix, "name", "Name", &values.name).hint("It cannot be changed later."),
         );
+    } else if matches!(target, Target::Index(_)) && !is_default {
+        fields.push(Field::text(&prefix, "name", "Name", &values.name).disabled(""));
     }
     fields.push(
-        Field::text(&prefix, "dir", "Folder", &values.dir)
-            .placeholder(if is_default { "" } else { "the name" })
-            .hint(if is_default {
-                "Below the finished folder, or a full path like /media/books that fusenet can write to. Empty is the finished folder itself."
-            } else {
-                "Below the finished folder, or a full path like /media/books that fusenet can write to. Empty is the category's name."
-            }),
+        Field::text(&prefix, "dir", "Folder", &values.dir).hint(if is_default {
+            "Empty: the finished folder itself."
+        } else {
+            "Empty: the category's name."
+        }),
     );
-    let own_label = default_pp_label(default_pp);
-    let mut levels = PP_LEVELS;
-    if is_default {
-        levels[0].1 = &own_label;
-    }
+    let (levels, level) = if is_default {
+        let shown = if values.pp.is_empty() {
+            inherited.pp.number().to_string()
+        } else {
+            values.pp.clone()
+        };
+        (pp_choices(None), shown)
+    } else {
+        (pp_choices(Some(inherited.pp)), values.pp.clone())
+    };
     fields.push(Field::select(
         &prefix,
         "pp",
         "After downloading",
-        &values.pp,
-        &levels,
+        &level,
+        &borrowed(&levels),
     ));
+    let order = priorities((!is_default).then_some(inherited.priority));
     fields.push(Field::select(
         &prefix,
         "priority",
         "Priority",
         shown_priority(&values.priority, is_default),
-        &priorities(is_default),
+        &borrowed(&order),
     ));
     fields.push(
-        Field::text(&prefix, "newznab", "Newznab categories", &values.newznab)
-            .placeholder("5000, 5040")
-            .hint("The indexer categories it covers. 5000 covers 5xxx."),
+        Field::text(&prefix, "newznab", "Indexer categories", &values.newznab)
+            .hint("Numbers, separated by commas. 5000 covers every 5xxx."),
     );
     let fields = fields.into_iter().map(|f| f.with_error(errors)).collect();
     let (title, fixed_name) = if fixed {
-        ("* (the default category)".to_owned(), DEFAULT.to_owned())
+        (fmt::category_label(DEFAULT).to_owned(), DEFAULT.to_owned())
     } else if target == Target::New {
-        ("Add a category".to_owned(), String::new())
+        ("Add category".to_owned(), String::new())
     } else {
-        (was.to_owned(), String::new())
+        (fmt::category_label(was).to_owned(), String::new())
     };
     Card {
         anchor,
         title,
         is_new: target == Target::New && !fixed,
+        is_default,
         fixed_name,
         can_delete: matches!(target, Target::Index(_)) && was != DEFAULT,
         fields,
@@ -438,36 +540,40 @@ fn card(
     }
 }
 
-/// The words of the choice `value` of a select, or the value when the list does not have it.
-fn label_of(choices: &[(&str, &str)], value: &str) -> String {
-    choices
+/// `5000 TV, 5045 TV/UHD`: each number with the name the standard list gives it.
+fn indexer_categories(numbers: &[u32]) -> String {
+    if numbers.is_empty() {
+        return "None".to_owned();
+    }
+    numbers
         .iter()
-        .find(|(choice, _)| *choice == value)
-        .map_or_else(|| value.to_owned(), |(_, label)| (*label).to_owned())
+        .map(|number| match category_name(*number) {
+            Some(name) => format!("{number} {name}"),
+            None => number.to_string(),
+        })
+        .collect::<Vec<_>>()
+        .join(", ")
 }
 
-/// What the row of a category says: where its files land, what is done after the download, how
-/// urgent it is and which indexer categories it covers.
-fn facts(own: &Values, lands_in: &str, is_default: bool, default_pp: Pp) -> Vec<Fact> {
-    let pp = if is_default && own.pp.is_empty() {
-        default_pp_label(default_pp)
-    } else {
-        label_of(&PP_LEVELS, &own.pp)
+/// What the row of a category says besides where its files land: what is done after the download,
+/// how urgent it is and which indexer categories it covers. What it takes from the default
+/// category is said as such, with what that is now.
+fn facts(own: &Category, is_default: bool, inherited: Inherited) -> Vec<Fact> {
+    let pp = match own.pp {
+        Some(pp) => pp_label(pp).to_owned(),
+        None if is_default => pp_label(inherited.pp).to_owned(),
+        None => format!("Default ({})", pp_label(inherited.pp)),
     };
-    let priority = label_of(
-        &priorities(is_default),
-        shown_priority(&own.priority, is_default),
-    );
-    let newznab = if own.newznab.trim().is_empty() {
-        "None".to_owned()
-    } else {
-        own.newznab.clone()
+    let priority = match own.priority {
+        Priority::Default if !is_default => {
+            format!("Default ({})", priority_label(inherited.priority))
+        }
+        priority => priority_label(priority).to_owned(),
     };
     vec![
-        Fact::code("Files land in", lands_in),
         Fact::text("After downloading", pp),
         Fact::text("Priority", priority),
-        Fact::text("Newznab categories", newznab),
+        Fact::text("Indexer categories", indexer_categories(&own.newznab)),
     ]
 }
 
@@ -494,9 +600,10 @@ async fn view(
 ) -> Response<Body> {
     let frame = Frame::of(visit, "categories").await;
     let categories = &visit.snap.settings.categories;
-    let mut cards = Vec::new();
+    let inherited = Inherited::of(&visit.snap.settings);
     let default_at = categories.iter().position(|c| c.name == DEFAULT);
-    let default_pp = visit.snap.settings.downloads.default_pp;
+    // The default category goes first, whether the file has it or not; the others follow by name.
+    let mut cards = Vec::new();
     if default_at.is_none() {
         let own = Values {
             name: DEFAULT.into(),
@@ -511,9 +618,18 @@ async fn view(
             .to_string();
         let mut card = card(visit, Target::New, DEFAULT, values, errors, true, lands_in);
         card.open = on_this.is_some();
-        card.facts = facts(&own, &card.lands_in, true, default_pp);
+        let none = Category {
+            name: DEFAULT.into(),
+            dir: std::path::PathBuf::new(),
+            pp: None,
+            priority: Priority::Default,
+            script: None,
+            newznab: Vec::new(),
+        };
+        card.facts = facts(&none, true, inherited);
         cards.push(card);
     }
+    let mut named = Vec::new();
     for (index, category) in categories.iter().enumerate() {
         let own = Values::of(category);
         let on_this = edited.as_ref().filter(|e| e.target == Target::Index(index));
@@ -531,14 +647,15 @@ async fn view(
             lands_in,
         );
         card.open = on_this.is_some();
-        card.facts = facts(&own, &card.lands_in, category.name == DEFAULT, default_pp);
-        cards.push(card);
+        card.facts = facts(category, category.name == DEFAULT, inherited);
+        named.push(card);
     }
-    // The default category goes first, whether the file has it or not.
-    if let Some(at) = default_at {
-        let first = cards.remove(at);
+    named.sort_by_cached_key(|card| card.was.to_lowercase());
+    if let Some(at) = named.iter().position(|card| card.was == DEFAULT) {
+        let first = named.remove(at);
         cards.insert(0, first);
     }
+    cards.extend(named);
     let blank = Values::blank();
     let new_edit = edited
         .as_ref()
@@ -604,20 +721,23 @@ async fn save(
     if let Some(category) = now {
         category.name.clone_into(&mut values.name);
     }
-    let failed = |errors| async {
-        view(
-            visit,
-            chrome,
-            StatusCode::UNPROCESSABLE_ENTITY,
-            Some(Edited {
-                target,
-                values: values.clone(),
-                errors,
-            }),
-        )
-        .await
+    let failed = |errors: Errors| {
+        let errors = errors.in_words();
+        async {
+            view(
+                visit,
+                chrome,
+                StatusCode::UNPROCESSABLE_ENTITY,
+                Some(Edited {
+                    target,
+                    values: values.clone(),
+                    errors,
+                }),
+            )
+            .await
+        }
     };
-    let change = match check(&values, now) {
+    let change = match check(&values, now, visit.snap.settings.downloads.default_pp) {
         Ok(change) => change,
         Err(errors) => return failed(errors).await,
     };
@@ -642,15 +762,15 @@ async fn save(
                 return Ok(Err(rejected));
             }
             if index.is_none()
-                && file
+                && let Some(there) = file
                     .settings()
                     .categories
                     .iter()
-                    .any(|c| c.name.eq_ignore_ascii_case(&change.name))
+                    .find(|c| c.name.eq_ignore_ascii_case(&change.name))
             {
                 return Ok(Err(Rejected::Message(format!(
-                    "There is a category named {} already.",
-                    change.name
+                    "There is already a category named {}.",
+                    there.name
                 ))));
             }
             file.edit(|document| apply(document, index, &change))
@@ -675,6 +795,7 @@ async fn delete(
     fields: &[(String, String)],
 ) -> Response<Body> {
     let was = field(fields, "was").to_owned();
+    let deleted = was.clone();
     let answer = visit
         .app
         .writer()
@@ -693,7 +814,16 @@ async fn delete(
         })
         .await;
     match settle(answer, "", &KEYS) {
-        Saved::Done => saved_at(visit, "/settings/categories", "categories"),
+        Saved::Done => done_at(
+            visit,
+            "/settings/categories",
+            None,
+            &Done::Deleted(if deleted == DEFAULT {
+                "Default".to_owned()
+            } else {
+                deleted
+            }),
+        ),
         Saved::Stale => stale(visit, chrome).await,
         Saved::Failed(errors) => {
             if visit.htmx {
@@ -712,7 +842,7 @@ async fn delete(
                 Some(Edited {
                     target: Target::Index(index),
                     values: Values::of(category),
-                    errors,
+                    errors: errors.in_words(),
                 }),
             )
             .await
@@ -760,39 +890,113 @@ mod tests {
 
     #[test]
     fn a_form_is_checked_for_its_folder_level_priority_and_numbers() {
-        assert!(check(&values("shows/tv", "2", "high", "5000, 5040"), None).is_ok());
-        assert!(check(&values("/media/books", "", "default", ""), None).is_ok());
+        assert!(
+            check(
+                &values("shows/tv", "2", "high", "5000, 5040"),
+                None,
+                Pp::UnpackDelete
+            )
+            .is_ok()
+        );
+        assert!(
+            check(
+                &values("/media/books", "", "default", ""),
+                None,
+                Pp::UnpackDelete
+            )
+            .is_ok()
+        );
         for dir in ["../x", "/", "/a/../b", "a//b", "a/./b", "a\\b"] {
-            let errors = check(&values(dir, "", "default", ""), None).unwrap_err();
+            let errors =
+                check(&values(dir, "", "default", ""), None, Pp::UnpackDelete).unwrap_err();
             assert!(errors.of("dir").is_some(), "{dir}");
         }
         assert!(
-            check(&values("", "4", "default", ""), None)
+            check(&values("", "4", "default", ""), None, Pp::UnpackDelete)
                 .unwrap_err()
                 .of("pp")
                 .is_some()
         );
         assert!(
-            check(&values("", "", "urgent", ""), None)
+            check(&values("", "", "urgent", ""), None, Pp::UnpackDelete)
                 .unwrap_err()
                 .of("priority")
                 .is_some()
         );
         for text in ["50x0", "-5000", "5000.5"] {
-            let errors = check(&values("", "", "default", text), None).unwrap_err();
+            let errors =
+                check(&values("", "", "default", text), None, Pp::UnpackDelete).unwrap_err();
             assert!(errors.of("newznab").is_some(), "{text}");
         }
         let mut new = values("", "", "default", "");
         new.name = String::new();
-        assert!(check(&new, None).unwrap_err().of("name").is_some());
+        assert!(
+            check(&new, None, Pp::UnpackDelete)
+                .unwrap_err()
+                .of("name")
+                .is_some()
+        );
+    }
+
+    #[test]
+    fn an_indexer_category_is_its_number_and_the_name_the_standard_list_gives_it() {
+        assert_eq!(
+            indexer_categories(&[5000, 5045, 100_005]),
+            "5000 TV, 5045 TV/UHD, 100005"
+        );
+        assert_eq!(indexer_categories(&[]), "None");
+    }
+
+    #[test]
+    fn a_level_and_a_priority_are_words_in_one_order_and_the_default_says_what_it_gives() {
+        let named = pp_choices(Some(Pp::Repair));
+        assert_eq!(named[0], (String::new(), "Default (Repair)".to_owned()));
+        assert_eq!(named[4].1, "Repair, unpack, delete archives");
+        assert_eq!(pp_choices(None).len(), 4, "the default has none to inherit");
+        let order: Vec<String> = priorities(Some(Priority::High))
+            .into_iter()
+            .map(|(value, _)| value)
+            .collect();
+        assert_eq!(order, ["default", "force", "high", "normal", "low"]);
+        assert_eq!(priorities(Some(Priority::Default))[0].1, "Default (Normal)");
+        assert_eq!(priorities(None)[2], ("default".into(), "Normal".into()));
+    }
+
+    #[test]
+    fn a_name_is_refused_in_words_and_the_default_keeps_no_level_it_already_has() {
+        assert_eq!(bad_name("a/b"), Some("The name cannot contain / or \\."));
+        assert_eq!(bad_name("a\\b"), bad_name("a/b"));
+        assert_eq!(bad_name(".."), Some("The name cannot be . or .."));
+        assert_eq!(
+            bad_name(&"x".repeat(65)),
+            Some("The name is longer than 64 characters.")
+        );
+        assert_eq!(bad_name("Movies HD"), None);
+        let mut star = values("", "3", "default", "");
+        star.name = "*".into();
+        assert_eq!(check(&star, None, Pp::UnpackDelete).unwrap().pp, None);
+        assert_eq!(
+            check(&star, None, Pp::Repair).unwrap().pp,
+            Some(Pp::UnpackDelete)
+        );
     }
 
     #[test]
     fn a_folder_the_form_leaves_alone_is_kept_even_when_it_is_absolute() {
         let now = category("[[category]]\nname = \"tv\"\ndir = \"/mnt/tv\"\n");
-        let change = check(&values("/mnt/tv", "", "default", ""), Some(&now)).unwrap();
+        let change = check(
+            &values("/mnt/tv", "", "default", ""),
+            Some(&now),
+            Pp::UnpackDelete,
+        )
+        .unwrap();
         assert_eq!(change.dir, Dir::Keep);
-        let other = check(&values("/mnt/other", "", "default", ""), Some(&now)).unwrap();
+        let other = check(
+            &values("/mnt/other", "", "default", ""),
+            Some(&now),
+            Pp::UnpackDelete,
+        )
+        .unwrap();
         assert_eq!(
             other.dir,
             Dir::Set(CategoryDir::parse("/mnt/other").unwrap()),
@@ -806,7 +1010,12 @@ mod tests {
             .parse()
             .unwrap();
         let now = category(&doc.to_string());
-        let change = check(&values("shows", "2", "high", "5000"), Some(&now)).unwrap();
+        let change = check(
+            &values("shows", "2", "high", "5000"),
+            Some(&now),
+            Pp::UnpackDelete,
+        )
+        .unwrap();
         apply(&mut doc, Some(0), &change);
         let text = doc.to_string();
         assert!(text.starts_with("# my categories\n"));
@@ -827,7 +1036,12 @@ mod tests {
             .parse()
             .unwrap();
         let now = category(&doc.to_string());
-        let change = check(&values("tv", "", "default", ""), Some(&now)).unwrap();
+        let change = check(
+            &values("tv", "", "default", ""),
+            Some(&now),
+            Pp::UnpackDelete,
+        )
+        .unwrap();
         apply(&mut doc, Some(0), &change);
         let text = doc.to_string();
         assert!(
@@ -841,7 +1055,7 @@ mod tests {
         let mut doc: DocumentMut = "[[category]]\nname = \"tv\"\n".parse().unwrap();
         let mut new = values("", "3", "low", "2000");
         new.name = "Movies HD".into();
-        let change = check(&new, None).unwrap();
+        let change = check(&new, None, Pp::UnpackDelete).unwrap();
         apply(&mut doc, None, &change);
         let settings = fusenet_config::Settings::parse(&doc.to_string()).unwrap();
         assert_eq!(settings.categories[1].name, "Movies HD");

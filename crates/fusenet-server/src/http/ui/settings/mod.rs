@@ -5,7 +5,7 @@
 //!   POST /settings/<page>/...  ──► guarded_post ──► Values ──► checked ──► ConfigWriter ──► file
 //!                                                       │                      │
 //!                                  the page again, 422, with each message ◄────┘ refused
-//!                                  303 to the page, `?saved=1#anchor`           written, live
+//!                                  303 to the page, `?saved=1` or `?done=deleted&name=X`           written, live
 //! ```
 //!
 //! Every form posts as a plain form (with htmx, a few buttons take the answer in place), so the
@@ -18,43 +18,53 @@ mod apps;
 mod categories;
 mod downloads;
 mod form;
+pub mod import;
 mod security;
 mod servers;
+
+pub use form::Stamp;
 
 use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode, header};
 
 use super::pages::SETTINGS;
 use super::{Chrome, Visit};
-use crate::http::ctx::{Ctx, Entry};
+use crate::http::body::Params;
+use crate::http::ctx::{Ctx, Entry, field};
 use crate::http::reply;
 
 /// Which page of Settings a path is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Which {
     Servers,
+    Indexers,
     Categories,
     Downloads,
     Apps,
     Security,
+    Import,
 }
 
 impl Which {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 7] = [
         Self::Servers,
+        Self::Indexers,
         Self::Categories,
         Self::Downloads,
         Self::Apps,
         Self::Security,
+        Self::Import,
     ];
 
     pub const fn name(self) -> &'static str {
         match self {
             Self::Servers => "servers",
+            Self::Indexers => "indexers",
             Self::Categories => "categories",
             Self::Downloads => "downloads",
             Self::Apps => "apps",
             Self::Security => "security",
+            Self::Import => "import",
         }
     }
 
@@ -122,10 +132,10 @@ pub struct Tab {
 }
 
 /// The links of a section's sub-pages, `current` marked.
-pub fn tabs(base: &str, section: &str, table: &[(&str, &str)], current: &str) -> Vec<Tab> {
+pub fn tabs(base: &str, section: &str, table: &[&str], current: &str) -> Vec<Tab> {
     table
         .iter()
-        .map(|(name, _)| {
+        .map(|name| {
             let mut label = (*name).to_owned();
             if let Some(first) = label.get_mut(..1) {
                 first.make_ascii_uppercase();
@@ -151,10 +161,12 @@ pub struct Frame {
 
 #[derive(Debug, Clone, Default)]
 pub struct Notices {
-    /// A save just went through.
-    pub saved: bool,
-    /// The file says something the running process has not taken up.
-    pub restart_pending: bool,
+    /// What the button that led here did, in a sentence.
+    pub done: String,
+    /// Why the file says something the running process has not taken up: one sentence each.
+    pub restart: Vec<String>,
+    /// Where **Restart now** posts.
+    pub restart_action: String,
     /// Why the engine cannot use what the file says, if that is why.
     pub engine_error: String,
     /// `config.toml` was changed by someone else since fusenet read it.
@@ -165,8 +177,11 @@ impl Notices {
     pub async fn of(visit: &Visit) -> Self {
         let live = visit.app.live();
         Self {
-            saved: visit.params.has("saved"),
-            restart_pending: live.restart_pending(),
+            done: Done::read(&visit.params)
+                .map(|done| done.sentence(!live.restart_causes().is_empty()))
+                .unwrap_or_default(),
+            restart: live.restart_causes(),
+            restart_action: visit.at("/system/restart"),
             engine_error: live.engine_error().unwrap_or_default(),
             file_changed: visit.app.writer().changed_on_disk().await,
         }
@@ -186,10 +201,12 @@ impl Frame {
 pub async fn page(which: Which, visit: &Visit, chrome: &Chrome) -> Response<Body> {
     match which {
         Which::Servers => servers::page(visit, chrome).await,
+        Which::Indexers => super::indexers::page(visit, chrome).await,
         Which::Categories => categories::page(visit, chrome).await,
         Which::Downloads => downloads::page(visit, chrome).await,
         Which::Apps => apps::page(visit, chrome).await,
         Which::Security => security::page(visit, chrome).await,
+        Which::Import => import::page(visit, chrome).await,
     }
 }
 
@@ -200,6 +217,15 @@ pub async fn run(
     action: Action,
     fields: &[(String, String)],
 ) -> Response<Body> {
+    if field(fields, "reload_first") == "1"
+        && let Err(error) = visit.app.writer().reload().await
+    {
+        tracing::warn!(%error, "the settings could not be reloaded; the old ones stay");
+        return plain(
+            StatusCode::UNPROCESSABLE_ENTITY,
+            format!("The settings file could not be read, so nothing was saved: {error}"),
+        );
+    }
     match action {
         Action::Servers(action) => servers::run(visit, chrome, who, action, fields).await,
         Action::Categories(action) => categories::run(visit, chrome, who, action, fields).await,
@@ -215,7 +241,7 @@ async fn reload(visit: &Visit, back: &str) -> Response<Body> {
     match visit.app.writer().reload().await {
         Ok(()) => {
             tracing::info!("the settings were reloaded from the settings page");
-            go(visit, &format!("/settings/{back}"))
+            done_at(visit, &format!("/settings/{back}"), None, &Done::Reloaded)
         }
         Err(error) => {
             tracing::warn!(%error, "the settings could not be reloaded; the old ones stay");
@@ -247,7 +273,84 @@ pub(super) fn go(visit: &Visit, to: &str) -> Response<Body> {
 
 /// [`go`] to a page of Settings with the note that a save went through, at the part that changed.
 pub(super) fn saved_at(visit: &Visit, page: &str, anchor: &str) -> Response<Body> {
-    go(visit, &format!("{page}?saved=1#{anchor}"))
+    done_at(visit, page, Some(anchor), &Done::Saved)
+}
+
+/// What a button did, which the page it goes on to says in words: "Deleted Old provider."
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Done {
+    Saved,
+    Deleted(String),
+    TurnedOn(String),
+    TurnedOff(String),
+    Connected(String),
+    Disconnected(String),
+    Removed(String),
+    /// The settings file was read again.
+    Reloaded,
+}
+
+impl Done {
+    /// The part of the address that says it: `saved=1`, or `done=deleted&name=Old+provider`.
+    fn query(&self) -> String {
+        let (code, name) = match self {
+            Self::Saved => return "saved=1".to_owned(),
+            Self::Reloaded => return "done=reloaded".to_owned(),
+            Self::Deleted(name) => ("deleted", name),
+            Self::TurnedOn(name) => ("on", name),
+            Self::TurnedOff(name) => ("off", name),
+            Self::Connected(name) => ("connected", name),
+            Self::Disconnected(name) => ("disconnected", name),
+            Self::Removed(name) => ("removed", name),
+        };
+        serde_urlencoded::to_string([("done", code), ("name", name)]).unwrap_or_default()
+    }
+
+    /// The sentence of an address. The words are fixed, and only the name is the address's.
+    fn read(params: &Params) -> Option<Self> {
+        if params.has("saved") {
+            return Some(Self::Saved);
+        }
+        let name = params.get("name").unwrap_or_default().to_owned();
+        if params.get("done") == Some("reloaded") {
+            return Some(Self::Reloaded);
+        }
+        Some(match params.get("done")? {
+            "deleted" => Self::Deleted(name),
+            "on" => Self::TurnedOn(name),
+            "off" => Self::TurnedOff(name),
+            "connected" => Self::Connected(name),
+            "disconnected" => Self::Disconnected(name),
+            "removed" => Self::Removed(name),
+            _ => return None,
+        })
+    }
+
+    fn sentence(&self, restart: bool) -> String {
+        match self {
+            Self::Saved if restart => "Saved. It takes effect when fusenet restarts.".to_owned(),
+            Self::Saved => "Saved.".to_owned(),
+            Self::Deleted(name) => format!("Deleted {name}."),
+            Self::TurnedOn(name) => format!("Turned on {name}."),
+            Self::TurnedOff(name) => format!("Turned off {name}."),
+            Self::Connected(name) => format!("Connected {name}."),
+            Self::Disconnected(name) => format!("Disconnected {name}."),
+            Self::Removed(name) => format!("Removed {name} from fusenet."),
+            Self::Reloaded => "Read config.toml again.".to_owned(),
+        }
+    }
+}
+
+/// [`go`] to a page of Settings with a note on what was done, and at the part that changed when
+/// there is one. A page that is left to scroll by itself shows its own top, where the note is.
+pub(super) fn done_at(
+    visit: &Visit,
+    page: &str,
+    anchor: Option<&str>,
+    done: &Done,
+) -> Response<Body> {
+    let at = anchor.map_or(String::new(), |anchor| format!("#{anchor}"));
+    go(visit, &format!("{page}?{}{at}", done.query()))
 }
 
 /// Text for the page's script to show, which prints it with `textContent`.
@@ -290,7 +393,6 @@ mod tests {
             "/settings/downloads",
             "/settings/downloads/save/x",
             "/settings/reload/nothing",
-            "/settings/reload/import",
             "/settings/nothing/save",
             "/queue/pause",
         ] {
@@ -303,14 +405,26 @@ mod tests {
         for which in Which::ALL {
             assert_eq!(Which::named(which.name()), Some(which));
         }
-        assert_eq!(Which::named("import"), None);
+        assert_eq!(Which::named("advanced"), None);
     }
 
     #[test]
     fn the_tabs_name_every_sub_page_and_mark_the_current_one() {
         let row = tabs("/base", "settings", &SETTINGS, "security");
         assert_eq!(row.len(), SETTINGS.len());
-        assert_eq!(row[0].label, "Servers");
+        let labels: Vec<&str> = row.iter().map(|tab| tab.label.as_str()).collect();
+        assert_eq!(
+            labels,
+            [
+                "Servers",
+                "Indexers",
+                "Categories",
+                "Downloads",
+                "Apps",
+                "Security",
+                "Import"
+            ]
+        );
         assert_eq!(row[0].href, "/base/settings/servers");
         let current: Vec<&str> = row
             .iter()

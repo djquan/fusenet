@@ -5,6 +5,7 @@ use askama::Template;
 use fusenet_config::Category;
 
 use super::model::{Filter, Listing};
+use crate::domain::NzoId;
 use crate::http::ui::Chrome;
 
 /// One entry of the category menu.
@@ -28,9 +29,91 @@ pub struct Page<'a> {
     pub previous: Option<String>,
     pub next: Option<String>,
     pub categories: Vec<CategoryOption>,
+    /// How many failed and how many completed jobs history holds in all, whatever the filters.
+    pub failed_total: u64,
+    pub completed_total: u64,
+    /// How many jobs the archive holds.
+    pub archived_total: u64,
+    /// What the servers sent today, this week and this month, as sizes.
+    pub sizes: Option<[String; 3]>,
+}
+
+/// One choice of how many rows a page holds.
+pub struct SizeChoice {
+    pub size: u32,
+    pub href: String,
+    pub current: bool,
+}
+
+/// What a Retry answers with, besides taking the row away: a line in the list's own place that
+/// says where the job went.
+#[derive(Template)]
+#[template(path = "history_retrying.html")]
+pub struct Retrying<'a> {
+    pub id: &'a NzoId,
+    pub base: &'a str,
+    pub name: &'a str,
 }
 
 impl Page<'_> {
+    /// Where the History tab goes, and where the Archive tab does.
+    pub fn history_href(&self) -> String {
+        Filter {
+            archived: false,
+            page: 1,
+            ..self.filter.clone()
+        }
+        .href(&self.chrome.base, 1)
+    }
+
+    pub fn archive_href(&self) -> String {
+        Filter {
+            archived: true,
+            page: 1,
+            ..self.filter.clone()
+        }
+        .href(&self.chrome.base, 1)
+    }
+
+    /// The address that drops every filter and keeps the tab.
+    pub fn clear_href(&self) -> String {
+        Filter {
+            archived: self.filter.archived,
+            size: self.filter.size,
+            page: 1,
+            ..Filter::default()
+        }
+        .href(&self.chrome.base, 1)
+    }
+
+    /// The page sizes on offer, each with its address.
+    pub fn size_choices(&self) -> Vec<SizeChoice> {
+        super::model::SIZES
+            .iter()
+            .map(|size| SizeChoice {
+                size: *size,
+                href: self.filter.sized(*size).href(&self.chrome.base, 1),
+                current: *size == self.filter.size,
+            })
+            .collect()
+    }
+
+    /// The question before every failed job is deleted.
+    pub fn failed_question(&self) -> String {
+        match self.failed_total {
+            1 => "Delete the failed job and what it left in the work folder?".to_owned(),
+            n => format!("Delete all {n} failed jobs and what they left in the work folder?"),
+        }
+    }
+
+    /// The question before every completed job leaves the list.
+    pub fn completed_question(&self) -> String {
+        match self.completed_total {
+            1 => "Remove the completed job from history? Its files stay.".to_owned(),
+            n => format!("Remove all {n} completed jobs from history? Their files stay."),
+        }
+    }
+
     /// How many jobs the list has in all.
     pub fn count_text(&self) -> String {
         self.listing.count_text(self.filter.archived)
@@ -41,9 +124,9 @@ impl Page<'_> {
         if self.filter.narrows() {
             "No finished job matches these filters."
         } else if self.filter.archived {
-            "The archive is empty. Archive a job from its menu to keep it out of the list."
+            "The archive is empty."
         } else {
-            "Nothing has finished yet. A job lands here when it completes or fails."
+            "Nothing has finished yet."
         }
     }
 }
@@ -53,11 +136,7 @@ impl Page<'_> {
 pub fn category_options(configured: &[Category], chosen: &str) -> Vec<CategoryOption> {
     let option = |name: &str| CategoryOption {
         name: name.to_owned(),
-        label: if name == "*" {
-            "No category".to_owned()
-        } else {
-            name.to_owned()
-        },
+        label: crate::http::ui::fmt::category_label(name).to_owned(),
         selected: name == chosen,
     };
     let mut options: Vec<CategoryOption> = configured
@@ -121,6 +200,10 @@ mod tests {
             listing: &listing,
             counter: 7,
             categories: category_options(&[], &filter.category),
+            failed_total: 1,
+            completed_total: 2,
+            archived_total: 0,
+            sizes: None,
         };
         crate::http::pages::render(&page)
     }
@@ -146,6 +229,7 @@ mod tests {
                 .split(place)
                 .nth(1)
                 .unwrap_or_else(|| panic!("{place}"));
+            let after = after.strip_prefix("Uploaded: ").unwrap_or(after);
             assert!(after.starts_with(HOSTILE_ESCAPED), "{place}: {after:.80}");
         }
     }
@@ -201,6 +285,10 @@ mod tests {
             listing: &listing,
             counter: 1,
             categories: Vec::new(),
+            failed_total: 0,
+            completed_total: 0,
+            archived_total: 0,
+            sizes: None,
         };
         let html = crate::http::pages::render(&page);
         html.split("<li class=\"entry")
@@ -228,7 +316,7 @@ mod tests {
         ]);
         assert_eq!(rows.len(), 3);
 
-        let shown = rows[0].split("<details").nth(1).expect("details");
+        let shown = rows[0].split("<details").nth(2).expect("details");
         assert!(shown.contains("data-f=\"script\""), "{shown:.200}");
         assert!(
             shown.contains(&format!("<summary>Script: {HOSTILE_ESCAPED}</summary>")),
@@ -251,14 +339,17 @@ mod tests {
             "closed until its summary is clicked"
         );
 
-        assert!(!rows[1].contains("<details") && !rows[1].contains("data-f=\"script"));
+        assert!(
+            rows[1].matches("<details").count() == 1 && !rows[1].contains("data-f=\"script"),
+            "only the row's own panel"
+        );
 
         assert!(
-            !rows[2].contains("<details") && !rows[2].contains("<pre"),
+            rows[2].matches("<details").count() == 1 && !rows[2].contains("<pre"),
             "a script that wrote nothing has nothing to open: {:.300}",
             rows[2]
         );
-        assert!(rows[2].contains("data-f=\"script\">Script: stopped by a restart</span>"));
+        assert!(rows[2].contains("data-f=\"script\">Script: stopped by a restart</p>"));
     }
 
     #[test]
@@ -275,7 +366,7 @@ mod tests {
         let plain = category_options(&configured, "");
         assert_eq!(
             plain.iter().map(|o| o.label.as_str()).collect::<Vec<_>>(),
-            ["No category", "tv"]
+            ["Default", "tv"]
         );
         assert!(plain.iter().all(|option| !option.selected));
         let chosen = category_options(&configured, "tv");

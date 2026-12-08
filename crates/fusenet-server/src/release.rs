@@ -20,6 +20,7 @@ use crate::add::{AddError, Intake, Wanted};
 use crate::app::AppState;
 use crate::domain::{GrabOrigin, NzoId, ReleaseLink};
 use crate::indexers::Who;
+use crate::indexers::classify::Failure;
 use crate::settings::Snapshot;
 use crate::store::ReleaseRow;
 
@@ -50,12 +51,55 @@ pub enum GrabError {
     /// No search of that indexer has listed that guid, or the release has been pruned.
     #[error("no such release: search again")]
     Unknown,
-    /// The NZB could not be had: the indexer said no, is held, or sent no NZB.
+    /// The NZB could not be had, or the job could not be added.
     #[error("{0}")]
-    Failed(String),
+    Failed(Refused),
     /// The server could not keep the job.
     #[error("the job could not be stored: {0}")]
     Store(String),
+}
+
+/// Why a grab could not be had. Its `Display` is what the APIs say, which apps show.
+#[derive(Debug)]
+pub enum Refused {
+    /// No copy's NZB could be had: why each copy's indexer said no, in the order they were tried.
+    /// The web UI words each from its [`Failure::why`].
+    Sources(Vec<Source>),
+    /// The NZB was had, and the add path refused the job: a duplicate, an NZB it cannot use.
+    NotAdded(String),
+}
+
+/// One copy of a release that could not be had.
+#[derive(Debug)]
+pub struct Source {
+    /// The name of its indexer, or `Indexer N` for one that is no longer in the settings.
+    pub indexer: String,
+    /// Why it could not be had.
+    pub failure: Failure,
+}
+
+impl std::fmt::Display for Refused {
+    /// The reason alone for one copy, as an app is told it, and for several a line for each,
+    /// `indexer: reason`, in the order they were tried.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::NotAdded(text) => f.write_str(text),
+            Self::Sources(sources) => match sources.as_slice() {
+                [one] => f.write_str(&one.failure.error.description),
+                _ => {
+                    write!(f, "None of its {} sources could be had.", sources.len())?;
+                    for source in sources {
+                        write!(
+                            f,
+                            "\n{}: {}",
+                            source.indexer, source.failure.error.description
+                        )?;
+                    }
+                    Ok(())
+                }
+            },
+        }
+    }
 }
 
 /// Grabs a release: see the module.
@@ -88,24 +132,25 @@ pub async fn grab_first(
     origin: GrabOrigin,
     who: &Who,
 ) -> Result<Grabbed, GrabError> {
-    let mut refusals: Vec<(String, String)> = Vec::new();
+    let mut sources: Vec<Source> = Vec::new();
     for release in copies {
         match app.indexers().take(snap, release, who, origin).await {
             Ok(intake) => return add(app, snap, release, intake, category, origin).await,
             Err(failure) => {
-                let name = indexer_name(snap, release)
+                let indexer = indexer_name(snap, release)
                     .map_or_else(|| format!("Indexer {}", release.indexer_id), str::to_owned);
-                refusals.push((name, failure.error.description));
-                if failure.status == KEEPING_FAILED {
+                let keeping_failed = failure.status == KEEPING_FAILED;
+                sources.push(Source { indexer, failure });
+                if keeping_failed {
                     break;
                 }
             }
         }
     }
-    if refusals.is_empty() {
+    if sources.is_empty() {
         return Err(GrabError::Unknown);
     }
-    Err(GrabError::Failed(refused_text(&refusals)))
+    Err(GrabError::Failed(Refused::Sources(sources)))
 }
 
 /// The status of the failure that says fusenet could not keep an NZB it was given.
@@ -118,21 +163,6 @@ fn indexer_name<'s>(snap: &'s Snapshot, release: &ReleaseRow) -> Option<&'s str>
         .iter()
         .find(|indexer| indexer.id.get() == release.indexer_id)
         .map(|indexer| indexer.name.as_str())
-}
-
-/// What is said when no copy could be had: the reason alone for one copy, as an app is told it,
-/// and for several a line for each, `indexer: reason`, in the order they were tried.
-fn refused_text(refusals: &[(String, String)]) -> String {
-    match refusals {
-        [(_, reason)] => reason.clone(),
-        _ => {
-            let mut text = format!("None of its {} sources could be had.", refusals.len());
-            for (indexer, reason) in refusals {
-                text.push_str(&format!("\n{indexer}: {reason}"));
-            }
-            text
-        }
-    }
 }
 
 /// Adds the job for the NZB of `release`, linked to it.
@@ -162,7 +192,7 @@ async fn add(
         .await
         .map_err(|error| match error {
             error @ (AddError::Invalid(_) | AddError::Duplicate) => {
-                GrabError::Failed(error.to_string())
+                GrabError::Failed(Refused::NotAdded(error.to_string()))
             }
             AddError::Store(error) => GrabError::Store(error.to_string()),
         })?;
@@ -174,30 +204,74 @@ async fn add(
 
 #[cfg(test)]
 mod tests {
-    use super::*;
+    use fusenet_newznab::ApiError;
 
-    fn refusal(indexer: &str, reason: &str) -> (String, String) {
-        (indexer.to_owned(), reason.to_owned())
+    use super::*;
+    use crate::indexers::classify::Why;
+
+    fn source(indexer: &str, reason: &str, why: Why) -> Source {
+        Source {
+            indexer: indexer.to_owned(),
+            failure: Failure {
+                status: 404,
+                error: ApiError::new(300, reason),
+                retry_after: None,
+                why,
+            },
+        }
     }
 
     #[test]
     fn one_refusal_is_its_reason_alone_as_it_always_was() {
+        let refused = Refused::Sources(vec![source(
+            "Fake 2",
+            "No such item",
+            Why::Failed("The indexer has removed this release.".into()),
+        )]);
+        assert_eq!(refused.to_string(), "No such item");
+    }
+
+    #[test]
+    fn several_refusals_are_a_line_each_in_the_order_they_were_tried_and_keep_their_causes() {
+        let refused = Refused::Sources(vec![
+            source(
+                "Fake 2",
+                "No such item",
+                Why::Failed("The indexer has removed this release.".into()),
+            ),
+            source(
+                "Fake 1",
+                "Request limit reached",
+                Why::IndexerLimit { wait: 60 },
+            ),
+            source("Indexer 9", "The indexer is disabled", Why::Off),
+        ]);
         assert_eq!(
-            refused_text(&[refusal("Fake 2", "No such item")]),
-            "No such item"
+            refused.to_string(),
+            "None of its 3 sources could be had.\nFake 2: No such item\n\
+             Fake 1: Request limit reached\nIndexer 9: The indexer is disabled"
+        );
+        let Refused::Sources(sources) = refused else {
+            panic!("the sources are kept");
+        };
+        assert_eq!(
+            sources
+                .iter()
+                .map(|source| source.failure.why.sentence(&source.indexer))
+                .collect::<Vec<_>>(),
+            [
+                "Fake 2: The indexer has removed this release.",
+                "Fake 1 says its request limit is reached. Try again in 1 minute.",
+                "Indexer 9 is turned off.",
+            ]
         );
     }
 
     #[test]
-    fn several_refusals_are_a_line_each_in_the_order_they_were_tried() {
+    fn a_job_the_add_path_refused_says_the_add_paths_words() {
         assert_eq!(
-            refused_text(&[
-                refusal("Fake 2", "No such item"),
-                refusal("Fake 1", "Request limit reached"),
-                refusal("Indexer 9", "The indexer is disabled"),
-            ]),
-            "None of its 3 sources could be had.\nFake 2: No such item\n\
-             Fake 1: Request limit reached\nIndexer 9: The indexer is disabled"
+            Refused::NotAdded("The NZB holds no file".into()).to_string(),
+            "The NZB holds no file"
         );
     }
 }

@@ -37,14 +37,16 @@ async fn news(faults: Faults, tls: bool) -> TestServer {
     .unwrap()
 }
 
-/// The `[[server]]` tables of a settings file for these servers, named by their position.
+/// The `[[server]]` tables of a settings file for these servers, named by their position. They
+/// are turned off: a test of one is still the operator's own, and fusenet's own probe of its
+/// servers at start leaves them alone, so what connects to them is the test's.
 fn tables(servers: &[(&str, &TestServer)]) -> String {
     servers
         .iter()
         .map(|(name, server)| {
             format!(
                 "\n[[server]]\nname = \"{name}\"\nhost = \"127.0.0.1\"\nport = {}\ntls = false\n\
-                 username = \"{USER}\"\npassword = \"{PASSWORD}\"\n",
+                 enabled = false\nusername = \"{USER}\"\npassword = \"{PASSWORD}\"\n",
                 server.addr().port()
             )
         })
@@ -795,4 +797,62 @@ async fn a_test_changes_no_setting() {
     let _ = test(&serve, &at(&server, &good_login())).await;
     let _ = test(&serve, "host=10.0.0.1&connections=1").await;
     assert_eq!(std::fs::read_to_string(&serve.config).unwrap(), before);
+}
+
+mod the_start_probe {
+    use super::*;
+
+    #[tokio::test]
+    async fn connects_once_to_each_server_even_when_the_settings_change_while_it_waits() {
+        let stalling = news(
+            Faults {
+                stall_greeting: true,
+                ..Faults::default()
+            },
+            false,
+        )
+        .await;
+        let serve = Serve::start(
+            "test-server-probe-once",
+            Opts {
+                config: Some(config_text(&format!(
+                    "\n[[server]]\nname = \"stalling\"\nhost = \"127.0.0.1\"\nport = {}\ntls = false\n",
+                    stalling.addr().port()
+                ))),
+                ..Opts::default()
+            },
+        )
+        .await;
+        support::eventually("the probe at start", || {
+            stalling.stats().connections_opened >= 1
+        })
+        .await;
+        // A change of the settings while the probe waits for the greeting asks for the servers
+        // that were not probed as they are: this one is being probed already.
+        let response = call(&serve, "mode=config&name=speedlimit&value=2M").await;
+        assert_eq!(response.status, 200, "{}", response.text());
+        let started = Instant::now();
+        loop {
+            let status = call(&serve, "mode=fullstatus&skip_dashboard=1")
+                .await
+                .json();
+            if !status.get("status").get("servers").arr()[0]
+                .get("servererror")
+                .str()
+                .is_empty()
+            {
+                break;
+            }
+            assert!(
+                started.elapsed() < support::PATIENCE,
+                "the probe never ended"
+            );
+            tokio::time::sleep(Duration::from_millis(200)).await;
+        }
+        assert_eq!(
+            stalling.stats().connections_opened,
+            1,
+            "one probe, though the settings changed twice while it waited (at start and here)"
+        );
+    }
 }

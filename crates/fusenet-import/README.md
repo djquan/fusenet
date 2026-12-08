@@ -13,7 +13,9 @@ What `fusenet import sabnzbd` and `fusenet import prowlarr` do, for someone who 
 | `plan(found, &target, &Options, &dyn Passwords) -> Plan` | Decides what each item becomes: added, replaced (only with `Options::replace`), already there, or left alone. Writes nothing, so it is also the dry run |
 | `Plan::lines`, `render(lines, dry_run)` | One `Line` for each item, and the report as text. No secret is ever in it |
 | `apply(plan, Destination, &dyn Passwords) -> Applied` | Writes the plan: the config file in one atomic replacement, then each key, then the web password hashed. A key that cannot be kept where it must go is said so, and the others still go |
-| `Passwords` | The web UI's password rules (`check`, `hash`, `matches`), which the server owns and the CLI passes in |
+| `apply_to(plan, &mut ConfigFile, &dyn Passwords) -> InPlace` | The same write into a file the caller keeps hold of: the running server's config writer does that for the Import page |
+| `read_prowlarr_in(path, temp)` | `read_prowlarr`, with the private copy of the database made in `temp` (the server's `import/` folder), removed before it returns |
+| `Passwords` | The web UI's password rules (`check`, `hash`, `matches`), which the server owns (`fusenet_server::import::ServerPasswords`) and the CLI and the page pass in |
 | `configobj::parse` | A reader of the INI dialect of Python's `configobj`, which `sabnzbd.ini` is written in |
 
 ## What an import decides

@@ -16,10 +16,9 @@
 //! engine exists (HP15), and so are servers the engine refuses: a change to them is saved, and
 //! [`Live::restart_pending`] says the process has not caught up.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use fusenet::{ByteRate, Engine};
@@ -28,6 +27,7 @@ use fusenet_config::{ConfigError, ConfigFile, Secret, Settings};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
+use crate::domain::NzoId;
 use crate::domain::appsync;
 use crate::http::auth::Keys;
 use crate::http::auth::host::HostPolicy;
@@ -84,11 +84,32 @@ pub fn ensure_category(document: &mut DocumentMut, name: &str, newznab: u32) {
     categories.push(table);
 }
 
+/// A rate as a person writes it and `parse_rate` reads it back to the same bytes: in the largest
+/// unit that divides it exactly (`2MiB/s`, `5MB/s`), and plain bytes when no unit does.
+pub fn rate_text(rate: ByteRate) -> String {
+    const UNITS: [(&str, u64); 6] = [
+        ("GiB/s", 1 << 30),
+        ("GB/s", 1_000_000_000),
+        ("MiB/s", 1 << 20),
+        ("MB/s", 1_000_000),
+        ("KiB/s", 1 << 10),
+        ("KB/s", 1_000),
+    ];
+    let bytes = rate.bytes_per_second();
+    UNITS
+        .iter()
+        .find(|(_, size)| bytes.is_multiple_of(*size))
+        .map_or_else(
+            || bytes.to_string(),
+            |(unit, size)| format!("{}{unit}", bytes / size),
+        )
+}
+
 /// Sets the file's `rate_limit` to `rate`, or takes it out for no limit, which is what the speed
 /// limit of the SABnzbd API writes. The engine takes it up when the writer applies the file.
 pub fn set_rate_limit(document: &mut DocumentMut, rate: Option<ByteRate>) {
     match rate {
-        Some(rate) => document["rate_limit"] = value(rate.bytes_per_second().to_string()),
+        Some(rate) => document["rate_limit"] = value(rate_text(rate)),
         None => {
             document.remove("rate_limit");
         }
@@ -427,7 +448,11 @@ pub struct Live {
     engine_error: Mutex<Option<String>>,
     /// A digest of the servers the engine has: what it was built with or last given.
     servers_with: Mutex<Option<[u8; 32]>>,
-    restart_pending: AtomicBool,
+    /// Why the file says something the process has not taken up, in the words a page shows. Empty
+    /// when the process is up to date.
+    restart_causes: Mutex<Vec<String>>,
+    /// What the last try of each grabbing job came to, in words: live, and gone with the process.
+    grab_notes: Mutex<HashMap<NzoId, String>>,
 }
 
 impl Live {
@@ -441,11 +466,36 @@ impl Live {
             engine: EngineSlot::default(),
             engine_error: Mutex::new(None),
             servers_with: Mutex::new(None),
-            restart_pending: AtomicBool::new(false),
+            restart_causes: Mutex::new(Vec::new()),
+            grab_notes: Mutex::default(),
         };
         live.redactor.replace(secret_values(file));
         live.fill_engine(file);
         Ok(live)
+    }
+
+    /// Remembers what the last try of the grabbing job `id` came to, or forgets it for `None`.
+    pub fn note_grab(&self, id: &NzoId, note: Option<String>) {
+        let mut notes = self
+            .grab_notes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner);
+        match note {
+            Some(note) => {
+                notes.insert(id.clone(), note);
+            }
+            None => {
+                notes.remove(id);
+            }
+        }
+    }
+
+    /// What the last try of each grabbing job came to.
+    pub fn grab_notes(&self) -> HashMap<NzoId, String> {
+        self.grab_notes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// The settings a request should read.
@@ -475,7 +525,16 @@ impl Live {
     /// Whether the file now says something the running process cannot take up: another
     /// `work_dir` than its engine works in, or servers the engine refused.
     pub fn restart_pending(&self) -> bool {
-        self.restart_pending.load(Ordering::Relaxed)
+        !self.restart_causes().is_empty()
+    }
+
+    /// Why a restart is wanted: "The folder for downloads in progress changes to /x after a
+    /// restart." One sentence for each cause.
+    pub fn restart_causes(&self) -> Vec<String> {
+        self.restart_causes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Takes `file` as the settings. On an error the old settings stay.
@@ -522,7 +581,10 @@ impl Live {
                     .servers_with
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner) = servers_digest(file).ok();
-                self.restart_pending.store(false, Ordering::Relaxed);
+                self.restart_causes
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clear();
                 self.engine.fill(engine)
             }
             Err(reason) => {
@@ -538,10 +600,21 @@ impl Live {
     /// take is saved all the same, with the reason in [`engine_error`](Self::engine_error), and
     /// waits for a restart as `work_dir` does.
     fn follow(&self, file: &ConfigFile, engine: &Engine) {
-        let (mut pending, mut problem) = match file.work_dir() {
-            Ok(dir) => (dir != engine.work_dir(), None),
-            Err(error) => (true, Some(error.to_string())),
-        };
+        let mut causes = Vec::new();
+        let mut problem = None;
+        match file.work_dir() {
+            Ok(dir) if dir != engine.work_dir() => causes.push(format!(
+                "The folder for downloads in progress changes to {} after a restart.",
+                dir.display()
+            )),
+            Ok(_) => {}
+            Err(error) => {
+                causes.push(format!(
+                    "The folder for downloads in progress cannot be used: {error}"
+                ));
+                problem = Some(error.to_string());
+            }
+        }
         let limit = file.settings().rate_limit;
         if engine.rate_limit() != limit {
             engine.set_rate_limit(limit);
@@ -559,14 +632,18 @@ impl Live {
                             self.engine.servers_changed();
                         }
                         Err(error) => {
-                            pending = true;
+                            causes.push(format!(
+                                "The downloader refused the servers in the settings: {error}"
+                            ));
                             problem.get_or_insert_with(|| error.to_string());
                         }
                     }
                 }
             }
             (Err(error), _) | (_, Err(error)) => {
-                pending = true;
+                causes.push(format!(
+                    "The downloader refused the servers in the settings: {error}"
+                ));
                 problem.get_or_insert_with(|| error.to_string());
             }
         }
@@ -574,7 +651,10 @@ impl Live {
             .engine_error
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = problem;
-        self.restart_pending.store(pending, Ordering::Relaxed);
+        *self
+            .restart_causes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = causes;
     }
 }
 
@@ -649,6 +729,24 @@ mod tests {
     use fusenet_config::Settings;
 
     use super::*;
+
+    #[test]
+    fn a_rate_is_written_in_the_largest_unit_that_divides_it_and_reads_back_to_the_same_bytes() {
+        for (bytes, text) in [
+            (2_097_152, "2MiB/s"),
+            (409_600, "400KiB/s"),
+            (1_073_741_824, "1GiB/s"),
+            (5_000_000, "5MB/s"),
+            (400_000, "400KB/s"),
+            (2_000_000_000, "2GB/s"),
+            (1_234, "1234"),
+            (1, "1"),
+        ] {
+            let rate = ByteRate::new(bytes).unwrap();
+            assert_eq!(rate_text(rate), text, "{bytes}");
+            assert_eq!(fusenet_config::parse_rate(text).unwrap(), rate, "{text}");
+        }
+    }
 
     fn categories(text: &str) -> Vec<(String, String, Vec<u32>)> {
         Settings::parse(text)

@@ -160,7 +160,7 @@ stats_idle
 auth_before=$(counter auth_successes)
 get setup-test "${setup_fields[@]}" --data-urlencode "action=test" "$WEB_URL/setup"
 stats_idle
-expect "Test says the news server accepted the login" body_has setup-test 'accepted the connection and the login'
+expect "Test says the news server accepted the login" body_has setup-test 'Connected and logged in'
 expect "the news server counted that login" test "$(( $(counter auth_successes) - auth_before ))" -ge 1
 expect "Test saved nothing" test "$(status_json | jq -r .auth.password_set)" = false
 get setup-save "${setup_fields[@]}" --data-urlencode "action=save" "$WEB_URL/setup"
@@ -243,6 +243,31 @@ get logout -b "fusenet_session=$session" -d "csrf=$csrf" -X POST "$WEB_URL/logou
 get home-after-logout -b "fusenet_session=$session" "$WEB_URL/"
 expect "logout with the token takes the cookie away" test "$(header_of serve-auth-logout set-cookie | grep -c 'Max-Age=0')" = 1
 expect "the session is dead after logout" test "$(header_of serve-auth-home-after-logout location)" = /login
+expect "a logout goes to the login with bye=1, which says so" \
+  test "$(header_of serve-auth-logout location)" = '/login?bye=1'
+get login-bye "$WEB_URL/login?bye=1"
+expect "/login?bye=1 says You are logged out." body_has login-bye 'You are logged out\.'
+expect "the login says how to reset the password" body_has login-bye 'fusenet auth set-password'
+
+# A page asked for with no session is asked for again after the login, and nothing else is
+get next-page "$WEB_URL/settings/downloads?apikey=$full"
+expect "/settings/downloads with no session goes to the login with next, and no query" \
+  test "$(header_of serve-auth-next-page location)" = '/login?next=%2Fsettings%2Fdownloads'
+get next-login "$WEB_URL/login?next=%2Fsettings%2Fdownloads"
+expect "the login says why it is there and carries the page" \
+  sh -c "grep -q 'Your login ended' '$RUN/evidence/serve-auth-next-login/stdout.txt' && grep -q 'name=\"next\" value=\"/settings/downloads\"' '$RUN/evidence/serve-auth-next-login/stdout.txt'"
+get next-right -H "Origin: $WEB_URL" --data-urlencode "password=$password" --data-urlencode next=/settings/downloads "$WEB_URL/login"
+get next-evil -H "Origin: $WEB_URL" --data-urlencode "password=$password" --data-urlencode next=//evil.example/x "$WEB_URL/login"
+expect "the right password with a next goes to that page" test "$(header_of serve-auth-next-right location)" = /settings/downloads
+expect "a next that names another site goes to the Queue" test "$(header_of serve-auth-next-evil location)" = /
+login_cookie=$(header_of serve-auth-next-right set-cookie | sed -n 's/^fusenet_session=\([0-9a-f]*\);.*/\1/p')
+get settings-root -b "fusenet_session=$login_cookie" -H 'Accept: text/html' "$WEB_URL/settings"
+get queue-slash -b "fusenet_session=$login_cookie" -H 'Accept: text/html' "$WEB_URL/queue/"
+get unknown-page -b "fusenet_session=$login_cookie" -H 'Accept: text/html' "$WEB_URL/nothing-here"
+expect "/settings goes to /settings/servers and /queue/ to /queue" \
+  test "$(header_of serve-auth-settings-root location)" = /settings/servers -a "$(status_of serve-auth-queue-slash)" = 308 -a "$(header_of serve-auth-queue-slash location)" = /queue
+expect "an address that is no page is a styled Not found for a browser" \
+  sh -c "[ \"\$(sed -n '1s/^HTTP\/[0-9.]* \([0-9]*\).*/\1/p' '$RUN/evidence/serve-auth-unknown-page/stdout.txt')\" = 404 ] && grep -q '<h1>Not found</h1>' '$RUN/evidence/serve-auth-unknown-page/stdout.txt'"
 
 # Log out everywhere ends every session, and the stream of one of them
 login_session() { curl -si -m 20 -d "password=$password" "$WEB_URL/login" | sed -n 's/^set-cookie: *fusenet_session=\([0-9a-f]*\);.*/\1/Ip' | head -1; }
@@ -254,7 +279,7 @@ get everywhere -b "fusenet_session=$s1" -d "csrf=$t1" "$WEB_URL/logout/everywher
 get s1-after -b "fusenet_session=$s1" "$WEB_URL/"
 get s2-after -b "fusenet_session=$s2" "$WEB_URL/"
 expect "Log out everywhere: 303 to the login and the cookie taken away" \
-  test "$(status_of serve-auth-everywhere)" = 303 -a "$(header_of serve-auth-everywhere location)" = /login -a "$(header_of serve-auth-everywhere set-cookie | grep -c 'Max-Age=0')" = 1
+  test "$(status_of serve-auth-everywhere)" = 303 -a "$(header_of serve-auth-everywhere location)" = '/login?bye=1' -a "$(header_of serve-auth-everywhere set-cookie | grep -c 'Max-Age=0')" = 1
 expect "it ended the session that asked, and the other one too" \
   test "$(header_of serve-auth-s1-after location)" = /login -a "$(header_of serve-auth-s2-after location)" = /login
 expect "the password still logs in" test -n "$(login_session)"

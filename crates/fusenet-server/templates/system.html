@@ -7,42 +7,43 @@
 <div id="notices">{% if saved %}<p class="alert alert--ok" role="status">Done.</p>{% endif %}</div>
 <section class="panel" id="health">
 <header class="panel-head"><h2>Needs attention</h2></header>
-{% if notices.is_empty() %}<p class="muted">Nothing. The server has no news about itself that you need to act on.</p>
-{% else %}<ul class="notices">{% for notice in notices %}<li class="alert"><p>{{ notice.text }}</p>{% if !notice.link.is_empty() %}<a class="btn" href="{{ notice.link }}">{{ notice.link_text }}</a>{% endif %}{% if notice.reload %}{% call m::reload(reload, chrome.csrf) %}{% endcall %}{% endif %}</li>
+{% if notices.is_empty() %}<p class="muted">Nothing.</p>
+{% else %}<ul class="notices">{% for notice in notices %}<li class="alert"><p>{{ notice.text }}</p>{% if !notice.link.is_empty() %}<a class="btn" href="{{ notice.link }}">{{ notice.link_text }}</a>{% endif %}{% if notice.reload %}{% call m::reload(reload, chrome.csrf) %}{% endcall %}{% endif %}{% if notice.restart %}{% call m::restart_button(restart, chrome.csrf) %}{% endcall %}{% endif %}</li>
 {% endfor %}</ul>
 {% endif %}</section>
 <section class="panel" id="status">
 <header class="panel-head"><h2>Status</h2></header>
 <dl class="readouts readouts--four">
 <div class="readout"><dt>Version</dt><dd>{{ version }}</dd></div>
-<div class="readout"><dt>Running for</dt><dd>{{ uptime }}</dd></div>
+<div class="readout"><dt>Running for</dt><dd><span data-since="{{ started }}">{{ uptime }}</span></dd></div>
 <div class="readout"><dt>Downloader</dt><dd>{{ engine }}</dd></div>
 <div class="readout"><dt>Queue</dt><dd>{{ queue }}</dd></div>
 </dl>
 <dl class="facts">
-<div><dt>Data folder</dt><dd><code>{{ data_dir }}</code></dd></div>
-<div><dt>Config file</dt><dd><code>{{ config_path }}</code></dd></div>
+<div><dt>Data folder</dt><dd><code>{{ data_dir|safe }}</code></dd></div>
+<div><dt>Config file</dt><dd><code>{{ config_path|safe }}</code></dd></div>
 <div><dt>Listening on</dt><dd><code>{{ listen }}</code></dd></div>
-<div><dt>Process</dt><dd>{{ pid }}</dd></div>
 </dl>
+<p class="hint">fusenet {{ version }}, process {{ pid }}.</p>
+<div class="actions">{% call m::restart_button(restart, chrome.csrf) %}{% endcall %}</div>
 <h3>Disk space</h3>
-<ul class="disks">{% for disk in disks %}<li><span class="disk-name">{{ disk.label }}</span> <code>{{ disk.path }}</code><span class="disk-numbers">{{ disk.free }} free of {{ disk.total }}</span><progress max="100" value="{{ disk.used }}" aria-label="{{ disk.label }} used"></progress></li>
+<ul class="disks">{% for disk in disks %}<li><span class="disk-name">{{ disk.label }}</span> <code>{{ disk.path|safe }}</code><span class="disk-numbers">{{ disk.free }} free of {{ disk.total }}</span><progress max="100" value="{{ disk.used }}" aria-label="{{ disk.label }} used"></progress></li>
 {% endfor %}</ul>
 </section>
 <section class="panel" id="servers">
 <header class="panel-head"><h2>News servers</h2></header>
 {% if servers.is_empty() %}<p class="muted">No news server is set up.</p>
 {% else %}<div class="table-wrap"><table class="stats">
-<thead><tr><th scope="col">Server</th><th scope="col">Today</th><th scope="col">This week</th><th scope="col">This month</th><th scope="col">All time</th><th scope="col">Articles today</th></tr></thead>
-<tbody>{% for row in servers %}<tr><th scope="row">{{ row.name }} <span class="hint">{{ row.state }}</span></th><td>{{ row.today }}</td><td>{{ row.week }}</td><td>{{ row.month }}</td><td>{{ row.total }}</td><td>{{ row.articles }}</td></tr>
+<thead><tr><th scope="col">Server</th><th scope="col">Today</th><th class="col-extra" scope="col">This week</th><th class="col-extra" scope="col">This month</th><th scope="col">All time</th><th scope="col">Articles found today</th></tr></thead>
+<tbody>{% for row in servers %}<tr><th scope="row">{{ row.name }} <span class="hint">{{ row.state }}</span></th><td data-label="Today">{{ row.today }}</td><td class="col-extra" data-label="This week">{{ row.week }}</td><td class="col-extra" data-label="This month">{{ row.month }}</td><td data-label="All time">{{ row.total }}</td><td data-label="Articles found today">{{ row.articles }}</td></tr>
 {% endfor %}</tbody></table></div>
-<p class="hint">What each server sent, from the day counts. Days are in UTC and a week starts on Monday. All servers together: {{ totals }}.</p>
+<p class="hint">All servers together: {{ totals }}. Days are in UTC.</p>
 {% endif %}</section>
 <section class="panel" id="warnings">
 <header class="panel-head"><h2>Warnings</h2>
 {% if !warnings.is_empty() %}<form class="inline" method="post" action="{{ clear }}"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn" type="submit">Clear warnings</button></form>{% endif %}</header>
 {% if warnings.is_empty() %}<p class="muted">None.</p>
-{% else %}<ol class="warnings">{% for row in warnings %}<li><time>{{ row.when }}</time><span class="chip">{{ row.kind }}</span><span class="warning-text">{{ row.text }}</span></li>
+{% else %}<ol class="warnings">{% for row in warnings %}<li><time datetime="{{ row.at.iso }}" data-ts="{{ row.at.secs }}">{{ row.at.iso }}</time><span class="chip">{{ row.kind }}</span><span class="warning-text">{{ row.text }}</span></li>
 {% endfor %}</ol>
 {% endif %}</section>
 {% endblock %}

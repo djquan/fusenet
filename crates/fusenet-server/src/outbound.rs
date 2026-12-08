@@ -20,15 +20,16 @@ mod address;
 mod body;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use fusenet_config::HostPattern;
 use reqwest::header::CONTENT_TYPE;
 use reqwest::redirect::Policy;
 pub use reqwest::{Method, StatusCode, Url, header::HeaderMap};
 
+use crate::plain::Phrase;
 use crate::redact::Redactor;
-use access::{Access, Resolver};
+use access::{Access, NoSuchName, Resolver};
 pub use access::{Refusal, Setting};
 pub use address::{Class, classify, host_address};
 pub use body::BodyCap;
@@ -122,12 +123,64 @@ pub enum Error {
     /// A gzip body that is not gzip.
     #[error("the body is not valid gzip: {0}")]
     Decompress(String),
-    /// A clock of [`Timeouts`] ran out.
-    #[error("timed out")]
-    TimedOut,
+    /// A clock ran out: one of [`Timeouts`], or the caller's own.
+    #[error("timed out after {} s", .after.as_secs())]
+    TimedOut {
+        /// How long the call had run.
+        after: Duration,
+    },
     /// Anything else: a refused connection, a name that does not resolve, a TLS failure, a reset.
-    #[error("{0}")]
-    Failed(String),
+    #[error("{text}")]
+    Failed {
+        /// What the failure comes to.
+        cause: Cause,
+        /// The host and the port the call was for, when the HTTP layer said.
+        at: Option<(String, u16)>,
+        /// The error and its causes on one line, for the log.
+        text: String,
+    },
+}
+
+/// What a failed connection comes to, read from the error and its causes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Cause {
+    /// Nothing listens at the port.
+    ConnectionRefused,
+    /// The name does not resolve.
+    NoSuchName,
+    /// A TLS handshake met something that is not TLS, such as a plain HTTP port.
+    NotTls,
+    /// The certificate is not trusted.
+    Untrusted,
+    /// Anything else: a reset, a connection that broke.
+    Other,
+}
+
+impl Error {
+    /// What the web UI says of this error (`plain.rs`). `what` names what was called as the
+    /// user knows it: "The indexer", "Sonarr".
+    pub fn plain(&self, what: &str) -> Phrase {
+        let what = what.to_owned();
+        match self {
+            Self::BadUrl(_) => Phrase::NotAnAddress,
+            Self::Refused(refusal) => refusal.plain(),
+            Self::TooManyRedirects => Phrase::TooManyRedirects { what },
+            Self::TooLarge { .. } => Phrase::TooLarge { what },
+            Self::Decompress(_) => Phrase::Unreadable { what },
+            Self::TimedOut { after } => Phrase::NoAnswer {
+                secs: (after.as_secs_f64().round() as u64).max(1),
+            },
+            Self::Failed { cause, at, .. } => match (cause, at.clone()) {
+                (Cause::ConnectionRefused, Some((host, port))) => {
+                    Phrase::NothingAnswers { host, port }
+                }
+                (Cause::NoSuchName, Some((host, _))) => Phrase::NoSuchName { host },
+                (Cause::NotTls, Some((host, port))) => Phrase::NotTls { host, port },
+                (Cause::Untrusted, Some((host, _))) => Phrase::Untrusted { host },
+                _ => Phrase::Unreachable { what },
+            },
+        }
+    }
 }
 
 /// The client could not be built.
@@ -219,7 +272,8 @@ impl Outbound {
             }
         };
         let shown = self.shown(&url);
-        let result = self.fetch(&method, url, payload, cap).await;
+        let started = Instant::now();
+        let result = self.fetch(&method, url, payload, cap, started).await;
         match &result {
             Ok(reply) => {
                 tracing::debug!(
@@ -242,6 +296,7 @@ impl Outbound {
         url: Url,
         payload: Option<Payload>,
         cap: BodyCap,
+        started: Instant,
     ) -> Result<Reply, Error> {
         self.access.check_url(&url)?;
         let mut request = self.client.request(method.clone(), url);
@@ -250,14 +305,17 @@ impl Outbound {
                 .header(CONTENT_TYPE, payload.content_type)
                 .body(payload.bytes);
         }
-        let response = request.send().await.map_err(|error| self.failure(error))?;
+        let response = request
+            .send()
+            .await
+            .map_err(|error| self.failure(error, started))?;
         let status = response.status();
         let headers = response.headers().clone();
         let body = body::read(response, cap)
             .await
             .map_err(|failure| match failure {
                 body::Failure::TooLarge => Error::TooLarge { cap },
-                body::Failure::Transport(error) => self.failure(error),
+                body::Failure::Transport(error) => self.failure(error, started),
                 body::Failure::Gzip(error) => {
                     Error::Decompress(self.redactor.redact(&error.to_string()).into_owned())
                 }
@@ -279,9 +337,10 @@ impl Outbound {
         self.redactor.redact(url.as_str()).into_owned()
     }
 
-    /// The typed form of what the HTTP layer reported. Refusals come back through the chain of
-    /// causes, whether the resolver or the redirect policy made them.
-    fn failure(&self, error: reqwest::Error) -> Error {
+    /// The typed form of what the HTTP layer reported for a call begun at `started`. Refusals
+    /// come back through the chain of causes, whether the resolver or the redirect policy made
+    /// them.
+    fn failure(&self, error: reqwest::Error, started: Instant) -> Error {
         if let Some(refusal) = cause::<Refusal>(&error) {
             return Error::Refused(refusal.clone());
         }
@@ -289,14 +348,21 @@ impl Outbound {
             return Error::TooManyRedirects;
         }
         if error.is_timeout() {
-            return Error::TimedOut;
+            return Error::TimedOut {
+                after: started.elapsed(),
+            };
         }
-        let decoding = error.is_decode();
-        let text = self.describe(error);
-        if decoding {
-            Error::Decompress(text)
-        } else {
-            Error::Failed(text)
+        if error.is_decode() {
+            return Error::Decompress(self.describe(error));
+        }
+        let cause = cause_of(&error);
+        let at = error
+            .url()
+            .and_then(|url| Some((url.host_str()?.to_owned(), url.port_or_known_default()?)));
+        Error::Failed {
+            cause,
+            at,
+            text: self.describe(error),
         }
     }
 
@@ -312,6 +378,39 @@ impl Outbound {
         }
         self.redactor.redact(&text).into_owned()
     }
+}
+
+/// What the chain of causes of a failed connection comes to. A TLS error and an OS error sit
+/// inside an `io::Error`, often one `io::Error` inside another, and `source` skips past what an
+/// `io::Error` holds, so each one is opened as well.
+fn cause_of(error: &(dyn std::error::Error + 'static)) -> Cause {
+    if cause::<NoSuchName>(error).is_some() {
+        return Cause::NoSuchName;
+    }
+    let mut next = Some(error);
+    while let Some(error) = next {
+        let mut inner: Option<&(dyn std::error::Error + 'static)> = Some(error);
+        while let Some(error) = inner {
+            if let Some(tls) = error.downcast_ref::<rustls::Error>() {
+                return match tls {
+                    rustls::Error::InvalidCertificate(_) => Cause::Untrusted,
+                    rustls::Error::InvalidMessage(_) => Cause::NotTls,
+                    _ => Cause::Other,
+                };
+            }
+            let Some(io) = error.downcast_ref::<std::io::Error>() else {
+                break;
+            };
+            if io.kind() == std::io::ErrorKind::ConnectionRefused {
+                return Cause::ConnectionRefused;
+            }
+            inner = io
+                .get_ref()
+                .map(|held| held as &(dyn std::error::Error + 'static));
+        }
+        next = error.source();
+    }
+    Cause::Other
 }
 
 /// The first error of type `T` in `error`'s chain of causes, `error` included.

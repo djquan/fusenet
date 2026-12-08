@@ -9,7 +9,9 @@ use crate::support;
 use std::time::Duration;
 
 use fusenet_testserver::Faults;
+use rusqlite::Connection;
 use support::json::Json;
+use support::origin::{Origin, Page};
 use support::sab::nzb;
 use support::serve::Req;
 use support::sse::{Event, Sse};
@@ -216,7 +218,7 @@ async fn each_action_of_a_row_changes_the_job_and_answers_with_what_the_page_sho
         (200, 0),
         "deleting twice is the same as once"
     );
-    let with_files = post(format!("/queue/{c}/delete/files")).await;
+    let with_files = post(format!("/queue/{c}/delete")).await;
     assert_eq!((with_files.status, with_files.body.len()), (200, 0));
     assert_eq!(api_order(&stack).await, std::slice::from_ref(&a));
 }
@@ -237,6 +239,7 @@ async fn an_action_on_a_job_that_is_not_there_or_that_is_no_action_is_a_404_and_
         format!("/queue/{a}/priority"),
         format!("/queue/{a}/move/sideways"),
         format!("/queue/{a}/explode"),
+        format!("/queue/{a}/delete/files"),
         format!("/queue/{a}"),
         "/queue/pause/0".to_owned(),
         "/queue/pause/abc".to_owned(),
@@ -292,6 +295,154 @@ async fn the_whole_queue_pauses_resumes_and_pauses_for_a_time() {
     assert!(
         page.contains("Resume"),
         "the page shows the pause that was asked for"
+    );
+}
+
+/// The category and the folder a job's row says it ends in, read from the database the way
+/// another tool would.
+fn category_and_folder(stack: &Stack, id: &str) -> (String, String) {
+    let conn = Connection::open(stack.serve.data_dir().join("fusenet.db")).unwrap();
+    conn.query_row(
+        "SELECT category, COALESCE(output_dir, '') FROM job WHERE nzo_id = ?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )
+    .unwrap()
+}
+
+/// The id of the one job the queue lists that is not in `known`, once it is there and fetched.
+async fn the_new_job(stack: &Stack, known: &[String]) -> String {
+    let started = std::time::Instant::now();
+    loop {
+        let queue = stack.call("mode=queue").await;
+        let fresh = queue
+            .get("queue")
+            .get("slots")
+            .arr()
+            .iter()
+            .find(|slot| {
+                slot.get("status").str() == "Queued"
+                    && !known.contains(&slot.get("nzo_id").str().to_owned())
+            })
+            .map(|slot| slot.get("nzo_id").str().to_owned());
+        if let Some(id) = fresh {
+            return id;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "{queue:?}");
+        tokio::time::sleep(Duration::from_millis(50)).await;
+    }
+}
+
+#[tokio::test]
+async fn a_link_added_from_the_queue_page_takes_the_priority_the_password_and_the_name_of_its_form()
+{
+    let stack = stack("queue-link-options", true, "").await;
+    let origin = Origin::start().await;
+    origin.set("/opts.nzb", Page::ok(nzb("opts", None)));
+    origin.set("/plain.nzb", Page::ok(nzb("plain", None)));
+    let visit = Visit::of(&stack).await;
+
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, "/queue/add").form(&[
+            ("url", &origin.url("/opts.nzb")),
+            ("cat", ""),
+            ("priority", "1"),
+            ("password", "hunter2"),
+            ("nzbname", "Chosen.Name"),
+        ]))
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let notice = answer.header("hx-trigger").unwrap_or_default();
+    assert!(
+        notice.contains("\"kind\":\"ok\"") && notice.contains("Link added"),
+        "the answer is a notice, not a line in the page: {notice:?}"
+    );
+    assert!(
+        !answer.text().contains("add-result"),
+        "no second feedback area: {}",
+        answer.text()
+    );
+    let id = the_new_job(&stack, &[]).await;
+    let slot = api_slot(&stack, &id).await.unwrap();
+    assert_eq!(slot.get("priority").str(), "High");
+    assert_eq!(slot.get("password").str(), "hunter2");
+    assert_eq!(slot.get("filename").str(), "Chosen.Name");
+
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, "/queue/add").form(&[
+            ("url", &origin.url("/plain.nzb")),
+            ("cat", ""),
+            ("priority", ""),
+            ("password", ""),
+            ("nzbname", ""),
+        ]))
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let second = the_new_job(&stack, std::slice::from_ref(&id)).await;
+    let slot = api_slot(&stack, &second).await.unwrap();
+    assert_eq!(
+        (slot.get("priority").str(), slot.get("password").str()),
+        ("Normal", ""),
+        "empty options leave the category's say alone"
+    );
+
+    let refused = stack
+        .serve
+        .send(
+            &visit
+                .htmx(&stack, "/queue/add")
+                .form(&[("url", &origin.url("/plain.nzb")), ("priority", "9")]),
+        )
+        .await;
+    assert_eq!(refused.status, 400, "{}", refused.text());
+}
+
+#[tokio::test]
+async fn a_link_added_from_the_queue_page_goes_into_the_category_the_form_sent() {
+    let stack = stack(
+        "queue-link-category",
+        true,
+        "\n[[category]]\nname = \"music\"\ndir = \"music\"\n",
+    )
+    .await;
+    let origin = Origin::start().await;
+    origin.set("/one.nzb", Page::ok(nzb("one", None)));
+    origin.set("/two.nzb", Page::ok(nzb("two", None)));
+    let visit = Visit::of(&stack).await;
+
+    let mut ids = Vec::new();
+    for (path, cat) in [("/one.nzb", "music"), ("/two.nzb", "")] {
+        let response = stack
+            .serve
+            .send(
+                &visit
+                    .htmx(&stack, "/queue/add")
+                    .form(&[("url", &origin.url(path)), ("cat", cat)]),
+            )
+            .await;
+        assert_eq!(response.status, 200, "{}", response.text());
+        ids.push(the_new_job(&stack, &ids).await);
+    }
+
+    let (category, folder) = category_and_folder(&stack, &ids[0]);
+    assert_eq!(category, "music", "the category of the form");
+    assert!(folder.ends_with("/complete/music"), "{folder}");
+    let (category, folder) = category_and_folder(&stack, &ids[1]);
+    assert_eq!(category, "*", "no choice is the default category");
+    assert!(folder.ends_with("/complete"), "{folder}");
+    let queue = stack.call("mode=queue").await;
+    let cats: Vec<String> = queue
+        .get("queue")
+        .get("slots")
+        .arr()
+        .iter()
+        .map(|slot| format!("{}={}", slot.get("nzo_id").str(), slot.get("cat").str()))
+        .collect();
+    assert!(
+        cats.contains(&format!("{}=music", ids[0])),
+        "the API says the same: {cats:?}"
     );
 }
 
@@ -851,9 +1002,14 @@ async fn a_running_job_sends_its_progress_as_numbers_a_second_and_never_as_marku
         .await;
     let mut sse = stream(&stack, &visit).await;
     let _ = sse.event_named("queue", within()).await.expect("the list");
-    let mut seen = Vec::new();
+    let mut seen: Vec<(i64, String, String, String, String, String)> = Vec::new();
     let started = std::time::Instant::now();
-    while seen.len() < 3 && started.elapsed() < support::PATIENCE {
+    // At least three messages, and on until the engine has measured the job's speed, which it
+    // does after two seconds of fetching: until then the row says Starting….
+    let measured = |seen: &[(i64, String, String, String, String, String)]| {
+        seen.len() >= 3 && seen.last().is_some_and(|last| last.3.ends_with("/s"))
+    };
+    while !measured(&seen) && started.elapsed() < support::PATIENCE {
         let Some(event) = sse.event(Duration::from_secs(3)).await else {
             continue;
         };
@@ -882,7 +1038,14 @@ async fn a_running_job_sends_its_progress_as_numbers_a_second_and_never_as_marku
         assert!(pair[1].0 >= pair[0].0, "progress never goes back: {seen:?}");
     }
     assert!(seen.last().unwrap().0 > seen[0].0, "and it moves: {seen:?}");
-    let (permille, percent, done, speed, eta, total_speed) = &seen[2];
+    assert!(
+        seen.iter().all(
+            |(_, _, _, speed, eta, _)| speed == "Starting…" && eta.is_empty()
+                || speed.ends_with("/s")
+        ),
+        "a speed is Starting… with no time left, or a rate: {seen:?}"
+    );
+    let (permille, percent, done, speed, eta, total_speed) = seen.last().unwrap();
     assert!(*permille > 0 && percent.ends_with('%'), "{seen:?}");
     assert!(
         done.contains('B') && speed.ends_with("/s") && !eta.is_empty(),
@@ -937,4 +1100,570 @@ async fn log_out_everywhere_ends_the_streams_of_the_sessions_it_ended_and_not_a_
         .send(&Req::get("/native/v1/events").cookie(&watching.session))
         .await;
     assert_eq!(reconnect.status, 401, "and it cannot come back");
+}
+
+/// A stack whose news server holds the last article of each file, so that a job downloads most of
+/// its file and cannot finish: it leaves a work folder behind, which a delete may keep or take.
+async fn holding_stack(name: &str, files: usize) -> Stack {
+    let files: Vec<(&'static str, usize)> = ["a.bin", "b.bin", "c.bin"]
+        .into_iter()
+        .take(files)
+        .map(|file| (file, 300_000))
+        .collect();
+    let source = support::files_source(&files, 20_000);
+    let held: Vec<String> = (0..files.len())
+        .map(|file| support::last_article(&source, file))
+        .collect();
+    let stack = Stack::start(
+        name,
+        Make {
+            files,
+            part_size: 20_000,
+            faults: support::holding(
+                &Faults {
+                    slow_bytes_per_sec: Some(40_000),
+                    ..Faults::default()
+                },
+                held,
+            ),
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    stack
+}
+
+fn work_dirs(stack: &Stack) -> usize {
+    std::fs::read_dir(&stack.work).map_or(0, Iterator::count)
+}
+
+/// Adds file `file` of the news server as a job and waits until it has most of it, then pauses it.
+async fn begun_and_paused(stack: &Stack, name: &str, file: usize) -> String {
+    let id = stack.add_nzb(name, &stack.nzb_of(file), "").await;
+    stack
+        .until(&id, "begun", |list, slot| {
+            list == "queue"
+                && slot.get("status").str() == "Downloading"
+                && slot.get("mbleft").str().parse::<f64>().unwrap()
+                    < 0.9 * slot.get("mb").str().parse::<f64>().unwrap()
+        })
+        .await;
+    stack
+        .call(&format!("mode=queue&name=pause&value={id}"))
+        .await;
+    stack
+        .until(&id, "paused", |list, slot| {
+            list == "queue" && slot.get("status").str() == "Paused"
+        })
+        .await;
+    id
+}
+
+#[tokio::test]
+async fn deleting_a_job_from_the_queue_page_takes_what_it_downloaded_so_far() {
+    let stack = holding_stack("queue-delete-work", 2).await;
+    let visit = Visit::of(&stack).await;
+    let first = begun_and_paused(&stack, "Half.Done.One", 0).await;
+    assert_eq!(work_dirs(&stack), 1, "the job has a work folder");
+
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/queue/{first}/delete")))
+        .await;
+    assert_eq!((answer.status, answer.body.len()), (200, 0));
+    assert!(api_slot(&stack, &first).await.is_none());
+    assert_eq!(
+        work_dirs(&stack),
+        0,
+        "one Delete in the page: a hidden folder nobody lists is not left behind"
+    );
+
+    let second = begun_and_paused(&stack, "Half.Done.Two", 1).await;
+    assert_eq!(work_dirs(&stack), 1);
+    let gone = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/queue/{second}/delete/files")))
+        .await;
+    assert_eq!(
+        gone.status, 404,
+        "the page has one delete, and no other path"
+    );
+    assert_eq!(work_dirs(&stack), 1);
+}
+
+fn rate_limit_in(stack: &Stack) -> Option<String> {
+    std::fs::read_to_string(&stack.serve.config)
+        .unwrap()
+        .lines()
+        .find_map(|line| line.strip_prefix("rate_limit = "))
+        .map(|value| value.trim_matches('"').to_owned())
+}
+
+#[tokio::test]
+async fn the_speed_menu_sets_the_limit_with_a_human_value_in_the_file_and_the_page_says_it() {
+    let stack = stack("queue-speed-menu", true, "bandwidth_max = \"10MB/s\"\n").await;
+    let visit = Visit::of(&stack).await;
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    assert!(page.contains("Speed: Unlimited"), "{page}");
+    for value in ["0", "50%", "25%", "10M", "5M", "1M"] {
+        assert!(
+            page.contains(&format!("name=\"value\" value=\"{value}\"")),
+            "a preset {value}: {page}"
+        );
+    }
+    assert!(page.contains("name=\"mb\""), "a custom speed: {page}");
+
+    let post = async |fields: &[(&str, &str)]| {
+        stack
+            .serve
+            .send(&visit.htmx(&stack, "/queue/speed").form(fields))
+            .await
+    };
+    let limit = async || {
+        stack
+            .call("mode=queue")
+            .await
+            .get("queue")
+            .get("speedlimit_abs")
+            .str()
+            .to_owned()
+    };
+
+    let answer = post(&[("value", "2M")]).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert!(
+        answer.text().contains("id=\"queue-controls\"")
+            && answer.text().contains("Speed: 2.00 MB/s"),
+        "the answer is the controls as they are now: {}",
+        answer.text()
+    );
+    assert_eq!(rate_limit_in(&stack).as_deref(), Some("2MiB/s"));
+    assert_eq!(limit().await, "2097152", "the API agrees");
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    assert!(
+        page.contains("of 2.00 MB/s limit"),
+        "the speed readout says it: {page}"
+    );
+
+    let answer = post(&[("mb", "2.5")]).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(rate_limit_in(&stack).as_deref(), Some("2560KiB/s"));
+    assert_eq!(limit().await, "2621440");
+
+    let answer = post(&[("value", "50%")]).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(
+        rate_limit_in(&stack).as_deref(),
+        Some("5MB/s"),
+        "half of bandwidth_max"
+    );
+
+    for bad in [("mb", "fast"), ("mb", "0"), ("mb", "-3"), ("mb", "")] {
+        let refused = post(&[bad]).await;
+        assert_eq!(refused.status, 400, "{bad:?}: {}", refused.text());
+        assert!(
+            refused.text().contains("MB"),
+            "a sentence that says what to enter: {}",
+            refused.text()
+        );
+    }
+    assert_eq!(
+        rate_limit_in(&stack).as_deref(),
+        Some("5MB/s"),
+        "nothing changed"
+    );
+
+    let answer = post(&[("value", "0")]).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(rate_limit_in(&stack), None, "Unlimited takes the key out");
+    assert!(
+        answer.text().contains("Speed: Unlimited"),
+        "{}",
+        answer.text()
+    );
+    assert_eq!(
+        stack.serve.send(&visit.get("/queue/speed")).await.status,
+        404,
+        "a GET never acts"
+    );
+}
+
+#[tokio::test]
+async fn the_speed_menu_offers_a_percent_only_when_there_is_a_line_speed_to_take_it_of() {
+    let stack = stack("queue-speed-no-max", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    assert!(page.contains("value=\"10M\""), "{page}");
+    assert!(!page.contains("value=\"50%\""), "{page}");
+}
+
+#[tokio::test]
+async fn the_row_menu_edits_a_job_as_the_api_does_and_names_each_choice_with_what_it_does() {
+    let stack = stack("queue-row-edits", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let id = add(&stack, "Edit.Me.S01E01", "editme").await;
+    let post = async |path: String, fields: &[(&str, &str)]| {
+        stack
+            .serve
+            .send(&visit.htmx(&stack, &path).form(fields))
+            .await
+    };
+
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    for part in [
+        "id=\"edit-job\"",
+        "data-group=\"cat\" data-value=\"*\"",
+        "data-group=\"cat\" data-value=\"movies\"",
+        "data-group=\"pp\" data-value=\"0\"",
+        "Download only",
+        "Repair, unpack, delete archives",
+        "starts now, even when paused",
+        "Rename or set password",
+    ] {
+        assert!(page.contains(part), "{part}: {page}");
+    }
+
+    let answer = post(format!("/queue/{id}/category"), &[("value", "movies")]).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(rows(&answer.text())[0].category, "movies");
+    let slot = api_slot(&stack, &id).await.unwrap();
+    assert_eq!(slot.get("cat").str(), "movies");
+    let (category, folder) = category_and_folder(&stack, &id);
+    assert_eq!(category, "movies");
+    assert!(folder.ends_with("/complete/movies"), "{folder}");
+
+    let answer = post(format!("/queue/{id}/category"), &[("value", "*")]).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(
+        rows(&answer.text())[0].category,
+        "Default",
+        "the default has one name"
+    );
+    assert_eq!(api_slot(&stack, &id).await.unwrap().get("cat").str(), "*");
+
+    let answer = post(format!("/queue/{id}/pp"), &[("value", "1")]).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(
+        api_slot(&stack, &id).await.unwrap().get("unpackopts").str(),
+        "1"
+    );
+
+    let answer = post(
+        format!("/queue/{id}/rename"),
+        &[("name", "Renamed.S01E01"), ("password", "hunter2")],
+    )
+    .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert_eq!(rows(&answer.text())[0].name, "Renamed.S01E01");
+    let slot = api_slot(&stack, &id).await.unwrap();
+    assert_eq!(slot.get("filename").str(), "Renamed.S01E01");
+    assert_eq!(slot.get("password").str(), "hunter2");
+
+    let answer = post(
+        format!("/queue/{id}/rename"),
+        &[("name", HOSTILE), ("password", "")],
+    )
+    .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert!(answer.text().contains(HOSTILE_ESCAPED) && !answer.text().contains("<img"));
+    assert_eq!(
+        api_slot(&stack, &id).await.unwrap().get("password").str(),
+        "",
+        "an empty password is the password taken away"
+    );
+
+    for (path, fields) in [
+        (
+            format!("/queue/{id}/category"),
+            vec![("value", "no such one")],
+        ),
+        (format!("/queue/{id}/category"), vec![]),
+        (format!("/queue/{id}/pp"), vec![("value", "9")]),
+        (format!("/queue/{id}/pp"), vec![("value", "x")]),
+        (format!("/queue/{id}/rename"), vec![("name", "  ")]),
+        (format!("/queue/{id}/rename"), vec![]),
+    ] {
+        let refused = post(path.clone(), &fields).await;
+        assert_eq!(refused.status, 400, "{path} {fields:?}: {}", refused.text());
+    }
+    let gone = post(
+        "/queue/SABnzbd_nzo_zzzzzzzz/category".to_owned(),
+        &[("value", "movies")],
+    )
+    .await;
+    assert_eq!(gone.status, 404);
+    assert_eq!(
+        api_slot(&stack, &id).await.unwrap().get("filename").str(),
+        HOSTILE,
+        "a refusal changed nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_bulk_action_changes_each_selected_job_the_way_the_api_does_and_says_how_many() {
+    let stack = stack("queue-bulk", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let mut ids = Vec::new();
+    for name in ["Bulk.One", "Bulk.Two", "Bulk.Three", "Bulk.Four"] {
+        ids.push(add(&stack, name, name).await);
+    }
+    let post = async |what: &str, fields: Vec<(&str, String)>| {
+        let fields: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
+        stack
+            .serve
+            .send(
+                &visit
+                    .htmx(&stack, &format!("/queue/bulk/{what}"))
+                    .form(&fields),
+            )
+            .await
+    };
+    let three = ids[..3].join(",");
+    let notice =
+        |answer: &support::serve::Resp| answer.header("hx-trigger").unwrap_or_default().to_owned();
+
+    let answer = post("pause", vec![("ids", three.clone())]).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert!(
+        notice(&answer).contains("Paused 3 jobs."),
+        "{}",
+        notice(&answer)
+    );
+    for id in &ids[..3] {
+        assert_eq!(
+            api_slot(&stack, id).await.unwrap().get("status").str(),
+            "Paused"
+        );
+    }
+    assert_eq!(
+        api_slot(&stack, &ids[3]).await.unwrap().get("status").str(),
+        "Queued"
+    );
+
+    let answer = post("resume", vec![("ids", three.clone())]).await;
+    assert!(
+        notice(&answer).contains("Resumed 3 jobs."),
+        "{}",
+        notice(&answer)
+    );
+    assert_eq!(
+        api_slot(&stack, &ids[0]).await.unwrap().get("status").str(),
+        "Queued"
+    );
+
+    let answer = post(
+        "priority",
+        vec![("ids", three.clone()), ("value", "1".into())],
+    )
+    .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    for id in &ids[..3] {
+        assert_eq!(
+            api_slot(&stack, id).await.unwrap().get("priority").str(),
+            "High"
+        );
+    }
+
+    let answer = post(
+        "category",
+        vec![("ids", three.clone()), ("value", "movies".into())],
+    )
+    .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    for id in &ids[..3] {
+        assert_eq!(
+            api_slot(&stack, id).await.unwrap().get("cat").str(),
+            "movies"
+        );
+    }
+
+    for refused in [
+        post(
+            "priority",
+            vec![("ids", three.clone()), ("value", "9".into())],
+        )
+        .await,
+        post(
+            "category",
+            vec![("ids", three.clone()), ("value", "nope".into())],
+        )
+        .await,
+        post("pause", vec![("ids", String::new())]).await,
+        post("pause", vec![("ids", "not-an-id".into())]).await,
+        post("explode", vec![("ids", three.clone())]).await,
+    ] {
+        assert!((400..=404).contains(&refused.status), "{}", refused.text());
+    }
+
+    let answer = post("delete", vec![("ids", three.clone())]).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert!(
+        notice(&answer).contains("Deleted 3 jobs."),
+        "{}",
+        notice(&answer)
+    );
+    assert_eq!(
+        api_order(&stack).await,
+        [ids[3].clone()],
+        "the job that was not selected stays"
+    );
+    let answer = post("delete", vec![("ids", ids[3].clone())]).await;
+    assert!(
+        notice(&answer).contains("Deleted 1 job."),
+        "{}",
+        notice(&answer)
+    );
+}
+
+#[tokio::test]
+async fn move_up_and_move_down_step_a_job_one_place_and_the_page_has_a_toolbar_and_a_bar_for_a_selection()
+ {
+    let stack = stack("queue-step", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let mut ids = Vec::new();
+    for name in ["Step.One", "Step.Two", "Step.Three"] {
+        ids.push(add(&stack, name, name).await);
+    }
+    let post = async |path: String| stack.serve.send(&visit.htmx(&stack, &path)).await;
+    assert_eq!(
+        post(format!("/queue/{}/move/down", ids[0])).await.status,
+        200
+    );
+    assert_eq!(
+        api_order(&stack).await,
+        [ids[1].clone(), ids[0].clone(), ids[2].clone()]
+    );
+    assert_eq!(post(format!("/queue/{}/move/up", ids[2])).await.status, 200);
+    assert_eq!(
+        api_order(&stack).await,
+        [ids[1].clone(), ids[2].clone(), ids[0].clone()]
+    );
+    assert_eq!(
+        post(format!("/queue/{}/move/up", ids[1])).await.status,
+        200,
+        "the top stays the top"
+    );
+    assert_eq!(api_order(&stack).await[0], ids[1]);
+    assert_eq!(
+        post(format!("/queue/{}/move/down", ids[0])).await.status,
+        200,
+        "and so does the bottom"
+    );
+    assert_eq!(api_order(&stack).await[2], ids[0]);
+
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    for part in [
+        "id=\"queue-count\"",
+        "3 jobs, ",
+        "id=\"queue-search\"",
+        "id=\"queue-cat\"",
+        "id=\"pick-all\"",
+        "id=\"bulk\"",
+        "data-bulk=\"pause\"",
+        "data-bulk=\"resume\"",
+        "data-bulk=\"delete\"",
+        "data-bulk=\"priority\"",
+        "data-bulk=\"category\"",
+        "data-act=\"move/up\"",
+        "data-act=\"move/down\"",
+        "aria-label=\"Select Step.One\"",
+    ] {
+        assert!(page.contains(part), "{part}: {page}");
+    }
+}
+
+#[tokio::test]
+async fn a_link_that_cannot_be_reached_is_a_row_that_says_so_and_has_no_bar() {
+    let stack = stack("queue-grabbing", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let closed = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = closed.local_addr().unwrap().port();
+    drop(closed);
+    let link = format!("http://127.0.0.1:{port}/get/abc.nzb");
+    let answer = stack
+        .serve
+        .send(
+            &visit
+                .htmx(&stack, "/queue/add")
+                .form(&[("url", link.as_str())]),
+        )
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+
+    let started = std::time::Instant::now();
+    let row = loop {
+        let page = stack.serve.send(&visit.get("/queue")).await.text();
+        if let Some(row) = rows(&page)
+            .into_iter()
+            .find(|row| row.note.contains("Tried 1 of 6"))
+        {
+            break row;
+        }
+        assert!(started.elapsed() < Duration::from_secs(20), "{page}");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    };
+    assert_eq!(row.status, "Grabbing");
+    assert!(
+        row.note.contains(&format!(
+            "Could not reach 127.0.0.1:{port} (nothing answers)"
+        )),
+        "{}",
+        row.note
+    );
+    assert!(row.note.contains("next in"), "{}", row.note);
+    assert_eq!(
+        row.name,
+        format!("abc from 127.0.0.1:{port}"),
+        "named after the link, not its text"
+    );
+    assert!(
+        !row.html.contains("<progress") && !row.html.contains("data-f=\"done\""),
+        "no bar and no bytes for a job that has no NZB yet: {}",
+        row.html
+    );
+    assert!(row.html.contains("data-kind=\"grabbing\""), "{}", row.html);
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    assert!(page.contains("Give up"), "{page}");
+}
+
+#[tokio::test]
+async fn a_row_names_its_buttons_and_its_bar_for_a_screen_reader_and_the_free_space_says_whose() {
+    let stack = stack("queue-names", true, "").await;
+    let visit = Visit::of(&stack).await;
+    add(&stack, "Name.Me.S01E01", "nameme").await;
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    for part in [
+        "aria-label=\"Pause Name.Me.S01E01\"",
+        "aria-label=\"More actions for Name.Me.S01E01\"",
+        "aria-label=\"Progress of Name.Me.S01E01\"",
+        "Free space (downloads)",
+    ] {
+        assert!(page.contains(part), "{part}: {page}");
+    }
+}
+
+#[tokio::test]
+async fn an_empty_instance_says_what_to_do_next_and_a_queue_with_no_server_says_so_with_a_button() {
+    let stack = stack("queue-welcome", true, "").await;
+    let visit = Visit::of(&stack).await;
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    assert!(page.contains("Next steps"), "{page}");
+    for link in ["/settings/indexers", "/settings/apps", "/settings/import"] {
+        assert!(page.contains(&format!("href=\"{link}\"")), "{link}: {page}");
+    }
+    assert!(page.contains("Add a news server"), "{page}");
+    assert!(page.contains("href=\"/settings/servers\""), "{page}");
+    assert!(
+        !page.contains("class=\"done\""),
+        "nothing is done yet: {page}"
+    );
+
+    add(&stack, "Not.Empty", "notempty").await;
+    let busy = stack.serve.send(&visit.get("/queue")).await.text();
+    assert!(
+        !busy.contains("Next steps"),
+        "a queue with a job needs no welcome: {busy}"
+    );
+    assert!(busy.contains("Add a news server"), "{busy}");
 }

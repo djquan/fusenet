@@ -21,14 +21,14 @@ use axum::http::{Response, StatusCode};
 use fusenet_config::toml_edit::{DocumentMut, Table, Value};
 use fusenet_config::{App, AppKind, HttpUrl, MASK, SecretSource, SyncMode, WriteError};
 
-use super::form::{Errors, Field, NO_ERRORS, Rejected, Saved, settle};
-use super::{Frame, Who, saved_at};
-use crate::apps::{Outcome, Report, Task};
+use super::form::{Errors, Field, NO_ERRORS, Rejected, Saved, Stamp, settle};
+use super::{Done, Frame, Who, done_at};
+use crate::apps::{Outcome, Report, Runs, Task};
 use crate::config_edit::{put, tables};
 use crate::domain::CategoryName;
-use crate::domain::appsync::facts;
+use crate::domain::Timestamp;
+use crate::domain::appsync::{facts, facts as facts_of};
 use crate::http::ctx::field;
-use crate::http::date::iso8601;
 use crate::http::pages::render;
 use crate::http::reply;
 use crate::http::ui::{Chrome, Visit};
@@ -101,7 +101,7 @@ impl Values {
             name: String::new(),
             url: String::new(),
             api_key: Some(String::new()),
-            fusenet_url: visit.address.clone(),
+            fusenet_url: fusenet_address(&visit.address),
             category: String::new(),
             sync: true,
         }
@@ -360,82 +360,238 @@ pub struct Step {
     pub bad: bool,
 }
 
-/// Where an app stands, as the chip and the sentence under it say.
+/// One sentence under an app's name: what it last did, with the time in the middle.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Say {
+    /// `sync`, `test` or `disconnect`, for the script and the tests.
+    pub kind: &'static str,
+    pub bad: bool,
+    /// The words before the time: "Synced", "Tried to sync".
+    pub lead: String,
+    pub at: Option<Stamp>,
+    /// The words after it, with the full stop.
+    pub text: String,
+    /// A second time the sentence ends with: "Last good sync" and when.
+    pub then: Option<(String, Stamp)>,
+}
+
+/// Where an app stands, as the chip and the sentences under it say.
 #[derive(Debug)]
 pub struct Standing {
     pub chip: &'static str,
     pub label: String,
-    pub text: String,
-    pub iso: String,
-    pub secs: i64,
-    pub when: &'static str,
+    pub says: Vec<Say>,
     pub steps: Vec<Step>,
 }
 
-fn standing(app: Option<&App>, report: Option<&Report>) -> Standing {
-    let blank = |chip, label: &str, text: &str| Standing {
-        chip,
-        label: label.to_owned(),
-        text: text.to_owned(),
-        iso: String::new(),
-        secs: 0,
-        when: "",
-        steps: Vec::new(),
-    };
-    let Some(app) = app else {
-        return blank("off", "", "");
-    };
-    let Some(report) = report else {
-        return if app.sync == SyncMode::Off {
-            blank("off", "Sync is off", "fusenet leaves this app alone.")
-        } else {
-            blank(
-                "wait",
-                "Not synced yet",
-                "fusenet has not synced this app since it started. It does within a minute, or press Sync now.",
-            )
-        };
-    };
-    let (chip, label, text) = match (&report.outcome, report.task) {
-        (Outcome::Failed(why), _) => ("bad", "Cannot sync", why.clone()),
-        (Outcome::Off, _) => (
-            "off",
-            "Sync is off",
-            "fusenet leaves this app alone.".to_owned(),
+/// `text` as a sentence: it ends in a full stop, a question mark or an exclamation mark.
+fn sentence(text: &str) -> String {
+    let text = text.trim();
+    if text.ends_with(['.', '?', '!']) {
+        text.to_owned()
+    } else {
+        format!("{text}.")
+    }
+}
+
+fn failed_lines(report: &Report) -> usize {
+    report
+        .lines
+        .iter()
+        .filter(|line| line.effect.is_failure())
+        .count()
+}
+
+/// The sentence a run's report is, and whether it went wrong.
+fn say_of(report: &Report, last_good: Option<Timestamp>, app_name: &str) -> Say {
+    let at = Some(Stamp::of(report.at));
+    let (kind, bad, lead, text, then) = match (report.task, &report.outcome) {
+        (Task::Sync, Outcome::Failed(why)) => (
+            "sync",
+            true,
+            "Tried to sync".to_owned(),
+            format!(": {}", sentence(why)),
+            last_good.map(|good| ("Last good sync".to_owned(), Stamp::of(good))),
         ),
-        (Outcome::Done, task) if report.is_ok() => (
-            "on",
-            match task {
-                Task::Sync => "In step",
-                Task::Test => "Tests pass",
-                Task::Disconnect => "Disconnected",
-            },
+        (Task::Sync, Outcome::Off) => (
+            "sync",
+            false,
+            "Sync is off. fusenet leaves this app alone.".to_owned(),
             String::new(),
+            None,
         ),
-        (Outcome::Done, Task::Disconnect) => (
-            "bad",
-            "Not disconnected",
-            "Some entries are still in the app. Try again, or remove the app from fusenet only."
-                .to_owned(),
+        (Task::Sync, Outcome::Done) if report.is_ok() => {
+            ("sync", false, "Synced".to_owned(), ".".to_owned(), None)
+        }
+        (Task::Sync, Outcome::Done) => (
+            "sync",
+            true,
+            "Synced".to_owned(),
+            format!(
+                ", but {} of {} entries could not be set.",
+                failed_lines(report),
+                report.lines.len()
+            ),
+            None,
         ),
-        (Outcome::Done, _) => ("bad", "Needs attention", String::new()),
+        (Task::Test, Outcome::Failed(why)) => (
+            "test",
+            true,
+            "Could not test".to_owned(),
+            format!(": {}", sentence(why)),
+            None,
+        ),
+        (Task::Test, Outcome::Done) if report.is_ok() => (
+            "test",
+            false,
+            "Tested".to_owned(),
+            if report.lines.is_empty() {
+                format!(": fusenet has nothing in {app_name} to test.")
+            } else {
+                ": all passed.".to_owned()
+            },
+            None,
+        ),
+        (Task::Test, _) => (
+            "test",
+            true,
+            "Tested".to_owned(),
+            format!(
+                ": {} of {} failed.",
+                failed_lines(report),
+                report.lines.len()
+            ),
+            None,
+        ),
+        (Task::Disconnect, Outcome::Failed(why)) => (
+            "disconnect",
+            true,
+            "Could not disconnect".to_owned(),
+            format!(
+                ": {} Try again when {app_name} is up, or use Remove from fusenet only (what fusenet added to {app_name} stays there).",
+                sentence(why)
+            ),
+            None,
+        ),
+        (Task::Disconnect, _) => (
+            "disconnect",
+            !report.is_ok(),
+            "Could not disconnect".to_owned(),
+            format!(
+                ": some of what fusenet added is still in {app_name}. Try again, or use Remove from fusenet only (what fusenet added to {app_name} stays there)."
+            ),
+            None,
+        ),
     };
+    Say {
+        kind,
+        bad,
+        lead,
+        at,
+        text,
+        then,
+    }
+}
+
+fn blank_standing(chip: &'static str, label: &str, say: Option<&str>) -> Standing {
     Standing {
         chip,
         label: label.to_owned(),
-        text,
-        iso: iso8601(report.at.secs()),
-        secs: report.at.secs(),
-        when: report.task.label(),
-        steps: report
+        says: say
+            .map(|text| Say {
+                kind: "sync",
+                bad: false,
+                lead: text.to_owned(),
+                at: None,
+                text: String::new(),
+                then: None,
+            })
+            .into_iter()
+            .collect(),
+        steps: Vec::new(),
+    }
+}
+
+fn standing(app: Option<&App>, runs: Option<&Runs>) -> Standing {
+    let Some(app) = app else {
+        return blank_standing("off", "", None);
+    };
+    let app_name = facts(app.kind).app_name;
+    let Some(runs) = runs else {
+        return if app.sync == SyncMode::Off {
+            blank_standing(
+                "off",
+                "Sync is off",
+                Some("Sync is off. fusenet leaves this app alone."),
+            )
+        } else {
+            blank_standing(
+                "wait",
+                "Not synced yet",
+                Some(
+                    "fusenet has not synced this app since it started. It does within a minute, or press Sync now.",
+                ),
+            )
+        };
+    };
+    let disconnect_failed = runs.latest == Task::Disconnect
+        && runs
+            .disconnect
+            .as_ref()
+            .is_some_and(|report| !report.is_ok());
+    let mut says = Vec::new();
+    if let Some(sync) = &runs.sync {
+        says.push(say_of(sync, runs.last_good_sync, app_name));
+    }
+    if let Some(test) = &runs.test {
+        says.push(say_of(test, None, app_name));
+    }
+    if disconnect_failed && let Some(report) = &runs.disconnect {
+        says.push(say_of(report, None, app_name));
+    }
+    let test_failed = runs.test.as_ref().is_some_and(|test| !test.is_ok());
+    let (chip, label) = if disconnect_failed {
+        ("bad", "Not disconnected")
+    } else if app.sync == SyncMode::Off {
+        ("off", "Sync is off")
+    } else {
+        match &runs.sync {
+            None => ("wait", "Not synced yet"),
+            Some(sync) => match &sync.outcome {
+                Outcome::Failed(_) => ("bad", "Cannot sync"),
+                Outcome::Off => ("off", "Sync is off"),
+                Outcome::Done if !sync.is_ok() => ("bad", "Needs attention"),
+                Outcome::Done if test_failed => ("bad", "Test failed"),
+                Outcome::Done => ("on", "In step"),
+            },
+        }
+    };
+    let steps_of = |report: &Report, prefix: &str| -> Vec<Step> {
+        report
             .lines
             .iter()
+            .filter(|line| prefix.is_empty() || line.effect.is_failure())
             .map(|line| Step {
-                subject: line.subject.clone(),
+                subject: format!("{prefix}{}", line.subject),
                 text: line.effect.describe(),
                 bad: line.effect.is_failure(),
             })
-            .collect(),
+            .collect()
+    };
+    let mut steps = Vec::new();
+    if disconnect_failed && let Some(report) = &runs.disconnect {
+        steps.extend(steps_of(report, ""));
+    } else if let Some(sync) = &runs.sync {
+        steps.extend(steps_of(sync, ""));
+    }
+    if let Some(test) = runs.test.as_ref().filter(|test| !test.is_ok()) {
+        steps.extend(steps_of(test, "Test: "));
+    }
+    Standing {
+        chip,
+        label: label.to_owned(),
+        says,
+        steps,
     }
 }
 
@@ -444,8 +600,13 @@ fn standing(app: Option<&App>, report: Option<&Report>) -> Standing {
 pub struct Card {
     pub anchor: String,
     pub title: String,
-    pub kind: String,
+    /// The kind of app, when the name does not already say it. Empty otherwise.
+    pub kind_chip: String,
+    pub address: String,
     pub is_new: bool,
+    /// Whether the form is open: it is the one a submit came back to, or there is nothing else.
+    pub open: bool,
+    pub off: bool,
     pub fields: Vec<Field>,
     pub errors: Vec<String>,
     pub changed: bool,
@@ -472,13 +633,39 @@ fn key_note(app: &App) -> Option<String> {
     }
 }
 
+/// Where an app reaches fusenet, as far as the address this browser used says: that address
+/// when it is a name or an address other machines can use, and nothing for a loopback one, which
+/// an app in another container cannot reach.
+fn fusenet_address(visited: &str) -> String {
+    let host = visited
+        .split_once("://")
+        .map_or(visited, |(_, rest)| rest)
+        .split('/')
+        .next()
+        .unwrap_or_default();
+    let name = match host.strip_prefix('[') {
+        Some(inside) => inside.split(']').next().unwrap_or_default(),
+        None => host.split(':').next().unwrap_or_default(),
+    };
+    let loopback = name.eq_ignore_ascii_case("localhost")
+        || name.starts_with("127.")
+        || name == "::1"
+        || name == "0.0.0.0"
+        || name.is_empty();
+    if loopback {
+        String::new()
+    } else {
+        visited.to_owned()
+    }
+}
+
 fn card(
     visit: &Visit,
     index: Option<usize>,
     app: Option<&App>,
     values: &Values,
     errors: &Errors,
-    report: Option<&Report>,
+    runs: Option<&Runs>,
 ) -> Card {
     let (prefix, anchor, path) = match index {
         Some(i) => (format!("a{i}"), format!("app-{i}"), i.to_string()),
@@ -497,58 +684,76 @@ fn card(
             .as_deref()
             .filter(|text| *text == MASK)
             .unwrap_or(""),
-    )
-    .hint(&match app {
-        Some(_) => format!("Settings, General in {app_name}. Kept as it is unless you change it."),
-        None => "Settings, General in the app.".to_owned(),
-    });
+    );
     if values.api_key.is_none() {
         key = key.disabled(&app.and_then(key_note).unwrap_or_default());
     }
+    let by_kind = |text: &dyn Fn(AppKind) -> String| -> Vec<(&'static str, String)> {
+        AppKind::ALL
+            .iter()
+            .map(|kind| (kind.name(), text(*kind)))
+            .collect()
+    };
     let mut fields = Vec::new();
     if app.is_none() {
         fields.push(Field::select(&prefix, "kind", "App", &values.kind, &KINDS));
         fields.push(
-            Field::text(&prefix, "name", "Name", &values.name)
-                .placeholder(&values.kind)
-                .hint("How it is listed here. The kind of app when left empty."),
+            Field::text(&prefix, "name", "Name", &values.name).hint("Empty: the kind of app."),
         );
     }
-    fields.push(
-        Field::text(&prefix, "url", "Address of the app", &values.url)
-            .placeholder("http://sonarr:8989")
-            .hint("Where fusenet reaches it, with its URL base if it has one."),
-    );
-    fields.push(key);
-    fields.push(
-        Field::text(&prefix, "fusenet_url", "Address of fusenet", &values.fusenet_url)
-            .placeholder("http://fusenet:7272")
-            .hint("Where the app reaches fusenet. It is not always the address you typed in this browser: localhost does not reach fusenet from another container."),
-    );
-    fields.push(
-        Field::text(&prefix, "category", "Category", &values.category)
-            .placeholder(facts.default_category)
-            .hint(&format!(
-                "What {app_name}'s downloads are filed under, made here if it is missing. Empty is {}.",
-                facts.default_category
-            )),
-    );
-    fields.push(Field::check(
+    fields.push(Field::text(
         &prefix,
-        "sync",
-        "Keep the app in step (every 6 hours, and when a key or an indexer changes)",
-        values.sync,
+        "url",
+        "Address of the app",
+        &values.url,
     ));
+    fields.push(key);
+    let mut fusenet = Field::text(
+        &prefix,
+        "fusenet_url",
+        "Address of fusenet",
+        &values.fusenet_url,
+    );
+    fusenet = if app.is_none() {
+        fusenet.by_kind(by_kind(&|kind| {
+            format!(
+                "Use the name {} knows fusenet by, for example http://fusenet:7272.",
+                facts_of(kind).app_name
+            )
+        }))
+    } else {
+        fusenet
+    };
+    fields.push(fusenet);
+    let mut category = Field::text(&prefix, "category", "Category", &values.category);
+    category = if app.is_none() {
+        category.by_kind(by_kind(&|kind| {
+            format!("Empty: {}.", facts_of(kind).default_category)
+        }))
+    } else {
+        category.hint(&format!("Empty: {}.", facts.default_category))
+    };
+    fields.push(category);
+    fields.push(Field::check(&prefix, "sync", "Keep in step", values.sync));
     let fields = fields.into_iter().map(|f| f.with_error(errors)).collect();
-    let standing = standing(app, report);
+    let standing = standing(app, runs);
+    let title = match app {
+        Some(app) => app.name.clone(),
+        None => "Connect an app".to_owned(),
+    };
     Card {
         anchor,
-        title: match app {
-            Some(app) => app.name.clone(),
-            None => "Connect an app".to_owned(),
+        kind_chip: match app {
+            Some(_) if !title.eq_ignore_ascii_case(app_name) => app_name.to_owned(),
+            _ => String::new(),
         },
-        kind: app.map(|_| facts.app_name.to_owned()).unwrap_or_default(),
+        address: app
+            .map(|app| app.url.as_str().to_owned())
+            .unwrap_or_default(),
+        title,
         is_new: app.is_none(),
+        open: false,
+        off: app.is_some_and(|app| app.sync == SyncMode::Off),
         fields,
         errors: errors.general.clone(),
         changed: errors.changed,
@@ -558,7 +763,13 @@ fn card(
         test: at("test"),
         disconnect: at("disconnect"),
         forget: at("forget"),
-        can_forget: report.is_some_and(|report| report.task == Task::Disconnect && !report.is_ok()),
+        can_forget: runs.is_some_and(|runs| {
+            runs.latest == Task::Disconnect
+                && runs
+                    .disconnect
+                    .as_ref()
+                    .is_some_and(|report| !report.is_ok())
+        }),
         standing,
     }
 }
@@ -600,20 +811,23 @@ async fn view(
             if own.api_key.is_none() {
                 values.api_key = None;
             }
-            card(
+            let mut card = card(
                 visit,
                 Some(index),
                 Some(app),
                 &values,
                 errors,
-                visit.app.apps().report(&app.name).as_ref(),
-            )
+                visit.app.apps().runs(&app.name).as_ref(),
+            );
+            card.open = on_this.is_some();
+            card
         })
-        .collect();
-    let new = match edited.as_ref().filter(|e| e.target.is_none()) {
+        .collect::<Vec<_>>();
+    let mut new = match edited.as_ref().filter(|e| e.target.is_none()) {
         Some(e) => card(visit, None, None, &e.values, &e.errors, None),
         None => card(visit, None, None, &Values::blank(visit), &NO_ERRORS, None),
     };
+    new.open = edited.as_ref().is_some_and(|e| e.target.is_none()) || cards.is_empty();
     reply::html(
         status,
         render(&Page {
@@ -642,7 +856,7 @@ pub async fn run(
         Action::Sync(index) => again(visit, chrome, index, Task::Sync, fields).await,
         Action::Test(index) => again(visit, chrome, index, Task::Test, fields).await,
         Action::Disconnect(index) => disconnect(visit, chrome, index, fields).await,
-        Action::Forget(index) => forget(visit, chrome, index, fields).await,
+        Action::Forget(index) => forget(visit, chrome, index, fields, false).await,
     }
 }
 
@@ -741,7 +955,12 @@ async fn save(
             if change.sync == SyncMode::Full {
                 visit.app.apps().run(&name, Task::Sync).await;
             }
-            saved_at(visit, "/settings/apps", &anchor)
+            let done = if index.is_some() {
+                Done::Saved
+            } else {
+                Done::Connected(name.clone())
+            };
+            done_at(visit, "/settings/apps", Some(&anchor), &done)
         }
         Saved::Stale => stale(visit, chrome).await,
         Saved::Failed(errors) => rejected(visit, chrome, index, values, errors).await,
@@ -805,7 +1024,7 @@ async fn disconnect(
     if !report.is_ok() {
         return super::go(visit, &format!("/settings/apps#app-{index}"));
     }
-    forget(visit, chrome, index, fields).await
+    forget(visit, chrome, index, fields, true).await
 }
 
 /// Takes the app out of the settings, and what fusenet remembers of it.
@@ -814,9 +1033,15 @@ async fn forget(
     chrome: &Chrome,
     index: usize,
     fields: &[(String, String)],
+    disconnected: bool,
 ) -> Response<Body> {
     let was = field(fields, "was").to_owned();
     let name = was.clone();
+    let outcome = if disconnected {
+        Done::Disconnected(name.clone())
+    } else {
+        Done::Removed(name.clone())
+    };
     let answer = visit
         .app
         .writer()
@@ -842,7 +1067,7 @@ async fn forget(
             if let Err(error) = visit.app.store().keep_app_remotes_of(left).await {
                 tracing::warn!(%error, "could not drop what fusenet remembered of a removed app");
             }
-            saved_at(visit, "/settings/apps", "apps")
+            done_at(visit, "/settings/apps", None, &outcome)
         }
         Saved::Stale => stale(visit, chrome).await,
         Saved::Failed(errors) => super::plain(
@@ -1017,6 +1242,98 @@ mod tests {
             panic!("refused");
         };
         assert!(message.contains("SONARR_KEY"), "{message}");
+    }
+
+    fn report(task: Task, at: i64, outcome: Outcome) -> Report {
+        Report {
+            task,
+            at: Timestamp::from_secs(at),
+            outcome,
+            lines: Vec::new(),
+        }
+    }
+
+    fn app() -> App {
+        let doc = document(
+            "[[app]]\nname = \"tv\"\nkind = \"sonarr\"\nurl = \"http://s:1\"\napi_key = \"k\"\nfusenet_url = \"http://f:1\"\ncategory = \"tv\"\n",
+        );
+        apps_of(&doc).remove(0)
+    }
+
+    #[test]
+    fn a_failed_sync_says_it_tried_and_names_the_last_good_one() {
+        let mut runs = Runs::first(report(Task::Sync, 100, Outcome::Done));
+        runs.record(report(
+            Task::Sync,
+            200,
+            Outcome::Failed("Nothing answers at 127.0.0.1:9. Is Sonarr running?".into()),
+        ));
+        let standing = standing(Some(&app()), Some(&runs));
+        assert_eq!(
+            (standing.chip, standing.label.as_str()),
+            ("bad", "Cannot sync")
+        );
+        let say = &standing.says[0];
+        assert_eq!(say.lead, "Tried to sync");
+        assert_eq!(
+            say.text,
+            ": Nothing answers at 127.0.0.1:9. Is Sonarr running?"
+        );
+        assert_eq!(say.then.as_ref().unwrap().0, "Last good sync");
+        assert_eq!(say.then.as_ref().unwrap().1.secs, 100);
+    }
+
+    #[test]
+    fn a_test_does_not_hide_the_sync_and_a_failed_disconnect_says_what_to_do() {
+        let mut runs = Runs::first(report(Task::Sync, 100, Outcome::Done));
+        runs.record(report(Task::Test, 150, Outcome::Done));
+        let stood = standing(Some(&app()), Some(&runs));
+        assert_eq!(stood.chip, "on");
+        let kinds: Vec<_> = stood
+            .says
+            .iter()
+            .map(|say| (say.kind, say.lead.as_str()))
+            .collect();
+        assert_eq!(kinds, [("sync", "Synced"), ("test", "Tested")]);
+
+        runs.record(report(
+            Task::Disconnect,
+            300,
+            Outcome::Failed("Sonarr does not answer".into()),
+        ));
+        let stood = standing(Some(&app()), Some(&runs));
+        assert_eq!(stood.label, "Not disconnected");
+        let say = stood.says.last().unwrap();
+        assert_eq!(say.lead, "Could not disconnect");
+        assert!(say.text.contains("Sonarr does not answer."), "{}", say.text);
+        assert!(
+            say.text.contains("Remove from fusenet only"),
+            "{}",
+            say.text
+        );
+        assert_eq!(runs.trouble().as_deref(), Some("Sonarr does not answer"));
+        runs.record(report(Task::Sync, 400, Outcome::Done));
+        assert_eq!(
+            runs.trouble(),
+            None,
+            "a good sync after it ends the trouble"
+        );
+    }
+
+    #[test]
+    fn fusenet_is_offered_as_the_address_of_the_visit_only_when_an_app_could_use_it() {
+        assert_eq!(fusenet_address("http://127.0.0.1:7272"), "");
+        assert_eq!(fusenet_address("http://localhost:7272"), "");
+        assert_eq!(fusenet_address("http://[::1]:7272"), "");
+        assert_eq!(fusenet_address("http://0.0.0.0:7272"), "");
+        assert_eq!(
+            fusenet_address("http://nas.lan:7272"),
+            "http://nas.lan:7272"
+        );
+        assert_eq!(
+            fusenet_address("https://192.168.1.5:7272"),
+            "https://192.168.1.5:7272"
+        );
     }
 
     #[test]

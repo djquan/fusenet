@@ -3,34 +3,61 @@
 {% block content %}
 <div id="history-live" hx-ext="sse" sse-connect="{{ chrome.base }}/native/v1/events?page=history&amp;seen={{ counter }}">
 <h1>History</h1>
-<form id="history-filter" class="filters" method="get" action="{{ chrome.base }}/history" hx-get="{{ chrome.base }}/history" hx-target="#history-results" hx-select="#history-results" hx-swap="outerHTML" hx-push-url="true" hx-trigger="submit, change">
-<div class="filter filter--search"><label for="history-search">Search</label><input id="history-search" type="search" name="search" value="{{ filter.search }}" placeholder="Part of a name" autocomplete="off"></div>
+<nav class="tabs-lite" aria-label="History or archive"><a href="{{ self.history_href() }}"{% if !filter.archived %} aria-current="page"{% endif %}>History</a><a href="{{ self.archive_href() }}"{% if filter.archived %} aria-current="page"{% endif %}>Archive ({{ archived_total }})</a></nav>
+<form id="history-filter" class="filters" method="get" action="{{ chrome.base }}/history" hx-get="{{ chrome.base }}/history" hx-target="#history-results" hx-select="#history-results" hx-swap="outerHTML" hx-push-url="true" hx-trigger="submit, change, input changed delay:300ms from:#history-search">
+<div class="filter filter--search"><label for="history-search">Search</label><input id="history-search" type="search" name="search" value="{{ filter.search }}" autocomplete="off"></div>
 <div class="filter"><label for="history-category">Category</label><select id="history-category" name="category"><option value="">All categories</option>{% for option in categories %}<option value="{{ option.name }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}</select></div>
 <label class="check"><input id="history-failed" type="checkbox" name="failed" value="1"{% if filter.failed %} checked{% endif %}> Failed only</label>
-<label class="check"><input id="history-archived" type="checkbox" name="archived" value="1"{% if filter.archived %} checked{% endif %}> Archived</label>
-<button class="btn" type="submit">Filter</button>
+{% if filter.archived %}<input type="hidden" name="archived" value="1">{% endif %}
+{% if filter.size != 50 %}<input type="hidden" name="size" value="{{ filter.size }}">{% endif %}
+{% if filter.narrows() %}<a class="clear-filters" href="{{ self.clear_href() }}">Clear filters</a>{% endif %}
 </form>
+<ul id="retrying" class="retrying" aria-live="polite"></ul>
 <div id="history-results">
 <i hx-get="{{ refresh }}" hx-trigger="sse:history" hx-target="#history-results" hx-select="#history-results" hx-swap="outerHTML" hidden></i>
-{% if listing.entries.is_empty() %}<p class="empty" id="history-empty">{{ self.empty_text() }}</p>{% else %}<p class="hint" data-f="total">{{ self.count_text() }}</p>
-<ol id="history" class="entries">{% for entry in listing.entries %}<li class="entry entry--{{ entry.look() }}" id="job-{{ entry.id }}">
+{% if failed_total > 0 || completed_total > 0 %}<div class="bulkline">{% if failed_total > 0 %}<button class="btn btn--quiet btn--danger" type="button" data-bulk="failed" hx-post="{{ chrome.base }}/history/bulk/failed" hx-swap="none" hx-confirm="{{ self.failed_question() }}" data-busy="Deleting…">Delete all failed ({{ failed_total }})…</button>{% endif %}{% if completed_total > 0 %}<button class="btn btn--quiet btn--danger" type="button" data-bulk="completed" hx-post="{{ chrome.base }}/history/bulk/completed" hx-swap="none" hx-confirm="{{ self.completed_question() }}" data-busy="Clearing…">Clear completed ({{ completed_total }})…</button>{% endif %}</div>{% endif %}
+{% if listing.entries.is_empty() %}<p class="empty" id="history-empty">{{ self.empty_text() }}</p>{% else %}<p class="count" data-f="total">{{ self.count_text() }}{% if let Some(sizes) = sizes %} · Today {{ sizes[0] }} · This week {{ sizes[1] }} · This month {{ sizes[2] }}{% endif %}</p>
+{% include "history_pager.html" %}
+<ol id="history" class="entries">{% for entry in listing.entries %}<li class="entry entry--{{ entry.look() }}" id="job-{{ entry.id }}" data-path="{{ entry.path() }}">
 <div class="entry-id">
 <span class="entry-name" title="{{ entry.name }}" data-f="name">{{ entry.name }}</span>
-<span class="entry-meta"><span class="chip" data-f="status">{{ entry.status() }}</span><span data-f="category">{{ entry.category }}</span><span class="entry-source" data-f="source">{{ entry.source }}</span></span>
+<span class="entry-meta"><span class="chip" data-f="status">{{ entry.status() }}</span><span data-f="category">{{ entry.category_label() }}</span><span data-f="size">{{ entry.size_text() }}</span>{% if !entry.took_text().is_empty() %}<span class="of" data-f="took">{{ entry.took_text() }}</span>{% endif %}<time data-f="finished" datetime="{{ entry.iso() }}" data-ts="{{ entry.finished }}">{{ entry.when_text() }}</time>{% if let Some(words) = entry.headline() %}<span class="entry-headline" data-f="headline">{{ words }}</span>{% endif %}</span>
 </div>
-<div class="entry-num"><span data-f="size">{{ entry.size_text() }}</span><span class="of" data-f="took">{{ entry.took_text() }}</span></div>
-<div class="entry-when"><time data-f="finished" datetime="{{ entry.iso() }}" data-ts="{{ entry.finished }}">{{ entry.when_text() }}</time></div>
-<div class="entry-where">{% if !entry.message.is_empty() %}<span class="entry-message" data-f="message">{{ entry.message }}</span>{% endif %}{% if let Some(storage) = entry.storage_line() %}<code class="entry-storage" data-f="storage">{{ storage }}</code>{% endif %}{% if let Some(script) = entry.script.as_ref() %}{% if script.log.is_empty() %}<span class="entry-script" data-f="script">Script: {{ script.line }}</span>{% else %}<details class="entry-script" data-f="script"><summary>Script: {{ script.line }}</summary><pre class="script-log" data-f="script-log">{{ script.log }}</pre></details>{% endif %}{% endif %}</div>
-<div class="entry-actions">{% if entry.can_retry() %}<button class="btn btn--quiet" type="button" data-post="{{ chrome.base }}/history/{{ entry.id }}/retry">Retry</button>{% endif %}<button class="btn btn--quiet" type="button" data-menu aria-haspopup="menu" aria-expanded="false">More</button></div>
+<div class="entry-actions">{% if entry.can_retry() %}<button class="btn btn--quiet" type="button" data-post="{{ chrome.base }}/history/{{ entry.id }}/retry" aria-label="Retry {{ entry.name }}">Retry</button>{% endif %}<button class="btn btn--quiet" type="button" data-menu data-kind="{{ entry.kind() }}" aria-label="More actions for {{ entry.name }}" aria-haspopup="menu" aria-expanded="false">More</button></div>
+<details class="entry-panel"><summary>Details</summary>
+<div class="entry-detail">
+<dl class="facts">
+<div><dt>Name</dt><dd>{{ entry.name }}</dd></div>
+<div><dt>Category</dt><dd>{{ entry.category_label() }}</dd></div>
+<div><dt>Priority</dt><dd>{{ entry.priority }}</dd></div>
+<div><dt>Source</dt><dd class="entry-source" data-f="source">{{ entry.source }}</dd></div>
+{% if !entry.message.is_empty() %}<div><dt>Why it failed</dt><dd class="entry-message" data-f="message">{{ entry.message }}</dd></div>{% endif %}
+{% if let Some(folder) = entry.folder() %}<div><dt>Folder</dt><dd><code class="entry-storage" data-f="storage">{{ entry.folder_breaks() }}</code> <button class="btn btn--quiet" type="button" data-copy-path="{{ folder }}">Copy</button></dd></div>{% endif %}
+</dl>
+{% if let Some(script) = entry.script.as_ref() %}{% if script.log.is_empty() %}<p class="entry-script" data-f="script">Script: {{ script.line }}</p>{% else %}<details class="entry-script" data-f="script"><summary>Script: {{ script.line }}</summary><pre class="script-log" data-f="script-log">{{ script.log }}</pre></details>{% endif %}{% endif %}
+{% if !entry.stages.is_empty() %}<ol class="stages">{% for stage in entry.stages %}<li><b>{{ stage.name }}</b>{% for action in stage.actions %}<span>{{ action }}</span>{% endfor %}</li>{% endfor %}</ol>{% endif %}
+</div>
+</details>
 </li>{% endfor %}</ol>
 {% endif %}
-{% if listing.pages > 1 %}<nav class="pager" aria-label="Pages">{% if let Some(href) = previous %}<a href="{{ href }}" rel="prev">Newer</a>{% endif %}<span data-f="page">Page {{ listing.page }} of {{ listing.pages }}</span>{% if let Some(href) = next %}<a href="{{ href }}" rel="next">Older</a>{% endif %}</nav>{% endif %}
+{% include "history_pager.html" %}
 </div>
 <div id="row-menu" class="menu-items row-menu" role="menu" data-area="history" hidden>
 {% if !filter.archived %}<button class="btn btn--quiet" type="button" role="menuitem" data-act="archive">Archive</button>
-{% endif %}<p class="menu-title">Remove</p>
-<button class="btn btn--quiet btn--danger" type="button" role="menuitem" data-act="delete">Delete from history</button>
-<button class="btn btn--quiet btn--danger" type="button" role="menuitem" data-act="delete/files" data-confirm="Delete this job from history and delete its files?">Delete and its files</button>
+{% else %}<button class="btn btn--quiet" type="button" role="menuitem" data-act="unarchive">Move back to history</button>
+{% endif %}<button class="btn btn--quiet" type="button" role="menuitem" data-for="failed" data-open="retry-job">Retry with password…</button>
+<p class="menu-title">Remove</p>
+<button class="btn btn--quiet btn--danger" type="button" role="menuitem" data-for="completed" data-act="delete" data-confirm="Remove {name} from history? Its files stay.">Remove from history</button>
+<button class="btn btn--quiet btn--danger" type="button" role="menuitem" data-for="failed" data-act="delete" data-confirm="Remove {name} from history? Its partial download is deleted.">Remove from history</button>
+<button class="btn btn--quiet btn--danger" type="button" role="menuitem" data-for="completed" data-act="delete/files" data-confirm="Delete {name} and its folder {path}?">Delete with files</button>
 </div>
+<dialog id="retry-job" class="confirm edit-job" aria-labelledby="retry-title">
+<form id="retry-form" class="edit-form">
+<p id="retry-title" class="confirm-text">Retry with a password</p>
+<label for="retry-password">Password of the archive</label>
+<input id="retry-password" name="password" type="text" autocomplete="off" required>
+<div class="actions confirm-actions"><button class="btn" type="button" value="no">Cancel</button><button class="btn btn--primary" type="submit">Retry</button></div>
+</form>
+</dialog>
 </div>
 {% endblock %}

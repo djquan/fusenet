@@ -12,10 +12,6 @@ use crate::add::AddError;
 use crate::dispatch::{self, DispatchError, PostCancel};
 use crate::domain::NzoId;
 
-/// How many work directories one command of the dispatcher discards, so that discarding a great
-/// many is never one long hold of its task.
-const CHUNK: usize = 25;
-
 /// Does what `surface` says and answers it.
 pub(super) async fn run(call: &Call<'_>, surface: Surface) -> SabAnswer {
     let done = match surface {
@@ -62,10 +58,7 @@ async fn delete_orphan(call: &Call<'_>, name: &str) -> Result<SabAnswer, Dispatc
 }
 
 async fn delete_all_orphans(call: &Call<'_>) -> Result<SabAnswer, DispatchError> {
-    let dispatcher = call.app.dispatcher();
-    for chunk in dispatcher.orphans().await?.chunks(CHUNK) {
-        dispatcher.discard_orphans(chunk.to_vec()).await?;
-    }
+    call.app.dispatcher().discard_all_orphans().await?;
     Ok(act::done())
 }
 

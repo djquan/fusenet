@@ -20,7 +20,7 @@ const PAGES: [(&str, &str); 7] = [
     ("/queue", "Queue"),
     ("/history", "History"),
     ("/search", "Search"),
-    ("/indexers", "Indexers"),
+    ("/settings/indexers", "Settings"),
     ("/settings/servers", "Settings"),
     ("/system/status", "System"),
 ];
@@ -289,13 +289,13 @@ async fn the_pages_of_the_first_run_have_the_same_headers_and_loads_nothing_inli
 
 #[tokio::test]
 async fn each_page_has_the_navigation_and_marks_its_own_entry() {
+    // The server has no news server, which System counts as one thing that needs attention.
     let serve = Serve::start("ui-nav", with_password("")).await;
     let session = sign_in(&serve).await;
     let expected = [
         ("/queue", "Queue"),
         ("/history", "History"),
         ("/search", "Search"),
-        ("/indexers", "Indexers"),
         ("/settings/servers", "Settings"),
         ("/system/status", "System"),
     ];
@@ -304,13 +304,19 @@ async fn each_page_has_the_navigation_and_marks_its_own_entry() {
         let entries = nav(&page);
         let seen: Vec<(&str, &str)> = entries
             .iter()
-            .map(|(href, label, _)| (href.as_str(), label.as_str()))
+            .map(|(href, label, _)| (href.as_str(), label.split("<span").next().unwrap()))
             .collect();
         assert_eq!(seen, expected, "{path}");
+        assert!(
+            entries
+                .iter()
+                .any(|(_, label, _)| label == "System<span class=\"nav-badge\">1</span>"),
+            "{path}: the rail counts what needs attention"
+        );
         let marked: Vec<&str> = entries
             .iter()
             .filter(|(_, _, marked)| *marked)
-            .map(|(_, label, _)| label.as_str())
+            .map(|(_, label, _)| label.split("<span").next().unwrap())
             .collect();
         assert_eq!(marked, [current], "{path}");
         assert!(
@@ -321,22 +327,21 @@ async fn each_page_has_the_navigation_and_marks_its_own_entry() {
 }
 
 #[tokio::test]
-async fn the_pages_that_other_lanes_build_say_so_and_the_nav_reaches_them() {
-    let serve = Serve::start("ui-stubs", with_password("")).await;
+async fn a_page_that_does_not_exist_is_a_404_in_the_frame_of_the_site() {
+    let serve = Serve::start("ui-not-found", with_password("")).await;
     let session = sign_in(&serve).await;
-    for (path, name) in [("/settings/import", "Settings"), ("/system/log", "System")] {
-        let page = serve.send(&Req::get(path).cookie(&session)).await.text();
-        assert!(page.contains(&format!("<h1>{name}</h1>")), "{path}");
-        assert!(page.contains("not built yet"), "{path}");
+    for path in [
+        "/settings/nothing-here",
+        "/settings/advanced",
+        "/system/nothing",
+    ] {
+        let nowhere = serve.send(&Req::get(path).cookie(&session)).await;
+        assert_eq!(nowhere.status, 404, "{path}");
+        assert!(
+            nowhere.text().contains("<nav"),
+            "{path}: the 404 is a page of the site"
+        );
     }
-    let nowhere = serve
-        .send(&Req::get("/settings/nothing-here").cookie(&session))
-        .await;
-    assert_eq!(nowhere.status, 404, "a settings page that does not exist");
-    assert!(
-        nowhere.text().contains("<nav"),
-        "the 404 is a page of the site"
-    );
 }
 
 #[tokio::test]

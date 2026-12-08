@@ -398,6 +398,15 @@ impl JobRow {
         Ok(())
     }
 
+    /// Brings a job out of history's archive into the list.
+    pub fn unarchive(&mut self) -> Move {
+        if !self.is_finished() {
+            return Err(self.wrong("a finished job"));
+        }
+        self.archived = false;
+        Ok(())
+    }
+
     /// The job a retry makes of this failed one, with the new id `nzo_id` and the same NZB and
     /// target: waiting for a job with an NZB, grabbing again for a failed fetch. It is not
     /// paused, has no strikes and no first submit, and counts from `now`. It resumes from the

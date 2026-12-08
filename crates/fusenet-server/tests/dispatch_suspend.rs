@@ -57,6 +57,15 @@ fn done_of(rig: &Rig, id: &NzoId) -> u64 {
         .map_or(0, |job| job.bytes_done)
 }
 
+/// The speed the engine has measured for `id`'s job, which the takeover rule reads.
+fn speed_of(rig: &Rig, id: &NzoId) -> u64 {
+    rig.dispatcher
+        .board()
+        .view()
+        .job(id)
+        .map_or(0, |job| job.bytes_per_sec)
+}
+
 /// The order the server was asked for the files in, each file once for each run of its articles.
 fn file_order(rig: &Rig) -> Vec<usize> {
     let mut order: Vec<usize> = rig
@@ -288,8 +297,12 @@ async fn a_job_with_little_left_to_fetch_keeps_the_slot_against_a_higher_priorit
     };
     let rig = slow_rig_with(timing, &[("big.bin", 600_000), ("small.bin", 40_000)]).await;
     let big = rig.add(1, 0).await;
-    rig.eventually("the first job downloads", async || done_of(&rig, &big) > 0)
-        .await;
+    // The rule reads the time left from the job's speed, which the engine measures once the job
+    // has fetched for two seconds; with no speed it takes the slot.
+    rig.eventually("the first job has a speed", async || {
+        speed_of(&rig, &big) > 0
+    })
+    .await;
     let small = rig
         .add_with(2, 1, |job| job.priority = Priority::High)
         .await;

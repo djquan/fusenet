@@ -796,6 +796,7 @@ impl Actor {
         self.board.stage(&nzo, crate::domain::LiveStage::Moving);
         let task = {
             let nzo = nzo.clone();
+            let name = row.name.clone();
             tokio::spawn(async move {
                 let downloads = rules();
                 Step {
@@ -803,6 +804,7 @@ impl Actor {
                     engine: &engine,
                     board: &board,
                     nzo: &nzo,
+                    name: &name,
                     content: nzb.content,
                     target: &nzb.target,
                     permissions: downloads.permissions,

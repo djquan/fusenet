@@ -2,7 +2,7 @@
 # Journey: the UI of `fusenet serve` in a real browser, against the real binary and a real news
 # server (feature: serve-ui, plan M8). Headless Chrome, driven over the DevTools protocol by
 # crates/fusenet-cli/tests/browser/drive.mjs (Node 22, no packages):
-#   - the login form signs in and lands on the Queue page, which has the six-entry navigation and
+#   - the login form signs in and lands on the Queue page, which has the five-entry navigation and
 #     no CSP violation or script error;
 #   - four jobs added through the SABnzbd API show as rows in the API's order, one of them named
 #     `<img src=x onerror="window.__xss=1">`, which is text in the DOM: no img, no inline script,
@@ -17,7 +17,7 @@
 #     results, with the drop state and with the link open;
 #   - the History page lists the finished jobs as the API does, a failed job with its message, a
 #     hostile name as text, a job that finishes arrives with no reload, the filters change the
-#     list and the address in place, Retry, Archive and Delete and its files act as the API's calls
+#     list and the address in place, Retry, Archive and Delete with files act as the API's calls
 #     do, and the page is saved as a PNG in desktop and phone width, light and dark;
 #   - Log out everywhere sends the browser to the login, and a session made with curl is dead too.
 # A machine with no Chrome or no Node 22 says SKIP. Needs:
@@ -67,7 +67,8 @@ add() { # NAME FILE CATEGORY PRIORITY: adds the NZB and prints the id
     --form-string "nzbname=$1" "$WEB_URL/api?mode=addfile&cat=$3&priority=$4&output=json" | jq -r '.nzo_ids[0] // empty'
 }
 HOSTILE='<img src=x onerror="window.__xss=1">'
-queue_ids() { sab mode=queue | jq -r '[.queue.slots[].nzo_id] | join(",")'; }
+# The page puts the job that downloads on top, whatever the dispatcher's order is; the rest follows the API.
+queue_ids() { sab mode=queue | jq -r '[.queue.slots | sort_by(.status != "Downloading") | .[].nzo_id] | join(",")'; }
 status_of() { sab mode=queue | jq -r --arg id "$1" '.queue.slots[] | select(.nzo_id == $id) | .status'; }
 dom_ids() { b_eval "Array.from(document.querySelectorAll('#queue > li')).map((e) => e.id.slice(4)).join(',')"; }
 row() { echo "document.querySelector('#job-$1')"; }
@@ -79,8 +80,8 @@ expect "the stylesheet applies to it (the login column is 24rem wide)" \
 b_eval "document.querySelector('#password').value = '$password'; document.querySelector('form').requestSubmit(); true" > /dev/null
 expect "the right password lands on the Queue page" b_wait "location.pathname === '/' && document.querySelector('h1').textContent === 'Queue'" 15
 expect "its title is Queue - fusenet" test "$(b_eval 'document.title')" = 'Queue - fusenet'
-expect "the navigation has Queue, History, Search, Indexers, Settings and System, Queue marked" \
-  test "$(b_eval "Array.from(document.querySelectorAll('.nav a')).map((a) => a.textContent + (a.getAttribute('aria-current') ? '*' : '')).join(' ')")" = 'Queue* History Search Indexers Settings System'
+expect "the navigation has Queue, History, Search, Settings and System, Queue marked" \
+  test "$(b_eval "Array.from(document.querySelectorAll('.nav a')).map((a) => a.textContent + (a.getAttribute('aria-current') ? '*' : '')).join(' ')")" = 'Queue* History Search Settings System'
 
 # --- four jobs
 a=$(add 'The.Expanse.S06E03.1080p.WEB-DL.DDP5.1.H.264-NTb' a tv 0)
@@ -104,6 +105,8 @@ bar() { b_eval "$(row "$a").querySelector('progress').value"; }
 expect "the running job is Downloading on the page" test "$(b_eval "$(row "$a").querySelector('[data-f=status]').textContent")" = Downloading
 first=$(bar)
 expect "its bar moves while the page watches" b_wait "$(row "$a").querySelector('progress').value > $first" 20
+expect "its speed becomes a rate once the engine has measured two seconds of fetching" \
+  b_wait "$(row "$a").querySelector('[data-f=speed]').textContent.endsWith('/s')" 20
 expect "its percent, speed and time left are text" \
   test "$(b_eval "$(row "$a").querySelector('[data-f=pct]').textContent.endsWith('%') && $(row "$a").querySelector('[data-f=speed]').textContent.endsWith('/s') && $(row "$a").querySelector('[data-f=eta]').textContent.includes(':')")" = true
 expect "the speed readout is not 0 B/s" test "$(b_eval "document.querySelector('#queue-readouts [data-f=speed]').textContent")" != '0 B/s'
@@ -142,21 +145,18 @@ sed 's#</nzb>#<!-- upload one --></nzb>#' "$RUN/c.nzb" > "$up/Upload.One.nzb"
 sed 's#</nzb>#<!-- upload two --></nzb>#' "$RUN/c.nzb" | gzip -c > "$up/Upload.Two.nzb.gz"
 sed 's#</nzb>#<!-- upload three --></nzb>#' "$RUN/c.nzb" > "$up/Dropped.nzb"
 printf 'not an nzb\n' > "$up/notes.txt"
-results() { b_eval "Array.from(document.querySelectorAll('#upload-answers li')).map((e) => e.textContent).join('|')"; }
+notice() { b_eval "document.getElementById('notice-text').textContent"; }
 b_eval "window.__marker = 'same page'; true" > /dev/null
 b_files '#add-file' "$(jq -nc --arg d "$up" '[$d + "/Upload.One.nzb", $d + "/Upload.Two.nzb.gz", $d + "/notes.txt"]')" > /dev/null
-expect "each of the three files is answered" \
-  b_wait "document.querySelectorAll('#upload-answers li').length === 3 && !document.querySelector('#upload-answers li[aria-busy]')" 30
+expect "one notice says how many of the three files were added" \
+  b_wait "document.getElementById('notice-text').textContent === '2 added, 1 is not an NZB file'" 30
 upload_lines_ok() {
   local got
-  got=$(results)
+  got=$(b_eval "Array.from(document.querySelectorAll('#upload-answers li')).map((e) => e.textContent).join('|')")
   printf '%s\n' "$got" > "$d/upload-results.txt"
-  case $got in
-    'Upload.One.nzb: Added|Upload.Two.nzb.gz: Added|notes.txt: Not an NZB: '?*) return 0 ;;
-    *) return 1 ;;
-  esac
+  test "$got" = 'notes.txt is not an NZB file.'
 }
-expect "the NZB and the gzip NZB are Added, and the text file is refused with its reason" upload_lines_ok
+expect "the text file is refused with its reason, behind 'Show 1 problem'" upload_lines_ok
 upload_ids() { sab mode=queue | jq -r '[.queue.slots[] | select(.filename | startswith("Upload.") or . == "Dropped") | .nzo_id] | join(",")'; }
 expect "the API's queue has the two jobs, named by their files without the extensions" \
   test "$(sab mode=queue | jq -r '[.queue.slots[].filename | select(startswith("Upload."))] | sort | join(",")')" = 'Upload.One,Upload.Two'
@@ -184,7 +184,7 @@ expect "a file dragged over the page raises the drop state" b_wait "!document.ge
 settled_shot "$shots/upload-drop.png"
 b_drag drop "$(jq -nc --arg d "$up" '[$d + "/Dropped.nzb"]')" > /dev/null
 expect "a file dropped on the page is added, and the drop state ends" \
-  b_wait "document.getElementById('drop-hint').hidden && document.querySelector('#upload-answers').textContent === 'Dropped.nzb: Added'" 20
+  b_wait "document.getElementById('drop-hint').hidden && document.getElementById('notice-text').textContent === '1 NZB added'" 20
 expect "its row arrives too" b_wait "document.querySelectorAll('#queue > li').length === 7" 20
 
 b_click '.add-link > summary' > /dev/null
@@ -206,8 +206,14 @@ expect "and last in the API's queue" test "$(queue_ids | awk -F, '{ print $NF }'
 expect "the page and the API have the same order" test "$(dom_ids)" = "$(queue_ids)"
 
 b_click "#job-$h button[data-menu]" > /dev/null
-b_click "#row-menu button[data-act='delete/files']" > /dev/null
-expect "Delete the job and its files (the browser says yes) takes the row off the page" b_wait "$(row "$h") === null" 10
+b_click "#row-menu button[data-act='delete']" > /dev/null
+b_decline
+expect "Delete asks first, and No keeps the row and the job" \
+  test "$(b_eval "$(row "$h") !== null")" = true -a -n "$(status_of "$h")"
+b_click "#job-$h button[data-menu]" > /dev/null
+b_click "#row-menu button[data-act='delete']" > /dev/null
+b_confirm
+expect "Delete (and Yes in the dialog) takes the row and what it downloaded off the page" b_wait "$(row "$h") === null" 10
 expect "and the job out of the API's queue" test -z "$(status_of "$h")"
 
 b_click "#queue-controls button[hx-post\$='/queue/pause']" > /dev/null
@@ -287,7 +293,7 @@ expect "and its list is the API's" test "$(hist_dom)" = "$(hist_ids '')"
 b_eval "document.querySelector('#history-search').value = 'arrives'; document.querySelector('#history-filter').requestSubmit(); true" > /dev/null
 expect "a search keeps the one row the API keeps" b_wait "document.querySelectorAll('#history > li').length === 1" 15
 expect "it is the same row, and the address says what was asked" \
-  test "$(hist_dom) $(b_eval 'location.search')" = "$(hist_ids 'search=arrives') ?search=arrives&category="
+  test "$(hist_dom) $(b_eval 'location.search')" = "$(hist_ids 'search=arrives') ?search=arrives"
 expect "the page was not reloaded for it" test "$(b_eval 'window.__marker')" = 'same page'
 b_eval "document.querySelector('#history-search').value = ''; document.querySelector('#history-failed').click(); true" > /dev/null
 expect "Failed only keeps what the API's failed_only keeps" \
@@ -307,18 +313,20 @@ expect "and the API has it in the archive" test "$(sab "mode=history&archive=1&n
 expect "the job's files are there before Delete and its files" test -d "$folder"
 b_click "#job-$a button[data-menu]" > /dev/null
 b_click "#row-menu button[data-act='delete/files']" > /dev/null
-expect "Delete and its files (the browser says yes) takes the row off the page" b_wait "$(hrow "$a") === null" 15
+b_confirm
+expect "Delete with files (and Yes in the dialog) takes the row off the page" b_wait "$(hrow "$a") === null" 15
 expect "the API's history has not got it" test -z "$(history_status "$a")"
 expect "and its folder is gone" test ! -e "$folder"
-b_eval "document.querySelector('#history-archived').click(); true" > /dev/null
+b_click ".tabs-lite a[href\$='archived=1']" > /dev/null
 expect "Archived lists the archive: the hostile job is in it" b_wait "$(hrow "$h2") !== null" 15
 
-# --- log out everywhere
+# --- log out everywhere (on Settings, Security: the account menu logs this browser out only)
 second=$(curl -si -m 20 -H "Origin: $WEB_URL" -d "password=$password" "$WEB_URL/login" | sed -n 's/^set-cookie: *fusenet_session=\([0-9a-f]*\);.*/\1/Ip' | head -1)
 expect "a second session, made with curl, works" test "$(curl -s -m 20 -o /dev/null -w '%{http_code}' -b "fusenet_session=$second" "$WEB_URL/queue")" = 200
-b_click '.account summary' > /dev/null
-b_click "form[action\$='/logout/everywhere'] button" > /dev/null
-expect "Log out everywhere sends the browser to the login" b_wait "location.pathname === '/login'" 15
+b_goto "$WEB_URL/settings/security" > /dev/null
+b_click "#sessions form[action\$='/logout/everywhere'] button" > /dev/null
+b_confirm
+expect "Log out everywhere (the page's dialog says yes) sends the browser to the login" b_wait "location.pathname === '/login'" 15
 expect "the session made with curl is dead too" \
   test "$(curl -s -m 20 -o /dev/null -w '%{http_code} %{redirect_url}' -b "fusenet_session=$second" "$WEB_URL/queue")" = "303 $WEB_URL/login"
 
@@ -326,6 +334,7 @@ expect "the session made with curl is dead too" \
 b_problems > "$d/problems.json"
 expect "no CSP violation in any page of the journey" test "$(jq -c .csp "$d/problems.json")" = '[]'
 expect "no script error in any page of the journey" test "$(jq -c .errors "$d/problems.json")" = '[]'
+expect "no native alert, confirm or prompt opened: the page asks in its own dialog" test "$(jq -c .dialogs "$d/problems.json")" = '[]'
 expect "the only console errors are the stream's 401 once the session ended, and the 422 of the file that is no NZB" \
   test "$(jq -r '[.console[] | select(contains("status of 401") or contains("status of 422") | not)] | length' "$d/problems.json")" = 0
 finish

@@ -69,11 +69,7 @@ async fn a_download_free_above_the_room_pauses_downloading_with_a_warning_and_lo
     let (list, slot) = stack.find(&id).await.unwrap();
     assert_eq!(list, "queue");
     assert_eq!(slot.get("status").str(), "Queued");
-    assert_eq!(
-        stack.news.stats().connections_opened,
-        0,
-        "nothing was fetched"
-    );
+    assert_eq!(stack.news.stats().total_bodies(), 0, "nothing was fetched");
 
     let text = std::fs::read_to_string(&stack.serve.config).unwrap();
     let old = format!("download_free = \"{MORE_THAN_ANY_DISK}\"");

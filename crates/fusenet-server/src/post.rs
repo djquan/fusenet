@@ -195,6 +195,7 @@ fn seconds(duration: Duration) -> String {
 pub fn stage_log(
     source: &Source,
     report: &JobReport,
+    servers: &[String],
     notes: &[String],
     renames: &[Rename],
     moving: Duration,
@@ -225,22 +226,23 @@ pub fn stage_log(
         name: "Download".into(),
         actions: download,
     });
-    let mut servers: Vec<String> = report
+    let mut served: Vec<String> = report
         .servers
         .iter()
         .map(|server| {
-            format!(
-                "server {}: {}",
-                server.server.get() + 1,
-                human_size(server.bytes_fetched)
-            )
+            let at = server.server.get();
+            let name = usize::try_from(at)
+                .ok()
+                .and_then(|at| servers.get(at))
+                .map_or_else(|| format!("server {}", at + 1), Clone::clone);
+            format!("{name}: {}", human_size(server.bytes_fetched))
         })
         .collect();
-    servers.extend(notes.iter().cloned());
-    if !servers.is_empty() {
+    served.extend(notes.iter().cloned());
+    if !served.is_empty() {
         log.push(StageEntry {
             name: "Servers".into(),
-            actions: servers,
+            actions: served,
         });
     }
     let mut repair = Vec::new();
@@ -322,6 +324,8 @@ pub(crate) struct Step<'a> {
     pub engine: &'a Engine,
     pub board: &'a Board,
     pub nzo: &'a NzoId,
+    /// The job's name, for the log.
+    pub name: &'a str,
     pub content: JobId,
     pub target: &'a Target,
     /// `[downloads] permissions`, as the settings said when the step began.
@@ -340,21 +344,46 @@ impl Step<'_> {
         &self,
         source: &Source,
         report: &JobReport,
+        servers: &[String],
         notes: &[String],
     ) -> Result<(), PostError> {
         let started = Instant::now();
         let input = plan(report, &self.target.folder);
         let renames = input.renames.clone();
+        self.say_what_the_engine_did(source, report, servers, notes, &renames);
         self.store.begin_moving(self.nzo, input.clone()).await?;
         crash_point!("after_post_step_commit");
         self.run(input, started, |moving| {
             report_of(
                 report,
-                stage_log(source, report, notes, &renames, moving),
+                stage_log(source, report, servers, notes, &renames, moving),
                 moving,
             )
         })
         .await
+    }
+
+    /// One line for the download and one for each step the engine took after it, as history's
+    /// stage log words them: what the engine did is over by now.
+    fn say_what_the_engine_did(
+        &self,
+        source: &Source,
+        report: &JobReport,
+        servers: &[String],
+        notes: &[String],
+        renames: &[Rename],
+    ) {
+        for entry in stage_log(source, report, servers, notes, renames, Duration::ZERO) {
+            if matches!(entry.name.as_str(), "Download" | "Repair" | "Unpack") {
+                tracing::info!(
+                    job = %self.nzo,
+                    name = %self.name,
+                    "{}: {}",
+                    entry.name.to_lowercase(),
+                    entry.actions.join("; ")
+                );
+            }
+        }
     }
 
     /// The step for a job the engine finished in an earlier run, from the input that run stored.

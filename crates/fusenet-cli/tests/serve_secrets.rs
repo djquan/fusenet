@@ -66,7 +66,7 @@ fn requests(session: &str) -> Vec<Case> {
         "/queue",
         "/history",
         "/search",
-        "/indexers",
+        "/settings/indexers",
         "/settings/general",
         "/system/status",
         "/static/app.js",

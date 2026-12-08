@@ -19,6 +19,10 @@ pub struct Page<'a> {
     pub categories: Vec<&'a str>,
     /// The most a file may be, which the script checks before it sends one.
     pub upload_cap: u64,
+    /// Whether nothing has ever been in the queue or history, so that the page says what to do first.
+    pub welcome: bool,
+    pub has_indexers: bool,
+    pub has_apps: bool,
 }
 
 #[derive(Template)]
@@ -50,12 +54,6 @@ struct Edit<'a> {
     base: &'a str,
     replace: Vec<&'a Row>,
     append: Vec<&'a Row>,
-}
-
-#[derive(Template)]
-#[template(path = "queue_added.html")]
-pub struct Added<'a> {
-    pub message: &'a str,
 }
 
 /// A piece of a page, with no whitespace around it, so that it can be swapped in or sent as the
@@ -111,6 +109,7 @@ mod tests {
     use crate::http::ui::queue::model::Placement;
     use crate::http::ui::queue::model::{Inputs, build};
     use crate::live::View;
+    use std::collections::HashMap;
 
     const HOSTILE: &str = "<img src=x onerror=alert(1)>\"'&";
 
@@ -133,6 +132,8 @@ mod tests {
             engine: true,
             free: 1 << 30,
             limit: None,
+            line: None,
+            grabs: &HashMap::new(),
             history: 0,
         })
     }
@@ -179,7 +180,7 @@ mod tests {
             "no whitespace around a row: {html:?}"
         );
         assert!(html.contains(&format!("id=\"job-{}\"", state.rows[0].id)));
-        assert!(html.contains("<progress max=\"1000\" value=\"0\" data-f=\"bar\">"));
+        assert!(html.contains("<progress max=\"1000\" value=\"0\" data-f=\"bar\" aria-label="));
         assert!(html.contains(&format!(
             "data-post=\"/fusenet/queue/{}/pause\"",
             state.rows[0].id
@@ -195,6 +196,26 @@ mod tests {
         );
         assert!(!html.contains("hx-swap-oob"));
         assert!(row("", &state.rows[0], true).contains("hx-swap-oob=\"true\""));
+    }
+
+    #[test]
+    fn a_step_with_no_known_end_has_a_bar_with_no_value_and_one_with_an_end_has_it() {
+        use crate::http::sab::slot::Status;
+        let mut state = state_of(&["A"]);
+        state.rows[0].fixed.status = Status::Repairing;
+        state.rows[0].live.stage = None;
+        let html = row("", &state.rows[0], false);
+        assert!(
+            html.contains("<progress max=\"1000\" data-f=\"bar\" aria-label=")
+                && html.contains(">Repairing<"),
+            "{html}"
+        );
+        state.rows[0].live.stage = Some(450);
+        let html = row("", &state.rows[0], false);
+        assert!(html.contains("value=\"450\""), "{html}");
+        assert!(html.contains(">45.0%<"), "{html}");
+        state.rows[0].fixed.status = Status::Running;
+        assert!(row("", &state.rows[0], false).contains(">Running script<"));
     }
 
     #[test]

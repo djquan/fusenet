@@ -456,3 +456,44 @@ mod mark_as_completed {
         }
     }
 }
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failure_says_why_in_the_log_and_a_retry_names_the_job_it_replaces() {
+    let stack = start("retry-log", "").await;
+    let old = stack.add("Retry.Log").await;
+    stack.failed(&old).await;
+    mend(&stack);
+    let new = new_id(&stack.call(&format!("mode=retry&value={old}")).await);
+    stack.completed(&new).await;
+
+    let log = stack.serve.log();
+    let about = |id: &str| -> Vec<&str> {
+        log.lines()
+            .filter(|line| line.contains(&format!("job={id}")))
+            .collect()
+    };
+    let first = about(&old);
+    let failed = first
+        .iter()
+        .find(|line| line.contains("job failed"))
+        .unwrap_or_else(|| panic!("no failure in {first:#?}"));
+    assert!(failed.contains("name=Retry.Log"), "{failed}");
+    assert!(failed.contains("reason="), "{failed}");
+    assert!(
+        !failed.contains("os error") && !failed.contains("Error {"),
+        "the reason is plain: {failed}"
+    );
+    let second = about(&new);
+    let retried = second
+        .iter()
+        .find(|line| line.contains("job retried"))
+        .unwrap_or_else(|| panic!("no retry in {second:#?}"));
+    assert!(
+        retried.contains(&format!("earlier={old}")) && retried.contains("name=Retry.Log"),
+        "{retried}"
+    );
+    assert!(
+        second.iter().any(|line| line.contains("job completed")),
+        "{second:#?}"
+    );
+}

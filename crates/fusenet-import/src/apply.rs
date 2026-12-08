@@ -44,37 +44,76 @@ pub fn apply(
     destination: Destination,
     passwords: &dyn Passwords,
 ) -> Result<Applied, ImportError> {
-    let mut lines = plan.lines;
     if !plan.changed {
-        return Ok(match destination {
-            Destination::Existing(file) => Applied {
-                lines,
-                file: Some(*file),
-                created: false,
-                secrets_file: false,
-            },
-            Destination::New { .. } => Applied {
-                lines,
-                file: None,
-                created: false,
-                secrets_file: false,
-            },
+        let (lines, file) = match destination {
+            Destination::Existing(file) => (plan.lines, Some(*file)),
+            Destination::New { .. } => (plan.lines, None),
+        };
+        return Ok(Applied {
+            lines,
+            file,
+            created: false,
+            secrets_file: false,
         });
     }
     let (mut file, created) = match destination {
-        Destination::Existing(mut file) => {
-            if plan.new_text != file.text() {
-                let text = plan.new_text;
-                file.edit(|document| {
-                    if let Ok(new) = text.parse::<DocumentMut>() {
-                        *document = new;
-                    }
-                })?;
-            }
-            (*file, false)
-        }
+        Destination::Existing(file) => (*file, false),
         Destination::New { path, env } => (ConfigFile::create(path, env, &plan.new_text)?, true),
     };
+    let (lines, secrets_file) = write(plan, &mut file, created, passwords)?;
+    Ok(Applied {
+        lines,
+        file: Some(file),
+        created,
+        secrets_file,
+    })
+}
+
+/// What [`apply_to`] wrote.
+pub struct InPlace {
+    /// The report, as it turned out: a key that could not be kept where it had to go is skipped.
+    pub lines: Vec<Line>,
+    /// Whether a key went to `secrets.toml` and not into the config file.
+    pub secrets_file: bool,
+}
+
+/// [`apply`] for a config file that the caller keeps hold of, such as the running server's writer
+/// does. The file is the same one afterwards, as it is now.
+pub fn apply_to(
+    plan: Plan,
+    file: &mut ConfigFile,
+    passwords: &dyn Passwords,
+) -> Result<InPlace, ImportError> {
+    if !plan.changed {
+        return Ok(InPlace {
+            lines: plan.lines,
+            secrets_file: false,
+        });
+    }
+    let (lines, secrets_file) = write(plan, file, false, passwords)?;
+    Ok(InPlace {
+        lines,
+        secrets_file,
+    })
+}
+
+/// Puts the plan's text in `file`, then stores the keys and the password hash one at a time.
+/// `fresh` says the file was made for this import, so it gets the keys it lacks.
+fn write(
+    plan: Plan,
+    file: &mut ConfigFile,
+    fresh: bool,
+    passwords: &dyn Passwords,
+) -> Result<(Vec<Line>, bool), ImportError> {
+    let mut lines = plan.lines;
+    if plan.new_text != file.text() {
+        let text = plan.new_text;
+        file.edit(|document| {
+            if let Ok(new) = text.parse::<DocumentMut>() {
+                *document = new;
+            }
+        })?;
+    }
     let mut secrets_file = false;
     let mut stored = false;
     let mut store = |file: &mut ConfigFile,
@@ -105,12 +144,12 @@ pub fn apply(
         }
     };
     for (at, which, secret) in plan.web {
-        store(&mut file, &mut lines, at, which, secret);
+        store(file, &mut lines, at, which, secret);
     }
     if let Some((at, plain)) = plan.password {
         match passwords.hash(plain.expose()) {
             Ok(hash) => store(
-                &mut file,
+                file,
                 &mut lines,
                 at,
                 WebSecret::PasswordHash,
@@ -124,15 +163,10 @@ pub fn apply(
             }
         }
     }
-    if created || stored {
+    if fresh || stored {
         file.ensure_keys()?;
     }
-    Ok(Applied {
-        lines,
-        file: Some(file),
-        created,
-        secrets_file,
-    })
+    Ok((lines, secrets_file))
 }
 
 fn join(detail: &str, more: &str) -> String {

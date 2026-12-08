@@ -1,0 +1,34 @@
+{% extends "app.html" %}
+{% import "settings_macros.html" as m %}
+{% block title %}Log - System - fusenet{% endblock %}
+{% block content %}
+<h1>System</h1>
+{% call m::tabs(tabs, "System") %}{% endcall %}
+<h2>Log</h2>
+<section class="panel" id="log">
+<header class="panel-head"><h3>Lines</h3>
+<span class="panel-actions"><a class="btn" href="{{ refresh }}" hx-get="{{ refresh }}" hx-target="#log-body" hx-select="#log-body" hx-swap="outerHTML" data-busy="Refreshing…">Refresh</a> <a class="btn" href="{{ download }}">Download log</a></span></header>
+<div class="log-tools" id="log-tools" hidden>
+<label>Level <select id="log-level"><option value="">Everything</option><option value="warn">Warnings and errors</option><option value="error">Errors only</option></select></label>
+<label>Find <input id="log-find" type="search" autocomplete="off" spellcheck="false"></label>
+</div>
+<div id="log-body">
+{%- match lines %}
+{%- when Some with (lines) %}
+{%- if lines.is_empty() %}
+<p class="muted" id="log-count">The log is empty.</p>
+{%- else %}
+<p class="muted" id="log-count">The newest {{ lines.len() }} lines, newest first. Times are UTC.</p>
+{%- endif %}
+<ol class="log" id="log-lines">
+{%- for line in lines %}
+<li class="log-line" data-level="{{ line.level }}">{{ line.text }}</li>
+{%- endfor %}
+</ol>
+{%- when None %}
+<p class="muted" id="log-count">There is no log file.</p>
+<ol class="log" id="log-lines"></ol>
+{%- endmatch %}
+</div>
+</section>
+{% endblock %}

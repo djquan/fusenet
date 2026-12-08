@@ -1,0 +1,219 @@
+//! What needs attention, in one list: the System page prints it and the rail's System entry shows
+//! how long it is, so a problem shows from every page.
+//!
+//! ```text
+//!   news servers (status, engine) ─┐
+//!   indexers held or key refused ──┤
+//!   apps that cannot sync ─────────┼─► Vec<Notice> ─┬─► System > Needs attention
+//!   failed jobs of the last day ───┤                └─► the badge on System in the rail
+//!   disk, proxy headers, config ───┘
+//! ```
+
+use super::Visit;
+use crate::domain::{Outcome, PauseReason, Phase, Timestamp};
+use crate::store::HistoryQuery;
+
+/// How far back a failed job still counts.
+const FAILED_FOR: i64 = 24 * 3600;
+
+/// One thing that needs attention, and where to deal with it.
+#[derive(Debug, Clone)]
+pub struct Notice {
+    pub text: String,
+    /// A link to the page that changes it, with its words. Empty for none.
+    pub link: String,
+    pub link_text: &'static str,
+    /// Whether the notice is **Reload config**.
+    pub reload: bool,
+    /// Whether the notice has **Restart now**.
+    pub restart: bool,
+}
+
+impl Notice {
+    pub fn plain(text: impl Into<String>) -> Self {
+        Self {
+            text: text.into(),
+            link: String::new(),
+            link_text: "",
+            reload: false,
+            restart: false,
+        }
+    }
+
+    pub fn at(text: impl Into<String>, link: String, link_text: &'static str) -> Self {
+        Self {
+            link,
+            link_text,
+            ..Self::plain(text)
+        }
+    }
+}
+
+/// A chip's words as they read in a sentence: "Key refused" is "key refused".
+fn lower(text: &str) -> String {
+    let mut chars = text.chars();
+    match chars.next() {
+        Some(first) => first.to_lowercase().chain(chars).collect(),
+        None => String::new(),
+    }
+}
+
+/// Everything that needs attention now.
+pub async fn notices(visit: &Visit) -> Vec<Notice> {
+    let app = &visit.app;
+    let snap = &visit.snap;
+    let live = app.live();
+    let mut notices = Vec::new();
+    let servers_page = visit.at("/settings/servers");
+    if !snap.settings.servers.iter().any(|server| server.enabled) {
+        notices.push(Notice::at(
+            "No news server is turned on, so downloads wait.",
+            servers_page.clone(),
+            "Add a news server",
+        ));
+    }
+    if let Some(error) = live.engine_error() {
+        notices.push(Notice::at(
+            format!("The downloader cannot use the servers in the settings: {error}"),
+            servers_page.clone(),
+            "Open the servers",
+        ));
+    }
+    for (name, problem, _) in app.server_status().failing() {
+        let Some(index) = snap
+            .settings
+            .servers
+            .iter()
+            .position(|server| server.name == name)
+        else {
+            continue;
+        };
+        let what = if problem.login {
+            "cannot log in"
+        } else {
+            "cannot be reached"
+        };
+        notices.push(Notice::at(
+            format!("{name} {what}. {}", problem.text),
+            format!("{servers_page}#server-{index}"),
+            "Edit server",
+        ));
+    }
+    let causes = live.restart_causes();
+    if !causes.is_empty() {
+        notices.push(Notice {
+            restart: true,
+            ..Notice::plain(causes.join(" "))
+        });
+    }
+    let overviews = app.indexers().overview(snap).await;
+    let now = app.indexers().clock().now().secs();
+    for cfg in snap.settings.indexers.iter().filter(|cfg| cfg.enabled) {
+        let Some(overview) = overviews.iter().find(|o| o.id == cfg.id.get()) else {
+            continue;
+        };
+        let standing = overview.standing(cfg, now);
+        if standing.look == "bad" {
+            let text = format!("{}: {}. {}", cfg.name, lower(standing.chip), standing.error);
+            notices.push(Notice::at(
+                text.trim().to_owned(),
+                visit.at("/settings/indexers"),
+                "Open Indexers",
+            ));
+        }
+    }
+    for (name, why) in app.apps().trouble() {
+        let Some(index) = snap.settings.apps.iter().position(|app| app.name == name) else {
+            continue;
+        };
+        notices.push(Notice::at(
+            format!("{name} cannot sync. {why}"),
+            visit.at(&format!("/settings/apps#app-{index}")),
+            "Open Apps",
+        ));
+    }
+    if let Some(failed) = failed_jobs(visit).await {
+        notices.push(Notice::at(
+            failed,
+            visit.at("/history?failed=1"),
+            "Open History",
+        ));
+    }
+    if app
+        .store()
+        .pause_state()
+        .await
+        .is_ok_and(|pause| pause.has(PauseReason::Disk))
+    {
+        notices.push(Notice::at(
+            "Downloading is paused because the disk is nearly full. It starts again when there is room.",
+            visit.at("/settings/downloads"),
+            "Open the disk guard",
+        ));
+    }
+    if let Some(peer) = app.forwarded_from() {
+        notices.push(Notice::at(
+            format!(
+                "Requests arrive with X-Forwarded-* headers from {peer}, which is not a trusted proxy, so they are ignored and links use the address the request was sent to. If {peer} is your reverse proxy, add it to trusted proxies, or set public_url."
+            ),
+            visit.at("/settings/security"),
+            "Open trusted proxies",
+        ));
+    }
+    if app.writer().changed_on_disk().await {
+        notices.push(Notice {
+            reload: true,
+            ..Notice::plain(
+                "config.toml was changed outside fusenet, so changes made here are refused until it is read again.",
+            )
+        });
+    }
+    notices
+}
+
+/// "3 jobs failed in the last 24 hours", when some did.
+async fn failed_jobs(visit: &Visit) -> Option<String> {
+    let page = visit
+        .app
+        .store()
+        .history(HistoryQuery {
+            failed_only: true,
+            limit: 100,
+            ..HistoryQuery::default()
+        })
+        .await
+        .ok()?;
+    let since = Timestamp::now().secs() - FAILED_FOR;
+    let count = page
+        .jobs
+        .iter()
+        .filter(|job| {
+            matches!(
+                &job.phase,
+                Phase::Finished(Outcome::Failed { finished, .. }) if finished.secs() >= since
+            )
+        })
+        .count();
+    match count {
+        0 => None,
+        1 => Some("1 job failed in the last 24 hours.".to_owned()),
+        n => Some(format!("{n} jobs failed in the last 24 hours.")),
+    }
+}
+
+/// How many things need attention, for the rail.
+pub async fn count(visit: &Visit) -> usize {
+    notices(visit).await.len()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_chip_reads_in_a_sentence_with_a_small_first_letter() {
+        assert_eq!(lower("Key refused"), "key refused");
+        assert_eq!(lower("Test failed"), "test failed");
+        assert_eq!(lower(""), "");
+    }
+}

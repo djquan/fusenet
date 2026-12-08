@@ -40,6 +40,12 @@ type Row = (&'static str, &'static str, Headers, Expect);
 
 const NO_HEADERS: Headers = &[];
 
+/// What a browser sends when a person types an address.
+const PAGE: Headers = &[("Accept", "text/html,application/xhtml+xml,*/*;q=0.8")];
+
+/// What an app that wants JSON sends.
+const PAGE_JSON: Headers = &[("Accept", "application/json")];
+
 const TABLE: &[Row] = &[
     // 1
     ("GET", "/api?mode=queue", NO_HEADERS, Route("sab", 1)),
@@ -234,9 +240,28 @@ const TABLE: &[Row] = &[
     ("GET", "/queue", NO_HEADERS, Route("ui", 15)),
     ("GET", "/history", NO_HEADERS, Route("ui", 15)),
     ("GET", "/search", NO_HEADERS, Route("ui", 15)),
+    ("GET", "/settings/indexers", NO_HEADERS, Route("ui", 15)),
     ("GET", "/indexers", NO_HEADERS, Route("ui", 15)),
     ("GET", "/settings/news-servers", NO_HEADERS, Route("ui", 15)),
     ("GET", "/system/health", NO_HEADERS, Route("ui", 15)),
+    // A section's own address, and a page's with a slash after it, are the UI's: it sends the
+    // visitor to the first page, or takes the slash off.
+    ("GET", "/settings", NO_HEADERS, Route("ui", 15)),
+    ("GET", "/system", NO_HEADERS, Route("ui", 15)),
+    ("GET", "/queue/", NO_HEADERS, Route("ui", 15)),
+    ("GET", "/history/", NO_HEADERS, Route("ui", 15)),
+    ("GET", "/search/", NO_HEADERS, Route("ui", 15)),
+    ("GET", "/settings/indexers/", NO_HEADERS, Route("ui", 15)),
+    ("GET", "/indexers/", NO_HEADERS, Route("ui", 15)),
+    ("GET", "/settings/", NO_HEADERS, Route("ui", 15)),
+    ("GET", "/system/", NO_HEADERS, Route("ui", 15)),
+    ("HEAD", "/settings/", NO_HEADERS, Route("ui", 15)),
+    // An address that is nothing, asked for by a browser, is the UI's to answer with its own
+    // Not found page. Asked for by anything else it is a 404 of the router's.
+    ("GET", "/nope", PAGE, Route("ui", 15)),
+    ("GET", "/a/b/c", PAGE, Route("ui", 15)),
+    ("HEAD", "/nope", PAGE, Route("ui", 15)),
+    ("POST", "/nope", PAGE, NotFound),
     // The buttons of a page post under it.
     ("POST", "/queue/pause", NO_HEADERS, Route("ui", 15)),
     (
@@ -258,7 +283,12 @@ const TABLE: &[Row] = &[
         Route("ui", 15),
     ),
     ("POST", "/search/grab", NO_HEADERS, Route("ui", 15)),
-    ("POST", "/indexers/3/test", NO_HEADERS, Route("ui", 15)),
+    (
+        "POST",
+        "/settings/indexers/3/test",
+        NO_HEADERS,
+        Route("ui", 15),
+    ),
     ("POST", "/settings/servers", NO_HEADERS, Route("ui", 15)),
     (
         "POST",
@@ -297,11 +327,9 @@ const TABLE: &[Row] = &[
     ("GET", "/api/x", NO_HEADERS, NotFound),
     ("GET", "/api/v1x", NO_HEADERS, NotFound),
     ("GET", "/nope", NO_HEADERS, NotFound),
-    ("GET", "/queue/", NO_HEADERS, NotFound),
     ("POST", "/logout/", NO_HEADERS, NotFound),
     ("POST", "/logout/elsewhere", NO_HEADERS, NotFound),
-    ("GET", "/settings", NO_HEADERS, NotFound),
-    ("GET", "/settings/", NO_HEADERS, NotFound),
+    ("GET", "/nope", PAGE_JSON, NotFound),
     ("GET", "/static/", NO_HEADERS, NotFound),
     ("GET", "/static/a/b.js", NO_HEADERS, NotFound),
     ("GET", "/ping/", NO_HEADERS, NotFound),
@@ -406,12 +434,15 @@ async fn the_base_root_with_and_without_a_trailing_slash_is_the_ui() {
         );
         assert_eq!(res.header("x-path"), Some("/"), "GET {target}");
     }
-    for target in [
-        "/fusenet/queue/",
-        "/fusenet/fusenet",
-        "/fusenetx",
-        "/fusenet//",
-    ] {
+    for target in ["/fusenet/queue/", "/fusenet/settings"] {
+        let res = send(server.addr, &RawRequest::get(target)).await;
+        assert_eq!(
+            route(&res),
+            ("ui".to_owned(), "15".to_owned()),
+            "GET {target}"
+        );
+    }
+    for target in ["/fusenet/fusenet", "/fusenetx", "/fusenet//"] {
         let res = send(server.addr, &RawRequest::get(target)).await;
         assert_eq!(res.status, 404, "GET {target}");
     }

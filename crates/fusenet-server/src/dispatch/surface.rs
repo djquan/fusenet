@@ -25,6 +25,9 @@ use crate::store::StoreError;
 /// the directory is named for.
 const JOB_NZB: &str = "job.nzb";
 
+/// How many work directories one command discards.
+const DISCARD_CHUNK: usize = 25;
+
 /// What a discard of work directories did, for each id it was asked for.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Discarded {
@@ -89,6 +92,20 @@ impl Dispatcher {
     pub async fn discard_orphans(&self, ids: Vec<JobId>) -> Result<Discarded, DispatchError> {
         self.ask(|reply| Command::Surface(Surface::DiscardOrphans { ids, reply }))
             .await
+    }
+
+    /// [`discard_orphans`](Self::discard_orphans) for every orphan there is, a few directories to
+    /// a command, so that discarding a great many is never one long hold of the dispatcher's
+    /// task. What each chunk did is added up.
+    pub async fn discard_all_orphans(&self) -> Result<Discarded, DispatchError> {
+        let mut all = Discarded::default();
+        for chunk in self.orphans().await?.chunks(DISCARD_CHUNK) {
+            let done = self.discard_orphans(chunk.to_vec()).await?;
+            all.gone.extend(done.gone);
+            all.kept.extend(done.kept);
+            all.refused.extend(done.refused);
+        }
+        Ok(all)
     }
 
     /// The path of the NZB inside the work directory `id`, if that directory is an orphan and

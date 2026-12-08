@@ -1,0 +1,341 @@
+//! The server's side of Import: where an uploaded file waits, how it is read, and what the config
+//! writer does with it.
+//!
+//! ```text
+//!   upload ─► <data_dir>/import/<token>        a private file named by 128 random bits
+//!   token ──► read (a zip is a Prowlarr backup, anything else is read as a sabnzbd.ini)
+//!               └─► plan against the config the writer holds   ─► the two lists, nothing written
+//!   Import ─► the file is claimed (renamed, so a second use finds nothing), read again, planned
+//!             against the file as it is now and written, all on the writer's thread; then removed
+//! ```
+//!
+//! The file is hostile input: its size is capped by the upload, a name in it is never a path, the
+//! backup's database is copied under the import folder and not the system's temporary folder, and
+//! the importer's own limits hold. Every file is removed when it is used, cancelled or an hour old.
+//! No secret is in a line of a plan.
+
+use std::fs::{self, File};
+use std::io::Read;
+use std::os::unix::fs::DirBuilderExt;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime};
+
+use fusenet_config::ConfigFile;
+use fusenet_import::{
+    Found, ImportError, InPlace, Line, Options, Passwords, Target, apply_to, plan,
+    read_prowlarr_in, read_sabnzbd_bytes,
+};
+
+use crate::admin;
+use crate::config_writer::{ConfigWriter, ConfigWriterError};
+
+/// How long an upload waits for the person to press Import.
+const STALE: Duration = Duration::from_secs(3600);
+/// The length of a token: 128 bits as lowercase hexadecimal.
+const TOKEN_LEN: usize = 32;
+/// The largest `sabnzbd.ini` that is read.
+const MAX_INI: usize = fusenet_import::configobj::MAX_BYTES;
+
+/// The web UI's password rules, which the importer applies to a password it brings.
+pub struct ServerPasswords;
+
+impl Passwords for ServerPasswords {
+    fn check(&self, plain: &str) -> Result<(), String> {
+        admin::check_password(plain)
+    }
+
+    fn hash(&self, plain: &str) -> Result<String, String> {
+        admin::hash_password(plain)
+    }
+
+    fn matches(&self, plain: &str, stored: &str) -> bool {
+        admin::password_matches(plain, stored)
+    }
+}
+
+/// Where uploads wait.
+#[derive(Debug, Clone)]
+pub struct Staging {
+    dir: PathBuf,
+}
+
+impl Staging {
+    pub fn new(data_dir: &Path) -> Self {
+        Self {
+            dir: data_dir.join("import"),
+        }
+    }
+
+    /// The folder, made private if it is not there, with every upload that is an hour old gone.
+    pub fn ready(&self) -> std::io::Result<&Path> {
+        fs::DirBuilder::new()
+            .recursive(true)
+            .mode(0o700)
+            .create(&self.dir)?;
+        self.sweep();
+        Ok(&self.dir)
+    }
+
+    fn sweep(&self) {
+        let Ok(entries) = fs::read_dir(&self.dir) else {
+            return;
+        };
+        for entry in entries.flatten() {
+            let old = entry
+                .metadata()
+                .and_then(|meta| meta.modified())
+                .ok()
+                .and_then(|modified| SystemTime::now().duration_since(modified).ok())
+                .is_some_and(|age| age >= STALE);
+            if old {
+                remove(&entry.path());
+            }
+        }
+    }
+
+    /// Where the upload `token` is, if `token` is one: 32 lowercase hexadecimal digits and a file.
+    pub fn path_of(&self, token: &str) -> Option<PathBuf> {
+        let well_formed = token.len() == TOKEN_LEN
+            && token
+                .bytes()
+                .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte));
+        let path = self.dir.join(token);
+        (well_formed && fs::symlink_metadata(&path).is_ok_and(|meta| meta.is_file()))
+            .then_some(path)
+    }
+
+    /// Takes the upload for one use: renamed, so that a second claim finds nothing, and removed
+    /// when the claim is dropped.
+    pub fn claim(&self, token: &str) -> Option<Claimed> {
+        let path = self.path_of(token)?;
+        let claimed = path.with_extension("used");
+        fs::rename(&path, &claimed).ok()?;
+        Some(Claimed(claimed))
+    }
+
+    /// Removes the upload `token`, if it is there.
+    pub fn discard(&self, token: &str) {
+        if let Some(path) = self.path_of(token) {
+            remove(&path);
+        }
+    }
+
+    /// The folder a backup is copied under while it is read.
+    pub fn temp(&self) -> &Path {
+        &self.dir
+    }
+}
+
+fn remove(path: &Path) {
+    if let Err(error) = fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::warn!(%error, "an import file could not be removed");
+    }
+}
+
+/// An upload that one use has taken, and removes when it is dropped.
+pub struct Claimed(PathBuf);
+
+impl Claimed {
+    pub fn path(&self) -> &Path {
+        &self.0
+    }
+}
+
+impl Drop for Claimed {
+    fn drop(&mut self) {
+        remove(&self.0);
+    }
+}
+
+/// What a file turned out to be.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Source {
+    Sabnzbd,
+    Prowlarr,
+}
+
+impl Source {
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Sabnzbd => "SABnzbd settings",
+            Self::Prowlarr => "Prowlarr backup",
+        }
+    }
+}
+
+/// Reads the upload: a zip is a Prowlarr backup, and any other file is read as a `sabnzbd.ini`.
+/// Blocking. The refusal is a sentence for the page, and names the file by `shown`, never by
+/// where it is kept.
+pub fn read(
+    path: &Path,
+    shown: &str,
+    data_dir: &Path,
+    temp: &Path,
+) -> Result<(Source, Vec<Found>), String> {
+    let mut head = [0u8; 4];
+    let mut file =
+        File::open(path).map_err(|error| format!("The file cannot be read: {error}."))?;
+    let read = file
+        .read(&mut head)
+        .map_err(|error| format!("The file cannot be read: {error}."))?;
+    if read == 4 && head[..2] == *b"PK" {
+        let found = read_prowlarr_in(path, temp).map_err(|error| refused(&error, path, shown))?;
+        return Ok((Source::Prowlarr, found));
+    }
+    let mut bytes = head[..read].to_vec();
+    file.take(MAX_INI as u64 + 1 - read as u64)
+        .read_to_end(&mut bytes)
+        .map_err(|error| format!("The file cannot be read: {error}."))?;
+    read_sabnzbd_bytes(&bytes, data_dir)
+        .map(|found| (Source::Sabnzbd, found))
+        .map_err(|error| format!("{shown} is not a SABnzbd config file: {error}"))
+}
+
+/// What the importer said of a file, with the place the server keeps it replaced by the name the
+/// person gave it.
+fn refused(error: &ImportError, path: &Path, shown: &str) -> String {
+    error
+        .to_string()
+        .replace(&path.display().to_string(), shown)
+}
+
+/// What the importer would do with `found` against the settings file as the writer holds it:
+/// every line, and whether anything would be written.
+#[derive(Debug, Clone)]
+pub struct Planned {
+    pub lines: Vec<Line>,
+    pub changes: bool,
+}
+
+pub async fn preview(
+    writer: &ConfigWriter,
+    found: Vec<Found>,
+    replace: bool,
+) -> Result<Planned, String> {
+    let planned = writer
+        .inspect(move |file| {
+            Target::existing(file).map(|target| {
+                let plan = plan(found, &target, &Options { replace }, &ServerPasswords);
+                Planned {
+                    changes: plan.changes_anything(),
+                    lines: plan.lines,
+                }
+            })
+        })
+        .await
+        .map_err(writer_said)?;
+    planned.map_err(|error| error.to_string())
+}
+
+/// Plans `found` against the file as it is when the writer gets to it, and writes the plan.
+pub async fn import(
+    writer: &ConfigWriter,
+    found: Vec<Found>,
+    replace: bool,
+) -> Result<InPlace, String> {
+    let done = writer
+        .run(move |file| Ok(import_into(file, found, replace)))
+        .await
+        .map_err(writer_said)?;
+    done.map_err(|error| error.to_string())
+}
+
+fn import_into(
+    file: &mut ConfigFile,
+    found: Vec<Found>,
+    replace: bool,
+) -> Result<InPlace, ImportError> {
+    let target = Target::existing(file)?;
+    let plan = plan(found, &target, &Options { replace }, &ServerPasswords);
+    apply_to(plan, file, &ServerPasswords)
+}
+
+fn writer_said(error: ConfigWriterError) -> String {
+    match error {
+        ConfigWriterError::Write(fusenet_config::WriteError::Changed { .. }) => {
+            "config.toml was changed outside fusenet. Reload it on Settings, then try again."
+                .to_owned()
+        }
+        other => other.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn scratch(name: &str) -> PathBuf {
+        let dir =
+            std::env::temp_dir().join(format!("fusenet-staging-{name}-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        dir
+    }
+
+    #[test]
+    fn only_a_token_of_32_lowercase_hex_digits_names_a_file() {
+        let data = scratch("tokens");
+        let staging = Staging::new(&data);
+        staging.ready().unwrap();
+        let token = "0123456789abcdef0123456789abcdef";
+        fs::write(staging.temp().join(token), b"x").unwrap();
+        fs::write(data.join("secret"), b"x").unwrap();
+        assert!(staging.path_of(token).is_some());
+        for bad in [
+            "../secret",
+            "0123456789ABCDEF0123456789ABCDEF",
+            "0123456789abcdef0123456789abcde",
+            "0123456789abcdef0123456789abcdef0",
+            "0123456789abcdef0123456789abcdeg",
+            "",
+            "/etc/passwd",
+        ] {
+            assert!(staging.path_of(bad).is_none(), "{bad:?}");
+        }
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn a_claim_is_for_one_use_and_the_file_goes_with_it() {
+        let data = scratch("claim");
+        let staging = Staging::new(&data);
+        staging.ready().unwrap();
+        let token = "0123456789abcdef0123456789abcdef";
+        fs::write(staging.temp().join(token), b"x").unwrap();
+        let claimed = staging.claim(token).unwrap();
+        assert!(staging.claim(token).is_none(), "a second use finds nothing");
+        assert!(staging.path_of(token).is_none());
+        assert!(claimed.path().exists());
+        drop(claimed);
+        assert_eq!(fs::read_dir(staging.temp()).unwrap().count(), 0);
+        fs::remove_dir_all(&data).unwrap();
+    }
+
+    #[test]
+    fn the_folder_is_private_and_an_old_upload_is_swept() {
+        use std::os::unix::fs::PermissionsExt;
+        let data = scratch("sweep");
+        let staging = Staging::new(&data);
+        let dir = staging.ready().unwrap().to_owned();
+        assert_eq!(
+            fs::metadata(&dir).unwrap().permissions().mode() & 0o777,
+            0o700
+        );
+        let old = dir.join("0123456789abcdef0123456789abcdef");
+        let new = dir.join("fedcba9876543210fedcba9876543210");
+        fs::write(&old, b"x").unwrap();
+        fs::write(&new, b"x").unwrap();
+        let hours_ago = SystemTime::now() - Duration::from_secs(2 * 3600);
+        File::options()
+            .write(true)
+            .open(&old)
+            .unwrap()
+            .set_modified(hours_ago)
+            .unwrap();
+        staging.ready().unwrap();
+        assert!(!old.exists() && new.exists());
+        fs::remove_dir_all(&data).unwrap();
+    }
+}

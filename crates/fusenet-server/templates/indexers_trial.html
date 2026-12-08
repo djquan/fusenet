@@ -1,0 +1,2 @@
+<p class="indexer-result{% if !trial.ok %} indexer-result--bad{% endif %}" role="status" data-f="trial">{{ trial.text }}</p>{% if trial.anyway %}
+<button class="btn" type="button" data-anyway data-busy="Adding…" hx-post="{{ base }}/settings/indexers/add" hx-include="closest form" hx-vals='{"anyway":"1"}' hx-target="#indexers-panel" hx-swap="outerHTML">Add anyway</button>{% endif %}

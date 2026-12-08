@@ -8,44 +8,114 @@
 <h1>Queue</h1>
 <div id="upload" class="add-actions" data-csrf="{{ chrome.csrf }}" data-max="{{ upload_cap }}" data-action="{{ chrome.base }}/queue/upload">
 {%- if !categories.is_empty() %}
-<select id="add-cat" aria-label="Category for the files you add"><option value="">Category: automatic</option>{% for name in categories %}<option value="{{ name }}">Category: {{ name }}</option>{% endfor %}</select>
+<select id="add-cat" name="cat" aria-label="Category for the files you add"><option value="">Category: Automatic</option>{% for name in categories %}<option value="{{ name }}">Category: {{ name }}</option>{% endfor %}</select>
 {%- endif %}
 <button class="btn btn--primary" type="button" id="add-pick">Add NZB</button>
 <input id="add-file" type="file" multiple accept=".nzb,.gz,application/x-nzb" hidden>
+<details class="menu add-options">
+<summary class="btn btn--quiet">Options</summary>
+<div id="add-options" class="menu-items add-opts-box">
+<label for="add-priority">Priority</label>
+<select id="add-priority" name="priority"><option value="">Default</option><option value="2">Force</option><option value="1">High</option><option value="0">Normal</option><option value="-1">Low</option></select>
+<label for="add-password">Password</label>
+<input id="add-password" name="password" type="text" autocomplete="off">
+<label for="add-name">Name</label>
+<input id="add-name" name="nzbname" type="text" autocomplete="off">
+</div>
+</details>
 <details class="menu add-link">
 <summary class="btn btn--quiet">Add by link</summary>
-<form id="add-form" class="menu-items add-form" method="post" action="{{ chrome.base }}/queue/add" hx-post="{{ chrome.base }}/queue/add" hx-swap="none">
+<form id="add-form" class="menu-items add-form" method="post" action="{{ chrome.base }}/queue/add" hx-post="{{ chrome.base }}/queue/add" hx-include="#add-cat, #add-options" hx-swap="none">
 <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
 <label for="add-url">Link to an NZB</label>
-<span class="add-row"><input id="add-url" type="url" name="url" placeholder="https://indexer.example/get/abc.nzb" required><button class="btn btn--primary" type="submit">Add</button></span>
+<span class="add-row"><input id="add-url" type="url" name="url" required><button class="btn btn--primary" type="submit">Add</button></span>
 </form>
 </details>
 </div>
 </div>
-<ul id="upload-answers" class="upload-answers" aria-live="polite"></ul>
-<p id="add-result" class="hint" role="status"></p>
-<div id="drop-hint" class="drop-hint" hidden><p>Drop NZB files to add them</p></div>
+<details id="upload-problems" class="upload-problems" hidden><summary></summary><ul id="upload-answers" class="upload-answers"></ul><button class="btn btn--quiet upload-problems-close" type="button">Dismiss</button></details>
 <dl class="readouts" id="queue-readouts">
-<div class="readout readout--speed"><dt>Speed</dt><dd data-f="speed">{{ state.header.speed_text() }}</dd></div>
+<div class="readout readout--speed"><dt>Speed</dt><dd><span data-f="speed">{{ state.header.speed_text() }}</span> <small class="of" data-f="limit">{{ state.header.limit_note() }}</small></dd></div>
 <div class="readout"><dt>Time left</dt><dd data-f="left">{{ state.header.left_text() }}</dd></div>
 <div class="readout"><dt>To download</dt><dd data-f="size_left">{{ state.header.size_left_text() }}</dd></div>
-<div class="readout"><dt>Free space</dt><dd data-f="free">{{ state.header.free }}</dd></div>
+<div class="readout"><dt>Free space (downloads)</dt><dd data-f="free">{{ state.header.free }}</dd></div>
 </dl>
 {% call q::controls(state.controls, chrome.base, false) %}{% endcall %}
+<div id="queue-bar" class="listbar">
+<input id="pick-all" class="pick" type="checkbox" aria-label="Select all the jobs shown" data-pick-all>
+<span id="queue-count" class="count" aria-live="polite">{{ state.rows.len() }} job{% if state.rows.len() != 1 %}s{% endif %}, {{ state.header.size_left_text() }}</span>
+<input id="queue-search" type="search" placeholder="Find a job" aria-label="Find a job in the queue" autocomplete="off">
+<select id="queue-cat" aria-label="Show one category"><option value="">All categories</option><option value="*">Default</option>{% for name in categories %}<option value="{{ name }}">{{ name }}</option>{% endfor %}</select>
+</div>
+<div id="bulk" class="bulkbar" role="region" aria-label="Selected jobs" hidden>
+<span id="bulk-count" class="bulk-count">0 selected</span>
+<button class="btn btn--quiet" type="button" data-bulk="pause">Pause</button>
+<button class="btn btn--quiet" type="button" data-bulk="resume">Resume</button>
+<details class="menu"><summary class="btn btn--quiet">Priority</summary><div class="menu-items">
+<button class="btn btn--quiet" type="button" data-bulk="priority" data-value="2">Force</button>
+<button class="btn btn--quiet" type="button" data-bulk="priority" data-value="1">High</button>
+<button class="btn btn--quiet" type="button" data-bulk="priority" data-value="0">Normal</button>
+<button class="btn btn--quiet" type="button" data-bulk="priority" data-value="-1">Low</button>
+</div></details>
+<details class="menu"><summary class="btn btn--quiet">Category</summary><div class="menu-items">
+<button class="btn btn--quiet" type="button" data-bulk="category" data-value="*">Default</button>
+{%- for name in categories %}
+<button class="btn btn--quiet" type="button" data-bulk="category" data-value="{{ name }}">{{ name }}</button>
+{%- endfor %}
+</div></details>
+<button class="btn btn--quiet btn--danger" type="button" data-bulk="delete">Delete…</button>
+</div>
 <ol id="queue" class="jobs">{% for row in state.rows %}{% call q::job(row, chrome.base, false) %}{% endcall %}{% endfor %}</ol>
-<p class="empty">The queue is empty. Add an NZB above, or let Sonarr, Radarr or Lidarr add jobs through the SABnzbd API.</p>
+<div class="empty"><p>The queue is empty.</p>
+{%- if welcome %}
+<h2>Next steps</h2>
+<ul class="welcome">
+<li{% if has_indexers %} class="done"{% endif %}><a href="{{ chrome.base }}/settings/indexers">Add an indexer</a></li>
+<li{% if has_apps %} class="done"{% endif %}><a href="{{ chrome.base }}/settings/apps">Connect an app</a></li>
+<li><a href="{{ chrome.base }}/settings/import">Import from SABnzbd</a></li>
+</ul>
+{%- endif %}
+</div>
 <div id="row-menu" class="menu-items row-menu" role="menu" data-area="queue" hidden>
 <p class="menu-title" data-move>Priority</p>
-<button class="btn btn--quiet" type="button" role="menuitem" data-move data-act="priority/2">Force</button>
-<button class="btn btn--quiet" type="button" role="menuitem" data-move data-act="priority/1">High</button>
-<button class="btn btn--quiet" type="button" role="menuitem" data-move data-act="priority/0">Normal</button>
-<button class="btn btn--quiet" type="button" role="menuitem" data-move data-act="priority/-1">Low</button>
+<button class="btn btn--quiet" type="button" role="menuitemradio" data-move data-act="priority/2" data-group="priority" data-value="2">Force <small>starts now, even when paused</small></button>
+<button class="btn btn--quiet" type="button" role="menuitemradio" data-move data-act="priority/1" data-group="priority" data-value="1">High</button>
+<button class="btn btn--quiet" type="button" role="menuitemradio" data-move data-act="priority/0" data-group="priority" data-value="0">Normal</button>
+<button class="btn btn--quiet" type="button" role="menuitemradio" data-move data-act="priority/-1" data-group="priority" data-value="-1">Low</button>
 <p class="menu-title" data-move>Place</p>
 <button class="btn btn--quiet" type="button" role="menuitem" data-move data-act="move/first">Move to the top</button>
+<button class="btn btn--quiet" type="button" role="menuitem" data-move data-act="move/up">Move up</button>
+<button class="btn btn--quiet" type="button" role="menuitem" data-move data-act="move/down">Move down</button>
 <button class="btn btn--quiet" type="button" role="menuitem" data-move data-act="move/last">Move to the bottom</button>
+<p class="menu-title" data-move>Edit</p>
+<details class="submenu submenu--category" data-move>
+<summary class="btn btn--quiet" role="menuitem" aria-haspopup="menu">Category</summary>
+<button class="btn btn--quiet" type="button" role="menuitemradio" data-act="category" data-send data-group="cat" data-value="*">Default</button>
+{%- for name in categories %}
+<button class="btn btn--quiet" type="button" role="menuitemradio" data-act="category" data-send data-group="cat" data-value="{{ name }}">{{ name }}</button>
+{%- endfor %}
+</details>
+<details class="submenu submenu--pp" data-move>
+<summary class="btn btn--quiet" role="menuitem" aria-haspopup="menu">After downloading</summary>
+<button class="btn btn--quiet" type="button" role="menuitemradio" data-act="pp" data-send data-group="pp" data-value="0">Download only</button>
+<button class="btn btn--quiet" type="button" role="menuitemradio" data-act="pp" data-send data-group="pp" data-value="1">Repair</button>
+<button class="btn btn--quiet" type="button" role="menuitemradio" data-act="pp" data-send data-group="pp" data-value="2">Repair and unpack</button>
+<button class="btn btn--quiet" type="button" role="menuitemradio" data-act="pp" data-send data-group="pp" data-value="3">Repair, unpack, delete archives</button>
+</details>
+<button class="btn btn--quiet" type="button" role="menuitem" data-move data-open="edit-job">Rename or set password…</button>
 <p class="menu-title">Remove</p>
-<button class="btn btn--quiet btn--danger" type="button" role="menuitem" data-act="delete">Delete the job</button>
-<button class="btn btn--quiet btn--danger" type="button" role="menuitem" data-act="delete/files" data-confirm="Delete this job and what it downloaded so far?">Delete the job and its files</button>
+<button class="btn btn--quiet btn--danger" type="button" role="menuitem" data-for="job" data-act="delete" data-confirm="Delete {name}? What it downloaded so far is deleted too.">Delete…</button>
+<button class="btn btn--quiet btn--danger" type="button" role="menuitem" data-for="grabbing" data-act="delete" data-confirm="Give up on {name}? The job is deleted.">Give up…</button>
 </div>
+<dialog id="edit-job" class="confirm edit-job" aria-labelledby="edit-title">
+<form id="edit-form" class="edit-form">
+<p id="edit-title" class="confirm-text">Rename or set a password</p>
+<label for="edit-name">Name</label>
+<input id="edit-name" name="name" type="text" required autocomplete="off">
+<label for="edit-password">Password of the archive</label>
+<input id="edit-password" name="password" type="text" autocomplete="off">
+<div class="actions confirm-actions"><button class="btn" type="button" value="no">Cancel</button><button class="btn btn--primary" type="submit">Save</button></div>
+</form>
+</dialog>
 </div>
 {% endblock %}

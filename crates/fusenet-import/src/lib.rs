@@ -22,7 +22,7 @@ mod prowlarr;
 mod report;
 mod sabnzbd;
 
-pub use apply::{Applied, Destination, apply};
+pub use apply::{Applied, Destination, InPlace, apply, apply_to};
 pub use backup::{MAX_DB_BYTES, MAX_ENTRIES, MAX_XML_BYTES};
 pub use error::ImportError;
 pub use model::{
@@ -70,4 +70,10 @@ pub fn read_sabnzbd_bytes(
 /// Reads a Prowlarr backup: the zip file Prowlarr makes, or the folder it was unzipped into.
 pub fn read_prowlarr(path: &Path) -> Result<Vec<Found>, ImportError> {
     prowlarr::read(path)
+}
+
+/// [`read_prowlarr`], with the private copy of the backup's database made in `temp` and not in
+/// the system's temporary folder. The copy is removed before this returns.
+pub fn read_prowlarr_in(path: &Path, temp: &Path) -> Result<Vec<Found>, ImportError> {
+    prowlarr::read_in(path, temp)
 }

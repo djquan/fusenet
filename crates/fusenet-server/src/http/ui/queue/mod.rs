@@ -19,15 +19,24 @@ pub mod view;
 use axum::body::Body;
 use axum::http::{HeaderMap, Response, StatusCode};
 
+use fusenet::ByteRate;
+use fusenet::nzb::ParseError;
+
+use super::notice::{Kind, with_notice};
 use super::{Chrome, Visit};
 use crate::add::{AddError, IntakeError, Wanted};
 use crate::dispatch::{DispatchError, Files};
-use crate::domain::{Credential, NzoId, Priority, Timestamp};
+use crate::domain::order::{self, SwitchTo};
+use crate::domain::{Credential, JobRow, NzoId, Pp, Priority, Timestamp};
+use crate::http::api::Call;
 use crate::http::body::{Refusal, UPLOAD_CAP, stage_body};
 use crate::http::ctx::field;
+use crate::http::edit as edits;
 use crate::http::pages::render;
 use crate::http::reply;
-use crate::store::{Place, StoreError};
+use crate::http::sab::speed::{Resolved, SpeedLimit};
+use crate::settings::set_rate_limit;
+use crate::store::{HistoryQuery, Place, StoreError};
 
 /// The longest a timed pause may be: a week.
 const LONGEST_PAUSE: u64 = 7 * 24 * 60;
@@ -39,11 +48,34 @@ pub enum Action {
     ResumeAll,
     /// Pause for this many minutes.
     PauseFor(u64),
+    /// Hold the speed to the limit the form names, or lift it.
+    Speed,
+    /// Do this to each job of the form's `ids`.
+    Bulk(Bulk),
     /// Add the link in the form.
     Add,
     /// Add the file the request's body is.
     Upload,
     Job(NzoId, JobAction),
+}
+
+/// What the bar over a selection of jobs does to each.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Bulk {
+    Pause,
+    Resume,
+    /// To the priority the form's `value` names.
+    Priority,
+    /// To the category the form's `value` names.
+    Category,
+    Delete,
+}
+
+/// A step of one place in the queue.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Step {
+    Up,
+    Down,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,7 +84,16 @@ pub enum JobAction {
     Resume,
     Priority(Priority),
     Move(Place),
-    Delete(Files),
+    /// One place up or down.
+    Step(Step),
+    /// Takes the job and what it downloaded so far: the page has one delete.
+    Delete,
+    /// The category the form's `value` names, `*` for the default.
+    Category,
+    /// The post-processing level the form's `value` names, 0 to 3.
+    Pp,
+    /// The name and password of the form.
+    Rename,
 }
 
 fn number(text: &str) -> Option<i64> {
@@ -70,6 +111,15 @@ pub fn parse(path: &str) -> Option<Action> {
     match parts.as_slice() {
         ["pause"] => Some(Action::PauseAll),
         ["resume"] => Some(Action::ResumeAll),
+        ["speed"] => Some(Action::Speed),
+        ["bulk", what] => Some(Action::Bulk(match *what {
+            "pause" => Bulk::Pause,
+            "resume" => Bulk::Resume,
+            "priority" => Bulk::Priority,
+            "category" => Bulk::Category,
+            "delete" => Bulk::Delete,
+            _ => return None,
+        })),
         ["add"] => Some(Action::Add),
         ["upload"] => Some(Action::Upload),
         ["pause", minutes] => {
@@ -86,8 +136,12 @@ pub fn parse(path: &str) -> Option<Action> {
                 ["priority", n] => JobAction::Priority(Priority::from_number(number(n)?)?),
                 ["move", "first"] => JobAction::Move(Place::First),
                 ["move", "last"] => JobAction::Move(Place::Last),
-                ["delete"] => JobAction::Delete(Files::Keep),
-                ["delete", "files"] => JobAction::Delete(Files::Delete),
+                ["move", "up"] => JobAction::Step(Step::Up),
+                ["move", "down"] => JobAction::Step(Step::Down),
+                ["delete"] => JobAction::Delete,
+                ["category"] => JobAction::Category,
+                ["pp"] => JobAction::Pp,
+                ["rename"] => JobAction::Rename,
                 _ => return None,
             };
             Some(Action::Job(id, action))
@@ -107,9 +161,22 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         .map(|category| category.name.as_str())
         .filter(|name| *name != "*")
         .collect();
+    let finished = visit
+        .app
+        .store()
+        .history(HistoryQuery {
+            limit: 1,
+            ..HistoryQuery::default()
+        })
+        .await
+        .map_or(0, |page| page.total);
+    let settings = &visit.snap.settings;
     reply::html(
         StatusCode::OK,
         render(&view::Page {
+            welcome: frame.state.rows.is_empty() && finished == 0,
+            has_indexers: !settings.indexers.is_empty(),
+            has_apps: !settings.apps.is_empty(),
             chrome,
             state: &frame.state,
             rev: format!("{:016x}", frame.state.digest()),
@@ -202,7 +269,9 @@ pub async fn run(
                 Err(error) => failed(&error),
             }
         }
-        Action::Add => add(visit, field(fields, "url")).await,
+        Action::Speed => speed(visit, fields).await,
+        Action::Bulk(what) => bulk(visit, what, fields).await,
+        Action::Add => add(visit, fields).await,
         Action::Upload => upload(visit, incoming).await,
         Action::Job(id, job) => {
             let done = match job {
@@ -222,10 +291,14 @@ pub async fn run(
                     .await
                     .map(|()| dispatcher.wake())
                     .map_err(DispatchError::from),
-                JobAction::Delete(files) => dispatcher
-                    .delete_queued(vec![id.clone()], files)
+                JobAction::Step(step) => step_job(visit, &id, step).await,
+                JobAction::Delete => dispatcher
+                    .delete_queued(vec![id.clone()], Files::Delete)
                     .await
                     .map(|_| ()),
+                JobAction::Category | JobAction::Pp | JobAction::Rename => {
+                    return edit(visit, &id, job, fields).await;
+                }
             };
             match done {
                 Ok(()) if visit.htmx => row_now(visit, &id).await,
@@ -237,10 +310,267 @@ pub async fn run(
     }
 }
 
-/// The form's link: added as a job that fetches it, with the category and priority the settings
-/// give a job with no say of its own. The row arrives by the stream.
-async fn add(visit: &Visit, link: &str) -> Response<Body> {
-    let link = link.trim();
+/// Whether `name` is the default category or one of the settings'.
+fn known_category(visit: &Visit, name: &str) -> bool {
+    name == "*"
+        || visit
+            .snap
+            .settings
+            .categories
+            .iter()
+            .any(|category| category.name == name)
+}
+
+/// Counts a job that was changed, and lets one that is gone pass.
+fn tally(done: &mut usize, result: Result<(), DispatchError>) -> Result<(), DispatchError> {
+    match result {
+        Ok(()) => {
+            *done += 1;
+            Ok(())
+        }
+        Err(error) if is_gone(&error) => Ok(()),
+        Err(error) => Err(error),
+    }
+}
+
+/// `1 job`, `3 jobs`.
+fn jobs(count: usize) -> String {
+    format!("{count} job{}", if count == 1 { "" } else { "s" })
+}
+
+/// One place up or down in the order the queue runs in. At the top or the bottom it is nothing
+/// to do, and no error.
+async fn step_job(visit: &Visit, id: &NzoId, step: Step) -> Result<(), DispatchError> {
+    let moved = id.clone();
+    let place = move |rows: &[JobRow]| {
+        let at = rows.iter().position(|row| row.nzo_id == moved)?;
+        let to = match step {
+            Step::Up => at.checked_sub(1)?,
+            Step::Down => at + 1,
+        };
+        let done = order::switch(rows, &moved, &SwitchTo::Index(i64::try_from(to).ok()?))?;
+        Some((done.order, ()))
+    };
+    visit.app.store().reorder(place).await?;
+    visit.app.dispatcher().wake();
+    Ok(())
+}
+
+/// What the bar over a selection does: the same change the row's own button makes, to each job
+/// of `ids`. A job that is gone is skipped. The answer is a notice that says how many.
+async fn bulk(visit: &Visit, what: Bulk, fields: &[(String, String)]) -> Response<Body> {
+    let mut ids: Vec<NzoId> = Vec::new();
+    for id in field(fields, "ids").split(',').filter_map(NzoId::parse) {
+        if !ids.contains(&id) && ids.len() < BULK_MOST {
+            ids.push(id);
+        }
+    }
+    if ids.is_empty() {
+        return reply::text(StatusCode::BAD_REQUEST, "Select a job first.");
+    }
+    let value = field(fields, "value");
+    let dispatcher = visit.app.dispatcher();
+    let mut done = 0usize;
+    let outcome: Result<&str, DispatchError> = async {
+        match what {
+            Bulk::Pause => {
+                for id in &ids {
+                    tally(&mut done, dispatcher.pause_job(id).await)?;
+                }
+                Ok("Paused")
+            }
+            Bulk::Resume => {
+                for id in &ids {
+                    tally(&mut done, dispatcher.resume_job(id).await)?;
+                }
+                Ok("Resumed")
+            }
+            Bulk::Priority => {
+                let Some(priority) = value.parse().ok().and_then(Priority::from_number) else {
+                    return Ok("");
+                };
+                for id in &ids {
+                    tally(
+                        &mut done,
+                        visit
+                            .app
+                            .store()
+                            .set_priority(id, priority)
+                            .await
+                            .map(|_| ())
+                            .map_err(DispatchError::from),
+                    )?;
+                }
+                dispatcher.wake();
+                Ok("Set the priority of")
+            }
+            Bulk::Category => {
+                if !known_category(visit, value) {
+                    return Ok("");
+                }
+                let call = Call::inside(&visit.app, &visit.snap);
+                let names: Vec<String> = ids.iter().map(|id| id.as_str().to_owned()).collect();
+                edits::change_category(&call, &names, value).await?;
+                done = ids.len();
+                Ok("Moved")
+            }
+            Bulk::Delete => {
+                done = dispatcher
+                    .delete_queued(ids.clone(), Files::Delete)
+                    .await?
+                    .len();
+                Ok("Deleted")
+            }
+        }
+    }
+    .await;
+    match outcome {
+        Ok("") => reply::text(
+            StatusCode::BAD_REQUEST,
+            match what {
+                Bulk::Priority => "The priority is Force, High, Normal or Low.",
+                _ => "That category is not in the settings.",
+            },
+        ),
+        Ok(verb) => with_notice(
+            reply::html(StatusCode::OK, String::new()),
+            Kind::Ok,
+            &format!("{verb} {}.", jobs(done)),
+        ),
+        Err(error) => failed(&error),
+    }
+}
+
+/// The most jobs one bulk action takes: a queue of hundreds, and no more.
+const BULK_MOST: usize = 1000;
+
+/// What the row menu's edits ask: a category, a post-processing level, or a name with a password.
+/// Each is the change the SABnzbd API's `change_cat`, `change_opts` and `rename` make, through the
+/// same helpers, and the answer is the row as it is now.
+async fn edit(
+    visit: &Visit,
+    id: &NzoId,
+    job: JobAction,
+    fields: &[(String, String)],
+) -> Response<Body> {
+    let call = Call::inside(&visit.app, &visit.snap);
+    let ids = [id.as_str().to_owned()];
+    let value = field(fields, "value");
+    let done = match job {
+        JobAction::Category => {
+            if !known_category(visit, value) {
+                return reply::text(
+                    StatusCode::BAD_REQUEST,
+                    "That category is not in the settings.",
+                );
+            }
+            edits::change_category(&call, &ids, value).await
+        }
+        JobAction::Pp => match value.parse().ok().and_then(Pp::from_number) {
+            Some(pp) => edits::change_pp(&call, &ids, pp).await,
+            None => {
+                return reply::text(
+                    StatusCode::BAD_REQUEST,
+                    "Post-processing is 0 (download only) to 3 (repair, unpack, delete archives).",
+                );
+            }
+        },
+        _ => {
+            let name = field(fields, "name").trim();
+            if name.is_empty() {
+                return reply::text(StatusCode::BAD_REQUEST, "Enter a name for the job.");
+            }
+            edits::rename(&call, id.as_str(), name, Some(field(fields, "password"))).await
+        }
+    };
+    match done {
+        Ok(true) if visit.htmx => row_now(visit, id).await,
+        Ok(true) => back(visit),
+        Ok(false) => gone(),
+        Err(error) if is_gone(&error) => gone(),
+        Err(error) => failed(&error),
+    }
+}
+
+/// A speed limit from the menu: a preset's `value` in SABnzbd's own words (`0`, `50%`, `10M`), or
+/// the `mb` a person typed, as MB a second. The answer is the controls as they are now.
+async fn speed(visit: &Visit, fields: &[(String, String)]) -> Response<Body> {
+    let refused = || {
+        reply::text(
+            StatusCode::BAD_REQUEST,
+            "Enter a speed in MB a second, such as 2.5, or choose Unlimited.",
+        )
+    };
+    let rate = if fields.iter().any(|(name, _)| name == "mb") {
+        let megabytes: f64 = match field(fields, "mb").trim().parse() {
+            Ok(number) if f64::is_finite(number) && number > 0.0 => number,
+            _ => return refused(),
+        };
+        let Some(rate) = ByteRate::new((megabytes * 1_048_576.0).round() as u64) else {
+            return refused();
+        };
+        Some(rate)
+    } else {
+        match SpeedLimit::parse(field(fields, "value"))
+            .resolve(visit.snap.settings.downloads.bandwidth_max)
+        {
+            Resolved::Rate(rate) => rate,
+            Resolved::NeedsMaximum => {
+                return reply::text(
+                    StatusCode::BAD_REQUEST,
+                    "A share of the line speed needs the line speed: set it in Settings, Downloads.",
+                );
+            }
+        }
+    };
+    match visit
+        .app
+        .writer()
+        .edit(move |document| set_rate_limit(document, rate))
+        .await
+    {
+        Ok(()) if visit.htmx => controls_now(visit).await,
+        Ok(()) => back(visit),
+        Err(error) => failed(&error),
+    }
+}
+
+/// What the add forms say about the job: the category, and the priority, the password and the name
+/// when they are filled in. A priority is one of SABnzbd's numbers for Force, High, Normal and Low;
+/// anything else is a sentence and no job.
+fn wanted(
+    category: &str,
+    priority: &str,
+    password: &str,
+    name: &str,
+) -> Result<Wanted, Response<Body>> {
+    let priority = match priority.trim() {
+        "" => None,
+        number => match number.parse::<i64>() {
+            Ok(number @ -1..=2) => Some(number),
+            _ => {
+                return Err(reply::text(
+                    StatusCode::BAD_REQUEST,
+                    "The priority is Force, High, Normal or Low.",
+                ));
+            }
+        },
+    };
+    let filled = |text: &str| (!text.trim().is_empty()).then(|| text.trim().to_owned());
+    Ok(Wanted {
+        cat: (!category.is_empty()).then(|| category.to_owned()),
+        priority,
+        password: filled(password),
+        nzbname: filled(name),
+        ..Wanted::default()
+    })
+}
+
+/// The form's link: added as a job that fetches it, in the category the form's picker named and
+/// with the priority, password and name of its options. The answer is a notice; the row arrives by
+/// the stream.
+async fn add(visit: &Visit, fields: &[(String, String)]) -> Response<Body> {
+    let link = field(fields, "url").trim();
     let lower = link.to_ascii_lowercase();
     if !(lower.starts_with("http://") || lower.starts_with("https://"))
         || link.contains(char::is_whitespace)
@@ -250,32 +580,57 @@ async fn add(visit: &Visit, link: &str) -> Response<Body> {
             "That is not a link to an NZB. It must start with http:// or https://.",
         );
     }
+    let wanted = match wanted(
+        field(fields, "cat"),
+        field(fields, "priority"),
+        field(fields, "password"),
+        field(fields, "nzbname"),
+    ) {
+        Ok(wanted) => wanted,
+        Err(refusal) => return refusal,
+    };
     match visit
         .app
         .adder()
-        .url(&visit.snap, link, &Wanted::default(), Credential::Full)
+        .url(&visit.snap, link, &wanted, Credential::Full)
         .await
     {
-        Ok(_) if visit.htmx => reply::html(
-            StatusCode::OK,
-            render(&view::Added {
-                message: "Added. The job appears in the queue in a moment.",
-            }),
+        Ok(_) if visit.htmx => with_notice(
+            reply::html(StatusCode::OK, String::new()),
+            Kind::Ok,
+            "Link added to the queue.",
         ),
         Ok(_) => back(visit),
         Err(error) => failed(&error),
     }
 }
 
-/// `IntakeError`'s sentence, which starts in lower case, as the first of the line the script
-/// shows.
-fn sentence(error: &IntakeError) -> String {
-    let text = error.to_string();
-    let mut chars = text.chars();
-    chars
-        .next()
-        .map(|first| first.to_uppercase().chain(chars).collect())
-        .unwrap_or(text)
+/// What an NZB that was refused means to the person who chose the file, in words that name it. The
+/// parser's own are for the log.
+fn plain_intake(name: &str, error: &IntakeError) -> String {
+    match error {
+        IntakeError::Gzip(_) => format!("{name} is not a valid gzip file."),
+        IntakeError::Read(_) => format!("{name} could not be read."),
+        IntakeError::TooLarge => {
+            format!(
+                "{name} is over {} MiB once unzipped.",
+                crate::add::NZB_CAP >> 20
+            )
+        }
+        IntakeError::NotNzb(ParseError::NoFiles) => format!("{name} lists no files to download."),
+        IntakeError::NotNzb(ParseError::Xml {
+            position: 0,
+            message,
+        }) if message == "no root element" => {
+            format!("{name} is empty.")
+        }
+        IntakeError::NotNzb(ParseError::Xml { message, .. })
+            if message == "unexpected end of document" =>
+        {
+            format!("{name} is damaged (it ends too early).")
+        }
+        IntakeError::NotNzb(_) => format!("{name} is not an NZB file."),
+    }
 }
 
 /// The file the page's script sends, one to a request: its name in `name`, the category it was
@@ -300,7 +655,7 @@ async fn upload(visit: &Visit, incoming: Incoming) -> Response<Body> {
         Err(Refusal::TooLarge) => {
             return reply::message(
                 StatusCode::PAYLOAD_TOO_LARGE,
-                format!("That file is over {} MiB.", UPLOAD_CAP >> 20),
+                format!("{name} is over {} MiB.", UPLOAD_CAP >> 20),
             );
         }
         Err(Refusal::Store(error)) => return failed(&error),
@@ -309,13 +664,15 @@ async fn upload(visit: &Visit, incoming: Incoming) -> Response<Body> {
             return reply::message(StatusCode::BAD_REQUEST, "The file did not arrive whole.");
         }
     };
-    let wanted = Wanted {
-        cat: visit
-            .params
-            .get("cat")
-            .filter(|cat| !cat.is_empty())
-            .map(str::to_owned),
-        ..Wanted::default()
+    let param = |key: &str| visit.params.get(key).unwrap_or_default();
+    let wanted = match wanted(
+        param("cat"),
+        param("priority"),
+        param("password"),
+        param("nzbname"),
+    ) {
+        Ok(wanted) => wanted,
+        Err(refusal) => return refusal,
     };
     match visit
         .app
@@ -324,19 +681,15 @@ async fn upload(visit: &Visit, incoming: Incoming) -> Response<Body> {
         .await
     {
         Ok(_) => reply::message(StatusCode::OK, "Added"),
-        Err(AddError::Invalid(IntakeError::TooLarge)) => reply::message(
-            StatusCode::PAYLOAD_TOO_LARGE,
-            format!(
-                "The NZB is over {} MiB once unzipped.",
-                crate::add::NZB_CAP >> 20
-            ),
-        ),
+        Err(AddError::Invalid(error @ IntakeError::TooLarge)) => {
+            reply::message(StatusCode::PAYLOAD_TOO_LARGE, plain_intake(name, &error))
+        }
         Err(AddError::Invalid(error)) => {
-            reply::message(StatusCode::UNPROCESSABLE_ENTITY, sentence(&error))
+            reply::message(StatusCode::UNPROCESSABLE_ENTITY, plain_intake(name, &error))
         }
         Err(AddError::Duplicate) => reply::message(
             StatusCode::CONFLICT,
-            "A duplicate of a job that completed, so it was not added.",
+            format!("{name} is a duplicate of a job that completed, so it was not added."),
         ),
         Err(AddError::Store(error)) => failed(&error),
     }
@@ -357,6 +710,15 @@ mod tests {
         assert_eq!(parse("/queue/pause"), Some(Action::PauseAll));
         assert_eq!(parse("/queue/resume"), Some(Action::ResumeAll));
         assert_eq!(parse("/queue/add"), Some(Action::Add));
+        assert_eq!(parse("/queue/speed"), Some(Action::Speed));
+        assert_eq!(
+            parse("/queue/bulk/delete"),
+            Some(Action::Bulk(Bulk::Delete))
+        );
+        assert_eq!(
+            parse(&format!("/queue/{ID}/move/up")),
+            Some(Action::Job(id(), JobAction::Step(Step::Up)))
+        );
         assert_eq!(parse("/queue/upload"), Some(Action::Upload));
         assert_eq!(parse("/queue/pause/15"), Some(Action::PauseFor(15)));
         let job = |action| Some(Action::Job(id(), action));
@@ -383,11 +745,7 @@ mod tests {
         );
         assert_eq!(
             parse(&format!("/queue/{ID}/delete")),
-            job(JobAction::Delete(Files::Keep))
-        );
-        assert_eq!(
-            parse(&format!("/queue/{ID}/delete/files")),
-            job(JobAction::Delete(Files::Delete))
+            job(JobAction::Delete)
         );
     }
 
@@ -404,6 +762,12 @@ mod tests {
             "/queue/pause/10081",
             "/queue/pause/99999999999999999999999",
             "/queue/add/x",
+            "/queue/speed/",
+            "/queue/speed/50",
+            "/queue/bulk",
+            "/queue/bulk/",
+            "/queue/bulk/explode",
+            "/queue/bulk/pause/now",
             "/queue/upload/",
             "/queue/upload/x",
             "/queue/nonsense",
@@ -417,8 +781,9 @@ mod tests {
             "/queue/SABnzbd_nzo_abcd1234/priority/-2",
             "/queue/SABnzbd_nzo_abcd1234/priority/+1",
             "/queue/SABnzbd_nzo_abcd1234/priority/high",
-            "/queue/SABnzbd_nzo_abcd1234/move/up",
+            "/queue/SABnzbd_nzo_abcd1234/move/sideways",
             "/queue/SABnzbd_nzo_abcd1234/delete/everything",
+            "/queue/SABnzbd_nzo_abcd1234/delete/files",
             "/history/SABnzbd_nzo_abcd1234/pause",
             "/queue/..%2f/pause",
         ] {

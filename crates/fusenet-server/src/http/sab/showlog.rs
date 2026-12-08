@@ -78,6 +78,15 @@ pub fn compose(parts: &Parts<'_>, redactor: &Redactor) -> String {
     }
 }
 
+/// The end of the log as the UI shows it: without the lines the setup token is on, and with every
+/// secret the server holds taken out. Unlike [`compose`] it leaves long runs of letters and digits
+/// alone, since a person reading their own log needs the job ids in it.
+pub fn visible_log(log: &str, redactor: &Redactor) -> String {
+    let mut text = String::with_capacity(log.len());
+    push_log(&mut text, log);
+    redactor.redact(&text).into_owned()
+}
+
 /// The attachment: plain text whatever `output` says.
 pub fn answer(text: String) -> SabAnswer {
     SabAnswer::download(FILE_NAME, text.into_bytes())

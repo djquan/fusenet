@@ -51,7 +51,7 @@ async fn changed(call: &Call<'_>, id: &NzoId, change: JobChange) -> Result<bool,
 
 /// `queue` `rename`. The name has its password taken out as an add's has, and passwords come with
 /// it when the request gave one, however empty, or the name carried one.
-async fn rename(
+pub(super) async fn rename(
     call: &Call<'_>,
     id: &str,
     name: &str,
@@ -71,7 +71,7 @@ async fn rename(
 
 /// `change_cat`: each job takes what the category gives, as `cat_to_opts` has it, and the answer
 /// says whether there was a job.
-async fn change_category(
+pub(super) async fn change_category(
     call: &Call<'_>,
     ids: &[String],
     category: &str,
@@ -96,7 +96,11 @@ async fn change_category(
 }
 
 /// Sets the pp of each job the queue lists, and says whether there was one.
-async fn change_pp(call: &Call<'_>, ids: &[String], pp: Pp) -> Result<bool, DispatchError> {
+pub(super) async fn change_pp(
+    call: &Call<'_>,
+    ids: &[String],
+    pp: Pp,
+) -> Result<bool, DispatchError> {
     let mut found = false;
     for id in parsed(ids) {
         match call.app.store().set_pp(&id, pp).await {

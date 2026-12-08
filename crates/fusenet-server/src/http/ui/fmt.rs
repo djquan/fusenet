@@ -1,5 +1,9 @@
-//! How the UI writes a size, a speed and a time. Pure functions of numbers, so the page, the
-//! stream and the tests all say the same thing.
+//! How the UI writes a size, a speed, a time, a category and a path. Pure functions, so the page,
+//! the stream and the tests all say the same thing.
+
+use std::fmt;
+
+use askama::filters::HtmlSafe;
 
 /// `1.2 GB`: 1,024 to a step, one decimal, no decimal for bytes.
 pub fn bytes(n: u64) -> String {
@@ -16,9 +20,27 @@ pub fn bytes(n: u64) -> String {
     format!("{value:.1} {}", UNITS[unit])
 }
 
-/// `12.4 MB/s`.
+/// `940 KB/s`, `1.23 MB/s`, `12.3 MB/s`: three significant figures, so a live speed does not
+/// flicker in a place that says nothing. 1,024 to a step, whole bytes under a kilobyte.
 pub fn rate(n: u64) -> String {
-    format!("{}/s", bytes(n))
+    const UNITS: [&str; 6] = ["B", "KB", "MB", "GB", "TB", "PB"];
+    if n < 1024 {
+        return format!("{n} B/s");
+    }
+    let mut value = n as f64;
+    let mut unit = 0;
+    while value >= 1024.0 && unit < UNITS.len() - 1 {
+        value /= 1024.0;
+        unit += 1;
+    }
+    let decimals = if value < 9.995 {
+        2
+    } else if value < 99.95 {
+        1
+    } else {
+        0
+    };
+    format!("{value:.decimals$} {}/s", UNITS[unit])
 }
 
 /// `0:03:21`, or `2d 05:00:00` from a day on. Whole seconds.
@@ -57,6 +79,52 @@ pub fn minutes(n: u64) -> String {
     }
 }
 
+/// The name of a category as a person reads it: `Default` for the one that holds the jobs with
+/// no category of their own (`*` in config.toml, and nothing at all on a job), and any other
+/// name as it is. A form that lets the server choose the category says "Automatic" in its own
+/// words; that is a different thing.
+pub fn category_label(name: &str) -> &str {
+    if name.is_empty() || name == "*" {
+        "Default"
+    } else {
+        name
+    }
+}
+
+/// A path that may break after each `/` and nowhere else, as markup: the text is escaped and
+/// each `/` is followed by a `<wbr>`. A template prints it as it is, so a page names a long path
+/// without a word of it falling apart.
+#[derive(Debug, Clone, Copy)]
+pub struct PathBreaks<'a>(&'a str);
+
+pub fn path_breaks(path: &str) -> PathBreaks<'_> {
+    PathBreaks(path)
+}
+
+impl fmt::Display for PathBreaks<'_> {
+    fn fmt(&self, out: &mut fmt::Formatter<'_>) -> fmt::Result {
+        for (at, part) in self.0.split('/').enumerate() {
+            if at > 0 {
+                out.write_str("/<wbr>")?;
+            }
+            for c in part.chars() {
+                match c {
+                    '&' => out.write_str("&#38;")?,
+                    '<' => out.write_str("&#60;")?,
+                    '>' => out.write_str("&#62;")?,
+                    '"' => out.write_str("&#34;")?,
+                    '\'' => out.write_str("&#39;")?,
+                    c => fmt::Write::write_char(out, c)?,
+                }
+            }
+        }
+        Ok(())
+    }
+}
+
+/// Escaped here, and nothing else is markup, so a template may print it without escaping again.
+impl HtmlSafe for PathBreaks<'_> {}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -75,8 +143,26 @@ mod tests {
             "16384.0 PB",
             "past the last unit it keeps counting in it"
         );
-        assert_eq!(rate(2048), "2.0 KB/s");
+    }
+
+    #[test]
+    fn a_rate_has_three_significant_figures() {
         assert_eq!(rate(0), "0 B/s");
+        assert_eq!(rate(512), "512 B/s");
+        assert_eq!(rate(2048), "2.00 KB/s");
+        assert_eq!(rate(962_970), "940 KB/s", "not 940.4 KB/s");
+        assert_eq!(rate(1_289_748), "1.23 MB/s");
+        assert_eq!(rate(12_897_485), "12.3 MB/s");
+        assert_eq!(rate(128_974_848), "123 MB/s");
+        assert_eq!(rate(10_234), "9.99 KB/s");
+        assert_eq!(rate(10_236), "10.0 KB/s", "9.996 rounds up a place");
+        assert_eq!(rate(102_348), "99.9 KB/s");
+        assert_eq!(rate(102_349), "100 KB/s", "99.95 rounds up a place");
+        assert_eq!(
+            rate(1_048_575),
+            "1024 KB/s",
+            "under a megabyte stays in kilobytes"
+        );
     }
 
     #[test]
@@ -113,5 +199,36 @@ mod tests {
         assert_eq!(minutes(60), "1 hour");
         assert_eq!(minutes(120), "2 hours");
         assert_eq!(minutes(90), "90 minutes");
+    }
+
+    #[test]
+    fn the_default_category_is_called_default_and_any_other_keeps_its_name() {
+        assert_eq!(category_label("*"), "Default");
+        assert_eq!(category_label(""), "Default");
+        assert_eq!(category_label("tv"), "tv");
+        assert_eq!(category_label("Default"), "Default");
+        assert_eq!(category_label("*x"), "*x");
+    }
+
+    #[test]
+    fn a_path_breaks_after_a_slash_and_never_inside_a_word() {
+        assert_eq!(
+            path_breaks("/data/complete/tv/Show.S01E01").to_string(),
+            "/<wbr>data/<wbr>complete/<wbr>tv/<wbr>Show.S01E01"
+        );
+        assert_eq!(path_breaks("plain").to_string(), "plain");
+        assert_eq!(path_breaks("").to_string(), "");
+        assert_eq!(path_breaks("a//b/").to_string(), "a/<wbr>/<wbr>b/<wbr>");
+    }
+
+    #[test]
+    fn what_a_path_holds_is_text_and_the_only_markup_is_the_break() {
+        let hostile = "/x/<img src=x onerror=\"1\">&'";
+        let shown = path_breaks(hostile).to_string();
+        assert_eq!(
+            shown,
+            "/<wbr>x/<wbr>&#60;img src=x onerror=&#34;1&#34;&#62;&#38;&#39;"
+        );
+        assert_eq!(shown.matches('<').count(), shown.matches("<wbr>").count());
     }
 }

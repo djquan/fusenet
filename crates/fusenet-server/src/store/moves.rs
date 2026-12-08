@@ -5,7 +5,7 @@
 use fusenet_config::HistoryRetention;
 use rusqlite::Connection;
 
-use super::{StoreError, history, job};
+use super::{StoreError, history, job, narrate};
 use crate::domain::{HoldKind, JobRow, NzoId, Priority, Timestamp};
 
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -62,6 +62,7 @@ pub(super) fn retry(
     }
     job::delete(conn, old)?;
     job::insert(conn, &fresh)?;
+    narrate::retried(&row, &fresh.nzo_id);
     history::touch(conn)
 }
 
@@ -195,6 +196,14 @@ pub(super) fn finished(conn: &Connection, ids: &[NzoId]) -> Result<Vec<Removed>,
         }
     }
     Ok(found)
+}
+
+/// Brings an archived job back to the list. Nothing happens for a job that is not archived.
+pub(super) fn unarchive(conn: &Connection, id: &NzoId) -> Result<(), StoreError> {
+    match job::by_nzo_id(conn, id)? {
+        Some(row) if row.archived => job::apply(conn, id, JobRow::unarchive),
+        _ => Ok(()),
+    }
 }
 
 /// Deletes or archives finished jobs, and gives back each one it removed from the list. An id that

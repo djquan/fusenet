@@ -12,13 +12,17 @@
 //! follows are in the crate's README, under "The UI".
 
 pub mod assets;
+mod attention;
 mod chrome;
+#[cfg(test)]
+mod contrast;
 pub mod csrf;
 pub mod events;
-mod fmt;
+pub mod fmt;
 mod history;
 mod hub;
 mod indexers;
+pub mod notice;
 mod pages;
 mod queue;
 mod search;
@@ -40,7 +44,7 @@ use super::pages::render;
 use super::reply;
 use crate::app::AppState;
 use crate::settings::Snapshot;
-use pages::{NotFoundPage, Page, StubPage};
+use pages::{NotFoundPage, Page};
 
 /// What a page or a button needs of its request, owned: a page waits on the store and the
 /// dispatcher, and the request, whose body cannot be shared between threads, cannot be held
@@ -88,24 +92,101 @@ pub async fn handle(ctx: Ctx) -> Response<Body> {
     if let Some(peer) = ctx.untrusted_forwarder() {
         ctx.app.note_forwarded(peer);
     }
+    if !ctx.is_post()
+        && let Some(to) = pages::moved(ctx.request.path())
+    {
+        return reply::permanent(&ctx.at(&with_query(&ctx, to)));
+    }
     let entry = ctx.entry().await;
     if !entry.is_somebody() {
+        if !pages::is_in_a_section(ctx.request.path()) {
+            return reply::text(StatusCode::NOT_FOUND, "not found");
+        }
         return signed_out(&ctx);
     }
     if ctx.is_post() {
         return post(ctx, entry).await;
     }
+    if let Some(moved) = without_slash(&ctx) {
+        return moved;
+    }
     page(ctx, entry).await
 }
 
-/// Where a visitor with no way in goes. A page of htmx is sent there by a header, because the
-/// request would follow a redirect and swap the login page into the page.
-fn signed_out(ctx: &Ctx) -> Response<Body> {
-    let to = ctx.at(if ctx.snap.password_set() {
-        "/login"
+/// `/history/` is `/history`: a 308 to the address without its slash, with its query, when that
+/// address is somewhere. An address that is nowhere is left to the Not found page.
+fn without_slash(ctx: &Ctx) -> Option<Response<Body>> {
+    let bare = ctx.request.path().strip_suffix('/')?;
+    if bare.is_empty() || !pages::is_a_place(bare) {
+        return None;
+    }
+    Some(reply::permanent(&ctx.at(&with_query(ctx, bare))))
+}
+
+/// `path` with the query of the request, if it has one.
+fn with_query(ctx: &Ctx, path: &str) -> String {
+    match ctx.request.head.uri.query() {
+        Some(query) => format!("{path}?{query}"),
+        None => path.to_owned(),
+    }
+}
+
+/// The page to take a visitor back to after the login, from `wanted`, an address as the client
+/// wrote it: it must be a page of this site under the base the client used, and nothing else
+/// (not another site, not a command, not an address that is nothing), so that a login can never
+/// be turned into a redirect to somewhere else. Only a path: a query can carry a key, and the
+/// address of a login page is logged and cached.
+pub fn landing(prefix: &str, wanted: &str) -> Option<String> {
+    if wanted.chars().any(char::is_control) || wanted.contains('\\') {
+        return None;
+    }
+    let inside = wanted.strip_prefix(prefix)?;
+    if !inside.starts_with('/') || inside.starts_with("//") || inside.contains(['?', '#']) {
+        return None;
+    }
+    pages::is_a_place(inside).then(|| wanted.to_owned())
+}
+
+/// The address on this site that `url` names, as a path with its query, when it names one: the
+/// page a button was on (the `HX-Current-URL` of htmx) or a form was posted from (its `Referer`).
+fn on_this_site(ctx: &Ctx, url: &str) -> Option<String> {
+    let rest = url
+        .strip_prefix("http://")
+        .or_else(|| url.strip_prefix("https://"))?;
+    let (authority, path) = rest.split_once('/')?;
+    let path = path.split(['#', '?']).next().unwrap_or("");
+    authority
+        .eq_ignore_ascii_case(ctx.host())
+        .then(|| format!("/{path}"))
+}
+
+/// The page the visitor was after, when it is worth coming back to: not the home page, which the
+/// login goes to anyway. Its path only, with no query.
+fn asked_for(ctx: &Ctx) -> Option<String> {
+    let wanted = if ctx.header("hx-request") == Some("true") {
+        on_this_site(ctx, ctx.header("hx-current-url")?)?
+    } else if ctx.is_post() {
+        on_this_site(ctx, ctx.header("referer")?)?
     } else {
-        "/setup"
-    });
+        ctx.request.head.uri.path().to_owned()
+    };
+    let next = landing(ctx.prefix(), &wanted)?;
+    let home = [ctx.at("/"), ctx.at("/queue")];
+    (!home.contains(&next)).then_some(next)
+}
+
+/// Where a visitor with no way in goes: the login, with the page they asked for. A page of htmx
+/// is sent there by a header, because the request would follow a redirect and swap the login page
+/// into the page.
+fn signed_out(ctx: &Ctx) -> Response<Body> {
+    let password_set = ctx.snap.password_set();
+    let mut to = ctx.at(if password_set { "/login" } else { "/setup" });
+    if password_set
+        && let Some(next) = asked_for(ctx)
+        && let Ok(query) = serde_urlencoded::to_string([("next", next)])
+    {
+        to = format!("{to}?{query}");
+    }
     if ctx.header("hx-request") == Some("true") {
         let mut response = reply::empty(StatusCode::UNAUTHORIZED);
         if let Ok(location) = HeaderValue::from_str(&to) {
@@ -124,6 +205,7 @@ enum Button {
     Search(search::Action),
     Indexers(indexers::Action),
     Settings(settings::Action),
+    Import(settings::import::Action),
     System(system::Action),
 }
 
@@ -133,6 +215,7 @@ fn button(path: &str) -> Option<Button> {
         .or_else(|| history::parse(path).map(Button::History))
         .or_else(|| search::parse(path).map(Button::Search))
         .or_else(|| indexers::parse(path).map(Button::Indexers))
+        .or_else(|| settings::import::parse(path).map(Button::Import))
         .or_else(|| settings::parse(path).map(Button::Settings))
         .or_else(|| system::parse(path).map(Button::System))
 }
@@ -155,65 +238,127 @@ async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
             };
             queue::run(&visit, action, &fields, incoming).await
         }
-        Button::History(action) => history::run(&visit, action).await,
+        Button::History(action) => history::run(&visit, action, &fields).await,
         Button::Search(action) => search::run(&visit, action, &fields).await,
         Button::Indexers(action) => indexers::run(&visit, action, &fields).await,
         Button::Settings(action) => {
-            let chrome = Chrome::app(&ctx, &entry, Some(Nav::Settings));
+            let chrome = frame(&ctx, &entry, Some(Nav::Settings)).await;
             let who = settings::Who::of(&ctx, &entry);
             settings::run(&visit, &chrome, &who, action, &fields).await
         }
-        Button::System(action) => system::run(&visit, action).await,
+        Button::Import(action) => {
+            let chrome = frame(&ctx, &entry, Some(Nav::Settings)).await;
+            let who = settings::Who::of(&ctx, &entry);
+            let incoming = settings::import::Incoming {
+                headers: ctx.request.head.headers.clone(),
+                body: std::mem::take(&mut ctx.request.body),
+            };
+            settings::import::run(&visit, &chrome, &who, action, &fields, incoming).await
+        }
+        Button::System(action) => {
+            let chrome = frame(&ctx, &entry, Some(Nav::System)).await;
+            system::run(&visit, &chrome, action).await
+        }
     }
 }
 
 async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
     match pages::of(ctx.request.path()) {
         Page::Queue => {
-            let chrome = Chrome::app(&ctx, &entry, Some(Nav::Queue));
+            let chrome = frame(&ctx, &entry, Some(Nav::Queue)).await;
             queue::page(&Visit::of(&ctx), &chrome).await
         }
         Page::History => {
-            let chrome = Chrome::app(&ctx, &entry, Some(Nav::History));
+            let chrome = frame(&ctx, &entry, Some(Nav::History)).await;
             history::page(&Visit::of(&ctx), &chrome).await
         }
         Page::Search => {
-            let chrome = Chrome::app(&ctx, &entry, Some(Nav::Search));
+            let chrome = frame(&ctx, &entry, Some(Nav::Search)).await;
             search::page(&Visit::of(&ctx), &chrome).await
         }
         Page::SearchState(release) => search::state(&Visit::of(&ctx), release).await,
-        Page::Indexers => {
-            let chrome = Chrome::app(&ctx, &entry, Some(Nav::Indexers));
-            indexers::page(&Visit::of(&ctx), &chrome).await
-        }
         Page::Settings(which) => {
-            let chrome = Chrome::app(&ctx, &entry, Some(Nav::Settings));
+            let chrome = frame(&ctx, &entry, Some(Nav::Settings)).await;
             settings::page(which, &Visit::of(&ctx), &chrome).await
         }
         Page::System => {
-            let chrome = Chrome::app(&ctx, &entry, Some(Nav::System));
+            let chrome = frame(&ctx, &entry, Some(Nav::System)).await;
             system::page(&Visit::of(&ctx), &chrome).await
         }
-        Page::Stub(stub) => {
-            let chrome = Chrome::app(&ctx, &entry, Some(stub.nav));
-            show(
-                StatusCode::OK,
-                &StubPage {
-                    chrome: &chrome,
-                    name: stub.nav.label(),
-                    sub: stub.sub,
-                    what: stub.what,
-                    tabs: pages::tabs_of(&stub, ctx.prefix()),
-                },
-            )
+        Page::SystemLog => {
+            let chrome = frame(&ctx, &entry, Some(Nav::System)).await;
+            system::log::page(&Visit::of(&ctx), &chrome).await
         }
+        Page::SystemLogDownload => system::log::download(&Visit::of(&ctx)).await,
+        Page::SystemOrphans => {
+            let chrome = frame(&ctx, &entry, Some(Nav::System)).await;
+            system::orphans::page(&Visit::of(&ctx), &chrome).await
+        }
+        Page::Redirect(to) => reply::redirect(&ctx.at(to)),
         Page::NotFound => {
-            let chrome = Chrome::app(&ctx, &entry, None);
+            let chrome = frame(&ctx, &entry, None).await;
             show(StatusCode::NOT_FOUND, &NotFoundPage { chrome: &chrome })
         }
     }
 }
 
+/// The frame of a page in `nav`, with the count of what needs attention on the rail. It holds no
+/// borrow of `ctx` while it waits, as the request's body cannot be shared across threads.
+fn frame(ctx: &Ctx, entry: &Entry, nav: Option<Nav>) -> impl Future<Output = Chrome> + Send {
+    let chrome = Chrome::app(ctx, entry, nav);
+    let visit = Visit::of(ctx);
+    async move { chrome.needing_attention(attention::count(&visit).await) }
+}
+
 fn show(status: StatusCode, page: &impl Template) -> Response<Body> {
     reply::html(status, render(page))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::landing;
+
+    #[test]
+    fn a_login_goes_back_to_a_page_of_this_site_and_nowhere_else() {
+        assert_eq!(
+            landing("", "/settings/apps").as_deref(),
+            Some("/settings/apps")
+        );
+        assert_eq!(landing("", "/settings").as_deref(), Some("/settings"));
+        assert_eq!(
+            landing("/fusenet", "/fusenet/queue").as_deref(),
+            Some("/fusenet/queue")
+        );
+        for wanted in [
+            "",
+            "settings/apps",
+            "//evil.example/settings/apps",
+            "https://evil.example/settings/apps",
+            "javascript:alert(1)",
+            "/\\evil.example",
+            "/settings/apps\r\nSet-Cookie: a=b",
+            "/settings/apps\0",
+            "/native/v1/status",
+            "/logout",
+            "/login",
+            "/settings/nope",
+            "/search/state/3",
+            "/history?failed=1",
+            "/history#top",
+            "/history?apikey=a1b2c3d4e5f60718293a4b5c6d7e8f90",
+        ] {
+            assert_eq!(landing("", wanted), None, "{wanted:?}");
+        }
+        assert_eq!(
+            landing("/fusenet", "/settings/apps"),
+            None,
+            "not under the base"
+        );
+        assert_eq!(landing("/fusenet", "/fusenetx/queue"), None);
+        assert_eq!(
+            landing("", "/fusenet/queue"),
+            None,
+            "a base the client did not use"
+        );
+    }
 }

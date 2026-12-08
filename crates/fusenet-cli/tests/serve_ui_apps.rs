@@ -56,14 +56,26 @@ fn location(response: &Resp) -> String {
     response.header("location").unwrap_or_default().to_owned()
 }
 
-/// The part of the page that is the section with this id.
+/// The part of the page that is the row of the list with this id (`app-0`).
 fn section<'a>(html: &'a str, id: &str) -> &'a str {
-    let marker = format!("<section class=\"panel\" id=\"{id}\">");
+    let marker = format!("<li class=\"item\" id=\"{id}\">");
+    let marker_off = format!("<li class=\"item item--off\" id=\"{id}\">");
     let rest = html
         .split(&marker)
         .nth(1)
-        .unwrap_or_else(|| panic!("no section {id}"));
-    rest.split("</section>").next().unwrap()
+        .or_else(|| html.split(&marker_off).nth(1))
+        .unwrap_or_else(|| panic!("no row {id}"));
+    rest.split("</li>").next().unwrap()
+}
+
+/// The box that connects an app: its opening tag and what is in it.
+fn add_box(html: &str) -> (&str, &str) {
+    let rest = html
+        .split("<details class=\"add-box\" id=\"app-new\"")
+        .nth(1)
+        .expect("the connect box");
+    let (tag, body) = rest.split_once('>').unwrap();
+    (tag, body.split("</details>").next().unwrap())
 }
 
 fn error_of(html: &str, id: &str) -> Option<String> {
@@ -129,20 +141,26 @@ fn connect_fields<'a>(url: &'a str, key: &'a str) -> Vec<(&'a str, &'a str)> {
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn the_apps_page_has_the_form_that_connects_an_app_and_the_address_this_browser_used() {
+async fn the_apps_page_has_the_form_that_connects_an_app_and_leaves_the_address_of_fusenet_empty_on_a_loopback_visit()
+ {
     let (stack, visit) = signed_in("apps-page").await;
     let html = page(&stack, &visit).await;
     assert!(!html.contains("not built yet"), "the Apps page is built");
     assert!(html.contains("href=\"/settings/apps\" aria-current=\"page\""));
-    let form = section(&html, "app-new");
+    let (opening, form) = add_box(&html);
+    assert_eq!(opening, " open", "with no app the connect form is open");
     assert!(form.contains("<option value=\"sonarr\" selected>Sonarr</option>"));
     for kind in ["Radarr", "Lidarr"] {
         assert!(form.contains(&format!(">{kind}</option>")), "{kind}");
     }
     assert_eq!(
         input_value(form, "anew-fusenet_url"),
-        format!("http://{}", stack.serve.addr),
-        "the address of fusenet starts as the one the visitor used"
+        "",
+        "a visit by a loopback address says nothing of how an app reaches fusenet"
+    );
+    assert!(
+        form.contains("Use the name Sonarr knows fusenet by, for example http://fusenet:7272"),
+        "{form}"
     );
     assert_eq!(input_value(form, "anew-api_key"), "", "no key is offered");
     assert!(form.contains("action=\"/settings/apps/new/connect\""));
@@ -151,8 +169,8 @@ async fn the_apps_page_has_the_form_that_connects_an_app_and_the_address_this_br
         "the form carries the visitor's token"
     );
     assert!(
-        html.contains("<div id=\"apps\">\n</div>"),
-        "no app is connected yet"
+        !html.contains("<ul class=\"items\" id=\"apps\">"),
+        "no app is connected yet, so there is no list"
     );
 }
 
@@ -258,9 +276,17 @@ async fn an_app_that_cannot_be_reached_is_not_the_app_asked_for_or_refuses_the_k
         }
     };
 
-    let html = connect(nobody(), APP_KEY).await;
+    let dead = nobody();
+    let html = connect(dead.clone(), APP_KEY).await;
     let error = error_of(&html, "anew-url").unwrap();
-    assert!(error.contains("Could not reach Sonarr"), "{error}");
+    assert_eq!(
+        error,
+        format!(
+            "Nothing answers at {}. Is Sonarr running?",
+            dead.trim_start_matches("http://")
+        ),
+        "the words of a person, not of the HTTP library"
+    );
 
     let radarr = Origin::start().await;
     radarr.set(
@@ -344,7 +370,7 @@ async fn connecting_writes_the_app_and_its_category_with_the_comments_kept_and_n
     let response = post(&stack, &visit, "/settings/apps/new/connect", &fields).await;
     assert_eq!(response.status, 303, "{}", response.text());
     assert!(
-        location(&response).starts_with("/settings/apps?saved=1#app-0"),
+        location(&response).starts_with("/settings/apps?done=connected&name=sonarr#app-0"),
         "{}",
         location(&response)
     );
@@ -378,7 +404,10 @@ async fn connecting_writes_the_app_and_its_category_with_the_comments_kept_and_n
     let card = section(&html, "app-0");
     assert_eq!(input_value(card, "a0-api_key"), MASK, "the key is the mask");
     assert!(!html.contains(APP_KEY), "the key is nowhere on the page");
-    assert!(card.contains("<h3>sonarr</h3>"));
+    assert!(
+        card.contains("<span class=\"item-name\">sonarr</span>"),
+        "{card}"
+    );
 
     let again = post(
         &stack,
@@ -614,5 +643,141 @@ async fn an_app_that_fusenet_made_nothing_in_is_disconnected_without_asking_it_a
         "the key left with the app"
     );
     let html = page(&stack, &visit).await;
-    assert!(html.contains("<div id=\"apps\">\n</div>"));
+    assert!(!html.contains("<ul class=\"items\" id=\"apps\">"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_connect_form_has_no_example_in_a_placeholder_a_hint_for_each_kind_and_a_busy_button() {
+    let (stack, visit) = signed_in("apps-kinds").await;
+    let html = page(&stack, &visit).await;
+    let (_, form) = add_box(&html);
+    for example in [
+        "placeholder=\"http://sonarr:8989\"",
+        "placeholder=\"tv\"",
+        "placeholder=\"sonarr\"",
+    ] {
+        assert!(!form.contains(example), "{example}: {form}");
+    }
+    for (kind, category) in [("sonarr", "tv"), ("radarr", "movies"), ("lidarr", "music")] {
+        assert!(
+            form.contains(&format!("data-kind=\"{kind}\""))
+                && form.contains(&format!("Empty: {category}.")),
+            "{kind}: {form}"
+        );
+    }
+    assert!(form.contains("data-busy=\"Connecting\u{2026}\""), "{form}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn each_app_is_a_row_with_its_form_shut_and_the_connect_form_opens_only_for_no_app_or_a_refusal()
+ {
+    let quiet = Origin::start().await;
+    let tables = format!(
+        "[[app]]\nname = \"4k\"\nkind = \"sonarr\"\nurl = \"{quiet}\"\napi_key = \"{APP_KEY}\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\nsync = \"off\"\n\n\
+         [[app]]\nname = \"Radarr\"\nkind = \"radarr\"\nurl = \"{quiet}\"\napi_key = \"{APP_KEY}\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"movies\"\nsync = \"off\"\n",
+        quiet = quiet.url("")
+    );
+    let (stack, visit) = with_config("apps-rows", &tables, &[]).await;
+    let html = page(&stack, &visit).await;
+    assert!(html.contains("<ul class=\"items\" id=\"apps\">"));
+    let (opening, _) = add_box(&html);
+    assert_eq!(
+        opening, "",
+        "with an app connected, the connect form is shut"
+    );
+
+    let named = section(&html, "app-0");
+    assert!(
+        named.contains("<span class=\"item-name\">4k</span>"),
+        "{named}"
+    );
+    assert!(
+        named.contains("class=\"chip\">Sonarr</span>"),
+        "the kind is told when the name differs: {named}"
+    );
+    let same = section(&html, "app-1");
+    assert!(
+        !same.contains("class=\"chip\">Radarr</span>"),
+        "a name that is the kind says it once: {same}"
+    );
+    for row in [named, same] {
+        assert!(row.contains("data-act=\"sync\""), "{row}");
+        assert!(row.contains("data-act=\"test\""), "{row}");
+        let (before, edit) = row
+            .split_once("<details class=\"item-edit-box\">")
+            .expect("a shut edit box");
+        assert!(
+            !before.contains("data-act=\"disconnect\""),
+            "Disconnect is inside Edit: {row}"
+        );
+        assert!(
+            edit.contains("<summary class=\"btn btn--quiet\"><span class=\"edit-word\">Edit"),
+            "{edit}"
+        );
+        assert!(edit.contains("data-act=\"disconnect\""), "{edit}");
+        assert!(edit.contains("action=\"/settings/apps/"), "{edit}");
+    }
+
+    let refused = post(
+        &stack,
+        &visit,
+        "/settings/apps/new/connect",
+        &connect_fields("sonarr:8989", APP_KEY),
+    )
+    .await;
+    assert_eq!(refused.status, 422);
+    let refused_page = refused.text();
+    let (opening, _) = add_box(&refused_page);
+    assert_eq!(opening, " open", "a refused connect comes back open");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_sync_that_failed_does_not_say_synced_and_the_last_test_is_a_line_of_its_own() {
+    let dead = nobody();
+    let tables = format!(
+        "[[app]]\nname = \"sonarr\"\nkind = \"sonarr\"\nurl = \"{dead}\"\napi_key = \"{APP_KEY}\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\n"
+    );
+    let (stack, visit) = with_config("apps-words", &tables, &[]).await;
+    let sync = post(
+        &stack,
+        &visit,
+        "/settings/apps/0/sync",
+        &[("was", "sonarr")],
+    )
+    .await;
+    assert_eq!(sync.status, 303);
+    let html = page(&stack, &visit).await;
+    let row = section(&html, "app-0");
+    assert!(row.contains("chip--bad"), "{row}");
+    assert!(row.contains("Cannot sync"), "{row}");
+    assert!(row.contains("Tried to sync"), "{row}");
+    assert!(
+        !row.contains("Synced"),
+        "a failed sync is not headed Synced: {row}"
+    );
+    assert!(
+        row.contains(&format!(
+            "Nothing answers at {}",
+            dead.trim_start_matches("http://")
+        )),
+        "{row}"
+    );
+    assert!(!row.contains("Last good sync"), "there was none: {row}");
+
+    let test = post(
+        &stack,
+        &visit,
+        "/settings/apps/0/test",
+        &[("was", "sonarr")],
+    )
+    .await;
+    assert_eq!(test.status, 303);
+    let html = page(&stack, &visit).await;
+    let row = section(&html, "app-0");
+    assert!(
+        row.contains("data-f=\"sync\"") && row.contains("data-f=\"test\""),
+        "the sync and the test are two lines, and the test does not hide the sync: {row}"
+    );
+    assert!(row.contains("Tried to sync"), "{row}");
+    assert!(row.contains("Could not test"), "{row}");
 }

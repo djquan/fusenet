@@ -115,7 +115,9 @@ pub fn results(page: &str) -> Vec<Result> {
                 .unwrap()
                 .parse()
                 .unwrap();
-            let (before, sources) = html.split_once("<details").unwrap_or((&html, ""));
+            let (before, sources) = html
+                .split_once("<details class=\"result-sources\"")
+                .unwrap_or((&html, ""));
             let after = sources
                 .split_once("</details>")
                 .map_or("", |(_, after)| after);
@@ -139,7 +141,10 @@ pub fn results(page: &str) -> Vec<Result> {
                     .split('>')
                     .next()
                     .is_some_and(|tag| tag.contains("open")),
-                grab: attr(&main, "hx-post").map(|url| unescape(&url)),
+                grab: main
+                    .split_once("data-grab")
+                    .and_then(|(_, rest)| attr(rest, "hx-post"))
+                    .map(|url| unescape(&url)),
                 copies: copies(sources),
                 html,
             }
@@ -169,7 +174,7 @@ fn copies(disclosure: &str) -> Vec<Copy> {
 
 /// The notes above the results: the `data-indexer` of each, and its text.
 pub fn notes(page: &str) -> Vec<(String, String)> {
-    page.split("<p class=\"alert\" data-indexer=\"")
+    page.split("<li data-indexer=\"")
         .skip(1)
         .map(|chunk| {
             let (id, rest) = chunk.split_once('"').unwrap();
@@ -177,10 +182,13 @@ pub fn notes(page: &str) -> Vec<(String, String)> {
                 .split_once('>')
                 .unwrap()
                 .1
-                .split("</p>")
+                .split("<a ")
+                .next()
+                .unwrap()
+                .split("</li>")
                 .next()
                 .unwrap();
-            (id.to_owned(), text.to_owned())
+            (id.to_owned(), text.trim().to_owned())
         })
         .collect()
 }
@@ -193,8 +201,18 @@ pub struct IndexerRow {
     pub url: String,
     pub status: String,
     pub error: String,
-    pub limits: String,
+    /// What it was asked in its limits' window: searches, then grabs.
+    pub stats: Vec<Stat>,
     pub html: String,
+}
+
+/// One count of an indexer's row: the label with its window, the number (`5` or `5 of 100`), and
+/// what is said in the warning colour when its limit is used up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stat {
+    pub label: String,
+    pub value: String,
+    pub warn: String,
 }
 
 /// The rows of the indexer list, in the page's order.
@@ -218,7 +236,15 @@ pub fn indexers(page: &str) -> Vec<IndexerRow> {
                 url: field(&html, "url"),
                 status: field(&html, "status"),
                 error: field(&html, "error"),
-                limits: field(&html, "limits"),
+                stats: html
+                    .split("<div data-stat=\"")
+                    .skip(1)
+                    .map(|part| Stat {
+                        label: field(part, "stat-label"),
+                        value: field(part, "stat-value"),
+                        warn: field(part, "stat-warn"),
+                    })
+                    .collect(),
                 html,
             }
         })
