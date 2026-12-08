@@ -337,8 +337,9 @@
     if (field.tagName === 'SELECT') return [...field.options].some((option) => option.selected !== option.defaultSelected);
     return field.defaultValue !== undefined && field.value !== field.defaultValue;
   });
+  // The attribute, as a field named action (the first-run page's buttons) hides the property.
   const guarded = () => [...document.querySelectorAll('main form[method="post"]')]
-    .filter((form) => new URL(form.action).pathname.startsWith(`${base}/settings/`));
+    .filter((form) => new URL(form.getAttribute('action') ?? '', location.href).pathname.startsWith(`${base}/settings/`));
   document.addEventListener('submit', () => { sending = true; });
   body.addEventListener('htmx:beforeRequest', (event) => {
     if (event.detail.elt.closest('form')) sending = true;
