@@ -988,6 +988,61 @@ async fn a_key_that_lives_in_the_environment_is_shown_as_such_and_an_edit_of_it_
 }
 
 #[tokio::test]
+async fn an_indexer_whose_key_is_in_the_environment_is_moved_in_the_config_file_and_the_page_says_so()
+ {
+    let key = "envkey-0123456789abcdef0123456789abcdef";
+    let server = IndexerServer::start(IndexerConfig::new(key, Vec::new()))
+        .await
+        .unwrap();
+    let elsewhere = IndexerServer::start(IndexerConfig::new(key, Vec::new()))
+        .await
+        .unwrap();
+    let stack = Stack::start(
+        "ui-indexers-env-move",
+        Make {
+            files: vec![("a.bin", 3000)],
+            part_size: 1000,
+            downloads: format!(
+                "\n[[indexer]]\nid = 1\nname = \"Env\"\nurl = \"{}\"\napi_key_env = \"IDX_KEY\"\nallow_private = true\n",
+                server.url()
+            ),
+            env: vec![("IDX_KEY".to_owned(), key.to_owned())],
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    let visit = Visit::of(&stack).await;
+    let before = std::fs::read_to_string(&stack.serve.config).unwrap();
+    let moved = elsewhere.url();
+    let response = stack
+        .serve
+        .send(
+            &visit
+                .htmx(&stack, "/settings/indexers/1/save")
+                .form(&edit_form(&moved, MASK)),
+        )
+        .await;
+    assert_eq!(response.status, 422, "{}", response.text());
+    assert!(
+        unescape(&response.text()).contains(
+            "This API key comes from the environment variable IDX_KEY, so the address is changed in the config file."
+        ),
+        "{}",
+        response.text()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&stack.serve.config).unwrap(),
+        before,
+        "nothing was written"
+    );
+    assert!(
+        elsewhere.requests().is_empty(),
+        "the other address heard nothing"
+    );
+}
+
+#[tokio::test]
 async fn an_indexer_that_is_off_is_not_asked_and_one_that_is_on_again_is() {
     let (fleet, visit) = two("ui-indexers-enable").await;
     let response = act(&fleet, &visit, "/settings/indexers/2/disable", &[]).await;

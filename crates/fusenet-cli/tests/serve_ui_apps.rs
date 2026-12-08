@@ -635,6 +635,48 @@ async fn the_mask_is_no_key_at_an_address_the_key_was_not_stored_for() {
     assert_eq!(stored.connections(), 0);
 }
 
+#[tokio::test(flavor = "multi_thread")]
+async fn an_app_whose_key_is_in_the_environment_is_moved_in_the_config_file_and_the_page_says_so() {
+    let stored = Origin::start().await;
+    let elsewhere = Origin::start().await;
+    let tables = format!(
+        "[[app]]\nname = \"sonarr\"\nkind = \"sonarr\"\nurl = \"{}\"\napi_key_env = \"SONARR_KEY_FOR_TEST\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\nsync = \"off\"\n",
+        stored.url("")
+    );
+    let (stack, visit) = with_config(
+        "apps-env-move",
+        &tables,
+        &[("SONARR_KEY_FOR_TEST", APP_KEY)],
+    )
+    .await;
+    let before = config(&stack);
+    let moved = elsewhere.url("");
+    let refused = post(
+        &stack,
+        &visit,
+        "/settings/apps/0/save",
+        &[
+            ("was", "sonarr"),
+            ("url", &moved),
+            ("fusenet_url", "http://fusenet:7272"),
+            ("category", "tv"),
+        ],
+    )
+    .await;
+    assert_eq!(refused.status, 422, "{}", refused.text());
+    assert_eq!(
+        error_of(&refused.text(), "a0-api_key").as_deref(),
+        Some(
+            "This API key comes from the environment variable SONARR_KEY_FOR_TEST, so the address is changed in the config file."
+        ),
+        "{}",
+        refused.text()
+    );
+    assert_eq!(config(&stack), before, "nothing was written");
+    assert_eq!(elsewhere.connections(), 0);
+    assert_eq!(stored.connections(), 0);
+}
+
 /// A Sonarr whose database was made again since fusenet last synced: the user's own qBittorrent
 /// client and NZBgeek indexer now hold the numbers fusenet's entries had.
 fn reinstalled_sonarr(sonarr: &Origin) {
