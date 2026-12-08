@@ -325,7 +325,8 @@ second=$(curl -si -m 20 -H "Origin: $WEB_URL" -d "password=$password" "$WEB_URL/
 expect "a second session, made with curl, works" test "$(curl -s -m 20 -o /dev/null -w '%{http_code}' -b "fusenet_session=$second" "$WEB_URL/queue")" = 200
 b_goto "$WEB_URL/settings/security" > /dev/null
 b_click "#sessions form[action\$='/logout/everywhere'] button" > /dev/null
-expect "Log out everywhere sends the browser to the login" b_wait "location.pathname === '/login'" 15
+b_confirm
+expect "Log out everywhere (the page's dialog says yes) sends the browser to the login" b_wait "location.pathname === '/login'" 15
 expect "the session made with curl is dead too" \
   test "$(curl -s -m 20 -o /dev/null -w '%{http_code} %{redirect_url}' -b "fusenet_session=$second" "$WEB_URL/queue")" = "303 $WEB_URL/login"
 

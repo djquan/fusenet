@@ -194,11 +194,11 @@ steps_of() {
   page /settings/apps | python3 -I -c '
 import re, sys
 html = sys.stdin.read()
-for card in re.findall(r"<section class=\"panel\" id=\"app-(\d+)\">(.*?)</section>", html, re.S):
-    name = re.search(r"<h3>(.*?)</h3>", card[1]).group(1)
+for card in re.split(r"<li class=\"item(?: item--off)?\" id=\"app-\d+\">", html)[1:]:
+    name = re.search(r"<span class=\"item-name\">(.*?)</span>", card).group(1)
     if name != sys.argv[1]:
         continue
-    for subject, text in re.findall(r"<span class=\"step-subject\">(.*?)</span> <span class=\"step-text\">(.*?)</span>", card[1]):
+    for subject, text in re.findall(r"<span class=\"step-subject\">(.*?)</span> <span class=\"step-text\">(.*?)</span>", card):
         print(subject + " | " + text)' "$1"
 }
 step_is() { steps_of "$1" | grep -qxF "$2"; } # APP "subject | text"
@@ -206,8 +206,8 @@ chip_of() { # APP: the status chip of the app's card
   page /settings/apps | python3 -I -c '
 import re, sys
 html = sys.stdin.read()
-for card in re.findall(r"<section class=\"panel\" id=\"app-\d+\">(.*?)</section>", html, re.S):
-    if "<h3>" + sys.argv[1] + "</h3>" in card:
+for card in re.split(r"<li class=\"item(?: item--off)?\" id=\"app-\d+\">", html)[1:]:
+    if "<span class=\"item-name\">" + sys.argv[1] + "</span>" in card:
         match = re.search(r"data-f=\"status\">(.*?)</span>", card)
         print(match.group(1) if match else "")' "$1"
 }
@@ -303,7 +303,7 @@ expect "Sonarr's own test of the download client passes (/downloadclient/test)" 
   arr_passes sonarr POST /downloadclient/test "$(arr sonarr GET "/downloadclient/$client_id")"
 b_click "#app-0 button[data-act=test]" > /dev/null
 expect "the page's Test button reports the app's own test passed for both entries" \
-  b_wait "Array.from(document.querySelectorAll('#app-0 [data-f=step]')).map((li) => li.textContent).join('|').split('the app\\'s own test passed').length === 3" 90
+  b_wait "document.querySelector('#app-0 [data-f=test]')?.textContent.endsWith(': all passed.') && Array.from(document.querySelectorAll('#app-0 [data-f=step]')).every((li) => !li.textContent.startsWith('Test: '))" 90
 
 # --- a second sync changes nothing, and the user's entries are as they were
 b_click "#app-0 button[data-act=sync]" > /dev/null
@@ -533,7 +533,7 @@ for kind in radarr lidarr sonarr; do
   expect "the $kind card is In step once the indexer that has none of its releases is off" wait_until 120 chip_is "$kind" 'In step'
 done
 expect "the Apps page lists the three apps, each In step" \
-  test "$(b_goto "$WEB_URL/settings/apps" > /dev/null; b_eval "Array.from(document.querySelectorAll('#apps section')).map((s) => s.querySelector('h3').textContent + ':' + s.querySelector('[data-f=status]').textContent).join(' ')")" = 'sonarr:In step radarr:In step lidarr:In step'
+  test "$(b_goto "$WEB_URL/settings/apps" > /dev/null; b_eval "Array.from(document.querySelectorAll('#apps > .item')).map((s) => s.querySelector('.item-name').textContent + ':' + s.querySelector('[data-f=status]').textContent).join(' ')")" = 'sonarr:In step radarr:In step lidarr:In step'
 
 # --- the screenshots, with three apps connected
 shots=$d
