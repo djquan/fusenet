@@ -7,7 +7,7 @@ use crate::domain::shapes::{
     completed, forbidden_by_the_parser_alone, forbidden_by_the_table, legal, waiting,
 };
 use crate::store::migrate::{MIGRATIONS, migrate};
-use crate::store::testing::TempDir;
+use crate::store::testing::{TempDir, job_scans, with_history};
 
 fn database(name: &str) -> (Connection, TempDir) {
     let dir = TempDir::new(name);
@@ -152,4 +152,21 @@ fn a_taken_id_is_a_duplicate_and_the_first_row_is_untouched() {
         by_nzo_id(&conn, &other.nzo_id).unwrap().unwrap().name,
         waiting(1).name
     );
+}
+
+#[test]
+fn the_reads_of_jobs_by_phase_walk_the_queue_and_never_history() {
+    let (mut conn, _dir) = with_history(10_000);
+    let scans = job_scans(&mut conn, |conn| {
+        let every = [
+            PhaseKind::Grabbing,
+            PhaseKind::Waiting,
+            PhaseKind::Held,
+            PhaseKind::Active,
+        ];
+        assert_eq!(in_phases(conn, &every).unwrap().len(), 30);
+        assert_eq!(in_phases(conn, &[PhaseKind::Active]).unwrap().len(), 10);
+        assert_eq!(held_for(conn, HoldKind::Disk).unwrap().len(), 10);
+    });
+    assert!(scans.is_empty(), "{scans:#?}");
 }
