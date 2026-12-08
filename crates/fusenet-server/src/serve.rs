@@ -526,8 +526,8 @@ async fn announce_setup(app: &AppState, logs: &Logs, listen: SocketAddr) -> Resu
     Ok(())
 }
 
-/// Waits for the listener to stop, then stops the dispatcher from dispatching, stops the engine
-/// (up to 8 s), lets the followers commit what finished (up to 5 s), writes the clean-exit flag
+/// Waits for the listener to stop, then stops the dispatcher from dispatching (up to 2 s), stops
+/// the engine (up to 8 s), lets the followers commit what finished (up to 5 s), writes the clean-exit flag
 /// and closes the store. A job the engine interrupted stays `active` for the next start.
 async fn shut_down(
     serving: tokio::task::JoinHandle<()>,

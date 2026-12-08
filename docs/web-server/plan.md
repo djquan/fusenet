@@ -246,7 +246,7 @@ flowchart TB
 | Only the dispatcher calls `Engine::submit`. Only the dispatcher sends `pause`, `resume`, `cancel` and `suspend` through a job's `JobControl`. Handlers send it commands. | One owner of "what runs now" ([HP1](#hp1-a-one-job-engine-under-a-live-queue)). |
 | A row is engine-owned from `submit` until its follower sees `wait()` resolve. The dispatcher submits nothing for that content meanwhile. | A resubmit while the engine still owns the job id fails with `AlreadyRunning` or `WorkDirInUse` ([E-F4](reviews/engine-state.md)). |
 | Only the config writer task writes `config.toml` ([HP22](#hp22-the-config-writer)). | Concurrent edits from the UI, app sync and `set_config` would clobber each other. |
-| Graceful stop on SIGTERM: stop the listener, stop the dispatcher, `Engine::shutdown()` with an 8 s deadline, let followers commit what finished, stop the writer last, write the clean-exit flag, exit. A second signal exits at once. The active row stays `active`: a job that ends `JobError::Interrupted` is never held ([V9](reviews/v2-verify.md)). | Docker kills after 10 s, and a cross-filesystem publish can take minutes. Restart handles whatever is left ([E-F21](reviews/engine-state.md)). |
+| Graceful stop on SIGTERM: stop the listener, stop the dispatcher with a 2 s deadline, `Engine::shutdown()` with an 8 s deadline, let followers commit what finished, stop the writer last, write the clean-exit flag, exit. A second signal exits at once. The active row stays `active`: a job that ends `JobError::Interrupted` is never held ([V9](reviews/v2-verify.md)). | Docker kills after 10 s, and a cross-filesystem publish can take minutes. Restart handles whatever is left ([E-F21](reviews/engine-state.md)). |
 
 ### First run and the config file
 

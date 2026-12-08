@@ -15,6 +15,10 @@ use crate::live::Board;
 use crate::settings::EngineSlot;
 use crate::store::{MetaKey, Removal, Removed, Store, StoreError};
 
+/// How long [`Dispatcher::stop`] waits for the dispatcher's task to take the stop, as the stop of
+/// `fusenet serve` waits for the engine and the followers no longer than their own deadlines.
+const STOP_DEADLINE: Duration = Duration::from_secs(2);
+
 /// The settings the dispatcher reads each time it needs one, because the file can change while
 /// the server runs.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -344,17 +348,23 @@ impl Dispatcher {
 
     /// Stops dispatching: nothing more is submitted, held or released. What the engine runs goes
     /// on until it ends, and a job that ends `Interrupted` stays `active` for the next start. Call
-    /// it before `Engine::shutdown`, and [`stopped`](Self::stopped) after.
+    /// it before `Engine::shutdown`, and [`stopped`](Self::stopped) after. A task that has not
+    /// taken the stop within two seconds is left to take it when it can, and this returns.
     pub async fn stop(&self) {
-        let (reply, answer) = oneshot::channel();
-        if self
-            .shared
-            .commands
-            .send(Command::Stop { reply })
-            .await
-            .is_ok()
-        {
-            let _ = answer.await;
+        let stop = async {
+            let (reply, answer) = oneshot::channel();
+            if self
+                .shared
+                .commands
+                .send(Command::Stop { reply })
+                .await
+                .is_ok()
+            {
+                let _ = answer.await;
+            }
+        };
+        if tokio::time::timeout(STOP_DEADLINE, stop).await.is_err() {
+            tracing::warn!("the dispatcher did not take the stop in time");
         }
     }
 

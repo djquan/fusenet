@@ -35,7 +35,7 @@ flowchart TB
   seed --> d["dispatcher: power-loss rule, NZBs lost, then the queue"]
   d --> t["setup token while no password is set"]
   t --> serve["accept loop, router, handlers"]
-  serve -->|"SIGTERM, SIGINT, shutdown, restart"| stop["stop listening, requests in flight finish 3 s, stop dispatching, engine.shutdown 8 s, followers finish 5 s, clean_exit 1, store"]
+  serve -->|"SIGTERM, SIGINT, shutdown, restart"| stop["stop listening, requests in flight finish 3 s, stop dispatching 2 s, engine.shutdown 8 s, followers finish 5 s, clean_exit 1, store"]
   serve -->|"SIGHUP, POST /native/v1/reload"| reload["reread the config"]
 ```
 
