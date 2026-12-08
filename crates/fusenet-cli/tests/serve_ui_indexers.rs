@@ -129,14 +129,21 @@ async fn the_list_shows_each_indexer_with_its_state_its_limits_and_never_its_key
         "nobody has asked it anything"
     );
     assert_eq!(
-        rows[0].limits, "Searches 0 a day, no limit. Grabs 0 a day, no limit.",
-        "the counts show whether or not there is a limit"
+        rows[0].stats,
+        [
+            stat("Searches, last 24 h", "0", ""),
+            stat("Grabs, last 24 h", "0", "")
+        ],
+        "the counts show whether or not there is a limit, and say nothing of no limit"
     );
-    assert!(
-        rows[1].limits.contains("of 100") && rows[1].limits.contains("of 10"),
-        "{}",
-        rows[1].limits
+    assert_eq!(
+        rows[1].stats,
+        [
+            stat("Searches, last 24 h", "0 of 100", ""),
+            stat("Grabs, last 24 h", "0 of 10", "")
+        ]
     );
+    assert!(!html.contains("no limit"), "{html}");
     for spec in &fleet.specs {
         assert!(
             !html.contains(&spec.key()),
@@ -164,17 +171,15 @@ async fn the_list_shows_each_indexer_with_its_state_its_limits_and_never_its_key
             "an indexer with caps is not tested again"
         );
     }
+    let limited = row(&html, 2).stats[0].value.clone();
     assert!(
-        rows[1].limits != row_limits(&html, 2),
-        "the count of the searches it was asked is shown: {}",
-        row_limits(&html, 2)
+        limited != "0 of 100" && limited.ends_with(" of 100"),
+        "the count of the searches it was asked is shown: {limited}"
     );
-    let unlimited = row_limits(&html, 1);
+    let unlimited = &row(&html, 1).stats[0].value;
     assert!(
-        unlimited.starts_with("Searches ")
-            && !unlimited.starts_with("Searches 0")
-            && unlimited.contains("a day, no limit"),
-        "an indexer with no limit still counts what it was asked: {unlimited}"
+        unlimited != "0" && unlimited.chars().all(|c| c.is_ascii_digit()),
+        "an indexer with no limit still counts what it was asked, as a number: {unlimited}"
     );
 }
 
@@ -246,8 +251,12 @@ async fn with_no_indexer_the_page_says_what_to_do_and_the_add_forms_are_open() {
     assert!(indexers(&html).is_empty());
 }
 
-fn row_limits(html: &str, id: u16) -> String {
-    row(html, id).limits
+fn stat(label: &str, value: &str, warn: &str) -> support::markup::Stat {
+    support::markup::Stat {
+        label: label.to_owned(),
+        value: value.to_owned(),
+        warn: warn.to_owned(),
+    }
 }
 
 #[tokio::test]
@@ -470,13 +479,20 @@ async fn an_indexer_whose_own_search_limit_is_used_up_says_limit_reached_and_whe
     let full = row(&html, 1);
     assert_eq!(full.status, "Limit reached", "{}", full.html);
     assert!(full.html.contains("chip--wait"), "{}", full.html);
+    assert_eq!(full.stats[0].label, "Searches, last hour");
+    assert_eq!(full.stats[0].value, "2 of 2");
     assert!(
-        full.limits
-            .starts_with("Searches 2 of 2 an hour: none for ")
-            && full.limits.ends_with(". Grabs 0 an hour, no limit."),
-        "{}",
-        full.limits
+        full.stats[0].warn.starts_with("resets in "),
+        "the wait is said in the warning colour: {:?}",
+        full.stats[0]
     );
+    assert!(full.html.contains("stat-warn"), "{}", full.html);
+    assert_eq!(
+        full.stats[1],
+        stat("Grabs, last hour", "0", ""),
+        "an hourly limit says so on both counts, and a count with no limit has no warning"
+    );
+    assert!(!full.html.contains("no limit"), "{}", full.html);
 }
 
 #[tokio::test]
@@ -746,9 +762,9 @@ async fn an_edit_changes_the_table_keeps_the_key_and_applies_at_once() {
     let panel = response.text();
     assert_eq!(row(&panel, 2).name, "Renamed");
     assert!(
-        row(&panel, 2).limits.contains("of 50"),
-        "{}",
-        row(&panel, 2).limits
+        row(&panel, 2).stats[0].value.ends_with(" of 50"),
+        "{:?}",
+        row(&panel, 2).stats
     );
     let table = table_of(&config(&fleet), 2);
     assert!(has_line(&table, "name = \"Renamed\""), "{table:?}");
@@ -1828,4 +1844,45 @@ async fn the_forms_that_add_offer_no_default_indexer_and_take_a_priority_and_lim
     ] {
         assert!(has_line(&table, line), "{line}: {table:?}");
     }
+}
+
+#[tokio::test]
+async fn the_page_explains_nothing_above_the_list_and_a_hint_is_kept_only_where_a_field_goes_wrong_without_it()
+ {
+    let (fleet, visit) = two("ui-indexers-no-help").await;
+    let html = page(&fleet, &visit).await;
+    assert!(
+        !html.contains("class=\"lede\""),
+        "no sentence under the heading: {html}"
+    );
+    assert!(!html.contains("A change applies at once"));
+    assert!(
+        !html.contains("Leave it as it is to keep the key."),
+        "the mask says it"
+    );
+    assert!(
+        !html.contains("1 to 50. A lower number is asked first."),
+        "the error says it when it matters"
+    );
+    assert!(
+        html.contains("Only for an indexer on your own network, such as NZBHydra2."),
+        "the one hint that is a consequence: {html}"
+    );
+    assert!(!html.contains("A public indexer that has it ticked"));
+    let empty = start("ui-indexers-no-help-empty", Vec::new()).await;
+    let html = page(&empty.0, &empty.1).await;
+    assert!(html.contains("No indexer yet. Add one above."), "{html}");
+}
+
+#[tokio::test]
+async fn a_phone_row_keeps_its_counts_in_two_columns_under_its_name() {
+    let (fleet, visit) = two("ui-indexers-stats-markup").await;
+    let html = page(&fleet, &visit).await;
+    let alpha = row(&html, 1);
+    assert!(
+        alpha.html.contains("<dl class=\"indexer-stats\""),
+        "the counts are a label over a number, as the Servers rows are: {}",
+        alpha.html
+    );
+    assert_eq!(alpha.html.matches("<dt").count(), 2);
 }

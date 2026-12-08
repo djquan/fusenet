@@ -199,8 +199,18 @@ pub struct IndexerRow {
     pub url: String,
     pub status: String,
     pub error: String,
-    pub limits: String,
+    /// What it was asked in its limits' window: searches, then grabs.
+    pub stats: Vec<Stat>,
     pub html: String,
+}
+
+/// One count of an indexer's row: the label with its window, the number (`5` or `5 of 100`), and
+/// what is said in the warning colour when its limit is used up.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stat {
+    pub label: String,
+    pub value: String,
+    pub warn: String,
 }
 
 /// The rows of the indexer list, in the page's order.
@@ -224,7 +234,15 @@ pub fn indexers(page: &str) -> Vec<IndexerRow> {
                 url: field(&html, "url"),
                 status: field(&html, "status"),
                 error: field(&html, "error"),
-                limits: field(&html, "limits"),
+                stats: html
+                    .split("<div data-stat=\"")
+                    .skip(1)
+                    .map(|part| Stat {
+                        label: field(part, "stat-label"),
+                        value: field(part, "stat-value"),
+                        warn: field(part, "stat-warn"),
+                    })
+                    .collect(),
                 html,
             }
         })
