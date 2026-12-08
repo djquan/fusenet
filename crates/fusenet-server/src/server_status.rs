@@ -11,7 +11,7 @@
 //! of [`crate::plain`]. The raw text goes to a muted line of the Test result and nowhere else.
 //! [`ServerStatus`] keeps the last outcome of each server and when it was seen.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
@@ -217,7 +217,12 @@ struct Entry {
 #[derive(Debug, Clone, Default)]
 pub struct ServerStatus {
     inner: Arc<Mutex<BTreeMap<String, Entry>>>,
+    /// The servers a probe is out for: a refresh while it waits does not send another.
+    probing: Arc<Mutex<BTreeSet<Probing>>>,
 }
+
+/// A server a probe is out for: its name and what the probe is made from.
+type Probing = (String, [u8; 32]);
 
 impl ServerStatus {
     fn entries(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Entry>> {
@@ -288,10 +293,24 @@ impl ServerStatus {
             let Ok(runtime) = tokio::runtime::Handle::try_current() else {
                 continue;
             };
+            let key = (name.clone(), made_from);
+            if !self
+                .probing
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .insert(key.clone())
+            {
+                continue;
+            }
             let status = self.clone();
             runtime.spawn(async move {
                 let found = probe(&target).await;
                 status.record(&name, made_from, found);
+                status
+                    .probing
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .remove(&key);
             });
         }
     }
