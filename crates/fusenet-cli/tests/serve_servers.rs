@@ -184,6 +184,84 @@ async fn a_server_that_stops_answering_while_a_job_downloads_is_named_by_the_sta
     assert!(!page.contains("No news server answers"), "{page}");
 }
 
+/// Waits until `check` holds of the `servererror` of each server, or `PATIENCE` runs out.
+async fn errors_until(stack: &Stack, what: &str, check: impl Fn(&[(String, String)]) -> bool) {
+    let started = Instant::now();
+    loop {
+        let errors = server_errors(stack).await;
+        if check(&errors) {
+            return;
+        }
+        assert!(
+            started.elapsed() < support::PATIENCE,
+            "{what} never happened: {errors:?}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_failed_a_job_is_working_again_once_it_answers_with_no_job_running() {
+    let stack = Stack::start(
+        "servers-down-then-idle",
+        Make {
+            files: vec![("a.bin", 600_000)],
+            part_size: 20_000,
+            faults: Faults {
+                slow_bytes_per_sec: Some(20_000),
+                ..Faults::default()
+            },
+            env: vec![("FUSENET_TEST_TUNING".into(), "quick".into())],
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    let id = stack.add("Server.Goes.Away.Overnight").await;
+    stack
+        .until(&id, "downloading", |list, slot| {
+            list == "queue" && slot.get("status").str() == "Downloading"
+        })
+        .await;
+    stack.news.set_faults(Faults {
+        close_new_sessions: true,
+        transient_400_every: Some(1),
+        ..Faults::default()
+    });
+    errors_until(&stack, "the status naming the server", |errors| {
+        errors
+            .iter()
+            .any(|(name, error)| name == "news" && !error.is_empty())
+    })
+    .await;
+    stack
+        .call(&format!("mode=queue&name=delete&value={id}"))
+        .await;
+    let started = Instant::now();
+    while stack.find(&id).await.is_some() {
+        assert!(started.elapsed() < support::PATIENCE, "the job stayed");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    let visit = Visit::of(&stack).await;
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    assert!(page.contains("No news server answers."), "{page}");
+    let system = stack.serve.send(&visit.get("/system/status")).await.text();
+    assert!(system.contains("news cannot"), "{system}");
+
+    // The outage ends while nothing downloads: the server is probed again on its own and is
+    // working in the status, on the Queue and on System.
+    stack.news.set_faults(Faults::default());
+    errors_until(&stack, "the server working again", |errors| {
+        errors == [("news".to_owned(), String::new())]
+    })
+    .await;
+    assert!(stack.find(&id).await.is_none(), "no job ran");
+    let page = stack.serve.send(&visit.get("/queue")).await.text();
+    assert!(!page.contains("No news server answers"), "{page}");
+    let system = stack.serve.send(&visit.get("/system/status")).await.text();
+    assert!(!system.contains("news cannot"), "{system}");
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_saved_while_a_job_downloads_takes_the_job_over_with_no_restart() {
     // The first server holds every article of the job: the job downloads from it and gets
