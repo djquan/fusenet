@@ -367,4 +367,26 @@ mod tests {
         assert!(!old.exists() && new.exists());
         fs::remove_dir_all(&data).unwrap();
     }
+
+    #[test]
+    fn a_backup_copy_left_by_a_read_that_never_finished_is_swept_when_an_hour_old() {
+        let data = scratch("sweep-copy");
+        let staging = Staging::new(&data);
+        let dir = staging.ready().unwrap().to_owned();
+        let left = dir.join("fusenet-import-0123456789abcdef");
+        fs::create_dir(&left).unwrap();
+        fs::write(left.join("prowlarr.db"), b"every key of the backup").unwrap();
+        let fresh = dir.join("fusenet-import-fedcba9876543210");
+        fs::create_dir(&fresh).unwrap();
+        fs::write(fresh.join("prowlarr.db"), b"a read under way").unwrap();
+        let hours_ago = SystemTime::now() - Duration::from_secs(2 * 3600);
+        File::open(&left).unwrap().set_modified(hours_ago).unwrap();
+        staging.ready().unwrap();
+        assert!(!left.exists(), "the stale copy and the keys in it are gone");
+        assert!(
+            fresh.join("prowlarr.db").exists(),
+            "a read under way keeps its copy"
+        );
+        fs::remove_dir_all(&data).unwrap();
+    }
 }
