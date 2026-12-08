@@ -18,7 +18,7 @@
 - `ui-notices` a refused request says why in a red notice that stays until its close button is pressed; a notice that went well is teal and goes after 5 s. A busy button (`data-busy`) is off and says what it does while its request runs.
 - `ui-offline` when the server stops answering, a banner says "Lost contact with fusenet. Retrying…", the live numbers read "–", and "Back online." follows when the stream is back.
 - `ui-keyboard` the first Tab reaches "Skip to content"; the row menu opens on its first item, is walked with the arrows, Home and End, and Escape or Tab gives the focus back to More; Escape closes Add by link, Pause for and the Account menu. A Settings form that was typed in asks before the page is left.
-- `ui-addresses` `/settings` goes to `/settings/servers`, `/system` to `/system/status`, a trailing slash is taken off with a 308, and an address that is no page is a styled Not found in the frame for a browser. A visitor with no session is sent to `/login?next=<path>` (no query), the login says why and how to reset the password, and goes back to that page and never to another site; `/login?bye=1` says "You are logged out."
+- `ui-addresses` `/settings` goes to `/settings/servers`, `/system` to `/system/status`, a trailing slash is taken off with a 308, and an address that is no page is a styled Not found in the frame for a browser. A visitor with no session is sent to `/login?next=<path>` (no query), the login says why, and goes back to that page and never to another site; `/login?bye=1` says "You are logged out."
 - `ui-looks` light and dark follow the browser's `prefers-color-scheme`; on a phone the navigation is a tab bar at the bottom and nothing scrolls sideways.
 
 ## How to get to it (user POV)

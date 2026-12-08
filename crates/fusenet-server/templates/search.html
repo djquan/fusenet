@@ -8,7 +8,7 @@
 {% if !form.sort.is_empty() %}<input type="hidden" name="sort" value="{{ form.sort }}"><input type="hidden" name="order" value="{{ form.order }}">
 {% endif %}<div class="search-row">
 <label class="sr-only" for="search-q">What to look for</label>
-<input id="search-q" type="search" name="q" value="{{ form.text }}" placeholder="A title, a show or an artist" autocomplete="off"{% if form.autofocus %} autofocus{% endif %}>
+<input id="search-q" type="search" name="q" value="{{ form.text }}" autocomplete="off"{% if form.autofocus %} autofocus{% endif %}>
 <details class="search-filters" open>
 <summary>Filters{% if !form.set.is_empty() %}: {{ form.set }}{% endif %}</summary>
 <div class="search-options">
@@ -32,7 +32,6 @@
 <div id="search-results">
 {% match outcome %}
 {% when Outcome::Blank %}
-{% if form.closed.is_none() %}<p class="empty">Search all your indexers. Leave the box empty for the newest releases.</p>{% endif %}
 {% when Outcome::Problem with (problem) %}
 <p class="alert" role="alert" data-f="problem">{{ problem }}</p>
 {% when Outcome::Found with (found) %}
@@ -46,7 +45,7 @@
 <nav class="pages pages--top" aria-label="Pages of results">{% if let Some(prev) = found.prev %}<a class="page-prev" href="{{ chrome.base }}/search?{{ prev }}">{{ found.prev_label }}</a>{% endif %}<span class="result-count" data-f="count">{{ found.count }}</span>{% if let Some(next) = found.next %}<a class="page-next" href="{{ chrome.base }}/search?{{ next }}">{{ found.next_label }}</a>{% endif %}</nav>
 </div>
 {% if !found.sort_note.is_empty() %}<p class="result-note" data-f="sort-note">{{ found.sort_note }}</p>
-{% endif %}<div class="result-filter field"><label for="results-filter">Filter these results</label><input id="results-filter" type="search" autocomplete="off" placeholder="Words of the title"><span id="results-filter-count" class="hint" role="status"></span></div>
+{% endif %}<div class="result-filter field"><label for="results-filter">Filter these results</label><input id="results-filter" type="search" autocomplete="off"><span id="results-filter-count" class="hint" role="status"></span></div>
 <table id="results" class="releases">
 <thead><tr>{% for head in found.heads %}<th scope="col" class="col-{{ head.key }}"{% if !head.aria.is_empty() %} aria-sort="{{ head.aria }}"{% endif %}>{% if let Some(link) = head.link %}<a href="{{ chrome.base }}/search?{{ link }}" data-sort="{{ head.key }}">{{ head.label }}</a>{% else %}{{ head.label }}{% endif %}</th>{% endfor %}</tr></thead>
 <tbody>

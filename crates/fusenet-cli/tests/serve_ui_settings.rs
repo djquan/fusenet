@@ -1472,8 +1472,8 @@ async fn the_default_category_is_called_default_and_a_level_has_words_and_no_num
     let star = section(&html, "category-default");
     assert_eq!(name_of(&html, "category-default"), "Default");
     assert!(
-        star.contains("For jobs with no category (<code>*</code> in config.toml)"),
-        "{star}"
+        !star.contains("item-sub"),
+        "its name says what it is, and the row says no more: {star}"
     );
     for gone in [
         ">0 Download only<",

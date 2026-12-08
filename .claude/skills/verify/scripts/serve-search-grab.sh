@@ -102,8 +102,8 @@ expect "the right password lands on the Queue page" b_wait "location.pathname ==
 # --- the empty Search page asks nobody
 expect "the Search page loads" b_goto "$WEB_URL/search"
 expect "it has the form, and its title is Search - fusenet" test "$(b_eval "document.title + ' ' + (document.querySelector('#search-form [name=q]') !== null)")" = 'Search - fusenet true'
-expect "it is one row (the box, Category, Indexer, Search) and says one line of what it does" \
-  test "$(b_eval "(() => { const tops = ['#search-q', '#search-cat', '#search-indexer', '#search-form button[type=submit]'].map((s) => document.querySelector(s).getBoundingClientRect().top); return (Math.max(...tops) - Math.min(...tops) < 20) + '|' + document.querySelector('.empty').textContent; })()")" = 'true|Search all your indexers. Leave the box empty for the newest releases.' 
+expect "it is one row (the box, Category, Indexer, Search) and says nothing under it" \
+  test "$(b_eval "(() => { const tops = ['#search-q', '#search-cat', '#search-indexer', '#search-form button[type=submit]'].map((s) => document.querySelector(s).getBoundingClientRect().top); return (Math.max(...tops) - Math.min(...tops) < 20) + '|' + document.querySelector('#search-results').textContent.trim(); })()")" = 'true|' 
 expect "it has no result, and no indexer was asked anything" \
   test "$(b_eval "document.querySelectorAll('#results tr.release').length")|$(searches)|$(searches "$(requests_of 4)")|$(searches "$(requests_of 5)")" = '0|0|0|0'
 

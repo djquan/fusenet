@@ -10,8 +10,6 @@
 /history p: Remove
 /history p: Retry with a password
 /history title: Finished.Job
-/login hint: Forgot it? Run fusenet auth set-password on the server.
-/login?bye=1 hint: Forgot it? Run fusenet auth set-password on the server.
 /login?bye=1 p: You are logged out.
 /queue p: Edit
 /queue p: Place
@@ -24,15 +22,10 @@
 /queue small: starts now, even when paused
 /queue title: Waiting.Job
 /search empty: No indexer yet. Add an indexer
-/search empty: Search all your indexers. Leave the box empty for the newest releases.
-/search placeholder: A title, a show or an artist
 /search?q=Show p: Grab into
-/search?q=Show placeholder: A title, a show or an artist
-/search?q=Show placeholder: Words of the title
 /search?q=Show title: Fake
 /search?q=Show title: TV
-/search?q=nothing+has+this empty: No releases found. Try other words, another type or another category.
-/search?q=nothing+has+this placeholder: A title, a show or an artist
+/search?q=nothing+has+this empty: No releases found.
 /settings/apps hint: Empty: movies.
 /settings/apps hint: Empty: music.
 /settings/apps hint: Empty: the kind of app.
@@ -44,7 +37,6 @@
 /settings/categories hint: Empty: the finished folder itself.
 /settings/categories hint: It cannot be changed later.
 /settings/categories hint: Numbers, separated by commas. N covers every Nxxx.
-/settings/categories item-sub: For jobs with no category (* in config.toml)
 /settings/downloads hint: A change needs a restart.
 /settings/downloads hint: Apps that set the limit as a percentage use this as N%.
 /settings/downloads hint: Empty: leave the files as they are. For example N.
@@ -52,24 +44,23 @@
 /settings/downloads hint: Empty: no limit. For example NMB/s.
 /settings/import hint: sabnzbd.ini, or a Prowlarr backup (.zip).
 /settings/import/apply p: Servers Categories
-/settings/indexers empty: No indexer yet. Add one above.
+/settings/indexers empty: No indexer yet.
 /settings/indexers hint: Only for an indexer on your own network, such as NZBHydraN.
 /settings/indexers placeholder: N
 /settings/indexers placeholder: None
-/settings/no-such-tab lede: There is no page at this address. Pick one from the navigation, or go to the queue.
 /settings/security hint: At least N characters.
 /settings/security hint: One per line, like N.N.N.N/N. Empty: everyone needs the password.
 /settings/security hint: One per line. *.example.com covers every name below it.
 /settings/security hint: One per line. Never a whole Docker network.
 /settings/servers hint: Empty: N with TLS, N without.
-/settings/servers hint: N is asked first. A higher number only fills what lower ones lack.
+/settings/servers hint: N is asked first.
 /settings/servers item-sub: N.N.N.N:N, no TLS
 /settings/servers p: No news server is in use.
 /settings/servers placeholder: N
 /settings/servers placeholder: news.example.com
 /setup hint: At least N characters.
 /setup hint: Empty: N with TLS, N without
-/system/log muted: The newest N lines, newest first. Times are UTC.
+/system/log muted: The newest N lines. Times are UTC.
 /system/orphans muted: No leftover folders.
 /system/orphans muted: The downloader is not running. Turn a news server on.
 /system/status hint: All servers together: N.N KB. Days are in UTC.

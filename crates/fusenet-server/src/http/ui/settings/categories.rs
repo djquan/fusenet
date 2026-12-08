@@ -346,8 +346,6 @@ pub struct Card {
     pub anchor: String,
     pub title: String,
     pub is_new: bool,
-    /// The default category: its row says what it is for, and its form has no name.
-    pub is_default: bool,
     /// The name of the default category, which the form sends as it is.
     pub fixed_name: String,
     pub can_delete: bool,
@@ -560,7 +558,6 @@ fn card(
         anchor,
         title,
         is_new: target == Target::New && !fixed,
-        is_default,
         fixed_name,
         can_delete: matches!(target, Target::Index(_)) && was != DEFAULT,
         fields,

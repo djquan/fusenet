@@ -139,8 +139,7 @@
     under the header of the list, with the form behind Edit. -#}
 {%- macro category_item(card, csrf, reload_action) -%}
 <li class="item item--row" id="{{ card.anchor }}">
-<div class="item-id"><div class="item-title"><span class="item-name">{{ card.title }}</span></div>
-{%- if card.is_default %}<span class="item-sub">For jobs with no category (<code>*</code> in config.toml)</span>{% endif %}</div>
+<div class="item-id"><div class="item-title"><span class="item-name">{{ card.title }}</span></div></div>
 <dl class="item-facts"><div><dt>Folder</dt><dd><code>{{ card.lands_view() }}</code></dd></div>{% for fact in card.facts %}<div><dt>{{ fact.label }}</dt><dd>{{ fact.value }}</dd></div>{% endfor %}</dl>
 <details class="item-edit-box"{% if card.open %} open{% endif %}>
 <summary class="btn btn--quiet"><span class="edit-word">Edit</span><span class="sr-only"> {{ card.title }}</span></summary>

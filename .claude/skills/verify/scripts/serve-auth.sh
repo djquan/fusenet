@@ -247,7 +247,7 @@ expect "a logout goes to the login with bye=1, which says so" \
   test "$(header_of serve-auth-logout location)" = '/login?bye=1'
 get login-bye "$WEB_URL/login?bye=1"
 expect "/login?bye=1 says You are logged out." body_has login-bye 'You are logged out\.'
-expect "the login says how to reset the password" body_has login-bye 'fusenet auth set-password'
+expect "the login is the password field and says no more" test "$(body_of serve-auth-login-bye | grep -c 'class="hint"')" = 0
 
 # A page asked for with no session is asked for again after the login, and nothing else is
 get next-page "$WEB_URL/settings/downloads?apikey=$full"

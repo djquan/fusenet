@@ -451,9 +451,7 @@ fn sort_note(whole: bool, covered: u32) -> String {
     if whole {
         String::new()
     } else {
-        format!(
-            "Sorted among the newest {covered} releases of this search; anything older is left out of the order."
-        )
+        format!("Sorted among the newest {covered} releases.")
     }
 }
 
@@ -543,8 +541,7 @@ fn empty_text(settings: &Settings, asked: &Asked, failed: usize, asked_of: usize
     if asked.offset > 0 {
         return Sentence::plain("There are no more releases.".to_owned());
     }
-    let mut text =
-        "No releases found. Try other words, another type or another category.".to_owned();
+    let mut text = "No releases found.".to_owned();
     if failed > 0 {
         let noun = if failed == 1 {
             "1 indexer"

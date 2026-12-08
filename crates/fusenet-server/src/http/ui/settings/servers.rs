@@ -437,8 +437,7 @@ fn card(
         Field::text(&prefix, "username", "User name", &values.username),
         password,
         Field::number(&prefix, "connections", "Connections", &values.connections),
-        Field::number(&prefix, "priority", "Priority", &values.priority)
-            .hint("0 is asked first. A higher number only fills what lower ones lack."),
+        Field::number(&prefix, "priority", "Priority", &values.priority).hint("0 is asked first."),
         Field::text(&prefix, "name", "Name", &values.name),
     ]
     .into_iter()

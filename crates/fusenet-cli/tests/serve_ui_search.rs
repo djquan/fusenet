@@ -118,9 +118,21 @@ async fn the_page_has_its_form_and_asks_no_indexer_until_a_search_is_made() {
             "{label}"
         );
     }
+    let under_the_form = html
+        .split("<div id=\"search-results\">")
+        .nth(1)
+        .unwrap()
+        .split("</div>")
+        .next()
+        .unwrap();
+    assert_eq!(
+        under_the_form.trim(),
+        "",
+        "before a search the page says nothing under the form: {html}"
+    );
     assert!(
-        html.contains("Search all your indexers. Leave the box empty for the newest releases."),
-        "the empty page says one line: {html}"
+        !html.contains("placeholder="),
+        "the box is a search box, and says no more"
     );
     for gone in ["grab-into", "category-note", "Put a grab in", "Sonarr"] {
         assert!(!html.contains(gone), "{gone} is not in the form");
@@ -1160,13 +1172,9 @@ async fn a_search_with_no_match_does_not_blame_the_indexers_that_failed_unless_a
     let html = page(&fleet, &visit, "type=search&q=zzzznotfound").await;
     assert!(results(&html).is_empty());
     let empty = said(&html, "empty");
-    assert!(
-        empty.starts_with("No releases found. Try other words, another type or another category."),
-        "three answered with nothing, so there is just nothing: {empty}"
-    );
-    assert!(
-        empty.contains("2 indexers could not be searched."),
-        "{empty}"
+    assert_eq!(
+        empty, "No releases found. 2 indexers could not be searched.",
+        "three answered with nothing, so there is just nothing"
     );
     assert!(!empty.contains("did not answer"), "{empty}");
     let head = said(&html, "failed-head");

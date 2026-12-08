@@ -105,7 +105,7 @@
 {%- endif -%}
 </div>
 {%- if p.rows.is_empty() -%}
-<p class="empty">No indexer yet. Add one above.</p>
+<p class="empty">No indexer yet.</p>
 {%- else -%}
 <ul id="indexers" class="indexers">
 {%- for r in p.rows -%}{% call indexer_row(base, csrf, r) %}{% endcall %}{%- endfor -%}

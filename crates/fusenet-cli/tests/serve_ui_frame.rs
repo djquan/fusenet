@@ -351,8 +351,10 @@ async fn the_login_page_says_why_it_is_there_and_keeps_the_page_the_visitor_aske
 
     let plain = serve.send(&Req::get("/login")).await.text();
     assert!(!plain.contains("Your login ended") && !plain.contains("You are logged out."));
-    let forgot = "Forgot it? Run <code>fusenet auth set-password</code> on the server.";
-    assert!(plain.contains(forgot), "{plain}");
+    assert!(
+        !plain.contains("class=\"hint\""),
+        "the login is one field and says no more: {plain}"
+    );
 
     let bye = serve.send(&Req::get("/login?bye=1")).await.text();
     assert!(bye.contains("You are logged out."), "{bye}");

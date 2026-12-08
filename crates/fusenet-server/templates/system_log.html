@@ -18,7 +18,7 @@
 {%- if lines.is_empty() %}
 <p class="muted" id="log-count">The log is empty.</p>
 {%- else %}
-<p class="muted" id="log-count">The newest {{ lines.len() }} lines, newest first. Times are UTC.</p>
+<p class="muted" id="log-count">The newest {{ lines.len() }} lines. Times are UTC.</p>
 {%- endif %}
 <ol class="log" id="log-lines">
 {%- for line in lines %}

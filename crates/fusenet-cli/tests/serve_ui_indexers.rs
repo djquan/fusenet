@@ -2091,7 +2091,10 @@ async fn the_page_explains_nothing_above_the_list_and_a_hint_is_kept_only_where_
     }
     let empty = start("ui-indexers-no-help-empty", Vec::new()).await;
     let html = page(&empty.0, &empty.1).await;
-    assert!(html.contains("No indexer yet. Add one above."), "{html}");
+    assert!(
+        html.contains("<p class=\"empty\">No indexer yet.</p>"),
+        "the add form is open above, so the line says only what is missing: {html}"
+    );
 }
 
 #[tokio::test]
