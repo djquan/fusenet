@@ -179,7 +179,9 @@
   // End, and leaves it with Escape or Tab, back on More.
   const menu = document.getElementById('row-menu');
   let menuRow = null;
-  const items = () => (menu ? [...menu.querySelectorAll('[role="menuitem"]')].filter((item) => !item.hidden) : []);
+  // An item is any kind of menu item that shows: not one of a part hidden for this row, nor one
+  // inside a closed submenu.
+  const items = () => (menu ? [...menu.querySelectorAll('[role^="menuitem"]')].filter((item) => item.getClientRects().length > 0) : []);
   const closeMenu = (refocus = false) => {
     if (!menu || menu.hidden) return;
     menu.hidden = true;
