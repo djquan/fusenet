@@ -858,7 +858,7 @@ async fn delete_all_failed_and_clear_completed_take_one_kind_with_a_count_in_the
     let page = stack.serve.send(&visit.get("/history")).await.text();
     assert!(page.contains("data-bulk=\"failed\""), "{page}");
     assert!(page.contains("Delete all failed (2)…"), "{page}");
-    assert!(page.contains("Clear completed (2)…"), "{page}");
+    assert!(page.contains("Remove completed (2)…"), "{page}");
     assert!(page.contains("Delete all 2 failed jobs and what they left in the work folder?"));
     assert!(page.contains("Remove all 2 completed jobs from history? Their files stay."));
 
@@ -926,7 +926,7 @@ async fn delete_all_failed_and_clear_completed_take_only_the_jobs_they_counted_a
 
     let page = stack.serve.send(&visit.get("/history")).await.text();
     assert!(page.contains("Delete all failed (1)…"), "{page}");
-    assert!(page.contains("Clear completed (1)…"), "{page}");
+    assert!(page.contains("Remove completed (1)…"), "{page}");
     for what in ["failed", "completed"] {
         let answer = stack
             .serve
@@ -1160,8 +1160,11 @@ async fn a_retry_answers_with_a_line_that_says_where_the_job_went_and_takes_a_pa
     );
 
     let page = stack.serve.send(&visit.get("/history")).await.text();
-    assert!(page.contains("data-open=\"retry-job\""), "{page}");
-    assert!(page.contains("Retry with password"), "{page}");
+    assert!(page.contains("<dialog id=\"retry-job\""), "{page}");
+    assert!(
+        !page.contains("Retry with password…"),
+        "no failure here needs a password, so none offers one: {page}"
+    );
 }
 
 #[tokio::test]
@@ -1276,5 +1279,395 @@ async fn the_pager_is_above_and_below_the_list_the_page_size_is_a_choice_and_tot
     assert!(
         first.contains(">Default</option>") || !first.contains("No category"),
         "{first}"
+    );
+}
+
+/// The row of `id` in `page`, up to its panel.
+fn row_of(page: &str, id: &str) -> String {
+    page.split("<li class=\"entry")
+        .find(|row| row.contains(&format!("id=\"job-{id}\"")))
+        .unwrap_or_else(|| panic!("no row {id}"))
+        .split("<details")
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+/// The page's one row menu.
+fn menu_of(page: &str) -> String {
+    page.split("<div id=\"row-menu\"")
+        .nth(1)
+        .unwrap()
+        .split("</div>")
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+/// The `data-kind` of the More button of `id`'s row, which picks the menu's items.
+fn kind_of(page: &str, id: &str) -> String {
+    row_of(page, id)
+        .split("data-kind=\"")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned()
+}
+
+/// The items of the menu that a row of `kind` shows: `(words, act, question)`.
+fn items_for(menu: &str, kind: &str) -> Vec<(String, String, String)> {
+    menu.split("<button")
+        .skip(1)
+        .filter(|item| {
+            item.split("data-for=\"")
+                .nth(1)
+                .is_none_or(|rest| rest.starts_with(&format!("{kind}\"")))
+        })
+        .map(|item| {
+            let attribute = |name: &str| {
+                item.split(&format!("{name}=\""))
+                    .nth(1)
+                    .map_or_else(String::new, |rest| {
+                        rest.split('"').next().unwrap().to_owned()
+                    })
+            };
+            let words = item.split_once('>').unwrap().1.split('<').next().unwrap();
+            (
+                words.to_owned(),
+                attribute("data-act"),
+                attribute("data-confirm"),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failed_row_offers_the_retry_its_kind_of_failure_can_use() {
+    let case = "dod5-password-data";
+    let stack = Stack::start(
+        "history-retry-kinds",
+        support::stack::Make {
+            fixture: Some(case),
+            part_size: 10_000,
+            ..support::stack::Make::default()
+        },
+    )
+    .await;
+    support::ui::set_password(&stack);
+    let visit = Visit::of(&stack).await;
+    let needs = stack
+        .add_nzb("Locked.Needs", stack.nzb.as_bytes(), "")
+        .await;
+    stack.failed(&needs).await;
+    let wrong = stack
+        .add_nzb("Locked.Wrong", stack.nzb.as_bytes(), "&password=not-it")
+        .await;
+    stack.failed(&wrong).await;
+    let missing = stack
+        .add_nzb("Gone.Articles", &nzb("gonearts", None), "")
+        .await;
+    stack.failed(&missing).await;
+
+    let html = page(&stack, &visit, "").await;
+    for (id, name, headline) in [
+        (&needs, "Locked.Needs", "Needs a password"),
+        (&wrong, "Locked.Wrong", "Wrong password"),
+    ] {
+        let row = row_of(&html, id);
+        assert_eq!(field(&row, "headline"), headline, "{row}");
+        assert!(
+            row.contains(&format!(
+                "data-retry-password aria-label=\"Retry {name} with a password\">Retry with password…</button>"
+            )),
+            "the row's own button asks for the password: {row}"
+        );
+        assert!(
+            !row.contains(">Retry</button>"),
+            "a Retry with no password fails the same way: {row}"
+        );
+    }
+    let row = row_of(&html, &missing);
+    assert_eq!(field(&row, "headline"), "Missing articles");
+    assert!(
+        row.contains(&format!("data-post=\"/history/{missing}/retry\""))
+            && row.contains(">Retry</button>")
+            && !row.contains("password"),
+        "a password changes nothing for missing articles: {row}"
+    );
+    assert!(
+        !menu_of(&html).contains("password"),
+        "the menu never asks for a password: {}",
+        menu_of(&html)
+    );
+
+    // The password the row's dialog sends goes with the retry, and opens the archive.
+    let answer = stack
+        .serve
+        .send(
+            &visit
+                .htmx(&stack, &format!("/history/{needs}/retry"))
+                .form(&[("password", &support::fixture_password(case))]),
+        )
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let new = answer
+        .text()
+        .split("data-job=\"job-")
+        .nth(1)
+        .unwrap()
+        .split('"')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert_ne!(new, needs, "the line names the new job: {}", answer.text());
+    stack.completed(&new).await;
+}
+
+#[tokio::test]
+async fn a_job_with_a_published_folder_offers_delete_with_files_whatever_its_outcome() {
+    let stack = stack(
+        "history-folder-menu",
+        false,
+        "scripts_dir = \"scripts\"\n\n[[category]]\nname = \"tv\"\ndir = \"tv\"\n\
+         script = \"fail.sh\"\n\n[[category]]\nname = \"movies\"\ndir = \"movies\"\n",
+    )
+    .await;
+    let scripts = stack.serve.config.parent().unwrap().join("scripts");
+    std::fs::create_dir_all(&scripts).unwrap();
+    support::write_executable(
+        &scripts.join("fail.sh"),
+        "#!/bin/sh\necho 'the notifier is down'\nexit 1\n",
+        0o755,
+    );
+    let visit = Visit::of(&stack).await;
+    let scripted = script_failed_in(&stack, "Script.Fails.One", "tv").await;
+    let kept = script_failed_in(&stack, "Script.Fails.Two", "tv").await;
+    let done = completed_in(&stack, "Whole.Movie", "movies").await;
+    let missing = failed_in(&stack, "Never.Arrived", "neverarr", "movies").await;
+    let fetch = failed_fetch(&stack).await;
+
+    let html = page(&stack, &visit, "").await;
+    let menu = menu_of(&html);
+    assert_eq!(kind_of(&html, &scripted), "folder");
+    assert_eq!(kind_of(&html, &done), "folder");
+    assert_eq!(kind_of(&html, &missing), "partial");
+    assert_eq!(kind_of(&html, &fetch), "nothing");
+    let remove = |question: &str| {
+        (
+            "Remove from history".to_owned(),
+            "delete".to_owned(),
+            question.to_owned(),
+        )
+    };
+    let archive = ("Archive".to_owned(), "archive".to_owned(), String::new());
+    assert_eq!(
+        items_for(&menu, "folder"),
+        [
+            archive.clone(),
+            remove("Remove {name} from history? Its files stay."),
+            (
+                "Delete with files".to_owned(),
+                "delete/files".to_owned(),
+                "Delete {name} and its folder {path}?".to_owned()
+            ),
+        ]
+    );
+    assert_eq!(
+        items_for(&menu, "partial"),
+        [
+            archive.clone(),
+            remove("Remove {name} from history? Its partial download is deleted.")
+        ]
+    );
+    assert_eq!(
+        items_for(&menu, "nothing"),
+        [archive, remove("Remove {name} from history?")]
+    );
+    let folder = stack.folder("Script.Fails.One");
+    assert!(
+        row_of(&html, &scripted).contains(&format!("data-path=\"{}\"", folder.display())),
+        "the question names the folder: {}",
+        row_of(&html, &scripted)
+    );
+
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{scripted}/delete/files")))
+        .await;
+    assert_eq!((answer.status, answer.text().as_str()), (200, ""));
+    assert_eq!(where_is(&stack, &scripted).await, None);
+    assert!(
+        !folder.exists(),
+        "Delete with files took the published folder"
+    );
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, &format!("/history/{kept}/delete")))
+        .await;
+    assert_eq!((answer.status, answer.text().as_str()), (200, ""));
+    assert_eq!(where_is(&stack, &kept).await, None);
+    assert!(
+        stack.folder("Script.Fails.Two").join("a.bin").is_file(),
+        "Remove from history keeps the files, as it says"
+    );
+}
+
+/// A job in category `cat`, whose script fails it.
+async fn script_failed_in(stack: &Stack, name: &str, cat: &str) -> String {
+    let query = format!("mode=addfile&cat={cat}&nzbname={}", urlencode(name));
+    let id = added(
+        &upload(
+            &stack.serve,
+            &query,
+            &stack.key(),
+            &[("name", &format!("{name}.nzb"), stack.nzb.as_bytes())],
+        )
+        .await,
+    );
+    stack.failed(&id).await;
+    id
+}
+
+/// A link that answers 404, added and failed: a job that never had an NZB.
+async fn failed_fetch(stack: &Stack) -> String {
+    let link = format!(
+        "http://{}/no/such/Dead.Link.S01E01.nzb?apikey=s3cret",
+        stack.serve.addr
+    );
+    let answer = stack
+        .call(&format!("mode=addurl&name={}&cat=tv", urlencode(&link)))
+        .await;
+    let id = answer.get("nzo_ids").arr()[0].str().to_owned();
+    stack.failed(&id).await;
+    id
+}
+
+#[tokio::test]
+async fn the_archive_has_no_bulk_line_its_menu_deletes_and_its_title_names_it() {
+    let stack = history_stack("history-archive-tab").await;
+    let visit = Visit::of(&stack).await;
+    let done = completed_in(&stack, "Archived.Whole", "tv").await;
+    let broken = failed_in(&stack, "Archived.Broken", "archbroken", "tv").await;
+    completed_in(&stack, "Listed.Whole", "tv").await;
+    failed_in(&stack, "Listed.Broken", "listbroken", "tv").await;
+    for id in [&done, &broken] {
+        let answer = stack
+            .serve
+            .send(&visit.htmx(&stack, &format!("/history/{id}/archive")))
+            .await;
+        assert_eq!(answer.status, 200);
+    }
+
+    let listed = page(&stack, &visit, "").await;
+    assert!(listed.contains("Delete all failed (1)…"), "{listed}");
+    assert!(listed.contains("<title>History - fusenet</title>"));
+    assert!(listed.contains(">Archive (2)</a>"), "{listed}");
+
+    let archive = page(&stack, &visit, "archived=1").await;
+    assert!(
+        !archive.contains("data-bulk") && !archive.contains("Delete all failed"),
+        "the bulk buttons act on History, which this tab does not show: {archive}"
+    );
+    assert!(
+        archive.contains("<title>Archive - History - fusenet</title>"),
+        "{}",
+        &archive[..400]
+    );
+    let menu = menu_of(&archive);
+    assert!(
+        !menu.contains("Remove from history"),
+        "a job in the archive is not in history's list: {menu}"
+    );
+    assert_eq!(
+        items_for(&menu, "folder")
+            .iter()
+            .map(|(words, act, _)| format!("{words}:{act}"))
+            .collect::<Vec<_>>(),
+        [
+            "Move back to history:unarchive",
+            "Delete:delete",
+            "Delete with files:delete/files"
+        ]
+    );
+    assert_eq!(
+        items_for(&menu, "partial")[1].2,
+        "Delete {name}? Its partial download is deleted."
+    );
+}
+
+#[tokio::test]
+async fn a_row_that_is_gone_answers_with_a_notice_and_takes_the_row_away() {
+    let stack = history_stack("history-gone").await;
+    let visit = Visit::of(&stack).await;
+    for action in ["delete", "delete/files", "archive", "retry"] {
+        let answer = stack
+            .serve
+            .send(&visit.htmx(&stack, &format!("/history/SABnzbd_nzo_zzzzzzzz/{action}")))
+            .await;
+        assert_eq!(
+            (answer.status, answer.text().as_str()),
+            (200, ""),
+            "{action}: an empty answer takes the row away"
+        );
+        assert_eq!(
+            answer.header("hx-trigger"),
+            Some(r#"{"notice":{"kind":"ok","text":"That job is no longer in history."}}"#),
+            "{action}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_category_filter_always_offers_default_and_the_totals_show_only_on_the_whole_list() {
+    let stack = history_stack("history-default-filter").await;
+    let visit = Visit::of(&stack).await;
+    let plain = completed_in(&stack, "No.Category", "*").await;
+    completed_in(&stack, "In.Tv", "tv").await;
+    let html = page(&stack, &visit, "").await;
+    let options = html
+        .split("id=\"history-category\"")
+        .nth(1)
+        .unwrap()
+        .split("</select>")
+        .next()
+        .unwrap();
+    assert!(
+        options.contains(
+            "<option value=\"\">All categories</option><option value=\"*\">Default</option>"
+        ),
+        "Default comes after All categories, as on the Queue: {options}"
+    );
+    assert_eq!(ids(&page(&stack, &visit, "category=*").await), [plain]);
+    assert!(
+        html.contains("<label for=\"history-search\">Find</label>"),
+        "{html}"
+    );
+    assert!(html.contains(" · Today "), "{html}");
+    for narrowed in ["search=No", "category=tv", "failed=1", "archived=1"] {
+        let html = page(&stack, &visit, narrowed).await;
+        assert!(
+            !html.contains("Today"),
+            "{narrowed}: the totals are of all history, not of this list: {html}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn each_rows_details_is_named_for_a_screen_reader() {
+    let stack = history_stack("history-details-names").await;
+    let visit = Visit::of(&stack).await;
+    let id = completed_in(&stack, "Named.Details.S01E01", "tv").await;
+    let html = page(&stack, &visit, "").await;
+    let row = html
+        .split("<li class=\"entry")
+        .find(|row| row.contains(&id))
+        .unwrap();
+    assert!(
+        row.contains(
+            "<summary>Details<span class=\"sr-only\"> of Named.Details.S01E01</span></summary>"
+        ),
+        "{row}"
     );
 }
