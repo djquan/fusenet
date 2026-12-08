@@ -915,9 +915,13 @@ async fn a_running_job_moves_in_the_page_as_text_and_in_its_progress_element() {
     let parse = |text: Value| -> Value { serde_json::from_str(text.as_str().unwrap()).unwrap() };
     let first = parse(browser.eval(&read_expr).await);
     // Wait for the numbers to move: the bar, its text, and the speed readout, from the stream.
+    // The job says Starting… until the engine has measured its speed, so the wait covers that.
     browser
         .wait_for(
-            &format!("{row}.querySelector('progress').value > {}", first["bar"]),
+            &format!(
+                "{row}.querySelector('progress').value > {} && {row}.querySelector('[data-f=speed]').textContent.endsWith('/s')",
+                first["bar"]
+            ),
             20,
         )
         .await;
