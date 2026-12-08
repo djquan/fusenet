@@ -2731,6 +2731,56 @@ async fn the_security_page_has_no_example_that_looks_like_a_setting_and_asks_bef
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_category_and_a_password_change_name_every_mistake_at_once() {
+    let (stack, visit) = signed_in("settings-all-at-once", true, "").await;
+    let before = config(&stack);
+    let missing = stack.serve.scratch.root.join("no/such/folder");
+    let refused = post(
+        &stack,
+        &visit,
+        "/settings/categories/0/save",
+        &[
+            ("was", "tv"),
+            ("dir", missing.to_str().unwrap()),
+            ("pp", "2"),
+            ("priority", "high"),
+            ("newznab", "5000, tv"),
+        ],
+    )
+    .await;
+    assert_eq!(refused.status, 422);
+    let html = refused.text();
+    assert!(error_of(&html, "c0-newznab").is_some(), "{html}");
+    assert!(
+        error_of(&html, "c0-dir").is_some(),
+        "the folder is named in the same answer: {html}"
+    );
+
+    let refused = post(
+        &stack,
+        &visit,
+        "/settings/security/password",
+        &[("current", "nope"), ("new", "short"), ("confirm", "short")],
+    )
+    .await;
+    assert_eq!(refused.status, 422);
+    let html = refused.text();
+    assert!(error_of(&html, "pw-current").is_some(), "{html}");
+    assert_eq!(
+        error_of(&html, "pw-new").as_deref(),
+        Some("The password must have at least 8 characters."),
+        "the new password is judged in the same answer"
+    );
+    assert_eq!(config(&stack), before);
+
+    let html = page(&stack, &visit, "/settings/security").await;
+    assert!(
+        tag_of(&html, "pw-new").contains(" minlength=\"8\""),
+        "the browser checks the length first, as the first-run page does"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn changing_the_password_needs_the_current_one_ends_the_other_sessions_and_keeps_this_one() {
     let (stack, visit) = signed_in("settings-password", true, "").await;
     let elsewhere = Visit::another(&stack, "/queue").await;
