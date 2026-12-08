@@ -2005,7 +2005,7 @@ async fn the_folder_for_jobs_in_progress_waits_for_a_restart_and_is_refused_whil
             .get("restart_pending")
             .bool()
     );
-    let html = page(&stack, &visit, "/settings/downloads?saved=1").await;
+    let html = page(&stack, &visit, saved.header("location").unwrap()).await;
     assert!(
         html.contains("Saved. It takes effect when fusenet restarts."),
         "{html}"
@@ -2030,6 +2030,34 @@ async fn the_folder_for_jobs_in_progress_waits_for_a_restart_and_is_refused_whil
     assert!(
         form.contains("data-confirm=\"Restart fusenet? Docker or systemd starts it again; if you started it by hand, start it again yourself.\""),
         "{form}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_that_adds_no_restart_cause_says_saved_while_another_cause_waits() {
+    let (stack, visit) = signed_in("settings-saved-alone", false, "").await;
+    let other = stack.serve.scratch.root.join("other-work");
+    let other = other.to_str().unwrap();
+    let base = [("no_dupes", "off"), ("retention", "all")];
+    let mut with = base.to_vec();
+    with.push(("work_dir", other));
+    let saved = post(&stack, &visit, "/settings/downloads/save", &with).await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+
+    with.push(("rate_limit", "5MB/s"));
+    let saved = post(&stack, &visit, "/settings/downloads/save", &with).await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    let html = page(&stack, &visit, saved.header("location").unwrap()).await;
+    let note = html
+        .split(" data-done>")
+        .nth(1)
+        .unwrap_or_else(|| panic!("no note: {html}"));
+    assert_eq!(note.split("</p>").next().unwrap(), "Saved.", "{html}");
+    assert!(
+        html.contains(&format!(
+            "The folder for downloads in progress changes to {other} after a restart."
+        )),
+        "the waiting cause is still named: {html}"
     );
 }
 
