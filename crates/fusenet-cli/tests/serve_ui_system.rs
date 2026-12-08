@@ -1070,21 +1070,22 @@ async fn a_failing_app_a_failed_job_and_a_server_are_listed_and_the_rail_counts_
             && health.contains("href=\"/history?failed=1\""),
         "{health}"
     );
-    for path in [
-        "/queue",
-        "/history",
-        "/search",
-        "/settings/indexers",
-        "/settings/servers",
-        "/settings/categories",
-        "/settings/downloads",
-        "/settings/apps",
-        "/settings/security",
-        "/settings/import",
-        "/system/status",
-        "/system/log",
-        "/system/orphans",
-        "/no-such-page",
+    // Opening History marks its failed jobs seen, so it comes last, and its rail counts two.
+    for (path, count) in [
+        ("/queue", 3),
+        ("/search", 3),
+        ("/settings/indexers", 3),
+        ("/settings/servers", 3),
+        ("/settings/categories", 3),
+        ("/settings/downloads", 3),
+        ("/settings/apps", 3),
+        ("/settings/security", 3),
+        ("/settings/import", 3),
+        ("/system/status", 3),
+        ("/system/log", 3),
+        ("/system/orphans", 3),
+        ("/no-such-page", 3),
+        ("/history", 2),
     ] {
         let page = stack
             .serve
@@ -1097,7 +1098,7 @@ async fn a_failing_app_a_failed_job_and_a_server_are_listed_and_the_rail_counts_
             .unwrap_or_else(|| panic!("{path} has no rail: {page}"));
         let nav = nav.split("</nav>").next().unwrap();
         assert!(
-            nav.contains("System<span class=\"nav-badge\">3</span>"),
+            nav.contains(&format!("System<span class=\"nav-badge\">{count}</span>")),
             "the rail says how many things need attention, from every page, {path} too: {nav}"
         );
         assert!(!nav.contains("Queue<span"), "{path}: {nav}");
