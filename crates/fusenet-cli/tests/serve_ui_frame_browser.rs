@@ -180,10 +180,12 @@ async fn a_button_that_deletes_asks_in_the_pages_own_dialog_and_no_keeps_what_it
 
     // A button that htmx sends with a question of its own (hx-confirm).
     browser.goto(&format!("{url}/indexers")).await;
+    // The page tests each indexer as it opens and swaps the row with the answer: a click waits
+    // for that, or it would land on a row that is about to be replaced.
     browser
         .wait_for(
-            "document.querySelector('#indexer-1 button[data-act=delete]') !== null",
-            15,
+            "document.querySelector('#indexer-1 [data-f=status]')?.textContent === 'Working'",
+            20,
         )
         .await;
     browser.click("#indexer-1 button[data-act=delete]").await;
@@ -533,7 +535,18 @@ async fn a_page_uses_the_width_of_a_wide_screen_and_the_light_tokens_are_readabl
         );
     }
     browser.goto(&format!("{url}/queue")).await;
-    photograph(&browser, "wide", 2000, 1000).await;
+    for scheme in ["light", "dark"] {
+        browser
+            .call(json!({"cmd": "scheme", "value": scheme}))
+            .await;
+        tokio::time::sleep(Duration::from_millis(400)).await;
+        browser
+            .call(json!({"cmd": "screenshot", "path": evidence().join(format!("wide-2000-{scheme}.png"))}))
+            .await;
+    }
+    browser
+        .call(json!({"cmd": "scheme", "value": "light"}))
+        .await;
 
     // Prose keeps a readable line.
     browser.goto(&format!("{url}/settings/servers")).await;

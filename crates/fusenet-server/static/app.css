@@ -489,6 +489,10 @@ textarea:focus-visible {
   display: none;
 }
 
+body:has(.offline:not([hidden])) .page {
+  padding-top: 3.5rem;
+}
+
 .stale {
   opacity: 0.45;
 }
@@ -589,6 +593,14 @@ textarea:focus-visible {
   .offline {
     left: 0;
     padding-inline: 1rem;
+  }
+
+  body:has(.offline:not([hidden])) .shell {
+    padding-top: 2.5rem;
+  }
+
+  body:has(.offline:not([hidden])) .page {
+    padding-top: 1rem;
   }
 
   .btn {
