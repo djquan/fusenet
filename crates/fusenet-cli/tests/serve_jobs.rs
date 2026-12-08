@@ -179,7 +179,7 @@ async fn a_jobs_life_is_in_the_log_one_line_for_each_event_and_none_for_an_artic
     let said: Vec<&str> = [
         "job added",
         "job started",
-        "Downloaded",
+        "download: Downloaded",
         "job completed",
         "job deleted",
     ]
@@ -209,9 +209,9 @@ async fn a_jobs_life_is_in_the_log_one_line_for_each_event_and_none_for_an_artic
         find("job added")
     );
     assert!(
-        find("Downloaded").contains("stage=download"),
+        find("download: Downloaded").contains("name=Life.Story"),
         "{}",
-        find("Downloaded")
+        find("download: Downloaded")
     );
     assert!(
         find("job completed").contains(&format!("folder={folder}")),
@@ -256,5 +256,22 @@ async fn a_queued_job_that_is_deleted_says_so_with_what_became_of_its_files() {
     assert!(
         !lines.iter().any(|line| line.contains("job started")),
         "a paused job never started: {lines:#?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_key_in_a_jobs_name_is_not_in_the_line_that_names_the_job() {
+    let stack = Stack::start("job-log-redact", make()).await;
+    assert!(stack.call("mode=pause").await.get("status").bool());
+    let key = stack.key();
+    let id = stack.add(&format!("Leaky.{key}")).await;
+    let lines = log_of_job(&stack, &id);
+    assert!(
+        lines[0].contains("job added") && lines[0].contains("Leaky."),
+        "{lines:#?}"
+    );
+    assert!(
+        !stack.serve.log().contains(&key),
+        "the log's redaction sees each line of a job's life"
     );
 }

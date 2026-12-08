@@ -28,6 +28,7 @@ mod meta;
 mod metrics;
 mod migrate;
 mod moves;
+mod narrate;
 mod nzb;
 mod pause;
 mod readers;

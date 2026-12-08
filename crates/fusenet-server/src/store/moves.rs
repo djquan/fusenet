@@ -5,7 +5,7 @@
 use fusenet_config::HistoryRetention;
 use rusqlite::Connection;
 
-use super::{StoreError, history, job};
+use super::{StoreError, history, job, narrate};
 use crate::domain::{HoldKind, JobRow, NzoId, Priority, Timestamp};
 
 const SECONDS_PER_DAY: i64 = 86_400;
@@ -62,6 +62,7 @@ pub(super) fn retry(
     }
     job::delete(conn, old)?;
     job::insert(conn, &fresh)?;
+    narrate::retried(&row, &fresh.nzo_id);
     history::touch(conn)
 }
 

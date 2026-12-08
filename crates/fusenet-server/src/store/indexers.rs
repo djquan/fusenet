@@ -524,11 +524,20 @@ impl Store {
     pub async fn link_release(&self, id: &NzoId, link: ReleaseLink) -> Result<(), StoreError> {
         let id = id.clone();
         self.sql(move |conn| {
-            conn.prepare(
-                "UPDATE job SET release_id = ?1, release_indexer = ?2, release_title = ?3 \
-                 WHERE nzo_id = ?4 AND release_indexer IS NULL",
-            )?
-            .execute(params![link.id, link.indexer, link.title, id.as_str()])?;
+            let linked = conn
+                .prepare(
+                    "UPDATE job SET release_id = ?1, release_indexer = ?2, release_title = ?3 \
+                     WHERE nzo_id = ?4 AND release_indexer IS NULL",
+                )?
+                .execute(params![link.id, link.indexer, link.title, id.as_str()])?;
+            if linked == 1 {
+                tracing::info!(
+                    job = %id,
+                    name = %link.title,
+                    indexer = %link.indexer,
+                    "job is a release grabbed from an indexer"
+                );
+            }
             Ok(())
         })
         .await

@@ -121,6 +121,25 @@ async fn the_queue_survives(name: &str, faults: impl FnOnce(&Stack) -> Faults) {
         );
         delivered(&stack, name, file);
     }
+    let log = stack.serve.log();
+    let first: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains(&format!("job={}", ids[0])))
+        .collect();
+    let position = |event: &str| {
+        first
+            .iter()
+            .position(|line| line.contains(event))
+            .unwrap_or_else(|| panic!("no {event:?} in {first:#?}"))
+    };
+    assert!(
+        position("job held") < position("job released"),
+        "held, then released: {first:#?}"
+    );
+    assert!(
+        first[position("job held")].contains("cause=servers"),
+        "{first:#?}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
