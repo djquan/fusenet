@@ -269,3 +269,20 @@ fn a_list_of_a_few_hundred_members_is_read_and_a_longer_one_is_refused() {
         ParseError::TooComplex(1)
     );
 }
+
+#[test]
+fn a_line_of_thousands_of_brackets_is_read_on_the_stack_of_a_blocking_thread() {
+    // Tokio's blocking threads, where the server reads an upload, have 2 MiB of stack.
+    let run = |line: String| {
+        std::thread::Builder::new()
+            .stack_size(2 << 20)
+            .spawn(move || parse(line.as_bytes()))
+            .unwrap()
+            .join()
+            .unwrap()
+    };
+    let opens = format!("{}a]\n", "[".repeat(MAX_LINE - 3));
+    assert_eq!(run(opens), Err(ParseError::Nesting(1)));
+    let closes = format!("[a{}\n", "]".repeat(MAX_LINE - 3));
+    assert_eq!(run(closes), Err(ParseError::Nesting(1)));
+}
