@@ -13,12 +13,15 @@
 
 pub mod assets;
 mod chrome;
+#[cfg(test)]
+mod contrast;
 pub mod csrf;
 pub mod events;
-mod fmt;
+pub mod fmt;
 mod history;
 mod hub;
 mod indexers;
+pub mod notice;
 mod pages;
 mod queue;
 mod search;

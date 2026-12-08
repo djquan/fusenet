@@ -188,7 +188,36 @@ impl Browser {
         .await;
     }
 
-    /// The CSP violations, script errors and console errors since the last call.
+    /// Waits for fusenet's confirmation dialog and says yes to it.
+    pub async fn confirm(&self) {
+        self.answer("yes").await;
+    }
+
+    /// Waits for the confirmation dialog and says no to it.
+    pub async fn decline(&self) {
+        self.answer("no").await;
+    }
+
+    /// What the open confirmation dialog asks, once it is open.
+    pub async fn question(&self) -> String {
+        self.wait_for(
+            "document.getElementById('confirm')?.open === true && document.getElementById('confirm-text').textContent",
+            10,
+        )
+        .await
+        .as_str()
+        .unwrap()
+        .to_owned()
+    }
+
+    async fn answer(&self, value: &str) {
+        self.question().await;
+        self.click(&format!("#confirm button[value={value}]")).await;
+        self.wait_for("document.getElementById('confirm').open === false", 10)
+            .await;
+    }
+
+    /// The CSP violations, script errors, console errors and native dialogs since the last call.
     pub async fn problems(&self) -> Value {
         self.call(json!({"cmd": "problems"})).await
     }
@@ -213,7 +242,7 @@ impl Browser {
             })
             .collect();
         assert_eq!(console, Vec::<&Value>::new(), "{what}: console: {problems}");
-        for kind in ["csp", "errors"] {
+        for kind in ["csp", "errors", "dialogs"] {
             assert_eq!(problems[kind], json!([]), "{what}: {kind}: {problems}");
         }
     }

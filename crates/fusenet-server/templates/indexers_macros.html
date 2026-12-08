@@ -19,7 +19,7 @@
 </div>
 <div class="indexer-limits" data-f="limits">{{ r.limits }}</div>
 <div class="indexer-actions">
-<button class="btn btn--quiet" type="button" data-act="test" hx-post="{{ base }}/indexers/{{ r.id }}/test" hx-target="closest li" hx-swap="outerHTML">Test</button>
+<button class="btn btn--quiet" type="button" data-act="test" data-busy="Testing…" hx-post="{{ base }}/indexers/{{ r.id }}/test" hx-target="closest li" hx-swap="outerHTML">Test</button>
 {%- if r.enabled -%}
 <button class="btn btn--quiet" type="button" data-act="disable" hx-post="{{ base }}/indexers/{{ r.id }}/disable" hx-target="closest li" hx-swap="outerHTML">Turn off</button>
 {%- else -%}
