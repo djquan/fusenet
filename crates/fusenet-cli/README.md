@@ -182,5 +182,6 @@ The `crash-points` feature builds the binary with the crash points of the engine
 - `soak.rs` runs ugly NZBs with seeded faults and checks that no run panics and every failure ends well. A subset runs by default. The full soak is `#[ignore]`d: `cargo test -p fusenet-cli --test cli -- --ignored --nocapture soak::soak_full`.
 - `memory.rs` downloads gigabytes and is `#[ignore]`d.
 - `src/messages.rs` renders every failure message and compares it with `tests/messages.txt`. Set `FUSENET_BLESS=1` to rewrite the file after a deliberate change.
+- `serve_ui_prose.rs` reads every sentence the UI shows a reader (each hint, note, empty state, paragraph, placeholder and tooltip, on every page with nothing set up and with a server, an indexer, a category and jobs) and compares the list with `tests/ui_prose.txt`. Set `FUSENET_BLESS=1` to rewrite the file after a deliberate change, and review its diff: the UI has no usage text where the page already makes things obvious.
 
 Run them with `cargo test -p fusenet-cli`. The [`verify`](../../.claude/skills/verify/SKILL.md) skill drives the same binary from the shell and keeps the evidence.
