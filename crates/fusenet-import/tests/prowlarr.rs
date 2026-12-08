@@ -511,6 +511,51 @@ fn a_database_with_a_hostile_view_in_its_schema_is_read_and_the_original_is_not_
     );
 }
 
+/// How long a read may take before a test calls it stuck. A real backup reads in milliseconds.
+const PATIENCE: std::time::Duration = std::time::Duration::from_secs(60);
+
+#[test]
+fn a_table_the_importer_reads_that_is_a_view_that_never_ends_is_refused() {
+    let scratch = Scratch::new("endless-view");
+    // A recursive view that counts for ever and gives no row, so no LIMIT stops it.
+    let endless = |columns: &str| {
+        format!(
+            "WITH RECURSIVE c(x) AS (SELECT 1 UNION ALL SELECT x + 1 FROM c) SELECT {columns} FROM c WHERE x < 0"
+        )
+    };
+    for (table, columns) in [
+        (
+            "Indexers",
+            "x AS Id, 'n' AS Name, 'Newznab' AS Implementation, NULL AS Settings, 1 AS Enable, 1 AS Priority",
+        ),
+        ("Users", "x AS Id"),
+    ] {
+        let dir = unzipped(&scratch).with_file_name(format!("backup-{table}"));
+        fs::rename(scratch.path("backup"), &dir).unwrap();
+        edit(
+            &dir,
+            &format!(
+                "DROP TABLE {table}; CREATE VIEW {table} AS {};",
+                endless(columns)
+            ),
+        );
+        let (sender, answer) = std::sync::mpsc::channel();
+        let reading = dir.clone();
+        std::thread::spawn(move || {
+            let _ = sender.send(read_prowlarr(&reading).map(|found| found.len()));
+        });
+        let error = answer
+            .recv_timeout(PATIENCE)
+            .unwrap_or_else(|_| {
+                panic!("reading a backup whose {table} is an endless view never ends")
+            })
+            .unwrap_err()
+            .to_string();
+        assert!(error.starts_with("not a Prowlarr database:"), "{error}");
+        assert!(error.contains(&format!("{table} is a view")), "{error}");
+    }
+}
+
 #[test]
 fn a_backup_read_with_the_callers_temporary_folder_reads_the_same_and_leaves_nothing_in_it() {
     let scratch = Scratch::new("own-temp");
