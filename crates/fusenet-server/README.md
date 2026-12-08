@@ -323,6 +323,7 @@ The status of a download, in the order the checks run (HP7):
 | A token that verifies, and no key | 401, error 100 |
 | A token that verifies, and a wrong key or the NZB key (the link was ours and its key was changed) | 410, error 300 |
 | The token is over 30 days old, the release was pruned, or the indexer is off | 410 |
+| The indexer's `url` changed since it listed the release, or the release was listed before fusenet kept the `url` (`release.indexer_url`): the indexer's key would go to the old address | 410, error 300 |
 | A copy under a day old in `nzb/` | 200 from disk, a `grab` row with `from_cache`, nothing asked of the indexer |
 | The indexer held (a backoff, a limit it said, a refused key) or its `grab_limit` used | 429 and `Retry-After` (a refused key is 403) |
 | The indexer answers 404, 410 or error 300 | 404, error 300, the grab failed, the indexer not held |

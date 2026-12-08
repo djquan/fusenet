@@ -98,6 +98,8 @@ pub struct NewRelease {
     pub upstream_url: String,
     /// A web page about it.
     pub info_url: Option<String>,
+    /// The url the indexer had when it listed it.
+    pub indexer_url: String,
 }
 
 /// A `release` row.
@@ -125,6 +127,8 @@ pub struct ReleaseRow {
     pub category: Option<u32>,
     /// A web page about it.
     pub info_url: Option<String>,
+    /// The url the indexer had when it listed it, if fusenet kept it.
+    pub indexer_url: Option<String>,
 }
 
 /// What `indexer_state` holds of one indexer.
@@ -231,11 +235,11 @@ fn upsert_releases(
 ) -> Result<Vec<i64>, StoreError> {
     let mut statement = conn.prepare(
         "INSERT INTO release (indexer_id, guid, title, size, posted, category, upstream_url, \
-         info_url, last_seen) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9) \
+         info_url, last_seen, indexer_url) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10) \
          ON CONFLICT (indexer_id, guid) DO UPDATE SET title = excluded.title, \
          size = excluded.size, posted = excluded.posted, category = excluded.category, \
          upstream_url = excluded.upstream_url, info_url = excluded.info_url, \
-         last_seen = excluded.last_seen RETURNING id",
+         last_seen = excluded.last_seen, indexer_url = excluded.indexer_url RETURNING id",
     )?;
     let mut ids = Vec::with_capacity(releases.len());
     for release in releases {
@@ -250,6 +254,7 @@ fn upsert_releases(
                 release.upstream_url,
                 release.info_url,
                 now.secs(),
+                release.indexer_url,
             ],
             |row| row.get(0),
         )?);
@@ -257,7 +262,7 @@ fn upsert_releases(
     Ok(ids)
 }
 
-const RELEASE_COLUMNS: &str = "id, indexer_id, guid, title, upstream_url, content, content_at, size, posted, category, info_url";
+const RELEASE_COLUMNS: &str = "id, indexer_id, guid, title, upstream_url, content, content_at, size, posted, category, info_url, indexer_url";
 
 fn read_release(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReleaseRow> {
     let content: Option<Vec<u8>> = row.get(5)?;
@@ -281,6 +286,7 @@ fn read_release(row: &rusqlite::Row<'_>) -> rusqlite::Result<ReleaseRow> {
             .get::<_, Option<i64>>(9)?
             .and_then(|number| u32::try_from(number).ok()),
         info_url: row.get(10)?,
+        indexer_url: row.get(11)?,
     })
 }
 

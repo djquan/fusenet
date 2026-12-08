@@ -192,7 +192,13 @@ impl Indexers {
                 let ids = self
                     .inner
                     .store
-                    .record_search(event(true, None), prepared.iter().map(release_of).collect())
+                    .record_search(
+                        event(true, None),
+                        prepared
+                            .iter()
+                            .map(|prepared| release_of(prepared, view.cfg.url.as_str()))
+                            .collect(),
+                    )
                     .await
                     .map_err(|error| {
                         tracing::warn!(%error, "could not keep the releases of a search");
@@ -249,7 +255,7 @@ impl Indexers {
     }
 }
 
-fn release_of(prepared: &Prepared) -> NewRelease {
+fn release_of(prepared: &Prepared, indexer_url: &str) -> NewRelease {
     NewRelease {
         guid: prepared.item.guid.clone(),
         title: prepared.item.title.clone(),
@@ -258,6 +264,7 @@ fn release_of(prepared: &Prepared) -> NewRelease {
         category: prepared.item.categories.first().copied(),
         upstream_url: prepared.upstream_url.clone(),
         info_url: prepared.info_url.clone(),
+        indexer_url: indexer_url.to_owned(),
     }
 }
 

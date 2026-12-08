@@ -12,7 +12,7 @@
 //! release to the add path, with the same limits, backoff, `nzb/` copy and `grab` row.
 
 use fusenet::JobId;
-use fusenet_config::DownloadMode;
+use fusenet_config::{DownloadMode, Indexer};
 use fusenet_newznab::{ApiError, ReadError, read_feed};
 
 use super::Indexers;
@@ -76,6 +76,26 @@ fn indexer_disabled() -> Failure {
     }
 }
 
+/// Whether `release` was listed by the indexer at the url it has now. A grab puts the indexer's
+/// key into the release's upstream URL, so a release listed before the indexer was pointed
+/// somewhere else, or before fusenet kept the url, is not grabbed: the new key would go to the old
+/// address.
+fn listed_here(release: &ReleaseRow, cfg: &Indexer) -> bool {
+    release.indexer_url.as_deref() == Some(cfg.url.as_str())
+}
+
+/// The failure of a grab of a release that was listed at another address of its indexer.
+fn moved() -> Failure {
+    Failure {
+        status: 410,
+        error: ApiError::no_such_item(),
+        retry_after: None,
+        why: Why::Failed(
+            "The indexer's address changed since this release was listed. Search again.".to_owned(),
+        ),
+    }
+}
+
 /// The failure of a parse that never ran: the server is stopping.
 fn not_parsed() -> Failure {
     Failure::of(
@@ -128,6 +148,9 @@ impl Indexers {
         let Some((cfg, key)) = call.snap.indexer(call.id).filter(|(cfg, _)| cfg.enabled) else {
             return Answer::failure(&indexer_disabled());
         };
+        if !listed_here(&release, cfg) {
+            return api_error(410, ApiError::no_such_item());
+        }
         let view = View { cfg, key };
         self.ready(&view).await;
         let asker = Asker {
@@ -170,6 +193,9 @@ impl Indexers {
         else {
             return Err(indexer_disabled());
         };
+        if !listed_here(release, cfg) {
+            return Err(moved());
+        }
         let view = View { cfg, key };
         self.ready(&view).await;
         match self.obtain(&view, release, &Asker { who, origin }).await? {
