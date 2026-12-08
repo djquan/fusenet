@@ -43,6 +43,9 @@ pub struct IndexerFaults {
     /// older releases remain. (A page that is short because the releases ran out needs no
     /// fault: any catalog whose size is not a multiple of the page size ends in one.)
     pub page_cap: Option<usize>,
+    /// A page holds every release the search found from `offset` on, whatever `limit` asked for
+    /// and whatever the caps' `limits max` say, as a hostile indexer's does.
+    pub ignore_limit: bool,
     /// `<newznab:response total>` says this whatever the search found, as DOGnzb does with 100.
     pub total: Option<u32>,
     /// Where an item's link carries the indexer's key.

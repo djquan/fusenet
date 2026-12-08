@@ -429,6 +429,7 @@ fn page(shared: &Shared, faults: &IndexerFaults, request: &SearchRequest) -> Str
     let limit = faults.page_cap.map_or(limit, |cap| {
         limit.min(u32::try_from(cap).unwrap_or(u32::MAX))
     });
+    let limit = if faults.ignore_limit { u32::MAX } else { limit };
     let offset = request.offset.unwrap_or(0);
     let links = shared.links(faults);
     let mut items: Vec<_> = found

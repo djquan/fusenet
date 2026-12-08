@@ -822,3 +822,84 @@ mod memory_and_ids {
         );
     }
 }
+
+mod hostile_answers {
+    use super::*;
+    use fusenet_server::indexers::aggregate::AggregateCall;
+
+    fn every_release_on_each_page() -> IndexerFaults {
+        IndexerFaults {
+            ignore_limit: true,
+            ..IndexerFaults::default()
+        }
+    }
+
+    impl Rig {
+        async fn aggregate(&self, query: &[(&str, &str)]) -> Answer {
+            let snap = self.live.snapshot();
+            let links = Links {
+                base: "http://fusenet.test".into(),
+                feed_key: self.feed_key.clone(),
+            };
+            self.indexers
+                .aggregate(AggregateCall {
+                    snap: &snap,
+                    params: query.to_vec(),
+                    links: &links,
+                    who: Who::default(),
+                })
+                .await
+        }
+    }
+
+    fn titles(answer: &Answer) -> Vec<String> {
+        assert_eq!(answer.status, 200, "{}", answer.text());
+        read_feed(&answer.body)
+            .unwrap()
+            .items
+            .into_iter()
+            .map(|item| item.title)
+            .collect()
+    }
+
+    #[tokio::test]
+    async fn a_page_longer_than_was_asked_for_is_cut_before_it_is_kept_or_served() {
+        let rig = rig_of("", 500).await;
+        rig.indexer.set_faults(every_release_on_each_page());
+        let asked = rig
+            .feed(&[("t", "tvsearch"), ("cat", "5000"), ("limit", "100")])
+            .await;
+        assert_eq!(titles(&asked).len(), 100);
+        assert_eq!(rig.count("SELECT COUNT(*) FROM release"), 100);
+        let defaulted = rig.feed(&[("t", "tvsearch"), ("cat", "5040")]).await;
+        assert_eq!(titles(&defaulted).len(), 100, "the caps' default is 100");
+        assert_eq!(rig.count("SELECT COUNT(*) FROM release"), 100);
+    }
+
+    #[tokio::test]
+    async fn the_aggregate_keeps_one_page_of_an_indexer_that_sends_more_and_pages_on_from_it() {
+        let rig = rig_of("", 500).await;
+        rig.indexer.set_faults(every_release_on_each_page());
+        let first = titles(
+            &rig.aggregate(&[("t", "tvsearch"), ("cat", "5000"), ("limit", "100")])
+                .await,
+        );
+        assert_eq!(first.len(), 100);
+        assert_eq!(rig.count("SELECT COUNT(*) FROM release"), 100);
+        let second = titles(
+            &rig.aggregate(&[
+                ("t", "tvsearch"),
+                ("cat", "5000"),
+                ("offset", "100"),
+                ("limit", "100"),
+            ])
+            .await,
+        );
+        assert_eq!(second.len(), 100);
+        assert!(
+            second.iter().all(|title| !first.contains(title)),
+            "the second page follows the first"
+        );
+        assert_eq!(rig.count("SELECT COUNT(*) FROM release"), 200);
+    }
+}
