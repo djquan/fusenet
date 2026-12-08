@@ -143,3 +143,64 @@ async fn the_archive_tab_counts_what_the_buttons_move_with_no_reload() {
         .await;
     browser.assert_clean("the archive's count").await;
 }
+
+/// Where a row's Details is: on the line of its facts, or below them.
+const DETAILS_PLACE: &str = "(() => {
+  const row = document.querySelector('#history > li');
+  const meta = row.querySelector('.entry-meta').getBoundingClientRect();
+  const summary = row.querySelector('details.entry-panel > summary').getBoundingClientRect();
+  if (summary.top >= meta.bottom - 1) return 'below';
+  return summary.left >= meta.right ? `after ${Math.round(summary.left)},${Math.round(summary.top)}` : 'over';
+})()";
+
+#[tokio::test]
+async fn details_ends_the_line_of_a_rows_facts_and_stays_there_when_it_opens_and_a_phone_stacks_it()
+{
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("history-browser-details", false, "").await;
+    let id = support::sab::added(
+        &support::sab::upload(
+            &stack.serve,
+            "mode=addfile&cat=tv&nzbname=Copper.Valley.S02E06.1080p.WEB-DL.DDP5.1.H.264-GRP",
+            &stack.key(),
+            &[("name", "Copper.nzb", stack.nzb.as_bytes())],
+        )
+        .await,
+    );
+    stack.completed(&id).await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/history")).await;
+    browser
+        .wait_for(&format!("{} !== null", row_of(&id)), 15)
+        .await;
+    let closed = browser.eval(DETAILS_PLACE).await;
+    assert!(
+        closed.as_str().unwrap().starts_with("after "),
+        "a row is two lines, with Details after its facts: {closed}"
+    );
+    browser
+        .click(&format!("#job-{id} details.entry-panel > summary"))
+        .await;
+    browser
+        .wait_for(
+            &format!("document.querySelector('#job-{id} details.entry-panel .entry-detail').checkVisibility()"),
+            5,
+        )
+        .await;
+    assert_eq!(
+        browser.eval(DETAILS_PLACE).await,
+        closed,
+        "the summary stays under the pointer when it opens"
+    );
+    browser
+        .call(serde_json::json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
+        .await;
+    browser
+        .wait_for(&format!("{DETAILS_PLACE} === 'below'"), 5)
+        .await;
+    browser.assert_clean("the place of Details").await;
+}
