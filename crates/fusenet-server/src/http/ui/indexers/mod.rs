@@ -180,14 +180,11 @@ fn row_of(cfg: &Indexer, overview: Option<&Overview>, tested: Option<Tested>, no
         Some(SecretSource::Inline(_)) => (MASK.to_owned(), String::new()),
         Some(SecretSource::Env(name)) => (
             String::new(),
-            format!("Read from the environment variable {name}, so it cannot be changed here."),
+            format!("From the environment variable {name}. Change it there."),
         ),
         Some(SecretSource::File(path)) => (
             String::new(),
-            format!(
-                "Read from the file {}, so it cannot be changed here.",
-                path.display()
-            ),
+            format!("From the file {}. Change it there.", path.display()),
         ),
         None => (String::new(), String::new()),
     };
