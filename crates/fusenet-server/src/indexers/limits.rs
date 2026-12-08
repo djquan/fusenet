@@ -127,3 +127,17 @@ impl Counter {
         })
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_reported_limit_holds_a_day_at_most_whatever_date_the_indexer_gives() {
+        let now = 1_700_000_000;
+        let mut counter = Counter::default();
+        counter.report(1, 1, Some(now + 10 * 365 * 86_400), now);
+        assert!(counter.check(None, now + 86_399, LimitsUnit::Day).is_err());
+        assert_eq!(counter.check(None, now + 86_400, LimitsUnit::Day), Ok(()));
+    }
+}

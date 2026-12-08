@@ -945,3 +945,37 @@ mod cache_keys {
         assert!(held <= 8 << 20, "the cache holds {held} bytes");
     }
 }
+
+mod reported_limits {
+    use super::*;
+    use fusenet_newznab::ApiLimits;
+
+    #[tokio::test]
+    async fn a_test_lifts_a_limit_the_indexer_reported() {
+        let rig = rig("").await;
+        rig.indexer.set_faults(IndexerFaults {
+            api_limits: Some(ApiLimits {
+                api_current: Some(1),
+                api_max: Some(1),
+                api_oldest: Some(253_402_214_400),
+                ..ApiLimits::default()
+            }),
+            ..IndexerFaults::default()
+        });
+        let first = rig.feed(&[("t", "tvsearch"), ("cat", "5000")]).await;
+        assert_eq!(first.status, 200, "{}", first.text());
+        let held = rig.feed(&[("t", "tvsearch"), ("cat", "5040")]).await;
+        assert_eq!(held.status, 429, "{}", held.text());
+        rig.indexer.set_faults(IndexerFaults::default());
+        let snap = rig.live.snapshot();
+        rig.indexers.test(&snap, 3, &Who::default()).await.unwrap();
+        let asked = rig.requests_seen();
+        let after = rig.feed(&[("t", "tvsearch"), ("cat", "5040")]).await;
+        assert_eq!(after.status, 200, "{}", after.text());
+        assert_eq!(
+            rig.requests_seen(),
+            asked + 1,
+            "the search reached the indexer"
+        );
+    }
+}
