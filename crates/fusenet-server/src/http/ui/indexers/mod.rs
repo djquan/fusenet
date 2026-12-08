@@ -200,7 +200,11 @@ fn row_of(cfg: &Indexer, overview: Option<&Overview>, tested: Option<Tested>, no
         name: cfg.name.clone(),
         url: cfg.url.as_str().to_owned(),
         api_path: cfg.api_path.clone(),
-        auto_test: cfg.enabled && hold.is_none() && !has_caps && last_error.is_empty(),
+        auto_test: cfg.enabled
+            && hold.is_none()
+            && !has_caps
+            && last_error.is_empty()
+            && tested.is_none(),
         status,
         look,
         error: last_error,
