@@ -1013,15 +1013,16 @@ async fn a_server_the_file_refuses_is_shown_with_the_files_message_on_its_field_
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_news_servers_password_is_never_printed_and_one_from_the_environment_cannot_be_changed() {
-    let stack = stack("settings-secrets", false, "").await;
+    let mut stack = stack("settings-secrets", false, "").await;
     let mut text = config(&stack);
     text.push_str(
         "\n[[server]]\nname = \"fill\"\nhost = \"fill.example\"\nusername = \"u\"\npassword_env = \"FILL_PASSWORD\"\n",
     );
     std::fs::write(&stack.serve.config, &text).unwrap();
     // The variable is not set for this process, so the server cannot read the password: the page
-    // still has to say where it comes from.
-    stack.serve.reload().await;
+    // still has to say where it comes from. A reload refuses such a file and a start takes it.
+    stack.serve.stop().await;
+    stack.serve.restart().await;
     let visit = Visit::another(&stack, "/settings/servers").await;
     let html = page(&stack, &visit, "/settings/servers").await;
     assert!(!html.contains(NEWS_PASSWORD), "the password is the mask");
