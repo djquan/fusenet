@@ -44,12 +44,17 @@ use crate::domain::GrabOrigin;
 use crate::http::reply;
 use crate::indexers::Who;
 use crate::indexers::aggregate::{Entry, Post, Scope, Search};
+use crate::indexers::classify::Why;
+use crate::indexers::health::Hold;
 use crate::release::{self, GrabError};
 use crate::store::{ReleaseMark, ReleaseRow, Standing};
 use form::{Asked, Kind, PAGE_SIZE, Typed};
 use order::{Column, WINDOW};
 use sources::{MAX_COPIES, Sources};
-use view::{Choice, CopyRow, FormView, Found, Head, Mark, Note, Outcome, ResultRow, Watching};
+use view::{
+    Choice, CopyRow, Failed, FormView, Found, Head, Mark, Note, Outcome, ResultRow, Sentence,
+    Watching,
+};
 
 /// What the Search page's buttons and fragments ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -98,11 +103,16 @@ fn refuse(status: StatusCode, text: String) -> Response<Body> {
 /// The Search page.
 pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     let settings = &visit.snap.settings;
+    let closed = closed(settings);
     let (typed, outcome) = match form::read(&visit.params, settings) {
         form::Visit::Blank => (Typed::default(), Outcome::Blank),
         form::Visit::Wrong(typed, problem) => (typed, Outcome::Problem(problem)),
         form::Visit::Search(asked) => {
-            let found = search(visit, &asked).await;
+            let found = if closed.is_some() {
+                Outcome::Blank
+            } else {
+                Outcome::Found(search(visit, &asked).await)
+            };
             (
                 Typed {
                     kind: Some(asked.kind),
@@ -113,11 +123,18 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
                     indexer: asked.indexer.map(|id| id.to_string()).unwrap_or_default(),
                     order: asked.order,
                 },
-                Outcome::Found(found),
+                found,
             )
         }
     };
-    let form = form_view(settings, typed, matches!(outcome, Outcome::Blank));
+    let holds = holds(visit).await;
+    let form = form_view(
+        settings,
+        typed,
+        matches!(outcome, Outcome::Blank) && closed.is_none(),
+        &holds,
+        closed,
+    );
     let grab_into = grab_into(settings);
     let watching = watching(settings);
     reply::html(
@@ -132,6 +149,33 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     )
 }
 
+/// Why a search cannot be made at all: no indexer is turned on.
+fn closed(settings: &Settings) -> Option<Sentence> {
+    if settings.indexers.iter().any(|indexer| indexer.enabled) {
+        None
+    } else if settings.indexers.is_empty() {
+        Some(Sentence::linked("No indexer yet. ", "Add an indexer", ""))
+    } else {
+        Some(Sentence::linked(
+            "Every indexer is turned off. ",
+            "Turn one on",
+            "",
+        ))
+    }
+}
+
+/// Which indexers are held now, and why, for the labels of the indexer filter.
+async fn holds(visit: &Visit) -> HashMap<u16, Hold> {
+    visit
+        .app
+        .indexers()
+        .overview(&visit.snap)
+        .await
+        .into_iter()
+        .filter_map(|overview| overview.hold.map(|hold| (overview.id, hold)))
+        .collect()
+}
+
 fn choice(value: &str, label: &str, selected: bool) -> Choice {
     Choice {
         value: value.to_owned(),
@@ -142,7 +186,13 @@ fn choice(value: &str, label: &str, selected: bool) -> Choice {
     }
 }
 
-fn form_view(settings: &Settings, typed: Typed, autofocus: bool) -> FormView {
+fn form_view(
+    settings: &Settings,
+    typed: Typed,
+    autofocus: bool,
+    holds: &HashMap<u16, Hold>,
+    closed: Option<Sentence>,
+) -> FormView {
     let kind = typed.kind.unwrap_or(Kind::Any);
     let mut categories = vec![choice("", "Any category", typed.category.is_empty())];
     categories.extend(
@@ -162,10 +212,11 @@ fn form_view(settings: &Settings, typed: Typed, autofocus: bool) -> FormView {
     let mut indexers = vec![choice("", "Every indexer", typed.indexer.is_empty())];
     indexers.extend(settings.indexers.iter().map(|indexer| {
         let id = indexer.id.get().to_string();
-        let label = if indexer.enabled {
-            indexer.name.clone()
-        } else {
-            format!("{} (off)", indexer.name)
+        let label = match (indexer.enabled, holds.get(&indexer.id.get())) {
+            (false, _) => format!("{} (off)", indexer.name),
+            (true, Some(Hold::Auth)) => format!("{} (key refused)", indexer.name),
+            (true, Some(_)) => format!("{} (paused)", indexer.name),
+            (true, None) => indexer.name.clone(),
         };
         let selected = id == typed.indexer;
         choice(&id, &label, selected)
@@ -191,6 +242,7 @@ fn form_view(settings: &Settings, typed: Typed, autofocus: bool) -> FormView {
         categories,
         indexers,
         tv: kind == Kind::Tv,
+        closed,
         autofocus,
         asks: settings
             .indexers
@@ -252,14 +304,23 @@ async fn search(visit: &Visit, asked: &Asked) -> Found {
     } else {
         indexers.search_newest(search, WINDOW).await
     };
-    let notes = searched
+    let asked_of = asked.indexer.map_or_else(|| enabled(settings), |_| 1);
+    let broken: Vec<_> = searched
         .failed
         .iter()
-        .map(|(id, failure)| Note {
-            indexer: *id,
-            text: failure_text(settings, *id, failure),
-        })
+        .filter(|(_, failure)| failure.why != Why::Off)
         .collect();
+    let failed = (!broken.is_empty()).then(|| Failed {
+        head: failed_head(broken.len(), asked_of),
+        notes: broken
+            .iter()
+            .map(|(id, failure)| Note {
+                indexer: *id,
+                text: failure_text(settings, *id, failure),
+                fix: fix_of(&failure.why),
+            })
+            .collect(),
+    });
     let (posts, total, complete) = match searched.found {
         Ok(found) => (found.posts, found.total, found.complete),
         Err(_) => (Vec::new(), 0, true),
@@ -290,14 +351,14 @@ async fn search(visit: &Visit, asked: &Asked) -> Found {
     };
     Found {
         count: count_text(from, shown, total),
-        empty: empty_text(settings, asked, !searched.failed.is_empty()),
+        empty: empty_text(settings, asked, broken.len(), asked_of),
         prev: (from > 0).then(|| asked.query(from.saturating_sub(PAGE_SIZE))),
         next: (shown == PAGE_SIZE && next_at < total).then(|| asked.query(next_at)),
         heads: heads(asked),
         sort_note,
         grabs_note,
         rows,
-        notes,
+        failed,
     }
 }
 
@@ -352,18 +413,64 @@ fn count_text(from: u32, shown: u32, total: u32) -> String {
     }
 }
 
-/// What an empty result says, so that it points at what to do.
-fn empty_text(settings: &Settings, asked: &Asked, failed: bool) -> String {
-    if !settings.indexers.iter().any(|indexer| indexer.enabled) {
-        return "No indexer is switched on. Add one on the Indexers page.".to_owned();
+/// How many indexers are turned on.
+fn enabled(settings: &Settings) -> usize {
+    settings
+        .indexers
+        .iter()
+        .filter(|indexer| indexer.enabled)
+        .count()
+}
+
+/// `2 of 5 indexers could not be searched:`
+fn failed_head(failed: usize, asked: usize) -> String {
+    let noun = if asked == 1 { "indexer" } else { "indexers" };
+    format!("{failed} of {asked} {noun} could not be searched:")
+}
+
+/// The words of the link from a failed indexer's line to its row on the Indexers page.
+fn fix_of(why: &Why) -> &'static str {
+    match why {
+        Why::KeyRefused { .. } => "Fix the key",
+        Why::Off => "Turn it on",
+        Why::Backoff { .. } | Why::Failed(_) => "Test now",
+        Why::IndexerLimit { .. } | Why::Reported { .. } | Why::Own { .. } => "See its limits",
     }
-    if failed {
-        return "No release to list: the indexers named above did not answer.".to_owned();
+}
+
+/// What an empty result says, so that it points at what to do. The indexers that failed are the
+/// reason only when every indexer that was asked failed.
+fn empty_text(settings: &Settings, asked: &Asked, failed: usize, asked_of: usize) -> Sentence {
+    if let Some(indexer) = asked
+        .indexer
+        .and_then(|id| settings.indexers.iter().find(|i| i.id.get() == id))
+        .filter(|indexer| !indexer.enabled)
+    {
+        return Sentence::linked(
+            &format!("{} is turned off. Turn it on on the ", indexer.name),
+            "Indexers page",
+            ".",
+        );
+    }
+    if failed > 0 && failed >= asked_of {
+        return Sentence::plain(
+            "No release to list: the indexers named above did not answer.".to_owned(),
+        );
     }
     if asked.offset > 0 {
-        return "There are no more releases.".to_owned();
+        return Sentence::plain("There are no more releases.".to_owned());
     }
-    "No releases found. Try other words, another type or another category.".to_owned()
+    let mut text =
+        "No releases found. Try other words, another type or another category.".to_owned();
+    if failed > 0 {
+        let noun = if failed == 1 {
+            "1 indexer"
+        } else {
+            &format!("{failed} indexers")
+        };
+        text.push_str(&format!(" {noun} could not be searched."));
+    }
+    Sentence::plain(text)
 }
 
 /// What an indexer's failure says: its name, why it gave nothing, and for how long when it is

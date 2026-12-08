@@ -147,11 +147,47 @@ pub struct Watching {
     pub text: String,
 }
 
-/// What a note above the results says of one indexer.
+/// A sentence that has a link to the Indexers page in it.
+#[derive(Debug, Clone, Default)]
+pub struct Sentence {
+    pub before: String,
+    /// The words of the link, or none when the sentence has no link.
+    pub link: String,
+    pub after: String,
+}
+
+impl Sentence {
+    pub fn plain(text: String) -> Self {
+        Self {
+            before: text,
+            ..Self::default()
+        }
+    }
+
+    pub fn linked(before: &str, link: &str, after: &str) -> Self {
+        Self {
+            before: before.to_owned(),
+            link: link.to_owned(),
+            after: after.to_owned(),
+        }
+    }
+}
+
+/// What a note above the results says of one indexer, and where to go to mend it.
 #[derive(Debug, Clone)]
 pub struct Note {
     pub indexer: u16,
     pub text: String,
+    /// The words of the link to the indexer's row: `Fix the key`, `Test now`.
+    pub fix: &'static str,
+}
+
+/// The indexers that could not be searched, as one alert.
+#[derive(Debug, Clone)]
+pub struct Failed {
+    /// `2 of 5 indexers could not be searched:`
+    pub head: String,
+    pub notes: Vec<Note>,
 }
 
 /// A header of the results table.
@@ -176,11 +212,11 @@ pub struct Found {
     /// Which grabs the column shows, when a release has several sources, else empty.
     pub grabs_note: String,
     pub rows: Vec<ResultRow>,
-    pub notes: Vec<Note>,
+    pub failed: Option<Failed>,
     /// `10 releases`, or `1 to 50 of 60 releases`.
     pub count: String,
     /// Why there is nothing to list, when there is not.
-    pub empty: String,
+    pub empty: Sentence,
     /// The query strings of the neighbouring pages, when there are any.
     pub prev: Option<String>,
     pub next: Option<String>,
@@ -216,6 +252,8 @@ pub struct FormView {
     pub autofocus: bool,
     /// How many indexers a search asks, for the line it shows while it waits.
     pub asks: usize,
+    /// Why the form cannot be used: no indexer is turned on.
+    pub closed: Option<Sentence>,
 }
 
 #[derive(Template)]
@@ -294,10 +332,14 @@ mod tests {
     fn page(rows: Vec<ResultRow>) -> String {
         let outcome = Outcome::Found(Found {
             rows,
-            notes: vec![Note {
-                indexer: 2,
-                text: HOSTILE.to_owned(),
-            }],
+            failed: Some(Failed {
+                head: HOSTILE.to_owned(),
+                notes: vec![Note {
+                    indexer: 2,
+                    text: HOSTILE.to_owned(),
+                    fix: "Test now",
+                }],
+            }),
             count: "1 release".to_owned(),
             ..Found::default()
         });
@@ -319,6 +361,7 @@ mod tests {
             tv: true,
             autofocus: false,
             asks: 2,
+            closed: None,
         };
         crate::http::pages::render(&Page {
             chrome: &chrome(),
