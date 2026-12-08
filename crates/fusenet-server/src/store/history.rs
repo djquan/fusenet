@@ -129,3 +129,51 @@ pub(super) fn touch(conn: &Connection) -> Result<(), StoreError> {
     let next = counter(conn)?.saturating_add(1);
     meta::set(conn, MetaKey::HistoryCounter, next.to_string().as_bytes())
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::metrics;
+    use crate::store::testing::{job_scans, with_history};
+
+    #[test]
+    fn a_history_read_and_a_scrape_count_history_from_an_index_and_not_row_by_row() {
+        let (mut conn, _dir) = with_history(10_000);
+        let tv = CategoryName::new("tv").unwrap();
+        let scans = job_scans(&mut conn, |conn| {
+            let read = |query: HistoryQuery| page(conn, &query).unwrap();
+            let all = read(HistoryQuery {
+                limit: 60,
+                ..HistoryQuery::default()
+            });
+            assert_eq!((all.total, all.jobs.len()), (9_800, 60));
+            let tv = read(HistoryQuery {
+                limit: 60,
+                categories: vec![tv.clone()],
+                ..HistoryQuery::default()
+            });
+            assert_eq!(tv.total, 3_267);
+            let failed = read(HistoryQuery {
+                limit: 60,
+                failed_only: true,
+                ..HistoryQuery::default()
+            });
+            assert_eq!(failed.total, 800);
+            let completed = read(HistoryQuery {
+                limit: 1,
+                completed_only: true,
+                ..HistoryQuery::default()
+            });
+            assert_eq!(completed.total, 9_000);
+            let archived = read(HistoryQuery {
+                limit: 60,
+                archived: true,
+                ..HistoryQuery::default()
+            });
+            assert_eq!(archived.total, 200);
+            let scrape = metrics::scrape(conn).unwrap();
+            assert_eq!((scrape.completed, scrape.failed), (9_000, 1_000));
+        });
+        assert!(scans.is_empty(), "{scans:#?}");
+    }
+}
