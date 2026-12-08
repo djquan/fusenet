@@ -59,7 +59,9 @@ pub use indexers::{
     RELEASE_KEEP_SECS, ReleaseRow, StateRow, WARNING_KEEP,
 };
 pub use job::{Added, Fetch, NewGrab, NewJob};
-pub use lock::{DataDirLock, LOCK_FILE, LockError, record_listen, recorded_listen};
+pub use lock::{
+    DataDirLock, Holder, LOCK_FILE, LockError, lock_holder, record_listen, recorded_listen,
+};
 pub use marks::{ReleaseMark, Standing};
 pub use meta::MetaKey;
 pub use metrics::Scrape;

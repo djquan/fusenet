@@ -129,6 +129,42 @@ pub fn recorded_listen(data_dir: &Path) -> Option<SocketAddr> {
     lines.next()?.trim().parse().ok()
 }
 
+/// Who holds a data directory's lock, as another process finds it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Holder {
+    /// No process holds it, so no server runs on this data directory.
+    Nobody,
+    /// The server that holds it listens here.
+    Listening(SocketAddr),
+    /// A process holds it and has not said where it listens yet.
+    Starting,
+}
+
+/// Who holds `data_dir`'s lock. The kernel's lock is the only sure sign that a server runs: a
+/// pid in the file may be another process's by now, and a port may be another program's.
+///
+/// It takes a shared lock for a moment, so a server that starts in that moment is refused the
+/// data directory, as if another server held it.
+pub fn lock_holder(data_dir: &Path) -> io::Result<Holder> {
+    let file = match std::fs::File::open(data_dir.join(LOCK_FILE)) {
+        Ok(file) => file,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Holder::Nobody),
+        Err(error) => return Err(error),
+    };
+    match fs4::FileExt::try_lock_shared(&file) {
+        Ok(()) => return Ok(Holder::Nobody),
+        Err(fs4::TryLockError::WouldBlock) => {}
+        Err(fs4::TryLockError::Error(error)) => return Err(error),
+    }
+    let mut text = String::new();
+    file.take(LOCK_TEXT_LIMIT).read_to_string(&mut text)?;
+    Ok(text
+        .lines()
+        .nth(1)
+        .and_then(|line| line.trim().parse().ok())
+        .map_or(Holder::Starting, Holder::Listening))
+}
+
 fn write_pid(file: &mut std::fs::File) -> io::Result<()> {
     file.set_len(0)?;
     file.seek(SeekFrom::Start(0))?;

@@ -9,7 +9,9 @@ use std::process::{Child, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use common::{TempDir, rerun_as_child};
-use fusenet_server::store::{DataDirLock, LOCK_FILE, LockError, record_listen, recorded_listen};
+use fusenet_server::store::{
+    DataDirLock, Holder, LOCK_FILE, LockError, lock_holder, record_listen, recorded_listen,
+};
 
 const CHILD_DIR: &str = "FUSENET_TEST_LOCK_DIR";
 
@@ -238,4 +240,27 @@ fn an_address_is_found_only_when_its_holder_is_alive_and_the_file_is_whole() {
     }
     std::fs::remove_file(&file).unwrap();
     assert_eq!(recorded_listen(dir.path()), None, "no lock file at all");
+}
+
+#[test]
+fn a_server_runs_only_while_it_holds_the_lock_whatever_the_file_says() {
+    let _turn = one_at_a_time();
+    let dir = TempDir::new("lock-holder");
+    assert_eq!(lock_holder(dir.path()).unwrap(), Holder::Nobody, "no file");
+    let address = "127.0.0.1:9123".parse().unwrap();
+
+    let lock = DataDirLock::acquire(dir.path()).unwrap();
+    assert_eq!(lock_holder(dir.path()).unwrap(), Holder::Starting);
+    record_listen(dir.path(), address).unwrap();
+    assert_eq!(lock_holder(dir.path()).unwrap(), Holder::Listening(address));
+    drop(lock);
+    assert_eq!(
+        lock_holder(dir.path()).unwrap(),
+        Holder::Nobody,
+        "a file that still names a live pid and an address is no server"
+    );
+    assert!(
+        DataDirLock::acquire(dir.path()).is_ok(),
+        "and looking leaves the lock free"
+    );
 }
