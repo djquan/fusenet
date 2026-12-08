@@ -28,6 +28,7 @@ use tokio::task::{JoinHandle, JoinSet};
 use tokio::time::Instant;
 
 use self::direct::Direct;
+use self::rate::RateMeter;
 use crate::buffers::{CHUNK, CHUNKS_PER_CONNECTION};
 use crate::config::ByteRate;
 use crate::connection;
@@ -72,6 +73,7 @@ mod hope;
 mod index;
 mod outcomes;
 mod post;
+mod rate;
 mod resuming;
 mod trouble;
 
@@ -206,47 +208,6 @@ struct Counters {
     writing: u32,
     /// Files whose articles wrote the same bytes twice, or left bytes nobody accounts for.
     inconsistent_files: u32,
-}
-
-/// A moving average of decoded bytes per second.
-struct RateMeter {
-    at: Instant,
-    bytes: u64,
-    rate: f64,
-}
-
-impl RateMeter {
-    fn new() -> Self {
-        Self {
-            at: Instant::now(),
-            bytes: 0,
-            rate: 0.0,
-        }
-    }
-
-    /// Starts again from `bytes`, at no speed: the job has no connection to measure.
-    fn restart(&mut self, bytes: u64) {
-        *self = Self {
-            bytes,
-            ..Self::new()
-        };
-    }
-
-    fn update(&mut self, bytes: u64) -> u64 {
-        let now = Instant::now();
-        let seconds = now.duration_since(self.at).as_secs_f64();
-        if seconds >= 0.05 {
-            let instant = bytes.saturating_sub(self.bytes) as f64 / seconds;
-            self.rate = if self.rate == 0.0 {
-                instant
-            } else {
-                0.8 * self.rate + 0.2 * instant
-            };
-            self.at = now;
-            self.bytes = bytes;
-        }
-        self.rate as u64
-    }
 }
 
 pub(crate) struct Scheduler {
@@ -447,7 +408,7 @@ impl Scheduler {
             waited: Duration::ZERO,
             bytes_at_start: 0,
             counters,
-            meter: RateMeter::new(),
+            meter: RateMeter::new(Instant::now()),
             started: Instant::now(),
             last_progress: Instant::now(),
             heard: Arc::new(AtomicU64::new(0)),
@@ -713,7 +674,7 @@ impl Scheduler {
         self.slots.clear();
         self.delayed.clear();
         self.counters.open_connections = 0;
-        self.meter.restart(self.counters.bytes_done);
+        self.meter.restart(Instant::now(), self.counters.bytes_done);
         for server in &mut self.servers {
             server.reset_connections();
         }
@@ -1150,12 +1111,11 @@ impl Scheduler {
 
     /// Sends the job's progress. Its speed is measured only while its connections run.
     fn publish(&mut self) {
-        let rate = if self.tasks.is_empty() {
-            self.meter.restart(self.counters.bytes_done);
-            0
-        } else {
-            self.meter.update(self.counters.bytes_done)
-        };
+        let rate = self.meter.sample(
+            Instant::now(),
+            self.counters.bytes_done,
+            !self.tasks.is_empty(),
+        );
         self.job
             .reservation
             .wrote(self.counters.bytes_done.saturating_sub(self.bytes_at_start));
