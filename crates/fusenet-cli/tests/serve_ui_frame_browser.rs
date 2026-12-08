@@ -85,6 +85,67 @@ fn element(selector: &str) -> String {
 }
 
 #[tokio::test]
+async fn a_question_that_another_replaces_is_answered_no_and_the_yes_to_the_second_acts_for_it_alone()
+ {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let (fleet, visit, url) = fleet("frame-confirm-replaced").await;
+    let stack = &fleet.stack;
+    let first = stack
+        .add_nzb("First.Asked.S01E01", &nzb("first", None), "")
+        .await;
+    let second = stack
+        .add_nzb("Second.Asked.S01E02", &nzb("second", None), "")
+        .await;
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for(
+            &format!("document.getElementById('job-{second}') !== null"),
+            15,
+        )
+        .await;
+    browser
+        .click(&format!("#job-{first} button[data-menu]"))
+        .await;
+    browser.click("#row-menu button[data-act='delete']").await;
+    assert!(browser.question().await.contains("First.Asked"));
+    // A second question while the first is open (a script's click, as the page behind the dialog
+    // takes none): it replaces the first, whose answer is no.
+    browser
+        .eval(&format!(
+            "document.querySelector('#job-{second} button[data-menu]').click(); document.querySelector('#row-menu button[data-act=\"delete\"]').click(); true"
+        ))
+        .await;
+    assert!(browser.question().await.contains("Second.Asked"));
+    browser.confirm().await;
+    browser
+        .wait_for(
+            &format!("document.getElementById('job-{second}') === null"),
+            15,
+        )
+        .await;
+    assert!(
+        stack.find(&second).await.is_none(),
+        "Yes deletes the second"
+    );
+    tokio::time::sleep(Duration::from_millis(500)).await;
+    assert!(
+        stack.find(&first).await.is_some(),
+        "the first was never answered yes: it stays"
+    );
+    assert_eq!(
+        browser
+            .eval(&format!("document.getElementById('job-{first}') !== null"))
+            .await,
+        true,
+        "and so does its row"
+    );
+    browser.assert_clean("a replaced question").await;
+}
+
+#[tokio::test]
 async fn a_button_that_deletes_asks_in_the_pages_own_dialog_and_no_keeps_what_it_would_delete() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {
         return;
