@@ -290,6 +290,38 @@ fn caps_as_served(caps: &fusenet_newznab::Caps) -> fusenet_newznab::Caps {
 mod tests {
     use super::*;
 
+    /// What the served caps tell a client is what a page holds: a page of `limits max` when it
+    /// asks for that many, and of `limits default` when it asks for none.
+    #[test]
+    fn the_served_limits_are_the_pages_a_client_gets() {
+        for (max, default) in [
+            (500, 250),
+            (500, 50),
+            (100, 100),
+            (50, 75),
+            (40, 20),
+            (0, 0),
+        ] {
+            let caps = fusenet_newznab::Caps {
+                limits: fusenet_newznab::Limits { max, default },
+                ..fusenet_newznab::Caps::default()
+            };
+            let served = caps_as_served(&caps).limits;
+            let mut request = Request::new(Function::Search);
+            assert_eq!(
+                page_size(&request, &caps),
+                served.default as usize,
+                "upstream {max}/{default}, served {served:?}"
+            );
+            request.limit = Some(served.max);
+            assert_eq!(
+                page_size(&request, &caps),
+                served.max as usize,
+                "upstream {max}/{default}, served {served:?}"
+            );
+        }
+    }
+
     /// The caches are bounded in bytes of memory (HP16), so what a release counts covers the heap
     /// it holds: the item itself, the buffer of each string, and the attribute pairs.
     #[test]
