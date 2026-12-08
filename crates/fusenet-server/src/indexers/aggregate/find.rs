@@ -19,7 +19,7 @@ use crate::settings::Snapshot;
 
 /// How many releases an answer holds at most, and so how many an indexer is asked for at once
 /// (HP16: one upstream page of 100 per indexer at a time).
-const PAGE: u32 = 100;
+pub(in crate::indexers) const PAGE: u32 = 100;
 
 /// Which indexers a search may ask.
 #[derive(Debug, Clone, Copy)]

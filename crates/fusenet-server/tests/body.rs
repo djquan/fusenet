@@ -5,7 +5,10 @@
 use crate::support;
 
 use std::net::SocketAddr;
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
 
+use fusenet_server::http::accept::Limits;
 use fusenet_server::http::body::BodyLimits;
 use support::net::{WAIT, ms, read_one, until};
 use support::rawhttp::{RawRequest, RawResponse};
@@ -573,6 +576,31 @@ async fn the_non_file_fields_of_a_keyed_body_are_bounded_in_all() {
 }
 
 #[tokio::test]
+async fn the_framing_of_a_keyed_body_is_bounded() {
+    let total = 50 * MIB;
+    for key in [NZB_KEY, FULL_KEY] {
+        let cases: Vec<(&str, Gen)> = vec![
+            (
+                "a part header that never ends",
+                framed(format!("--{B}\r\nX-Junk: ").into_bytes(), Vec::new(), total),
+            ),
+            (
+                "a preamble with no boundary",
+                framed(Vec::new(), Vec::new(), total),
+            ),
+        ];
+        for (label, body) in cases {
+            let server = start("").await;
+            let target = format!("/api?mode=addfile&apikey={key}");
+            let up = multipart_case(&server, &target, total, body).await;
+            assert_eq!(status(&up), Some(413), "{label}");
+            let read = server.counters.socket_read();
+            assert!(read < 2 * MIB, "{label}: {read} bytes read from the socket");
+        }
+    }
+}
+
+#[tokio::test]
 async fn merge_order_and_bodies_the_rule_does_not_read() {
     let server = start("").await;
     let a = server.addr;
@@ -678,7 +706,7 @@ fn slots(wait: u64, stall: u64) -> Options {
     Options {
         body: BodyLimits {
             keyless_wait: ms(wait),
-            keyless_stall: ms(stall),
+            keyless_time: ms(stall),
             ..BodyLimits::default()
         },
         ..Options::default()
@@ -761,6 +789,62 @@ async fn at_most_four_keyless_bodies_are_read_at_once_and_a_fifth_gets_503() {
     )
     .await;
     assert_eq!(again.status, 200);
+}
+
+#[tokio::test]
+async fn as_many_keyless_bodies_wait_as_are_read_and_the_next_gets_503_at_once() {
+    let server = start_with(Options {
+        accept: Limits {
+            total: 12,
+            ..Limits::default()
+        },
+        ..slots(60_000, 60_000)
+    })
+    .await;
+    let a = server.addr;
+    let stalled = format!(
+        "POST /api HTTP/1.1\r\nHost: {a}\r\nContent-Type: {URLENCODED}\r\nContent-Length: 100\r\n\r\n"
+    );
+    let mut held = Vec::new();
+    for _ in 0..4 {
+        held.push(hold_open(a, stalled.clone(), b"mode=queue").await);
+    }
+    until("the four bodies to take every slot", || {
+        server.keyless_slots_taken() == 4
+    })
+    .await;
+
+    // Eight more keyless bodies, whole, fill the other eight connections. Four of them wait
+    // for a slot; the other four are answered 503 at once and their connections close.
+    let whole = format!(
+        "POST /api HTTP/1.1\r\nHost: {a}\r\nContent-Type: {URLENCODED}\r\nContent-Length: 10\r\n\r\n"
+    );
+    let refused = Arc::new(AtomicUsize::new(0));
+    let mut readers = Vec::new();
+    for _ in 0..8 {
+        let mut s = hold_open(a, whole.clone(), b"mode=queue").await;
+        let refused = refused.clone();
+        readers.push(tokio::spawn(async move {
+            let mut raw = Vec::new();
+            let _ = s.read_to_end(&mut raw).await;
+            if raw.starts_with(b"HTTP/1.1 503") {
+                refused.fetch_add(1, Ordering::Relaxed);
+            }
+        }));
+    }
+    until("four of the eight to be answered 503", || {
+        refused.load(Ordering::Relaxed) == 4
+    })
+    .await;
+    assert_eq!(server.keyless_slots_taken(), 4);
+
+    // The listener still has room for a client: the keyless requests hold at most eight.
+    let plain = send(a, &RawRequest::get("/api?mode=version")).await;
+    assert_eq!(plain.status, 200);
+    assert_eq!(refused.load(Ordering::Relaxed), 4, "a waiter was refused");
+    for reader in readers {
+        reader.abort();
+    }
 }
 
 #[tokio::test]

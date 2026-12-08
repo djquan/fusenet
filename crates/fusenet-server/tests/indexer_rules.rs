@@ -826,16 +826,24 @@ mod cache {
         assert!(cache.is_empty());
     }
 
+    /// What the cache counts for an entry beside its value: a key of one letter and its slot.
+    fn beside<V>(value: V) -> usize {
+        let mut cache = Cache::new(usize::MAX, 1);
+        cache.put("k".into(), value, 0, 0);
+        cache.bytes()
+    }
+
     #[test]
     fn the_bytes_never_pass_the_limit_and_the_least_recently_used_goes_first() {
-        let mut cache = Cache::new(100, 1000);
+        let entry = 25 + beside(String::new());
+        let mut cache = Cache::new(4 * entry, 1000);
         for key in ["a", "b", "c", "d"] {
             cache.put(key.into(), key.to_owned(), 25, 0);
         }
-        assert_eq!((cache.len(), cache.bytes()), (4, 100));
+        assert_eq!((cache.len(), cache.bytes()), (4, 4 * entry));
         assert!(cache.get("a", 1).is_some(), "a is now the newest");
         cache.put("e".into(), "e".into(), 25, 2);
-        assert_eq!(cache.bytes(), 100);
+        assert_eq!(cache.bytes(), 4 * entry);
         assert!(cache.get("b", 3).is_none(), "b was used longest ago");
         for key in ["a", "c", "d", "e"] {
             assert!(cache.get(key, 3).is_some(), "{key}");
@@ -844,25 +852,28 @@ mod cache {
 
     #[test]
     fn a_big_entry_pushes_out_several_and_an_entry_over_the_whole_cache_is_not_kept() {
-        let mut cache = Cache::new(100, 1000);
+        let beside = beside(0u8);
+        let limit = 4 * (25 + beside);
+        let mut cache = Cache::new(limit, 1000);
         for key in ["a", "b", "c", "d"] {
             cache.put(key.into(), 0u8, 25, 0);
         }
-        cache.put("big".into(), 1, 80, 1);
+        cache.put("g".into(), 1, limit - beside, 1);
         assert_eq!(cache.len(), 1);
-        assert_eq!(cache.bytes(), 80);
-        let kept = cache.put("huge".into(), 2, 101, 2);
+        assert_eq!(cache.bytes(), limit);
+        let kept = cache.put("h".into(), 2, limit - beside + 1, 2);
         assert_eq!(*kept, 2, "the caller still gets its value");
-        assert!(cache.get("huge", 2).is_none());
-        assert!(cache.bytes() <= 100);
+        assert!(cache.get("h", 2).is_none());
+        assert!(cache.bytes() <= limit);
     }
 
     #[test]
     fn putting_a_key_again_replaces_it_and_its_bytes() {
-        let mut cache = Cache::new(100, 1000);
+        let beside = beside(0);
+        let mut cache = Cache::new(100 + beside, 1000);
         cache.put("a".into(), 1, 60, 0);
         cache.put("a".into(), 2, 30, 1);
-        assert_eq!((cache.len(), cache.bytes()), (1, 30));
+        assert_eq!((cache.len(), cache.bytes()), (1, 30 + beside));
         assert_eq!(cache.get("a", 2).as_deref(), Some(&2));
     }
 }

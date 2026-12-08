@@ -69,18 +69,23 @@ fn on_the_beat(period: Duration) -> Interval {
     interval_at(now + until, period)
 }
 
-/// One event, as the bytes to send.
+/// One event, as the bytes to send. Each line of `data`, ended by CRLF, LF or a lone CR as the
+/// stream's own lines are, is a `data:` line of its own, so no text in it ends the event.
 fn event(name: &str, data: &str) -> Bytes {
     // Sized once: the markup of a queue can be a megabyte, and growing to it by doubling leaves
     // each smaller copy behind.
-    let lines = data.bytes().filter(|byte| *byte == b'\n').count() + 1;
+    let breaks = data.bytes().filter(|byte| matches!(byte, b'\n' | b'\r'));
+    let lines = breaks.count() + 1;
     let mut text = String::with_capacity(name.len() + data.len() + lines * "data: \n".len() + 9);
     text.push_str("event: ");
     text.push_str(name);
     text.push('\n');
-    for line in data.split('\n') {
+    let split = data
+        .split('\n')
+        .flat_map(|line| line.strip_suffix('\r').unwrap_or(line).split('\r'));
+    for line in split {
         text.push_str("data: ");
-        text.push_str(line.trim_end_matches('\r'));
+        text.push_str(line);
         text.push('\n');
     }
     text.push('\n');
@@ -363,6 +368,23 @@ mod tests {
             b"event: queue\ndata: one\ndata: two\ndata: three\n\n"
         );
         assert_eq!(&event("queue", "")[..], b"event: queue\ndata: \n\n");
+    }
+
+    /// An event stream ends a line at CRLF, at LF and at a lone CR (WHATWG HTML, "Parsing an event
+    /// stream"). A job's name is hostile text and may hold any of them, and none may end the
+    /// event early or start a field of its own.
+    #[test]
+    fn every_line_break_of_the_data_is_a_data_line_of_its_own() {
+        let sent = event("queue", "<li>x\revent: gone\r</li>\r\r<li>y\r\n</li>");
+        assert!(
+            !sent.contains(&b'\r'),
+            "{:?}",
+            String::from_utf8_lossy(&sent)
+        );
+        assert_eq!(
+            &sent[..],
+            b"event: queue\ndata: <li>x\ndata: event: gone\ndata: </li>\ndata: \ndata: <li>y\ndata: </li>\n\n"
+        );
     }
 
     #[tokio::test]

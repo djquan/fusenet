@@ -580,7 +580,7 @@ Retention ([E-F8](reviews/engine-state.md), [C-m8](reviews/compat.md), [E-F29](r
 - The download proxy keeps each NZB it served for 24 h, for repeat downloads ([HP7](#hp7-grab-links-that-last-days-without-leaking-keys)). The writer's hourly prune lists `nzb/` and deletes `nzb/<content>.nzb` when the newest `grab.at` for that content is over 24 h old, or no grab names it, and no waiting, held, active or retryable Failed row has that content. The same prune removes a file left by a crash at `after_nzb_rename`. Without it, every NZB that Sonarr fetched and then rejected or sent elsewhere would stay forever ([V7](reviews/v2-verify.md)).
 - Pruning a Failed row also calls `Engine::discard` for its work dir unless another row has the same content.
 - `release` rows older than 30 days that no `job` row references are pruned hourly. A referenced release stays. The job row keeps a copy of the indexer name and title in any case, so history never shows a wrong release.
-- `indexer_event` older than 90 days and `warning` beyond 1,000 rows are pruned hourly. History follows `history_retention` (keep all by default).
+- `indexer_event` and `grab` older than 90 days and `warning` beyond 1,000 rows are pruned hourly. A pruned grab that served an app stays counted in `grab_pruned`, for `/metrics`. History follows `history_retention` (keep all by default).
 
 ### Config file additions
 
@@ -711,7 +711,8 @@ Rows 6 and 7 come before row 8, so `/api/v1/indexer/{id}/download` and `/newznab
    - multipart/form-data: parse field by field with multer, in order.
        Each non-file field is capped at 64 KiB, before and after the key.
        Before a valid key: a file part is refused with 403.
-       After a valid key: a file part streams to nzb/tmp/ with the 100 MiB cap.
+       After a valid key: a file part streams to nzb/tmp/ with the 100 MiB cap, at most
+       4 file parts, and at most 64 KiB of framing (boundaries, part headers, a preamble).
    - A field, urlencoded body, file part or pre-key total over its cap is refused with 413.
 3. Merge: query first, then urlencoded body, then multipart fields. For repeated keys the first value wins.
 4. Route on the merged set:
@@ -721,6 +722,8 @@ Rows 6 and 7 come before row 8, so `/api/v1/indexer/{id}/download` and `/newznab
      elif nothing at all     -> Prowlarr API meta (401 without a key)
      else                    -> SABnzbd with no mode: 403 without the full key, "not implemented" with it
 5. At most 4 bodies from callers with no valid key are read at once. A fifth waits, then gets 503.
+   At most 4 wait at once, and one more gets 503 at once: callers with no valid key hold at
+   most 8 requests in flight, which the connection cap never evicts.
 ```
 
 - **Methods and trailing slashes.** A method a row does not list answers 405 (`PUT /api`, `POST /newznab/api`). `{base}/`, `/api/v1/` and `/native/v1/` are routes of their own, because a nested root and a `{*rest}` capture do not match them. Other trailing slashes (`/queue/`) are 404 ([S3](spikes.md#s3-dispatch-table)).
@@ -1259,7 +1262,7 @@ The systemd unit sets `LimitNOFILE=65536` and the Docker docs set `--ulimit nofi
 
 ### HP9. Caps re-serving
 
-**Decision.** Fetch each indexer's caps on add, on edit and every 24 hours, and store them raw and parsed in `indexer_state`. The per-indexer feed re-emits them with `<server title="fusenet"/>`, keeping the upstream limits (100 and 100 when absent), every `searching` element with its `available`, `supportedParams` and `searchEngine`, `audio-search` duplicated from `music-search`, and the categories, including site categories numbered 100000 and up. The aggregate emits the union of the enabled indexers' params and standard categories, with `limits max="100" default="100"`.
+**Decision.** Fetch each indexer's caps on add, on edit and every 24 hours, and store them raw and parsed in `indexer_state`. The per-indexer feed re-emits them with `<server title="fusenet"/>`, the upstream limits held to the pages it serves (a max of at most 100 and a default no larger than the max; 100 and 100 when absent), every `searching` element with its `available`, `supportedParams` and `searchEngine`, `audio-search` duplicated from `music-search`, and the categories, including site categories numbered 100000 and up. The aggregate emits the union of the enabled indexers' params and standard categories, with `limits max="100" default="100"`.
 
 **Why.** Sonarr caches caps for 7 days and chooses request shapes from them: `searchEngine`, aggregate id search, page size ([prowlarr-api §2.4](research/prowlarr-api.md)). Re-emitting the upstream's truth keeps Sonarr sending each indexer what it supports.
 
@@ -1413,7 +1416,7 @@ App sync converges: it diffs desired against remote state and changes only what 
 
 | Path | Bound |
 | --- | --- |
-| Request headers and bodies before auth | 64 KiB per field, 4 unauthenticated bodies at once ([URL dispatch](#url-dispatch)) |
+| Request headers and bodies before auth | 64 KiB per field, 4 unauthenticated bodies at once and 4 waiting ([URL dispatch](#url-dispatch)) |
 | Upload | Streamed to `nzb/tmp/` after the key check, 100 MiB after decompression; at most 2 NZB parses at once (a semaphore) |
 | Queue page | Built from rows plus the live snapshot. No parsed NZBs kept for waiting jobs |
 | `get_files` on a waiting job | Parses on demand, one at a time |

@@ -11,16 +11,19 @@
 //! The same fetch serves `POST /api/v1/search`: [`Indexers::take`] gives the parsed NZB of a
 //! release to the add path, with the same limits, backoff, `nzb/` copy and `grab` row.
 
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex};
+
 use fusenet::JobId;
 use fusenet_config::{DownloadMode, Indexer};
 use fusenet_newznab::{ApiError, ReadError, read_feed};
 
-use super::Indexers;
 use super::answer::{Answer, Who};
 use super::classify::{Failure, Verdict, Why};
 use super::run::{Asked, Counted, Outcome, View};
 use super::scrub::{content_disposition, reveal};
 use super::token;
+use super::{Indexers, lock};
 use crate::add::Intake;
 use crate::domain::GrabOrigin;
 use crate::http::key::{KeyLevel, Presented};
@@ -217,13 +220,27 @@ impl Indexers {
     }
 
     /// The NZB of a release, with the checks of HP7 in their order: the copy from the last day,
-    /// then the backoff and the grab limit, then the indexer.
+    /// then the backoff and the grab limit, then the indexer. One grab of a release does this at
+    /// a time, and reads the row again once its turn comes, so a grab that waited for a fetch is
+    /// served that fetch's copy.
     async fn obtain(
         &self,
         view: &View<'_>,
         release: &ReleaseRow,
         asker: &Asker<'_>,
     ) -> Result<Obtained, Failure> {
+        let slot = Slot::take(&self.inner.obtaining, release.id);
+        let _turn = slot.turn.lock().await;
+        let fresh = self
+            .inner
+            .store
+            .release_by_id(release.id)
+            .await
+            .unwrap_or_else(|error| {
+                tracing::warn!(%error, "could not read a release");
+                None
+            });
+        let release = fresh.as_ref().unwrap_or(release);
         if let Some(bytes) = self.repeat(release).await {
             self.keep(release, asker, None, release.content, true, None)
                 .await;
@@ -375,6 +392,46 @@ impl Indexers {
     }
 }
 
+/// The releases whose NZB is being obtained, each with how many grabs hold its turn.
+pub(super) type Obtaining = Mutex<HashMap<i64, Place>>;
+
+/// A release being obtained: the grabs that hold its slot, and the turn they take one at a time.
+#[derive(Default)]
+pub(super) struct Place {
+    holders: usize,
+    turn: Arc<tokio::sync::Mutex<()>>,
+}
+
+/// A release's place in `obtaining`, which it leaves when its last holder drops it, so the map
+/// holds only the releases being obtained.
+struct Slot<'a> {
+    map: &'a Obtaining,
+    release: i64,
+    turn: Arc<tokio::sync::Mutex<()>>,
+}
+
+impl<'a> Slot<'a> {
+    fn take(map: &'a Obtaining, release: i64) -> Self {
+        let mut places = lock(map);
+        let place = places.entry(release).or_default();
+        place.holders += 1;
+        let turn = Arc::clone(&place.turn);
+        Self { map, release, turn }
+    }
+}
+
+impl Drop for Slot<'_> {
+    fn drop(&mut self) {
+        let mut map = lock(self.map);
+        if let Some(place) = map.get_mut(&self.release) {
+            place.holders -= 1;
+            if place.holders == 0 {
+                map.remove(&self.release);
+            }
+        }
+    }
+}
+
 /// What the app is told when the indexer sent something that is no NZB, and what the web UI says.
 fn no_nzb(text: &str, plain: &str) -> Failure {
     Failure {
@@ -382,5 +439,41 @@ fn no_nzb(text: &str, plain: &str) -> Failure {
         error: ApiError::new(fusenet_newznab::code::NO_SUCH_ITEM, text),
         retry_after: None,
         why: Why::Failed(plain.to_owned()),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_releases_slot_is_shared_while_held_and_leaves_with_its_last_holder() {
+        let map = Mutex::default();
+        let first = Slot::take(&map, 7);
+        let second = Slot::take(&map, 7);
+        assert!(Arc::ptr_eq(&first.turn, &second.turn));
+        drop(first);
+        assert_eq!(lock(&map).len(), 1);
+        drop(second);
+        assert!(lock(&map).is_empty());
+    }
+
+    #[test]
+    fn two_holders_that_leave_at_once_leave_no_place_behind() {
+        let map = Mutex::default();
+        for round in 0..20_000 {
+            let first = Slot::take(&map, 7);
+            let second = Slot::take(&map, 7);
+            let start = std::sync::Barrier::new(2);
+            std::thread::scope(|scope| {
+                scope.spawn(|| {
+                    start.wait();
+                    drop(first);
+                });
+                start.wait();
+                drop(second);
+            });
+            assert!(lock(&map).is_empty(), "a place was left at round {round}");
+        }
     }
 }

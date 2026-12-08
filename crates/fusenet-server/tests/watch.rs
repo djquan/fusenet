@@ -18,7 +18,7 @@ use std::time::{Duration, Instant};
 
 use common::TempDir;
 use fusenet_config::{ConfigFile, Env, toml_edit::value};
-use fusenet_server::add::{Adder, Wake, Wanted};
+use fusenet_server::add::{AddError, Adder, Wake, Wanted};
 use fusenet_server::domain::{JobRow, PhaseKind, Source};
 use fusenet_server::redact::Redactor;
 use fusenet_server::settings::Live;
@@ -440,6 +440,76 @@ async fn a_file_that_cannot_be_moved_is_added_once_and_said() {
     assert!(rig.warnings().await[0].1.contains("could not be moved"));
     assert!(rig.watch().join("Stuck.nzb").exists());
     std::fs::set_permissions(&added, std::fs::Permissions::from_mode(0o700)).unwrap();
+}
+
+/// An operator may keep `added/` elsewhere with a link of their own. A link that whoever owns the
+/// watched folder made is followed; the test runs as one user, so it owns both, and the rule for a
+/// link another user planted is held by the unit test of `may_follow` in `src/watch.rs`.
+#[tokio::test]
+async fn an_added_folder_linked_by_the_watched_folders_owner_is_followed() {
+    let rig = Rig::new("");
+    let elsewhere = rig.dir.path().join("elsewhere");
+    std::fs::create_dir(&elsewhere).unwrap();
+    std::os::unix::fs::symlink(&elsewhere, rig.watch().join("added")).unwrap();
+    std::fs::write(rig.watch().join("Linked.nzb"), nzb("linked")).unwrap();
+    let watcher = rig.watcher().spawn();
+    rig.until("the file is added, then moved or said", async |rig| {
+        !rig.watch().join("Linked.nzb").exists() || !rig.warnings().await.is_empty()
+    })
+    .await;
+    watcher.abort();
+    assert_eq!(rig.warnings().await, Vec::new());
+    assert_eq!(names(&elsewhere), ["Linked.nzb"]);
+    assert_eq!(rig.jobs().await.len(), 1);
+    assert!(
+        std::fs::symlink_metadata(rig.watch().join("added"))
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the link is left as it is"
+    );
+}
+
+#[tokio::test]
+async fn a_watched_file_that_is_a_fifo_or_a_link_is_refused_without_waiting() {
+    let rig = Rig::new("");
+    let fifo = rig.watch().join("Pipe.nzb");
+    let made = std::process::Command::new("mkfifo")
+        .arg(&fifo)
+        .status()
+        .unwrap();
+    assert!(made.success());
+    let got = tokio::time::timeout(
+        Duration::from_secs(20),
+        rig.adder.watched(&rig.live.snapshot(), &fifo, "Pipe.nzb"),
+    )
+    .await;
+    let Ok(got) = got else {
+        // Lets the open that waits for a writer return, so the test process can end.
+        drop(std::fs::OpenOptions::new().write(true).open(&fifo));
+        panic!("the add waited on a FIFO with nobody writing to it");
+    };
+    assert!(matches!(got, Err(AddError::Invalid(_))), "{got:?}");
+
+    let target = rig.dir.path().join("target.nzb");
+    std::fs::write(&target, nzb("target")).unwrap();
+    let link = rig.watch().join("Link.nzb");
+    std::os::unix::fs::symlink(&target, &link).unwrap();
+    let got = rig
+        .adder
+        .watched(&rig.live.snapshot(), &link, "Link.nzb")
+        .await;
+    assert!(matches!(got, Err(AddError::Invalid(_))), "{got:?}");
+    assert!(rig.jobs().await.is_empty());
+
+    // A plain file still gets a parse place.
+    let plain = rig.watch().join("Plain.nzb");
+    std::fs::write(&plain, nzb("plain")).unwrap();
+    let got = rig
+        .adder
+        .watched(&rig.live.snapshot(), &plain, "Plain.nzb")
+        .await;
+    assert!(got.is_ok(), "{got:?}");
 }
 
 #[tokio::test]

@@ -25,6 +25,10 @@ pub const RELEASE_KEEP_SECS: i64 = 30 * 86_400;
 /// How long `indexer_event` rows are kept, in seconds.
 pub const EVENT_KEEP_SECS: i64 = 90 * 86_400;
 
+/// How long `grab` rows are kept, in seconds: as long as the events, and longer than a release
+/// nothing points at, so an upload still finds the release its grab was for.
+pub const GRAB_KEEP_SECS: i64 = 90 * 86_400;
+
 /// How many `warning` rows are kept.
 pub const WARNING_KEEP: i64 = 1000;
 
@@ -201,6 +205,8 @@ pub struct Pruned {
     pub releases: u64,
     /// Events older than 90 days.
     pub events: u64,
+    /// Grabs older than 90 days.
+    pub grabs: u64,
     /// Warnings past the newest 1,000.
     pub warnings: u64,
 }
@@ -558,7 +564,8 @@ impl Store {
 
     /// The hourly prune, run by the writer after every other command of its batch, so a file an
     /// add published a moment ago has its row. It removes the NZB files nothing needs, the old
-    /// releases, events and warnings, and says how many of each.
+    /// releases, events, grabs and warnings, and says how many of each. A removed grab that
+    /// served an app is still counted in `grab_pruned`.
     ///
     /// An NZB file in `nzb/` stays while a job that is not finished or that failed has its
     /// content (a failed job can be retried), and while a grab of it is under a day old. Any
@@ -597,6 +604,16 @@ impl Store {
                         "DELETE FROM indexer_event WHERE at < ?1",
                         [now.secs() - EVENT_KEEP_SECS],
                     )?);
+                    let grabs_before = now.secs() - GRAB_KEEP_SECS;
+                    conn.execute(
+                        "INSERT INTO grab_pruned (indexer_id, served) \
+                         SELECT indexer_id, COUNT(*) FROM grab WHERE at < ?1 AND ok = 1 \
+                         GROUP BY indexer_id \
+                         ON CONFLICT (indexer_id) DO UPDATE SET served = served + excluded.served",
+                        [grabs_before],
+                    )?;
+                    pruned.grabs =
+                        deleted(conn.execute("DELETE FROM grab WHERE at < ?1", [grabs_before])?);
                     pruned.warnings = deleted(conn.execute(
                         "DELETE FROM warning WHERE id NOT IN \
                          (SELECT id FROM warning ORDER BY id DESC LIMIT ?1)",

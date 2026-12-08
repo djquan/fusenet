@@ -34,10 +34,12 @@
 //! is for.
 
 use std::collections::HashMap;
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant, SystemTime};
 
+use crate::add::local::Named;
 use crate::add::name::without_nzb_extension;
 use crate::add::{AddError, Adder};
 use tokio::sync::Notify;
@@ -229,7 +231,9 @@ pub fn free_name(name: &str, taken: impl Fn(&str) -> bool) -> String {
     unreachable!("a u32 of names were taken")
 }
 
-/// Moves `path` into `dir/added/`, which it makes, under a name nothing has there.
+/// Moves `path` into `dir/added/`, which it makes, under a name nothing has there. The move goes
+/// through the [`Named`] of `added/`, so where that is a descriptor, a link put in its place after
+/// it was opened is not followed.
 fn shelve(dir: &Path, path: &Path, name: &str) -> std::io::Result<PathBuf> {
     let added = dir.join(ADDED);
     match std::fs::create_dir(&added) {
@@ -237,11 +241,48 @@ fn shelve(dir: &Path, path: &Path, name: &str) -> std::io::Result<PathBuf> {
         Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
         Err(error) => return Err(error),
     }
-    let target = added.join(free_name(name, |candidate| {
-        added.join(candidate).symlink_metadata().is_ok()
-    }));
-    std::fs::rename(path, &target)?;
-    Ok(target)
+    let folder = open_added(dir, &added)?;
+    let inside = folder.path();
+    let free = free_name(name, |candidate| {
+        inside.join(candidate).symlink_metadata().is_ok()
+    });
+    std::fs::rename(path, inside.join(&free))?;
+    Ok(added.join(free))
+}
+
+/// `added/` of the watched folder `dir`, a folder, or the folder a link there names when
+/// [`may_follow`] says the link's owner may choose it. The owner is the link's own, read from what
+/// was opened, not from what it names. A link swapped in between that check and the open that
+/// follows it is followed; only someone who may rename in the watched folder can do that.
+fn open_added(dir: &Path, added: &Path) -> std::io::Result<Named> {
+    let entry = Named::open(added)?;
+    let found = entry.metadata()?;
+    let folder = if found.file_type().is_symlink() {
+        if !may_follow(found.uid(), std::fs::metadata(dir)?.uid()) {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "it is a link that the watched folder's owner did not make",
+            ));
+        }
+        Named::open_followed(added)?
+    } else {
+        entry
+    };
+    if !folder.metadata()?.is_dir() {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::NotADirectory,
+            "it is not a folder",
+        ));
+    }
+    Ok(folder)
+}
+
+/// Whether a link at `added/` is followed, by the owner of the link and the owner of the watched
+/// folder: when they are the same, or the link is root's. Whoever owns the watched folder could do
+/// worse than link `added/` elsewhere, and so could root. Another user who may write the folder
+/// would be choosing where the watched NZBs go.
+fn may_follow(link_owner: u32, folder_owner: u32) -> bool {
+    link_owner == folder_owner || link_owner == 0
 }
 
 /// How often the process polls: the plan's 5 s, and 200 ms in a build with `crash-points` that
@@ -533,6 +574,19 @@ fn shown(name: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The side a test that runs as one user cannot make: a link at `added/` that another user
+    /// planted in a folder they may write.
+    #[test]
+    fn a_link_at_added_is_followed_only_when_the_watched_folders_owner_or_root_made_it() {
+        assert!(may_follow(1000, 1000));
+        assert!(may_follow(99, 99));
+        assert!(may_follow(0, 99), "root's link");
+        assert!(may_follow(0, 0));
+        assert!(!may_follow(1001, 1000), "another user's link");
+        assert!(!may_follow(1000, 0), "a user's link in root's folder");
+        assert!(!may_follow(99, 1000));
+    }
 
     /// A tracker looked at every `WINDOW`, as the poll looks at it: what the old rule called two
     /// polls in a row.

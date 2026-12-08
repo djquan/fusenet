@@ -19,6 +19,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/006_release_indexer_url.sql"),
     include_str!("migrations/007_session_credentials.sql"),
     include_str!("migrations/008_job_read_indexes.sql"),
+    include_str!("migrations/009_grab_pruned.sql"),
     include_str!("migrations/010_failed_storage_kind.sql"),
 ];
 
@@ -121,6 +122,7 @@ mod tests {
             [
                 "app_remote",
                 "grab",
+                "grab_pruned",
                 "indexer_event",
                 "indexer_state",
                 "job",
@@ -135,6 +137,7 @@ mod tests {
         assert_eq!(
             names(&conn, "index"),
             [
+                "grab_at",
                 "grab_content",
                 "indexer_event_window",
                 "job_content",
