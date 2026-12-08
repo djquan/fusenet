@@ -1708,13 +1708,11 @@ async fn the_categories_are_a_table_on_a_wide_page_with_the_default_first_and_th
         "Default, Alpha, beta, movies, music, tv, zeta: {places:?}"
     );
 
-    // A name is how apps ask for a category, so it is shown and not edited.
+    // A name is how apps ask for a category, so it is shown and not edited: the row names it,
+    // and the form has no box for it.
     let tv = section(&html, "category-0");
-    let name = tag_of(tv, "c0-name");
-    assert!(
-        name.contains(" disabled") && name.contains("value=\"tv\""),
-        "{name}"
-    );
+    assert!(tv.contains("<span class=\"item-name\">tv</span>"), "{tv}");
+    assert!(!tv.contains("c0-name"), "{tv}");
     assert!(!section(&html, "category-default").contains("cdef-name"));
     let saved = post(
         &stack,
@@ -2019,7 +2017,9 @@ async fn the_folder_for_jobs_in_progress_waits_for_a_restart_and_is_refused_whil
             .get("restart_pending")
             .bool()
     );
-    let html = page(&stack, &visit, saved.header("location").unwrap()).await;
+    let html = page(&stack, &visit, saved.header("location").unwrap())
+        .await
+        .replace("<wbr>", "");
     assert!(
         html.contains("Saved. It takes effect when fusenet restarts."),
         "{html}"
@@ -2061,7 +2061,9 @@ async fn a_save_that_adds_no_restart_cause_says_saved_while_another_cause_waits(
     with.push(("rate_limit", "5MB/s"));
     let saved = post(&stack, &visit, "/settings/downloads/save", &with).await;
     assert_eq!(saved.status, 303, "{}", saved.text());
-    let html = page(&stack, &visit, saved.header("location").unwrap()).await;
+    let html = page(&stack, &visit, saved.header("location").unwrap())
+        .await
+        .replace("<wbr>", "");
     let note = html
         .split(" data-done>")
         .nth(1)
@@ -2480,9 +2482,15 @@ async fn every_bad_field_of_the_downloads_form_is_said_at_once_in_plain_words() 
             "a message is words, not config syntax: {message}"
         );
     }
-    assert!(messages[0].contains("fast"), "{messages:?}");
-    assert!(messages[1].contains("gigs"), "{messages:?}");
-    assert!(messages[2].contains("rwx"), "{messages:?}");
+    assert_eq!(
+        &messages[..3],
+        [
+            "Write a speed like 50MB/s.",
+            "Write a size like 10GB.",
+            "Write permissions as three digits from 0 to 7, like 775."
+        ],
+        "a field error says what to write"
+    );
     assert_eq!(
         input_value(&html, "d-rate_limit"),
         "fast",

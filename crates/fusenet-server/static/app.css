@@ -2956,6 +2956,21 @@ input:disabled {
   width: 6rem;
 }
 
+/* The unit after the number, which follows the choice. */
+.pair {
+  align-items: center;
+}
+
+.pair .unit {
+  display: none;
+  color: var(--ink-soft);
+}
+
+.pair:has(option[value="days"]:checked) .unit[data-when="days"],
+.pair:has(option[value="number"]:checked) .unit[data-when="number"] {
+  display: inline;
+}
+
 /* Categories: a table on a wide page, whose header names the columns and whose rows are the list
    items of the other pages. Below 47.5rem the rows are the stacked items again, and each fact
    names itself. An open Edit reads Close, and its form takes the row below. */

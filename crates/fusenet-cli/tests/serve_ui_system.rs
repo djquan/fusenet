@@ -931,7 +931,7 @@ async fn a_news_server_that_does_not_work_is_on_the_servers_page_on_system_and_i
     let list = html.split("id=\"server-0\"").nth(1).unwrap();
     let primary = list.split("</li>").next().unwrap();
     assert!(
-        primary.contains("Cannot connect: The name nothing.invalid does not resolve."),
+        primary.contains("</time>: The name nothing.invalid does not resolve."),
         "{primary}"
     );
     assert!(primary.contains(">On</span>"), "On, not In use: {primary}");

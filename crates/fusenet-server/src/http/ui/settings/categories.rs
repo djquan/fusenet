@@ -482,8 +482,6 @@ fn draw(
         fields.push(
             Field::text(prefix, "name", "Name", &values.name).hint("It cannot be changed later."),
         );
-    } else if matches!(target, Target::Index(_)) && !is_default {
-        fields.push(Field::text(prefix, "name", "Name", &values.name).disabled(""));
     }
     fields.push(
         Field::text(prefix, "dir", "Folder", &values.dir).hint(if is_default {

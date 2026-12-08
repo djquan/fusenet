@@ -21,7 +21,7 @@ use axum::http::{Response, StatusCode};
 use fusenet_config::toml_edit::{DocumentMut, Table, Value};
 use fusenet_config::{App, AppKind, HttpUrl, MASK, SecretSource, SyncMode, WriteError};
 
-use super::form::{Errors, Field, NO_ERRORS, Rejected, Saved, Stamp, settle};
+use super::form::{Errors, Field, NO_ERRORS, Rejected, Saved, Stamp, secret_note, settle};
 use super::{Done, Frame, Who, done_at};
 use crate::apps::{Effect, Outcome, Report, Runs, Task, missing_category};
 use crate::config_edit::{put, tables};
@@ -651,19 +651,6 @@ pub struct Card {
     pub can_forget: bool,
 }
 
-fn key_note(app: &App) -> Option<String> {
-    match &app.api_key {
-        Some(SecretSource::Env(variable)) => Some(format!(
-            "The key comes from the environment variable {variable}. Change it there."
-        )),
-        Some(SecretSource::File(path)) => Some(format!(
-            "The key comes from the file {}. Change it there.",
-            path.display()
-        )),
-        _ => None,
-    }
-}
-
 /// Where an app reaches fusenet, as far as the address this browser used says: that address
 /// when it is a name or an address other machines can use, and nothing for a loopback one, which
 /// an app in another container cannot reach.
@@ -717,7 +704,13 @@ fn card(
             .unwrap_or(""),
     );
     if values.api_key.is_none() {
-        key = key.disabled(&app.and_then(key_note).unwrap_or_default());
+        let note = app.and_then(|app| {
+            secret_note(
+                app.api_key.as_ref(),
+                visit.snap.app_keys.contains_key(&app.name),
+            )
+        });
+        key = key.disabled(&note.unwrap_or_default());
     }
     let by_kind = |text: &dyn Fn(AppKind) -> String| -> Vec<(&'static str, String)> {
         AppKind::ALL
@@ -729,7 +722,8 @@ fn card(
     if app.is_none() {
         fields.push(Field::select(&prefix, "kind", "App", &values.kind, &KINDS));
         fields.push(
-            Field::text(&prefix, "name", "Name", &values.name).hint("Empty: the kind of app."),
+            Field::text(&prefix, "name", "Name", &values.name)
+                .by_kind(by_kind(&|kind| format!("Empty: {}.", facts_of(kind).app_name))),
         );
     }
     fields.push(Field::text(

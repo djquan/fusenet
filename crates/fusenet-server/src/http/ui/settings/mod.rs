@@ -28,6 +28,7 @@ use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode, header};
 
 use super::pages::SETTINGS;
+use super::fmt::{self, PathBreaks};
 use super::{Chrome, Visit};
 use crate::http::body::Params;
 use crate::http::ctx::{Ctx, Entry, field};
@@ -174,6 +175,11 @@ pub struct Notices {
 }
 
 impl Notices {
+    /// The restart causes, each free to break after a `/` of the folder it names.
+    pub fn restart_view(&self) -> Vec<PathBreaks<'_>> {
+        self.restart.iter().map(|cause| fmt::path_breaks(cause)).collect()
+    }
+
     pub async fn of(visit: &Visit) -> Self {
         let live = visit.app.live();
         Self {

@@ -25,7 +25,7 @@
 <div class="alert alert--changed" role="alert"><p>config.toml was changed outside fusenet.</p>{% call reload(reload_action, csrf) %}{% endcall %}</div>
 {%- endif %}
 {%- if !n.restart.is_empty() %}
-<div class="alert alert--info" role="status">{% for cause in n.restart %}<p>{{ cause }}</p>{% endfor %}{% call restart_button(n.restart_action, csrf) %}{% endcall %}</div>
+<div class="alert alert--info" role="status">{% for cause in n.restart_view() %}<p>{{ cause }}</p>{% endfor %}{% call restart_button(n.restart_action, csrf) %}{% endcall %}</div>
 {%- endif %}
 {%- if !n.engine_error.is_empty() && n.restart.is_empty() %}
 <p class="alert" role="alert">The downloader cannot use these settings, so it keeps its earlier ones: {{ n.engine_error }}</p>
@@ -42,9 +42,9 @@
 {%- if f.is_select() -%}
 <select id="{{ f.id }}" name="{{ f.name }}"{% if !f.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ f.id }}-note">{% for choice in f.choices %}<option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}</select>
 {%- else if f.is_lines() -%}
-<textarea id="{{ f.id }}" name="{{ f.name }}" rows="3" spellcheck="false" placeholder="{{ f.placeholder }}"{% if !f.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ f.id }}-note">{{ f.value }}</textarea>
+<textarea id="{{ f.id }}" name="{{ f.name }}" rows="3" spellcheck="false"{% if !f.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ f.id }}-note">{{ f.value }}</textarea>
 {%- else -%}
-<input id="{{ f.id }}" type="{{ f.input_type() }}" name="{{ f.name }}" value="{{ f.value }}" placeholder="{{ f.placeholder }}" inputmode="{{ f.input_mode() }}" autocomplete="{% if f.input_type() == "password" %}new-password{% else %}off{% endif %}" spellcheck="false"{% if f.disabled %} disabled{% endif %}{% if !f.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ f.id }}-note">
+<input id="{{ f.id }}" type="{{ f.input_type() }}" name="{{ f.name }}" value="{{ f.value }}" inputmode="{{ f.input_mode() }}" autocomplete="{% if f.input_type() == "password" %}new-password{% else %}off{% endif %}" spellcheck="false"{% if f.disabled %} disabled{% endif %}{% if !f.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ f.id }}-note">
 {%- endif -%}
 {%- endif -%}
 {%- if !f.error.is_empty() %}<span class="field-error" id="{{ f.id }}-note">{{ f.error }}</span>
@@ -62,12 +62,12 @@
 
 {#- A choice and the number that goes with it, in one row: `which` is the select, `count` the
     number, and the number is off while the choice is `off` (the page's script does that when the
-    choice changes). -#}
+    choice changes). The unit after the number follows the choice: History's days or jobs. -#}
 {%- macro field_pair(id, which, count, off) -%}
 <div class="field field--pair{% if !which.error.is_empty() || !count.error.is_empty() %} field--bad{% endif %}" id="{{ id }}">
 <label for="{{ which.id }}">{{ which.label }}</label>
 <span class="pair"><select id="{{ which.id }}" name="{{ which.name }}" data-enables="{{ count.id }}" data-off="{{ off }}"{% if !which.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ which.id }}-note">{% for choice in which.choices %}<option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}</select>
-<input id="{{ count.id }}" type="text" name="{{ count.name }}" value="{{ count.value }}" inputmode="numeric" autocomplete="off" spellcheck="false" aria-label="{{ count.label }}"{% if count.disabled %} disabled{% endif %}{% if !count.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ count.id }}-note"></span>
+<input id="{{ count.id }}" type="text" name="{{ count.name }}" value="{{ count.value }}" inputmode="numeric" autocomplete="off" spellcheck="false" aria-label="{{ count.label }}"{% if count.disabled %} disabled{% endif %}{% if !count.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ count.id }}-note"><span class="unit" data-when="days">days</span><span class="unit" data-when="number">jobs</span></span>
 {%- if !which.error.is_empty() %}<span class="field-error" id="{{ which.id }}-note">{{ which.error }}</span>
 {%- else if !count.error.is_empty() %}<span class="field-error" id="{{ count.id }}-note">{{ count.error }}</span>
 {%- endif %}
@@ -109,7 +109,7 @@
 <li class="item{% if !card.enabled %} item--off{% endif %}" id="{{ card.anchor }}">
 <div class="item-id"><div class="item-title"><span class="item-name">{{ card.title }}</span><span class="chip chip--{% if card.enabled %}on{% else %}off{% endif %}">{% if card.enabled %}On{% else %}Off{% endif %}</span></div>
 <span class="item-sub">{{ card.address }}</span>
-{%- if card.tested.is_none() %}{% if let Some(health) = card.health %}<span class="item-health item-health--{{ health.look }}" data-f="health">{{ health.text }} <time datetime="{{ health.at.iso }}" data-ts="{{ health.at.secs }}">{{ health.at.iso }}</time></span>{% endif %}{% endif %}</div>
+{%- if card.tested.is_none() %}{% if let Some(health) = card.health %}<span class="item-health item-health--{{ health.look }}" data-f="health">{{ health.lead }} <time datetime="{{ health.at.iso }}" data-ts="{{ health.at.secs }}">{{ health.at.iso }}</time>{% if !health.problem.is_empty() %}: {{ health.problem }}{% endif %}</span>{% endif %}{% endif %}</div>
 {% call facts(card) %}{% endcall %}
 <div class="item-actions">
 <button class="btn btn--quiet" type="submit" form="form-{{ card.anchor }}" formaction="{{ card.test }}" name="where" value="row" data-act="test" data-busy="Testing…" hx-post="{{ card.test }}" hx-include="#form-{{ card.anchor }}" hx-target="#{{ card.anchor }}" hx-swap="outerHTML">Test<span class="sr-only"> {{ card.title }}</span></button>

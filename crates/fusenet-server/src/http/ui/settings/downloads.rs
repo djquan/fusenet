@@ -149,11 +149,14 @@ struct Change {
     no_dupes: NoDupes,
 }
 
-/// What an empty field means is no value; a field with text must read as one.
+/// What an empty field means is no value; a field with text must read as one. A refusal says
+/// `plain`, unless the reader's own words name the fix ("50Mbps is megabits; rates are in bytes,
+/// so write 6.25MB/s"), which are kept as a sentence.
 fn parsed<T, E: ToString>(
     errors: &mut Errors,
     name: &str,
     text: &str,
+    plain: &str,
     parse: impl FnOnce(&str) -> Result<T, E>,
 ) -> Option<T> {
     if text.is_empty() {
@@ -162,7 +165,12 @@ fn parsed<T, E: ToString>(
     match parse(text) {
         Ok(value) => Some(value),
         Err(error) => {
-            errors.field(name, error.to_string());
+            let said = error.to_string().replace('`', "");
+            if said.contains(", so write ") {
+                errors.field(name, format!("{}.", said.trim_end_matches('.')));
+            } else {
+                errors.field(name, plain);
+            }
             None
         }
     }
@@ -171,22 +179,35 @@ fn parsed<T, E: ToString>(
 /// Every field, and every message: a form with three things wrong is answered once.
 fn check(values: &Values) -> Result<Change, Errors> {
     let mut errors = Errors::default();
-    let rate_limit = parsed(&mut errors, "rate_limit", &values.rate_limit, parse_rate);
+    const SPEED: &str = "Write a speed like 50MB/s.";
+    let rate_limit = parsed(
+        &mut errors,
+        "rate_limit",
+        &values.rate_limit,
+        SPEED,
+        parse_rate,
+    );
     let bandwidth_max = parsed(
         &mut errors,
         "bandwidth_max",
         &values.bandwidth_max,
+        SPEED,
         parse_rate,
     );
     let download_free = parsed(
         &mut errors,
         "download_free",
         &values.download_free,
+        "Write a size like 10GB.",
         parse_size,
     );
-    let permissions = parsed(&mut errors, "permissions", &values.permissions, |text| {
-        text.parse::<FileMode>()
-    });
+    let permissions = parsed(
+        &mut errors,
+        "permissions",
+        &values.permissions,
+        "Write permissions as three digits from 0 to 7, like 775.",
+        |text| text.parse::<FileMode>(),
+    );
     let no_dupes = NoDupes::ALL
         .iter()
         .copied()
@@ -735,12 +756,7 @@ mod tests {
             assert!(errors.of(name).is_some(), "{name}");
         }
         let words = errors.in_words();
-        assert!(
-            words
-                .of("rate_limit")
-                .unwrap()
-                .starts_with("fast is not a rate")
-        );
+        assert_eq!(words.of("rate_limit").unwrap(), "Write a speed like 50MB/s.");
         assert!(!words.of("download_free").unwrap().contains('`'));
         values.rate_limit = String::new();
         values.bandwidth_max = String::new();
