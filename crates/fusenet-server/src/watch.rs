@@ -171,7 +171,8 @@ pub fn is_nzb_name(name: &str) -> bool {
 
 /// The files of `dir` that may be NZBs, with what they look like now: each that `handled` says was
 /// dealt with as it is, and at most `most` others. A link, a directory and any file that is not a
-/// plain one is no candidate.
+/// plain one is no candidate. The cost: every handled file still in the folder is kept in the
+/// listing and looked at on each poll, so a poll's memory and work grow with the files that stay.
 pub fn list(
     dir: &Path,
     most: usize,
