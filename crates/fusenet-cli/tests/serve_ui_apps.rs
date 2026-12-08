@@ -594,6 +594,48 @@ async fn a_connected_app_shows_a_mask_a_key_from_the_environment_is_not_the_form
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_mask_is_no_key_at_an_address_the_key_was_not_stored_for() {
+    let stored = Origin::start().await;
+    let elsewhere = Origin::start().await;
+    elsewhere.set(
+        "/api/v3/system/status",
+        Page::ok(recorded("sonarr", "system-status.json")),
+    );
+    let tables = format!(
+        "[[app]]\nname = \"sonarr\"\nkind = \"sonarr\"\nurl = \"{}\"\napi_key = \"{APP_KEY}\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\nsync = \"off\"\n",
+        stored.url("")
+    );
+    let (stack, visit) = with_config("apps-mask-elsewhere", &tables, &[]).await;
+    let before = config(&stack);
+    let moved = elsewhere.url("");
+    let refused = post(
+        &stack,
+        &visit,
+        "/settings/apps/0/save",
+        &[
+            ("was", "sonarr"),
+            ("url", &moved),
+            ("api_key", MASK),
+            ("fusenet_url", "http://fusenet:7272"),
+            ("category", "tv"),
+        ],
+    )
+    .await;
+    assert!(
+        elsewhere.heads().iter().all(|head| !head.contains(APP_KEY)),
+        "the key stored for one address never reached another: {:?}",
+        elsewhere.heads()
+    );
+    assert_eq!(refused.status, 422, "{}", refused.text());
+    assert_eq!(
+        error_of(&refused.text(), "a0-api_key").as_deref(),
+        Some("Type the API key again for the new address.")
+    );
+    assert_eq!(config(&stack), before, "nothing was written");
+    assert_eq!(stored.connections(), 0);
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_app_that_fusenet_made_nothing_in_is_disconnected_without_asking_it_and_forget_removes_it_too()
  {
     let nobody = nobody();

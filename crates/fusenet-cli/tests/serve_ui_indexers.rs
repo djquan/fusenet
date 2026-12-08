@@ -1858,6 +1858,54 @@ async fn test_connection_in_a_form_tries_what_is_typed_and_leaves_the_row_alone(
 }
 
 #[tokio::test]
+async fn the_mask_is_no_key_at_an_address_the_key_was_not_stored_for() {
+    let (fleet, visit) = two("ui-indexers-mask-elsewhere").await;
+    let elsewhere = fleet.indexer(2).url();
+    let stored_key = fleet.spec(1).key();
+    let leaked = |fleet: &Fleet| {
+        fleet
+            .indexer(2)
+            .requests()
+            .iter()
+            .any(|seen| seen.param("apikey").as_deref() == Some(stored_key.as_str()))
+    };
+
+    act(
+        &fleet,
+        &visit,
+        "/settings/indexers/1/check",
+        &[
+            ("url", elsewhere.as_str()),
+            ("api_path", "/api"),
+            ("api_key", MASK),
+            ("allow_private", "on"),
+        ],
+    )
+    .await;
+    assert!(
+        !leaked(&fleet),
+        "a check at another address is not sent the stored key"
+    );
+
+    let before = config(&fleet);
+    let refused = act(
+        &fleet,
+        &visit,
+        "/settings/indexers/1/save",
+        &edit_form(&elsewhere, MASK),
+    )
+    .await;
+    assert!(!leaked(&fleet), "nor is a save");
+    assert_eq!(refused.status, 422, "{}", refused.text());
+    assert!(
+        unescape(&refused.text()).contains("Type the API key again for the new address."),
+        "{}",
+        refused.text()
+    );
+    assert_eq!(config(&fleet), before, "nothing was written");
+}
+
+#[tokio::test]
 async fn the_forms_that_add_offer_no_default_indexer_and_take_a_priority_and_limits() {
     let (fleet, visit) = two("ui-indexers-add-forms").await;
     let html = page(&fleet, &visit).await;

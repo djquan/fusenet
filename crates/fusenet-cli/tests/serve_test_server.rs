@@ -230,6 +230,38 @@ mod a_configured_server {
     }
 
     #[tokio::test]
+    async fn a_masked_password_is_not_sent_to_an_address_it_was_not_stored_for() {
+        let stored = news(Faults::default(), false).await;
+        let elsewhere = news(Faults::default(), false).await;
+        let config = format!(
+            "{}\n[[server]]\nname = \"elsewhere\"\nhost = \"127.0.0.1\"\nport = {}\ntls = false\nenabled = false\n",
+            tables(&[("news", &stored)]),
+            elsewhere.addr().port()
+        );
+        let serve = Serve::start(
+            "test-server-elsewhere",
+            Opts {
+                config: Some(config_text(&config)),
+                ..Opts::default()
+            },
+        )
+        .await;
+        let masked = format!("username={USER}&password=****&server=news");
+        test(&serve, &at(&elsewhere, &masked)).await;
+        assert_eq!(
+            elsewhere.stats().auth_attempts,
+            0,
+            "the password stored for news never reached another address"
+        );
+        assert_eq!(
+            test(&serve, &at(&stored, &masked)).await,
+            (true, SUCCESS.to_owned()),
+            "at its own address the mask is still the stored password"
+        );
+        assert_eq!(stored.stats().auth_successes, 1);
+    }
+
+    #[tokio::test]
     async fn that_is_disabled_or_written_in_another_case_is_still_the_operators_own() {
         let server = news(Faults::default(), false).await;
         let config = format!(

@@ -1210,6 +1210,58 @@ async fn test_server_logs_in_with_what_the_form_holds_and_with_the_stored_passwo
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn the_mask_is_no_password_at_an_address_the_password_was_not_stored_for() {
+    use fusenet_testserver::{ServerConfig, TestServer};
+
+    let (stack, visit) = signed_in("settings-mask-elsewhere", false, "").await;
+    let elsewhere = TestServer::start(ServerConfig {
+        credentials: Some((USER.into(), NEWS_PASSWORD.into())),
+        ..ServerConfig::new(support::files_source(&[("a.bin", 1000)], 500))
+    })
+    .await
+    .unwrap();
+    let port = elsewhere.addr().port().to_string();
+    let form = [
+        ("was", "news"),
+        ("name", "news"),
+        ("host", "127.0.0.1"),
+        ("port", port.as_str()),
+        ("username", USER),
+        ("password", MASK),
+        ("connections", "4"),
+        ("priority", "0"),
+        ("enabled", "on"),
+    ];
+
+    press(&stack, &visit, "/settings/servers/0/test", &form).await;
+    assert_eq!(
+        elsewhere.stats().auth_attempts,
+        0,
+        "a test at another address does not log in with the stored password"
+    );
+
+    let before = config(&stack);
+    let refused = post(&stack, &visit, "/settings/servers/0/save", &form).await;
+    assert_eq!(refused.status, 422, "{}", refused.text());
+    assert_eq!(
+        error_of(&refused.text(), "s0-password").as_deref(),
+        Some("Type the password again for the new address.")
+    );
+    assert_eq!(config(&stack), before, "nothing was written");
+    assert_eq!(elsewhere.stats().auth_attempts, 0);
+
+    let mut typed = form.to_vec();
+    typed.retain(|(name, _)| *name != "password");
+    typed.push(("password", NEWS_PASSWORD));
+    let moved = post(&stack, &visit, "/settings/servers/0/save", &typed).await;
+    assert_eq!(moved.status, 303, "{}", moved.text());
+    assert_eq!(
+        table(&stack)["server"][0]["port"].as_integer(),
+        Some(i64::from(elsewhere.addr().port()))
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_category_is_added_edited_and_deleted_and_the_default_cannot_be() {
     let (stack, visit) = signed_in("settings-categories", true, "").await;
     // The first start seeded tv, movies and music, so these are the categories 0, 1 and 2.
