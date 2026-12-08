@@ -328,6 +328,11 @@ mod tests {
             "Show.S01E01 from 127.0.0.1:9"
         );
         assert_eq!(
+            grab_title("https://indexer.example/getnzb/abc.nzb&i=42&r="),
+            "abc from indexer.example",
+            "the pairs a classic link carries after its file are not its name"
+        );
+        assert_eq!(
             grab_title("http://127.0.0.1:9/download/Show.S01E01"),
             "Show.S01E01 from 127.0.0.1:9",
             "a dot in a name is not an extension"
