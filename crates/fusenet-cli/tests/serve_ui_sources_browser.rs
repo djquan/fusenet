@@ -420,57 +420,146 @@ async fn what_indexers_send_is_text_in_the_badge_the_copies_and_the_buttons() {
 }
 
 #[tokio::test]
-async fn the_goes_in_cells_follow_the_category_picked_for_a_grab() {
+async fn a_grab_into_menu_on_each_row_grabs_there_and_the_goes_in_cell_says_where_it_went() {
     let Some(browser) = Browser::start(1280, 900, "light").await else {
         return;
     };
-    let (fleet, visit) = fleet("sources-browser-picker").await;
+    let (fleet, visit) = fleet("sources-browser-grab-into").await;
     open_search(&browser, &fleet, &visit).await;
-    let lands = "JSON.stringify(Array.from(document.querySelectorAll('#results [data-f=lands]')).map((e) => e.textContent))";
-    let read =
-        |text: Value| -> Vec<String> { serde_json::from_str(text.as_str().unwrap()).unwrap() };
-    let before = read(browser.eval(lands).await);
-    assert_eq!(before.len(), 8);
-    assert!(before.iter().all(|cell| cell == "tv"), "{before:?}");
-
-    let pick = |value: &str| {
-        format!(
-            "(() => {{ const s = document.getElementById('grab-into'); s.value = {}; s.dispatchEvent(new Event('change', {{ bubbles: true }})); return s.value; }})()",
-            serde_json::to_string(value).unwrap()
-        )
-    };
-    browser.eval(&pick("movies")).await;
-    assert!(
-        read(browser.eval(lands).await)
-            .iter()
-            .all(|cell| cell == "movies"),
-        "every row now says where a grab would go"
-    );
-    browser.eval(&pick("*")).await;
-    assert!(
-        read(browser.eval(lands).await)
-            .iter()
-            .all(|cell| cell == "Default")
-    );
-    browser.eval(&pick("")).await;
+    let row = "document.querySelector('#results tr.release')";
     assert_eq!(
-        read(browser.eval(lands).await),
-        before,
-        "Automatic puts each row's own category back"
+        browser
+            .eval(&format!(
+                "{row}.querySelector('[data-f=lands]').textContent"
+            ))
+            .await,
+        "tv"
     );
-
-    // And the grab goes where the cells said.
-    browser.eval(&pick("movies")).await;
+    assert_eq!(
+        browser
+            .eval(&format!(
+                "{row}.querySelector('.grab-menu .menu-items').checkVisibility()"
+            ))
+            .await,
+        false,
+        "the menu is shut"
+    );
     browser
-        .eval("document.querySelector('#results tr.release [data-grab]').click(); true")
+        .eval(&format!(
+            "{row}.querySelector('.grab-menu > summary').click(); true"
+        ))
         .await;
     browser
         .wait_for(
-            "document.querySelector('#results tr.release [data-f=into]')?.textContent === 'in movies'",
+            &format!("{row}.querySelector('.grab-menu .menu-items').checkVisibility()"),
+            5,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval(&format!(
+                "Array.from({row}.querySelectorAll('.grab-menu [data-grab-into]')).map((b) => b.textContent).join(',')"
+            ))
+            .await,
+        "tv,movies,music,Default"
+    );
+    browser
+        .eval(&format!(
+            "Array.from({row}.querySelectorAll('.grab-menu [data-grab-into]')).find((b) => b.textContent === 'movies').click(); true"
+        ))
+        .await;
+    browser
+        .wait_for(
+            &format!("{row}.querySelector('[data-f=into]')?.textContent === 'in movies'"),
             30,
         )
         .await;
-    browser.assert_clean("the picker").await;
+    assert_eq!(
+        browser
+            .eval(&format!(
+                "{row}.querySelector('[data-f=lands]').textContent"
+            ))
+            .await,
+        "movies",
+        "the cell says where the grab went"
+    );
+    // Another row is untouched, and a click elsewhere shuts a menu.
+    assert_eq!(
+        browser
+            .eval("document.querySelectorAll('#results tr.release')[1].querySelector('[data-f=lands]').textContent")
+            .await,
+        "tv"
+    );
+    browser.assert_clean("the grab-into menu").await;
+}
+
+#[tokio::test]
+async fn season_and_episode_show_only_when_the_category_is_tv_and_the_form_is_one_row() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("sources-browser-tv-fields").await;
+    let url = base(&fleet);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/search")).await;
+    let shown = |id: &str| format!("document.getElementById('{id}').checkVisibility()");
+    let pick = |value: &str| {
+        format!(
+            "(() => {{ const s = document.getElementById('search-cat'); s.value = {}; s.dispatchEvent(new Event('change', {{ bubbles: true }})); return s.value; }})()",
+            serde_json::to_string(value).unwrap()
+        )
+    };
+    for (value, tv) in [
+        ("", false),
+        ("5000", true),
+        ("5040", true),
+        ("2000", false),
+        ("5000", true),
+    ] {
+        browser.eval(&pick(value)).await;
+        for id in ["search-season", "search-ep"] {
+            assert_eq!(
+                browser.eval(&shown(id)).await,
+                tv,
+                "{id} with the category {value:?}"
+            );
+        }
+    }
+    browser.eval(&pick("")).await;
+    let tops = browser
+        .eval(
+            "JSON.stringify(['search-q', 'search-cat', 'search-indexer'].map((id) => Math.round(document.getElementById(id).getBoundingClientRect().top)).concat([Math.round(document.querySelector('#search-form button[type=submit]').getBoundingClientRect().top)]))",
+        )
+        .await;
+    let tops: Vec<i64> = serde_json::from_str(tops.as_str().unwrap()).unwrap();
+    let spread = tops.iter().max().unwrap() - tops.iter().min().unwrap();
+    assert!(
+        spread < 20,
+        "the box, the category, the indexer and the button share a row: {tops:?}"
+    );
+
+    // A hidden Season does not ride along with a search for another category.
+    browser.eval(&pick("5000")).await;
+    browser
+        .eval("document.getElementById('search-season').value = '3'; true")
+        .await;
+    browser.eval(&pick("2000")).await;
+    browser
+        .eval("document.getElementById('search-q').value = 'Dune'; document.querySelector('#search-form button[type=submit]').click(); true")
+        .await;
+    browser
+        .wait_for("location.search.includes('cat=2000')", 30)
+        .await;
+    assert!(
+        !browser
+            .eval("location.search")
+            .await
+            .as_str()
+            .unwrap()
+            .contains("season="),
+        "the hidden field is not sent"
+    );
+    browser.assert_clean("the TV fields").await;
 }
 
 /// Whether each of the named elements is on one line, and cut with its whole text on its cell
@@ -541,14 +630,14 @@ async fn on_a_phone_the_filters_are_behind_a_disclosure_that_says_what_is_set() 
         browser
             .eval("document.querySelector('details.search-filters > summary').textContent.trim()")
             .await,
-        "Filters: TV · S1E3 · tv"
+        "Filters: TV · S1E3"
     );
     assert_eq!(
         browser
-            .eval("document.getElementById('search-type').checkVisibility()")
+            .eval("document.getElementById('search-cat').checkVisibility()")
             .await,
         false,
-        "Type is behind the disclosure"
+        "the category is behind the disclosure"
     );
     assert_eq!(
         browser
@@ -562,7 +651,7 @@ async fn on_a_phone_the_filters_are_behind_a_disclosure_that_says_what_is_set() 
         .await;
     assert_eq!(
         browser
-            .eval("document.getElementById('search-type').checkVisibility()")
+            .eval("document.getElementById('search-cat').checkVisibility()")
             .await,
         true
     );
@@ -577,7 +666,7 @@ async fn on_a_phone_the_filters_are_behind_a_disclosure_that_says_what_is_set() 
         .await;
     assert_eq!(
         browser
-            .eval("document.getElementById('search-type').checkVisibility()")
+            .eval("document.getElementById('search-cat').checkVisibility()")
             .await,
         true
     );
