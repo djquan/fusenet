@@ -151,8 +151,8 @@ fn write_breaking_after(out: &mut fmt::Formatter<'_>, text: &str, breaks: &[char
 }
 
 /// The name of a job that has no NZB yet, from the link it is fetched by (its keys blanked): the
-/// file the link names, whole but for `.nzb` or `.nzb.gz`, or the id it asks for, and where from,
-/// in place of the link's text.
+/// file the link names, whole but for `.nzb` or `.nzb.gz` and the `&` pairs a classic link puts
+/// after it, or the id it asks for, and where from, in place of the link's text.
 pub fn grab_title(link: &str) -> String {
     let Some((_, rest)) = link.split_once("://") else {
         return link.to_owned();
@@ -160,7 +160,7 @@ pub fn grab_title(link: &str) -> String {
     let (location, tail) = rest
         .split_once(['/', '?'])
         .map_or((rest, ""), |(host, tail)| (host, tail));
-    let path = tail.split(['?', '#']).next().unwrap_or_default();
+    let path = tail.split(['?', '#', '&']).next().unwrap_or_default();
     let query = tail.split_once('?').map_or("", |(_, query)| query);
     let file = path
         .rsplit('/')
