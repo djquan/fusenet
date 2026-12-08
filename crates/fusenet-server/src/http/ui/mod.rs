@@ -200,6 +200,11 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
             let chrome = Chrome::app(&ctx, &entry, Some(Nav::System));
             system::page(&Visit::of(&ctx), &chrome).await
         }
+        Page::SystemLog => {
+            let chrome = Chrome::app(&ctx, &entry, Some(Nav::System));
+            system::log::page(&Visit::of(&ctx), &chrome).await
+        }
+        Page::SystemLogDownload => system::log::download(&Visit::of(&ctx)).await,
         Page::SystemOrphans => {
             let chrome = Chrome::app(&ctx, &entry, Some(Nav::System));
             system::orphans::page(&Visit::of(&ctx), &chrome).await

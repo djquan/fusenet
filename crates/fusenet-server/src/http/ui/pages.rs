@@ -27,6 +27,10 @@ pub enum Page {
     Settings(Which),
     /// The System page.
     System,
+    /// System, Log: the end of the log file.
+    SystemLog,
+    /// The log as a file to save.
+    SystemLogDownload,
     /// System, Orphans: the work folders no job owns.
     SystemOrphans,
     /// A page that another lane builds: its section, its name and what it is for.
@@ -85,6 +89,8 @@ fn sub_page(nav: Nav, table: &[(&'static str, &'static str)], name: &str) -> Pag
     if nav == Nav::System {
         match name {
             "status" => return Page::System,
+            "log" => return Page::SystemLog,
+            "log/download" => return Page::SystemLogDownload,
             "orphans" => return Page::SystemOrphans,
             _ => {}
         }

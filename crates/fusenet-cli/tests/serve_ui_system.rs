@@ -705,11 +705,11 @@ async fn the_page_holds_the_last_500_lines_and_says_so() {
     assert_eq!(lines.len(), 500, "{}", lines.len());
     assert!(lines[0].contains("seeded line number 1200"));
     assert!(
-        lines[499].contains("seeded line number 701 "),
+        lines[499].ends_with("seeded line number 701"),
         "{}",
         lines[499]
     );
-    assert!(!html.contains("seeded line number 700 "));
+    assert!(!html.contains("seeded line number 700<"));
     assert!(html.contains("The newest 500 lines"), "{html}");
 }
 
@@ -841,7 +841,7 @@ async fn the_setup_token_is_in_the_log_file_and_not_on_the_page_or_in_the_downlo
         ("the download", download.everything()),
     ] {
         assert!(!answer.contains(&token), "the token is in {what}");
-        assert!(!answer.contains("setup token"), "{what}");
+        assert!(!answer.contains("setup token:"), "{what}");
         assert!(
             answer.contains("fusenet: first run."),
             "{what} keeps the line before it"

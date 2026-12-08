@@ -10,6 +10,7 @@ use super::api::Call;
 use super::sab::browse::Browse;
 use super::sab::showlog::{self, Parts};
 use super::sab::{SabAnswer, Stop, act};
+use crate::app::AppState;
 
 /// `shutdown`, `restart` and `restart_repair`: asks for the stop and answers. The stop begins
 /// with the loop that accepts connections, which lets this request's answer finish on the wire
@@ -30,11 +31,22 @@ pub(super) fn stop(call: &Call<'_>, stop: Stop) -> SabAnswer {
 /// (`sab::showlog`). The reads and the passes over the text are bounded, 4 MiB of the log and
 /// 1 MiB of the settings, and run off the runtime's threads. `secrets.toml` is never read.
 pub(super) async fn show_log(call: &Call<'_>) -> SabAnswer {
-    let startup = call.app.startup();
+    match showlog_text(call.app).await {
+        Ok(text) => showlog::answer(text),
+        Err(error) => {
+            tracing::warn!(%error, "showlog did not finish");
+            SabAnswer::internal_error()
+        }
+    }
+}
+
+/// The text of `showlog`, which the System page's **Download log** sends too.
+pub(super) async fn showlog_text(app: &AppState) -> Result<String, tokio::task::JoinError> {
+    let startup = app.startup();
     let logs = startup.logs.clone();
     let config = startup.config_path.clone();
-    let redactor = call.app.live().redactor().clone();
-    let made = tokio::task::spawn_blocking(move || {
+    let redactor = app.live().redactor().clone();
+    tokio::task::spawn_blocking(move || {
         let log = logs.tail(showlog::LOG_TAIL).unwrap_or_else(|error| {
             tracing::warn!(%error, "the log could not be read for showlog");
             None
@@ -52,14 +64,7 @@ pub(super) async fn show_log(call: &Call<'_>) -> SabAnswer {
             &redactor,
         )
     })
-    .await;
-    match made {
-        Ok(text) => showlog::answer(text),
-        Err(error) => {
-            tracing::warn!(%error, "showlog did not finish");
-            SabAnswer::internal_error()
-        }
-    }
+    .await
 }
 
 /// `config` `purge_log_files`: every `fusenet.log.<n>` is removed and the log is emptied.

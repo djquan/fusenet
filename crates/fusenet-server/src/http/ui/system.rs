@@ -9,6 +9,7 @@
 //! The page answers when the system is unwell: a disk or a database that cannot be read shows as
 //! empty, as it does in `fullstatus`. Nothing here prints a secret.
 
+pub mod log;
 pub mod orphans;
 
 use askama::Template;
