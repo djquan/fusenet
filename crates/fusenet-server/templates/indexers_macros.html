@@ -40,11 +40,11 @@
 <div class="field"><label for="key-{{ r.id }}">API key</label>
 {%- if r.key_note.is_empty() -%}
 <input id="key-{{ r.id }}" type="password" name="api_key" value="{{ r.key_value }}" autocomplete="off"{% if r.is_bad("api_key") %} aria-invalid="true" aria-describedby="why-api_key-{{ r.id }}"{% endif %}>
-{% if r.is_bad("api_key") %}<span class="field-error" id="why-api_key-{{ r.id }}">{{ r.why("api_key") }}</span>{% endif %}
 {%- else -%}
 <input id="key-{{ r.id }}" type="password" name="api_key" value="{{ r.key_value }}" disabled>
 <span class="hint">{{ r.key_note }}</span>
-{%- endif -%}
+{%- endif %}
+{% if r.is_bad("api_key") %}<span class="field-error" id="why-api_key-{{ r.id }}">{{ r.why("api_key") }}</span>{% endif -%}
 </div>
 <div class="field field--short"><label for="priority-{{ r.id }}">Priority</label><input id="priority-{{ r.id }}" type="text" inputmode="numeric" name="priority" value="{{ r.priority }}"{% if r.is_bad("priority") %} aria-invalid="true" aria-describedby="why-priority-{{ r.id }}"{% endif %}>{% if r.is_bad("priority") %}<span class="field-error" id="why-priority-{{ r.id }}">{{ r.why("priority") }}</span>{% endif %}</div>
 <div class="field field--short"><label for="searches-{{ r.id }}">Search limit</label><input id="searches-{{ r.id }}" type="text" inputmode="numeric" name="query_limit" value="{{ r.query_limit }}" placeholder="None"{% if r.is_bad("query_limit") %} aria-invalid="true" aria-describedby="why-query_limit-{{ r.id }}"{% endif %}>{% if r.is_bad("query_limit") %}<span class="field-error" id="why-query_limit-{{ r.id }}">{{ r.why("query_limit") }}</span>{% endif %}</div>

@@ -154,6 +154,7 @@ mod tests {
                 category: None,
                 upstream_url: "http://x.example/get".to_owned(),
                 info_url: None,
+                indexer_url: "http://x.example".to_owned(),
             };
             let id = self
                 .store

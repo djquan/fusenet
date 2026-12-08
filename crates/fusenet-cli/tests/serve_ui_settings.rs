@@ -1092,6 +1092,59 @@ async fn a_news_servers_password_is_never_printed_and_one_from_the_environment_c
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_server_whose_password_is_in_the_environment_is_moved_in_the_config_file_and_the_page_says_so()
+ {
+    let stack = Stack::start(
+        "settings-env-move",
+        support::stack::Make {
+            files: vec![("a.bin", 300_000)],
+            part_size: 100_000,
+            env: vec![(
+                "FILL_PASSWORD".to_owned(),
+                "from-the-environment".to_owned(),
+            )],
+            ..support::stack::Make::default()
+        },
+    )
+    .await;
+    support::ui::set_password(&stack);
+    let mut text = config(&stack);
+    text.push_str(
+        "\n[[server]]\nname = \"fill\"\nhost = \"fill.example\"\nusername = \"u\"\npassword_env = \"FILL_PASSWORD\"\n",
+    );
+    std::fs::write(&stack.serve.config, &text).unwrap();
+    stack.serve.reload().await;
+    let visit = Visit::another(&stack, "/settings/servers").await;
+    let before = config(&stack);
+    let moved = post(
+        &stack,
+        &visit,
+        "/settings/servers/1/save",
+        &[
+            ("was", "fill"),
+            ("name", "fill"),
+            ("host", "fill.example.net"),
+            ("username", "u"),
+            ("connections", "10"),
+            ("priority", "0"),
+            ("enabled", "on"),
+            ("tls", "on"),
+        ],
+    )
+    .await;
+    assert_eq!(moved.status, 422, "{}", moved.text());
+    assert_eq!(
+        error_of(&moved.text(), "s1-password").as_deref(),
+        Some(
+            "This password comes from the environment variable FILL_PASSWORD, so the address is changed in the config file."
+        ),
+        "{}",
+        moved.text()
+    );
+    assert_eq!(config(&stack), before, "nothing was written");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn test_server_logs_in_with_what_the_form_holds_and_with_the_stored_password_for_the_mask() {
     let (stack, visit) = signed_in("settings-test-server", false, "").await;
     let port = stack.news.addr().port().to_string();
@@ -1207,6 +1260,65 @@ async fn test_server_logs_in_with_what_the_form_holds_and_with_the_stored_passwo
         "127.0.0.1"
     );
     assert!(!html.contains(NEWS_PASSWORD));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_mask_is_no_password_at_an_address_the_password_was_not_stored_for() {
+    use fusenet_testserver::{ServerConfig, TestServer};
+
+    let (stack, visit) = signed_in("settings-mask-elsewhere", false, "").await;
+    let elsewhere = TestServer::start(ServerConfig {
+        credentials: Some((USER.into(), NEWS_PASSWORD.into())),
+        ..ServerConfig::new(support::files_source(&[("a.bin", 1000)], 500))
+    })
+    .await
+    .unwrap();
+    let port = elsewhere.addr().port().to_string();
+    let form = [
+        ("was", "news"),
+        ("name", "news"),
+        ("host", "127.0.0.1"),
+        ("port", port.as_str()),
+        ("username", USER),
+        ("password", MASK),
+        ("connections", "4"),
+        ("priority", "0"),
+        ("enabled", "on"),
+    ];
+
+    let tested = press(&stack, &visit, "/settings/servers/0/test", &form).await;
+    assert!(
+        tested
+            .text()
+            .contains("Type the password again for the new address."),
+        "{}",
+        tested.text()
+    );
+    assert_eq!(
+        elsewhere.stats().connections_opened,
+        0,
+        "a test at another address neither logs in with the stored password nor connects without it"
+    );
+
+    let before = config(&stack);
+    let refused = post(&stack, &visit, "/settings/servers/0/save", &form).await;
+    assert_eq!(refused.status, 422, "{}", refused.text());
+    assert_eq!(
+        error_of(&refused.text(), "s0-password").as_deref(),
+        Some("Type the password again for the new address.")
+    );
+    assert_eq!(config(&stack), before, "nothing was written");
+    assert_eq!(elsewhere.stats().auth_attempts, 0);
+
+    let mut typed = form.to_vec();
+    typed.retain(|(name, _)| *name != "password");
+    typed.push(("password", NEWS_PASSWORD));
+    let moved = post(&stack, &visit, "/settings/servers/0/save", &typed).await;
+    assert_eq!(moved.status, 303, "{}", moved.text());
+    assert_eq!(
+        table(&stack)["server"][0]["port"].as_integer(),
+        Some(i64::from(elsewhere.addr().port()))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]

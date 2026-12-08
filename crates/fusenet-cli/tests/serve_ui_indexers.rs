@@ -9,7 +9,7 @@ use crate::support;
 
 use fusenet_testserver::{ErrorReply, IndexerConfig, IndexerFaults, IndexerServer, dated_episodes};
 use support::fleet::{Fleet, Spec};
-use support::indexers::NEWEST;
+use support::indexers::{NEWEST, World};
 use support::markup::{IndexerRow, indexers, notes, results, unescape};
 use support::serve::{Req, Resp};
 use support::stack::{Make, Stack};
@@ -988,6 +988,61 @@ async fn a_key_that_lives_in_the_environment_is_shown_as_such_and_an_edit_of_it_
 }
 
 #[tokio::test]
+async fn an_indexer_whose_key_is_in_the_environment_is_moved_in_the_config_file_and_the_page_says_so()
+ {
+    let key = "envkey-0123456789abcdef0123456789abcdef";
+    let server = IndexerServer::start(IndexerConfig::new(key, Vec::new()))
+        .await
+        .unwrap();
+    let elsewhere = IndexerServer::start(IndexerConfig::new(key, Vec::new()))
+        .await
+        .unwrap();
+    let stack = Stack::start(
+        "ui-indexers-env-move",
+        Make {
+            files: vec![("a.bin", 3000)],
+            part_size: 1000,
+            downloads: format!(
+                "\n[[indexer]]\nid = 1\nname = \"Env\"\nurl = \"{}\"\napi_key_env = \"IDX_KEY\"\nallow_private = true\n",
+                server.url()
+            ),
+            env: vec![("IDX_KEY".to_owned(), key.to_owned())],
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    let visit = Visit::of(&stack).await;
+    let before = std::fs::read_to_string(&stack.serve.config).unwrap();
+    let moved = elsewhere.url();
+    let response = stack
+        .serve
+        .send(
+            &visit
+                .htmx(&stack, "/settings/indexers/1/save")
+                .form(&edit_form(&moved, MASK)),
+        )
+        .await;
+    assert_eq!(response.status, 422, "{}", response.text());
+    assert!(
+        unescape(&response.text()).contains(
+            "This API key comes from the environment variable IDX_KEY, so the address is changed in the config file."
+        ),
+        "{}",
+        response.text()
+    );
+    assert_eq!(
+        std::fs::read_to_string(&stack.serve.config).unwrap(),
+        before,
+        "nothing was written"
+    );
+    assert!(
+        elsewhere.requests().is_empty(),
+        "the other address heard nothing"
+    );
+}
+
+#[tokio::test]
 async fn an_indexer_that_is_off_is_not_asked_and_one_that_is_on_again_is() {
     let (fleet, visit) = two("ui-indexers-enable").await;
     let response = act(&fleet, &visit, "/settings/indexers/2/disable", &[]).await;
@@ -1855,6 +1910,90 @@ async fn test_connection_in_a_form_tries_what_is_typed_and_leaves_the_row_alone(
         "{}",
         response.text()
     );
+}
+
+#[tokio::test]
+async fn the_mask_is_no_key_at_an_address_the_key_was_not_stored_for() {
+    let (fleet, visit) = two("ui-indexers-mask-elsewhere").await;
+    let elsewhere = fleet.indexer(2).url();
+    let stored_key = fleet.spec(1).key();
+    let leaked = |fleet: &Fleet| {
+        fleet
+            .indexer(2)
+            .requests()
+            .iter()
+            .any(|seen| seen.param("apikey").as_deref() == Some(stored_key.as_str()))
+    };
+
+    let checked = act(
+        &fleet,
+        &visit,
+        "/settings/indexers/1/check",
+        &[
+            ("url", elsewhere.as_str()),
+            ("api_path", "/api"),
+            ("api_key", MASK),
+            ("allow_private", "on"),
+        ],
+    )
+    .await;
+    assert!(
+        !leaked(&fleet),
+        "a check at another address is not sent the stored key"
+    );
+    assert!(
+        unescape(&checked.text()).contains("Type the API key again for the new address."),
+        "{}",
+        checked.text()
+    );
+
+    let before = config(&fleet);
+    let refused = act(
+        &fleet,
+        &visit,
+        "/settings/indexers/1/save",
+        &edit_form(&elsewhere, MASK),
+    )
+    .await;
+    assert!(!leaked(&fleet), "nor is a save");
+    assert_eq!(refused.status, 422, "{}", refused.text());
+    assert!(
+        unescape(&refused.text()).contains("Type the API key again for the new address."),
+        "{}",
+        refused.text()
+    );
+    assert_eq!(config(&fleet), before, "nothing was written");
+}
+
+#[tokio::test]
+async fn a_link_listed_before_an_indexer_moved_never_takes_the_new_key_to_the_old_address() {
+    let (fleet, visit) = two("ui-indexers-moved-link").await;
+    let listed = fleet.get("/1/api?t=search&q=Alpha").await;
+    assert_eq!(listed.status, 200, "{}", listed.text());
+    let feed = fusenet_newznab::read_feed(&listed.body).unwrap();
+    let link = World::local(&feed.items[0].download_url);
+
+    let new_key = "the-new-indexer-s-key-0123";
+    let moved = fleet.indexer(2).url();
+    let saved = act(
+        &fleet,
+        &visit,
+        "/settings/indexers/1/save",
+        &edit_form(&moved, new_key),
+    )
+    .await;
+    assert_eq!(saved.status, 200, "{}", saved.text());
+
+    let grabbed = fleet.stack.serve.get(&link).await;
+    assert!(
+        fleet
+            .indexer(1)
+            .requests()
+            .iter()
+            .all(|seen| seen.param("apikey").as_deref() != Some(new_key)),
+        "the new key never reached the old address"
+    );
+    assert_eq!(grabbed.status, 410, "{}", grabbed.text());
 }
 
 #[tokio::test]

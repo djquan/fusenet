@@ -9,7 +9,12 @@ use std::process::{Child, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use common::{TempDir, rerun_as_child};
-use fusenet_server::store::{DataDirLock, LOCK_FILE, LockError, record_listen, recorded_listen};
+use fusenet_config::{ConfigFile, Env};
+use fusenet_server::admin::reload_running;
+use fusenet_server::store::{
+    DataDirLock, Holder, LOCK_FILE, LockError, RUNNING_FILE, lock_holder, record_listen,
+    recorded_listen,
+};
 
 const CHILD_DIR: &str = "FUSENET_TEST_LOCK_DIR";
 
@@ -238,4 +243,96 @@ fn an_address_is_found_only_when_its_holder_is_alive_and_the_file_is_whole() {
     }
     std::fs::remove_file(&file).unwrap();
     assert_eq!(recorded_listen(dir.path()), None, "no lock file at all");
+}
+
+#[test]
+fn a_server_runs_only_while_it_holds_the_lock_whatever_the_file_says() {
+    let _turn = one_at_a_time();
+    let dir = TempDir::new("lock-holder");
+    assert_eq!(lock_holder(dir.path()).unwrap(), Holder::Nobody, "no file");
+    let address = "127.0.0.1:9123".parse().unwrap();
+
+    let lock = DataDirLock::acquire(dir.path()).unwrap();
+    assert_eq!(lock_holder(dir.path()).unwrap(), Holder::Starting);
+    record_listen(dir.path(), address).unwrap();
+    assert_eq!(lock_holder(dir.path()).unwrap(), Holder::Listening(address));
+    drop(lock);
+    assert_eq!(
+        lock_holder(dir.path()).unwrap(),
+        Holder::Nobody,
+        "a file that still names a live pid and an address is no server"
+    );
+    assert!(
+        DataDirLock::acquire(dir.path()).is_ok(),
+        "and looking leaves the lock free"
+    );
+}
+
+#[test]
+fn fusenet_auth_tells_of_a_holder_that_recorded_no_address_that_nothing_was_sent_to_it() {
+    let _turn = one_at_a_time();
+    let dir = TempDir::new("lock-no-address");
+    let env = Env::fixed(Some(dir.path().to_owned()), None, None);
+    let mut file = ConfigFile::create(
+        dir.path().join("config.toml"),
+        env,
+        "[web]\nlisten = \"127.0.0.1:7272\"\n",
+    )
+    .unwrap();
+    file.ensure_keys().unwrap();
+    let _lock = DataDirLock::acquire(dir.path()).unwrap();
+    assert_eq!(
+        reload_running(&file, "a key").unwrap_err(),
+        "it holds the data directory but has not recorded where it listens, so nothing was sent to it"
+    );
+}
+
+/// Takes the lock `lock_holder` takes while it looks for a server, and holds it.
+fn look_and_hold(dir: &std::path::Path) -> std::fs::File {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dir.join(RUNNING_FILE))
+        .unwrap();
+    fs4::FileExt::try_lock(&file).unwrap();
+    file
+}
+
+/// Whether a thread of this process is waiting for a lock, as the kernel lists it.
+fn waits_for_a_lock() -> bool {
+    let me = std::process::id().to_string();
+    std::fs::read_to_string("/proc/locks")
+        .unwrap()
+        .lines()
+        .map(|line| line.split_whitespace().collect::<Vec<_>>())
+        .any(|fields| fields.get(1) == Some(&"->") && fields.get(5) == Some(&me.as_str()))
+}
+
+#[test]
+fn a_server_that_starts_while_fusenet_auth_looks_still_gets_the_data_directory() {
+    const PATIENCE: std::time::Duration = std::time::Duration::from_secs(90);
+    let _turn = one_at_a_time();
+    let dir = TempDir::new("lock-look");
+    drop(DataDirLock::acquire(dir.path()).unwrap());
+
+    let looking = look_and_hold(dir.path());
+    let server = std::thread::spawn({
+        let dir = dir.path().to_owned();
+        move || DataDirLock::acquire(&dir)
+    });
+    let started = std::time::Instant::now();
+    while !server.is_finished() && !waits_for_a_lock() {
+        assert!(
+            started.elapsed() < PATIENCE,
+            "the server neither started nor waited"
+        );
+        std::thread::yield_now();
+    }
+    drop(looking);
+    let lock = server.join().unwrap();
+    assert!(
+        lock.is_ok(),
+        "the server was refused the data directory: {}",
+        lock.unwrap_err()
+    );
 }

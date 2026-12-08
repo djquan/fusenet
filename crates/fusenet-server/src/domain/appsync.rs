@@ -13,7 +13,10 @@
 //!
 //! Which entries are fusenet's is settled in this order, so a sync touches nothing it did not make:
 //!
-//! 1. A row of `app_remote` names the entry, and the app still lists it.
+//! 1. A row of `app_remote` names the entry, the app still lists it, and it still looks like what
+//!    fusenet wrote: a SABnzbd client, or a Newznab indexer, at fusenet's address or with fusenet's
+//!    name. A number the app gave again to an entry of the user's (its database was made again, or
+//!    restored, or `url` names another instance) is not fusenet's, and the row is forgotten.
 //! 2. Otherwise an entry that is unmistakably fusenet's own address: an indexer whose `baseUrl` is
 //!    the one fusenet would give it, or a SABnzbd client at the host, port and base of
 //!    `fusenet_url`. It is adopted: a database that was lost does not leave a second copy.
@@ -474,17 +477,29 @@ fn settle(
     }
 }
 
-/// The download client: what to do about it.
+/// Whether a client the app lists looks like the one fusenet makes: a SABnzbd client at `fusenet`,
+/// the address `fusenet_url` gives, or with fusenet's name.
+fn looks_like_ours(entry: &RemoteClient, fusenet: &Address) -> bool {
+    entry.implementation == "Sabnzbd"
+        && (entry.at.as_ref() == Some(fusenet) || entry.name == CLIENT_NAME)
+}
+
+/// The download client: what to do about it. `fusenet` is the address `fusenet_url` gives.
 ///
-/// The row's entry is the one if the app still lists it. Else a SABnzbd client at the address
-/// `fusenet_url` gives is, and is adopted. With nothing wanted (an app being disconnected) only
-/// the row's entry is the one.
+/// The row's entry is the one if the app still lists it and it looks like fusenet's. Else a
+/// SABnzbd client at `fusenet` is, and is adopted. With nothing wanted (an app being
+/// disconnected) only the row's entry is the one.
 pub fn plan_client(
+    fusenet: &Address,
     wanted: Option<&(ClientSpec, KeyDigest)>,
     owned: Option<Owned>,
     remote: &[RemoteClient],
 ) -> Change {
-    let by_row = owned.and_then(|row| remote.iter().find(|entry| entry.id == row.remote_id));
+    let by_row = owned.and_then(|row| {
+        remote
+            .iter()
+            .find(|entry| entry.id == row.remote_id && looks_like_ours(entry, fusenet))
+    });
     let entry = by_row.map(|entry| (entry, false)).or_else(|| {
         let spec = &wanted?.0;
         remote
@@ -539,19 +554,34 @@ fn client_differs(spec: &ClientSpec, entry: &RemoteClient) -> Vec<Field> {
 }
 
 /// What to do about each of fusenet's indexers, by number: those wanted or owned, in order of
-/// number. `client` is the number of fusenet's client in the app, which each indexer's grabs go to,
-/// or none when that is not known (the client could not be made): the grabs of an entry are then
-/// left as they are.
+/// number. A row's entry is the one while it looks like fusenet's: a Newznab indexer at the
+/// address `fusenet_url` gives that number, or with fusenet's suffix on its name. `client` is the
+/// number of fusenet's client in the app, which each indexer's grabs go to, or none when that is
+/// not known (the client could not be made): the grabs of an entry are then left as they are.
 pub fn plan_indexers(
+    fusenet_url: &str,
     wanted: &BTreeMap<u16, Wanted>,
     owned: &BTreeMap<u16, Owned>,
     remote: &[RemoteIndexer],
     client: Option<i64>,
 ) -> BTreeMap<u16, Change> {
+    let looks_like_ours = |entry: &RemoteIndexer, local: u16| {
+        entry.implementation == "Newznab"
+            && (entry
+                .address
+                .as_deref()
+                .map(|address| address.trim_end_matches('/'))
+                == Some(indexer_address(fusenet_url, local).trim_end_matches('/'))
+                || entry.name.ends_with(INDEXER_SUFFIX))
+    };
     let mut taken: BTreeSet<i64> = BTreeSet::new();
     let mut found: BTreeMap<u16, Found> = BTreeMap::new();
     for (&local, row) in owned {
-        if remote.iter().any(|entry| entry.id == row.remote_id) && taken.insert(row.remote_id) {
+        if remote
+            .iter()
+            .any(|entry| entry.id == row.remote_id && looks_like_ours(entry, local))
+            && taken.insert(row.remote_id)
+        {
             found.insert(
                 local,
                 Found {
@@ -654,6 +684,8 @@ mod tests {
         KeyDigest::of(text)
     }
 
+    const FUSENET_URL: &str = "http://fusenet:7272";
+
     fn at() -> Address {
         Address {
             host: "fusenet".into(),
@@ -725,13 +757,13 @@ mod tests {
     #[test]
     fn a_missing_client_is_created_and_one_that_is_right_is_kept() {
         let wanted = client_spec();
-        assert_eq!(plan_client(Some(&wanted), None, &[]), Change::Create);
+        assert_eq!(plan_client(&at(), Some(&wanted), None, &[]), Change::Create);
         let owned = Owned {
             remote_id: 4,
             key: Some(key("full")),
         };
         assert_eq!(
-            plan_client(Some(&wanted), Some(owned), &[remote_client(4)]),
+            plan_client(&at(), Some(&wanted), Some(owned), &[remote_client(4)]),
             Change::Keep {
                 remote_id: 4,
                 adopted: false
@@ -755,7 +787,7 @@ mod tests {
             key: Some(key("full")),
         };
         assert_eq!(
-            plan_client(Some(&wanted), Some(owned), &[other]),
+            plan_client(&at(), Some(&wanted), Some(owned), &[other]),
             Change::Update {
                 remote_id: 4,
                 fields: vec![
@@ -778,7 +810,7 @@ mod tests {
             key: Some(key("the full key before")),
         };
         assert_eq!(
-            plan_client(Some(&wanted), Some(owned), &[remote_client(4)]),
+            plan_client(&at(), Some(&wanted), Some(owned), &[remote_client(4)]),
             Change::Update {
                 remote_id: 4,
                 fields: vec![Field::Key],
@@ -803,10 +835,13 @@ mod tests {
             base: String::new(),
         });
         assert_eq!(
-            plan_client(Some(&wanted), Some(owned), &[users.clone()]),
+            plan_client(&at(), Some(&wanted), Some(owned), &[users.clone()]),
             Change::Create
         );
-        assert_eq!(plan_client(Some(&wanted), None, &[users]), Change::Create);
+        assert_eq!(
+            plan_client(&at(), Some(&wanted), None, &[users]),
+            Change::Create
+        );
     }
 
     #[test]
@@ -815,7 +850,7 @@ mod tests {
         let mut found = remote_client(7);
         found.name = "fusenet by hand".into();
         assert_eq!(
-            plan_client(Some(&wanted), None, &[found]),
+            plan_client(&at(), Some(&wanted), None, &[found]),
             Change::Update {
                 remote_id: 7,
                 fields: vec![Field::Name, Field::Key],
@@ -836,17 +871,126 @@ mod tests {
             users
         };
         assert_eq!(
-            plan_client(None, Some(owned), &[remote_client(4), users.clone()]),
+            plan_client(&at(), None, Some(owned), &[remote_client(4), users.clone()]),
             Change::Delete {
                 remote_id: 4,
                 why: Absent::Off
             }
         );
         assert_eq!(
-            plan_client(None, None, &[users]),
+            plan_client(&at(), None, None, &[users]),
             Change::Absent(Absent::Off)
         );
-        assert_eq!(plan_client(None, Some(owned), &[]), Change::Forget);
+        assert_eq!(plan_client(&at(), None, Some(owned), &[]), Change::Forget);
+    }
+
+    #[test]
+    fn a_row_whose_number_the_app_gave_to_an_entry_of_the_user_s_owns_nothing() {
+        let wanted = client_spec();
+        let owned = Owned {
+            remote_id: 1,
+            key: Some(key("full")),
+        };
+        let qbittorrent = RemoteClient {
+            id: 1,
+            name: "qBittorrent".into(),
+            implementation: "QBittorrent".into(),
+            at: Some(Address {
+                host: "10.0.0.9".into(),
+                port: 8080,
+                tls: false,
+                base: String::new(),
+            }),
+            category: Some("tv-sonarr".into()),
+        };
+        assert_eq!(
+            plan_client(
+                &at(),
+                Some(&wanted),
+                Some(owned),
+                std::slice::from_ref(&qbittorrent)
+            ),
+            Change::Create
+        );
+        assert_eq!(
+            plan_client(&at(), None, Some(owned), &[qbittorrent]),
+            Change::Forget
+        );
+
+        let nzbgeek = RemoteIndexer {
+            id: 2,
+            name: "NZBgeek".into(),
+            implementation: "Newznab".into(),
+            address: Some("https://api.nzbgeek.info".into()),
+            api_path: Some("/api".into()),
+            categories: vec![5030],
+            anime: vec![],
+            download_client: 0,
+        };
+        let owned = BTreeMap::from([(3, row(2))]);
+        for wanted in [
+            wanted_of(&[(3, Wanted::Absent(Absent::Off))]),
+            BTreeMap::new(),
+        ] {
+            assert_eq!(
+                plan_indexers(
+                    FUSENET_URL,
+                    &wanted,
+                    &owned,
+                    std::slice::from_ref(&nzbgeek),
+                    None
+                ),
+                BTreeMap::from([(3, Change::Forget)])
+            );
+        }
+        assert_eq!(
+            plan_indexers(
+                FUSENET_URL,
+                &wanted_of(&[(3, entry(3))]),
+                &owned,
+                &[nzbgeek],
+                None
+            ),
+            BTreeMap::from([(3, Change::Create)])
+        );
+    }
+
+    #[test]
+    fn fusenet_s_entries_are_still_its_own_after_fusenet_url_changes() {
+        let moved = Address {
+            host: "fusenet.lan".into(),
+            ..at()
+        };
+        let mut wanted = client_spec();
+        wanted.0.at = moved.clone();
+        let owned = Owned {
+            remote_id: 4,
+            key: Some(key("full")),
+        };
+        assert_eq!(
+            plan_client(&moved, Some(&wanted), Some(owned), &[remote_client(4)]),
+            Change::Update {
+                remote_id: 4,
+                fields: vec![Field::Host],
+                adopted: false
+            }
+        );
+        assert_eq!(
+            plan_indexers(
+                "http://fusenet.lan:7272",
+                &BTreeMap::new(),
+                &BTreeMap::from([(3, row(31))]),
+                &[remote_indexer(31, 3)],
+                None
+            ),
+            BTreeMap::from([(
+                3,
+                Change::Delete {
+                    remote_id: 31,
+                    why: Absent::Off
+                }
+            )])
+        );
     }
 
     fn wanted_of(items: &[(u16, Wanted)]) -> BTreeMap<u16, Wanted> {
@@ -863,6 +1007,7 @@ mod tests {
         moved.categories = vec![5030];
         moved.download_client = 0;
         let plan = plan_indexers(
+            FUSENET_URL,
             &wanted_of(&[(1, entry(1)), (2, entry(2)), (3, entry(3))]),
             &owned_of(&[(1, row(11)), (2, row(12))]),
             &[remote_indexer(11, 1), moved],
@@ -903,6 +1048,7 @@ mod tests {
             },
         )]);
         let plan = plan_indexers(
+            FUSENET_URL,
             &wanted,
             &owned_of(&[(1, row(11))]),
             &[remote_indexer(11, 1)],
@@ -926,6 +1072,7 @@ mod tests {
             key: Some(key("the feed key before")),
         };
         let plan = plan_indexers(
+            FUSENET_URL,
             &wanted,
             &owned_of(&[
                 (1, before),
@@ -961,6 +1108,7 @@ mod tests {
             download_client: 0,
         };
         let plan = plan_indexers(
+            FUSENET_URL,
             &wanted_of(&[(1, Wanted::Absent(Absent::Off))]),
             &owned_of(&[(1, row(11)), (2, row(12))]),
             &[remote_indexer(11, 1), users],
@@ -986,6 +1134,7 @@ mod tests {
     fn an_indexer_that_shares_no_category_is_removed_and_one_whose_caps_are_unknown_is_left_as_it_is()
      {
         let plan = plan_indexers(
+            FUSENET_URL,
             &wanted_of(&[
                 (1, Wanted::Absent(Absent::NoSharedCategory)),
                 (2, Wanted::Unknown("no caps".into())),
@@ -1014,6 +1163,7 @@ mod tests {
     fn an_entry_at_fusenet_s_own_address_with_no_row_is_adopted_once() {
         let wanted = wanted_of(&[(1, entry(1)), (2, entry(2))]);
         let plan = plan_indexers(
+            FUSENET_URL,
             &wanted,
             &BTreeMap::new(),
             &[remote_indexer(21, 1), remote_indexer(22, 2)],
@@ -1030,6 +1180,7 @@ mod tests {
             );
         }
         let twice = plan_indexers(
+            FUSENET_URL,
             &wanted_of(&[(1, entry(1)), (2, entry(1))]),
             &BTreeMap::new(),
             &[remote_indexer(21, 1)],
@@ -1045,6 +1196,7 @@ mod tests {
     #[test]
     fn a_row_whose_entry_the_app_lost_makes_it_again() {
         let plan = plan_indexers(
+            FUSENET_URL,
             &wanted_of(&[(1, entry(1))]),
             &owned_of(&[(1, row(11))]),
             &[],

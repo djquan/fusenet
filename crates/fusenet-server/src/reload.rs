@@ -27,8 +27,8 @@ const MAX_ANSWER: u64 = 64 * 1024;
 pub enum Reloaded {
     /// It read both files again and uses them.
     Yes,
-    /// Nothing listens at the address, so no server is running to tell. The next start reads the
-    /// files.
+    /// No server holds the data directory, or nothing listens where it said, so no server is
+    /// running to tell. The next start reads the files.
     NotRunning,
     /// Something answered, and it did not reload: the HTTP status and what it said.
     Refused(u16, String),

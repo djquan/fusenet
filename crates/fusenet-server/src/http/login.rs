@@ -89,7 +89,7 @@ pub async fn login(mut ctx: Ctx) -> Response<Body> {
         );
     }
     attempt.succeeded();
-    match ctx.app.begin_session().await {
+    match ctx.app.begin_session(ctx.snap.credentials_digest()).await {
         Ok(token) => reply::with_cookie(
             reply::redirect(next.as_deref().unwrap_or(&ctx.at("/"))),
             &session::set_cookie(&token, ctx.cookie_path(), ctx.secure()),

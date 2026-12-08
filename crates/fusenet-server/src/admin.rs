@@ -14,7 +14,7 @@ use rustls::pki_types::CertificateDer;
 use crate::http::auth::password;
 use crate::reload::{Reloaded, ask_to_reload, ping};
 use crate::settings::{DEFAULT_LISTEN, first_run_text};
-use crate::store::recorded_listen;
+use crate::store::{Holder, lock_holder, recorded_listen};
 use crate::tls;
 
 /// Why a credential could not be changed.
@@ -104,13 +104,29 @@ fn pinned_certificate(file: &ConfigFile) -> Result<Option<CertificateDer<'static
     })
 }
 
+/// Why a server that holds the data directory is not asked to reload: it recorded no address.
+pub const NOT_RECORDED: &str =
+    "it holds the data directory but has not recorded where it listens, so nothing was sent to it";
+
 /// Asks the server that runs on `file`'s settings, if there is one, to read them again. `key` is
-/// the full key that server knows now, which may not be the one `file` holds. One that speaks
+/// the full key that server knows now, which may not be the one `file` holds. A server runs when
+/// it holds the data directory's lock, and is asked only at the address it recorded there: the
+/// key goes to no other program, whatever listens on the port the file names. One that speaks
 /// HTTPS is trusted if it presents the certificate the file names.
 pub fn reload_running(file: &ConfigFile, key: &str) -> Result<Reloaded, String> {
-    let listen = recorded_listen(file.data_dir())
-        .or(file.settings().web.listen)
-        .unwrap_or(DEFAULT_LISTEN);
+    let data_dir = file.data_dir();
+    let listen = match lock_holder(data_dir).map_err(|error| {
+        format!(
+            "cannot read the lock of the data directory {}: {error}",
+            data_dir.display()
+        )
+    })? {
+        Holder::Nobody => return Ok(Reloaded::NotRunning),
+        Holder::Listening(listen) => listen,
+        Holder::Starting => {
+            return Err(NOT_RECORDED.to_owned());
+        }
+    };
     let pin = pinned_certificate(file)?;
     let url_base = file.settings().web.url_base.as_str();
     ask_to_reload(listen, url_base, key, pin.as_ref()).map_err(|error| error.to_string())

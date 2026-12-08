@@ -59,7 +59,10 @@ pub use indexers::{
     RELEASE_KEEP_SECS, ReleaseRow, StateRow, WARNING_KEEP,
 };
 pub use job::{Added, Fetch, NewGrab, NewJob};
-pub use lock::{DataDirLock, LOCK_FILE, LockError, record_listen, recorded_listen};
+pub use lock::{
+    DataDirLock, Holder, LOCK_FILE, LockError, RUNNING_FILE, lock_holder, record_listen,
+    recorded_listen,
+};
 pub use marks::{ReleaseMark, Standing};
 pub use meta::MetaKey;
 pub use metrics::Scrape;
@@ -250,15 +253,18 @@ impl Store {
         self.write(|reply| Command::DeleteMeta { key, reply }).await
     }
 
-    /// Records a new UI session by the SHA-256 of its token.
+    /// Records a new UI session by the SHA-256 of its token, made under the credentials whose
+    /// digest is `credentials`.
     pub async fn create_session(
         &self,
         token_hash: [u8; 32],
         now: Timestamp,
+        credentials: [u8; 32],
     ) -> Result<(), StoreError> {
         self.write(|reply| Command::CreateSession {
             token_hash,
             now,
+            credentials,
             reply,
         })
         .await

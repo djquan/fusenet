@@ -16,6 +16,8 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/003_script_log.sql"),
     include_str!("migrations/004_app_remote_key.sql"),
     include_str!("migrations/005_indexer_hold_kind.sql"),
+    include_str!("migrations/006_release_indexer_url.sql"),
+    include_str!("migrations/007_session_credentials.sql"),
     include_str!("migrations/008_job_read_indexes.sql"),
 ];
 
@@ -461,13 +463,14 @@ mod tests {
         let dir = TempDir::new("migrate-newer");
         let db = dir.path().join("db");
         let mut conn = Connection::open(&db).unwrap();
-        conn.pragma_update(None, "user_version", 7).unwrap();
+        let newer = MIGRATIONS.len() as u32 + 1;
+        conn.pragma_update(None, "user_version", newer).unwrap();
         let error = migrate(&mut conn, MIGRATIONS, &dir.path().join("backups")).unwrap_err();
         assert!(
-            matches!(error, StoreError::SchemaTooNew { found: 7, supported } if supported == MIGRATIONS.len() as u32),
+            matches!(error, StoreError::SchemaTooNew { found, supported } if found == newer && supported == MIGRATIONS.len() as u32),
             "{error:?}"
         );
-        assert_eq!(version(&conn), 7);
+        assert_eq!(version(&conn), newer);
         assert!(names(&conn, "table").is_empty());
         assert!(!dir.path().join("backups").exists());
     }

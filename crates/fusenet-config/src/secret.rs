@@ -5,7 +5,8 @@ use std::path::PathBuf;
 
 use crate::error::WriteError;
 
-/// What an API or a page shows in place of a secret. Writing it back keeps the stored value.
+/// What an API or a page shows in place of a secret. Writing it back keeps the stored value at
+/// the address it was stored for, and stands for nothing at any other.
 pub const MASK: &str = "**********";
 
 /// A secret value: a password, a key, a password hash. Its `Debug` prints [`MASK`], so a log

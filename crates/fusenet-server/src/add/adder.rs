@@ -13,7 +13,7 @@ use super::intake::{Intake, IntakeError};
 use super::local;
 use super::name::{
     Named, blank_url_keys, folder_of, grab_placeholder, name_job, nameless, password_list,
-    without_nzb_extension,
+    without_nzb_extension, without_password,
 };
 use super::{Parses, Wake};
 use crate::domain::{
@@ -107,7 +107,7 @@ impl Adder {
         wanted: &Wanted,
     ) -> Result<NzoId, AddError> {
         let source = Source::Upload {
-            file_name: file_name.chars().take(256).collect(),
+            file_name: without_password(file_name).chars().take(256).collect(),
         };
         self.add_file(snap, upload, file_name, wanted, source).await
     }
@@ -122,7 +122,7 @@ impl Adder {
         file_name: &str,
     ) -> Result<NzoId, AddError> {
         let source = Source::Watched {
-            file_name: file_name.chars().take(256).collect(),
+            file_name: without_password(file_name).chars().take(256).collect(),
         };
         self.add_file(snap, path, file_name, &Wanted::default(), source)
             .await

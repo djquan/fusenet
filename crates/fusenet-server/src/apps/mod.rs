@@ -500,7 +500,7 @@ impl Run<'_> {
             .iter()
             .find(|row| row.kind == RemoteKind::Client)
             .map(owned_of);
-        let change = plan_client(Some(&wanted), owned, &remote);
+        let change = plan_client(&wanted.0.at, Some(&wanted), owned, &remote);
         let (effect, id) = self.apply_client(&change, &wanted, &listed).await;
         lines.push(line(CLIENT, effect));
         id
@@ -648,7 +648,13 @@ impl Run<'_> {
             .map(|info| (info.id, wanted_indexer(self.app, info, feed)))
             .collect();
         let owned = indexer_rows(rows);
-        let plan = plan_indexers(&wanted, &owned, &remote, client);
+        let plan = plan_indexers(
+            self.app.fusenet_url.as_str(),
+            &wanted,
+            &owned,
+            &remote,
+            client,
+        );
         let mut schema: Option<Value> = None;
         for (local, change) in &plan {
             let name = names(&infos, &remote, &wanted, &plan, *local);
@@ -832,7 +838,12 @@ impl Run<'_> {
                         .iter()
                         .filter_map(|value| wire::parse_client(self.facts, value))
                         .collect();
-                    let change = plan_client(None, client_owned, &remote);
+                    let change = plan_client(
+                        &appsync::Address::of(&self.app.fusenet_url),
+                        None,
+                        client_owned,
+                        &remote,
+                    );
                     let (effect, _) = self.leave_client(&change).await;
                     lines.push(line(CLIENT, effect));
                 }
@@ -851,7 +862,13 @@ impl Run<'_> {
             }
         };
         let remote: Vec<RemoteIndexer> = listed.iter().filter_map(wire::parse_indexer).collect();
-        let plan = plan_indexers(&BTreeMap::new(), &owned, &remote, None);
+        let plan = plan_indexers(
+            self.app.fusenet_url.as_str(),
+            &BTreeMap::new(),
+            &owned,
+            &remote,
+            None,
+        );
         for (local, change) in &plan {
             let name = remote
                 .iter()

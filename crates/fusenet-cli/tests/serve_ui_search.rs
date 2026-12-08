@@ -13,7 +13,7 @@ use std::time::{Duration, Instant};
 
 use fusenet_testserver::{ErrorReply, IndexerFaults, Release, Takedown, full_caps};
 use support::fleet::{Fleet, Spec};
-use support::indexers::NEWEST;
+use support::indexers::{NEWEST, World};
 use support::markup::{Result as Row, attrs, field, notes, results, unescape};
 use support::serve::{Req, Resp};
 use support::ui::{HOSTILE, HOSTILE_ESCAPED, Visit, set_password};
@@ -568,6 +568,70 @@ async fn a_release_that_cannot_be_had_says_why_adds_no_job_and_keeps_its_button(
     assert!(
         state.contains("data-grab"),
         "the button is still there: {state}"
+    );
+    assert_eq!(fleet.jobs(), 0);
+}
+
+/// Stops the server, leaves its database as version 5 kept it (before a release kept its
+/// indexer's url and a session the credentials it was made under) and starts it again, which
+/// migrates it as an upgrade does.
+async fn upgraded_from_version_5(fleet: &mut Fleet) {
+    assert!(fleet.stack.serve.stop().await.success());
+    let db = rusqlite::Connection::open(fleet.stack.serve.data_dir().join("fusenet.db")).unwrap();
+    db.execute_batch(
+        "ALTER TABLE release DROP COLUMN indexer_url;\n\
+         ALTER TABLE session DROP COLUMN credentials;\n\
+         PRAGMA user_version = 5;",
+    )
+    .unwrap();
+    drop(db);
+    fleet.stack.serve.restart().await;
+}
+
+#[tokio::test]
+async fn a_release_listed_before_the_upgrade_is_not_grabbed_and_not_said_to_have_moved() {
+    let (mut fleet, visit) = start("ui-search-before-upgrade").await;
+    let html = page(&fleet, &visit, "type=search&q=Beta").await;
+    let id = results(&html)[0].id;
+    upgraded_from_version_5(&mut fleet).await;
+
+    let visit = Visit::of(&fleet.stack).await;
+    let response = grab(&fleet, &visit, id, &[]).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(
+        unescape(&field(&response.text(), "refused")),
+        "Not grabbed: Fake 3: This release was listed before fusenet kept its indexer's address. Search again.",
+        "{}",
+        response.text()
+    );
+    assert_eq!(fleet.jobs(), 0);
+}
+
+#[tokio::test]
+async fn after_an_upgrade_from_version_5_a_session_and_a_feed_link_from_before_it_open_nothing() {
+    let (mut fleet, visit) = start("ui-search-upgrade-rows").await;
+    let listed = fleet.get("/3/api?t=search&q=Beta").await;
+    assert_eq!(listed.status, 200, "{}", listed.text());
+    let feed = fusenet_newznab::read_feed(&listed.body).unwrap();
+    let link = World::local(&feed.items[0].download_url);
+    upgraded_from_version_5(&mut fleet).await;
+
+    let old = fleet.stack.serve.send(&visit.get("/queue")).await;
+    assert_eq!(old.status, 303, "{}", old.text());
+    assert!(
+        old.header("location")
+            .unwrap_or_default()
+            .contains("/login"),
+        "a session from before the upgrade opens nothing: {:?}",
+        old.header("location")
+    );
+    let asked = fleet.indexer(3).requests().len();
+    let grabbed = fleet.stack.serve.get(&link).await;
+    assert_eq!(grabbed.status, 410, "{}", grabbed.text());
+    assert_eq!(
+        fleet.indexer(3).requests().len(),
+        asked,
+        "a link from before the upgrade asks its indexer nothing"
     );
     assert_eq!(fleet.jobs(), 0);
 }

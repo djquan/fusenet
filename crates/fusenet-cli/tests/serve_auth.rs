@@ -1069,6 +1069,197 @@ async fn fusenet_auth_reaches_a_server_started_with_listen_when_the_file_names_a
 }
 
 #[tokio::test]
+async fn a_stream_let_in_by_its_address_ends_once_the_address_lets_nobody_in() {
+    let serve = Serve::start(
+        "events-bypass-off",
+        with_password("auth = \"local_bypass\"\n"),
+    )
+    .await;
+    let mut stream =
+        support::sse::Sse::open(&serve, &Req::get("/native/v1/events").host("localhost")).await;
+    assert_eq!(stream.status, 200, "let in by its address");
+    assert!(stream.event(PATIENCE).await.is_some());
+
+    let text = std::fs::read_to_string(&serve.config).unwrap();
+    std::fs::write(
+        &serve.config,
+        text.replace("auth = \"local_bypass\"", "auth = \"required\""),
+    )
+    .unwrap();
+    assert_eq!(serve.reload().await.status, 200);
+    assert_eq!(
+        serve.send(&Req::get("/").host("localhost")).await.status,
+        303,
+        "a new request from the address is sent to the login"
+    );
+    assert!(
+        stream.ends_within(PATIENCE).await,
+        "the open stream ends too"
+    );
+}
+
+#[tokio::test]
+async fn a_stream_let_in_by_a_proxys_header_ends_once_that_proxy_is_trusted_no_more() {
+    let serve = Serve::start(
+        "events-proxy-off",
+        with_password(
+            "auth = \"external\"\nauth_header = \"Remote-User\"\ntrusted_proxies = [\"127.0.0.5\"]\n",
+        ),
+    )
+    .await;
+    let named = Req::get("/native/v1/events")
+        .host("localhost")
+        .header("Remote-User", "alice");
+    let mut stream =
+        support::sse::Sse::open_from(&serve, Some("127.0.0.5".parse().unwrap()), &named).await;
+    assert_eq!(stream.status, 200, "let in by the proxy's header");
+    assert!(stream.event(PATIENCE).await.is_some());
+
+    let text = std::fs::read_to_string(&serve.config).unwrap();
+    std::fs::write(
+        &serve.config,
+        text.replace(
+            "trusted_proxies = [\"127.0.0.5\"]",
+            "trusted_proxies = [\"127.0.0.6\"]",
+        ),
+    )
+    .unwrap();
+    assert_eq!(serve.reload().await.status, 200);
+    assert!(
+        is_redirect_to(
+            &serve
+                .send_from(
+                    "127.0.0.5",
+                    &Req::get("/")
+                        .host("localhost")
+                        .header("Remote-User", "alice")
+                )
+                .await,
+            "/login"
+        ),
+        "a new request from the old proxy is sent to the login"
+    );
+    assert!(
+        stream.ends_within(PATIENCE).await,
+        "the open stream ends too"
+    );
+}
+
+#[tokio::test]
+async fn a_login_checked_against_the_old_password_gets_no_session_once_the_password_changed() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let serve = Serve::start("login-across-a-change", with_password("")).await;
+    let body = "password=a+good+password+42";
+    let mut stream = tokio::net::TcpStream::connect(serve.addr).await.unwrap();
+    let head = format!(
+        "POST /login HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\n\
+         Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\
+         Expect: 100-continue\r\n\r\n",
+        body.len(),
+        addr = serve.addr
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    let mut buf = [0u8; 4096];
+    while !String::from_utf8_lossy(&answer).contains("100 Continue\r\n\r\n") {
+        let n = tokio::time::timeout(PATIENCE, stream.read(&mut buf))
+            .await
+            .expect("the server asks for the body")
+            .unwrap();
+        assert!(n > 0, "{}", String::from_utf8_lossy(&answer));
+        answer.extend_from_slice(&buf[..n]);
+    }
+
+    let changed = fusenet(
+        &[
+            "auth",
+            "set-password",
+            "--config",
+            serve.config.to_str().unwrap(),
+        ],
+        Some("a password made while one logged in\n"),
+        &serve.scratch.root,
+    );
+    let stderr = String::from_utf8_lossy(&changed.stderr);
+    assert!(stderr.contains("the running server reloaded"), "{stderr}");
+
+    stream.write_all(body.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    loop {
+        let n = tokio::time::timeout(PATIENCE, stream.read(&mut buf))
+            .await
+            .expect("the server answers the login")
+            .unwrap();
+        if n == 0 {
+            break;
+        }
+        answer.extend_from_slice(&buf[..n]);
+        if String::from_utf8_lossy(&answer).contains("\r\n\r\n") {
+            break;
+        }
+    }
+    let answer = String::from_utf8_lossy(&answer).into_owned();
+    assert!(
+        answer.starts_with("HTTP/1.1 303"),
+        "the login was checked against the password it was sent under: {answer}"
+    );
+    let token = answer
+        .lines()
+        .find_map(|line| {
+            let value = line
+                .to_ascii_lowercase()
+                .strip_prefix("set-cookie: fusenet_session=")
+                .map(|_| line["set-cookie: fusenet_session=".len()..].to_owned())?;
+            value.split(';').next().map(str::to_owned)
+        })
+        .unwrap_or_else(|| panic!("the login set a session cookie: {answer}"));
+    assert!(
+        is_redirect_to(&serve.send(&Req::get("/").cookie(&token)).await, "/login"),
+        "the old password's session opens nothing: {answer}"
+    );
+}
+
+#[tokio::test]
+async fn fusenet_auth_sends_no_key_to_a_program_on_the_port_of_a_server_that_is_not_running() {
+    let mut serve = Serve::start("auth-squatter", with_password("")).await;
+    let key = serve.key("api_key");
+    assert!(serve.stop().await.success());
+
+    let squatter = std::net::TcpListener::bind(serve.addr).unwrap();
+    let heard = std::sync::Arc::new(std::sync::Mutex::new(Vec::<u8>::new()));
+    let ear = std::sync::Arc::clone(&heard);
+    std::thread::spawn(move || {
+        use std::io::{Read, Write};
+        while let Ok((mut stream, _)) = squatter.accept() {
+            let mut buf = [0u8; 4096];
+            let n = stream.read(&mut buf).unwrap_or(0);
+            ear.lock().unwrap().extend_from_slice(&buf[..n]);
+            let _ = stream.write_all(b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n");
+        }
+    });
+
+    for args in [
+        vec!["auth", "set-password"],
+        vec!["auth", "rotate-key", "nzb"],
+    ] {
+        let mut args = args;
+        args.extend(["--config", serve.config.to_str().unwrap()]);
+        let output = fusenet(&args, Some("a password for nobody\n"), &serve.scratch.root);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(output.status.success(), "{args:?}: {stderr}");
+        assert!(
+            !String::from_utf8_lossy(&heard.lock().unwrap()).contains(&key),
+            "{args:?}: the key reached the program on the port"
+        );
+        assert!(
+            stderr.contains("no server is running"),
+            "{args:?}: {stderr}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn fusenet_auth_set_password_refuses_a_short_password_and_with_no_server_says_so() {
     let serve = Serve::start("set-password-short", with_password("")).await;
     let short = fusenet(
