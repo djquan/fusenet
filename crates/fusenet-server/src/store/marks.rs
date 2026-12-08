@@ -32,6 +32,8 @@ pub struct ReleaseMark {
     pub linked: bool,
     /// The indexer that listed the release.
     pub indexer: u16,
+    /// The job's category, `*` for the default.
+    pub category: String,
 }
 
 impl Store {
@@ -48,7 +50,7 @@ impl Store {
             .read(move |conn| {
                 let mut statement = conn.prepare(
                     "SELECT r.id, j.nzo_id, j.phase, j.outcome, \
-                        COALESCE(j.release_id = r.id, 0), r.indexer_id \
+                        COALESCE(j.release_id = r.id, 0), r.indexer_id, j.category \
                      FROM release r \
                      JOIN job j ON j.release_id = r.id \
                         OR (r.content IS NOT NULL AND j.content = r.content) \
@@ -68,11 +70,12 @@ impl Store {
                         row.get::<_, Option<String>>(3)?,
                         row.get::<_, bool>(4)?,
                         row.get::<_, u16>(5)?,
+                        row.get::<_, String>(6)?,
                     ))
                 })?;
                 let mut marks = HashMap::new();
                 for row in rows {
-                    let (release, nzo, phase, outcome, linked, indexer) = row?;
+                    let (release, nzo, phase, outcome, linked, indexer, category) = row?;
                     let Some(job) = NzoId::parse(&nzo) else {
                         continue;
                     };
@@ -86,6 +89,7 @@ impl Store {
                         standing,
                         linked,
                         indexer,
+                        category,
                     });
                 }
                 Ok(marks)

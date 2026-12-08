@@ -139,7 +139,10 @@ pub fn results(page: &str) -> Vec<Result> {
                     .split('>')
                     .next()
                     .is_some_and(|tag| tag.contains("open")),
-                grab: attr(&main, "hx-post").map(|url| unescape(&url)),
+                grab: main
+                    .split_once("data-grab")
+                    .and_then(|(_, rest)| attr(rest, "hx-post"))
+                    .map(|url| unescape(&url)),
                 copies: copies(sources),
                 html,
             }

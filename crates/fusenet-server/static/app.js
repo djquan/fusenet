@@ -418,6 +418,19 @@
     });
   }
 
+  // The category a grab goes in: when one is picked, every row's Goes in says it, and Automatic
+  // puts back what each release's own category says.
+  const grabInto = document.getElementById('grab-into');
+  if (grabInto) {
+    grabInto.addEventListener('change', () => {
+      const picked = grabInto.value;
+      for (const cell of document.querySelectorAll('#results [data-f="lands"]')) {
+        cell.dataset.own ??= cell.textContent;
+        cell.textContent = picked === '' ? cell.dataset.own : (picked === '*' ? 'Default' : picked);
+      }
+    });
+  }
+
   // The numbers of the live stream: a message a second at most, naming only what moved.
   const write = (root, field, text) => {
     const element = root.querySelector(`[data-f="${field}"]`);

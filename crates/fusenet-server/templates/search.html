@@ -25,11 +25,6 @@
 </div>
 </form>
 <p id="search-status" class="search-status" role="status" hidden></p>
-<div class="grab-into">
-<div class="field"><label for="grab-into">Put a grab in</label>
-<select id="grab-into" name="category">{% for choice in grab_into %}<option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}</select></div>
-<p class="category-note hint">Sonarr, Radarr and Lidarr list every job in their own category. A grab into tv shows in Sonarr's queue, and Sonarr tries to import it. Pick a category no app watches to keep a grab out of the apps.</p>
-</div>
 <div id="search-results">
 {% match outcome %}
 {% when Outcome::Blank %}
@@ -40,8 +35,13 @@
 <div id="search-notes">{% for note in found.notes %}<p class="alert" data-indexer="{{ note.indexer }}">{{ note.text }}</p>
 {% endfor %}</div>
 {% if found.rows.is_empty() %}<p class="empty">{{ found.empty }}</p>
-{% else %}<p class="result-count" data-f="count">{{ found.count }}</p>
-{% if !found.sort_note.is_empty() %}<p class="result-note" data-f="sort-note">{{ found.sort_note }}</p>
+{% else %}<div class="result-bar">
+<p class="result-count" data-f="count">{{ found.count }}</p>
+<div class="grab-into field"><label for="grab-into">Grab into</label>
+<select id="grab-into" name="category">{% for choice in grab_into %}<option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}</select></div>
+</div>
+{% if !watching.is_empty() %}<ul class="category-note hint">{% for app in watching %}<li data-app="{{ app.app }}">{{ app.text }}</li>{% endfor %}</ul>
+{% endif %}{% if !found.sort_note.is_empty() %}<p class="result-note" data-f="sort-note">{{ found.sort_note }}</p>
 {% endif %}<table id="results" class="releases">
 <thead><tr>{% for head in found.heads %}<th scope="col" class="col-{{ head.key }}"{% if !head.aria.is_empty() %} aria-sort="{{ head.aria }}"{% endif %}>{% if let Some(link) = head.link %}<a href="{{ chrome.base }}/search?{{ link }}" data-sort="{{ head.key }}">{{ head.label }}</a>{% else %}{{ head.label }}{% endif %}</th>{% endfor %}</tr></thead>
 <tbody>

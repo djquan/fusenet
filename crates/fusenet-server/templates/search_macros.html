@@ -8,12 +8,19 @@
 {%- macro state(base, id, others, mark) -%}
 <div class="result-state" id="state-{{ id }}"{% if mark.poll %} hx-get="{{ base }}/search/state/{{ id }}{% if !others.is_empty() %}?others={{ others }}{% endif %}" hx-trigger="every 2s" hx-swap="outerHTML"{% endif %}>
 {%- if !mark.label.is_empty() -%}
-<span class="chip chip--{{ mark.look }}" data-f="mark">{{ mark.label }}</span>
+<span class="result-job">
+{%- if mark.job.is_empty() -%}<span class="chip chip--{{ mark.look }}"><span data-f="mark">{{ mark.label }}</span></span>
+{%- else -%}<a class="chip chip--{{ mark.look }}" href="{{ base }}{% if mark.poll %}/queue#job-{{ mark.job }}{% else %}/history{% endif %}"><span data-f="mark">{{ mark.label }}</span>{% if !mark.category.is_empty() %} <span data-f="into">in {{ mark.category }}</span>{% endif %}</a>
+{%- endif -%}
 {%- if !mark.percent.is_empty() -%}<span class="result-pct" data-f="pct">{{ mark.percent }}</span>{%- endif -%}
+</span>
 {%- endif -%}
 {%- if !mark.via.is_empty() -%}<span class="result-via" data-f="via">{{ mark.via }}</span>{%- endif -%}
 {%- if mark.offer -%}
 <button class="btn{% if mark.label.is_empty() %} btn--primary{% endif %}" type="button" data-grab hx-post="{{ base }}/search/grab/{{ id }}{% if !others.is_empty() %}?others={{ others }}{% endif %}" hx-include="#grab-into" hx-target="closest .result-state" hx-swap="outerHTML">{% if mark.label.is_empty() %}Grab{% else %}Grab again{% endif %}</button>
+{%- endif -%}
+{%- if mark.again -%}
+<button class="btn btn--quiet" type="button" data-regrab hx-post="{{ base }}/search/grab/{{ id }}{% if !others.is_empty() %}?others={{ others }}{% endif %}" hx-include="#grab-into" hx-target="closest .result-state" hx-swap="outerHTML">Grab again</button>
 {%- endif -%}
 </div>
 {%- endmacro -%}

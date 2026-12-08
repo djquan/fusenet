@@ -118,14 +118,6 @@ async fn the_page_has_its_form_and_asks_no_indexer_until_a_search_is_made() {
             "indexer {id}"
         );
     }
-    assert!(
-        html.contains("id=\"grab-into\"") && html.contains("name=\"category\""),
-        "the category a grab goes in is picked beside the results"
-    );
-    assert!(
-        html.contains("category-note") && html.contains("Sonarr"),
-        "the page says that a grab into a category an app watches shows in the app's queue"
-    );
     assert!(results(&html).is_empty());
     for id in 1..=3 {
         assert!(
@@ -1077,10 +1069,7 @@ async fn the_chip_of_a_grabbed_release_says_where_the_job_is_and_stays_so_when_i
     assert_eq!(response.status, 200, "{}", response.text());
     let fragment = response.text();
     assert_eq!(field(&fragment, "into"), "in movies", "{fragment}");
-    assert!(
-        fragment.contains("class=\"chip chip--") && fragment.contains("Queued"),
-        "{fragment}"
-    );
+    assert!(fragment.contains("class=\"chip chip--"), "{fragment}");
     let started = Instant::now();
     loop {
         let fragment = state(&fleet, &visit, row.id).await;

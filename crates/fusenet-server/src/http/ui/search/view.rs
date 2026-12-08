@@ -19,9 +19,15 @@ pub struct Mark {
     pub poll: bool,
     /// Whether the row has a Grab button: no job has the release, or the one that did failed.
     pub offer: bool,
+    /// Whether a finished job offers a quiet Grab again, to fetch the release a second time.
+    pub again: bool,
     /// Where the job's NZB came from (`from Fake 2`), for a release with several sources, or
     /// empty.
     pub via: String,
+    /// Where the job is, in a person's words (`movies-4k`, `Default`), or empty when not known.
+    pub category: String,
+    /// The job, for the chip's link.
+    pub job: String,
 }
 
 impl Mark {
@@ -42,8 +48,18 @@ impl Mark {
             look,
             poll: true,
             offer: false,
+            again: false,
             via: String::new(),
+            category: String::new(),
+            job: String::new(),
         }
+    }
+
+    /// The same, in the category `name` (as the settings call it), and the job `id`.
+    pub fn job(mut self, id: &str, category: &str) -> Self {
+        self.job = id.to_owned();
+        self.category = crate::http::ui::fmt::category_label(category).to_owned();
+        self
     }
 
     /// The same, said to have come from the indexer `name`.
@@ -56,6 +72,7 @@ impl Mark {
         Self {
             label: "Completed".to_owned(),
             look: "done",
+            again: true,
             ..Self::default()
         }
     }
@@ -121,6 +138,13 @@ pub struct Choice {
     pub hidden: bool,
     /// The kinds a category belongs to (`tv movie`), for the script that follows the type.
     pub types: String,
+}
+
+/// What an app that watches a category says to a grab into it.
+#[derive(Debug, Clone)]
+pub struct Watching {
+    pub app: String,
+    pub text: String,
 }
 
 /// What a note above the results says of one indexer.
@@ -201,6 +225,8 @@ pub struct Page<'a> {
     pub form: &'a FormView,
     /// The choices of the category a grab goes in: the release's own, then each category.
     pub grab_into: &'a [Choice],
+    /// One line for each connected app, saying which category it watches.
+    pub watching: &'a [Watching],
     pub outcome: &'a Outcome,
 }
 
@@ -298,6 +324,7 @@ mod tests {
             chrome: &chrome(),
             form: &form,
             grab_into: &[],
+            watching: &[],
             outcome: &outcome,
         })
     }

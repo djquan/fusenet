@@ -49,7 +49,7 @@ use crate::store::{ReleaseMark, ReleaseRow, Standing};
 use form::{Asked, Kind, PAGE_SIZE, Typed};
 use order::{Column, WINDOW};
 use sources::{MAX_COPIES, Sources};
-use view::{Choice, CopyRow, FormView, Found, Head, Mark, Note, Outcome, ResultRow};
+use view::{Choice, CopyRow, FormView, Found, Head, Mark, Note, Outcome, ResultRow, Watching};
 
 /// What the Search page's buttons and fragments ask.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -119,12 +119,14 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     };
     let form = form_view(settings, typed, matches!(outcome, Outcome::Blank));
     let grab_into = grab_into(settings);
+    let watching = watching(settings);
     reply::html(
         StatusCode::OK,
         crate::http::pages::render(&view::Page {
             chrome,
             form: &form,
             grab_into: &grab_into,
+            watching: &watching,
             outcome: &outcome,
         }),
     )
@@ -198,10 +200,10 @@ fn form_view(settings: &Settings, typed: Typed, autofocus: bool) -> FormView {
     }
 }
 
-/// The choices of the category a grab goes in: the release's own, which is the default, then
-/// each category, `*` last as the default category.
+/// The choices of the category a grab goes in: the release's own pick, which is the default,
+/// then each category, `*` last as the default category.
 fn grab_into(settings: &Settings) -> Vec<Choice> {
-    let mut choices = vec![choice("", "The release's own category", true)];
+    let mut choices = vec![choice("", "Automatic (from the release)", true)];
     choices.extend(
         settings
             .categories
@@ -209,8 +211,24 @@ fn grab_into(settings: &Settings) -> Vec<Choice> {
             .filter(|category| category.name != "*")
             .map(|category| choice(&category.name, &category.name, false)),
     );
-    choices.push(choice("*", "Default", false));
+    choices.push(choice("*", fmt::category_label("*"), false));
     choices
+}
+
+/// What each connected app does with a grab into the category it watches.
+fn watching(settings: &Settings) -> Vec<Watching> {
+    settings
+        .apps
+        .iter()
+        .map(|app| Watching {
+            app: app.name.clone(),
+            text: format!(
+                "{name} watches {category}: a grab into {category} shows up in {name}.",
+                name = app.name,
+                category = fmt::category_label(&app.category)
+            ),
+        })
+        .collect()
 }
 
 /// The search of one page: the aggregate's answer, each failure by name, and each release with
@@ -520,7 +538,7 @@ fn category_text(number: u32) -> String {
 
 /// The name of the category a grab of a release with this Newznab number lands in.
 fn lands_in(settings: &Settings, number: Option<u32>) -> String {
-    grab_category(settings, number).map_or_else(|| "Default".to_owned(), str::to_owned)
+    fmt::category_label(grab_category(settings, number).unwrap_or("*")).to_owned()
 }
 
 /// `5m`, `3h`, `12d`, `4mo`, `3y`: how long ago, in the coarsest unit that is not zero.
@@ -572,6 +590,7 @@ fn mark_of(
             None => Mark::open("Queued", "wait", String::new()),
         },
     };
+    let mark = mark.job(found.job.as_str(), &found.category);
     if several && found.linked {
         mark.via(&indexer_name(settings, found.indexer))
     } else {
@@ -847,6 +866,7 @@ mod tests {
             standing,
             linked,
             indexer: 1,
+            category: "tv".to_owned(),
         }
     }
 

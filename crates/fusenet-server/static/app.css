@@ -665,24 +665,34 @@ textarea:focus-visible {
   opacity: 0.45;
 }
 
-.grab-into {
+.result-bar {
   display: flex;
   flex-wrap: wrap;
-  gap: 0.5rem 1.75rem;
-  align-items: flex-start;
-  margin: 1rem 0 1.25rem;
-  padding-top: 0.85rem;
-  border-top: 1px solid var(--rule);
+  gap: 0.4rem 1.5rem;
+  align-items: center;
+  justify-content: space-between;
+  margin: 1rem 0 0.4rem;
 }
 
-.grab-into .field {
-  flex: 0 1 16rem;
+.result-bar .result-count {
+  margin: 0;
+}
+
+.grab-into {
+  flex-direction: row;
+  align-items: center;
+  gap: 0.6rem;
+  max-width: none;
+}
+
+.grab-into label {
+  white-space: nowrap;
 }
 
 .category-note {
-  flex: 1 1 18rem;
-  max-width: 54ch;
-  margin: 1.4rem 0 0;
+  margin: 0 0 0.6rem;
+  padding: 0;
+  list-style: none;
 }
 
 .result-count {
@@ -796,6 +806,21 @@ textarea:focus-visible {
 .result-info {
   margin-left: 0.6rem;
   font-size: 0.8125rem;
+}
+
+.result-job {
+  display: inline-flex;
+  gap: 0.5rem;
+  align-items: baseline;
+  white-space: nowrap;
+}
+
+a.chip {
+  text-decoration: none;
+}
+
+a.chip:hover {
+  border-color: currentColor;
 }
 
 .result-state {
@@ -1077,10 +1102,6 @@ textarea:focus-visible {
 
   .search-options .field {
     flex: 1 1 9rem;
-  }
-
-  .category-note {
-    margin-top: 0;
   }
 
   .releases,
