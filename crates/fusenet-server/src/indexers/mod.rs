@@ -199,7 +199,7 @@ impl Indexers {
         ids::next_free(&lock(&self.inner.used))
     }
 
-    /// The hourly prune of `nzb/`, releases, events and warnings, at the client's time.
+    /// The hourly prune of `nzb/`, releases, events, grabs and warnings, at the client's time.
     pub async fn prune(&self) -> Result<Pruned, StoreError> {
         self.inner.store.prune(self.inner.clock.now()).await
     }
@@ -215,7 +215,7 @@ impl Indexers {
                     Ok(pruned) if pruned != Pruned::default() => {
                         tracing::info!(
                             ?pruned,
-                            "pruned old NZB files, releases, events and warnings"
+                            "pruned old NZB files, releases, events, grabs and warnings"
                         );
                     }
                     Ok(_) => {}

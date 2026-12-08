@@ -52,8 +52,12 @@ pub(super) fn scrape(conn: &Connection) -> Result<Scrape, StoreError> {
         }
     }
     drop(outcomes);
-    let mut served =
-        tx.prepare("SELECT indexer_id, COUNT(*) FROM grab WHERE ok = 1 GROUP BY indexer_id ORDER BY indexer_id")?;
+    let mut served = tx.prepare(
+        "SELECT indexer_id, SUM(served) FROM \
+             (SELECT indexer_id, COUNT(*) AS served FROM grab WHERE ok = 1 GROUP BY indexer_id \
+              UNION ALL SELECT indexer_id, served FROM grab_pruned) \
+             GROUP BY indexer_id ORDER BY indexer_id",
+    )?;
     let grabs = served
         .query_map([], |row| Ok((row.get::<_, u16>(0)?, row.get::<_, i64>(1)?)))?
         .map(|row| row.map(|(id, count)| (id, u64::try_from(count).unwrap_or(0))))

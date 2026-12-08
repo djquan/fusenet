@@ -16,6 +16,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/003_script_log.sql"),
     include_str!("migrations/004_app_remote_key.sql"),
     include_str!("migrations/005_indexer_hold_kind.sql"),
+    include_str!("migrations/009_grab_pruned.sql"),
 ];
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
@@ -117,6 +118,7 @@ mod tests {
             [
                 "app_remote",
                 "grab",
+                "grab_pruned",
                 "indexer_event",
                 "indexer_state",
                 "job",
@@ -131,6 +133,7 @@ mod tests {
         assert_eq!(
             names(&conn, "index"),
             [
+                "grab_at",
                 "grab_content",
                 "indexer_event_window",
                 "job_content",

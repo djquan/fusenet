@@ -667,9 +667,9 @@ mod prune {
         assert_eq!(rig.count("SELECT COUNT(*) FROM warning"), 1000);
         assert_eq!(pruned.warnings, 200);
         assert_eq!(
-            rig.count("SELECT COUNT(*) FROM grab WHERE release_id IS NOT NULL"),
-            1,
-            "a grab keeps its release only while it lives"
+            rig.count("SELECT COUNT(*) FROM grab"),
+            0,
+            "all older than 90 days"
         );
     }
 

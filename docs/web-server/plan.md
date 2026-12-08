@@ -579,7 +579,7 @@ Retention ([E-F8](reviews/engine-state.md), [C-m8](reviews/compat.md), [E-F29](r
 - The download proxy keeps each NZB it served for 24 h, for repeat downloads ([HP7](#hp7-grab-links-that-last-days-without-leaking-keys)). The writer's hourly prune lists `nzb/` and deletes `nzb/<content>.nzb` when the newest `grab.at` for that content is over 24 h old, or no grab names it, and no waiting, held, active or retryable Failed row has that content. The same prune removes a file left by a crash at `after_nzb_rename`. Without it, every NZB that Sonarr fetched and then rejected or sent elsewhere would stay forever ([V7](reviews/v2-verify.md)).
 - Pruning a Failed row also calls `Engine::discard` for its work dir unless another row has the same content.
 - `release` rows older than 30 days that no `job` row references are pruned hourly. A referenced release stays. The job row keeps a copy of the indexer name and title in any case, so history never shows a wrong release.
-- `indexer_event` older than 90 days and `warning` beyond 1,000 rows are pruned hourly. History follows `history_retention` (keep all by default).
+- `indexer_event` and `grab` older than 90 days and `warning` beyond 1,000 rows are pruned hourly. A pruned grab that served an app stays counted in `grab_pruned`, for `/metrics`. History follows `history_retention` (keep all by default).
 
 ### Config file additions
 
