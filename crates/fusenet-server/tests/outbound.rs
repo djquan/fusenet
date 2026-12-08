@@ -706,10 +706,11 @@ async fn words(client: &Outbound, url: &str) -> (String, String) {
 
 #[tokio::test]
 async fn a_port_nothing_listens_at_is_said_with_its_host_and_port() {
-    let port = {
-        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-        listener.local_addr().unwrap().port()
-    };
+    // The local end of a connection this test holds: no other test's listener can be given its
+    // port, and a connection to it is refused.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let held = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let port = held.local_addr().unwrap().port();
     let (said, error) = words(&client(Purpose::App), &format!("http://127.0.0.1:{port}/")).await;
     assert_eq!(
         said,

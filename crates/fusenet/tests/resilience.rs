@@ -495,9 +495,11 @@ async fn a_server_that_only_ever_says_it_is_busy_ends_the_job_long_before_the_st
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_whose_port_refuses_every_connection_fails_the_job_without_waiting_out_a_backoff()
 {
-    let closed = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    let port = closed.local_addr().unwrap().port();
-    drop(closed);
+    // The local end of a connection this test holds: no other test's listener can be given its
+    // port, and a connection to it is refused.
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let held = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let port = held.local_addr().unwrap().port();
     let scratch = Scratch::new("refused");
     let mut setup = ServerConfig::new("127.0.0.1", port);
     setup.tls = TlsMode::None;
