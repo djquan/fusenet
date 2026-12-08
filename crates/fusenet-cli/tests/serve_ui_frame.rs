@@ -506,3 +506,26 @@ async fn a_request_that_carries_a_session_that_has_ended_writes_no_warning_and_a
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
 }
+
+#[tokio::test]
+async fn the_account_menu_logs_this_browser_out_and_security_alone_logs_every_browser_out() {
+    let serve = Serve::start("frame-account", with_password("")).await;
+    let session = sign_in(&serve).await;
+    for path in ["/queue", "/history", "/system/status", "/settings/servers"] {
+        let html = serve.send(&Req::get(path).cookie(&session)).await.text();
+        let menu = html
+            .split("<div class=\"account-menu\">")
+            .nth(1)
+            .and_then(|rest| rest.split("</div>").next())
+            .unwrap_or_else(|| panic!("{path}: no account menu"));
+        assert_eq!(menu.matches("<form").count(), 1, "{path}: {menu}");
+        assert!(menu.contains("action=\"/logout\""), "{path}: {menu}");
+        assert!(!menu.contains("everywhere"), "{path}: {menu}");
+        assert!(!html.contains("account-note"), "{path}");
+    }
+    let security = serve
+        .send(&Req::get("/settings/security").cookie(&session))
+        .await
+        .text();
+    assert!(security.contains("action=\"/logout/everywhere\""));
+}

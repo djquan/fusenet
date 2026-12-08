@@ -898,3 +898,22 @@ async fn a_word_in_code_breaks_only_when_it_does_not_fit_and_not_between_any_two
         "`anywhere` lets a column shrink to one letter, `break-word` only breaks what cannot fit"
     );
 }
+
+#[tokio::test]
+async fn the_buttons_of_the_account_menu_are_aligned_to_the_left_like_the_rest_of_the_menu() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let (_fleet, visit, url) = fleet("frame-account").await;
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser.click(".account > summary").await;
+    let seen = browser
+        .eval(
+            "JSON.stringify(Array.from(document.querySelectorAll('.account-menu .btn')).map((b) => [b.textContent, getComputedStyle(b).textAlign]))",
+        )
+        .await;
+    let seen: Vec<(String, String)> = serde_json::from_str(seen.as_str().unwrap()).unwrap();
+    assert_eq!(seen, [("Log out".to_owned(), "left".to_owned())]);
+    photograph(&browser, "account", 1280, 800).await;
+}
