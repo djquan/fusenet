@@ -12,8 +12,6 @@
 <summary>Account</summary>
 <div class="account-menu">
 <form method="post" action="{{ chrome.base }}/logout"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn btn--quiet" type="submit">Log out</button></form>
-<form method="post" action="{{ chrome.base }}/logout/everywhere"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn btn--quiet" type="submit">Log out everywhere</button></form>
-<p class="account-note">Everywhere ends every browser's session, this one too.</p>
 </div>
 </details>
 {% endif %}</header>

@@ -238,8 +238,16 @@ async fn log_out_everywhere_ends_every_session_and_clears_the_cookie() {
         .await
         .text();
     assert!(
-        page.contains("Log out everywhere"),
-        "the account menu offers it"
+        page.contains("action=\"/logout\"") && !page.contains("Log out everywhere"),
+        "the account menu logs this browser out and nothing more"
+    );
+    let security = serve
+        .send(&Req::get("/settings/security").cookie(&sessions[0]))
+        .await
+        .text();
+    assert!(
+        security.contains("action=\"/logout/everywhere\""),
+        "Security offers it"
     );
     let token = token_of(&page);
     let without = Req::post("/logout/everywhere")

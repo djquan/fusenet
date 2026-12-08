@@ -373,8 +373,17 @@ async fn the_login_form_signs_in_and_log_out_everywhere_ends_this_browsers_sessi
     );
     browser.assert_clean("after the login").await;
 
-    // The menu is two forms, each with the token, which a browser posts from the page's own origin.
+    // The account menu logs this browser out and nothing else. Log out everywhere is on Security.
     browser.click(".account summary").await;
+    assert_eq!(
+        browser
+            .eval("document.querySelectorAll('.account-menu form').length")
+            .await,
+        1
+    );
+    browser
+        .goto(&format!("{}/settings/security", base(&stack)))
+        .await;
     browser
         .click("form[action$='/logout/everywhere'] button")
         .await;
