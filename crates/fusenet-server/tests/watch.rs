@@ -442,8 +442,11 @@ async fn a_file_that_cannot_be_moved_is_added_once_and_said() {
     std::fs::set_permissions(&added, std::fs::Permissions::from_mode(0o700)).unwrap();
 }
 
+/// An operator may keep `added/` elsewhere with a link of their own. A link that whoever owns the
+/// watched folder made is followed; the test runs as one user, so it owns both, and the rule for a
+/// link another user planted is held by the unit test of `watch::may_follow`.
 #[tokio::test]
-async fn an_added_folder_that_is_a_link_is_not_followed() {
+async fn an_added_folder_linked_by_the_watched_folders_owner_is_followed() {
     let rig = Rig::new("");
     let elsewhere = rig.dir.path().join("elsewhere");
     std::fs::create_dir(&elsewhere).unwrap();
@@ -455,16 +458,16 @@ async fn an_added_folder_that_is_a_link_is_not_followed() {
     })
     .await;
     watcher.abort();
-    assert!(
-        names(&elsewhere).is_empty(),
-        "the file was moved through the link: {:?}",
-        names(&elsewhere)
-    );
+    assert_eq!(rig.warnings().await, Vec::new());
+    assert_eq!(names(&elsewhere), ["Linked.nzb"]);
     assert_eq!(rig.jobs().await.len(), 1);
-    assert!(rig.watch().join("Linked.nzb").exists());
-    let warnings = rig.warnings().await;
-    assert_eq!(warnings.len(), 1, "{warnings:?}");
-    assert!(warnings[0].1.contains("could not be moved"), "{warnings:?}");
+    assert!(
+        std::fs::symlink_metadata(rig.watch().join("added"))
+            .unwrap()
+            .file_type()
+            .is_symlink(),
+        "the link is left as it is"
+    );
 }
 
 #[tokio::test]
