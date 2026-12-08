@@ -521,9 +521,17 @@ pub(super) fn position_range(conn: &Connection) -> Result<(i64, i64), StoreError
 }
 
 /// Whether a job other than `?1` has the target `?2`, `?3`, or publishes into the folder `?4`.
-const TARGET_SHARED: &str = "SELECT EXISTS (SELECT 1 FROM job WHERE nzo_id != ?1 AND (\
-     (output_dir = ?2 AND folder = ?3 COLLATE NOCASE) \
-     OR output_dir = ?4 OR substr(output_dir, 1, length(?4) + 1) = ?4 || '/'))";
+///
+/// Both halves search `job_target`. A folder or a path inside it sorts from `?4` up to, but not
+/// including, `?4 || '0'`, since `'0'` is the byte after `'/'`. In that range, the paths that are
+/// neither the folder nor inside it go on with a byte below `'/'`, so they sort before
+/// `?4 || '/'`.
+const TARGET_SHARED: &str = "SELECT \
+     EXISTS (SELECT 1 FROM job WHERE nzo_id != ?1 \
+     AND output_dir = ?2 AND folder = ?3 COLLATE NOCASE) \
+     OR EXISTS (SELECT 1 FROM job WHERE nzo_id != ?1 \
+     AND output_dir >= ?4 AND output_dir < ?4 || '0' \
+     AND (output_dir = ?4 OR output_dir >= ?4 || '/'))";
 
 /// Whether a job other than `row` has its target, with the folder compared without regard to
 /// case, as the engine's name registry does, or publishes inside its folder.
