@@ -66,6 +66,7 @@ pub fn post_input() -> PostInput {
     PostInput {
         files: vec![PathBuf::from("/data/complete/tv/Show.1/a.mkv")],
         renames: Vec::new(),
+        earlier: None,
     }
 }
 

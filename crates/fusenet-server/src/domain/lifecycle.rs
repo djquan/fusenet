@@ -478,15 +478,19 @@ impl JobRow {
 
     /// Failed by its script to its server step again, under the same id: the files are in
     /// place, so the step has nothing to rename, sets the permissions and runs the script once
-    /// more. Nothing is downloaded. The archive gives the job back, as a retry does.
+    /// more, and keeps what history had of the download. Nothing is downloaded. The archive gives
+    /// the job back, as a retry does.
     pub fn run_script_again(&mut self) -> Move {
-        let (Some(_), Some(nzb)) = (self.script_folder(), self.nzb().cloned()) else {
+        let (Some(_), Some(nzb), Phase::Finished(Outcome::Failed { report, .. })) =
+            (self.script_folder(), self.nzb().cloned(), &self.phase)
+        else {
             return Err(self.wrong("a job its script failed, with its folder published"));
         };
+        let input = PostInput::script_again(report.as_ref());
         self.phase = Phase::Queued {
             nzb,
             state: QueueState::Active {
-                post: Some(PostStep::Moving(PostInput::script_again())),
+                post: Some(PostStep::Moving(input)),
             },
         };
         self.archived = false;

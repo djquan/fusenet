@@ -130,6 +130,7 @@ pub fn plan(report: &JobReport, folder: &str) -> PostInput {
     PostInput {
         renames: deobfuscate::renames(&files, folder),
         files: files.into_iter().map(|(path, _)| path).collect(),
+        earlier: None,
     }
 }
 
@@ -387,12 +388,15 @@ impl Step<'_> {
     }
 
     /// The step for a job the engine finished earlier, from the input stored then: after a
-    /// restart, or for a job whose script runs again ([`PostInput::script_again`]).
+    /// restart, or for a job whose script runs again ([`PostInput::script_again`]), which keeps
+    /// what history had of its download.
     pub async fn resume(&self, input: PostInput) -> Result<(), PostError> {
         let renames = input.renames.clone();
         let restarted = !input.is_script_again();
-        self.run(input, Instant::now(), |moving| Report {
-            stage_log: vec![StageEntry {
+        let earlier = input.earlier.clone().unwrap_or_default();
+        self.run(input, Instant::now(), |moving| {
+            let mut stage_log = earlier.stage_log;
+            stage_log.push(StageEntry {
                 name: "Moving".into(),
                 actions: moving_actions(
                     &renames,
@@ -402,8 +406,14 @@ impl Step<'_> {
                         format!("Finished in {}", seconds(moving))
                     },
                 ),
-            }],
-            ..Report::default()
+            });
+            Report {
+                download_secs: earlier.download_secs,
+                postproc_secs: earlier.postproc_secs,
+                bytes_fetched: earlier.bytes_fetched,
+                stage_log,
+                script: None,
+            }
         })
         .await
     }

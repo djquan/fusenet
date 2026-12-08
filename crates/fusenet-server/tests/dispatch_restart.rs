@@ -102,6 +102,7 @@ async fn a_job_in_its_server_step_gets_the_permissions_the_settings_say_when_the
         |folder| PostInput {
             files: vec![folder.join("a.bin"), folder.join("Sub/deep.txt")],
             renames: Vec::new(),
+            earlier: None,
         },
     )
     .await;
@@ -134,6 +135,7 @@ async fn a_folder_the_permissions_cannot_be_set_on_is_a_warning_row_and_keeps_it
         |folder| PostInput {
             files: vec![folder.join("a.bin"), folder.join("Locked/inside.txt")],
             renames: Vec::new(),
+            earlier: None,
         },
     )
     .await;
@@ -214,6 +216,7 @@ async fn a_job_in_its_server_step_is_finished_from_the_input_it_stored_and_each_
                     to: folder.join("y.bin"),
                 },
             ],
+            earlier: None,
         },
     )
     .await;
@@ -265,6 +268,7 @@ async fn a_step_that_would_replace_a_file_or_lose_one_fails_the_job_with_the_rea
                     from: folder.join(if make_conflict { "a.bin" } else { "gone.bin" }),
                     to: folder.join("b.bin"),
                 }],
+                earlier: None,
             },
         )
         .await;

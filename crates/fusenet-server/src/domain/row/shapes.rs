@@ -65,6 +65,7 @@ pub(crate) fn post_input() -> PostInput {
             from: PathBuf::from("/data/complete/tv/Some.Show.S01E01/a1b2c3.mkv"),
             to: PathBuf::from("/data/complete/tv/Some.Show.S01E01/a.mkv"),
         }],
+        earlier: None,
     }
 }
 
