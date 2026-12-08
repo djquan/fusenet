@@ -100,11 +100,6 @@ impl SetupErrors<'_> {
             .map_or("", |error| error.message.as_str())
     }
 
-    /// Whether anything is wrong.
-    pub fn any(&self) -> bool {
-        !self.0.is_empty()
-    }
-
     /// The first field with a message, which gets the cursor.
     pub fn first(&self) -> &str {
         self.0
@@ -291,7 +286,6 @@ mod tests {
             page.find("class=\"actions\"") < page.find("id=\"setup-result\""),
             "the result is under the buttons"
         );
-        assert!(!page.contains("Type the password for fusenet again"));
         let after = setup(
             &first_run,
             "/setup",
@@ -301,14 +295,6 @@ mod tests {
         );
         let piece = setup_result(&[], Some(&Probe::Ok { ms: 12 }));
         assert!(after.contains(&piece), "{after}");
-        assert!(
-            after.contains("Type the password for fusenet again"),
-            "{after}"
-        );
-        assert!(
-            !piece.contains("Type the password for fusenet again"),
-            "{piece}"
-        );
         assert_eq!(setup_result(&[], None), "");
     }
 }

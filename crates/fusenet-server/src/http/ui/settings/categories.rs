@@ -472,20 +472,16 @@ fn card(
     let mut fields = Vec::new();
     if target == Target::New && !fixed {
         fields.push(
-            Field::text(&prefix, "name", "Name", &values.name)
-                .hint("What an app or a release names it. It cannot be changed later."),
+            Field::text(&prefix, "name", "Name", &values.name).hint("It cannot be changed later."),
         );
     } else if matches!(target, Target::Index(_)) && !is_default {
-        fields.push(
-            Field::text(&prefix, "name", "Name", &values.name)
-                .disabled("Apps ask for a category by this name, so it cannot be changed here."),
-        );
+        fields.push(Field::text(&prefix, "name", "Name", &values.name).disabled(""));
     }
     fields.push(
         Field::text(&prefix, "dir", "Folder", &values.dir).hint(if is_default {
-            "Empty: the finished folder itself. A full path like /media/books must be one fusenet can write to."
+            "Empty: the finished folder itself."
         } else {
-            "Empty: the category's name. A full path like /media/books must be one fusenet can write to."
+            "Empty: the category's name."
         }),
     );
     let (levels, level) = if is_default {

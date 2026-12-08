@@ -50,15 +50,6 @@ const KINDS: [(&str, &str); 3] = [
     ("lidarr", "Lidarr"),
 ];
 
-/// The port an app listens on when nobody changed it.
-const fn port_of(kind: AppKind) -> u16 {
-    match kind {
-        AppKind::Sonarr => 8989,
-        AppKind::Radarr => 7878,
-        AppKind::Lidarr => 8686,
-    }
-}
-
 /// The longest name an app may have in the file.
 const MAX_NAME: usize = 64;
 
@@ -693,11 +684,7 @@ fn card(
             .as_deref()
             .filter(|text| *text == MASK)
             .unwrap_or(""),
-    )
-    .hint(&match app {
-        Some(_) => format!("Settings, General in {app_name}. Kept as it is unless you change it."),
-        None => "Settings, General in the app.".to_owned(),
-    });
+    );
     if values.api_key.is_none() {
         key = key.disabled(&app.and_then(key_note).unwrap_or_default());
     }
@@ -711,22 +698,15 @@ fn card(
     if app.is_none() {
         fields.push(Field::select(&prefix, "kind", "App", &values.kind, &KINDS));
         fields.push(
-            Field::text(&prefix, "name", "Name", &values.name)
-                .hint("How it is listed here. Empty: the kind of app."),
+            Field::text(&prefix, "name", "Name", &values.name).hint("Empty: the kind of app."),
         );
     }
-    let mut url = Field::text(&prefix, "url", "Address of the app", &values.url)
-        .hint("Where fusenet reaches it, with its URL base if it has one.");
-    if app.is_none() {
-        url = url.by_kind(by_kind(&|kind| {
-            format!(
-                "{}'s port is usually {}.",
-                facts_of(kind).app_name,
-                port_of(kind)
-            )
-        }));
-    }
-    fields.push(url);
+    fields.push(Field::text(
+        &prefix,
+        "url",
+        "Address of the app",
+        &values.url,
+    ));
     fields.push(key);
     let mut fusenet = Field::text(
         &prefix,
@@ -742,29 +722,19 @@ fn card(
             )
         }))
     } else {
-        fusenet.hint(&format!(
-            "The name {app_name} knows fusenet by. Not always the address of this page."
-        ))
+        fusenet
     };
     fields.push(fusenet);
     let mut category = Field::text(&prefix, "category", "Category", &values.category);
     category = if app.is_none() {
-        category
-            .hint("What its downloads are filed under, made here if it is missing.")
-            .by_kind(by_kind(&|kind| {
-                format!("Empty: {}.", facts_of(kind).default_category)
-            }))
+        category.by_kind(by_kind(&|kind| {
+            format!("Empty: {}.", facts_of(kind).default_category)
+        }))
     } else {
-        category.hint(&format!(
-            "What {app_name}'s downloads are filed under, made here if it is missing. Empty: {}.",
-            facts.default_category
-        ))
+        category.hint(&format!("Empty: {}.", facts.default_category))
     };
     fields.push(category);
-    fields.push(
-        Field::check(&prefix, "sync", "Keep in step", values.sync)
-            .hint("Every 6 hours, and when a key or an indexer changes."),
-    );
+    fields.push(Field::check(&prefix, "sync", "Keep in step", values.sync));
     let fields = fields.into_iter().map(|f| f.with_error(errors)).collect();
     let standing = standing(app, runs);
     let title = match app {

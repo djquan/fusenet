@@ -687,10 +687,6 @@ async fn a_test_on_the_first_run_page_with_no_script_says_which_fields_to_type_a
     let page = response.text();
     assert!(page.contains("There is no news server to test"), "{page}");
     assert!(
-        page.contains("Type the password for fusenet again"),
-        "the page says what was cleared: {page}"
-    );
-    assert!(
         !page.contains("a first password"),
         "the page echoes a password"
     );

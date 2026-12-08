@@ -345,7 +345,7 @@ async fn with_no_server_the_page_says_so_and_has_the_add_form_open() {
         !html.contains("<ul class=\"items\""),
         "no list of nothing: {html}"
     );
-    assert!(html.contains("No news server is in use yet"));
+    assert!(html.contains("No news server is in use."));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1566,7 +1566,6 @@ async fn the_categories_are_a_table_on_a_wide_page_with_the_default_first_and_th
         name.contains(" disabled") && name.contains("value=\"tv\""),
         "{name}"
     );
-    assert!(tv.contains("Apps ask for a category by this name, so it cannot be changed here."));
     assert!(!section(&html, "category-default").contains("cdef-name"));
     let saved = post(
         &stack,
@@ -1579,8 +1578,8 @@ async fn the_categories_are_a_table_on_a_wide_page_with_the_default_first_and_th
     assert_eq!(table(&stack)["category"][0]["name"].as_str(), Some("tv"));
 
     assert!(
-        html.contains("<p class=\"lede\">A category sets where a job's files go, what happens after the download, and its priority. Changes apply to jobs that have not started.</p>"),
-        "{html}"
+        !html.contains("class=\"lede\""),
+        "no paragraph under the heading"
     );
     let add = section(&html, "category-new");
     assert_eq!(summary(add), "Add category");
@@ -2130,8 +2129,8 @@ async fn the_downloads_page_has_nothing_that_looks_like_a_saved_value_and_one_ro
     let (stack, visit) = signed_in("settings-downloads-words", true, "").await;
     let html = page(&stack, &visit, "/settings/downloads").await;
     assert!(
-        html.contains("<p class=\"lede\">Folders, speed, disk space, duplicates and history. Changes apply from the next job.</p>"),
-        "{html}"
+        !html.contains("class=\"lede\""),
+        "no paragraph under the heading"
     );
     assert_eq!(
         html.matches("placeholder=\"").count(),
@@ -2142,10 +2141,17 @@ async fn the_downloads_page_has_nothing_that_looks_like_a_saved_value_and_one_ro
         "Empty: no limit. For example 50MB/s.",
         "Apps that set the limit as a percentage use this as 100%.",
         "Empty: never pause. For example 10GB.",
+    ] {
+        assert!(html.contains(hint), "{hint}");
+    }
+    for gone in [
         "NZB files saved here are added, then moved to its added folder.",
         "Same name or NZB as a job in the queue or history.",
     ] {
-        assert!(html.contains(hint), "{hint}");
+        assert!(
+            !html.contains(gone),
+            "a hint that restates the label: {gone}"
+        );
     }
     for label in [">Line speed<", ">Keep disk free<", ">Duplicates<"] {
         assert!(html.contains(label), "{label}");
@@ -2248,14 +2254,14 @@ async fn the_security_page_has_no_example_that_looks_like_a_setting_and_asks_bef
         "a placeholder is never a value: a user reads one as a bypass that is set"
     );
     for hint in [
-        "One per line, for example 192.168.1.0/24. Empty: everyone needs the password.",
-        "Your proxy&#39;s address, one per line. Never a whole Docker network.",
+        "One per line, like 192.168.1.0/24. Empty: everyone needs the password.",
+        "One per line. Never a whole Docker network.",
     ] {
         assert!(html.contains(hint), "{hint}");
     }
     assert!(
-        html.contains("<p class=\"lede\">A new API key logs out every other browser. Apps on the Apps page get it by themselves.</p>"),
-        "{html}"
+        !html.contains("class=\"lede\""),
+        "no paragraph under the heading"
     );
     assert!(
         html.contains("hx-confirm=\"Make a new API key? Apps on the Apps page get it by themselves; any other app stops working until you paste the new key. Other browsers are logged out; this one stays in.\""),
@@ -2686,7 +2692,7 @@ async fn a_file_changed_outside_is_found_on_the_page_refuses_a_save_and_is_taken
 async fn the_servers_page_says_so_when_the_downloader_has_no_server() {
     let (stack, visit) = signed_in("settings-no-server", true, "").await;
     let html = page(&stack, &visit, "/settings/servers").await;
-    assert!(html.contains("No news server is in use yet"), "{html}");
+    assert!(html.contains("No news server is in use."), "{html}");
     assert!(html.contains("Add a news server"));
 }
 

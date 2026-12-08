@@ -13,7 +13,7 @@
 //! restart, and it is refused while a queued, held or running job has its files in the folder the
 //! engine works in now.
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use askama::Template;
 use axum::body::Body;
@@ -299,11 +299,6 @@ fn apply(document: &mut DocumentMut, change: &Change, now: &Settings) {
     }
 }
 
-/// What a person reads before a folder: where an empty field leads.
-fn empty_is(dir: &Path) -> String {
-    format!("Empty: {}.", dir.display())
-}
-
 /// The three folders, the speed and disk fields, the jobs' and the history's, as the page draws
 /// them: the folders one to a row, and the history as one row.
 struct Fields {
@@ -314,8 +309,7 @@ struct Fields {
     keep_count: Field,
 }
 
-fn fields(values: &Values, errors: &Errors, visit: &Visit) -> Fields {
-    let dirs = &visit.snap.dirs;
+fn fields(values: &Values, errors: &Errors) -> Fields {
     let p = "d";
     let all = |fields: Vec<Field>| fields.into_iter().map(|f| f.with_error(errors)).collect();
     let mut keep_count = Field::number(
@@ -328,22 +322,15 @@ fn fields(values: &Values, errors: &Errors, visit: &Visit) -> Fields {
     keep_count.disabled = values.retention == "all";
     Fields {
         folders: all(vec![
-            Field::text(p, "work_dir", "Downloads in progress", &values.work_dir).hint(&format!(
-                "{} A change needs a restart, and no job waiting or running.",
-                empty_is(&dirs.work)
-            )),
+            Field::text(p, "work_dir", "Downloads in progress", &values.work_dir)
+                .hint("A change needs a restart."),
             Field::text(
                 p,
                 "complete_dir",
                 "Finished downloads",
                 &values.complete_dir,
-            )
-            .hint(&format!(
-                "{} Each category's folder is below it.",
-                empty_is(&dirs.complete)
-            )),
-            Field::text(p, "watch_dir", "Watched folder", &values.watch_dir)
-                .hint("NZB files saved here are added, then moved to its added folder."),
+            ),
+            Field::text(p, "watch_dir", "Watched folder", &values.watch_dir),
         ]),
         speed: all(vec![
             Field::text(p, "rate_limit", "Speed limit", &values.rate_limit)
@@ -373,8 +360,7 @@ fn fields(values: &Values, errors: &Errors, visit: &Visit) -> Fields {
                     ("fail", "Add it as a failure"),
                     ("tag", "Add it, labelled DUPLICATE"),
                 ],
-            )
-            .hint("Same name or NZB as a job in the queue or history."),
+            ),
         ]),
         keep: Field::select(
             p,
@@ -420,7 +406,7 @@ async fn view(
         render(&Page {
             chrome,
             frame: &frame,
-            fields: fields(values, errors, visit),
+            fields: fields(values, errors),
             errors: errors.general.clone(),
             changed: errors.changed,
             save: format!("{}/settings/downloads/save", visit.base),

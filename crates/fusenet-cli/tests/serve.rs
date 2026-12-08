@@ -727,10 +727,7 @@ async fn the_first_run_page_says_which_password_is_which_and_leaves_the_port_and
     let page = serve.get("/setup").await.text();
     assert!(page.contains("Password for fusenet"), "{page}");
     assert!(page.contains("News server password"), "{page}");
-    assert!(
-        page.contains("Optional. You can add one later in Settings, Servers."),
-        "{page}"
-    );
+    assert!(!page.contains("Optional."), "{page}");
     assert!(!page.contains("config file"), "{page}");
     assert!(
         input_tag(&page, "server_port").contains("value=\"\"")
@@ -742,7 +739,6 @@ async fn the_first_run_page_says_which_password_is_which_and_leaves_the_port_and
         input_tag(&page, "server_connections").contains("value=\"10\""),
         "{page}"
     );
-    assert!(page.contains("Needs the setup token above."), "{page}");
 }
 
 #[tokio::test]

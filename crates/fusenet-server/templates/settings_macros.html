@@ -183,7 +183,6 @@
 <form class="inline" method="post" action="{{ card.disconnect }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn btn--quiet btn--danger" type="submit" data-act="disconnect" data-busy="Disconnecting…" hx-post="{{ card.disconnect }}" hx-confirm="Disconnect {{ card.title }}? fusenet removes its indexers and its download client from the app, and takes the app out of this list. What you added to the app yourself stays.">Disconnect</button></form>
 {%- if card.can_forget %}
 <form class="inline" method="post" action="{{ card.forget }}"><input type="hidden" name="csrf" value="{{ csrf }}"><input type="hidden" name="was" value="{{ card.was }}"><button class="btn btn--quiet btn--danger" type="submit" data-act="forget" hx-post="{{ card.forget }}" hx-confirm="Take {{ card.title }} out of fusenet without asking the app? What fusenet made in it stays there.">Remove from fusenet only</button></form>
-<span class="hint">Use it when the app is gone for good: what fusenet added to it stays there.</span>
 {%- endif %}
 </div>
 </details>

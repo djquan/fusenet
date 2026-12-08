@@ -5,8 +5,7 @@
 <h1>Settings</h1>
 {% call m::tabs(frame.tabs, "Settings") %}{% endcall %}
 {% call m::notices(frame.notices, frame.reload, chrome.csrf) %}{% endcall %}
-<h2>Categories</h2>
-<p class="lede">A category sets where a job's files go, what happens after the download, and its priority. Changes apply to jobs that have not started.</p>
+<h2 class="sr-only">Categories</h2>
 <ul class="items items--table" id="categories">
 <li class="items-head" id="categories-head" aria-hidden="true"><span>Name</span><span>Folder</span><span>After downloading</span><span>Priority</span><span>Indexer categories</span></li>
 {% for card in cards %}{% call m::category_item(card, chrome.csrf, frame.reload) %}{% endcall %}

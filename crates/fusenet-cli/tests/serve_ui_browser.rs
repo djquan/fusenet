@@ -283,14 +283,6 @@ async fn testing_the_news_server_on_the_first_run_page_keeps_everything_that_was
         true,
         "the result sits under the buttons, where the eye is after pressing Test"
     );
-    assert!(
-        browser
-            .eval("document.querySelector('.actions').nextElementSibling.textContent")
-            .await
-            .as_str()
-            .unwrap()
-            .contains("Needs the setup token above.")
-    );
     browser.click("button[value=test]").await;
     browser
         .wait_for(

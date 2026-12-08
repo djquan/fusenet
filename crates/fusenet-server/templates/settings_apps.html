@@ -5,8 +5,7 @@
 <h1>Settings</h1>
 {% call m::tabs(frame.tabs, "Settings") %}{% endcall %}
 {% call m::notices(frame.notices, frame.reload, chrome.csrf) %}{% endcall %}
-<h2>Apps</h2>
-<p class="lede">Connect Sonarr, Radarr or Lidarr in one step. fusenet adds its indexers and download client to the app and keeps them in step; it never changes what you added yourself.</p>
+<h2 class="sr-only">Apps</h2>
 {% if !cards.is_empty() %}<ul class="items" id="apps">
 {% for card in cards %}{% call m::app_item(card, chrome.csrf, frame.reload) %}{% endcall %}
 {% endfor %}</ul>

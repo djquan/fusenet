@@ -7,7 +7,7 @@
 <div id="notices">{% if saved %}<p class="alert alert--ok" role="status">Done.</p>{% endif %}</div>
 <section class="panel" id="health">
 <header class="panel-head"><h2>Needs attention</h2></header>
-{% if notices.is_empty() %}<p class="muted">Nothing. The server has no news about itself that you need to act on.</p>
+{% if notices.is_empty() %}<p class="muted">Nothing.</p>
 {% else %}<ul class="notices">{% for notice in notices %}<li class="alert"><p>{{ notice.text }}</p>{% if !notice.link.is_empty() %}<a class="btn" href="{{ notice.link }}">{{ notice.link_text }}</a>{% endif %}{% if notice.reload %}{% call m::reload(reload, chrome.csrf) %}{% endcall %}{% endif %}{% if notice.restart %}{% call m::restart_button(restart, chrome.csrf) %}{% endcall %}{% endif %}</li>
 {% endfor %}</ul>
 {% endif %}</section>
@@ -37,7 +37,7 @@
 <thead><tr><th scope="col">Server</th><th scope="col">Today</th><th scope="col">This week</th><th scope="col">This month</th><th scope="col">All time</th><th scope="col">Articles found today</th></tr></thead>
 <tbody>{% for row in servers %}<tr><th scope="row">{{ row.name }} <span class="hint">{{ row.state }}</span></th><td>{{ row.today }}</td><td>{{ row.week }}</td><td>{{ row.month }}</td><td>{{ row.total }}</td><td>{{ row.articles }}</td></tr>
 {% endfor %}</tbody></table></div>
-<p class="hint">What each server sent, from the day counts. Days are in UTC and a week starts on Monday. All servers together: {{ totals }}.</p>
+<p class="hint">All servers together: {{ totals }}. Days are in UTC.</p>
 {% endif %}</section>
 <section class="panel" id="warnings">
 <header class="panel-head"><h2>Warnings</h2>

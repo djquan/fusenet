@@ -433,15 +433,12 @@ fn card(
         .as_deref()
         .filter(|text| *text == MASK)
         .unwrap_or("");
-    let mut password = Field::secret(&prefix, "password", "Password", shown)
-        .placeholder("")
-        .hint("Kept as it is unless you change it.");
+    let mut password = Field::secret(&prefix, "password", "Password", shown).placeholder("");
     if values.password.is_none() {
         password = password.disabled(&password_note.unwrap_or_default());
     }
     let fields = vec![
-        Field::text(&prefix, "name", "Name", &values.name)
-            .hint("Shown in statistics. The host when left empty."),
+        Field::text(&prefix, "name", "Name", &values.name),
         Field::text(&prefix, "host", "Host", &values.host).placeholder("news.example.com"),
         Field::number(&prefix, "port", "Port", &values.port)
             .placeholder(default_port)
@@ -449,8 +446,7 @@ fn card(
         Field::check(&prefix, "tls", "Use TLS", values.tls),
         Field::text(&prefix, "username", "User name", &values.username),
         password,
-        Field::number(&prefix, "connections", "Connections", &values.connections)
-            .hint("How many the server allows you."),
+        Field::number(&prefix, "connections", "Connections", &values.connections),
         Field::number(&prefix, "priority", "Priority", &values.priority)
             .hint("0 is asked first. A higher number only fills what lower ones lack."),
         Field::check(&prefix, "enabled", "Use this server", values.enabled),

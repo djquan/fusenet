@@ -217,7 +217,6 @@ fn rotation_question(key: Key) -> String {
 #[derive(Debug)]
 pub struct KeyRow {
     pub label: &'static str,
-    pub what: &'static str,
     pub value: String,
     pub note: String,
     pub rotate: String,
@@ -297,25 +296,10 @@ async fn view(
     let keys = Key::ALL
         .into_iter()
         .map(|key| {
-            let (label, what, value, source) = match key {
-                Key::Api => (
-                    "API key",
-                    "The full key. An app that has it can change the queue and the settings.",
-                    snap.keys.api_key(),
-                    web.api_key.as_ref(),
-                ),
-                Key::Nzb => (
-                    "NZB key",
-                    "For an app that may only add jobs.",
-                    snap.keys.nzb_key(),
-                    web.nzb_key.as_ref(),
-                ),
-                Key::Feed => (
-                    "Feed key",
-                    "Goes in the links of the indexer feeds. A new one breaks the links apps already hold.",
-                    snap.keys.feed_key(),
-                    web.feed_key.as_ref(),
-                ),
+            let (label, value, source) = match key {
+                Key::Api => ("API key", snap.keys.api_key(), web.api_key.as_ref()),
+                Key::Nzb => ("NZB key", snap.keys.nzb_key(), web.nzb_key.as_ref()),
+                Key::Feed => ("Feed key", snap.keys.feed_key(), web.feed_key.as_ref()),
             };
             let note = outside(source).unwrap_or_default();
             let error = edited
@@ -326,7 +310,6 @@ async fn view(
                 .unwrap_or_default();
             KeyRow {
                 label,
-                what,
                 value: value.to_owned(),
                 can_rotate: note.is_empty(),
                 note,
@@ -350,18 +333,40 @@ async fn view(
             &values.auth,
             &[
                 ("required", "Everyone"),
-                ("local_bypass", "Everyone but this machine and the networks below"),
+                (
+                    "local_bypass",
+                    "Everyone but this machine and the networks below",
+                ),
                 ("external", "Nobody the proxy below has already signed in"),
             ],
         ),
-        Field::lines("ac", "local_networks", "Networks that skip the password", &values.local_networks)
-            .hint("One per line, for example 192.168.1.0/24. Empty: everyone needs the password."),
-        Field::text("ac", "auth_header", "Header with the signed-in user", &values.auth_header)
-            .hint("Empty: none. For example Remote-User, when a proxy signs people in."),
-        Field::lines("ac", "trusted_proxies", "Reverse proxies", &values.trusted_proxies)
-            .hint("Your proxy's address, one per line. Never a whole Docker network."),
-        Field::lines("ac", "allowed_hosts", "Names fusenet answers to", &values.allowed_hosts)
-            .hint("One per line, for example fusenet.example.com. *.example.com covers every name below it."),
+        Field::lines(
+            "ac",
+            "local_networks",
+            "Networks that skip the password",
+            &values.local_networks,
+        )
+        .hint("One per line, like 192.168.1.0/24. Empty: everyone needs the password."),
+        Field::text(
+            "ac",
+            "auth_header",
+            "Header with the signed-in user",
+            &values.auth_header,
+        ),
+        Field::lines(
+            "ac",
+            "trusted_proxies",
+            "Reverse proxies",
+            &values.trusted_proxies,
+        )
+        .hint("One per line. Never a whole Docker network."),
+        Field::lines(
+            "ac",
+            "allowed_hosts",
+            "Names fusenet answers to",
+            &values.allowed_hosts,
+        )
+        .hint("One per line. *.example.com covers every name below it."),
     ]
     .into_iter()
     .map(|f| f.with_error(errors))

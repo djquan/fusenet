@@ -5,7 +5,7 @@
 <h1>Settings</h1>
 {% call m::tabs(frame.tabs, "Settings") %}{% endcall %}
 {% call m::notices(frame.notices, frame.reload, chrome.csrf) %}{% endcall %}
-<h2>Security</h2>
+<h2 class="sr-only">Security</h2>
 <section class="panel" id="password">
 <header class="panel-head"><h3>Password</h3></header>
 {% if !password_note.is_empty() %}<p class="alert alert--info">{{ password_note }}</p>
@@ -13,18 +13,16 @@
 {% endfor %}<form method="post" action="{{ password_action }}">
 <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
 <div class="fields">{% for f in password_fields %}{% call m::field(f) %}{% endcall %}{% endfor %}</div>
-<p class="hint">{% if password_set %}Changing the password ends every other browser's login. You stay logged in.{% else %}No password is set yet, so anyone who can reach this page could use it.{% endif %}</p>
 <p class="actions"><button class="btn btn--primary" type="submit" data-busy="Saving…">{% if password_set %}Change password{% else %}Set password{% endif %}</button></p>
 </form>
 {% endif %}</section>
 <section class="panel" id="keys">
 <header class="panel-head"><h3>Keys</h3></header>
-<p class="lede">A new API key logs out every other browser. Apps on the Apps page get it by themselves.</p>
 <dl class="keys">
 {% for key in keys %}<div class="key">
 <dt>{{ key.label }}</dt>
 <dd><span class="key-line"><code class="key-value">{{ key.value }}</code><button class="btn btn--quiet" type="button" data-copy aria-label="Copy the {{ key.label }}">Copy</button></span>
-<span class="hint">{{ key.what }}{% if !key.note.is_empty() %} {{ key.note }}{% endif %}</span>
+{% if !key.note.is_empty() %}<span class="hint">{{ key.note }}</span>{% endif %}
 {% if !key.error.is_empty() %}<span class="field-error">{{ key.error }}</span>{% endif %}
 {% if key.can_rotate %}<form class="inline" method="post" action="{{ key.rotate }}"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn" type="submit" hx-post="{{ key.rotate }}" hx-confirm="{{ key.confirm }}" data-busy="Making…">Make a new {{ key.label }}</button></form>{% endif %}
 </dd>
@@ -43,7 +41,6 @@
 </section>
 <section class="panel" id="sessions">
 <header class="panel-head"><h3>Logins</h3></header>
-<p>Every browser that is logged in stays logged in for 30 days of not using it.</p>
 <form class="inline" method="post" action="{{ logout_all }}"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn" type="submit" data-confirm="Log out every browser, this one too?">Log out everywhere</button></form>
 </section>
 {% endblock %}

@@ -658,17 +658,12 @@ async fn the_connect_form_has_no_example_in_a_placeholder_a_hint_for_each_kind_a
     ] {
         assert!(!form.contains(example), "{example}: {form}");
     }
-    for (kind, port, category) in [
-        ("sonarr", "8989", "tv"),
-        ("radarr", "7878", "movies"),
-        ("lidarr", "8686", "music"),
-    ] {
+    for (kind, category) in [("sonarr", "tv"), ("radarr", "movies"), ("lidarr", "music")] {
         assert!(
             form.contains(&format!("data-kind=\"{kind}\""))
                 && form.contains(&format!("Empty: {category}.")),
             "{kind}: {form}"
         );
-        assert!(form.contains(&format!("usually {port}")), "{kind}: {form}");
     }
     assert!(form.contains("data-busy=\"Connecting\u{2026}\""), "{form}");
 }

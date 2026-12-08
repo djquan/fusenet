@@ -13,7 +13,6 @@
 <main class="gate gate--wide">
 <h1 class="gate-mark">fusenet</h1>
 <h2>Set up</h2>
-<p>Paste the setup token that fusenet printed when it started (in the terminal, or in <code>docker logs</code>), choose a password, and say where your news server is.</p>
 {% for message in errors.page() %}<p class="alert" role="alert">{{ message }}</p>
 {% endfor %}<form class="form" method="post" action="{{ action }}">
 <fieldset class="group">
@@ -33,7 +32,6 @@
 </fieldset>
 <fieldset class="group">
 <legend>News server</legend>
-<p class="hint">Optional. You can add one later in Settings, Servers.</p>
 <p class="field"><label for="server_host">Host</label>
 <input id="server_host" type="text" name="server_host" value="{{ form.server_host }}"{% call bad(errors, "server_host") %}{% endcall %}>
 {% call note(errors, "server_host", "") %}{% endcall %}</p>
@@ -49,7 +47,7 @@
 {% call note(errors, "server_password", "") %}{% endcall %}</p>
 <p class="field"><label for="server_connections">Connections</label>
 <input id="server_connections" type="text" name="server_connections" value="{{ form.server_connections }}" inputmode="numeric"{% call bad(errors, "server_connections") %}{% endcall %}>
-{% call note(errors, "server_connections", "How many your provider allows; most allow 20 to 100.") %}{% endcall %}</p>
+{% call note(errors, "server_connections", "") %}{% endcall %}</p>
 </fieldset>
 <fieldset class="group">
 <legend>Folders</legend>
@@ -61,8 +59,7 @@
 {% call note(errors, "complete_dir", "") %}{% endcall %}</p>
 </fieldset>
 <p class="actions"><button class="btn" type="submit" name="action" value="test" formnovalidate hx-post="{{ action }}" hx-target="#setup-result" hx-swap="innerHTML" hx-disabled-elt="this" data-busy="Testing…">Test connection</button> <button class="btn btn--primary" type="submit" name="action" value="save" data-busy="Saving…">Save and start</button></p>
-<p class="hint">Needs the setup token above.</p>
-<div id="setup-result" class="test-result" role="status" aria-live="polite">{% if let Some(probe) = tested %}{% include "server_test.html" %}{% endif %}{% if errors.any() || tested.is_some() %}<p class="alert alert--info">Type the password for fusenet again, in both fields. fusenet never sends a password back to the browser.</p>{% endif %}</div>
+<div id="setup-result" class="test-result" role="status" aria-live="polite">{% if let Some(probe) = tested %}{% include "server_test.html" %}{% endif %}</div>
 </form>
 </main>
 {% endblock %}
