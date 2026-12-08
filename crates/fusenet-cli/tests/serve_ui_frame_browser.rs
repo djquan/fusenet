@@ -917,3 +917,116 @@ async fn the_buttons_of_the_account_menu_are_aligned_to_the_left_like_the_rest_o
     assert_eq!(seen, [("Log out".to_owned(), "left".to_owned())]);
     photograph(&browser, "account", 1280, 800).await;
 }
+
+#[tokio::test]
+async fn on_a_phone_a_target_is_big_enough_for_a_thumb() {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    browser
+        .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
+        .await;
+    let (_fleet, visit, url) = fleet("frame-targets").await;
+    browser.sign_in(&url, &visit.session).await;
+    let size = |selector: &str| {
+        format!(
+            "(() => {{ const r = document.querySelector({}).getBoundingClientRect(); return [Math.round(r.width), Math.round(r.height)]; }})()",
+            serde_json::to_string(selector).unwrap()
+        )
+    };
+
+    browser.goto(&format!("{url}/history")).await;
+    for checkbox in ["#history-failed", "#history-archived"] {
+        let got = browser.eval(&size(checkbox)).await;
+        let [w, h]: [f64; 2] = serde_json::from_value(got).unwrap();
+        assert!(w >= 20.0 && h >= 20.0, "{checkbox} is {w} by {h}");
+    }
+    browser.goto(&format!("{url}/queue")).await;
+    for (what, selector) in [
+        ("Add NZB", "#add-pick"),
+        ("Add by link", ".add-link > summary"),
+        (
+            "Pause for",
+            "#queue-live details.menu:not(.add-link) > summary",
+        ),
+        ("Account", ".account > summary"),
+    ] {
+        let got = browser.eval(&size(selector)).await;
+        let [_, h]: [f64; 2] = serde_json::from_value(got).unwrap();
+        assert!(h >= 44.0, "{what} is {h} px tall");
+    }
+    browser.goto(&format!("{url}/settings/servers")).await;
+    let tabs = browser
+        .eval("Math.min(...Array.from(document.querySelectorAll('.tabs a')).map((a) => a.getBoundingClientRect().height))")
+        .await;
+    assert!(tabs.as_f64().unwrap() >= 44.0, "a tab is {tabs} px tall");
+    assert_eq!(
+        browser
+            .eval("document.documentElement.scrollWidth > innerWidth")
+            .await,
+        false,
+        "and nothing got wider than the screen"
+    );
+    browser.assert_clean("the targets").await;
+}
+
+#[tokio::test]
+async fn a_settings_form_that_was_typed_in_asks_before_the_page_is_left_and_not_when_it_is_sent() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let (_fleet, visit, url) = fleet("frame-leave").await;
+    browser.sign_in(&url, &visit.session).await;
+    // What the browser does when the page is about to be left: ask, if the page says to.
+    let asks = "(() => { const e = new Event('beforeunload', { cancelable: true }); window.dispatchEvent(e); return e.defaultPrevented; })()";
+    let field = "main form[action$='/settings/downloads/save'] input[type=text]";
+
+    browser.goto(&format!("{url}/settings/downloads")).await;
+    assert_eq!(browser.eval(asks).await, false, "nothing was typed");
+    browser
+        .eval(&format!(
+            "(() => {{ const f = {}; f.value = f.value + 'x'; f.dispatchEvent(new Event('input', {{ bubbles: true }})); return true; }})()",
+            element(field)
+        ))
+        .await;
+    assert_eq!(browser.eval(asks).await, true, "a field was changed");
+    browser
+        .eval(&format!(
+            "(() => {{ const f = {0}; f.value = f.defaultValue; return true; }})()",
+            element(field)
+        ))
+        .await;
+    assert_eq!(
+        browser.eval(asks).await,
+        false,
+        "put back as it was, it has nothing to lose"
+    );
+
+    // Sent: the page is on its way, whatever it holds.
+    browser
+        .eval(&format!(
+            "(() => {{ const f = {}; f.value = f.value + 'x'; return true; }})()",
+            element(field)
+        ))
+        .await;
+    assert_eq!(browser.eval(asks).await, true);
+    browser
+        .eval(&format!(
+            "{}.closest('form').dispatchEvent(new Event('submit', {{ bubbles: true, cancelable: true }}))",
+            element(field)
+        ))
+        .await;
+    assert_eq!(
+        browser.eval(asks).await,
+        false,
+        "a form that is being sent is not left behind"
+    );
+
+    // A page that is not Settings never asks.
+    browser.goto(&format!("{url}/search")).await;
+    browser
+        .eval("(() => { const f = document.querySelector('main input[type=search], main input[type=text]'); f.value = 'typed'; return true; })()")
+        .await;
+    assert_eq!(browser.eval(asks).await, false);
+    browser.assert_clean("leaving a form").await;
+}
