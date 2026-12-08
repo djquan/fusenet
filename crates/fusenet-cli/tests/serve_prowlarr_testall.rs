@@ -235,8 +235,20 @@ async fn a_tests_one_search_counts_against_the_limit_and_the_test_is_an_auth_que
     )
     .await;
     let serve = &fleet.stack.serve;
-    for _ in 0..3 {
-        assert_eq!(post(serve, PATH).await.status, 200);
+    assert_eq!(post(serve, PATH).await.status, 200);
+    for _ in 0..2 {
+        let response = post(serve, PATH).await;
+        assert_eq!(response.status, 400, "{}", response.text());
+        assert_eq!(
+            json_of(&response),
+            json!([
+                {"id": 1, "isValid": false, "validationFailures": [
+                    {"propertyName": "", "errorMessage": "Request limit reached", "severity": "error"}
+                ]},
+                {"id": 2, "isValid": true, "validationFailures": []},
+            ]),
+            "the key was not tried, which is no pass"
+        );
     }
     assert_eq!(
         fleet
@@ -262,6 +274,31 @@ async fn a_tests_one_search_counts_against_the_limit_and_the_test_is_an_auth_que
             .unwrap()
             .iter()
             .all(|record| record["successful"] == true)
+    );
+}
+
+#[tokio::test]
+async fn an_indexer_whose_caps_offer_no_plain_search_is_valid() {
+    let mut caps = fusenet_testserver::full_caps();
+    caps.searching.search.available = false;
+    let fleet = Fleet::start(
+        "prowlarr-testall-no-search",
+        vec![Spec::new(1, "Alpha", 1001).caps(caps)],
+    )
+    .await;
+    let response = post(&fleet.stack.serve, PATH).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    assert_eq!(
+        json_of(&response),
+        json!([{"id": 1, "isValid": true, "validationFailures": []}])
+    );
+    assert!(
+        fleet
+            .searches(1)
+            .iter()
+            .all(|seen| seen.kind == SeenKind::Search(fusenet_newznab::Function::TvSearch)),
+        "{:?}",
+        fleet.searches(1)
     );
 }
 

@@ -327,6 +327,69 @@ async fn an_indexer_that_is_held_says_so_with_its_last_error_and_a_test_lifts_it
 }
 
 #[tokio::test]
+async fn a_test_with_the_search_limit_used_up_says_the_key_was_not_tried() {
+    let (fleet, visit) = start(
+        "ui-indexers-test-untried",
+        vec![Spec::new(1, "Alpha", 1001).config("query_limit = 1\nlimits_unit = \"day\"")],
+    )
+    .await;
+    let response = act(&fleet, &visit, "/settings/indexers/1/test", &[]).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let tested = row(&response.text(), 1);
+    assert_eq!(
+        support::markup::field(&tested.html, "result"),
+        "Test passed.",
+        "{}",
+        tested.html
+    );
+    assert_eq!(fleet.searches(1).len(), 1, "the test tried the key");
+
+    let response = act(&fleet, &visit, "/settings/indexers/1/test", &[]).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let tested = row(&response.text(), 1);
+    assert_eq!(
+        unescape(&support::markup::field(&tested.html, "result")),
+        "The key was not tried: your limit of 1 search a day is used up.",
+        "{}",
+        tested.html
+    );
+    assert_eq!(fleet.searches(1).len(), 1, "no search past the limit");
+}
+
+#[tokio::test]
+async fn a_test_tries_the_key_with_a_search_the_caps_offer() {
+    let mut caps = fusenet_testserver::full_caps();
+    caps.searching.search.available = false;
+    caps.searching.tv.available = false;
+    let (fleet, visit) = start(
+        "ui-indexers-test-caps",
+        vec![Spec::new(1, "Alpha", 1001).caps(caps)],
+    )
+    .await;
+    let response = act(&fleet, &visit, "/settings/indexers/1/test", &[]).await;
+    assert_eq!(response.status, 200, "{}", response.text());
+    let tested = row(&response.text(), 1);
+    assert_eq!(
+        support::markup::field(&tested.html, "result"),
+        "Test passed.",
+        "{}",
+        tested.html
+    );
+    let kinds: Vec<_> = fleet
+        .searches(1)
+        .into_iter()
+        .map(|seen| seen.kind)
+        .collect();
+    assert_eq!(
+        kinds,
+        [fusenet_testserver::SeenKind::Search(
+            fusenet_newznab::Function::Movie
+        )],
+        "the first search function the caps offer"
+    );
+}
+
+#[tokio::test]
 async fn an_indexer_whose_key_is_refused_says_so_until_it_is_tested_again() {
     let (fleet, visit) = two("ui-indexers-auth").await;
     fleet.indexer(1).set_faults(IndexerFaults {
