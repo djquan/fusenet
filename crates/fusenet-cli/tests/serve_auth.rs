@@ -1069,6 +1069,76 @@ async fn fusenet_auth_reaches_a_server_started_with_listen_when_the_file_names_a
 }
 
 #[tokio::test]
+async fn a_login_checked_against_the_old_password_gets_no_session_once_the_password_changed() {
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let serve = Serve::start("login-across-a-change", with_password("")).await;
+    let body = "password=a+good+password+42";
+    let mut stream = tokio::net::TcpStream::connect(serve.addr).await.unwrap();
+    let head = format!(
+        "POST /login HTTP/1.1\r\nHost: {addr}\r\nOrigin: http://{addr}\r\n\
+         Content-Type: application/x-www-form-urlencoded\r\nContent-Length: {}\r\n\
+         Expect: 100-continue\r\n\r\n",
+        body.len(),
+        addr = serve.addr
+    );
+    stream.write_all(head.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    let mut buf = [0u8; 4096];
+    while !String::from_utf8_lossy(&answer).contains("100 Continue\r\n\r\n") {
+        let n = tokio::time::timeout(PATIENCE, stream.read(&mut buf))
+            .await
+            .expect("the server asks for the body")
+            .unwrap();
+        assert!(n > 0, "{}", String::from_utf8_lossy(&answer));
+        answer.extend_from_slice(&buf[..n]);
+    }
+
+    let changed = fusenet(
+        &[
+            "auth",
+            "set-password",
+            "--config",
+            serve.config.to_str().unwrap(),
+        ],
+        Some("a password made while one logged in\n"),
+        &serve.scratch.root,
+    );
+    let stderr = String::from_utf8_lossy(&changed.stderr);
+    assert!(stderr.contains("the running server reloaded"), "{stderr}");
+
+    stream.write_all(body.as_bytes()).await.unwrap();
+    let mut answer = Vec::new();
+    loop {
+        let n = tokio::time::timeout(PATIENCE, stream.read(&mut buf))
+            .await
+            .expect("the server answers the login")
+            .unwrap();
+        if n == 0 {
+            break;
+        }
+        answer.extend_from_slice(&buf[..n]);
+        if String::from_utf8_lossy(&answer).contains("\r\n\r\n") {
+            break;
+        }
+    }
+    let answer = String::from_utf8_lossy(&answer).into_owned();
+    let Some(token) = answer.lines().find_map(|line| {
+        let value = line
+            .to_ascii_lowercase()
+            .strip_prefix("set-cookie: fusenet_session=")
+            .map(|_| line["set-cookie: fusenet_session=".len()..].to_owned())?;
+        value.split(';').next().map(str::to_owned)
+    }) else {
+        return;
+    };
+    assert!(
+        is_redirect_to(&serve.send(&Req::get("/").cookie(&token)).await, "/login"),
+        "the old password's session opens nothing: {answer}"
+    );
+}
+
+#[tokio::test]
 async fn fusenet_auth_sends_no_key_to_a_program_on_the_port_of_a_server_that_is_not_running() {
     let mut serve = Serve::start("auth-squatter", with_password("")).await;
     let key = serve.key("api_key");
