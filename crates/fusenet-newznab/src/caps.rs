@@ -11,7 +11,7 @@ use crate::xml::{self, attributes, clip, escape_attribute};
 use crate::{MAX_CAPS_BYTES, check_size};
 
 /// A parameter a search function can take, as `supportedParams` lists it.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum SearchParam {
     /// `q`.
     Q,

@@ -1,6 +1,8 @@
 //! The caps the aggregate serves (HP9): every search function that any indexer offers with every
 //! parameter any of them takes, the standard categories, and pages of 100.
 
+use std::collections::HashSet;
+
 use fusenet_newznab::{Caps, CapsCategory, Function, Limits};
 
 /// The union of `all`, under fusenet's name. A parameter appears once, in the order it was first
@@ -17,6 +19,7 @@ pub fn union_caps(all: &[&Caps]) -> Caps {
         let Some(offered) = union.searching.get_mut(function) else {
             continue;
         };
+        let mut seen = HashSet::new();
         for cap in all
             .iter()
             .filter_map(|caps| caps.searching.get(function))
@@ -24,7 +27,7 @@ pub fn union_caps(all: &[&Caps]) -> Caps {
         {
             offered.available = true;
             for param in &cap.params {
-                if !offered.params.contains(param) {
+                if seen.insert(param) {
                     offered.params.push(param.clone());
                 }
             }
