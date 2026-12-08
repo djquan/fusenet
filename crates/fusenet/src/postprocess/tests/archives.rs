@@ -124,6 +124,21 @@ fn repair_mode_does_not_unpack_and_keeps_the_volumes_as_results() {
 }
 
 #[test]
+fn a_comic_book_archive_is_a_result_as_it_is_and_is_not_unpacked() {
+    let mut rig = Rig::new("cbr");
+    rig.add_as("rar/rar5-stored", "archive.rar", "Comic 001 (2024).cbr");
+    rig.add_as("rar/rar4-stored", "archive.rar", "Comic 002 (2024).CBR");
+    let done = finished(rig.run(PostProcess::Unpack).0);
+    assert_eq!(
+        names(&done.results),
+        ["Comic 001 (2024).cbr", "Comic 002 (2024).CBR"]
+    );
+    assert!(done.removed.is_empty());
+    assert_eq!(done.report.extracted_files, 0);
+    assert!(!extracted_dir(&rig).exists());
+}
+
+#[test]
 fn keeping_intermediates_keeps_the_volumes_and_the_par2_files_beside_the_unpacked_files() {
     let mut rig = Rig::new("keep-rar");
     rig.keep_intermediates = true;

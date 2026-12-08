@@ -104,6 +104,15 @@ mod tests {
     }
 
     #[test]
+    fn a_format_built_on_rar_is_a_result_whatever_its_content() {
+        for name in ["comic.cbr", "Comic 001.CBR"] {
+            for prefix in [&b"Rar!\x1a\x07\x00\xcf"[..], b"Rar!\x1a\x07\x01\x00"] {
+                assert_eq!(Signature::sniff(prefix, name), Signature::Other, "{name}");
+            }
+        }
+    }
+
+    #[test]
     fn a_file_shorter_than_the_prefix_is_read_whole() {
         let dir = std::env::temp_dir().join(format!("fusenet-classify-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
