@@ -9,6 +9,8 @@ use std::process::{Child, Stdio};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 
 use common::{TempDir, rerun_as_child};
+use fusenet_config::{ConfigFile, Env};
+use fusenet_server::admin::reload_running;
 use fusenet_server::store::{
     DataDirLock, Holder, LOCK_FILE, LockError, lock_holder, record_listen, recorded_listen,
 };
@@ -262,5 +264,24 @@ fn a_server_runs_only_while_it_holds_the_lock_whatever_the_file_says() {
     assert!(
         DataDirLock::acquire(dir.path()).is_ok(),
         "and looking leaves the lock free"
+    );
+}
+
+#[test]
+fn fusenet_auth_tells_of_a_holder_that_recorded_no_address_that_nothing_was_sent_to_it() {
+    let _turn = one_at_a_time();
+    let dir = TempDir::new("lock-no-address");
+    let env = Env::fixed(Some(dir.path().to_owned()), None, None);
+    let mut file = ConfigFile::create(
+        dir.path().join("config.toml"),
+        env,
+        "[web]\nlisten = \"127.0.0.1:7272\"\n",
+    )
+    .unwrap();
+    file.ensure_keys().unwrap();
+    let _lock = DataDirLock::acquire(dir.path()).unwrap();
+    assert_eq!(
+        reload_running(&file, "a key").unwrap_err(),
+        "it holds the data directory but has not recorded where it listens, so nothing was sent to it"
     );
 }
