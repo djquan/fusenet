@@ -267,6 +267,7 @@ async fn every_post_of_every_page_is_refused_without_the_visitors_token_or_from_
         "/settings/reload",
         "/system/warnings/clear",
         "/system/reload",
+        "/system/restart",
     ];
     let before = config(&stack);
     let origin = format!("http://{}", stack.serve.addr);
@@ -296,6 +297,11 @@ async fn every_post_of_every_page_is_refused_without_the_visitors_token_or_from_
     assert_eq!(config(&stack), before, "nothing was written");
 }
 
+/// A path as a row prints it: a line may break after each `/`.
+fn broken(path: &str) -> String {
+    path.replace('/', "/<wbr>")
+}
+
 /// The words of the item `id`'s list row, which the page shows before anything is opened.
 fn name_of(html: &str, id: &str) -> String {
     let item = section(html, id);
@@ -322,7 +328,7 @@ async fn the_servers_page_is_a_list_first_with_the_add_form_behind_its_button() 
         item.contains(&format!("127.0.0.1:{port}")),
         "the row names the host and the port: {item}"
     );
-    assert!(item.contains(">In use<"));
+    assert!(item.contains(">On<"));
     assert_eq!(fact(item, "Connections"), "4");
     assert_eq!(fact(item, "Priority"), "0");
     let today = fact(item, "Today");
@@ -370,7 +376,7 @@ async fn with_no_server_the_page_says_so_and_has_the_add_form_open() {
         !html.contains("<ul class=\"items\""),
         "no list of nothing: {html}"
     );
-    assert!(html.contains("No news server is in use yet"));
+    assert!(html.contains("No news server is in use."));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -529,10 +535,11 @@ async fn after_a_save_the_list_shows_the_change_with_its_form_closed_and_a_new_s
     )
     .await;
     assert_eq!(off.status, 303);
-    assert!(location(&off).ends_with("?saved=1#server-1"));
-    let html = page(&stack, &visit, "/settings/servers?saved=1").await;
+    assert!(location(&off).ends_with("?done=off&name=backup#server-1"));
+    let html = page(&stack, &visit, "/settings/servers?done=off&name=backup").await;
+    assert!(html.contains("data-done>Turned off backup.</p>"), "{html}");
     let item = section(&html, "server-1");
-    assert!(item.contains(">Turned off<") && item.contains("item--off"));
+    assert!(item.contains(">Off<") && item.contains("item--off"));
     assert!(
         item.contains("action=\"/settings/servers/1/enable\""),
         "the row turns it back on"
@@ -561,7 +568,7 @@ async fn a_test_of_a_server_without_a_script_comes_back_with_its_form_open() {
     .await;
     assert_eq!(answer.status, 200);
     let html = answer.text();
-    assert!(html.contains("accepted the connection"), "{html}");
+    assert!(html.contains("Connected and logged in ("), "{html}");
     assert!(
         edit_open(&html, "server-0"),
         "the answer is in the form, which is open"
@@ -588,13 +595,15 @@ async fn the_categories_page_is_a_list_first_with_the_add_form_behind_its_button
     assert!(location(&saved).ends_with("?saved=1#category-0"));
 
     let html = page(&stack, &visit, "/settings/categories?saved=1").await;
-    assert!(html.contains("<ul class=\"items\" id=\"categories\">"));
+    assert!(html.contains("<ul class=\"items items--table\" id=\"categories\">"));
     assert_eq!(name_of(&html, "category-0"), "tv");
     let item = section(&html, "category-0");
     assert!(
-        fact(item, "Files land in").ends_with("shows/tv"),
+        fact(item, "Folder")
+            .replace("<wbr>", "")
+            .ends_with("shows/tv"),
         "{}",
-        fact(item, "Files land in")
+        fact(item, "Folder")
     );
     assert!(
         fact(item, "After downloading").contains("unpack"),
@@ -602,22 +611,19 @@ async fn the_categories_page_is_a_list_first_with_the_add_form_behind_its_button
         fact(item, "After downloading")
     );
     assert_eq!(fact(item, "Priority"), "High");
-    assert_eq!(fact(item, "Newznab categories"), "5000, 5040");
+    assert_eq!(fact(item, "Indexer categories"), "5000 TV, 5040 TV/HD");
     assert_eq!(summary(item), "Edit tv");
     assert!(!edit_open(&html, "category-0"), "a saved form is closed");
 
     let default = section(&html, "category-default");
-    assert_eq!(
-        name_of(&html, "category-default"),
-        "* (the default category)"
-    );
+    assert_eq!(name_of(&html, "category-default"), "Default");
     assert!(!default.contains("Delete"), "the default stays");
     assert!(!edit_open(&html, "category-default"));
     assert!(
         !add_open(&html, "category-new"),
         "the add form is closed while the list has categories"
     );
-    assert_eq!(summary(section(&html, "category-new")), "Add a category");
+    assert_eq!(summary(section(&html, "category-new")), "Add category");
     assert!(section(&html, "category-new").contains("action=\"/settings/categories/new/save\""));
 
     let added = post(
@@ -640,8 +646,8 @@ async fn the_categories_page_is_a_list_first_with_the_add_form_behind_its_button
     let html = page(&stack, &visit, "/settings/categories?saved=1").await;
     assert_eq!(name_of(&html, "category-3"), "Books");
     assert_eq!(
-        fact(section(&html, "category-3"), "Newznab categories"),
-        "7000"
+        fact(section(&html, "category-3"), "Indexer categories"),
+        "7000 Books"
     );
     assert!(!edit_open(&html, "category-3"));
     assert!(!add_open(&html, "category-new"));
@@ -696,7 +702,7 @@ async fn a_category_form_that_comes_back_with_errors_is_open_with_what_was_typed
     assert!(!edit_open(&html, "category-0"));
     assert!(!add_open(&html, "category-new"));
     assert_ne!(
-        fact(section(&html, "category-1"), "Files land in"),
+        fact(section(&html, "category-1"), "Folder"),
         "../../etc",
         "the row says where the files land now"
     );
@@ -799,7 +805,7 @@ async fn a_server_is_added_edited_turned_off_and_deleted_with_the_comments_kept(
     let saved = page(&stack, &visit, "/settings/servers?saved=1").await;
     assert!(saved.contains("Saved."), "the page says it was saved");
     let card = section(&saved, "server-0");
-    assert!(card.contains(">In use<"));
+    assert!(card.contains(">On<"));
     assert_eq!(input_value(card, "s0-host"), "127.0.0.1");
     assert_eq!(input_value(card, "s0-connections"), "4");
     assert_eq!(input_value(card, "s0-password"), MASK);
@@ -843,7 +849,7 @@ async fn a_server_is_added_edited_turned_off_and_deleted_with_the_comments_kept(
     assert!(
         page(&stack, &visit, "/settings/servers")
             .await
-            .contains(">Turned off<")
+            .contains(">Off<")
     );
     let on = post(
         &stack,
@@ -872,7 +878,10 @@ async fn a_server_is_added_edited_turned_off_and_deleted_with_the_comments_kept(
         gone.text()
     );
     let to = gone.header("hx-redirect").unwrap();
-    assert!(to.contains("/settings/servers?saved=1"), "{to}");
+    assert!(
+        to.contains("/settings/servers?done=deleted&name=primary"),
+        "the note says what was done: {to}"
+    );
     assert!(
         !to.contains('#'),
         "a page already at this address with another part would only scroll: {to}"
@@ -1100,9 +1109,10 @@ async fn test_server_logs_in_with_what_the_form_holds_and_with_the_stored_passwo
     assert_eq!(answer.status, 200);
     let html = answer.text();
     assert!(
-        html.contains("accepted the connection and the login"),
-        "{html}"
+        html.contains("<p class=\"alert alert--ok\" role=\"status\">Connected and logged in ("),
+        "a pass is green: {html}"
     );
+    assert!(html.contains(" ms)."), "{html}");
     assert!(!html.contains(NEWS_PASSWORD));
     assert!(!html.contains("<html"), "htmx gets the piece, not a page");
 
@@ -1111,17 +1121,18 @@ async fn test_server_logs_in_with_what_the_form_holds_and_with_the_stored_passwo
     let html = press(&stack, &visit, "/settings/servers/new/test", &wrong)
         .await
         .text();
-    assert!(html.contains("did not work"), "{html}");
+    assert!(
+        html.contains("<p class=\"alert\" role=\"alert\">Wrong user name or password."),
+        "a failure is red and says it in plain words: {html}"
+    );
+    assert!(!html.contains("alert--info"), "{html}");
 
     let mut masked = base.to_vec();
     masked.push(("password", MASK));
     let html = press(&stack, &visit, "/settings/servers/0/test", &masked)
         .await
         .text();
-    assert!(
-        html.contains("accepted the connection and the login"),
-        "{html}"
-    );
+    assert!(html.contains("Connected and logged in ("), "{html}");
     assert_eq!(
         logins(&stack),
         before + 2,
@@ -1136,7 +1147,41 @@ async fn test_server_logs_in_with_what_the_form_holds_and_with_the_stored_passwo
         .await
         .text();
     assert!(
-        html.contains("did not work") || html.contains("did not answer"),
+        html.contains("Nothing answers at 127.0.0.1:1.")
+            && html.contains("Check the port (563 with TLS, 119 without)."),
+        "{html}"
+    );
+    assert!(
+        html.contains("<small class=\"muted\">"),
+        "the raw detail is muted under the words: {html}"
+    );
+
+    let lost = press(
+        &stack,
+        &visit,
+        "/settings/servers/new/test",
+        &[
+            ("host", "nothing.invalid"),
+            ("port", "119"),
+            ("username", USER),
+            ("password", "x"),
+        ],
+    )
+    .await
+    .text();
+    assert!(
+        lost.contains("The name nothing.invalid does not resolve."),
+        "{lost}"
+    );
+
+    let mut tls = base.to_vec();
+    tls.push(("password", NEWS_PASSWORD));
+    tls.push(("tls", "on"));
+    let html = press(&stack, &visit, "/settings/servers/new/test", &tls)
+        .await
+        .text();
+    assert!(
+        html.contains(&format!("127.0.0.1:{port} does not speak TLS.")),
         "{html}"
     );
 
@@ -1154,7 +1199,7 @@ async fn test_server_logs_in_with_what_the_form_holds_and_with_the_stored_passwo
     assert_eq!(plain.status, 200);
     let html = plain.text();
     assert!(
-        html.contains("<html") && html.contains("accepted the connection"),
+        html.contains("<html") && html.contains("Connected and logged in ("),
         "a form with no script gets the page"
     );
     assert_eq!(
@@ -1285,78 +1330,300 @@ async fn a_category_is_added_edited_and_deleted_and_the_default_cannot_be() {
     assert_eq!(names, ["tv", "movies", "music", "*"]);
 }
 
+/// The choices of the select `id`: each one's value and words, in the order the page lists them.
+fn options(html: &str, id: &str) -> Vec<(String, String)> {
+    let at = html
+        .find(&format!("<select id=\"{id}\""))
+        .unwrap_or_else(|| panic!("no select {id}"));
+    let select = &html[at..at + html[at..].find("</select>").unwrap()];
+    select
+        .split("<option value=\"")
+        .skip(1)
+        .map(|option| {
+            let (value, rest) = option.split_once('"').unwrap();
+            let words = rest
+                .split_once('>')
+                .unwrap()
+                .1
+                .split("</option>")
+                .next()
+                .unwrap();
+            (value.to_owned(), words.to_owned())
+        })
+        .collect()
+}
+
 #[tokio::test(flavor = "multi_thread")]
-async fn the_default_categorys_card_says_what_empty_means_there_and_a_named_ones_says_it_falls_back_to_the_default()
- {
+async fn the_default_category_is_called_default_and_a_level_has_words_and_no_number() {
     let (stack, visit) = signed_in("settings-category-words", true, "").await;
     let html = page(&stack, &visit, "/settings/categories").await;
     let star = section(&html, "category-default");
+    assert_eq!(name_of(&html, "category-default"), "Default");
     assert!(
-        star.contains(
-            "Same as Settings, Downloads (3 Download, repair, unpack and delete the archives)"
-        ),
+        star.contains("For jobs with no category (<code>*</code> in config.toml)"),
         "{star}"
     );
-    assert!(!star.contains("Same as the default category"), "{star}");
-    assert!(!star.contains("Whatever the job has"), "{star}");
-    assert_eq!(star.matches(">Normal</option>").count(), 1, "{star}");
-    assert!(star.contains("value=\"default\""), "{star}");
-    assert!(!star.contains("value=\"normal\""), "{star}");
-    assert!(!star.contains("Empty is the category&#39;s name"), "{star}");
-    assert!(
-        star.contains("Empty is the finished folder itself"),
-        "{star}"
+    for gone in [
+        ">0 Download only<",
+        ">1 Download and repair<",
+        ">2 Download, repair and unpack<",
+        ">3 Download, repair, unpack and delete the archives<",
+        "Same as Settings, Downloads",
+        "Same as the default category",
+        "(the default category)",
+        "Whatever the job has",
+    ] {
+        assert!(!html.contains(gone), "{gone}");
+    }
+
+    let levels = [
+        ("0", "Download only"),
+        ("1", "Repair"),
+        ("2", "Repair and unpack"),
+        ("3", "Repair, unpack, delete archives"),
+    ];
+    let own: Vec<(String, String)> = levels
+        .iter()
+        .map(|(value, words)| ((*value).to_owned(), (*words).to_owned()))
+        .collect();
+    assert_eq!(
+        options(&html, "cdef-pp"),
+        own,
+        "the default category has no empty choice: it is the one place the level is set"
+    );
+    assert_eq!(chosen(&html, "cdef-pp"), "3", "the level a job gets now");
+    let mut inherit = vec![(
+        String::new(),
+        "Default (Repair, unpack, delete archives)".to_owned(),
+    )];
+    inherit.extend(own.clone());
+    assert_eq!(options(&html, "c0-pp"), inherit);
+    assert_eq!(chosen(&html, "c0-pp"), "");
+
+    // One order of priority on every form: the strongest first.
+    let order = |list: Vec<(String, String)>| -> Vec<String> {
+        list.into_iter().map(|(value, _)| value).collect()
+    };
+    assert_eq!(
+        order(options(&html, "cdef-priority")),
+        ["force", "high", "default", "low"]
+    );
+    assert_eq!(
+        options(&html, "cdef-priority")[2].1,
+        "Normal",
+        "on the default there is nothing to inherit: no priority is Normal"
+    );
+    assert_eq!(
+        options(&html, "c0-priority"),
+        [
+            ("default", "Default (Normal)"),
+            ("force", "Force"),
+            ("high", "High"),
+            ("normal", "Normal"),
+            ("low", "Low"),
+        ]
+        .map(|(value, words)| (value.to_owned(), words.to_owned()))
+    );
+    assert_eq!(
+        fact(section(&html, "category-0"), "After downloading"),
+        "Default (Repair, unpack, delete archives)"
+    );
+    assert_eq!(
+        fact(section(&html, "category-0"), "Priority"),
+        "Default (Normal)"
+    );
+    assert_eq!(
+        fact(star, "After downloading"),
+        "Repair, unpack, delete archives"
     );
 
+    // The level of a job with no category is the default category's `pp`: the key the engine
+    // reads first. The Downloads page has no second place for it, and the file's own
+    // `default_pp` stays as the file has it.
+    let before = config(&stack);
+    let saved = post(
+        &stack,
+        &visit,
+        "/settings/categories/new/save",
+        &[
+            ("name", "*"),
+            ("dir", ""),
+            ("pp", "3"),
+            ("priority", "default"),
+            ("newznab", ""),
+        ],
+    )
+    .await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    let star = table(&stack)["category"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["name"].as_str() == Some("*"))
+        .unwrap()
+        .clone();
+    assert!(
+        star.get("pp").is_none(),
+        "choosing what the default already gets writes nothing: {star:?}"
+    );
+    assert!(!config(&stack).contains("default_pp"), "{before}");
+    let post_star = post(
+        &stack,
+        &visit,
+        "/settings/categories/3/save",
+        &[
+            ("was", "*"),
+            ("dir", ""),
+            ("pp", "1"),
+            ("priority", "high"),
+            ("newznab", ""),
+        ],
+    )
+    .await;
+    assert_eq!(post_star.status, 303, "{}", post_star.text());
+    let html = page(&stack, &visit, "/settings/categories").await;
+    assert_eq!(
+        fact(section(&html, "category-0"), "After downloading"),
+        "Default (Repair)"
+    );
+    assert_eq!(
+        fact(section(&html, "category-0"), "Priority"),
+        "Default (High)"
+    );
+    assert_eq!(chosen(&html, "c3-pp"), "1");
+    let saved = post(
+        &stack,
+        &visit,
+        "/settings/downloads/save",
+        &[
+            ("no_dupes", "off"),
+            ("retention", "all"),
+            ("default_pp", "0"),
+        ],
+    )
+    .await;
+    assert_eq!(saved.status, 303);
+    assert!(
+        !config(&stack).contains("default_pp"),
+        "the Downloads form no longer writes the level"
+    );
+
+    let job = stack.add("Plain.Job").await;
+    let slot = stack.until(&job, "queued", |_, _| true).await;
+    assert_eq!(
+        slot.get("unpackopts").str(),
+        "1",
+        "a job with no category is repaired and nothing more: the default category's level"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_categories_are_a_table_on_a_wide_page_with_the_default_first_and_the_rest_by_name() {
+    let (stack, visit) = signed_in("settings-category-table", true, "").await;
+    let mut text = config(&stack);
+    text.push_str(
+        "\n[[category]]\nname = \"zeta\"\nnewznab = [5000, 5045, 100005]\n\n[[category]]\nname = \"Alpha\"\n\n[[category]]\nname = \"beta\"\n",
+    );
+    std::fs::write(&stack.serve.config, text).unwrap();
+    stack.serve.reload().await;
+    let html = page(&stack, &visit, "/settings/categories").await;
+
+    let head = section(&html, "categories-head");
+    let at: Vec<usize> = [
+        "Name",
+        "Folder",
+        "After downloading",
+        "Priority",
+        "Indexer categories",
+    ]
+    .iter()
+    .map(|label| {
+        head.find(&format!(">{label}<"))
+            .unwrap_or_else(|| panic!("{label}: {head}"))
+    })
+    .collect();
+    assert!(at.windows(2).all(|pair| pair[0] < pair[1]), "{head}");
+    assert!(head.contains("aria-hidden=\"true\""), "{head}");
+
+    for id in ["category-default", "category-0", "category-3"] {
+        let labels: Vec<&str> = section(&html, id)
+            .split("<dt>")
+            .skip(1)
+            .map(|dt| dt.split("</dt>").next().unwrap())
+            .collect();
+        assert_eq!(
+            labels,
+            [
+                "Folder",
+                "After downloading",
+                "Priority",
+                "Indexer categories"
+            ],
+            "{id}"
+        );
+    }
+    assert_eq!(
+        fact(section(&html, "category-3"), "Indexer categories"),
+        "5000 TV, 5045 TV/UHD, 100005"
+    );
+    assert_eq!(
+        fact(section(&html, "category-0"), "Indexer categories"),
+        "5000 TV",
+        "a category the first start made covers TV"
+    );
+    assert_eq!(
+        fact(section(&html, "category-default"), "Indexer categories"),
+        "None"
+    );
+
+    // tv, movies, music, zeta, Alpha, beta in the file; the page lists Default, then by name.
+    let places: Vec<usize> = [
+        "category-default",
+        "category-4",
+        "category-5",
+        "category-1",
+        "category-2",
+        "category-0",
+        "category-3",
+    ]
+    .iter()
+    .map(|id| html.find(&format!("id=\"{id}\"")).unwrap())
+    .collect();
+    assert!(
+        places.windows(2).all(|pair| pair[0] < pair[1]),
+        "Default, Alpha, beta, movies, music, tv, zeta: {places:?}"
+    );
+
+    // A name is how apps ask for a category, so it is shown and not edited.
     let tv = section(&html, "category-0");
-    assert!(tv.contains("Same as the default category"), "{tv}");
-    assert!(!tv.contains("Whatever the job has"), "{tv}");
-    assert!(tv.contains("value=\"default\""), "{tv}");
-    assert!(tv.contains("value=\"normal\""), "{tv}");
+    let name = tag_of(tv, "c0-name");
     assert!(
-        tv.contains(">Same as the default category</option>"),
-        "{tv}"
+        name.contains(" disabled") && name.contains("value=\"tv\""),
+        "{name}"
     );
-    assert!(tv.contains("Empty is the category&#39;s name"), "{tv}");
+    assert!(!section(&html, "category-default").contains("cdef-name"));
+    let saved = post(
+        &stack,
+        &visit,
+        "/settings/categories/0/save",
+        &[("was", "tv"), ("dir", "shows"), ("priority", "default")],
+    )
+    .await;
+    assert_eq!(saved.status, 303, "a form with no name field still saves");
+    assert_eq!(table(&stack)["category"][0]["name"].as_str(), Some("tv"));
 
-    let downloads = [
-        ("complete_dir", ""),
-        ("default_pp", "1"),
-        ("no_dupes", "off"),
-        ("retention", "all"),
-    ];
-    let saved = post(&stack, &visit, "/settings/downloads/save", &downloads).await;
-    assert_eq!(saved.status, 303, "{}", saved.text());
-    let html = page(&stack, &visit, "/settings/categories").await;
-    let star = section(&html, "category-default");
     assert!(
-        star.contains("Same as Settings, Downloads (1 Download and repair)"),
-        "{star}"
+        !html.contains("class=\"lede\""),
+        "no paragraph under the heading"
     );
-
-    let made = [
-        ("name", "*"),
-        ("dir", ""),
-        ("pp", ""),
-        ("priority", "normal"),
-        ("newznab", ""),
-    ];
-    let saved = post(&stack, &visit, "/settings/categories/new/save", &made).await;
-    assert_eq!(saved.status, 303, "{}", saved.text());
-    let html = page(&stack, &visit, "/settings/categories").await;
-    let star = section(&html, "category-3");
-    assert!(
-        star.contains("Same as Settings, Downloads (1 Download and repair)"),
-        "{star}"
-    );
-    assert_eq!(star.matches(">Normal</option>").count(), 1, "{star}");
-    assert!(
-        star.contains("value=\"default\" selected"),
-        "a stored normal shows as the one Normal choice: {star}"
-    );
-    assert!(
-        star.contains("Empty is the finished folder itself"),
-        "{star}"
+    let add = section(&html, "category-new");
+    assert_eq!(summary(add), "Add category");
+    assert!(add.contains(">Add</button>"), "{add}");
+    assert!(!add.contains(">Add category</button>"));
+    assert_eq!(
+        html.matches("placeholder=\"").count(),
+        html.matches("placeholder=\"\"").count(),
+        "a placeholder is never a value"
     );
 }
 
@@ -1389,12 +1656,23 @@ async fn a_category_the_form_or_the_file_refuses_is_shown_on_its_field_and_nothi
             "cnew-newznab",
             "1000",
         ),
-        ("no name", vec![("name", "")], "cnew-name", "name"),
+        (
+            "no name",
+            vec![("name", "")],
+            "cnew-name",
+            "Give the category a name.",
+        ),
         (
             "a name with a slash",
             vec![("name", "a/b")],
             "cnew-name",
-            "cannot hold",
+            "The name cannot contain / or \\.",
+        ),
+        (
+            "a name with a backslash",
+            vec![("name", "a\\b")],
+            "cnew-name",
+            "The name cannot contain / or \\.",
         ),
         (
             "a level that is not one",
@@ -1425,8 +1703,10 @@ async fn a_category_the_form_or_the_file_refuses_is_shown_on_its_field_and_nothi
     assert!(
         twice
             .text()
-            .contains("There is a category named TV already.")
+            .contains("There is already a category named tv."),
+        "the message quotes the name that is there"
     );
+    assert!(!twice.text().contains("named TV"));
     assert_eq!(config(&stack), before);
 }
 
@@ -1435,13 +1715,15 @@ async fn the_downloads_form_round_trips_through_the_file_and_each_empty_field_ta
     let (stack, visit) = signed_in("settings-downloads", true, "").await;
     let complete = stack.serve.scratch.root.join("elsewhere/complete");
     let complete = complete.to_str().unwrap();
+    let watch = stack.serve.scratch.root.join("nzb-watch");
+    std::fs::create_dir_all(&watch).unwrap();
+    let watch = watch.to_str().unwrap();
     let all = [
         ("complete_dir", complete),
-        ("watch_dir", "/srv/nzb-watch"),
+        ("watch_dir", watch),
         ("rate_limit", "50MB/s"),
-        ("bandwidth_max", "100MB/s"),
+        ("bandwidth_max", "100MiB/s"),
         ("download_free", "10GB"),
-        ("default_pp", "2"),
         ("permissions", "0775"),
         ("no_dupes", "pause"),
         ("retention", "days"),
@@ -1454,7 +1736,11 @@ async fn the_downloads_form_round_trips_through_the_file_and_each_empty_field_ta
     let downloads = table["downloads"].as_table().unwrap();
     assert_eq!(downloads["complete_dir"].as_str(), Some(complete));
     assert_eq!(downloads["download_free"].as_str(), Some("10GB"));
-    assert_eq!(downloads["default_pp"].as_integer(), Some(2));
+    assert_eq!(downloads["bandwidth_max"].as_str(), Some("100MiB/s"));
+    assert!(
+        downloads.get("default_pp").is_none(),
+        "the default level is the default category's now"
+    );
     assert_eq!(downloads["no_dupes"].as_str(), Some("pause"));
     assert_eq!(downloads["history_retention"].as_str(), Some("days:30"));
     assert_eq!(downloads["permissions"].as_str(), Some("0775"));
@@ -1477,9 +1763,9 @@ async fn the_downloads_form_round_trips_through_the_file_and_each_empty_field_ta
     let html = page(&stack, &visit, "/settings/downloads").await;
     assert_eq!(input_value(&html, "d-rate_limit"), "50MB/s");
     assert_eq!(input_value(&html, "d-download_free"), "10GB");
+    assert_eq!(input_value(&html, "d-bandwidth_max"), "100MiB/s");
     assert_eq!(input_value(&html, "d-retention_count"), "30");
     assert!(html.contains("<option value=\"pause\" selected>"));
-    assert!(html.contains("<option value=\"2\" selected>"));
 
     let cleared = post(
         &stack,
@@ -1492,7 +1778,6 @@ async fn the_downloads_form_round_trips_through_the_file_and_each_empty_field_ta
             ("complete_dir", ""),
             ("watch_dir", ""),
             ("permissions", ""),
-            ("default_pp", "3"),
             ("no_dupes", "off"),
             ("retention", "all"),
             ("retention_count", ""),
@@ -1520,11 +1805,7 @@ async fn the_downloads_form_round_trips_through_the_file_and_each_empty_field_ta
 async fn a_downloads_value_the_file_refuses_is_shown_on_its_field_with_the_files_words() {
     let (stack, visit) = signed_in("settings-downloads-errors", true, "").await;
     let before = config(&stack);
-    let base = [
-        ("default_pp", "3"),
-        ("no_dupes", "off"),
-        ("retention", "all"),
-    ];
+    let base = [("no_dupes", "off"), ("retention", "all")];
     for (what, key, value, id, wanted) in [
         ("a size", "download_free", "ten", "d-download_free", "size"),
         ("a rate", "rate_limit", "50Mbps", "d-rate_limit", "bits"),
@@ -1569,13 +1850,13 @@ async fn a_downloads_value_the_file_refuses_is_shown_on_its_field_with_the_files
             .unwrap()
             .contains("1 or more")
     );
-    let mut level = base.to_vec();
-    level.retain(|(k, _)| *k != "default_pp");
-    level.push(("default_pp", "9"));
-    let html = post(&stack, &visit, "/settings/downloads/save", &level)
+    let mut policy = base.to_vec();
+    policy.retain(|(k, _)| *k != "no_dupes");
+    policy.push(("no_dupes", "explode"));
+    let html = post(&stack, &visit, "/settings/downloads/save", &policy)
         .await
         .text();
-    assert!(error_of(&html, "d-default_pp").is_some());
+    assert!(error_of(&html, "d-no_dupes").is_some());
     assert_eq!(config(&stack), before);
 }
 
@@ -1584,11 +1865,7 @@ async fn the_folder_for_jobs_in_progress_waits_for_a_restart_and_is_refused_whil
     let (stack, visit) = signed_in("settings-work-dir", false, "").await;
     let other = stack.serve.scratch.root.join("other-work");
     let other = other.to_str().unwrap();
-    let base = [
-        ("default_pp", "3"),
-        ("no_dupes", "off"),
-        ("retention", "all"),
-    ];
+    let base = [("no_dupes", "off"), ("retention", "all")];
     let mut with = base.to_vec();
     with.push(("work_dir", other));
     let before = config(&stack);
@@ -1617,7 +1894,346 @@ async fn the_folder_for_jobs_in_progress_waits_for_a_restart_and_is_refused_whil
             .bool()
     );
     let html = page(&stack, &visit, "/settings/downloads?saved=1").await;
-    assert!(html.contains("only after a restart"), "{html}");
+    assert!(
+        html.contains("Saved. It takes effect when fusenet restarts."),
+        "{html}"
+    );
+    assert!(
+        !html.contains("fusenet is using it now"),
+        "the two notes do not contradict each other: {html}"
+    );
+    assert!(
+        html.contains(&format!(
+            "The folder for downloads in progress changes to {other} after a restart."
+        )),
+        "the cause is named: {html}"
+    );
+    assert!(!html.contains("only after a restart"), "{html}");
+    let restart = html
+        .split("action=\"/system/restart\"")
+        .nth(1)
+        .expect("a Restart now form");
+    let form = restart.split("</form>").next().unwrap();
+    assert!(form.contains(">Restart now</button>"), "{form}");
+    assert!(
+        form.contains("data-confirm=\"Restart fusenet? Docker or systemd starts it again; if you started it by hand, start it again yourself.\""),
+        "{form}"
+    );
+}
+
+/// The `<option>` of the select `id` that is chosen, as its value.
+fn chosen(html: &str, id: &str) -> String {
+    let at = html
+        .find(&format!("<select id=\"{id}\""))
+        .unwrap_or_else(|| panic!("no select {id}"));
+    let select = &html[at..at + html[at..].find("</select>").unwrap()];
+    let option = select
+        .split("<option value=\"")
+        .skip(1)
+        .find(|option| option.split_once('>').unwrap().0.contains("selected"))
+        .unwrap_or_else(|| panic!("nothing is chosen in {id}"));
+    option.split('"').next().unwrap().to_owned()
+}
+
+/// The opening tag of the element with this id.
+fn tag_of<'a>(html: &'a str, id: &str) -> &'a str {
+    let at = html
+        .find(&format!("id=\"{id}\""))
+        .unwrap_or_else(|| panic!("no field {id}"));
+    let tag = &html[html[..at].rfind('<').unwrap()..];
+    &tag[..tag.find('>').unwrap()]
+}
+
+/// What a browser posts from the Downloads page as it is: every text field with the value it
+/// shows, each select with the choice it has, and no field that is turned off.
+fn downloads_as_shown(html: &str) -> Vec<(String, String)> {
+    let mut fields = Vec::new();
+    for name in [
+        "work_dir",
+        "rate_limit",
+        "complete_dir",
+        "watch_dir",
+        "download_free",
+        "bandwidth_max",
+        "permissions",
+    ] {
+        fields.push((name.to_owned(), input_value(html, &format!("d-{name}"))));
+    }
+    for name in ["no_dupes", "retention"] {
+        fields.push((name.to_owned(), chosen(html, &format!("d-{name}"))));
+    }
+    if !tag_of(html, "d-retention_count").contains(" disabled") {
+        fields.push((
+            "retention_count".to_owned(),
+            input_value(html, "d-retention_count"),
+        ));
+    }
+    fields
+}
+
+async fn post_shown(stack: &Stack, visit: &Visit, fields: &[(String, String)]) -> Resp {
+    let fields: Vec<(&str, &str)> = fields
+        .iter()
+        .map(|(name, value)| (name.as_str(), value.as_str()))
+        .collect();
+    post(stack, visit, "/settings/downloads/save", &fields).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_size_in_binary_units_is_shown_as_the_file_wrote_it_and_a_save_changes_nothing_else() {
+    let (stack, visit) = signed_in("settings-downloads-binary", true, "").await;
+    // A file written by hand: units and spellings the page would not write itself, with
+    // comments beside them.
+    let text = format!(
+        "# my own notes\nrate_limit = \"2 MiB/s\"  # night time\n{}",
+        config(&stack).replacen(
+            "[downloads]\n",
+            "[downloads]\nbandwidth_max = \"50MiB/s\"\ndownload_free = \"1GiB\"  # the guard\npermissions = \"755\"\nno_dupes = \"pause\"\nhistory_retention = \"days:14\"\n",
+            1
+        )
+    );
+    std::fs::write(&stack.serve.config, &text).unwrap();
+    stack.serve.reload().await;
+
+    let html = page(&stack, &visit, "/settings/downloads").await;
+    assert_eq!(input_value(&html, "d-bandwidth_max"), "50MiB/s");
+    assert_eq!(input_value(&html, "d-download_free"), "1GiB");
+    assert_eq!(input_value(&html, "d-rate_limit"), "2MiB/s");
+    assert_eq!(input_value(&html, "d-permissions"), "0755");
+
+    let saved = post_shown(&stack, &visit, &downloads_as_shown(&html)).await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    assert_eq!(
+        config(&stack),
+        text,
+        "a save of a form nobody touched leaves the file as the user wrote it, byte for byte"
+    );
+
+    let mut changed = downloads_as_shown(&html);
+    for (name, value) in &mut changed {
+        match name.as_str() {
+            "rate_limit" => "5MB/s".clone_into(value),
+            "bandwidth_max" => "52428800/s".clone_into(value),
+            _ => {}
+        }
+    }
+    let saved = post_shown(&stack, &visit, &changed).await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    assert_eq!(
+        config(&stack),
+        text.replace("rate_limit = \"2 MiB/s\"", "rate_limit = \"5MB/s\""),
+        "only the key whose value changed is written, and 52428800/s is the 50MiB/s that was there"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_with_no_downloads_table_gains_none_from_a_save_of_the_untouched_form() {
+    let (stack, visit) = signed_in("settings-downloads-untouched", true, "").await;
+    let bare: String = config(&stack)
+        .lines()
+        .filter(|line| !line.starts_with("[downloads]") && !line.starts_with("complete_dir"))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    std::fs::write(&stack.serve.config, &bare).unwrap();
+    stack.serve.reload().await;
+    let html = page(&stack, &visit, "/settings/downloads").await;
+    let saved = post_shown(&stack, &visit, &downloads_as_shown(&html)).await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    assert_eq!(config(&stack), bare);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_bad_field_of_the_downloads_form_is_said_at_once_in_plain_words() {
+    let (stack, visit) = signed_in("settings-downloads-three", true, "").await;
+    let before = config(&stack);
+    let response = post(
+        &stack,
+        &visit,
+        "/settings/downloads/save",
+        &[
+            ("rate_limit", "fast"),
+            ("download_free", "10 gigs"),
+            ("permissions", "rwx"),
+            ("no_dupes", "off"),
+            ("retention", "days"),
+            ("retention_count", "lots"),
+        ],
+    )
+    .await;
+    assert_eq!(response.status, 422);
+    let html = response.text();
+    let messages: Vec<String> = [
+        "d-rate_limit",
+        "d-download_free",
+        "d-permissions",
+        "d-retention_count",
+    ]
+    .into_iter()
+    .map(|id| {
+        error_of(&html, id).unwrap_or_else(|| panic!("one answer says what is wrong at {id}"))
+    })
+    .collect();
+    for message in &messages {
+        assert!(
+            !message.contains('`'),
+            "a message is words, not config syntax: {message}"
+        );
+    }
+    assert!(messages[0].contains("fast"), "{messages:?}");
+    assert!(messages[1].contains("gigs"), "{messages:?}");
+    assert!(messages[2].contains("rwx"), "{messages:?}");
+    assert_eq!(
+        input_value(&html, "d-rate_limit"),
+        "fast",
+        "what was typed stays"
+    );
+    assert_eq!(config(&stack), before);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_watched_folder_that_is_not_there_is_refused_when_new_and_left_alone_when_old() {
+    let (stack, visit) = signed_in("settings-downloads-watch", true, "").await;
+    let before = config(&stack);
+    let post_watch = |watch: String| {
+        let (stack, visit) = (&stack, &visit);
+        async move {
+            post(
+                stack,
+                visit,
+                "/settings/downloads/save",
+                &[
+                    ("watch_dir", watch.as_str()),
+                    ("no_dupes", "off"),
+                    ("retention", "all"),
+                ],
+            )
+            .await
+        }
+    };
+    let missing = stack.serve.scratch.root.join("no/such/watch");
+    let missing = missing.to_str().unwrap().to_owned();
+    let refused = post_watch(missing.clone()).await;
+    assert_eq!(refused.status, 422);
+    assert_eq!(
+        error_of(&refused.text(), "d-watch_dir").unwrap(),
+        format!(
+            "There is no folder at {missing}. Make it first. If fusenet runs in Docker, mount it into the container too."
+        )
+    );
+    assert_eq!(config(&stack), before);
+
+    let file = stack.serve.scratch.root.join("a-file");
+    std::fs::write(&file, "x").unwrap();
+    let refused = post_watch(file.to_str().unwrap().to_owned()).await;
+    assert_eq!(refused.status, 422);
+    assert!(
+        error_of(&refused.text(), "d-watch_dir")
+            .unwrap()
+            .ends_with("is not a folder.")
+    );
+
+    // A file written by hand, or by an import, may name a folder that is gone. Saving some other
+    // setting is not held up by it.
+    let old = before.replacen(
+        "[downloads]\n",
+        &format!("[downloads]\nwatch_dir = \"{missing}\"\n"),
+        1,
+    );
+    std::fs::write(&stack.serve.config, &old).unwrap();
+    stack.serve.reload().await;
+    let html = page(&stack, &visit, "/settings/downloads").await;
+    assert_eq!(input_value(&html, "d-watch_dir"), missing);
+    let mut shown = downloads_as_shown(&html);
+    for (name, value) in &mut shown {
+        if name == "no_dupes" {
+            "pause".clone_into(value);
+        }
+    }
+    let saved = post_shown(&stack, &visit, &shown).await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    assert!(config(&stack).contains(&format!("watch_dir = \"{missing}\"")));
+
+    let there = stack.serve.scratch.root.join("watch-there");
+    std::fs::create_dir_all(&there).unwrap();
+    let saved = post_watch(there.to_str().unwrap().to_owned()).await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_downloads_page_has_nothing_that_looks_like_a_saved_value_and_one_row_for_history() {
+    let (stack, visit) = signed_in("settings-downloads-words", true, "").await;
+    let html = page(&stack, &visit, "/settings/downloads").await;
+    assert!(
+        !html.contains("class=\"lede\""),
+        "no paragraph under the heading"
+    );
+    assert_eq!(
+        html.matches("placeholder=\"").count(),
+        html.matches("placeholder=\"\"").count(),
+        "a placeholder is never a value: every one is empty"
+    );
+    for hint in [
+        "Empty: no limit. For example 50MB/s.",
+        "Apps that set the limit as a percentage use this as 100%.",
+        "Empty: never pause. For example 10GB.",
+    ] {
+        assert!(html.contains(hint), "{hint}");
+    }
+    for gone in [
+        "NZB files saved here are added, then moved to its added folder.",
+        "Same name or NZB as a job in the queue or history.",
+    ] {
+        assert!(
+            !html.contains(gone),
+            "a hint that restates the label: {gone}"
+        );
+    }
+    for label in [">Line speed<", ">Keep disk free<", ">Duplicates<"] {
+        assert!(html.contains(label), "{label}");
+    }
+    assert!(html.contains("Add it, labelled DUPLICATE"));
+    for gone in [
+        "Full speed",
+        "A job that is a duplicate",
+        "Is added and marked",
+        "d-default_pp",
+        "After downloading",
+        "The Queue&#39;s speed limit",
+    ] {
+        assert!(!html.contains(gone), "{gone}");
+    }
+
+    assert!(
+        section(&html, "d-folders").contains("fields--paths"),
+        "the folders get the page's width, one to a row"
+    );
+
+    // One row says how much history to keep, and the number waits for a choice that has one.
+    let keep = section(&html, "d-history");
+    assert!(keep.contains("<select id=\"d-retention\""), "{keep}");
+    assert!(keep.contains("id=\"d-retention_count\""), "{keep}");
+    for option in ["Every job", "Last N days", "Last N jobs"] {
+        assert!(keep.contains(&format!(">{option}</option>")), "{option}");
+    }
+    assert!(
+        tag_of(&html, "d-retention_count").contains(" disabled"),
+        "every job has no number"
+    );
+    let days = post(
+        &stack,
+        &visit,
+        "/settings/downloads/save",
+        &[
+            ("no_dupes", "off"),
+            ("retention", "days"),
+            ("retention_count", "30"),
+        ],
+    )
+    .await;
+    assert_eq!(days.status, 303);
+    let html = page(&stack, &visit, "/settings/downloads").await;
+    assert!(!tag_of(&html, "d-retention_count").contains(" disabled"));
+    assert_eq!(input_value(&html, "d-retention_count"), "30");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -1659,6 +2275,50 @@ async fn the_security_page_shows_the_three_keys_and_no_other_page_or_secret_does
     }
     assert!(security.contains("Make a new API key"));
     assert!(!security.contains("Make a new Prowlarr"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_security_page_has_no_example_that_looks_like_a_setting_and_asks_before_it_cuts_anyone_off()
+ {
+    let stack = stack("settings-security-words", false, "").await;
+    let visit = Visit::another(&stack, "/settings/security").await;
+    let html = page(&stack, &visit, "/settings/security").await;
+    assert_eq!(
+        html.matches("placeholder=\"").count(),
+        html.matches("placeholder=\"\"").count(),
+        "a placeholder is never a value: a user reads one as a bypass that is set"
+    );
+    for hint in [
+        "One per line, like 192.168.1.0/24. Empty: everyone needs the password.",
+        "One per line. Never a whole Docker network.",
+    ] {
+        assert!(html.contains(hint), "{hint}");
+    }
+    assert!(
+        !html.contains("class=\"lede\""),
+        "no paragraph under the heading"
+    );
+    assert!(
+        html.contains("hx-confirm=\"Make a new API key? Apps on the Apps page get it by themselves; any other app stops working until you paste the new key. Other browsers are logged out; this one stays in.\""),
+        "{html}"
+    );
+    for gone in [
+        "Every app that uses the old one stops working",
+        "Making a new one ends every browser",
+    ] {
+        assert!(!html.contains(gone), "{gone}");
+    }
+    assert_eq!(
+        html.matches("data-copy").count(),
+        3,
+        "each key has a Copy button"
+    );
+    assert!(
+        html.contains("data-confirm=\"Log out every browser, this one too?\""),
+        "Log out everywhere asks first"
+    );
+    let logout = section(&html, "sessions");
+    assert!(logout.contains(">Log out everywhere</button>"), "{logout}");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2025,22 +2685,56 @@ async fn a_file_changed_outside_is_found_on_the_page_refuses_a_save_and_is_taken
         &stack,
         &visit,
         "/settings/downloads/save",
-        &[
-            ("default_pp", "2"),
-            ("no_dupes", "off"),
-            ("retention", "all"),
-        ],
+        &[("no_dupes", "pause"), ("retention", "all")],
     )
     .await;
     assert_eq!(refused.status, 422);
     let html = refused.text();
-    assert!(html.contains("changed on disk"), "{html}");
-    assert!(html.contains("Reload config"));
+    assert!(
+        html.contains("config.toml was changed outside fusenet, so nothing was saved."),
+        "{html}"
+    );
+    assert!(
+        html.contains(
+            "name=\"reload_first\" value=\"1\">Reload the file and save my change</button>"
+        ),
+        "one button reads the file again and saves what was typed: {html}"
+    );
+    assert!(
+        html.contains("class=\"form-changed\""),
+        "the page-top note gives way: {html}"
+    );
     assert_eq!(config(&stack), text, "the outside edit stands");
+
+    let both = post(
+        &stack,
+        &visit,
+        "/settings/downloads/save",
+        &[
+            ("no_dupes", "pause"),
+            ("retention", "all"),
+            ("reload_first", "1"),
+        ],
+    )
+    .await;
+    assert_eq!(both.status, 303, "{}", both.text());
+    let saved = config(&stack);
+    assert!(
+        saved.contains("# edited by hand")
+            && saved.contains("by-hand")
+            && saved.contains("no_dupes = \"pause\""),
+        "the outside edit and the typed change are both in the file: {saved}"
+    );
+    std::fs::write(&stack.serve.config, &text).unwrap();
 
     let reloaded = post(&stack, &visit, "/settings/reload/downloads", &[]).await;
     assert_eq!(reloaded.status, 303);
-    assert!(location(&reloaded).ends_with("/settings/downloads"));
+    assert!(location(&reloaded).ends_with("/settings/downloads?done=reloaded"));
+    assert!(
+        page(&stack, &visit, "/settings/downloads?done=reloaded")
+            .await
+            .contains("data-done>Read config.toml again.</p>")
+    );
     assert!(
         !page(&stack, &visit, "/settings/servers")
             .await
@@ -2050,11 +2744,7 @@ async fn a_file_changed_outside_is_found_on_the_page_refuses_a_save_and_is_taken
         &stack,
         &visit,
         "/settings/downloads/save",
-        &[
-            ("default_pp", "2"),
-            ("no_dupes", "off"),
-            ("retention", "all"),
-        ],
+        &[("no_dupes", "pause"), ("retention", "all")],
     )
     .await;
     assert_eq!(again.status, 303);
@@ -2063,7 +2753,7 @@ async fn a_file_changed_outside_is_found_on_the_page_refuses_a_save_and_is_taken
         text.contains("# edited by hand") && text.contains("by-hand"),
         "{text}"
     );
-    assert!(text.contains("default_pp = 2"));
+    assert!(text.contains("no_dupes = \"pause\""));
 
     std::fs::write(&stack.serve.config, "[web]\nlisten = 3\n").unwrap();
     let bad = post(&stack, &visit, "/settings/reload", &[]).await;
@@ -2075,7 +2765,7 @@ async fn a_file_changed_outside_is_found_on_the_page_refuses_a_save_and_is_taken
 async fn the_servers_page_says_so_when_the_downloader_has_no_server() {
     let (stack, visit) = signed_in("settings-no-server", true, "").await;
     let html = page(&stack, &visit, "/settings/servers").await;
-    assert!(html.contains("No news server is in use yet"), "{html}");
+    assert!(html.contains("No news server is in use."), "{html}");
     assert!(html.contains("Add a news server"));
 }
 
@@ -2251,17 +2941,24 @@ mod category_folders {
         let html = page(&stack, &visit, "/settings/categories").await;
         assert_eq!(input_value(&html, "c1-dir"), text(&books));
         assert!(
-            section(&html, "category-1").contains(&format!("<code>{}</code>", books.display())),
+            section(&html, "category-1").contains(&format!(
+                "<code>{}</code>",
+                broken(&books.display().to_string())
+            )),
             "an absolute folder is where the files land"
         );
         assert!(
-            section(&html, "category-0")
-                .contains(&format!("<code>{}/tv</code>", stack.complete.display())),
+            section(&html, "category-0").contains(&format!(
+                "<code>{}</code>",
+                broken(&format!("{}/tv", stack.complete.display()))
+            )),
             "a relative folder is below the finished folder"
         );
         assert!(
-            section(&html, "category-default")
-                .contains(&format!("<code>{}</code>", stack.complete.display())),
+            section(&html, "category-default").contains(&format!(
+                "<code>{}</code>",
+                broken(&stack.complete.display().to_string())
+            )),
             "the default category has no subfolder"
         );
 
@@ -3240,5 +3937,109 @@ async fn the_preview_says_when_it_changes_the_password_or_a_key_and_when_there_i
     assert!(
         again.contains("Nothing new") && again.contains("disabled"),
         "an import of what is there needs no button: {again}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_page_says_what_was_done_in_fixed_words_and_a_made_up_note_says_nothing() {
+    let (stack, visit) = signed_in("settings-done-words", false, "").await;
+    for (query, wanted) in [
+        ("saved=1", "Saved."),
+        ("done=deleted&name=Old+provider", "Deleted Old provider."),
+        ("done=on&name=news", "Turned on news."),
+        ("done=off&name=news", "Turned off news."),
+        ("done=connected&name=Sonarr+4K", "Connected Sonarr 4K."),
+        ("done=disconnected&name=Sonarr", "Disconnected Sonarr."),
+        ("done=removed&name=Sonarr", "Removed Sonarr from fusenet."),
+    ] {
+        let html = page(&stack, &visit, &format!("/settings/servers?{query}")).await;
+        assert!(
+            html.contains(&format!("data-done>{wanted}</p>")),
+            "{query}: {html}"
+        );
+    }
+    let hostile = page(
+        &stack,
+        &visit,
+        "/settings/servers?done=deleted&name=%3Cb%3Ex%3C%2Fb%3E",
+    )
+    .await;
+    assert!(
+        hostile.contains("Deleted &#60;b&#62;x&#60;/b&#62;."),
+        "{hostile}"
+    );
+    for made_up in ["done=invented&name=x", "name=x", "done="] {
+        let html = page(&stack, &visit, &format!("/settings/servers?{made_up}")).await;
+        assert!(!html.contains("data-done"), "{made_up}");
+    }
+    let plain = page(&stack, &visit, "/settings/servers").await;
+    assert!(!plain.contains("data-done"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn the_server_form_has_host_first_the_name_last_no_use_this_server_box_and_a_row_that_says_close()
+ {
+    let (stack, visit) = signed_in("settings-server-form", false, "").await;
+    let html = page(&stack, &visit, "/settings/servers").await;
+    let add = section(&html, "server-new");
+    let order: Vec<usize> = [
+        "host",
+        "port",
+        "tls",
+        "username",
+        "password",
+        "connections",
+        "priority",
+        "name",
+    ]
+    .iter()
+    .map(|field| {
+        add.find(&format!("id=\"snew-{field}\""))
+            .unwrap_or_else(|| panic!("no field {field}"))
+    })
+    .collect();
+    assert!(order.windows(2).all(|pair| pair[0] < pair[1]), "{order:?}");
+    assert!(
+        !html.contains("name=\"enabled\""),
+        "the row's Turn off is the one way: {html}"
+    );
+    assert!(
+        !add.contains("Kept as it is unless you change it."),
+        "{add}"
+    );
+    let row = section(&html, "server-0");
+    assert!(
+        row.contains("<span class=\"edit-word\">Edit</span>"),
+        "{row}"
+    );
+
+    let off = post(
+        &stack,
+        &visit,
+        "/settings/servers/0/disable",
+        &[("was", "news")],
+    )
+    .await;
+    assert_eq!(off.status, 303);
+    let saved = post(
+        &stack,
+        &visit,
+        "/settings/servers/0/save",
+        &[
+            ("was", "news"),
+            ("host", "127.0.0.1"),
+            ("port", &stack.news.addr().port().to_string()),
+            ("username", USER),
+            ("password", MASK),
+            ("connections", "3"),
+            ("priority", "0"),
+        ],
+    )
+    .await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    assert_eq!(
+        table(&stack)["server"][0]["enabled"].as_bool(),
+        Some(false),
+        "a save leaves a server that is off off"
     );
 }

@@ -19,7 +19,6 @@
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use fusenet::{ByteRate, Engine};
@@ -449,7 +448,9 @@ pub struct Live {
     engine_error: Mutex<Option<String>>,
     /// A digest of the servers the engine has: what it was built with or last given.
     servers_with: Mutex<Option<[u8; 32]>>,
-    restart_pending: AtomicBool,
+    /// Why the file says something the process has not taken up, in the words a page shows. Empty
+    /// when the process is up to date.
+    restart_causes: Mutex<Vec<String>>,
     /// What the last try of each grabbing job came to, in words: live, and gone with the process.
     grab_notes: Mutex<HashMap<NzoId, String>>,
 }
@@ -465,7 +466,7 @@ impl Live {
             engine: EngineSlot::default(),
             engine_error: Mutex::new(None),
             servers_with: Mutex::new(None),
-            restart_pending: AtomicBool::new(false),
+            restart_causes: Mutex::new(Vec::new()),
             grab_notes: Mutex::default(),
         };
         live.redactor.replace(secret_values(file));
@@ -524,7 +525,16 @@ impl Live {
     /// Whether the file now says something the running process cannot take up: another
     /// `work_dir` than its engine works in, or servers the engine refused.
     pub fn restart_pending(&self) -> bool {
-        self.restart_pending.load(Ordering::Relaxed)
+        !self.restart_causes().is_empty()
+    }
+
+    /// Why a restart is wanted: "The folder for downloads in progress changes to /x after a
+    /// restart." One sentence for each cause.
+    pub fn restart_causes(&self) -> Vec<String> {
+        self.restart_causes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .clone()
     }
 
     /// Takes `file` as the settings. On an error the old settings stay.
@@ -571,7 +581,10 @@ impl Live {
                     .servers_with
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner) = servers_digest(file).ok();
-                self.restart_pending.store(false, Ordering::Relaxed);
+                self.restart_causes
+                    .lock()
+                    .unwrap_or_else(PoisonError::into_inner)
+                    .clear();
                 self.engine.fill(engine)
             }
             Err(reason) => {
@@ -587,10 +600,21 @@ impl Live {
     /// take is saved all the same, with the reason in [`engine_error`](Self::engine_error), and
     /// waits for a restart as `work_dir` does.
     fn follow(&self, file: &ConfigFile, engine: &Engine) {
-        let (mut pending, mut problem) = match file.work_dir() {
-            Ok(dir) => (dir != engine.work_dir(), None),
-            Err(error) => (true, Some(error.to_string())),
-        };
+        let mut causes = Vec::new();
+        let mut problem = None;
+        match file.work_dir() {
+            Ok(dir) if dir != engine.work_dir() => causes.push(format!(
+                "The folder for downloads in progress changes to {} after a restart.",
+                dir.display()
+            )),
+            Ok(_) => {}
+            Err(error) => {
+                causes.push(format!(
+                    "The folder for downloads in progress cannot be used: {error}"
+                ));
+                problem = Some(error.to_string());
+            }
+        }
         let limit = file.settings().rate_limit;
         if engine.rate_limit() != limit {
             engine.set_rate_limit(limit);
@@ -608,14 +632,18 @@ impl Live {
                             self.engine.servers_changed();
                         }
                         Err(error) => {
-                            pending = true;
+                            causes.push(format!(
+                                "The downloader refused the servers in the settings: {error}"
+                            ));
                             problem.get_or_insert_with(|| error.to_string());
                         }
                     }
                 }
             }
             (Err(error), _) | (_, Err(error)) => {
-                pending = true;
+                causes.push(format!(
+                    "The downloader refused the servers in the settings: {error}"
+                ));
                 problem.get_or_insert_with(|| error.to_string());
             }
         }
@@ -623,7 +651,10 @@ impl Live {
             .engine_error
             .lock()
             .unwrap_or_else(PoisonError::into_inner) = problem;
-        self.restart_pending.store(pending, Ordering::Relaxed);
+        *self
+            .restart_causes
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner) = causes;
     }
 }
 

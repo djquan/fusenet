@@ -270,13 +270,33 @@ async fn testing_the_news_server_on_the_first_run_page_keeps_everything_that_was
     };
     let first = FirstRun::start("browser-setup-test-keeps").await;
     first.type_into(&browser).await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('button[value=test]').dataset.busy")
+            .await,
+        "Testing\u{2026}"
+    );
+    assert_eq!(
+        browser
+            .eval("!!(document.querySelector('.actions').compareDocumentPosition(document.querySelector('#setup-result')) & Node.DOCUMENT_POSITION_FOLLOWING)")
+            .await,
+        true,
+        "the result sits under the buttons, where the eye is after pressing Test"
+    );
     browser.click("button[value=test]").await;
     browser
         .wait_for(
-            "document.body.innerText.includes('accepted the connection and the login')",
+            "document.body.innerText.includes('Connected and logged in (')",
             15,
         )
         .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#setup-result .alert--ok') !== null")
+            .await,
+        true,
+        "a pass is green"
+    );
     first
         .typed_still(
             &browser,
@@ -318,7 +338,10 @@ async fn a_test_that_fails_on_the_first_run_page_says_why_and_keeps_everything_t
         .await;
     browser.click("button[value=test]").await;
     browser
-        .wait_for("document.body.innerText.includes('did not work')", 15)
+        .wait_for(
+            "document.body.innerText.includes('Wrong user name or password.')",
+            15,
+        )
         .await;
     browser
         .eval(&format!(
@@ -2768,4 +2791,49 @@ async fn at_two_thousand_pixels_a_long_name_is_not_cut_and_the_tab_says_what_the
         .wait_for("document.title === 'Queue - fusenet'", 10)
         .await;
     browser.assert_clean("a long name on a wide screen").await;
+}
+
+#[tokio::test]
+async fn two_passwords_that_differ_are_caught_before_the_form_is_posted() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let first = FirstRun::start("browser-setup-mismatch").await;
+    first.type_into(&browser).await;
+    browser
+        .eval("document.querySelector('[name=confirm]').value = 'not the same one'; document.querySelector('[name=confirm]').dispatchEvent(new Event('input', { bubbles: true })); true")
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('[name=confirm]').validationMessage")
+            .await,
+        "The two passwords are not the same."
+    );
+    browser.click("button[value=save]").await;
+    assert_eq!(
+        browser.eval("window.__typed").await,
+        "the page the person typed into",
+        "the page was not replaced: nothing was posted"
+    );
+    assert!(
+        !first
+            .serve
+            .status()
+            .await
+            .get("auth")
+            .get("password_set")
+            .bool()
+    );
+    browser
+        .eval("document.querySelector('[name=confirm]').value = document.querySelector('[name=password]').value; document.querySelector('[name=confirm]').dispatchEvent(new Event('input', { bubbles: true })); true")
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('[name=confirm]').validationMessage")
+            .await,
+        ""
+    );
+    browser
+        .assert_clean("a mismatch on the first-run page")
+        .await;
 }

@@ -77,8 +77,8 @@
     document.getElementById('confirm-text').textContent = question;
     yes.textContent = verbOf(trigger);
     dialog.returnValue = '';
-    // The close event of an earlier question can arrive after this one has opened: it is not an
-    // answer to this one.
+    // A close event of the dialog that was answered before this one opened can still be queued:
+    // it is not this dialog's answer, and the dialog is open while this one waits.
     const answered = () => {
       if (dialog.open) return;
       dialog.removeEventListener('close', answered);
@@ -815,6 +815,124 @@
       setTimeout(() => { asking = false; }, 5000);
     }
   });
+
+  // How long fusenet has been running: the page says it when it is made, and this keeps it true.
+  const since = document.querySelector('[data-since]');
+  if (since) {
+    const start = Number(since.dataset.since);
+    const tick = () => {
+      const left = Math.max(0, Math.floor(Date.now() / 1000 - start));
+      const two = (n) => String(n).padStart(2, '0');
+      const days = Math.floor(left / 86400);
+      const hours = Math.floor(left / 3600) % 24;
+      const clock = `${two(Math.floor(left / 60) % 60)}:${two(left % 60)}`;
+      since.textContent = days > 0 ? `${days}d ${two(hours)}:${clock}` : `${hours}:${clock}`;
+    };
+    tick();
+    setInterval(tick, 1000);
+  }
+
+  // After Restart now: wait for fusenet to go down and come back, then go to the page it named.
+  // When nothing starts it again, say so, because a fusenet that was started by hand stays down.
+  const restarting = document.getElementById('restarting');
+  if (restarting) {
+    const text = document.getElementById('restarting-text');
+    const began = Date.now();
+    let wentDown = false;
+    const alive = async () => {
+      try {
+        const answer = await fetch(`${base}/ping`, { cache: 'no-store' });
+        return answer.ok;
+      } catch {
+        return false;
+      }
+    };
+    const look = async () => {
+      if (await alive()) {
+        if (wentDown) {
+          location.assign(restarting.dataset.next);
+          return;
+        }
+      } else {
+        wentDown = true;
+      }
+      if (Date.now() - began > 90000) {
+        text.textContent = wentDown
+          ? 'fusenet stopped and has not come back. If you started it by hand, start it again, then open this page.'
+          : 'fusenet did not stop. Reload this page to see where it stands.';
+        return;
+      }
+      setTimeout(look, 1000);
+    };
+    setTimeout(look, 500);
+  }
+
+  // The first-run page: the two passwords are checked against each other before anything is
+  // posted, so a typo costs no round trip.
+  const confirmField = document.getElementById('confirm');
+  const firstPassword = document.getElementById('password');
+  if (confirmField && firstPassword) {
+    const same = () => confirmField.setCustomValidity(
+      confirmField.value === firstPassword.value ? '' : 'The two passwords are not the same.',
+    );
+    confirmField.addEventListener('input', same);
+    firstPassword.addEventListener('input', same);
+  }
+})();
+
+// Settings. A choice that has a number beside it turns the number off when its choice has none
+// (data-enables names the number, data-off the choice without one), and a Copy button puts the
+// text of the key beside it on the clipboard.
+(() => {
+  'use strict';
+
+  document.addEventListener('change', (event) => {
+    const choice = event.target;
+    if (!choice.matches?.('select[data-enables]')) return;
+    const number = document.getElementById(choice.dataset.enables);
+    if (number) number.disabled = choice.value === choice.dataset.off;
+  });
+
+  // The clipboard API needs a secure page, and fusenet is often opened as http://192.168.x.x:
+  // there the text is selected and copied the old way.
+  const copy = async (source) => {
+    const text = source.textContent.trim();
+    try {
+      await navigator.clipboard.writeText(text);
+      return true;
+    } catch {
+      const range = document.createRange();
+      range.selectNodeContents(source);
+      const selection = getSelection();
+      selection.removeAllRanges();
+      selection.addRange(range);
+      return document.execCommand('copy');
+    }
+  };
+  const resting = new WeakMap();
+  document.addEventListener('click', async (event) => {
+    const button = event.target.closest?.('button[data-copy]');
+    const source = button?.closest('dd')?.querySelector('.key-value');
+    if (!source) return;
+    if (!resting.has(button)) resting.set(button, button.textContent);
+    button.textContent = await copy(source) ? 'Copied' : 'Select it and press Ctrl+C';
+    setTimeout(() => { button.textContent = resting.get(button); }, 2500);
+  });
+
+  // After a button of Settings: the note is on the page, so the address no longer needs to say
+  // what was done (a reload would say it again), and a refused form that was posted to
+  // `/settings/servers/0/save` goes back to the page's own address (a reload would post again).
+  const here = document.querySelector('.tabs a[aria-current]')?.getAttribute('href');
+  if (here) {
+    const address = new URL(location.href);
+    const own = new URL(here, location.href).pathname;
+    if (address.pathname.startsWith(`${own}/`)) {
+      history.replaceState(null, '', own);
+    } else if (document.querySelector('[data-done]')) {
+      for (const key of ['saved', 'done', 'name']) address.searchParams.delete(key);
+      history.replaceState(null, '', `${address.pathname}${address.search}${address.hash}`);
+    }
+  }
 })();
 
 // System, Log: the page holds the newest lines, and the two controls hide the ones that do not

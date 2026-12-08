@@ -5,7 +5,7 @@ use crate::domain::Timestamp;
 use crate::domain::appsync::{Absent, Field};
 
 /// What was run.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum Task {
     /// The diff of fusenet's entries against the app's, and what it takes to make them agree.
     Sync,

@@ -4,6 +4,8 @@
 use fusenet_config::{ConfigError, WriteError};
 
 use crate::config_writer::ConfigWriterError;
+use crate::domain::Timestamp;
+use crate::http::date::iso8601;
 
 /// How a field is drawn.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,6 +42,16 @@ pub struct Field {
     pub error: String,
     pub placeholder: String,
     pub disabled: bool,
+    /// Hints that depend on what another select of the form is set to, each with the value it is
+    /// for. The page shows the one the select holds and no script runs.
+    pub by_kind: Vec<KindHint>,
+}
+
+/// A hint for one choice of a select, which the stylesheet shows while that choice is made.
+#[derive(Debug, Clone)]
+pub struct KindHint {
+    pub kind: &'static str,
+    pub text: String,
 }
 
 impl Field {
@@ -56,6 +68,7 @@ impl Field {
             error: String::new(),
             placeholder: String::new(),
             disabled: false,
+            by_kind: Vec::new(),
         }
     }
 
@@ -121,6 +134,15 @@ impl Field {
     }
 
     #[must_use]
+    pub fn by_kind(mut self, hints: Vec<(&'static str, String)>) -> Self {
+        self.by_kind = hints
+            .into_iter()
+            .map(|(kind, text)| KindHint { kind, text })
+            .collect();
+        self
+    }
+
+    #[must_use]
     pub fn placeholder(mut self, placeholder: &str) -> Self {
         self.placeholder = placeholder.to_owned();
         self
@@ -174,12 +196,11 @@ impl Field {
 }
 
 /// One thing a list row says of its item: a term and its value, which the row shows with no form
-/// open. A `code` value is a path or a name that is set in monospace.
+/// open.
 #[derive(Debug, Clone)]
 pub struct Fact {
     pub label: &'static str,
     pub value: String,
-    pub code: bool,
 }
 
 impl Fact {
@@ -187,30 +208,22 @@ impl Fact {
         Self {
             label,
             value: value.into(),
-            code: false,
-        }
-    }
-
-    pub fn code(label: &'static str, value: impl Into<String>) -> Self {
-        Self {
-            code: true,
-            ..Self::text(label, value)
         }
     }
 }
 
-/// A titled run of fields.
-#[derive(Debug, Clone)]
-pub struct Group {
-    pub title: &'static str,
-    pub fields: Vec<Field>,
+/// A time as the page prints it: a `<time>` the page script turns into the visitor's own.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Stamp {
+    pub iso: String,
+    pub secs: i64,
 }
 
-impl Group {
-    pub fn new(title: &'static str, fields: Vec<Field>, errors: &Errors) -> Self {
+impl Stamp {
+    pub fn of(at: Timestamp) -> Self {
         Self {
-            title,
-            fields: fields.into_iter().map(|f| f.with_error(errors)).collect(),
+            iso: iso8601(at.secs()),
+            secs: at.secs(),
         }
     }
 }
@@ -258,6 +271,22 @@ impl Errors {
         let mut errors = Self::default();
         errors.general(message);
         errors
+    }
+
+    /// The same errors in words: a message that the settings file wrote for itself has its
+    /// `quotes` taken off, which a person reads as code.
+    #[must_use]
+    pub fn in_words(&self) -> Self {
+        let plain = |message: &String| message.replace('`', "");
+        Self {
+            fields: self
+                .fields
+                .iter()
+                .map(|(field, message)| (field.clone(), plain(message)))
+                .collect(),
+            general: self.general.iter().map(plain).collect(),
+            changed: self.changed,
+        }
     }
 
     /// The same errors with each field message also in the general list, for a page that lists
@@ -353,10 +382,9 @@ pub fn settle(
         Ok(Err(Rejected::Stale)) => Saved::Stale,
         Ok(Err(Rejected::Message(message))) => Saved::Failed(Errors::one(message)),
         Err(ConfigWriterError::Write(WriteError::Changed { path })) => {
-            let mut errors = Errors::one(format!(
-                "{} changed on disk after this page was made, so nothing was saved. Reload the config, then make the change again.",
-                path.display()
-            ));
+            tracing::info!(path = %path.display(), "a save was refused: the file changed on disk");
+            let mut errors =
+                Errors::one("config.toml was changed outside fusenet, so nothing was saved.");
             errors.changed = true;
             Saved::Failed(errors)
         }

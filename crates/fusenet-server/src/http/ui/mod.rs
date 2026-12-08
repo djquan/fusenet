@@ -12,6 +12,7 @@
 //! follows are in the crate's README, under "The UI".
 
 pub mod assets;
+mod attention;
 mod chrome;
 #[cfg(test)]
 mod contrast;
@@ -234,7 +235,11 @@ async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
         Button::Search(action) => search::run(&visit, action, &fields).await,
         Button::Indexers(action) => indexers::run(&visit, action, &fields).await,
         Button::Settings(action) => {
-            let chrome = Chrome::app(&ctx, &entry, Some(Nav::Settings));
+            let chrome = attended(
+                Chrome::app(&ctx, &entry, Some(Nav::Settings)),
+                Visit::of(&ctx),
+            )
+            .await;
             let who = settings::Who::of(&ctx, &entry);
             settings::run(&visit, &chrome, &who, action, &fields).await
         }
@@ -257,28 +262,49 @@ async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
 async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
     match pages::of(ctx.request.path()) {
         Page::Queue => {
-            let chrome = Chrome::app(&ctx, &entry, Some(Nav::Queue));
+            let chrome =
+                attended(Chrome::app(&ctx, &entry, Some(Nav::Queue)), Visit::of(&ctx)).await;
             queue::page(&Visit::of(&ctx), &chrome).await
         }
         Page::History => {
-            let chrome = Chrome::app(&ctx, &entry, Some(Nav::History));
+            let chrome = attended(
+                Chrome::app(&ctx, &entry, Some(Nav::History)),
+                Visit::of(&ctx),
+            )
+            .await;
             history::page(&Visit::of(&ctx), &chrome).await
         }
         Page::Search => {
-            let chrome = Chrome::app(&ctx, &entry, Some(Nav::Search));
+            let chrome = attended(
+                Chrome::app(&ctx, &entry, Some(Nav::Search)),
+                Visit::of(&ctx),
+            )
+            .await;
             search::page(&Visit::of(&ctx), &chrome).await
         }
         Page::SearchState(release) => search::state(&Visit::of(&ctx), release).await,
         Page::Indexers => {
-            let chrome = Chrome::app(&ctx, &entry, Some(Nav::Indexers));
+            let chrome = attended(
+                Chrome::app(&ctx, &entry, Some(Nav::Indexers)),
+                Visit::of(&ctx),
+            )
+            .await;
             indexers::page(&Visit::of(&ctx), &chrome).await
         }
         Page::Settings(which) => {
-            let chrome = Chrome::app(&ctx, &entry, Some(Nav::Settings));
+            let chrome = attended(
+                Chrome::app(&ctx, &entry, Some(Nav::Settings)),
+                Visit::of(&ctx),
+            )
+            .await;
             settings::page(which, &Visit::of(&ctx), &chrome).await
         }
         Page::System => {
-            let chrome = Chrome::app(&ctx, &entry, Some(Nav::System));
+            let chrome = attended(
+                Chrome::app(&ctx, &entry, Some(Nav::System)),
+                Visit::of(&ctx),
+            )
+            .await;
             system::page(&Visit::of(&ctx), &chrome).await
         }
         Page::SystemLog => {
@@ -292,10 +318,15 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
         }
         Page::Redirect(to) => reply::redirect(&ctx.at(to)),
         Page::NotFound => {
-            let chrome = Chrome::app(&ctx, &entry, None);
+            let chrome = attended(Chrome::app(&ctx, &entry, None), Visit::of(&ctx)).await;
             show(StatusCode::NOT_FOUND, &NotFoundPage { chrome: &chrome })
         }
     }
+}
+
+/// `chrome` with the count of what needs attention on the rail.
+async fn attended(chrome: Chrome, visit: Visit) -> Chrome {
+    chrome.needing_attention(attention::count(&visit).await)
 }
 
 fn show(status: StatusCode, page: &impl Template) -> Response<Body> {

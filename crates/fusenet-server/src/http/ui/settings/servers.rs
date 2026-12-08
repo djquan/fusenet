@@ -12,16 +12,13 @@
 //! A server is told apart by its place in the file and the name it had when the page was made
 //! (`was`): a page that is out of date is refused, not applied to another server.
 
-use std::time::Duration;
-
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
-use fusenet::{Credentials, ServerConfig, TlsMode, Tuning};
 use fusenet_config::toml_edit::{DocumentMut, Table, Value};
 use fusenet_config::{MASK, SecretSource, Server, WriteError};
 
-use super::form::{Errors, Fact, Field, NO_ERRORS, Rejected, Saved, settle};
-use super::{Frame, Who, plain, saved_at};
+use super::form::{Errors, Fact, Field, NO_ERRORS, Rejected, Saved, Stamp, settle};
+use super::{Done, Frame, Who, done_at, plain, saved_at};
 use crate::config_edit::{put, tables};
 use crate::domain::Timestamp;
 use crate::domain::stats::{Calendar, ServerDays, server_stats};
@@ -29,13 +26,11 @@ use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
 use crate::http::ui::{Chrome, Visit, fmt};
+use crate::server_status::{self, Checked, Probe, Problem, Target as Asked};
 use askama::Template;
 
-/// How long a test waits for the server: a connection that is not answered in this time is told of.
-const TEST_TIME: Duration = Duration::from_secs(20);
-
 /// The form's keys of the file, and the field each is.
-const KEYS: [(&str, &str); 9] = [
+const KEYS: [(&str, &str); 8] = [
     ("name", "name"),
     ("host", "host"),
     ("port", "port"),
@@ -44,7 +39,6 @@ const KEYS: [(&str, &str); 9] = [
     ("password", "password"),
     ("connections", "connections"),
     ("priority", "priority"),
-    ("enabled", "enabled"),
 ];
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -93,7 +87,6 @@ pub struct Values {
     password: Option<String>,
     connections: String,
     priority: String,
-    enabled: bool,
 }
 
 impl Values {
@@ -107,7 +100,6 @@ impl Values {
             password: Some(String::new()),
             connections: "10".into(),
             priority: "0".into(),
-            enabled: true,
         }
     }
 
@@ -134,7 +126,6 @@ impl Values {
             },
             connections: server.connections.to_string(),
             priority: server.priority.to_string(),
-            enabled: server.enabled,
         }
     }
 
@@ -149,7 +140,6 @@ impl Values {
             password: has("password").then(|| field(fields, "password").to_owned()),
             connections: field(fields, "connections").trim().to_owned(),
             priority: field(fields, "priority").trim().to_owned(),
-            enabled: has("enabled"),
         }
     }
 }
@@ -173,7 +163,6 @@ struct Change {
     password: PasswordChange,
     connections: Option<u16>,
     priority: Option<u8>,
-    enabled: bool,
 }
 
 fn number<T: std::str::FromStr + PartialOrd + From<u8>>(text: &str) -> Result<Option<T>, ()> {
@@ -255,7 +244,6 @@ fn check(values: &Values, had_password: bool) -> Result<Change, Errors> {
         password,
         connections,
         priority,
-        enabled: values.enabled,
     })
 }
 
@@ -287,9 +275,6 @@ fn apply(document: &mut DocumentMut, index: Option<usize>, change: &Change) {
         return;
     };
     set(table, "name", change.name.clone().map(Value::from));
-    if !change.enabled || table.contains_key("enabled") {
-        put(table, "enabled", Value::from(change.enabled));
-    }
     put(table, "host", Value::from(change.host.clone()));
     set(
         table,
@@ -374,7 +359,7 @@ pub struct Card {
     pub enabled: bool,
     pub fields: Vec<Field>,
     pub errors: Vec<String>,
-    pub tested: String,
+    pub tested: Option<Probe>,
     pub was: String,
     pub save: String,
     pub test: String,
@@ -388,6 +373,33 @@ pub struct Card {
     pub address: String,
     /// What the row says without the form: connections, priority and the bytes sent.
     pub facts: Vec<Fact>,
+    /// What the last probe or the engine found of the server, for an enabled one that has been
+    /// looked at.
+    pub health: Option<Health>,
+}
+
+/// How a server last answered, as its row says it.
+#[derive(Debug)]
+pub struct Health {
+    /// `on` for a server that works and `bad` for one that does not.
+    pub look: &'static str,
+    /// "Working, checked" or "Cannot log in: Wrong user name or password."
+    pub text: String,
+    pub at: Stamp,
+}
+
+impl Health {
+    fn of(checked: &Checked) -> Self {
+        let (look, text) = match &checked.probe {
+            Probe::Ok { .. } => ("on", "Working, checked".to_owned()),
+            Probe::Failed(_) => ("bad", checked.probe.headline()),
+        };
+        Self {
+            look,
+            text,
+            at: Stamp::of(checked.at),
+        }
+    }
 }
 
 fn card(
@@ -411,27 +423,22 @@ fn card(
         .as_deref()
         .filter(|text| *text == MASK)
         .unwrap_or("");
-    let mut password = Field::secret(&prefix, "password", "Password", shown)
-        .placeholder("")
-        .hint("Kept as it is unless you change it.");
+    let mut password = Field::secret(&prefix, "password", "Password", shown).placeholder("");
     if values.password.is_none() {
         password = password.disabled(&password_note.unwrap_or_default());
     }
     let fields = vec![
-        Field::text(&prefix, "name", "Name", &values.name)
-            .hint("Shown in statistics. The host when left empty."),
         Field::text(&prefix, "host", "Host", &values.host).placeholder("news.example.com"),
         Field::number(&prefix, "port", "Port", &values.port)
             .placeholder(default_port)
-            .hint("Empty is 563 with TLS and 119 without."),
+            .hint("Empty: 563 with TLS, 119 without."),
         Field::check(&prefix, "tls", "Use TLS", values.tls),
         Field::text(&prefix, "username", "User name", &values.username),
         password,
-        Field::number(&prefix, "connections", "Connections", &values.connections)
-            .hint("How many the server allows you."),
+        Field::number(&prefix, "connections", "Connections", &values.connections),
         Field::number(&prefix, "priority", "Priority", &values.priority)
             .hint("0 is asked first. A higher number only fills what lower ones lack."),
-        Field::check(&prefix, "enabled", "Use this server", values.enabled),
+        Field::text(&prefix, "name", "Name", &values.name),
     ]
     .into_iter()
     .map(|f| f.with_error(errors))
@@ -446,7 +453,7 @@ fn card(
         enabled,
         fields,
         errors: errors.general.clone(),
-        tested: String::new(),
+        tested: None,
         was: was.to_owned(),
         save: at("save"),
         test: at("test"),
@@ -457,6 +464,7 @@ fn card(
         open: false,
         address: String::new(),
         facts: Vec::new(),
+        health: None,
     }
 }
 
@@ -497,6 +505,7 @@ fn existing(
     index: usize,
     server: &Server,
     days: &ServerDays,
+    health: Option<&Checked>,
     edited: Option<(&Values, &Errors)>,
 ) -> Card {
     // `name` is the host when the file gives none, which the form shows as an empty field.
@@ -518,6 +527,7 @@ fn existing(
     );
     card.address = address(server);
     card.facts = facts(server, days);
+    card.health = health.filter(|_| server.enabled).map(Health::of);
     card
 }
 
@@ -526,7 +536,7 @@ pub struct Edited {
     target: Target,
     values: Values,
     errors: Errors,
-    tested: Option<String>,
+    tested: Option<Probe>,
 }
 
 #[derive(Template)]
@@ -540,9 +550,9 @@ struct Page<'a> {
 }
 
 #[derive(Template)]
-#[template(path = "settings_test.html")]
+#[template(path = "server_test.html")]
 struct Tested<'a> {
-    message: &'a str,
+    probe: &'a Probe,
 }
 
 async fn view(
@@ -574,11 +584,12 @@ async fn view(
                 index,
                 server,
                 stats.servers.get(&server.name).unwrap_or(&nothing),
+                visit.app.server_status().get(&server.name).as_ref(),
                 on_this.map(|e| (&e.values, &e.errors)),
             );
             card.open = on_this.is_some();
             if let Some(tested) = on_this.and_then(|e| e.tested.clone()) {
-                card.tested = tested;
+                card.tested = Some(tested);
             }
             card
         })
@@ -595,7 +606,7 @@ async fn view(
                 None,
             );
             if let Some(tested) = e.tested.clone() {
-                card.tested = tested;
+                card.tested = Some(tested);
             }
             card
         }
@@ -758,6 +769,7 @@ async fn delete(
     fields: &[(String, String)],
 ) -> Response<Body> {
     let was = field(fields, "was").to_owned();
+    let deleted = was.clone();
     let answer = visit
         .app
         .writer()
@@ -770,7 +782,7 @@ async fn delete(
         })
         .await;
     match settle(answer, "", &KEYS) {
-        Saved::Done => saved_at(visit, "/settings/servers", "servers"),
+        Saved::Done => done_at(visit, "/settings/servers", None, &Done::Deleted(deleted)),
         Saved::Stale => stale(visit, chrome).await,
         Saved::Failed(errors) => button_failed(visit, chrome, index, errors).await,
     }
@@ -816,6 +828,7 @@ async fn enable(
     fields: &[(String, String)],
 ) -> Response<Body> {
     let was = field(fields, "was").to_owned();
+    let named = was.clone();
     let answer = visit
         .app
         .writer()
@@ -828,7 +841,16 @@ async fn enable(
         })
         .await;
     match settle(answer, &format!("[[server]] number {}", index + 1), &KEYS) {
-        Saved::Done => saved_at(visit, "/settings/servers", &format!("server-{index}")),
+        Saved::Done => done_at(
+            visit,
+            "/settings/servers",
+            Some(&format!("server-{index}")),
+            &if on {
+                Done::TurnedOn(named)
+            } else {
+                Done::TurnedOff(named)
+            },
+        ),
         Saved::Stale => stale(visit, chrome).await,
         Saved::Failed(errors) => button_failed(visit, chrome, index, errors).await,
     }
@@ -852,16 +874,26 @@ async fn test(
             .map(|secret| secret.expose().to_owned()),
         Target::New => None,
     };
-    let message = match check(&values, had_password(visit, target)) {
-        Err(errors) => {
-            let mut all = errors.all_messages();
-            all.insert(0, "Fix the form first.".to_owned());
-            all.join(" ")
+    let found = match check(&values, had_password(visit, target)) {
+        Err(errors) => Probe::Failed(Problem {
+            text: format!("Fix the form first. {}", errors.all_messages().join(" ")),
+            next: String::new(),
+            detail: String::new(),
+            login: false,
+        }),
+        Ok(change) => {
+            let (asked, found) = probe(&change, stored).await;
+            if let Target::Index(index) = target {
+                visit
+                    .app
+                    .server_status()
+                    .tested(&visit.snap, index, &asked, &found);
+            }
+            found
         }
-        Ok(change) => probe(&change, stored).await,
     };
     if visit.htmx {
-        return reply::html(StatusCode::OK, render(&Tested { message: &message }));
+        return reply::html(StatusCode::OK, render(&Tested { probe: &found }));
     }
     view(
         visit,
@@ -871,46 +903,27 @@ async fn test(
             target,
             values,
             errors: Errors::default(),
-            tested: Some(message),
+            tested: Some(found),
         }),
     )
     .await
 }
 
-async fn probe(change: &Change, stored: Option<String>) -> String {
+async fn probe(change: &Change, stored: Option<String>) -> (Asked, Probe) {
     let port = change.port.unwrap_or(if change.tls { 563 } else { 119 });
-    let mut config = ServerConfig::new(&change.host, port);
-    config.tls = if change.tls {
-        TlsMode::Implicit
-    } else {
-        TlsMode::None
-    };
     let password = match &change.password {
         PasswordChange::Keep => stored,
         PasswordChange::Clear => None,
         PasswordChange::Set(password) => Some(password.clone()),
     };
-    config.credentials = match (&change.username, password) {
-        (Some(user), Some(password)) => Some(Credentials::new(user, password)),
-        _ => None,
+    let target = Asked {
+        host: change.host.clone(),
+        port,
+        tls: change.tls,
+        login: change.username.clone().zip(password),
     };
-    let at = format!("{}:{port}", change.host);
-    let checked = tokio::time::timeout(
-        TEST_TIME,
-        fusenet::check_server(&config, &Tuning::default()),
-    )
-    .await;
-    match checked {
-        Ok(Ok(check)) => match check.outcome {
-            Ok(()) => format!(
-                "{at} accepted the connection and the login in {} ms.",
-                check.elapsed.as_millis()
-            ),
-            Err(failure) => format!("{at} did not work: {failure}"),
-        },
-        Ok(Err(error)) => format!("{at} cannot be used: {error}"),
-        Err(_) => format!("{at} did not answer in {} seconds.", TEST_TIME.as_secs()),
-    }
+    let found = server_status::probe(&target).await;
+    (target, found)
 }
 
 #[cfg(test)]
@@ -931,7 +944,6 @@ mod tests {
             password: PasswordChange::Keep,
             connections: Some(8),
             priority: Some(0),
-            enabled: true,
         }
     }
 
@@ -1050,7 +1062,6 @@ mod tests {
         next.username = Some("u2".into());
         next.password = PasswordChange::Set("new".into());
         next.tls = true;
-        next.enabled = false;
         apply(&mut doc, Some(0), &next);
         let text = doc.to_string();
         assert!(text.contains("ca_file = \"ca.pem\"") && text.contains("pipeline_depth = 4"));
@@ -1062,7 +1073,7 @@ mod tests {
         let server = &settings.servers[0];
         assert_eq!(server.host, "b");
         assert_eq!(server.username.as_deref(), Some("u2"));
-        assert!(!server.enabled);
+        assert!(server.enabled, "an edit leaves a server on or off as it is");
     }
 
     #[test]

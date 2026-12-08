@@ -10,6 +10,9 @@ use crate::support;
 use std::time::{Duration, Instant};
 
 use crate::serve_orphans::{dirs, orphan, orphan_of, stack as orphan_stack};
+use fusenet_testserver::{ErrorReply, IndexerFaults};
+use support::fleet::{Fleet, Spec};
+use support::sab::{added, nzb as bogus_nzb, upload, urlencode};
 use support::serve::{Opts, Req, Resp, Serve, config_text, fusenet};
 use support::stack::Stack;
 use support::ui::{HOSTILE, HOSTILE_ESCAPED, PASSWORD as UI_PASSWORD, Visit, set_password, stack};
@@ -69,18 +72,22 @@ async fn the_page_says_what_the_server_is_and_where_its_files_and_disks_are() {
     let status = section(&html, "status");
     let config = stack.serve.config.display().to_string();
     let data = stack.serve.data_dir().display().to_string();
+    let broken = |path: &str| path.replace('/', "/<wbr>");
     assert!(
-        status.contains(&format!("<code>{config}</code>")),
+        status.contains(&format!("<code>{}</code>", broken(&config))),
+        "a path breaks after a slash and nowhere else: {status}"
+    );
+    assert!(
+        status.contains(&format!("<code>{}</code>", broken(&data))),
         "{status}"
     );
-    assert!(status.contains(&format!("<code>{data}</code>")), "{status}");
     assert!(status.contains(&format!("<code>{}</code>", stack.serve.addr)));
     assert_eq!(status.matches("<progress").count(), 2, "both disks");
     assert!(status.contains("free of"));
     assert!(status.contains("Downloads in progress") && status.contains("Finished downloads"));
     assert!(
-        status.contains(&format!("<dd>{}</dd>", stack.serve.pid())),
-        "the process"
+        status.contains(&format!("process {}", stack.serve.pid())),
+        "the process id sits in a details line"
     );
     for tab in ["Status", "Log", "Orphans"] {
         assert!(html.contains(&format!(">{tab}</a>")), "{tab}");
@@ -98,7 +105,7 @@ async fn each_news_server_shows_what_it_sent_and_the_articles_it_answered_today(
     let visit = Visit::another(&stack, "/system/status").await;
     let before = section(&system(&stack, &visit).await, "servers").to_owned();
     assert!(
-        before.contains("<th scope=\"row\">news <span class=\"hint\">In use</span></th>"),
+        before.contains("<th scope=\"row\">news <span class=\"hint\">On</span></th>"),
         "{before}"
     );
     assert!(before.contains("0 of 0"), "{before}");
@@ -114,9 +121,9 @@ async fn each_news_server_shows_what_it_sent_and_the_articles_it_answered_today(
     );
     let row = servers.split("<tbody>").nth(1).unwrap();
     let cells: Vec<&str> = row
-        .split("<td>")
+        .split("<td ")
         .skip(1)
-        .map(|c| c.split("</td>").next().unwrap())
+        .map(|c| c.split_once('>').unwrap().1.split("</td>").next().unwrap())
         .collect();
     assert_eq!(cells.len(), 5);
     assert!(cells[3] != "0 B", "all time: {cells:?}");
@@ -138,11 +145,11 @@ async fn a_server_that_is_off_or_gone_is_listed_with_what_it_is() {
     let html = system(&stack, &visit).await;
     let servers = section(&html, "servers");
     assert!(
-        servers.contains(">news <span class=\"hint\">In use<"),
+        servers.contains(">news <span class=\"hint\">On<"),
         "{servers}"
     );
     assert!(
-        servers.contains(">spare <span class=\"hint\">Turned off<"),
+        servers.contains(">spare <span class=\"hint\">Off<"),
         "{servers}"
     );
 }
@@ -172,9 +179,15 @@ async fn what_needs_attention_is_listed_with_where_to_fix_it() {
     std::fs::write(&stack.serve.config, moved).unwrap();
     stack.serve.reload().await;
     let html = system(&stack, &visit).await;
+    let health = section(&html, "health");
     assert!(
-        section(&html, "health").contains("needs a restart"),
-        "{html}"
+        health.contains("The folder for downloads in progress changes to ")
+            && health.contains("/dl/elsewhere after a restart."),
+        "{health}"
+    );
+    assert!(
+        health.contains("action=\"/system/restart\"") && health.contains(">Restart now</button>"),
+        "System has the button too: {health}"
     );
 }
 
@@ -255,7 +268,10 @@ async fn warnings_are_listed_newest_first_as_text_and_clear_removes_them() {
     let html = system(&stack, &visit).await;
     let warnings = section(&html, "warnings");
     assert_eq!(warnings.matches("<li>").count(), 2, "{warnings}");
-    assert!(warnings.contains(" UTC</time>"), "a time in UTC");
+    assert!(
+        warnings.contains("data-ts=\""),
+        "a time the page turns to the visitor's own"
+    );
     assert!(warnings.contains("Clear warnings"));
     let first = warnings.find("settings").unwrap();
     let second = warnings.find("auth").unwrap();
@@ -885,4 +901,226 @@ async fn the_download_is_the_redacted_log_as_an_attachment_and_only_for_a_visito
     assert!(!nobody.text().contains("marker"));
     let nobody = serve.send(&Req::get("/system/log")).await;
     assert_eq!(nobody.status, 303);
+}
+
+/// The server that is in the settings and does not resolve, as a `[[server]]` table of `[downloads]`'s
+/// extra lines.
+const LOST: &str = "[[server]]\nname = \"Primary\"\nhost = \"nothing.invalid\"\nport = 563\ntls = true\nconnections = 2\n";
+
+async fn until_the_page_says(stack: &Stack, visit: &Visit, path: &str, text: &str) -> String {
+    let started = Instant::now();
+    loop {
+        let html = stack.serve.send(&visit.get(path)).await.text();
+        if html.contains(text) {
+            return html;
+        }
+        assert!(
+            started.elapsed() < Duration::from_secs(30),
+            "{path} never said {text}"
+        );
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_news_server_that_does_not_work_is_on_the_servers_page_on_system_and_in_the_api() {
+    let stack = stack("system-lost-server", false, LOST).await;
+    let visit = Visit::another(&stack, "/system/status").await;
+
+    let html = until_the_page_says(&stack, &visit, "/settings/servers", "does not resolve").await;
+    let list = html.split("id=\"server-0\"").nth(1).unwrap();
+    let primary = list.split("</li>").next().unwrap();
+    assert!(
+        primary.contains("Cannot connect: The name nothing.invalid does not resolve."),
+        "{primary}"
+    );
+    assert!(primary.contains(">On</span>"), "On, not In use: {primary}");
+    assert!(!primary.contains("In use"), "{primary}");
+    let working = html
+        .split("id=\"server-1\"")
+        .nth(1)
+        .unwrap()
+        .split("</li>")
+        .next()
+        .unwrap();
+    assert!(working.contains("Working"), "{working}");
+
+    let system = until_the_page_says(&stack, &visit, "/system/status", "Primary").await;
+    let health = section(&system, "health");
+    assert!(
+        health.contains("Primary cannot be reached")
+            && health.contains("The name nothing.invalid does not resolve."),
+        "{health}"
+    );
+    assert!(
+        health.contains("href=\"/settings/servers#server-0\"") && health.contains("Edit server"),
+        "{health}"
+    );
+
+    let status = stack.call("mode=fullstatus").await;
+    let servers = status.get("status").get("servers").arr().to_vec();
+    let found: Vec<_> = servers
+        .iter()
+        .map(|server| {
+            (
+                server.get("servername").str().to_owned(),
+                server.get("servererror").str().to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        found,
+        [
+            (
+                "Primary".to_owned(),
+                "The name nothing.invalid does not resolve.".to_owned()
+            ),
+            ("news".to_owned(), String::new())
+        ],
+        "{found:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_failing_app_a_failed_job_and_a_server_are_listed_and_the_rail_counts_them() {
+    let dead = {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        format!("http://{}", listener.local_addr().unwrap())
+    };
+    let extra = format!(
+        "{LOST}\n[[app]]\nname = \"sonarr\"\nkind = \"sonarr\"\nurl = \"{dead}\"\napi_key = \"0123456789abcdef0123456789abcdef\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\n"
+    );
+    let stack = stack("system-attention", false, &extra).await;
+    let visit = Visit::another(&stack, "/system/status").await;
+    let sync = stack
+        .serve
+        .send(
+            &Req::post("/settings/apps/0/sync")
+                .cookie(&visit.session)
+                .header("Origin", &format!("http://{}", stack.serve.addr))
+                .form(&[("csrf", &visit.token), ("was", "sonarr")]),
+        )
+        .await;
+    assert_eq!(sync.status, 303);
+    let missing = bogus_nzb("missing", None);
+    let id = added(
+        &upload(
+            &stack.serve,
+            &format!("mode=addfile&cat=tv&nzbname={}", urlencode("Never.There")),
+            &stack.key(),
+            &[("name", "Never.There.nzb", &missing)],
+        )
+        .await,
+    );
+    stack.failed(&id).await;
+
+    let html = until_the_page_says(
+        &stack,
+        &visit,
+        "/system/status",
+        "Primary cannot be reached",
+    )
+    .await;
+    let health = section(&html, "health");
+    assert!(
+        health.contains("sonarr cannot sync")
+            && health.contains("Nothing answers at")
+            && health.contains("href=\"/settings/apps#app-0\""),
+        "{health}"
+    );
+    assert!(
+        health.contains("1 job failed in the last 24 hours")
+            && health.contains("href=\"/history?failed=1\""),
+        "{health}"
+    );
+    let queue = stack.serve.send(&visit.get("/queue")).await.text();
+    let nav = queue.split("<nav class=\"nav\"").nth(1).unwrap();
+    let nav = nav.split("</nav>").next().unwrap();
+    assert!(
+        nav.contains("System<span class=\"nav-badge\">3</span>"),
+        "the rail says how many things need attention, from every page: {nav}"
+    );
+    assert!(!nav.contains("Queue<span"), "{nav}");
+}
+
+#[tokio::test]
+async fn an_indexer_that_is_held_or_whose_key_is_refused_is_listed_with_a_link_to_the_indexers() {
+    let fleet = Fleet::start("system-indexer-held", vec![Spec::new(1, "Alpha", 1001)]).await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    fleet.indexer(1).set_faults(IndexerFaults {
+        error: Some(ErrorReply {
+            status: 200,
+            code: 100,
+            description: "Incorrect user credentials".to_owned(),
+        }),
+        ..IndexerFaults::default()
+    });
+    let tested = fleet
+        .stack
+        .serve
+        .send(&visit.htmx(&fleet.stack, "/indexers/1/test").form(&[]))
+        .await;
+    assert_eq!(tested.status, 200);
+    let html = system(&fleet.stack, &visit).await;
+    let health = section(&html, "health");
+    assert!(
+        health.contains("Fake 1: key refused") && health.contains("href=\"/indexers\""),
+        "{health}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn times_and_counts_are_in_words_a_person_reads() {
+    let stack = stack("system-words", false, "").await;
+    let visit = Visit::another(&stack, "/system/status").await;
+    stack
+        .serve
+        .get("/api?mode=queue&apikey=wrong&output=json")
+        .await;
+    until_a_warning(&stack, "a refused key").await;
+    let html = system(&stack, &visit).await;
+    assert!(
+        section(&html, "warnings").contains("<time datetime=\"")
+            && section(&html, "warnings").contains("data-ts=\""),
+        "a warning's time is the visitor's own: {}",
+        section(&html, "warnings")
+    );
+    assert!(!html.contains(" UTC</time>"), "no raw UTC time");
+    let servers = section(&html, "servers");
+    assert!(servers.contains("Articles found today"), "{servers}");
+    assert!(servers.contains(" asked"), "{servers}");
+    let status = section(&html, "status");
+    assert!(
+        !status.contains(&format!("<dd>{}</dd>", stack.serve.pid())),
+        "the process id is not a row of the facts"
+    );
+    assert!(
+        status.contains(&format!("process {}", stack.serve.pid())),
+        "{status}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn restart_now_answers_a_page_that_waits_and_ends_the_process_with_the_code_a_supervisor_restarts_on()
+ {
+    let mut stack = stack("system-restart", false, "").await;
+    let visit = Visit::another(&stack, "/system/status").await;
+    let html = system(&stack, &visit).await;
+    assert!(
+        section(&html, "status").contains("action=\"/system/restart\""),
+        "System has Restart on its own: {}",
+        section(&html, "status")
+    );
+    let answer = post(&stack, &visit, "/system/restart").await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let page = answer.text();
+    assert!(page.contains("id=\"restarting\""), "{page}");
+    assert!(page.contains("Restarting"), "{page}");
+    let status = stack.serve.exit_status().await;
+    assert_eq!(
+        status.code(),
+        Some(75),
+        "the code `restart: on-failure` and systemd restart on"
+    );
 }

@@ -79,7 +79,7 @@ done
 
 # --- News servers
 expect "the servers page loads" b_goto "$WEB_URL/settings/servers"
-expect "the test server is listed, in use" test "$(b_eval "document.querySelector('#server-0 .chip--on').textContent")" = 'In use'
+expect "the test server is listed, in use" test "$(b_eval "document.querySelector('#server-0 .chip--on').textContent")" = 'On'
 expect "its password field holds the mask and not the password" \
   test "$(b_eval "document.querySelector('#s0-password').value")" = '**********'
 expect "no news server password is anywhere in the page" test "$(page "$session" /settings/servers | grep -c 'verify-pw')" = 0
@@ -91,10 +91,10 @@ b_click "#server-0 .item-edit-box > summary" > /dev/null
 expect "Edit opens that server's form, and not the form to add" \
   test "$(b_eval "[document.querySelector('#s0-host'), document.querySelector('#snew-host')].map((e) => e.checkVisibility()).join(' ')")" = 'true false'
 b_click "#server-0 button[hx-post\$='/test']" > /dev/null
-expect "Test server logs in with the stored password, in place" \
-  b_wait "document.querySelector('#test-s0').textContent.includes('accepted the connection and the login')" 20
+expect "Test connection logs in with the stored password, in place" \
+  b_wait "document.querySelector('#test-s0').textContent.includes('Connected and logged in')" 20
 b_eval "document.querySelector('#s0-connections').value = '2'; document.querySelector('#server-0 form[action\$=\"/save\"]').requestSubmit(); true" > /dev/null
-expect "Save goes back to the page with the note" b_wait "location.search === '?saved=1' && document.querySelector('.alert--ok') !== null" 15
+expect "Save goes back to the page with the note" b_wait "document.querySelector('[data-done]') !== null && document.querySelector('.alert--ok') !== null" 15
 expect "config.toml says connections = 2" grep -q '^connections = 2' "$config"
 expect "the comment of the user is still the first line" test "$(head -1 "$config")" = '# my settings, kept by every save'
 expect "the password in config.toml is as it was" grep -q 'password = "verify-pw"' "$config"
@@ -113,10 +113,10 @@ expect "the form that was refused comes back open, with the cursor on the port" 
 
 # --- Categories
 expect "the categories page loads" b_goto "$WEB_URL/settings/categories"
-expect "the default category is first, and has no Delete" \
-  test "$(b_eval "document.querySelector('#categories .item .item-name').textContent + ' ' + document.querySelectorAll('#category-default button[hx-post]').length")" = '* (the default category) 0'
+expect "the default category is first, is called Default, and has no Delete" \
+  test "$(b_eval "document.querySelector('#categories .item .item-name').textContent + ' ' + document.querySelectorAll('#category-default button[hx-post]').length")" = 'Default 0'
 b_eval "document.querySelector('#c0-pp').value = '2'; document.querySelector('#c0-priority').value = 'high'; document.querySelector('#c0-newznab').value = '5000, 5040'; document.querySelector('#category-0 form[action\$=\"/save\"]').requestSubmit(); true" > /dev/null
-expect "the first category is saved" b_wait "location.search === '?saved=1'" 15
+expect "the first category is saved" b_wait "document.querySelector('[data-done]') !== null" 15
 expect "its pp, priority and Newznab categories are in config.toml" \
   test "$(python3 -I -c 'import sys, tomllib; c = tomllib.load(open(sys.argv[1], "rb"))["category"][0]; print(c["pp"], c["priority"], c["newznab"])' "$config")" = "2 high [5000, 5040]"
 expect "the SABnzbd API lists it" test "$(sab mode=get_cats | jq -r '.categories | index("tv") != null')" = true
@@ -139,7 +139,7 @@ expect "fusenet's own data directory is refused on its field" \
   b_wait "document.querySelector('#c0-dir-note.field-error') !== null && document.querySelector('#c0-dir-note').textContent.includes('data folder')" 15
 b_goto "$WEB_URL/settings/categories" > /dev/null
 b_eval "document.querySelector('#c0-dir').value = '$books'; document.querySelector('#category-0 form[action\$=\"/save\"]').requestSubmit(); true" > /dev/null
-expect "a full path that is a folder fusenet can write to is saved" b_wait "location.search === '?saved=1'" 15
+expect "a full path that is a folder fusenet can write to is saved" b_wait "document.querySelector('[data-done]') !== null" 15
 expect "config.toml has it as the category's dir" \
   test "$(python3 -I -c 'import sys, tomllib; print(tomllib.load(open(sys.argv[1], "rb"))["category"][0]["dir"])' "$config")" = "$books"
 expect "the write probe left nothing in the folder" test -z "$(ls -A "$books")"
@@ -166,7 +166,7 @@ expect "history delete with del_files takes the job's folder and not the categor
 
 expect "the categories page loads for the folder to go back" b_goto "$WEB_URL/settings/categories"
 b_eval "document.querySelector('#c0-dir').value = 'tv'; document.querySelector('#category-0 form[action\$=\"/save\"]').requestSubmit(); true" > /dev/null
-expect "a relative folder is saved again" b_wait "location.search === '?saved=1'" 15
+expect "a relative folder is saved again" b_wait "document.querySelector('[data-done]') !== null" 15
 expect "and it is below the finished folder" \
   test "$(b_eval "document.querySelector('#category-0 .item-facts code').textContent")" = "$WEB_COMPLETE/tv"
 
@@ -176,7 +176,7 @@ expect "the form to add a category is shut until its button" \
 b_click "#category-new > summary" > /dev/null
 expect "the button opens it" test "$(b_eval "document.querySelector('#cnew-name').checkVisibility()")" = true
 b_eval "document.querySelector('#cnew-name').value = $(jq -nc --arg n "$HOSTILE" '$n'); document.querySelector('#cnew-newznab').value = '2000'; document.querySelector('#category-new form').requestSubmit(); true" > /dev/null
-expect "a category named with markup is added" b_wait "location.search === '?saved=1'" 15
+expect "a category named with markup is added" b_wait "document.querySelector('[data-done]') !== null" 15
 expect "its name is the heading's text and no element" \
   test "$(b_eval "Array.from(document.querySelectorAll('#categories .item-name')).map((e) => e.textContent).includes($(jq -nc --arg n "$HOSTILE" '$n')) && document.querySelectorAll('img').length === 0 && window.__xss === undefined")" = true
 last=$(python3 -I -c 'import sys, tomllib; print(len(tomllib.load(open(sys.argv[1], "rb"))["category"]) - 1)' "$config")
@@ -188,18 +188,23 @@ expect "Delete (the page's dialog says yes) takes it away" \
 # --- Downloads
 expect "the downloads page loads" b_goto "$WEB_URL/settings/downloads"
 b_eval "document.querySelector('#d-rate_limit').value = '50MB/s'; document.querySelector('#d-download_free').value = '10GB'; document.querySelector('form[action\$=\"/downloads/save\"]').requestSubmit(); true" > /dev/null
-expect "the downloads form is saved" b_wait "location.search === '?saved=1'" 15
+expect "the downloads form is saved" b_wait "document.querySelector('[data-done]') !== null" 15
 expect "rate_limit and download_free are in config.toml" \
   test "$(grep -c -E '^(rate_limit = "50MB/s"|download_free = "10GB")' "$config")" = 2
 expect "the SABnzbd API reads the speed limit the page wrote" \
   test "$(sab mode=queue | jq -r '.queue.speedlimit_abs')" = 50000000
+before_untouched=$(cat "$config")
+b_goto "$WEB_URL/settings/downloads" > /dev/null
+b_eval "document.querySelector('form[action\$=\"/downloads/save\"]').requestSubmit(); true" > /dev/null
+expect "a save of the form nobody touched is saved" b_wait "document.querySelector('[data-done]') !== null" 15
+expect "and leaves config.toml byte for byte as it was" test "$(cat "$config")" = "$before_untouched"
 b_eval "document.querySelector('#d-download_free').value = 'lots'; document.querySelector('form[action\$=\"/downloads/save\"]').requestSubmit(); true" > /dev/null
-expect "a size that is none is refused on its field with the file's words" \
-  b_wait "document.querySelector('#d-download_free-note.field-error') !== null && document.querySelector('#d-download_free-note').textContent.includes('lots')" 15
+expect "a size that is none is refused on its field in words, with no backtick" \
+  b_wait "document.querySelector('#d-download_free-note.field-error') !== null && document.querySelector('#d-download_free-note').textContent.includes('lots') && !document.querySelector('#d-download_free-note').textContent.includes('\`')" 15
 expect "and config.toml still says 10GB" grep -q '^download_free = "10GB"' "$config"
 b_goto "$WEB_URL/settings/downloads" > /dev/null
 b_eval "document.querySelector('#d-rate_limit').value = ''; document.querySelector('#d-download_free').value = ''; document.querySelector('form[action\$=\"/downloads/save\"]').requestSubmit(); true" > /dev/null
-expect "emptied fields take their keys out" b_wait "location.search === '?saved=1'" 15
+expect "emptied fields take their keys out" b_wait "document.querySelector('[data-done]') !== null" 15
 expect "config.toml has neither" test "$(grep -c -E '^(rate_limit|download_free)' "$config")" = 0
 
 # --- Security
@@ -216,7 +221,7 @@ expect "config.toml has another feed key" test "$(web_value feed_key)" != "$feed
 expect "the old session of curl ended with it" test "$(curl -s -m 20 -o /dev/null -w '%{http_code}' -b "fusenet_session=$session" "$WEB_URL/queue")" = 303
 new_password='a brand new password 7'
 b_eval "document.querySelector('#pw-current').value = '$password'; document.querySelector('#pw-new').value = '$new_password'; document.querySelector('#pw-confirm').value = '$new_password'; document.querySelector('#password form').requestSubmit(); true" > /dev/null
-expect "the password form is saved and the browser stays in" b_wait "location.search === '?saved=1' && document.querySelector('#pw-new') !== null" 20
+expect "the password form is saved and the browser stays in" b_wait "document.querySelector('[data-done]') !== null && document.querySelector('#pw-new') !== null" 20
 expect "the old password no longer logs in" test -z "$(login "$password")"
 session=$(login "$new_password")
 expect "the new password does" test -n "$session"

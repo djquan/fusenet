@@ -18,6 +18,9 @@
 //                                 dragOver or drop (Chrome sends no dragleave for dragCancel)
 //   press key [shift]             a real key press: ArrowDown, ArrowUp, Home, End, Escape, Tab or Enter
 //   cookie name value url         sets a cookie
+//   permit origin permissions     lets the page of this origin use these browser permissions, such
+//                                 as clipboardReadWrite and clipboardSanitizedWrite, and makes the
+//                                 page count as focused (the clipboard is refused to one that is not)
 //   viewport width height [mobile]
 //   scheme light|dark             prefers-color-scheme
 //   throttle rate                 CPU throttling, 1 for none
@@ -126,6 +129,11 @@ const commands = {
     const event = { key, code: key, windowsVirtualKeyCode: code, nativeVirtualKeyCode: code, modifiers: shift ? 8 : 0 };
     await send('Input.dispatchKeyEvent', { type: key === 'Enter' ? 'keyDown' : 'rawKeyDown', ...event, ...(key === 'Enter' ? { text: '\r' } : {}) });
     await send('Input.dispatchKeyEvent', { type: 'keyUp', ...event });
+    return true;
+  },
+  async permit({ origin, permissions }) {
+    await send('Browser.grantPermissions', { origin, permissions });
+    await send('Emulation.setFocusEmulationEnabled', { enabled: true });
     return true;
   },
   cookie: ({ name, value, url }) => send('Network.setCookie', { name, value, url }).then(() => true),

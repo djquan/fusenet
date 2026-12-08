@@ -20,6 +20,7 @@
   --on-signal: #ffffff;
   --amber: #93590a;
   --red: #b42318;
+  --green: #1a7f37;
   --on-red: #ffffff;
   --violet: #5b4fc7;
   --font: system-ui, -apple-system, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
@@ -38,6 +39,7 @@
     --on-signal: #08262b;
     --amber: #e5a94a;
     --red: #f0786e;
+    --green: #4ac26b;
     --on-red: #2b0a07;
     --violet: #a79bf5;
   }
@@ -2221,8 +2223,8 @@ body:has(.offline:not([hidden])) .page {
 }
 
 .alert--ok {
-  border-left-color: var(--signal);
-  background: color-mix(in srgb, var(--signal) 10%, transparent);
+  border-left-color: var(--green);
+  background: color-mix(in srgb, var(--green) 10%, transparent);
 }
 
 .alert p {
@@ -2344,6 +2346,7 @@ body:has(.offline:not([hidden])) .page {
     grid-template-areas:
       "id actions"
       "facts facts"
+      "steps steps"
       "edit edit";
   }
 
@@ -2677,6 +2680,104 @@ input:disabled {
   }
 }
 
+/* Downloads: the folders get a row each, and a choice that has a number puts it beside itself. */
+
+.fields--paths {
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.pair {
+  display: flex;
+  gap: 0.5rem;
+}
+
+.pair select {
+  flex: 0 1 14rem;
+}
+
+.pair input {
+  flex: 0 0 6rem;
+  width: 6rem;
+}
+
+/* Categories: a table on a wide page, whose header names the columns and whose rows are the list
+   items of the other pages. Below 47.5rem the rows are the stacked items again, and each fact
+   names itself. An open Edit reads Close, and its form takes the row below. */
+
+.items--table > .items-head {
+  display: none;
+}
+
+.item--row .item-name,
+.item--row .item-facts dd {
+  overflow-wrap: break-word;
+}
+
+.item-edit-box[open] > summary .edit-word {
+  font-size: 0;
+}
+
+.item-edit-box[open] > summary .edit-word::after {
+  content: "Close";
+  font-size: 1rem;
+}
+
+@media (min-width: 47.51rem) {
+  .items--table {
+    --columns: minmax(7rem, 12rem) minmax(0, 1.7fr) minmax(0, 1.1fr) minmax(0, 0.8fr)
+      minmax(0, 1.2fr) 5rem;
+  }
+
+  .items--table > .items-head,
+  .items--table > .item--row {
+    display: grid;
+    grid-template-columns: var(--columns);
+    gap: 0.3rem 1.25rem;
+    align-items: start;
+  }
+
+  .items--table > .items-head {
+    padding: 0.5rem 0;
+    border-bottom: 1px solid var(--rule);
+    color: var(--ink-soft);
+    font-size: 0.8125rem;
+    font-weight: 600;
+  }
+
+  .item--row > .item-facts {
+    display: contents;
+  }
+
+  .item--row .item-facts dt {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  .item--row > .item-edit-box {
+    grid-column: 6;
+    grid-row: 1;
+  }
+
+  .item--row > .item-edit-box[open] {
+    grid-column: 1 / -1;
+    grid-row: 2;
+  }
+}
+
+/* Security: a key and its Copy button on one line. */
+
+.key-line {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem;
+  max-width: 100%;
+}
+
 /* Apps: what the last run did to each entry, one line each. */
 
 .standing {
@@ -2773,4 +2874,125 @@ input:disabled {
 
 .log-tools[hidden] {
   display: none;
+}
+
+main:has(.form-changed) .alert--changed {
+  display: none;
+}
+
+@media (max-width: 47.5rem) {
+  .stats thead {
+    display: none;
+  }
+
+  .stats tr,
+  .stats tbody {
+    display: block;
+  }
+
+  .stats tr {
+    padding: 0.5rem 0;
+    border-bottom: 1px solid var(--rule);
+  }
+
+  .stats th[scope="row"] {
+    display: block;
+    text-align: left;
+  }
+
+  .stats td {
+    display: flex;
+    justify-content: space-between;
+    gap: 1rem;
+    border: 0;
+    padding: 0.1rem 0;
+  }
+
+  .stats td::before {
+    content: attr(data-label);
+    color: var(--ink-soft);
+  }
+
+  .stats .col-extra {
+    display: none;
+  }
+}
+
+#status .actions {
+  margin: 0.5rem 0 1.25rem;
+}
+
+.nav-badge {
+  display: inline-block;
+  min-width: 1.25rem;
+  margin-left: 0.4rem;
+  padding: 0 0.35rem;
+  border-radius: 0.65rem;
+  background: var(--red);
+  color: var(--on-red);
+  font-size: 0.75rem;
+  font-weight: 600;
+  line-height: 1.25rem;
+  text-align: center;
+}
+
+.item-says {
+  min-width: 0;
+}
+
+.item-health {
+  display: block;
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+}
+
+.item-health--on {
+  color: var(--green);
+}
+
+.item-health--bad {
+  color: var(--red);
+}
+
+.item-says .standing {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+
+.item-says .standing + .standing {
+  margin-top: 0.15rem;
+}
+
+.standing--bad {
+  color: var(--red);
+}
+
+.item > .steps {
+  grid-column: 1 / -1;
+  margin: 0;
+}
+
+.item-edit-box > .app-actions {
+  align-items: center;
+  margin: 0.75rem 0 0;
+}
+
+.kind-hint {
+  display: none;
+}
+
+form:has(select[name="kind"] option[value="sonarr"]:checked) .kind-hint[data-kind="sonarr"],
+form:has(select[name="kind"] option[value="radarr"]:checked) .kind-hint[data-kind="radarr"],
+form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kind="lidarr"] {
+  display: block;
+}
+
+@media (max-width: 47.5rem) {
+  .item > .item-says {
+    grid-area: facts;
+  }
+
+  .item > .steps {
+    grid-area: steps;
+  }
 }
