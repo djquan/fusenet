@@ -369,6 +369,9 @@ async fn the_table_fits_a_laptop_with_its_title_wide_and_every_sort_link_works_o
             );
             browser.assert_clean(&format!("{what}: the table")).await;
             browser
+                .eval("document.querySelector('.result-count').scrollIntoView(); true")
+                .await;
+            browser
                 .call(json!({"cmd": "screenshot", "path": evidence().join(format!("{device}-{scheme}.png"))}))
                 .await;
 
@@ -382,6 +385,9 @@ async fn the_table_fits_a_laptop_with_its_title_wide_and_every_sort_link_works_o
                 4,
                 "{what}: a click on Size sorts"
             );
+            browser
+                .eval("document.querySelector('.result-count').scrollIntoView(); true")
+                .await;
             browser
                 .call(json!({"cmd": "screenshot", "path": evidence().join(format!("{device}-sorted-{scheme}.png"))}))
                 .await;

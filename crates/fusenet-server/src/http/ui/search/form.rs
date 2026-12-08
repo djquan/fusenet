@@ -414,4 +414,55 @@ mod tests {
         assert!(!search.query(0).contains("offset"));
         assert!(query.contains("a+b%26c"), "{query}");
     }
+
+    #[test]
+    fn the_order_is_the_newest_first_unless_the_address_names_another() {
+        use super::super::order::{Column, Dir};
+        assert!(asked("q=x").order.is_default());
+        assert!(asked("q=x&sort=age&order=asc").order.is_default());
+        let by_size = asked("q=x&sort=size");
+        assert_eq!(
+            (by_size.order.column, by_size.order.dir),
+            (Column::Size, Dir::Desc)
+        );
+        let oldest = asked("q=x&order=desc");
+        assert_eq!(
+            (oldest.order.column, oldest.order.dir),
+            (Column::Age, Dir::Desc)
+        );
+    }
+
+    #[test]
+    fn a_wrong_order_is_a_sentence_and_the_form_does_not_keep_it() {
+        assert!(wrong("q=x&sort=date").starts_with("Sort by"));
+        assert!(wrong("q=x&sort=size&order=up").starts_with("Order"));
+        match read(&params("q=x&sort=bogus&order=desc"), &settings()) {
+            Visit::Wrong(typed, _) => {
+                assert_eq!(typed.text, "x");
+                assert!(typed.order.is_default(), "a bad sort is not carried on");
+            }
+            other => panic!("{other:?}"),
+        }
+    }
+
+    #[test]
+    fn the_links_keep_the_order_and_a_header_link_starts_at_the_first_page() {
+        use super::super::order::Column;
+        let search = asked("q=a&sort=grabs&order=asc&offset=100");
+        let page = search.query(150);
+        assert!(page.contains("sort=grabs&order=asc"), "{page}");
+        assert_eq!(asked(&page).order, search.order);
+        assert_eq!(asked(&page).offset, 150);
+        let header = search.query_ordered(search.order.after_click(Column::Grabs));
+        assert!(
+            header.contains("sort=grabs&order=desc") && !header.contains("offset"),
+            "{header}"
+        );
+        let newest = search.query_ordered(search.order.after_click(Column::Age));
+        assert!(
+            !newest.contains("sort") && !newest.contains("order"),
+            "the default has nothing in the address: {newest}"
+        );
+        assert!(!asked("q=a").query(50).contains("sort"));
+    }
 }

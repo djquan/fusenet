@@ -565,6 +565,10 @@ textarea:focus-visible {
 /* The results: one table that takes the page's width. The title is the column that gives, the
    rest are as wide as what they hold. A release's other sources open under its title. */
 
+.page:has(.releases) {
+  max-width: 100rem;
+}
+
 .releases {
   width: 100%;
   border-collapse: collapse;
@@ -650,12 +654,12 @@ textarea:focus-visible {
 }
 
 .result-title {
-  display: block;
   font-weight: 600;
   overflow-wrap: anywhere;
 }
 
 .result-info {
+  margin-left: 0.6rem;
   font-size: 0.8125rem;
 }
 
@@ -975,6 +979,11 @@ textarea:focus-visible {
     border: 0;
   }
 
+  .releases > thead .col-title {
+    width: auto;
+    min-width: 0;
+  }
+
   .releases > thead .col-lands,
   .releases > thead .col-state {
     display: none;
@@ -1016,8 +1025,13 @@ textarea:focus-visible {
     content: attr(data-label) " ";
   }
 
+  .releases > tbody > tr > .col-lands {
+    flex: 1 1 0;
+  }
+
   .releases > tbody > tr > .col-state {
-    flex: 1 1 100%;
+    flex: 0 0 auto;
+    margin-left: auto;
   }
 
   .result-state {
