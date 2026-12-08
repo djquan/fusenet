@@ -4023,6 +4023,80 @@ async fn without_replace_a_category_folder_that_would_not_be_written_is_not_chec
     }
 }
 
+/// A category folder is checked, by a file made in it and removed, only when the import would
+/// write it. One the config already has, and one that differs without Replace, are not touched:
+/// their modification time stays where the test put it.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_import_looks_into_no_category_folder_it_would_not_write() {
+    let (stack, visit) = signed_in(
+        "import-untouched-folders",
+        false,
+        "\n[[category]]\nname = \"movies\"\ndir = \"films\"\n",
+    )
+    .await;
+    let kept = stack.serve.scratch.root.join("kept-shows");
+    let other = stack.serve.scratch.root.join("other-films");
+    std::fs::create_dir(&kept).unwrap();
+    std::fs::create_dir(&other).unwrap();
+    let (kept, other) = (kept.to_str().unwrap(), other.to_str().unwrap());
+    let first = format!("[categories]\n[[shows]]\nname = shows\ndir = {kept}\n");
+    let uploaded = upload(&stack, &visit, "sabnzbd.ini", first.as_bytes()).await;
+    assert_eq!(uploaded.status, 200, "{}", uploaded.text());
+    let done = press(
+        &stack,
+        &visit,
+        "/settings/import/apply",
+        &[("upload", &token_of(&uploaded.text()))],
+    )
+    .await;
+    assert_eq!(done.status, 200, "{}", done.text());
+    let written = table(&stack);
+    let shows = written["category"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|category| category["name"].as_str() == Some("shows"))
+        .expect("the category is imported");
+    assert_eq!(shows["dir"].as_str(), Some(kept));
+
+    let long_ago =
+        std::time::SystemTime::UNIX_EPOCH + std::time::Duration::from_secs(1_000_000_000);
+    for dir in [kept, other] {
+        std::fs::File::open(dir)
+            .unwrap()
+            .set_modified(long_ago)
+            .unwrap();
+    }
+    let before = config(&stack);
+    let second = format!(
+        "[categories]\n[[shows]]\nname = shows\ndir = {kept}\n[[movies]]\nname = movies\ndir = {other}\n"
+    );
+    let uploaded = upload(&stack, &visit, "sabnzbd.ini", second.as_bytes()).await;
+    assert_eq!(uploaded.status, 200, "{}", uploaded.text());
+    let token = token_of(&uploaded.text());
+    let preview = press(
+        &stack,
+        &visit,
+        "/settings/import/preview",
+        &[("upload", token.as_str())],
+    )
+    .await;
+    assert_eq!(preview.status, 200, "{}", preview.text());
+    let done = press(
+        &stack,
+        &visit,
+        "/settings/import/apply",
+        &[("upload", token.as_str())],
+    )
+    .await;
+    assert_eq!(done.status, 200, "{}", done.text());
+    assert_eq!(config(&stack), before, "nothing is written");
+    for dir in [kept, other] {
+        let modified = std::fs::metadata(dir).unwrap().modified().unwrap();
+        assert_eq!(modified, long_ago, "{dir} was written into");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn the_page_checks_the_work_and_watched_folders_as_settings_downloads_does() {
     let (stack, visit) = signed_in("import-folders", false, "").await;
