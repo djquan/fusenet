@@ -7,8 +7,9 @@
 
 mod support;
 
-use fusenet::{Engine, JobId, JobOptions, PostProcess, SubmitError};
-use fusenet_testserver::{ArticleSource, Faults};
+use fusenet::fuzzing::{Hold, Point};
+use fusenet::{Engine, JobId, JobOptions, PostProcess, SubmitError, Tuning};
+use fusenet_testserver::{ArticleSource, DiskFiller, Faults, MOST_FILLED};
 use support::*;
 
 fn source() -> ArticleSource {
@@ -230,4 +231,79 @@ async fn a_job_is_refused_the_room_promised_to_a_job_that_has_not_ended() {
         .expect("the first's room is free again");
     taken.cancel().await;
     let _ = patiently(taken.wait()).await;
+}
+
+/// The engine unpacks one job while the next downloads. The unpack takes the room the disk has,
+/// and the job beside it holds on its own full disk if it comes to one; refusing the unpack for
+/// the room promised to that job failed a job the disk could hold. The post's names are hidden,
+/// so its promise at submit had no room for the unpack, and the next job was measured without it.
+/// The early unpacker is off, so the unpack runs after the download.
+#[tokio::test]
+async fn an_unpack_the_disk_holds_is_not_refused_for_the_promise_of_the_job_beside_it() {
+    let held = "1@promised-beside";
+    let rig = Rig::start_in(
+        Scratch::on_tmpfs("unpack-beside"),
+        fixture("dod3-obfuscated-rar", &[]),
+        Faults {
+            hold: [held.to_owned()].into(),
+            ..Faults::default()
+        },
+        false,
+        2,
+        Tuning::default(),
+    )
+    .await;
+    let extracting = Hold::new(rig.scratch.work(), Point::Extracting);
+    let unpacking = rig
+        .engine
+        .submit(
+            rig.nzb(),
+            JobOptions {
+                direct_unpack: false,
+                ..rig.options(PostProcess::Unpack)
+            },
+        )
+        .await
+        .unwrap();
+    until("the job held as it unpacks", || extracting.reached()).await;
+
+    let free = fs4::available_space(&rig.scratch.root).unwrap();
+    let filling = MOST_FILLED.min(free / 4);
+    let size = fusenet::nzb::MAX_SEGMENT_BYTES;
+    let promise = (free - filling / 2) / size * size;
+    let beside = rig
+        .engine
+        .submit(
+            nzb_listing(promise, "promised-beside"),
+            JobOptions {
+                name: Some("beside".into()),
+                ..rig.options(PostProcess::DownloadOnly)
+            },
+        )
+        .await
+        .expect("the job beside fits the disk the unpack has not used yet");
+    until("the job beside downloading", || {
+        rig.server.stats().body_count(held) > 0
+    })
+    .await;
+    let (shared, dir) = (tmpfs(), rig.scratch.root.clone());
+    let filler = tokio::task::spawn_blocking(move || DiskFiller::fill(&shared, &dir))
+        .await
+        .unwrap()
+        .unwrap();
+    let unpacked: u64 = 200_000 + 4_000 + 20_000;
+    let left = fs4::available_space(&rig.scratch.root).unwrap();
+    assert!(
+        unpacked < left && left < promise + unpacked,
+        "the disk holds the unpack, but not beside the promise: {unpacked} and {promise} in {left}"
+    );
+
+    drop(extracting);
+    let report = patiently(unpacking.wait())
+        .await
+        .expect("the unpack fits the disk");
+    assert_eq!(report.extracted_files, 3);
+    drop(filler);
+    beside.cancel().await;
+    let _ = patiently(beside.wait()).await;
 }
