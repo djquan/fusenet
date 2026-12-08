@@ -317,6 +317,28 @@ mod tests {
     use super::*;
     use crate::domain::{FailKind, shapes};
 
+    #[test]
+    fn every_kind_of_failure_has_a_headline_that_says_what_went_wrong_and_names_no_path() {
+        for kind in FailKind::ALL {
+            let words = headline(kind);
+            assert!(!words.is_empty(), "{kind:?}");
+            assert!(
+                !words.contains('/') && !words.contains('`') && words.len() < 40,
+                "{kind:?}: {words}"
+            );
+        }
+        for (kind, words) in [
+            (FailKind::Incomplete, "Missing articles"),
+            (FailKind::FetchFailed, "Could not fetch the NZB"),
+            (FailKind::PasswordRequired, "Needs a password"),
+            (FailKind::WrongPassword, "Wrong password"),
+            (FailKind::Unrepairable, "Not enough repair data"),
+            (FailKind::DiskFull, "Disk full"),
+        ] {
+            assert_eq!(headline(kind), words);
+        }
+    }
+
     fn params(query: &str) -> Params {
         Params::from_query(Some(query))
     }

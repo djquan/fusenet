@@ -884,3 +884,97 @@ async fn delete_all_failed_and_clear_completed_take_one_kind_with_a_count_in_the
         "a GET never acts"
     );
 }
+
+#[tokio::test]
+async fn a_row_opens_to_the_stage_log_with_the_servers_name_and_what_the_job_ran_with() {
+    let stack = history_stack("history-panel").await;
+    let visit = Visit::of(&stack).await;
+    let id = completed_in(&stack, "Panel.Whole.S01E01", "tv").await;
+    let folder = stack.folder("Panel.Whole.S01E01");
+    let html = page(&stack, &visit, "").await;
+    let row = html
+        .split("<li class=\"entry")
+        .find(|chunk| chunk.contains(&id))
+        .unwrap()
+        .split("</li>")
+        .next()
+        .unwrap()
+        .to_owned();
+    assert!(row.contains("<details class=\"entry-panel\""), "{row}");
+    for part in [
+        "Source",
+        "Downloaded ",
+        "Moving",
+        "news: ",
+        "data-copy-path",
+        "Category",
+        "Priority",
+        "Normal",
+    ] {
+        assert!(row.contains(part), "{part}: {row}");
+    }
+    assert!(!row.contains("server 1"), "the server has a name: {row}");
+    assert!(
+        row.contains(folder.to_str().unwrap()) || row.contains(&folder.to_str().unwrap().replace('/', "/<wbr>")),
+        "the folder is in the panel: {row}"
+    );
+    let lines = row
+        .split_once("<div class=\"entry-id\">")
+        .unwrap()
+        .1
+        .split("<details class=\"entry-panel\"")
+        .next()
+        .unwrap();
+    assert!(
+        !lines.contains(folder.to_str().unwrap()),
+        "and not in the two lines of the row: {lines}"
+    );
+
+    // The API's own stage log says the same.
+    let slot = &api_slots(&stack, &format!("nzo_ids={id}")).await[0];
+    let log = slot.get("stage_log");
+    let servers = log
+        .arr()
+        .iter()
+        .find(|entry| entry.get("name").str() == "Servers")
+        .unwrap();
+    assert!(
+        servers.get("actions").arr()[0].str().starts_with("news: "),
+        "{servers:?}"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_row_says_what_went_wrong_in_a_few_words_and_keeps_the_long_message_in_its_panel() {
+    let stack = history_stack("history-headline").await;
+    let visit = Visit::of(&stack).await;
+    let id = failed_in(&stack, "Nothing.Arrived", "nothing", "tv").await;
+    let html = page(&stack, &visit, "").await;
+    let row = html
+        .split("<li class=\"entry")
+        .find(|chunk| chunk.contains(&id))
+        .unwrap()
+        .split("</li>")
+        .next()
+        .unwrap()
+        .to_owned();
+    let headline = field(&row, "headline");
+    assert_eq!(headline, "Missing articles");
+    assert!(
+        !headline.contains('/') && !headline.contains("partial files"),
+        "no path in the line of the row: {headline}"
+    );
+    let message = field(&row, "message");
+    assert!(
+        message.contains("segments are missing") && message.contains("partial files are in"),
+        "the whole message is in the panel: {message}"
+    );
+    assert!(
+        row.find("data-f=\"headline\"").unwrap() < row.find("<details class=\"entry-panel\"").unwrap(),
+        "the headline is in the row and the message behind it"
+    );
+    assert!(
+        !row.contains("data-f=\"storage\""),
+        "nothing was downloaded, so the folder is not offered: {row}"
+    );
+}
