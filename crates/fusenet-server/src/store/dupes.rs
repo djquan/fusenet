@@ -45,3 +45,35 @@ pub(super) fn find(
         Ok(Found::Nothing)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::testing::{job_scans, with_history};
+
+    #[test]
+    fn a_duplicate_is_looked_for_by_an_index_of_names_and_one_of_nzbs_and_not_through_history() {
+        let (mut conn, _dir) = with_history(10_000);
+        let stored: Vec<u8> = conn
+            .query_row(
+                "SELECT content FROM job WHERE nzo_id = 'SABnzbd_nzo_00000043'",
+                [],
+                |row| row.get(0),
+            )
+            .unwrap();
+        let hex: String = stored.iter().map(|byte| format!("{byte:02x}")).collect();
+        let of_43 = JobId::from_hex(&hex).unwrap();
+        let unknown = JobId::from_nzb_bytes(b"no job has this");
+        let scans = job_scans(&mut conn, |conn| {
+            let found = |name: &str, content: JobId| {
+                find(conn, NoDupes::Fail, name, content, None).unwrap()
+            };
+            assert_eq!(found("SHOW.42", unknown), Found::Completed);
+            assert_eq!(found("Another", of_43), Found::Completed);
+            assert_eq!(found("Queued.3", unknown), Found::Queued);
+            assert_eq!(found("Show.40", unknown), Found::Nothing, "it failed");
+            assert_eq!(found("Nobody", unknown), Found::Nothing);
+        });
+        assert!(scans.is_empty(), "{scans:#?}");
+    }
+}
