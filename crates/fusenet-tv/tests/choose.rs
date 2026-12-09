@@ -177,7 +177,161 @@ fn rule_2_an_item_with_no_id_is_this_show_when_its_title_key_is_one_of_the_keys(
         offer("SHOW_NAME.2020.S01E05.720p.HDTV"),
     ];
     let wants = wants(&[(1, 2), (1, 3), (1, 4), (1, 5)]);
-    assert_eq!(picks(&show(), &wants, &offers).len(), 4);
+    let of_2020 = Show {
+        year: Some(2020),
+        ..show()
+    };
+    assert_eq!(picks(&of_2020, &wants, &offers).len(), 4);
+}
+
+// Rule 2, the year: a release whose show part ends in a year is the show of that year.
+
+fn galactica(year: Option<u16>) -> Show {
+    Show {
+        keys: vec![key("Battlestar Galactica")],
+        year,
+        ..show()
+    }
+}
+
+#[test]
+fn rule_2_a_release_that_names_another_year_is_not_this_show() {
+    let offers = [
+        offer("Battlestar.Galactica.1978.S01E05.720p.HDTV"),
+        offer("Battlestar Galactica (1978) - S01E05 - Title [720p]"),
+        offer("[Group] Battlestar Galactica 1978 S01E05 [1080p]"),
+        offer("Battlestar.Galactica.2004.S01E05.720p.HDTV"),
+    ];
+    assert!(choose(&galactica(Some(2003)), &one((1, 5)), &offers).is_empty());
+}
+
+#[test]
+fn rule_2_a_release_that_names_the_year_of_the_show_is_this_show() {
+    let offers = [
+        offer("Battlestar.Galactica.2003.S01E05.720p.HDTV"),
+        offer("Battlestar Galactica (2003) - S01E06 - Title [720p]"),
+        offer("[Group] Battlestar Galactica 2003 S01E07 [1080p]"),
+    ];
+    assert_eq!(
+        picks(
+            &galactica(Some(2003)),
+            &wants(&[(1, 5), (1, 6), (1, 7)]),
+            &offers
+        )
+        .len(),
+        3
+    );
+    let pack = [offer("Battlestar.Galactica.2003.S01.720p.HDTV")];
+    assert_eq!(
+        picks(&galactica(Some(2003)), &wants(&[(1, 5), (1, 6)]), &pack),
+        [0]
+    );
+}
+
+#[test]
+fn rule_2_a_release_that_names_no_year_is_this_show_whatever_the_year_of_the_show() {
+    let offer = offer("Battlestar.Galactica.S01E05.720p.HDTV");
+    for year in [Some(2003), Some(1978), None] {
+        assert_eq!(
+            picks(&galactica(year), &one((1, 5)), std::slice::from_ref(&offer)),
+            [0],
+            "{year:?}"
+        );
+    }
+}
+
+#[test]
+fn rule_2_a_show_with_no_year_is_not_a_release_that_names_one() {
+    let offers = [
+        offer("Battlestar.Galactica.2003.S01E05.720p.HDTV"),
+        offer("Battlestar.Galactica.1978.S01E05.720p.HDTV"),
+    ];
+    assert!(choose(&galactica(None), &one((1, 5)), &offers).is_empty());
+}
+
+#[test]
+fn rule_2_the_year_of_the_release_decides_between_two_shows_of_one_title() {
+    let offers = [
+        offer("Battlestar.Galactica.1978.S01E05.720p.HDTV"),
+        offer("Battlestar.Galactica.2003.S01E05.720p.HDTV"),
+    ];
+    assert_eq!(picks(&galactica(Some(1978)), &one((1, 5)), &offers), [0]);
+    assert_eq!(picks(&galactica(Some(2003)), &one((1, 5)), &offers), [1]);
+}
+
+#[test]
+fn rule_2_the_ids_decide_before_the_year_does() {
+    let mut other_year = offer("Battlestar.Galactica.1978.S01E05.720p.HDTV");
+    other_year.tvdb = Some(TVDB);
+    assert_eq!(
+        picks(&galactica(Some(2003)), &one((1, 5)), &[other_year]),
+        [0],
+        "the item says it is this show"
+    );
+    let mut other_show = offer("Battlestar.Galactica.2003.S01E05.720p.HDTV");
+    other_show.tvdb = Some(TVDB + 1);
+    assert!(choose(&galactica(Some(2003)), &one((1, 5)), &[other_show]).is_empty());
+}
+
+#[test]
+fn rule_2_a_year_is_a_year_only_after_another_word() {
+    let year_is_the_title = Show {
+        keys: vec![key("1923")],
+        year: Some(2022),
+        ..show()
+    };
+    assert_eq!(
+        picks(
+            &year_is_the_title,
+            &one((1, 1)),
+            &[offer("1923.S01E01.1080p.WEB-DL")]
+        ),
+        [0],
+        "the title is the year"
+    );
+    assert_eq!(
+        picks(
+            &year_is_the_title,
+            &one((1, 1)),
+            &[offer("1923.2022.S01E01.1080p.WEB-DL")]
+        ),
+        [0]
+    );
+    assert!(
+        choose(
+            &year_is_the_title,
+            &one((1, 1)),
+            &[offer("1923.2023.S01E01.1080p.WEB-DL")]
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn rule_2_a_number_that_is_not_a_year_is_part_of_the_title() {
+    let hundred = Show {
+        keys: vec![key("The 100")],
+        year: Some(2014),
+        ..show()
+    };
+    assert_eq!(
+        picks(&hundred, &one((1, 1)), &[offer("The.100.S01E01.720p.HDTV")]),
+        [0]
+    );
+    let old_number = Show {
+        keys: vec![key("Show 1899")],
+        year: Some(2020),
+        ..show()
+    };
+    assert_eq!(
+        picks(
+            &old_number,
+            &one((1, 1)),
+            &[offer("Show.1899.S01E01.720p.HDTV")]
+        ),
+        [0],
+        "1899 is no year"
+    );
 }
 
 #[test]
