@@ -609,10 +609,53 @@ async fn an_import_that_cannot_be_made_is_tried_again_by_the_next_step() {
 
     fs::remove_file(&w.library).unwrap();
     fs::create_dir(&w.library).unwrap();
+    w.advance(60);
     w.step().await;
     assert_eq!(w.library_files(), [PILOT]);
     assert!(w.grab(&grab.nzo_id).await.settled.is_some());
     assert_eq!(files_below(&w.library), [PILOT]);
+}
+
+#[tokio::test]
+async fn an_import_that_fails_is_tried_again_a_minute_then_five_fifteen_an_hour_and_six_hours_later()
+ {
+    let (mut w, _) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
+    let (grab, folder) = grabbed_and_completed(&mut w).await;
+    fs::remove_dir_all(&w.library).unwrap();
+    fs::write(&w.library, b"not a folder").unwrap();
+
+    for (tries, wait) in [
+        (1, 60),
+        (2, 300),
+        (3, 900),
+        (4, 3_600),
+        (5, 21_600),
+        (6, 21_600),
+    ] {
+        w.step().await;
+        assert_eq!(
+            w.grab_end(&grab.nzo_id),
+            (None, tries, Some(w.now() + wait)),
+            "try {tries}"
+        );
+        w.advance(wait - 1);
+        w.step().await;
+        assert_eq!(
+            w.grab_end(&grab.nzo_id).1,
+            tries,
+            "nothing is tried before the wait is over"
+        );
+        w.advance(1);
+    }
+    assert!(folder.join("The.Office.S01E01.mkv").is_file());
+    let warnings = w.store.recent_warnings(10).await.unwrap();
+    assert_eq!(warnings.len(), 1, "said once: {warnings:?}");
+
+    fs::remove_file(&w.library).unwrap();
+    fs::create_dir(&w.library).unwrap();
+    w.step().await;
+    assert_eq!(w.library_files(), [PILOT]);
+    assert_eq!(w.grab_end(&grab.nzo_id).0.as_deref(), Some("imported"));
 }
 
 #[tokio::test]
@@ -630,6 +673,7 @@ async fn a_library_that_is_gone_is_not_made_again_and_the_import_waits_for_it() 
     assert!(w.blocks(id).is_empty());
 
     fs::create_dir(&w.library).unwrap();
+    w.advance(60);
     w.step().await;
     assert_eq!(w.library_files(), [PILOT]);
     assert!(w.grab(&grab.nzo_id).await.settled.is_some());
