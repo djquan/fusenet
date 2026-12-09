@@ -269,16 +269,12 @@ fn episodes_from(
                 return Scan::Reject;
             }
             for episode in last + 1..=n {
-                if episodes.len() == MAX_EPISODES {
+                if !push(&mut episodes, episode) {
                     return Scan::Reject;
                 }
-                episodes.push(episode);
             }
-        } else if !episodes.contains(&n) {
-            if episodes.len() == MAX_EPISODES {
-                return Scan::Reject;
-            }
-            episodes.push(n);
+        } else if !push(&mut episodes, n) {
+            return Scan::Reject;
         }
         last = n;
         end = after;
@@ -288,6 +284,18 @@ fn episodes_from(
         end,
         numbering: Numbering::Episodes { season, episodes },
     })
+}
+
+/// Adds an episode that the list does not have yet. `false` when the list is full.
+fn push(episodes: &mut Vec<u16>, episode: u16) -> bool {
+    if episodes.contains(&episode) {
+        return true;
+    }
+    if episodes.len() == MAX_EPISODES {
+        return false;
+    }
+    episodes.push(episode);
+    true
 }
 
 /// The season a range repeats after its dash, as in `S01E01-S01E03` and `1x01-1x03`, and where
