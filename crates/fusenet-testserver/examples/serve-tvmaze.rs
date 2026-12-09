@@ -203,6 +203,8 @@ mod tests {
             "2",
             "--requests-file",
             "/tmp/requests",
+            "--catalog",
+            "/tmp/shows.json",
         ])
         .unwrap();
         assert_eq!(
@@ -225,6 +227,79 @@ mod tests {
                 Some(PathBuf::from("/tmp/requests"))
             )
         );
+        assert_eq!(options.catalog, Some(PathBuf::from("/tmp/shows.json")));
+    }
+
+    fn written(name: &str, text: &str) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("serve-tvmaze-{name}-{}.json", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_catalog_holds_shows_with_their_episodes_and_specials() {
+        let path = written(
+            "catalog",
+            r#"[
+              {"id": 7, "name": "Copper and Ash", "premiered": "2024-01-02", "ended": "2025-03-04",
+               "status": "Ended", "network": "Bramble", "web_channel": "Stream", "country": "GB",
+               "tvdb": 99, "updated": 5,
+               "episodes": [
+                 {"season": 1, "number": 1, "title": "One", "airstamp": 1704153600},
+                 {"season": 1, "title": "A Christmas", "airstamp": 1704240000},
+                 {"season": 2, "number": 1, "title": "Later"}
+               ]},
+              {"id": 8, "name": "Plain", "country": null}
+            ]"#,
+        );
+        let shows = catalog(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let full = FakeShow::new(7, "Copper and Ash", Some("2024-01-02"))
+            .ended("2025-03-04")
+            .status("Ended")
+            .network("Bramble")
+            .web_channel("Stream")
+            .country(Some("GB"))
+            .tvdb(99)
+            .updated(5)
+            .episode(1, 1, "One", Some(1_704_153_600))
+            .special(1, "A Christmas", Some(1_704_240_000))
+            .episode(2, 1, "Later", None);
+        let plain = FakeShow::new(8, "Plain", None).country(None);
+        assert_eq!(format!("{:?}", shows), format!("{:?}", [full, plain]));
+    }
+
+    #[test]
+    fn a_catalog_show_that_does_not_fit_is_an_error_that_names_it() {
+        for (entry, says) in [
+            (r#"{"name": "N"}"#, "show 1: id needs a number"),
+            (r#"{"id": 1}"#, "show 1: name needs a string"),
+            (
+                r#"{"id": -1, "name": "N"}"#,
+                "show 1: id needs a number that fits",
+            ),
+            (
+                r#"{"id": 1, "name": "N", "episodes": {}}"#,
+                "show 1: episodes needs an array",
+            ),
+            (
+                r#"{"id": 1, "name": "N", "episodes": [{"season": 1, "number": 1}]}"#,
+                "show 1: episode 0: title needs a string",
+            ),
+            (
+                r#"{"id": 1, "name": "N", "episodes": [{"season": 1, "title": "T", "airstamp": "soon"}]}"#,
+                "show 1: episode 0: airstamp needs a number that fits",
+            ),
+        ] {
+            let path = written(
+                "refused",
+                &format!(r#"[{{"id": 1, "name": "Fine"}}, {entry}]"#),
+            );
+            let error = catalog(&path).err().unwrap();
+            std::fs::remove_file(path).unwrap();
+            assert!(error.ends_with(says), "{error}");
+        }
     }
 
     #[test]

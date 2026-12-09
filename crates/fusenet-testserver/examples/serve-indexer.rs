@@ -468,6 +468,8 @@ mod tests {
             "3000",
             "--faults-file",
             "f",
+            "--catalog",
+            "c.json",
         ])
         .unwrap();
         assert_eq!(options.api_key, "k");
@@ -480,6 +482,110 @@ mod tests {
         assert_eq!((options.newest, options.step_seconds), (10, 2));
         assert_eq!(options.description_bytes, 3000);
         assert_eq!(options.faults_file, Some(PathBuf::from("f")));
+        assert_eq!(options.catalog, Some(PathBuf::from("c.json")));
+    }
+
+    /// A folder of its own under the system's temporary folder, empty.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("serve-indexer-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("nzb")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_catalog_lists_its_releases_each_with_the_nzb_it_names() {
+        let dir = scratch("catalog");
+        std::fs::write(dir.join("nzb/e1.nzb"), b"episode").unwrap();
+        std::fs::write(dir.join("nzb/pack.nzb"), b"pack").unwrap();
+        let movie = dir.join("movie.nzb");
+        std::fs::write(&movie, b"movie").unwrap();
+        let text = format!(
+            r#"[
+              {{"title": "Show.S01E02.1080p.WEB.h264-FUSE", "guid": "tvdb81189s1e2", "posted": 1700000000,
+                "size": 1500000000, "tvdb": 81189, "season": 1, "episode": 2, "nzb": "nzb/e1.nzb"}},
+              {{"title": "Show.S02.1080p.BluRay.x264-FUSE", "guid": "pack", "posted": 1690000000,
+                "size": 9000000000, "season": 2, "nzb": "nzb/pack.nzb"}},
+              {{"title": "Movie.2019.1080p.BluRay.x264-FUSE", "guid": "movie", "posted": 1600000000,
+                "size": 4000000000, "categories": [2000, 2040], "nzb": {movie:?}}}
+            ]"#
+        );
+        std::fs::write(dir.join("catalog.json"), text).unwrap();
+        let releases = catalog(&dir.join("catalog.json")).unwrap();
+
+        let episode = Release::episode("Show", 81189, 1, 2, 1_700_000_000, b"episode".as_slice());
+        assert_eq!(releases[0].item, episode.item);
+        assert_eq!(&*releases[0].nzb, b"episode");
+
+        let pack = &releases[1];
+        assert_eq!(pack.item.title, "Show.S02.1080p.BluRay.x264-FUSE");
+        assert_eq!(pack.item.categories, vec![5000, 5040]);
+        assert_eq!(pack.item.ids.tvdb, None);
+        assert_eq!(
+            pack.item.attrs,
+            vec![("season".to_owned(), "S02".to_owned())]
+        );
+        assert_eq!(
+            (pack.item.size, &*pack.nzb),
+            (Some(9_000_000_000), b"pack".as_slice())
+        );
+
+        let film = &releases[2];
+        assert_eq!(film.item.categories, vec![2000, 2040]);
+        assert!(film.item.attrs.is_empty());
+        assert_eq!(
+            (film.item.posted, &*film.nzb),
+            (Some(1_600_000_000), b"movie".as_slice())
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_catalog_entry_that_does_not_fit_is_an_error_that_names_it() {
+        let dir = scratch("refused");
+        std::fs::write(dir.join("nzb/a.nzb"), b"a").unwrap();
+        let good = r#""title": "T", "guid": "g", "posted": 1, "size": 2, "nzb": "nzb/a.nzb""#;
+        for (entry, says) in [
+            (
+                r#"{"guid": "g", "posted": 1, "size": 2, "nzb": "nzb/a.nzb"}"#.to_owned(),
+                "title needs a string",
+            ),
+            (
+                r#"{"title": "T", "guid": "g", "posted": 1, "size": "big", "nzb": "nzb/a.nzb"}"#
+                    .to_owned(),
+                "size needs a number",
+            ),
+            (
+                r#"{"title": "T", "guid": "g", "posted": 1, "size": 2, "nzb": "nzb/none.nzb"}"#
+                    .to_owned(),
+                "cannot read",
+            ),
+            (
+                format!("{{{good}, \"categories\": 5000}}"),
+                "categories needs an array",
+            ),
+            (
+                format!("{{{good}, \"season\": 5000000000}}"),
+                "season is too large",
+            ),
+        ] {
+            std::fs::write(
+                dir.join("catalog.json"),
+                format!(
+                    "[{good_entry}, {entry}]",
+                    good_entry = format_args!("{{{good}}}")
+                ),
+            )
+            .unwrap();
+            let error = catalog(&dir.join("catalog.json")).err().unwrap();
+            assert!(
+                error.contains("release 1: ") && error.contains(says),
+                "{error}"
+            );
+        }
+        std::fs::write(dir.join("catalog.json"), "{}").unwrap();
+        assert!(catalog(&dir.join("catalog.json")).is_err(), "not an array");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]
