@@ -27,6 +27,9 @@ pub struct Name {
     /// (`us`, `uk`, `au`, `nz` or `ca`) and a word comes before it. `"The Office (US) 2005"` has
     /// the key `theofficeus` and this key, `theoffice`; `"Us"` and `"Jesus"` have none.
     pub without_country: Option<String>,
+    /// The country that last word names, as ISO 3166 writes it: `uk` is `GB`, the others are
+    /// themselves in capitals.
+    pub country: Option<&'static str>,
 }
 
 impl Name {
@@ -74,18 +77,30 @@ impl Name {
             last_word = word_before;
             words -= 1;
         }
-        let without_country =
-            (words > 1 && is_country(&key[last_word..])).then(|| key[..last_word].to_owned());
+        let country = if words > 1 {
+            country_of(&key[last_word..])
+        } else {
+            None
+        };
+        let without_country = country.map(|_| key[..last_word].to_owned());
         Name {
             key,
             year,
             without_country,
+            country,
         }
     }
 }
 
-fn is_country(word: &str) -> bool {
-    matches!(word, "us" | "uk" | "au" | "nz" | "ca")
+fn country_of(word: &str) -> Option<&'static str> {
+    match word {
+        "us" => Some("US"),
+        "uk" => Some("GB"),
+        "au" => Some("AU"),
+        "nz" => Some("NZ"),
+        "ca" => Some("CA"),
+        _ => None,
+    }
 }
 
 fn year_of(word: &str) -> Option<u16> {

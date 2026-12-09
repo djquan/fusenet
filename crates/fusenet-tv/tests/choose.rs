@@ -421,7 +421,11 @@ fn rule_2_a_country_word_is_no_match_for_a_show_whose_country_is_not_known() {
         .is_empty()
     );
     assert_eq!(
-        picks(&unknown, &one((1, 5)), &[offer("The.Office.S01E05.720p.HDTV")]),
+        picks(
+            &unknown,
+            &one((1, 5)),
+            &[offer("The.Office.S01E05.720p.HDTV")]
+        ),
         [0],
         "a release with no country word still matches by its title"
     );
