@@ -4,7 +4,7 @@ fusenet serve gains Sonarr-shaped TV management: a series library, monitoring, w
 
 This document is the build checklist. An owner runs it PR by PR. The operator audits from the evidence each PR names. Execution starts only on the operator's explicit go.
 
-Related: [`docs/web-server/plan.md`](../web-server/plan.md) remains the download and indexer plan. Where that plan says the *arr apps own RSS, sorting and notifications, this plan takes TV monitoring and release choice back into fusenet. SABnzbd and Prowlarr API compatibility stay. Settings, Apps "Connect Sonarr" stays for migration, then becomes optional.
+Related: [`docs/web-server/build.md`](../web-server/build.md) remains the download and indexer plan. Where that plan says the *arr apps own RSS, sorting and notifications, this plan takes TV monitoring and release choice back into fusenet. SABnzbd and Prowlarr API compatibility stay. Settings, Apps "Connect Sonarr" stays for migration, then becomes optional.
 
 ## What changes for the user
 
@@ -28,7 +28,7 @@ Jellyseerr / Overseerr need Sonarr's HTTP API. That surface is **tabled** for th
 
 - [ ] Operator signs off this plan (go to start MM0).
 - [ ] Operator signs off TMDB as the metadata provider (host, API key shape, rate limits) before MM2 links any outbound call.
-- [ ] Any new crate still needs dependency sign-off per [`docs/web-server/plan.md`](../web-server/plan.md#dependency-sign-off). This plan starts with **no** new crate.
+- [ ] Any new crate still needs dependency sign-off per [`docs/web-server/build.md`](../web-server/build.md#dependency-sign-off). This plan starts with **no** new crate.
 
 ## Landing order and dependency graph
 
@@ -52,7 +52,7 @@ flowchart TD
 
 | PR | Depends on | May touch | One change |
 | --- | --- | --- | --- |
-| MM0 | none | `docs/media/`, `docs/web-server/plan.md` (pointer + non-goal note), `AGENTS.md` docs map, `crates/fusenet-server/README.md` pointer | Design record lands; web-server plan points here |
+| MM0 | none | `docs/media/`, `docs/web-server/build.md` (pointer + non-goal note), `AGENTS.md` docs map, `crates/fusenet-server/README.md` pointer | Design record lands; web-server plan points here |
 | MM1 | MM0 | `crates/fusenet-server/src/domain/media/`, `store/migrations/011_*.sql`, `store/media*.rs` | Series, season, episode, profile, root folder tables and types |
 | MM2 | MM1 + TMDB gate | `crates/fusenet-server/src/media/tmdb.rs`, `fusenet-config` secrets/settings for the key, `outbound` Purpose | Lookup and refresh of series metadata |
 | MM3 | MM1 | `crates/fusenet-server/src/domain/media/quality.rs`, `score.rs` | Profiles and pure scoring of a Newznab release against an episode |
@@ -114,7 +114,7 @@ Reuse [`series_key`](../../crates/fusenet-server/src/domain/dupes.rs) only for S
 
 Evidence:
 
-- fusenet already maintains SABnzbd Tier 1–3 and Prowlarr Tier 1–2 shapes, fixtures, and client corpora ([`docs/web-server/plan.md`](../web-server/plan.md), [`crates/fusenet-server/docs/sabnzbd-tier3.md`](../../crates/fusenet-server/docs/sabnzbd-tier3.md)).
+- fusenet already maintains SABnzbd Tier 1–3 and Prowlarr Tier 1–2 shapes, fixtures, and client corpora ([`docs/web-server/build.md`](../web-server/build.md), [`crates/fusenet-server/docs/sabnzbd-tier3.md`](../../crates/fusenet-server/docs/sabnzbd-tier3.md)).
 - Outbound Apps sync only touches Sonarr's `system/status`, `indexer`, and `downloadclient` ([`crates/fusenet-server/src/apps/arr.rs`](../../crates/fusenet-server/src/apps/arr.rs)). That is a client, not an emulator.
 - A useful inbound Sonarr surface for Jellyseerr needs series CRUD, root folders, quality profiles, commands (`SeriesSearch`, `EpisodeSearch`), calendar, wanted, and queue/history bridging. That is another multi-milestone API with its own conformance corpus.
 
@@ -139,7 +139,7 @@ When the native loop works, a follow-up plan can add a thin `/api/v3` map over t
 ### MM0. Design record
 
 - [ ] Depends on: operator go on this plan
-- [ ] Files: `docs/media/plan.md` (this file), pointer from `docs/web-server/plan.md` and `AGENTS.md` docs map, short note in `crates/fusenet-server/README.md`
+- [ ] Files: `docs/media/build.md` (this file), pointer from `docs/web-server/build.md` and `AGENTS.md` docs map, short note in `crates/fusenet-server/README.md`
 - [ ] Change: the product decision and PR graph are in-tree; web-server non-goal row for "RSS / sorting live only in *arr" gains a pointer that TV monitoring moves here
 - [ ] Result: a reader of either plan sees one story
 - [ ] Verification

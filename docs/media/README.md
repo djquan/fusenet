@@ -2,5 +2,5 @@
 
 TV series management inside `fusenet serve`: library, monitoring, wanted episodes, quality profiles, calendar, and automatic search and grab. The goal is to replace Sonarr for usenet TV.
 
-- [`plan.md`](plan.md) is the build plan. Execution starts on the operator's go.
-- The download and indexer plan stays in [`docs/web-server/plan.md`](../web-server/plan.md).
+- [`build.md`](build.md) is the build plan. Execution starts on the operator's go.
+- The download and indexer plan stays in [`docs/web-server/build.md`](../web-server/build.md).
