@@ -84,6 +84,14 @@ pub enum SearchScope {
 /// How long the row of a search that ran is kept, in seconds: a week.
 const SEARCH_KEPT_SECS: i64 = 7 * 86_400;
 
+/// When a wanted episode is searched for, after it airs: an hour, a day, a week and thirty days
+/// after, in seconds. A search at one of these times or later is due again at the next.
+const SEARCH_AFTER_AIRING: [i64; 4] = [3_600, 86_400, 7 * 86_400, 30 * 86_400];
+
+/// How long after its last search an episode is searched for again once the times of
+/// [`SEARCH_AFTER_AIRING`] have passed, in seconds: thirty days.
+const SEARCH_EVERY: i64 = 30 * 86_400;
+
 /// A search that waits to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SeriesSearch {
@@ -246,6 +254,65 @@ impl Store {
             .await
     }
 
+    /// Notes that a search asked the indexers for these episodes at `now`, which is when the
+    /// backlog schedule counts from (see [`Store::queue_due_series_searches`]).
+    pub async fn mark_series_searched(
+        &self,
+        episodes: Vec<EpisodeId>,
+        now: Timestamp,
+    ) -> Result<(), StoreError> {
+        self.sql(move |conn| {
+            let mut mark = conn.prepare("UPDATE episode SET searched = ?2 WHERE id = ?1")?;
+            for episode in &episodes {
+                mark.execute(params![episode.get(), now.secs()])?;
+            }
+            Ok(())
+        })
+        .await
+    }
+
+    /// Queues the searches the backlog schedule says are due at `now`, and says how many. An
+    /// episode is due when it is wanted (its show and it are monitored, it has a number, an air
+    /// time, no file and no live grab), no waiting search names it, its season or its show, and
+    /// the first of these times that is after its last search has come: an hour, a day, a week
+    /// and thirty days after it aired, then thirty days after its last search. A season with one
+    /// episode due gets a search of the episode, one with more a search of the season. At most
+    /// `limit` are queued, those due longest first.
+    pub async fn queue_due_series_searches(
+        &self,
+        now: Timestamp,
+        limit: u32,
+    ) -> Result<usize, StoreError> {
+        self.sql(move |conn| {
+            Ok(conn
+                .prepare(&format!(
+                    "WITH due AS ( \
+                       SELECT e.id, e.series, e.season, {due} AS at \
+                       FROM episode e JOIN series s ON s.id = e.series \
+                       WHERE s.monitored = 1 AND e.monitored = 1 AND e.number IS NOT NULL \
+                         AND e.aired IS NOT NULL AND e.file IS NULL \
+                         AND NOT EXISTS (SELECT 1 FROM series_grab_episode ge \
+                           JOIN series_grab g ON g.nzo_id = ge.nzo_id \
+                           WHERE ge.episode = e.id AND g.settled IS NULL) \
+                         AND NOT EXISTS (SELECT 1 FROM series_search q \
+                           WHERE q.finished IS NULL AND q.series = e.series \
+                             AND (q.episode = e.id OR (q.episode IS NULL \
+                               AND (q.season IS NULL OR q.season = e.season))))), \
+                     seasons AS ( \
+                       SELECT series, season, MIN(at) AS first, COUNT(*) AS count, MIN(id) AS one \
+                       FROM due WHERE at <= ?1 GROUP BY series, season \
+                       ORDER BY first, series, season LIMIT ?2) \
+                     INSERT OR IGNORE INTO series_search (series, season, episode, asked) \
+                     SELECT series, CASE WHEN count = 1 THEN NULL ELSE season END, \
+                       CASE WHEN count = 1 THEN one END, ?1 \
+                     FROM seasons ORDER BY first, series, season",
+                    due = due_sql(),
+                ))?
+                .execute(params![now.secs(), limit])?)
+        })
+        .await
+    }
+
     /// Takes a search out of the queue once it ran, and keeps what it came to on its row: the
     /// releases it grabbed, and a note of why it grabbed none. The rows of searches that finished
     /// more than a week before `now` go in the same commit. `false` when no waiting search has
@@ -271,6 +338,24 @@ impl Store {
         })
         .await
     }
+}
+
+/// When the episode `e` is next due for a search, in SQL: the first time of
+/// [`SEARCH_AFTER_AIRING`] after its last search, or [`SEARCH_EVERY`] after that search.
+fn due_sql() -> String {
+    let mut sql = String::from("CASE");
+    for (index, after) in SEARCH_AFTER_AIRING.iter().enumerate() {
+        let never = if index == 0 {
+            "e.searched IS NULL OR "
+        } else {
+            ""
+        };
+        sql.push_str(&format!(
+            " WHEN {never}e.searched < e.aired + {after} THEN e.aired + {after}"
+        ));
+    }
+    sql.push_str(&format!(" ELSE e.searched + {SEARCH_EVERY} END"));
+    sql
 }
 
 /// The outcome of a grab whose job was imported with nothing missing.

@@ -131,6 +131,7 @@ impl Watch {
         self.settle(state).await?;
         self.refresh().await?;
         let mut hunter = Hunter::new(&self.app).await?;
+        hunter.backlog().await?;
         hunter.searches().await?;
         let now = self.app.series().clock().now();
         let every = self.app.snapshot().settings.series.rss_every;

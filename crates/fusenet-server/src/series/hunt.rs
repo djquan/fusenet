@@ -261,6 +261,23 @@ impl<'a> Hunter<'a> {
             .any(|indexer| indexer.enabled)
     }
 
+    /// Queues the searches that the backlog schedule says are due (see
+    /// `Store::queue_due_series_searches`), at most as many as a step asks. With no indexer
+    /// enabled nothing is queued.
+    pub(super) async fn backlog(&self) -> Result<(), Stopped> {
+        if !self.has_indexer() {
+            return Ok(());
+        }
+        let now = self.app.series().clock().now();
+        let limit = u32::try_from(SEARCHES_PER_STEP).unwrap_or(u32::MAX);
+        self.app
+            .store()
+            .queue_due_series_searches(now, limit)
+            .await
+            .reached("queue the searches that are due")?;
+        Ok(())
+    }
+
     /// Runs the searches of the queue, the oldest first, until the queue is empty, the step has
     /// asked the indexers [`SEARCHES_PER_STEP`] times, or no indexer answers. With no indexer
     /// enabled the queue is left as it is.
@@ -429,6 +446,9 @@ impl<'a> Hunter<'a> {
                     break;
                 }
             };
+            if page == 0 {
+                self.mark_searched(&hunt, &wanted).await?;
+            }
             let more = !found.complete && !found.posts.is_empty();
             posts.extend(found.posts);
             if !more || self.picked(&hunt, &posts, &wanted) {
@@ -438,6 +458,21 @@ impl<'a> Hunter<'a> {
         }
         let grabbed = self.grab_best(hunt, &posts).await?;
         Ok(Answer::Heard { grabbed, cut })
+    }
+
+    /// Notes that the indexers were asked for the episodes `wanted` of the show now.
+    async fn mark_searched(&self, hunt: &Hunt, wanted: &[(u16, u16)]) -> Result<(), Stopped> {
+        let episodes = wanted
+            .iter()
+            .filter_map(|key| hunt.episodes.get(key).copied())
+            .collect();
+        let now = self.app.series().clock().now();
+        self.app
+            .store()
+            .mark_series_searched(episodes, now)
+            .await
+            .reached("mark the episodes searched")?;
+        Ok(())
     }
 
     /// Whether the choice of `posts` for the show has a pick for each of `wanted`.
