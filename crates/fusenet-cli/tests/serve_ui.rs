@@ -387,8 +387,8 @@ async fn each_page_has_the_navigation_and_marks_its_own_entry() {
     let session = sign_in(&serve).await;
     let expected = [
         ("/queue", "Queue"),
-        ("/history", "History"),
         ("/search", "Search"),
+        ("/history", "History"),
         ("/settings/servers", "Settings"),
         ("/system/status", "System"),
     ];
