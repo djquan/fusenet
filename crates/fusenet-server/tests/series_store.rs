@@ -981,6 +981,62 @@ async fn a_title_blocked_again_is_one_row_with_the_last_reason() {
     );
 }
 
+#[tokio::test]
+async fn the_titles_no_show_may_grab_again_are_those_grabbed_since_a_time_and_every_unsettled_one()
+{
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::All).await;
+    let episodes = rig.episodes(id).await;
+    let (old, recent, live) = (nzo(), nzo(), nzo());
+    for (job, title, episode, grabbed, settle) in [
+        (&old, "Old.S01E01.720p-A", episodes[0].4, 100, true),
+        (&recent, "Recent.S01E02.720p-B", episodes[1].4, 900, true),
+        (&live, "Live.S01E03.720p-C", episodes[2].4, 50, false),
+    ] {
+        rig.store
+            .record_series_grab(NewSeriesGrab {
+                title: title.to_owned(),
+                grabbed: at(grabbed),
+                ..grab(job, id, &[episode])
+            })
+            .await
+            .unwrap();
+        if settle {
+            rig.store
+                .settle_series_grab(job, at(1_000), Settlement::default())
+                .await
+                .unwrap();
+        }
+    }
+    let since = |secs| {
+        let store = rig.store.clone();
+        async move {
+            let mut titles: Vec<String> = store
+                .series_grab_titles(at(secs))
+                .await
+                .unwrap()
+                .into_iter()
+                .collect();
+            titles.sort();
+            titles
+        }
+    };
+    assert_eq!(
+        since(0).await,
+        [
+            "Live.S01E03.720p-C",
+            "Old.S01E01.720p-A",
+            "Recent.S01E02.720p-B"
+        ]
+    );
+    assert_eq!(
+        since(500).await,
+        ["Live.S01E03.720p-C", "Recent.S01E02.720p-B"],
+        "an old grab that is settled is let go, one that is not is kept"
+    );
+    assert_eq!(since(5_000).await, ["Live.S01E03.720p-C"]);
+}
+
 // ---------------------------------------------------------------------------------------------
 // The queue of searches
 

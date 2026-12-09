@@ -14,7 +14,7 @@
 - M9, Prowlarr's side: [Tier 2 of Prowlarr's API](#prowlarrs-tier-2): the reads that dashboards make of `/api/v1`.
 - M10, [connecting an app in one step](docs/connect-apps.md): Settings, Apps adds fusenet to Sonarr, Radarr or Lidarr as its Newznab indexers and its SABnzbd download client, and keeps them right. A [summary](#connecting-apps-m10) is below.
 - M11, the SABnzbd full surface, which [`docs/sabnzbd-tier3.md`](docs/sabnzbd-tier3.md) describes, part by part: [`output=xml`](docs/sabnzbd-tier3.md#output-as-xml) for every mode, [`get_config` in full](docs/sabnzbd-tier3.md#get_config-in-full-and-set_config_default), [the keys, `test_server` and the backups](docs/sabnzbd-tier3.md#keys-server-tests-backups-and-the-modes-that-answer-empty), and [the bulk deletes, the orphans and the modes that act on the engine's work](docs/sabnzbd-tier3.md#the-bulk-deletes-the-orphans-and-the-modes-that-act-on-work-in-progress).
-- Watched series, S3 of [`docs/series/plan.md`](../../docs/series/plan.md): the tables, the TVmaze client and [the `series` service](#watched-series) that the watcher and the Series pages are built on.
+- Watched series, S3 and S4 of [`docs/series/plan.md`](../../docs/series/plan.md): the tables, the TVmaze client, [the `series` service](#watched-series) and the watcher that searches, grabs and files the episodes. The Series pages are built on them.
 
 The [server](#the-server) runs, with auth, a first run and `/setup`, [adds jobs](#the-add-path) by upload and by link, runs them through [the dispatcher](#the-dispatcher), which suspends the job that holds the engine when its user pauses it or a higher priority waits, and answers the SABnzbd API of Sonarr, Radarr, Lidarr, Prowlarr and NZBHydra2 (the lists of [`queue` and `history`](#the-queue-and-the-history) and the actions that pause, resume, delete and prioritise) and of the dashboards and apps of Tier 2 ([`set_config`, the edits of a job, `retry`, `addlocalfile`, `/metrics`](#sabnzbd-tier-2-m9)). [The HTTP layer](#the-http-layer), [the job model](#the-job-model), [the store](#store) and [the outbound client](#the-outbound-client) are below it.
 
@@ -926,7 +926,7 @@ Settings, Apps connects Sonarr, Radarr and Lidarr in one step: fusenet becomes t
 
 ## Watched series
 
-`fusenet serve` watches TV shows the way Sonarr does. [`docs/series/plan.md`](../../docs/series/plan.md) is the plan; this is what exists of it: the store, the TVmaze client and the service. The watcher that searches, grabs and imports is built on it, and so are [the Series pages](#the-series-pages).
+`fusenet serve` watches TV shows the way Sonarr does. [`docs/series/plan.md`](../../docs/series/plan.md) is the plan; this is what exists of it: the store, the TVmaze client, the service, [the watcher](#the-watcher) that searches, grabs and imports, and [the Series pages](#the-series-pages) built on them.
 
 | Module | Owns |
 | --- | --- |
@@ -934,8 +934,9 @@ Settings, Apps connects Sonarr, Radarr and Lidarr in one step: fusenet becomes t
 | `domain/series.rs` | `SeriesId`, `EpisodeId`, `SearchId`, `Monitor`, `AddHow`, `SeriesTarget`, and `episode_state`, the one pure function that works an episode's state out |
 | `series/tvmaze.rs` | `Tvmaze`: `search(q)` and `show(id)` through `Outbound` (`Purpose::Metadata`), with the URL read from the live settings at each call and a typed `TvmazeError` (`Unreachable`, `RateLimited`, `NotFound`, `Status`, `Malformed`) |
 | `series/mod.rs`, `add.rs`, `model.rs` | `Series`, the service, and the types of what it reads: `ShowSummary`, `ShowDetail`, `Season`, `EpisodeView`, `Hunt` |
+| `series/watch.rs`, `hunt.rs`, `import.rs` | The watcher: `Watch`, the task `serve.rs` spawns, and `Stepped`, its form for tests; `hunt.rs`, which asks the indexers for the queue of searches and the feed and grabs what `choose` picks; `import.rs`, which files the videos of a finished job in the library |
 
-`Series` is `Clone`, held by `AppState` (`app.series()`), and has no task of its own: it does what it is asked and wakes the watcher through `wake()`.
+`Series` is `Clone`, held by `AppState` (`app.series()`), and has no task of its own: it does what it is asked and wakes the watcher through `wake()`. [The watcher](#the-watcher) is the task.
 
 | Call | Notes |
 | --- | --- |
@@ -955,6 +956,39 @@ Decisions the plan left open:
 - **The queue of searches** holds each ask once while it waits (`series_search_once`), and a search is a row until it is finished, so a crash runs it again.
 - **Ids are never reused** (`AUTOINCREMENT`): the link to a removed show finds nothing.
 - **The title key** is `title::key` of the title, which already leaves out a year that ends it, so the show has the one key.
+
+### The watcher
+
+`Watch::new(app).spawn()` is one task. It steps at once, then every minute or when `Series::wake` says so, and ends when the store closes. `Watch::stepped()` has no clock: a test calls `step()` and moves the `indexers::Clock` that the service, the indexer client and the watcher all read.
+
+```mermaid
+flowchart LR
+  step --> settle --> refresh --> searches --> feed
+  settle -->|"job Completed"| import["import: videos into the library"]
+  settle -->|"job Failed, or gone"| block["block the release's title, search again"]
+  refresh -->|"episodes added"| ask["ask a search of the show"]
+  searches --> grab["choose, then release::grab_first"]
+  feed --> grab
+  grab --> rec["series_grab, in the same step"]
+```
+
+| Part | Does |
+| --- | --- |
+| Settle | Reads each live grab's job row (`Store::job`). `Completed` is imported; `Failed` is blocked as `failed: <message>`; a job that is gone, which the user deleted from history, as `removed` |
+| Searches | `hunt::plan` turns a queued search into asks: a show into one search of each season that wants something, a season into one ask when `Wants::season_pack` could pass and one per wanted episode otherwise, and a season of more episodes than a step asks for into searches of each episode, which stay in the queue. At most 20 asks a step; with no enabled indexer the queue is left as it is, and a search no indexer answered stays in it |
+| Feed | Every `rss_every`, one `tvsearch` of category 5000 for each enabled indexer, while some show wants an episode. The feed is not part of the 20 |
+| Grab | `choose` picks, `release::grab_first` grabs over the copies of the post, and `record_series_grab` follows at once. A release no copy of could be had is left out and the rest chosen again, in the same step. A release grabbed for any show in 14 days is taken |
+| Import | `import.rs`: the videos of the finished folder, the sample rule, the match of each to the grab's episodes, the name, the move (a rename, or a copy through a `.part` file with an fsync), what a step that ran again finds, and the folder's removal |
+
+Decisions the plan left open:
+
+- **A search asks by one id**: TheTVDB's, else TVmaze's, and by `q` only for a show with neither. An indexer that takes none of them is asked nothing by a search (`route`), and is read by the feed.
+- **The feed is read only while a show wants something**, and the time of the last read is kept in memory, so a start reads it at once.
+- **A refresh that adds episodes queues a search of the show.** The search of a show is cut into seasons in the queue, so every part of it waits for its turn.
+- **A release that could not be had blocks nothing.** The watcher leaves it out for the step and chooses again; the next step may take it.
+- **A file already at an episode's name is its file.** The import never replaces a file of another size, so it takes the file that is there as the episode's and leaves the download where it is.
+- **The job's folder goes** only when every video in it was imported and at least one was, and only if it is a direct child of the job's output folder and outside the library.
+- **A failed import is a `series` warning, written once.** The grab stays live, and the next step tries again.
 
 ### The Series pages
 
@@ -980,6 +1014,8 @@ flowchart LR
 
 - `tests/series_store.rs`: the tables on a real store with no TVmaze: the monitor of an add, one row for a show, folders in any case, every case of a refresh (new, changed, dropped, kept with a file, a new TVmaze id, swapped numbers, a number taken from a dropped episode), the counts, the grabs and their one settling, blocks, the queue of searches, and the removal of every row of a show and no other.
 - `tests/series_add.rs`, `series_refresh.rs`, `series_state.rs`, `series_library.rs`: the service against the real fake TVmaze (`fusenet_testserver::TvmazeServer`) and a manual clock: the search and its encoding, adds of each monitor, the category, a library that is not set, 404, 429, 500, a dead port, a malformed and an oversize answer, a redirect, a changed `metadata_url` taking effect at once, `refresh_due` by the twelve hours, the ten a call, the fifteen minutes and a TVmaze that is down, the list, the detail, `wants`, `hunt`, monitoring and searching each target, the removal, and every refusal of a library. `tests/series_kit/` is the rig.
+- `tests/series_watch.rs` and `tests/series_import.rs` (rig: `tests/series_watch_kit/`): the whole loop on real parts. The rig is `AppState` on a real store, settings, dispatcher and engine, with the indexer client on a clock the test moves, a fake TVmaze, a fake Newznab indexer and an NNTP test server, and a stepped watcher. `series_watch` holds what is searched for and grabbed: the wanted aired episode and not an unaired, an unmonitored or a had one, the best picture then source, a show's one resolution, a season pack and its refusal, the feed's interval, a release of another show, two shows and one release, a search that waits for an indexer, the 20 asks a step and a show that changed at TVmaze. `series_import` holds what a job's end does: a video at its exact library path (on another filesystem and beside the finished folders), a pack and its sample, a failed job's block and the next release, a deleted job, an import that ran again after the move or after the copy, a file in the way, a removed show, a job with no video, a library that is not set or broken.
+- Unit tests in `series/import/tests.rs` (the name of a file and how long it may be, the sample rule, the match of videos to episodes, the file work on a real folder: the listing, `place`, the copy, what an earlier import left, the removal of a folder), `series/hunt.rs` (what a search comes to, the request it makes, the feed's) and `series/watch.rs`.
 - `tests/outbound*.rs`: the metadata purpose's opt-in, redirects and cap. Unit tests in `domain/series.rs` (the table of `episode_state`), `series/model.rs`, `series/add.rs` (the folder) and `store/migrate.rs` (the keys and checks of the six tables).
 
 ## The job model

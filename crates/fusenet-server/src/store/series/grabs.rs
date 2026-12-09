@@ -162,6 +162,26 @@ impl Store {
             .await
     }
 
+    /// The names of the releases grabbed for any show since `since`, and of every release whose
+    /// grab is not settled: the releases no show may grab again.
+    pub async fn series_grab_titles(
+        &self,
+        since: Timestamp,
+    ) -> Result<HashSet<String>, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| {
+                let mut statement = conn.prepare(
+                    "SELECT title FROM series_grab WHERE settled IS NULL OR grabbed >= ?1",
+                )?;
+                let titles = statement
+                    .query_map([since.secs()], |row| row.get(0))?
+                    .collect::<Result<_, _>>()?;
+                Ok(titles)
+            })
+            .await
+    }
+
     /// The grabs that are not settled, oldest first, each with its episodes.
     pub async fn live_series_grabs(&self) -> Result<Vec<SeriesGrab>, StoreError> {
         self.inner
