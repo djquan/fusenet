@@ -14,8 +14,9 @@ use std::fs;
 
 use fusenet_config::HistoryRetention;
 use fusenet_server::domain::{EpisodeState, SeriesId, Timestamp};
+use fusenet_server::retry::{Retried, Retrier};
 use fusenet_server::store::{Removal, SeriesGrab};
-use fusenet_testserver::FakeShow;
+use fusenet_testserver::{ErrorReply, FakeShow, Faults, IndexerFaults};
 use fusenet_tv::{Quality, Resolution, Source};
 
 const TVDB: u32 = 73_244;
@@ -632,4 +633,61 @@ async fn a_library_that_is_gone_is_not_made_again_and_the_import_waits_for_it() 
     w.step().await;
     assert_eq!(w.library_files(), [PILOT]);
     assert!(w.grab(&grab.nzo_id).await.settled.is_some());
+}
+
+/// A failed job retried from History: the retry is a new job, and the grab of the old one goes
+/// with it, so what it downloads is imported.
+#[tokio::test]
+async fn a_failed_job_retried_from_history_is_imported_and_its_release_is_not_blocked() {
+    let (mut w, id) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 20_000)])).await;
+    w.lose(0);
+    w.step().await;
+    let grab = w.live_grabs().await.remove(0);
+    w.failed(&grab.nzo_id).await;
+    // The indexer is down, so the search the failure queues waits.
+    w.indexer.set_faults(IndexerFaults {
+        error: Some(ErrorReply {
+            status: 503,
+            code: 900,
+            description: "down".into(),
+        }),
+        ..IndexerFaults::default()
+    });
+    w.step().await;
+    assert_eq!(w.blocks(id).len(), 1, "the failure blocked the release");
+    assert_eq!(w.queued().await, 1, "and queued a search of the episode");
+    assert_eq!(w.state(id, 1, 1).await, EpisodeState::Wanted);
+
+    // The news server has the articles again, and the user retries the job from History.
+    w.news.set_faults(Faults::default());
+    w.indexer.set_faults(IndexerFaults::default());
+    let retried = Retrier::new(
+        w.app.store(),
+        w.app.live().engine(),
+        w.app.adder().grabber(),
+        w.app.dispatcher(),
+    )
+    .retry(&grab.nzo_id, None)
+    .await
+    .unwrap();
+    let Retried::Download(job) = retried else {
+        panic!("{retried:?}");
+    };
+    assert_eq!(
+        w.state(id, 1, 1).await,
+        EpisodeState::Grabbed(job.clone()),
+        "the grab follows the job"
+    );
+    assert!(w.blocks(id).is_empty(), "the release is not blocked now");
+    assert_eq!(w.queued().await, 0, "the search the failure queued is gone");
+    assert!(w.store.series_grab(&grab.nzo_id).await.unwrap().is_none());
+
+    w.completed(&job).await;
+    w.step().await;
+
+    assert_eq!(w.library_files(), [PILOT]);
+    assert_eq!(w.state(id, 1, 1).await, EpisodeState::Have(web_1080()));
+    assert_eq!(w.grab_end(&job), (Some("imported".to_owned()), 0, None));
+    assert!(w.blocks(id).is_empty());
+    assert_eq!(w.downloaded(), [E1], "no other release was fetched");
 }
