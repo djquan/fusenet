@@ -293,8 +293,8 @@ async fn the_filters_keep_the_rows_the_api_keeps_for_the_same_filters() {
     }
     let empty = page(&stack, &visit, "search=nothing-has-this").await;
     assert!(
-        empty.contains("No finished job matches"),
-        "an empty result says why: {empty}"
+        empty.contains("data-f=\"total\">0 jobs<") && empty.contains("Clear filters"),
+        "an empty result counts 0 and offers to clear the filters: {empty}"
     );
     let filtered = page(&stack, &visit, "search=alpha&category=movies&failed=1").await;
     assert!(
@@ -404,12 +404,18 @@ async fn history_is_paged_newest_first_and_a_page_past_the_end_is_the_last() {
 }
 
 #[tokio::test]
-async fn an_empty_history_says_what_it_is_for() {
+async fn an_empty_history_shows_its_count_and_no_sentence() {
     let stack = history_stack("history-empty").await;
     let visit = Visit::of(&stack).await;
-    let html = page(&stack, &visit, "").await;
-    assert!(rows(&html).is_empty());
-    assert!(html.contains("Nothing has finished yet"), "{html}");
+    for query in ["", "archived=1", "search=nothing"] {
+        let html = page(&stack, &visit, query).await;
+        assert!(rows(&html).is_empty(), "{query}");
+        assert!(
+            html.contains("data-f=\"total\">0 "),
+            "{query}: the count says 0: {html}"
+        );
+        assert!(!html.contains("class=\"empty\""), "{query}: {html}");
+    }
 }
 
 /// The state of a job through the API: `history` or `queue` and its status, or nothing.

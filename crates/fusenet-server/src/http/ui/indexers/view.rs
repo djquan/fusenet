@@ -265,7 +265,7 @@ mod tests {
     }
 
     #[test]
-    fn the_list_offers_the_presets_and_an_empty_list_says_what_to_do() {
+    fn the_list_offers_the_presets_and_an_empty_list_says_nothing() {
         let panel = Panel {
             rows: Vec::new(),
             presets: vec!["NZBgeek", "Tabula Rasa"],
@@ -275,7 +275,7 @@ mod tests {
             html.contains("<option value=\"Tabula Rasa\">Tabula Rasa</option>"),
             "{html}"
         );
-        assert!(html.contains("No indexer yet"), "{html}");
+        assert!(!html.contains("No indexer yet"), "{html}");
         assert!(!html.contains("<img"), "{html}");
         assert!(html.contains("id=\"add-url\"") && html.contains("id=\"add-preset\""));
     }

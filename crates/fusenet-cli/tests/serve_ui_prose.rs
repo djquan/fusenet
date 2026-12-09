@@ -339,7 +339,7 @@ fn the_text_of_an_element_ends_at_its_end_or_at_an_element_of_its_own() {
         "Run fusenet now."
     );
     assert_eq!(
-        text_of("<p>The queue is empty.</p></div>", "div"),
+        text_of("<p>Two jobs.</p></div>", "div"),
         "",
         "the paragraph inside is read as a paragraph"
     );

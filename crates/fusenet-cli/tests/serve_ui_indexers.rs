@@ -256,10 +256,10 @@ async fn the_forms_that_add_an_indexer_are_behind_one_button_and_each_indexers_f
 }
 
 #[tokio::test]
-async fn with_no_indexer_the_page_says_what_to_do_and_the_add_forms_are_open() {
+async fn with_no_indexer_the_add_forms_are_open_and_nothing_says_the_list_is_empty() {
     let (fleet, visit) = start("ui-indexers-none", Vec::new()).await;
     let html = page(&fleet, &visit).await;
-    assert!(html.contains("No indexer yet"), "{html}");
+    assert!(!html.contains("class=\"empty\""), "{html}");
     assert!(
         is_open(opening_tag(&html, "indexer-new")),
         "a first run has nothing to list, so the forms to add are the page"
@@ -2214,8 +2214,8 @@ async fn the_page_explains_nothing_above_the_list_and_a_hint_is_kept_only_where_
     let empty = start("ui-indexers-no-help-empty", Vec::new()).await;
     let html = page(&empty.0, &empty.1).await;
     assert!(
-        html.contains("<p class=\"empty\">No indexer yet.</p>"),
-        "the add form is open above, so the line says only what is missing: {html}"
+        !html.contains("No indexer yet"),
+        "the add form is open above, so an empty list says nothing: {html}"
     );
 }
 
