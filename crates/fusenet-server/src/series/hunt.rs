@@ -339,7 +339,7 @@ impl<'a> Hunter<'a> {
             .await;
         match searched.found {
             Ok(found) => {
-                self.grab_best(series, &found.posts).await?;
+                self.grab_best(hunt, &found.posts).await?;
                 Ok(Answer::Heard)
             }
             Err(failure) => {
@@ -363,7 +363,7 @@ impl<'a> Hunter<'a> {
             if let Looked::Watched(hunt) = self.look(show.id).await?
                 && !hunt.wants.episodes.is_empty()
             {
-                wanting.push(show.id);
+                wanting.push(hunt);
             }
         }
         if wanting.is_empty() {
@@ -400,23 +400,20 @@ impl<'a> Hunter<'a> {
                 }
             }
         }
-        for series in wanting {
-            self.grab_best(series, &posts).await?;
+        for hunt in wanting {
+            self.grab_best(hunt, &posts).await?;
         }
         Ok(true)
     }
 
-    /// Grabs what the show wants of `posts`: the best release of each episode or season, as
-    /// `choose` picks them. A release that none of its copies could be had of is left out and
-    /// the rest chosen again, so that the next best is tried in the same step. Each grab is
-    /// recorded as soon as it is made, and the show is read again before each choice, so an
-    /// episode is never grabbed twice.
-    async fn grab_best(&mut self, series: SeriesId, posts: &[Post]) -> Result<(), Stopped> {
+    /// Grabs what the show, as `hunt` read it, wants of `posts`: the best release of each episode
+    /// or season, as `choose` picks them. A release that none of its copies could be had of is
+    /// left out and the rest chosen again, so that the next best is tried in the same step. The
+    /// picks of one choice hold no episode twice, each grab is recorded with its job, and the
+    /// show is read again before the next choice, so an episode is never grabbed twice.
+    async fn grab_best(&mut self, mut hunt: Box<Hunt>, posts: &[Post]) -> Result<(), Stopped> {
         let mut failed: HashSet<String> = HashSet::new();
         loop {
-            let Looked::Watched(hunt) = self.look(series).await? else {
-                return Ok(());
-            };
             let offers = offers(posts, |title| {
                 hunt.blocked.contains(title) || self.taken.contains(title) || failed.contains(title)
             });
@@ -437,6 +434,10 @@ impl<'a> Hunter<'a> {
             if unhad == 0 {
                 return Ok(());
             }
+            let Looked::Watched(again) = self.look(hunt.id).await? else {
+                return Ok(());
+            };
+            hunt = again;
         }
     }
 
