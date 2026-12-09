@@ -676,12 +676,19 @@ fn each_refusal_names_the_table_and_the_key() {
         (
             "a series library with a dot dot",
             "[series]\nlibrary = \"/media/../tv\"\n".into(),
-            &["in [series]:", "`library` is `/media/../tv`", "no `.` or `..`"],
+            &[
+                "in [series]:",
+                "`library` is `/media/../tv`",
+                "no `.` or `..`",
+            ],
         ),
         (
             "a series feed interval under five minutes",
             "[series]\nrss_every = \"299s\"\n".into(),
-            &["in [series]:", "`rss_every` is `299s`; it must be 5m to 24h"],
+            &[
+                "in [series]:",
+                "`rss_every` is `299s`; it must be 5m to 24h",
+            ],
         ),
         (
             "a series feed interval past a day",
@@ -1100,7 +1107,10 @@ fn a_series_table_beside_the_other_tables_changes_nothing_else() {
         "{SERVER}[downloads]\nscript_timeout = \"2h\"\n[series]\ncategory = \"tv\"\n"
     ));
     assert_eq!(settings.series.category, "tv");
-    assert_eq!(settings.downloads.script_timeout, Duration::from_secs(7_200));
+    assert_eq!(
+        settings.downloads.script_timeout,
+        Duration::from_secs(7_200)
+    );
     assert_eq!(settings.servers.len(), 1);
 }
 
@@ -1187,7 +1197,10 @@ fn the_series_metadata_url_is_http_or_https_and_keeps_no_trailing_slash() {
         ("http://127.0.0.1:4242", "http://127.0.0.1:4242"),
         ("http://127.0.0.1:4242/", "http://127.0.0.1:4242"),
         ("HTTPS://api.tvmaze.com//", "https://api.tvmaze.com"),
-        ("https://proxy.example/tvmaze/", "https://proxy.example/tvmaze"),
+        (
+            "https://proxy.example/tvmaze/",
+            "https://proxy.example/tvmaze",
+        ),
     ] {
         assert_eq!(
             parse(&format!("[series]\nmetadata_url = \"{text}\"\n"))
@@ -1202,9 +1215,17 @@ fn the_series_metadata_url_is_http_or_https_and_keeps_no_trailing_slash() {
         "https://api.tvmaze.com",
         "an empty value is the default"
     );
-    for text in ["api.tvmaze.com", "file:///tmp/x", "http://", "http://u:p@host"] {
+    for text in [
+        "api.tvmaze.com",
+        "file:///tmp/x",
+        "http://",
+        "http://u:p@host",
+    ] {
         let message = refusal(&format!("[series]\nmetadata_url = \"{text}\"\n"));
-        assert!(message.contains("in [series], metadata_url:"), "{text}: {message}");
+        assert!(
+            message.contains("in [series], metadata_url:"),
+            "{text}: {message}"
+        );
     }
 }
 
