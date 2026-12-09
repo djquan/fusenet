@@ -132,6 +132,7 @@ async fn a_refresh_takes_a_changed_title_and_air_date_and_keeps_the_folder() {
     rig.tvmaze.set_shows(vec![
         FakeShow::new(OFFICE, "The Office (US)", Some("2005-03-24"))
             .network("NBC")
+            .country(None)
             .status("Ended")
             .episode(1, 1, "Pilot (extended)", Some(now - 30 * DAY))
             .episode(1, 2, "Diversity Day", Some(now - 19 * DAY))
@@ -145,6 +146,7 @@ async fn a_refresh_takes_a_changed_title_and_air_date_and_keeps_the_folder() {
     assert_eq!(detail.show.title, "The Office (US)");
     assert_eq!(detail.show.folder, "The Office (2005)");
     assert_eq!(detail.show.tvdb, None, "TVmaze no longer says");
+    assert_eq!(detail.show.country, None, "nor where NBC is");
     let first = &detail.episodes;
     assert_eq!(first[0].title, "Pilot (extended)");
     assert_eq!(first[1].aired, Some(at(now - 19 * DAY)));

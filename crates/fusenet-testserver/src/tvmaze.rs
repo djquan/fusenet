@@ -38,6 +38,7 @@ pub struct FakeShow {
     status: String,
     network: Option<String>,
     web_channel: Option<String>,
+    country: Option<String>,
     tvdb: Option<u32>,
     updated: i64,
     episodes: Vec<FakeEpisode>,
@@ -55,6 +56,7 @@ impl FakeShow {
             status: "Running".to_owned(),
             network: None,
             web_channel: None,
+            country: Some("US".to_owned()),
             tvdb: None,
             updated: DEFAULT_UPDATED,
             episodes: Vec::new(),
@@ -93,6 +95,14 @@ impl FakeShow {
     #[must_use]
     pub fn web_channel(mut self, name: impl Into<String>) -> Self {
         self.web_channel = Some(name.into());
+        self
+    }
+
+    /// The country of the network and the web channel, as ISO 3166 writes it (`GB`), or `None`
+    /// for a channel TVmaze gives no country (a worldwide streaming service). `US` unless set.
+    #[must_use]
+    pub fn country(mut self, code: Option<&str>) -> Self {
+        self.country = code.map(str::to_owned);
         self
     }
 
@@ -414,17 +424,31 @@ fn slug(name: &str) -> String {
     slug.trim_end_matches('-').to_owned()
 }
 
-fn country() -> Value {
-    json!({ "name": "United States", "code": "US", "timezone": "America/New_York" })
+/// A country as TVmaze writes one: its name, its ISO 3166 code and its time zone.
+fn country(code: Option<&str>) -> Value {
+    match code {
+        None => Value::Null,
+        Some("US") => {
+            json!({ "name": "United States", "code": "US", "timezone": "America/New_York" })
+        }
+        Some("GB") => {
+            json!({ "name": "United Kingdom", "code": "GB", "timezone": "Europe/London" })
+        }
+        Some(code) => json!({ "name": code, "code": code, "timezone": "UTC" }),
+    }
 }
 
 fn show_json(show: &FakeShow) -> Value {
     let slug = slug(&show.name);
     let channel = |id: u32, name: &Option<String>| {
-        name.as_ref().map_or(
-            Value::Null,
-            |name| json!({ "id": id, "name": name, "country": country(), "officialSite": null }),
-        )
+        name.as_ref().map_or(Value::Null, |name| {
+            json!({
+                "id": id,
+                "name": name,
+                "country": country(show.country.as_deref()),
+                "officialSite": null,
+            })
+        })
     };
     json!({
         "id": show.id,

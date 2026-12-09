@@ -205,6 +205,7 @@ mod tests {
             premiered: premiered.and_then(|(y, m, d)| AirDate::new(y, m, d)),
             status: None,
             network: None,
+            country: None,
             tvdb: None,
             imdb: None,
             episodes: Vec::new(),

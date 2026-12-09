@@ -49,7 +49,7 @@ pub(super) fn refresh(
     };
     conn.prepare(
         "UPDATE series SET tvdb = ?2, imdb = ?3, title = ?4, year = ?5, status = ?6, \
-         network = ?7, refreshed = ?8 WHERE id = ?1",
+         network = ?7, country = ?8, refreshed = ?9 WHERE id = ?1",
     )?
     .execute(params![
         id.get(),
@@ -59,6 +59,7 @@ pub(super) fn refresh(
         show.premiered.map(|date| date.year()),
         show.status.as_deref().unwrap_or("Unknown"),
         show.network,
+        show.country,
         now.secs(),
     ])?;
 

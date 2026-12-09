@@ -324,6 +324,27 @@ async fn the_choice_reads_the_show_with_its_year_and_the_country_of_its_network(
             "The.Office.2005.S01E03.1080p.WEB-DL-GRP"
         ]
     );
+
+    // The British one, on the BBC: its country is GB, which a release calls UK.
+    let now = rig.now();
+    rig.tvmaze.set_shows(vec![
+        FakeShow::new(527, "The Office", Some("2001-07-09"))
+            .network("BBC Two")
+            .country(Some("GB"))
+            .episode(1, 1, "Downsize", Some(now - DAY)),
+    ]);
+    let uk = rig.add_all(527).await;
+    let hunt = rig.series.hunt(uk).await.unwrap();
+    assert_eq!(hunt.show.country.as_deref(), Some("GB"));
+    let offers = [
+        offer("The.Office.US.S01E01.1080p.WEB-DL-GRP"),
+        offer("The.Office.UK.S01E01.720p.WEB-DL-GRP"),
+    ];
+    let picked: Vec<&str> = choose(&hunt.show, &hunt.wants, &offers)
+        .iter()
+        .map(|pick| offers[pick.offer].title.as_str())
+        .collect();
+    assert_eq!(picked, ["The.Office.UK.S01E01.720p.WEB-DL-GRP"]);
 }
 
 #[tokio::test]

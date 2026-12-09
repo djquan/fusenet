@@ -355,6 +355,7 @@ fn a_show_needs_only_an_id_and_a_name() {
             premiered: None,
             status: None,
             network: None,
+            country: None,
             tvdb: None,
             imdb: None,
             episodes: Vec::new(),
@@ -401,6 +402,50 @@ fn a_network_is_preferred_to_a_web_channel_and_a_web_channel_stands_in() {
     let empty =
         read(r#"{"id":1,"name":"X","network":{"name":""},"webChannel":{"name":"Peacock"}}"#);
     assert_eq!(empty.network.as_deref(), Some("Peacock"));
+}
+
+#[test]
+fn a_show_has_the_country_of_its_network_else_of_its_web_channel() {
+    for (case, country) in [
+        ("show-the-office", Some("US")),
+        ("show-the-last-of-us", Some("US")),
+        ("show-sherlock", Some("GB")),
+        ("show-chez-dean", Some("BE")),
+        ("show-severance", None),
+        ("show-in-development", None),
+    ] {
+        assert_eq!(show(case).country.as_deref(), country, "{case}");
+    }
+}
+
+#[test]
+fn a_country_is_two_letters_of_the_network_or_else_of_the_web_channel() {
+    for (json, country) in [
+        (
+            r#""network":{"name":"BBC","country":{"code":"GB"}},"webChannel":{"name":"W","country":{"code":"US"}}"#,
+            Some("GB"),
+        ),
+        (
+            r#""network":{"name":"BBC","country":null},"webChannel":{"name":"W","country":{"code":"US"}}"#,
+            Some("US"),
+        ),
+        (
+            r#""network":{"name":"BBC","country":{"code":null}},"webChannel":null"#,
+            None,
+        ),
+        (
+            r#""network":{"name":"BBC","country":{"code":"gb"}}"#,
+            Some("GB"),
+        ),
+        (r#""network":{"name":"BBC","country":{"code":"GBR"}}"#, None),
+        (r#""network":{"name":"BBC","country":{"code":""}}"#, None),
+        (r#""network":{"name":"BBC","country":{"code":"G1"}}"#, None),
+        (r#""network":{"name":"BBC","country":{"code":"É"}}"#, None),
+        (r#""network":{"name":"BBC"}"#, None),
+    ] {
+        let shown = read(&format!(r#"{{"id":1,"name":"X",{json}}}"#));
+        assert_eq!(shown.country.as_deref(), country, "{json}");
+    }
 }
 
 #[test]

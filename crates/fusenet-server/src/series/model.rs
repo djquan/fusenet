@@ -220,7 +220,7 @@ pub(super) fn choose_show(series: &SeriesRow) -> Show {
         tvdb: series.tvdb,
         tvmaze: Some(series.tvmaze),
         year: series.year,
-        country: None,
+        country: series.country.clone(),
         resolution: series.resolution,
     }
 }
@@ -249,6 +249,7 @@ mod tests {
             year: Some(2005),
             status: "Ended".to_owned(),
             network: Some("NBC".to_owned()),
+            country: Some("US".to_owned()),
             folder: "The Office (2005)".to_owned(),
             resolution: ResolutionFilter::Only(Resolution::R1080),
             monitored: true,
@@ -413,6 +414,8 @@ mod tests {
         assert_eq!(shown.keys, ["theoffice"]);
         assert_eq!(shown.tvdb, Some(73244));
         assert_eq!(shown.tvmaze, Some(526));
+        assert_eq!(shown.year, Some(2005));
+        assert_eq!(shown.country.as_deref(), Some("US"));
         assert_eq!(shown.resolution, ResolutionFilter::Only(Resolution::R1080));
     }
 }

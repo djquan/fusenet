@@ -44,6 +44,7 @@ fn shows() -> Vec<FakeShow> {
             .episode(2, 2, "Sexual Harassment", Some(now + 20 * DAY)),
         FakeShow::new(527, "The Office (UK)", Some("2001-07-09"))
             .network("BBC Two")
+            .country(Some("GB"))
             .status("Ended")
             .episode(1, 1, "Downsize", Some(now - 400 * DAY)),
         FakeShow::new(900, HOSTILE, Some("2020-01-01"))

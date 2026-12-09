@@ -46,6 +46,9 @@ pub struct SeriesRow {
     pub status: String,
     /// The network, or the web channel.
     pub network: Option<String>,
+    /// The country of the network, else of the web channel, as ISO 3166 writes it (`US`, `GB`):
+    /// what a release name that adds a country to the title has to name.
+    pub country: Option<String>,
     /// The folder of the library the show is kept in, `Title (Year)`: made once, never renamed.
     pub folder: String,
     /// The resolutions the show is wanted in.
@@ -168,8 +171,8 @@ pub struct SeriesEpisodes {
     pub grabs: HashMap<EpisodeId, NzoId>,
 }
 
-const SERIES_COLUMNS: &str = "id, tvmaze, tvdb, imdb, title, year, status, network, folder, \
-                              resolution, monitored, monitor_new, added, refreshed";
+const SERIES_COLUMNS: &str = "id, tvmaze, tvdb, imdb, title, year, status, network, country, \
+                              folder, resolution, monitored, monitor_new, added, refreshed";
 
 const EPISODE_COLUMNS: &str = "id, series, tvmaze, season, number, title, aired, monitored, \
                                file, file_size, file_quality";
@@ -260,9 +263,9 @@ impl Store {
                 let rows = statement.query_map([now.secs()], |row| {
                     Ok(SeriesCounts {
                         series: series_row(row)?,
-                        had: row.get(14)?,
-                        aired: row.get(15)?,
-                        next_air: time_opt(row, 16)?,
+                        had: row.get(15)?,
+                        aired: row.get(16)?,
+                        next_air: time_opt(row, 17)?,
                     })
                 })?;
                 Ok(rows.collect::<Result<_, _>>()?)
@@ -356,9 +359,9 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
     let folder = free_folder(conn, &new.folder, show.id)?;
     let id: i64 = conn
         .prepare(
-            "INSERT INTO series (tvmaze, tvdb, imdb, title, year, status, network, folder, \
-             resolution, monitored, monitor_new, added, refreshed) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10, ?11, ?11) RETURNING id",
+            "INSERT INTO series (tvmaze, tvdb, imdb, title, year, status, network, country, \
+             folder, resolution, monitored, monitor_new, added, refreshed) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?12) RETURNING id",
         )?
         .query_row(
             params![
@@ -369,6 +372,7 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
                 show.premiered.map(|date| date.year()),
                 show.status.as_deref().unwrap_or("Unknown"),
                 show.network,
+                show.country,
                 folder,
                 new.resolution.to_string(),
                 new.monitor != Monitor::None,
@@ -449,12 +453,13 @@ fn series_row(row: &Row<'_>) -> rusqlite::Result<SeriesRow> {
         year: row.get(5)?,
         status: row.get(6)?,
         network: row.get(7)?,
-        folder: row.get(8)?,
-        resolution: parsed(row, 9)?,
-        monitored: row.get(10)?,
-        monitor_new: row.get(11)?,
-        added: time(row, 12)?,
-        refreshed: time_opt(row, 13)?,
+        country: row.get(8)?,
+        folder: row.get(9)?,
+        resolution: parsed(row, 10)?,
+        monitored: row.get(11)?,
+        monitor_new: row.get(12)?,
+        added: time(row, 13)?,
+        refreshed: time_opt(row, 14)?,
     })
 }
 

@@ -67,6 +67,9 @@ pub struct Show {
     pub status: Option<String>,
     /// The network, or the web channel when it has no network.
     pub network: Option<String>,
+    /// The country of the network, else of the web channel, as ISO 3166 writes it (`US`, `GB`).
+    /// `None` when neither has one that is two letters.
+    pub country: Option<String>,
     /// TheTVDB id.
     pub tvdb: Option<u32>,
     /// IMDb id, with its `tt`.
@@ -175,6 +178,21 @@ struct RawShow {
 #[derive(Deserialize)]
 struct RawNamed {
     name: Option<String>,
+    country: Option<RawCountry>,
+}
+
+#[derive(Deserialize)]
+struct RawCountry {
+    code: Option<String>,
+}
+
+impl RawNamed {
+    /// The channel's country code, when it is two ASCII letters, in capitals.
+    fn country(&self) -> Option<String> {
+        let code = self.country.as_ref()?.code.as_deref()?;
+        (code.len() == 2 && code.bytes().all(|byte| byte.is_ascii_alphabetic()))
+            .then(|| code.to_ascii_uppercase())
+    }
 }
 
 #[derive(Deserialize)]
@@ -202,6 +220,11 @@ struct RawEpisode {
 
 impl RawShow {
     fn into_show(self) -> Show {
+        let country = self
+            .network
+            .as_ref()
+            .and_then(RawNamed::country)
+            .or_else(|| self.web_channel.as_ref().and_then(RawNamed::country));
         let named = |named: Option<RawNamed>| named.and_then(|n| n.name).filter(|n| !n.is_empty());
         let (tvdb, imdb) = match self.externals {
             Some(e) => (e.thetvdb.and_then(|id| u32::try_from(id).ok()), e.imdb),
@@ -218,6 +241,7 @@ impl RawShow {
             premiered: self.premiered.as_deref().and_then(AirDate::parse_iso),
             status: self.status,
             network: named(self.network).or_else(|| named(self.web_channel)),
+            country,
             tvdb,
             imdb,
             episodes: episodes(raw_episodes),
