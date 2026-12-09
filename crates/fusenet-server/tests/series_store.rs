@@ -1162,20 +1162,289 @@ async fn a_search_that_waits_is_asked_once_and_stays_until_it_is_finished() {
         "a limit of none"
     );
 
-    assert!(rig.store.finish_series_search(waiting[0].id).await.unwrap());
-    assert!(!rig.store.finish_series_search(waiting[0].id).await.unwrap());
-    assert!(
-        !rig.store
-            .finish_series_search(SearchId::new(9_999))
-            .await
-            .unwrap()
-    );
+    let finish = |id, now| {
+        let store = rig.store.clone();
+        async move {
+            store
+                .finish_series_search(id, at(now), 1, None)
+                .await
+                .unwrap()
+        }
+    };
+    assert!(finish(waiting[0].id, 75).await);
+    assert!(!finish(waiting[0].id, 76).await, "a search finishes once");
+    assert!(!finish(SearchId::new(9_999), 77).await);
     assert_eq!(rig.store.queued_series_searches(10).await.unwrap().len(), 3);
+    assert_eq!(
+        rig.sql(|conn| conn
+            .query_row(
+                "SELECT finished, grabbed, note FROM series_search WHERE id = ?1",
+                [waiting[0].id.get()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            )
+            .unwrap()),
+        (75_i64, 1_i64, None::<String>),
+        "the row keeps what the search came to"
+    );
     assert!(
         ask(SeriesTarget::Show(id), 80).await,
         "a search that ran can be asked again"
     );
     assert_eq!(rig.store.queued_series_searches(10).await.unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn the_searches_due_are_queued_longest_due_first_one_for_each_season_and_never_twice() {
+    let rig = rig();
+    // Aired at 100, 200 and 5,000: due first at 3,700, 3,800 and 8,600.
+    let alpha = rig.add(three(1, "Alpha"), Monitor::All).await;
+    // Aired at 150: due first at 3,750.
+    let beta = rig
+        .add(
+            show(2, "Beta", None, &[(21, 2, 1, "One", Some(150))]),
+            Monitor::All,
+        )
+        .await;
+    let a: Vec<EpisodeId> = rig.episodes(alpha).await.iter().map(|e| e.4).collect();
+    let b = rig.episodes(beta).await[0].4;
+    let waiting = |rig: &Rig| {
+        let store = rig.store.clone();
+        async move {
+            store
+                .queued_series_searches(10)
+                .await
+                .unwrap()
+                .into_iter()
+                .map(|search| (search.series, search.scope))
+                .collect::<Vec<_>>()
+        }
+    };
+    let finish_all = |rig: &Rig, now| {
+        let store = rig.store.clone();
+        async move {
+            for search in store.queued_series_searches(10).await.unwrap() {
+                store
+                    .finish_series_search(search.id, at(now), 0, None)
+                    .await
+                    .unwrap();
+            }
+        }
+    };
+    let due = |rig: &Rig, now, limit| {
+        let store = rig.store.clone();
+        async move {
+            store
+                .queue_due_series_searches(at(now), limit)
+                .await
+                .unwrap()
+        }
+    };
+    assert_eq!(
+        due(&rig, 10_000, 10).await,
+        0,
+        "the searches of the whole shows wait, and name every episode"
+    );
+    finish_all(&rig, 9_000).await;
+
+    assert_eq!(due(&rig, 3_699, 10).await, 0, "nothing is due yet");
+    assert_eq!(due(&rig, 10_000, 1).await, 1);
+    assert_eq!(
+        waiting(&rig).await,
+        [(alpha, SearchScope::Season(1))],
+        "the season due longest, which has three episodes due"
+    );
+    assert_eq!(due(&rig, 10_000, 10).await, 1);
+    assert_eq!(due(&rig, 10_000, 10).await, 0, "each waits already");
+    assert_eq!(
+        waiting(&rig).await,
+        [
+            (alpha, SearchScope::Season(1)),
+            (beta, SearchScope::Episode(b))
+        ]
+    );
+    finish_all(&rig, 10_000).await;
+
+    // The first episode was searched for at 10,000, which puts it at a day after it aired.
+    rig.store
+        .mark_series_searched(vec![a[0]], at(10_000))
+        .await
+        .unwrap();
+    assert_eq!(due(&rig, 10_000, 10).await, 2);
+    assert_eq!(
+        waiting(&rig).await,
+        [
+            (beta, SearchScope::Episode(b)),
+            (alpha, SearchScope::Season(1))
+        ],
+        "the one due at 3,750 before the season due at 3,800"
+    );
+    finish_all(&rig, 10_000).await;
+    rig.store
+        .mark_series_searched(vec![a[1], a[2], b], at(10_000))
+        .await
+        .unwrap();
+    assert_eq!(due(&rig, 86_499, 10).await, 0);
+    assert_eq!(due(&rig, 86_500, 10).await, 1);
+    assert_eq!(
+        waiting(&rig).await,
+        [(alpha, SearchScope::Episode(a[0]))],
+        "a day after it aired"
+    );
+    finish_all(&rig, 86_500).await;
+
+    // Nothing is due of an episode with a file, a live grab, or no monitor, or of a show that
+    // is not watched.
+    let job = nzo();
+    rig.store
+        .record_series_grab(&job, grab(alpha, &[a[0]]))
+        .await
+        .unwrap();
+    rig.store
+        .settle_series_grab(
+            &job,
+            at(86_500),
+            Settlement {
+                files: vec![(a[0], file(a[0]))],
+                block: None,
+            },
+        )
+        .await
+        .unwrap();
+    rig.store
+        .record_series_grab(&nzo(), grab(alpha, &[a[1]]))
+        .await
+        .unwrap();
+    rig.store
+        .set_series_monitored(SeriesTarget::Episode(alpha, a[2]), false)
+        .await
+        .unwrap();
+    rig.store
+        .set_series_monitored(SeriesTarget::Show(beta), false)
+        .await
+        .unwrap();
+    assert_eq!(due(&rig, 100_000_000, 10).await, 0);
+}
+
+#[tokio::test]
+async fn an_episode_is_held_while_five_of_its_grabs_were_blocked_in_the_week_before() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::None).await;
+    let ids: Vec<EpisodeId> = rig.episodes(id).await.iter().map(|e| e.4).collect();
+    let end = |episodes: Vec<EpisodeId>, settled, block: Option<&'static str>| {
+        let store = rig.store.clone();
+        async move {
+            let job = nzo();
+            store
+                .record_series_grab(&job, grab(id, &episodes))
+                .await
+                .unwrap();
+            store
+                .settle_series_grab(
+                    &job,
+                    at(settled),
+                    Settlement {
+                        files: Vec::new(),
+                        block: block.map(str::to_owned),
+                    },
+                )
+                .await
+                .unwrap();
+        }
+    };
+    let held = |now| {
+        let store = rig.store.clone();
+        async move {
+            let mut held: Vec<EpisodeId> = store
+                .held_series_episodes(id, at(now))
+                .await
+                .unwrap()
+                .into_iter()
+                .collect();
+            held.sort();
+            held
+        }
+    };
+    const WEEK: i64 = 7 * 86_400;
+    // The first episode: four blocks of its own and a fifth of a grab of two episodes.
+    for settled in [10_000, 20_000, 30_000, 40_000] {
+        end(vec![ids[0]], settled, Some("no video for S01E01")).await;
+    }
+    assert!(held(40_000).await.is_empty(), "four are not enough");
+    end(vec![ids[0], ids[1]], 50_000, Some("removed")).await;
+    assert_eq!(held(50_000).await, [ids[0]]);
+    assert_eq!(held(10_000 + WEEK - 1).await, [ids[0]]);
+    assert!(
+        held(10_000 + WEEK).await.is_empty(),
+        "the first block is a week old"
+    );
+    // A grab that was imported is no block.
+    end(vec![ids[1]], 60_000, None).await;
+    for settled in [61_000, 62_000, 63_000] {
+        end(vec![ids[1]], settled, Some("failed: gone")).await;
+    }
+    assert_eq!(held(63_000).await, [ids[0]], "the second has four blocks");
+    assert!(
+        held(63_000).await.iter().all(|episode| *episode != ids[2]),
+        "and the third none"
+    );
+    assert!(
+        rig.store
+            .held_series_episodes(SeriesId::new(99), at(63_000))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_settlement_does_not_search_for_an_episode_its_block_holds() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::None).await;
+    let ids: Vec<EpisodeId> = rig.episodes(id).await.iter().map(|e| e.4).collect();
+    for settled in 1..=5 {
+        let job = nzo();
+        rig.store
+            .record_series_grab(&job, grab(id, &[ids[0], ids[1]]))
+            .await
+            .unwrap();
+        rig.store
+            .settle_series_grab(
+                &job,
+                at(10_000 + settled),
+                Settlement {
+                    files: Vec::new(),
+                    block: Some("no video for S01E01".to_owned()),
+                },
+            )
+            .await
+            .unwrap();
+        let waiting: Vec<SearchScope> = rig
+            .store
+            .queued_series_searches(10)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|search| search.scope)
+            .collect();
+        if settled < 5 {
+            assert_eq!(
+                waiting,
+                [SearchScope::Episode(ids[0]), SearchScope::Episode(ids[1])],
+                "block {settled}"
+            );
+        } else {
+            assert!(
+                waiting.is_empty(),
+                "the fifth block holds both: {waiting:?}"
+            );
+        }
+        for search in rig.store.queued_series_searches(10).await.unwrap() {
+            rig.store
+                .finish_series_search(search.id, at(10_000 + settled), 0, None)
+                .await
+                .unwrap();
+        }
+    }
 }
 
 #[tokio::test]

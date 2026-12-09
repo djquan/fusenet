@@ -962,37 +962,44 @@ Decisions the plan left open:
 
 ### The watcher
 
-`Watch::new(app).spawn()` is one task. It steps at once, then every minute or when `Series::wake` says so, and ends when the store closes. `Watch::stepped()` has no clock: a test calls `step()` and moves the `indexers::Clock` that the service, the indexer client and the watcher all read.
+`Watch::new(app).spawn()` is one task. It steps at once, then every minute or when `Series::wake` says so, and ends when the store closes. Between steps it reads `Store::job_changes` every 2 seconds and settles alone when the count moved. `Watch::stepped()` has no clock: a test calls `step()` and moves the `indexers::Clock` that the service, the indexer client and the watcher all read.
 
 ```mermaid
 flowchart LR
-  step --> settle --> refresh --> searches --> feed
+  step --> settle --> refresh --> due --> searches --> feed
   settle -->|"job Completed"| import["import: videos into the library"]
   settle -->|"job Failed, or gone"| block["block the release's title, search again"]
   refresh -->|"episodes added"| ask["ask a search of the show"]
+  due["the schedule: searches due"] --> searches
   searches --> grab["choose, then release::grab_first"]
   feed --> grab
   grab --> rec["the job and its series_grab, in one commit"]
+  changes["job_changes moved"] --> settle
 ```
 
 | Part | Does |
 | --- | --- |
-| Settle | Reads each live grab's job row (`Store::job`). `Completed` is imported; `Failed` is blocked as `failed: <message>`; a job that is gone, which the user deleted from history, as `removed`. History retention keeps a job while a live grab names it |
-| Searches | `hunt::plan` turns a queued search into asks: a show into one search of each season that wants something, a season into one ask when `Wants::season_pack` could pass and one per wanted episode otherwise, and a season of more episodes than a step asks for into searches of each episode, which stay in the queue. At most 20 asks a step; with no enabled indexer the queue is left as it is, and a search no indexer answered stays in it |
+| Settle | Reads each live grab's job row (`Store::job`). `Completed` is imported, unless a failed import's wait is not over; `Failed` is blocked as `failed: <message>`; a job that is gone, which the user deleted from history, as `removed`. The grab keeps its `outcome`. History retention keeps a job while a live grab names it, and a retry from History (`moves::retry`) moves the grab to the new job and makes it live again |
+| Schedule | `Store::queue_due_series_searches`: a wanted episode is due an hour, a day, a week and 30 days after it airs, then 30 days after `episode.searched`, unless a waiting search names it, its season or its show; one search of the episode, or of the season when more than one of it is due, at most 20 a step, those due longest first |
+| Searches | `hunt::plan` turns a queued search into one ask: a show into a search of each season that wants something, a season that wants one episode into a search of the episode, one that wants more into a search of the season. An ask reads the merged answer a page at a time while an episode it is for has no pick of `choose` and the indexers have more, up to 5 pages, then grabs what `choose` picks of all of them; a season cut at 5 pages queues a search of each episode it still wants. At most 20 asks (pages) a step; a search the asks ran out on, and one no indexer answered, stay in the queue. A finished search keeps `finished`, `grabbed` and `note` for a week. Each search marks the episodes it asked for in `episode.searched` |
 | Feed | Every `rss_every`, one `tvsearch` of category 5000 for each enabled indexer, while some show wants an episode. The feed is not part of the 20 |
 | Grab | `choose` picks, and `release::grab_first` grabs over the copies of the post with the show's `SeriesPick`: the store adds the job and writes its `series_grab` in one commit (`Store::add_series_job`), so a grab that cannot be written adds no job. A release no copy of could be had is left out and the rest chosen again, in the same step. A release grabbed for any show in 14 days is taken |
-| Import | `import.rs`: the videos of the finished folder, the sample rule, the match of each to the grab's episodes, the name, the move (a rename that never replaces, or a copy through `.fusenet-import.part` with an fsync), what a step that ran again finds, and the folder's removal. It never makes the library folder itself |
+| Import | `import.rs`: the videos of the finished folder and whether the listing saw all of it, the sample rule, the match of each to the grab's episodes, the name, the move (a rename that never replaces, or a copy through `.fusenet-import.part` with an fsync, not begun without room for it), what a step that ran again finds, and the folder's removal (`Imported::folder_goes`). It never makes the library folder itself |
 
 Decisions the plan left open:
 
 - **A search asks by one id**: TheTVDB's, else TVmaze's, and by `q` only for a show with neither. An indexer that takes none of them is asked nothing by a search (`route`), and is read by the feed.
 - **The feed is read only while a show wants something**, and the time of the last read is kept in memory, so a start reads it at once.
 - **A refresh that adds episodes queues a search of the show.** The search of a show is cut into seasons in the queue, so every part of it waits for its turn.
+- **A season is one request.** A running season that wants many episodes is not asked for episode by episode; only one whose 5 pages ran out is, after them. A season that wants one episode is a search of it, whose answer is smaller.
+- **A search that ran out of asks starts again.** It grabs nothing from the pages it read and waits for the next step, which reads them again from the response cache, so a choice is never made from part of an answer.
 - **A release that could not be had blocks nothing.** The watcher leaves it out for the step and chooses again; the next step may take it.
 - **A file already at an episode's name is its file.** The import never replaces a file of another size, nor one that takes the name during a copy, so it takes the file that is there as the episode's, of the quality its name says, and leaves the download where it is.
-- **A library that is gone waits.** A library on a disk that is not mounted is not made again below the mount point: the import fails, the grab stays live, and the next step after the disk is back imports it.
-- **The job's folder goes** only when every video in it was imported and at least one was, and only if it is a direct child of the job's output folder and outside the library.
-- **A failed import is a `series` warning, written once.** The grab stays live, and the next step tries again.
+- **A library that is gone waits.** A library on a disk that is not mounted is not made again below the mount point: the import fails, the grab stays live, and the next try after the disk is back imports it.
+- **The job's folder goes** when the listing looked at all of it and every video it lists was placed (now, or by a run a crash cut short) with an episode filed, or when nothing was placed and an episode got no video, and only if it is a direct child of the job's output folder and outside the library.
+- **A failed import is a `series` warning, written once**, and waits before the next try: a minute, then 5, 15 and 60 minutes, then 6 hours each time.
+- **An episode blocked five times in a week is held.** The feed, the schedule, the searches a settlement queues and the searches of its season and show leave it out; a search of the episode, which only the user asks for, grabs it. The hold ends when the first of the five blocks is a week old.
+- **A retried job keeps its grab.** A retry is a new job, or the same job when its script runs again (`run_script_again`); its transaction moves the grab to it when the id changed, makes the grab live again, and deletes the block and the waiting searches the failure's settling wrote.
 
 ### The Series pages
 

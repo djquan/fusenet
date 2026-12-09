@@ -58,6 +58,9 @@ pub struct Spec {
     pub library_beside_complete: bool,
     /// More lines of `[series]`.
     pub series: &'static str,
+    /// The body of a script that the `series` category runs on each finished job, from a
+    /// `scripts_dir` of its own.
+    pub script: Option<&'static str>,
 }
 
 impl Spec {
@@ -68,6 +71,32 @@ impl Spec {
             indexer: true,
             library_beside_complete: false,
             series: "",
+            script: None,
+        }
+    }
+}
+
+/// A search as the store keeps it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchRow {
+    /// `show`, `season 1`, or `episode <row of the episode>`.
+    pub scope: String,
+    /// When it finished; `None` while it waits.
+    pub finished: Option<i64>,
+    /// The releases it grabbed.
+    pub grabbed: Option<i64>,
+    /// Why it grabbed nothing.
+    pub note: Option<String>,
+}
+
+impl SearchRow {
+    /// A search that finished at `at`, with what it grabbed and its note.
+    pub fn done(scope: &str, at: i64, grabbed: i64, note: Option<&str>) -> Self {
+        Self {
+            scope: scope.to_owned(),
+            finished: Some(at),
+            grabbed: Some(grabbed),
+            note: note.map(str::to_owned),
         }
     }
 }
@@ -114,9 +143,18 @@ impl World {
         let indexer = IndexerServer::start(IndexerConfig::new(INDEXER_KEY, Vec::new()))
             .await
             .unwrap();
+        let scripts = dir.path().join("scripts");
+        let scripts_dir = match spec.script {
+            Some(body) => {
+                std::fs::create_dir_all(&scripts).unwrap();
+                common::write_executable(&scripts.join("post.sh"), body, 0o755);
+                format!("scripts_dir = \"{}\"\n", scripts.display())
+            }
+            None => String::new(),
+        };
         let mut text = format!(
             "work_dir = \"{work}\"\n\n[web]\nlisten = \"127.0.0.1:7272\"\n\n\
-             [downloads]\ncomplete_dir = \"{complete}\"\n\n\
+             [downloads]\ncomplete_dir = \"{complete}\"\n{scripts_dir}\n\
              [series]\nmetadata_url = \"{tvmaze}\"\nlibrary = \"{library}\"\n{extra}\n\
              [[server]]\nname = \"news\"\nhost = \"127.0.0.1\"\nport = {port}\ntls = false\n\
              username = \"{USER}\"\npassword = \"{PASSWORD}\"\nconnections = 4\n",
@@ -127,6 +165,11 @@ impl World {
             extra = spec.series,
             port = news.addr().port(),
         );
+        if spec.script.is_some() {
+            text.push_str(
+                "\n[[category]]\nname = \"series\"\nscript = \"post.sh\"\nnewznab = [5000]\n",
+            );
+        }
         if spec.indexer {
             text.push_str(&format!(
                 "\n[[indexer]]\nid = 3\nname = \"Fake\"\nurl = \"{}\"\napi_key = \"{INDEXER_KEY}\"\n\
@@ -427,17 +470,75 @@ impl World {
         files_below(&self.library)
     }
 
+    /// A read of the database file, as another process would make it.
+    pub fn sql<T>(&self, read: impl FnOnce(&rusqlite::Connection) -> T) -> T {
+        read(&rusqlite::Connection::open(self.dir.path().join("fusenet.db")).unwrap())
+    }
+
     /// The blocks of a show: release title and reason.
     pub fn blocks(&self, series: SeriesId) -> Vec<(String, String)> {
-        let conn = rusqlite::Connection::open(self.dir.path().join("fusenet.db")).unwrap();
-        let mut statement = conn
-            .prepare("SELECT title, reason FROM series_block WHERE series = ?1 ORDER BY title")
-            .unwrap();
-        statement
-            .query_map([series.get()], |row| Ok((row.get(0)?, row.get(1)?)))
+        self.sql(|conn| {
+            conn.prepare("SELECT title, reason FROM series_block WHERE series = ?1 ORDER BY title")
+                .unwrap()
+                .query_map([series.get()], |row| Ok((row.get(0)?, row.get(1)?)))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        })
+    }
+
+    /// Every search of a show the store keeps, waiting or finished, in the order they were asked.
+    pub fn searches(&self, series: SeriesId) -> Vec<SearchRow> {
+        self.sql(|conn| {
+            conn.prepare(
+                "SELECT season, episode, finished, grabbed, note FROM series_search \
+                 WHERE series = ?1 ORDER BY id",
+            )
+            .unwrap()
+            .query_map([series.get()], |row| {
+                let season: Option<u16> = row.get(0)?;
+                let episode: Option<i64> = row.get(1)?;
+                Ok(SearchRow {
+                    scope: match (season, episode) {
+                        (_, Some(episode)) => format!("episode {episode}"),
+                        (Some(season), None) => format!("season {season}"),
+                        (None, None) => "show".to_owned(),
+                    },
+                    finished: row.get(2)?,
+                    grabbed: row.get(3)?,
+                    note: row.get(4)?,
+                })
+            })
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap()
+        })
+    }
+
+    /// How the grab of the job ended, as the store keeps it: its outcome, the imports that
+    /// failed, and the time before which no import is made again.
+    pub fn grab_end(&self, job: &NzoId) -> (Option<String>, i64, Option<i64>) {
+        self.sql(|conn| {
+            conn.query_row(
+                "SELECT outcome, tries, next_try FROM series_grab WHERE nzo_id = ?1",
+                [job.as_str()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?)),
+            )
+            .unwrap()
+        })
+    }
+
+    /// When a search last asked for the episode.
+    pub async fn searched(&self, series: SeriesId, season: u16, number: u16) -> Option<i64> {
+        let id = self.episode(series, season, number).await.id;
+        self.sql(|conn| {
+            conn.query_row(
+                "SELECT searched FROM episode WHERE id = ?1",
+                [id.get()],
+                |row| row.get(0),
+            )
+            .unwrap()
+        })
     }
 
     /// How many searches wait in the queue.
@@ -490,8 +591,8 @@ fn rules_of(live: &Arc<Live>) -> Rules {
             download_free: None,
             history_retention: snapshot.settings.downloads.history_retention,
             scripts: ScriptRules {
-                dir: None,
-                timeout: Duration::from_secs(60),
+                dir: snapshot.dirs.scripts.clone(),
+                timeout: snapshot.settings.downloads.script_timeout,
             },
         }
     })

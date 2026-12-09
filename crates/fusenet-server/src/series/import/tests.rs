@@ -273,7 +273,9 @@ fn the_videos_of_a_folder_are_its_regular_files_with_a_video_extension() {
     write(&elsewhere.join("Linked.S01E09.mkv"), b"not here");
     std::os::unix::fs::symlink(elsewhere.join("Linked.S01E09.mkv"), root.join("link.mkv")).unwrap();
     std::os::unix::fs::symlink(&elsewhere, root.join("folder-link")).unwrap();
-    let videos = list_videos(&root).unwrap();
+    let listing = list_videos(&root).unwrap();
+    assert!(listing.complete);
+    let videos = listing.videos;
     assert_eq!(
         names(&videos, &root),
         [
@@ -295,9 +297,13 @@ fn the_videos_of_a_folder_are_its_regular_files_with_a_video_extension() {
 #[test]
 fn a_folder_that_is_gone_or_empty_has_no_videos() {
     let tmp = TempDir::new("import-list-none");
-    assert!(list_videos(&tmp.path().join("gone")).unwrap().is_empty());
+    let none = Listing {
+        videos: Vec::new(),
+        complete: true,
+    };
+    assert_eq!(list_videos(&tmp.path().join("gone")).unwrap(), none);
     fs::create_dir(tmp.path().join("empty")).unwrap();
-    assert!(list_videos(&tmp.path().join("empty")).unwrap().is_empty());
+    assert_eq!(list_videos(&tmp.path().join("empty")).unwrap(), none);
 }
 
 #[test]
@@ -309,10 +315,32 @@ fn a_video_is_looked_for_only_so_deep() {
         write(&deep.join(format!("level-{level}.mkv")), b"x");
         deep = deep.join(format!("d{level}"));
     }
+    let listing = list_videos(&root).unwrap();
+    assert!(
+        listing.complete,
+        "a folder as deep as it looks is all looked at"
+    );
     write(&deep.join("too-deep.mkv"), b"x");
-    let found = names(&list_videos(&root).unwrap(), &root);
+    let listing = list_videos(&root).unwrap();
+    let found = names(&listing.videos, &root);
     assert_eq!(found.len(), MAX_DEPTH + 1, "{found:?}");
     assert!(found.iter().all(|name| !name.contains("too-deep")));
+    assert!(!listing.complete, "and one deeper is not");
+}
+
+#[test]
+fn a_folder_of_more_entries_than_are_looked_at_is_not_all_looked_at() {
+    let tmp = TempDir::new("import-entries");
+    let root = tmp.path().join("job");
+    for n in 0..MAX_ENTRIES {
+        write(&root.join(format!("{n}.nfo")), b"");
+    }
+    assert!(
+        list_videos(&root).unwrap().complete,
+        "as many as it looks at"
+    );
+    write(&root.join("one-more.nfo"), b"");
+    assert!(!list_videos(&root).unwrap().complete);
 }
 
 #[test]
@@ -388,6 +416,25 @@ fn a_copy_across_filesystems_never_leaves_half_a_file_at_the_target() {
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
         .collect();
     assert_eq!(left, ["b.mkv"], "no part file is left");
+}
+
+#[test]
+fn a_copy_larger_than_the_room_on_the_target_is_not_begun() {
+    let tmp = TempDir::new("import-copy-room");
+    let (from, to) = (tmp.path().join("job/a.mkv"), tmp.path().join("lib/b.mkv"));
+    fs::create_dir_all(from.parent().unwrap()).unwrap();
+    fs::create_dir_all(to.parent().unwrap()).unwrap();
+    // A file with no data in it that says it is larger than any disk: nothing is read to make it.
+    let huge = File::create(&from).unwrap();
+    huge.set_len(1 << 60).unwrap();
+    let error = copy_over(&from, &to).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+    let left: Vec<String> = fs::read_dir(to.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(left.is_empty(), "nothing is written: {left:?}");
+    assert!(from.is_file(), "the original stays");
 }
 
 #[test]
@@ -530,6 +577,124 @@ fn a_video_nobody_wanted_is_left_and_says_so() {
 }
 
 #[test]
+fn a_folder_with_more_than_the_listing_looks_at_is_never_all_imported() {
+    let tmp = TempDir::new("import-past-the-caps");
+    let deep = plan(&tmp, parts()[..1].to_vec());
+    write(&deep.storage.join("Show.S01E01.mkv"), b"one");
+    let mut below = deep.storage.clone();
+    for level in 0..=MAX_DEPTH {
+        below = below.join(format!("d{level}"));
+    }
+    write(&below.join("Show.S01E01.Extras.mkv"), b"never seen");
+    let imported = import(&deep).unwrap();
+    assert_eq!(imported.files.len(), 1, "the video it saw is imported");
+    assert!(
+        imported.leftover,
+        "a video below the depth it looks to is not known to be imported"
+    );
+
+    let tmp = TempDir::new("import-past-the-entries");
+    let wide = plan(&tmp, parts()[..1].to_vec());
+    write(&wide.storage.join("Show.S01E01.mkv"), b"one");
+    for n in 0..MAX_ENTRIES {
+        write(&wide.storage.join(format!("{n}.nfo")), b"");
+    }
+    assert!(
+        import(&wide).unwrap().leftover,
+        "the entries past those it looks at may hold a video"
+    );
+}
+
+#[test]
+fn a_folder_goes_when_all_it_lists_is_in_the_library_or_it_gave_nothing() {
+    let file = || {
+        (
+            EpisodeId::new(1),
+            EpisodeFile {
+                path: PathBuf::from("a.mkv"),
+                size: 1,
+                quality: WEB_1080,
+            },
+        )
+    };
+    let imported = |files: usize, missing: usize, leftover, placed, complete| Imported {
+        files: (0..files).map(|_| file()).collect(),
+        missing: (0..missing)
+            .map(|n| (1, u16::try_from(n).unwrap()))
+            .collect(),
+        leftover,
+        placed,
+        complete,
+    };
+    for (what, case, goes) in [
+        ("every video placed", imported(2, 0, false, 2, true), true),
+        (
+            "placed before a crash",
+            imported(1, 0, false, 0, true),
+            true,
+        ),
+        (
+            "some placed, one episode with none",
+            imported(1, 1, false, 1, true),
+            true,
+        ),
+        (
+            "nothing in it the library takes",
+            imported(0, 1, false, 0, true),
+            true,
+        ),
+        (
+            "only a video of no episode in it",
+            imported(0, 1, true, 0, true),
+            true,
+        ),
+        (
+            "a video left beside those placed",
+            imported(1, 0, true, 1, true),
+            false,
+        ),
+        (
+            "a video left, one episode with none",
+            imported(1, 1, true, 1, true),
+            false,
+        ),
+        (
+            "a part not looked at",
+            imported(1, 0, true, 1, false),
+            false,
+        ),
+        (
+            "nothing placed, a part not looked at",
+            imported(0, 1, true, 0, false),
+            false,
+        ),
+        (
+            "a grab of no episode",
+            imported(0, 0, false, 0, true),
+            false,
+        ),
+    ] {
+        assert_eq!(case.folder_goes(), goes, "{what}");
+    }
+}
+
+#[test]
+fn an_import_counts_the_videos_it_placed() {
+    let tmp = TempDir::new("import-placed");
+    let plan = plan(&tmp, parts());
+    write(&plan.storage.join("Show.S01E01.mkv"), b"one");
+    write(&plan.storage.join("Show.S01E02E03.mkv"), b"twothree");
+    let first = import(&plan).unwrap();
+    assert_eq!((first.placed, first.complete), (2, true));
+    let again = import(&plan).unwrap();
+    assert_eq!(
+        (again.files.len(), again.placed),
+        (3, 0),
+        "a run after the move finds the files and places none"
+    );
+}
+
+#[test]
 fn an_import_that_runs_again_after_the_move_finds_the_files_it_put_there() {
     let tmp = TempDir::new("import-rerun");
     let plan = plan(&tmp, parts());
@@ -540,10 +705,12 @@ fn an_import_that_runs_again_after_the_move_finds_the_files_it_put_there() {
     // The step stopped before it settled the grab. The videos are in the library now.
     let again = import(&plan).unwrap();
     assert_eq!(
-        again, first,
+        (&again.files, &again.missing),
+        (&first.files, &first.missing),
         "the same files, the same sizes, nothing missing"
     );
     assert!(!again.leftover);
+    assert!(again.folder_goes());
     assert_eq!(
         fs::read_dir(plan.library.join("Show (2005)/Season 01"))
             .unwrap()

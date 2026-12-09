@@ -51,6 +51,16 @@ pub(super) struct Part {
     pub title: String,
 }
 
+/// What the listing of a job's folder found.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Listing {
+    /// The videos, by path.
+    pub videos: Vec<Video>,
+    /// Whether every entry of the folder was looked at: none was below [`MAX_DEPTH`] folders,
+    /// and there were no more than [`MAX_ENTRIES`].
+    pub complete: bool,
+}
+
 /// A video file of the job's folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Video {
@@ -82,9 +92,27 @@ pub(super) struct Imported {
     pub files: Vec<(EpisodeId, EpisodeFile)>,
     /// The episodes of the job that have no file.
     pub missing: Vec<(u16, u16)>,
-    /// Whether a video of the job's folder was not imported: an episode nobody wanted, a video
-    /// no episode could be told from, or one a file in the library is in the way of.
+    /// Whether the job's folder may hold a video that was not imported: an episode nobody
+    /// wanted, a video no episode could be told from, one a file in the library is in the way
+    /// of, or a part of the folder the listing did not look at.
     pub leftover: bool,
+    /// How many videos this import placed in the library.
+    pub placed: usize,
+    /// Whether the listing looked at every entry of the job's folder.
+    pub complete: bool,
+}
+
+impl Imported {
+    /// Whether the job's folder goes once the grab is settled. It goes when the listing looked at
+    /// all of it and either every video it lists is in the library (placed now, or by the run
+    /// that a crash cut short before its grab was settled) and an episode has a file, or nothing
+    /// was placed and an episode got no video, which blocks a release whose folder holds nothing
+    /// the library takes: a release with nothing in it is not kept to fill the disk.
+    pub(super) fn folder_goes(&self) -> bool {
+        let all_in = !self.leftover && !self.files.is_empty();
+        let worthless = self.complete && self.placed == 0 && !self.missing.is_empty();
+        all_in || worthless
+    }
 }
 
 /// Why an import could not be made, so that the next step makes it again.
@@ -125,7 +153,7 @@ pub(super) fn import(plan: &Plan) -> Result<Imported, ImportError> {
         }
         _ => return Err(ImportError::Library(plan.library.clone())),
     }
-    let videos = list_videos(&plan.storage)
+    let Listing { videos, complete } = list_videos(&plan.storage)
         .map_err(io_error("cannot read the finished folder", &plan.storage))?;
     let mut imported = Imported::default();
     let mut placed: HashSet<&Path> = HashSet::new();
@@ -166,7 +194,9 @@ pub(super) fn import(plan: &Plan) -> Result<Imported, ImportError> {
             .files
             .extend(parts.iter().map(|part| (part.id, file.clone())));
     }
-    imported.leftover = videos.iter().any(|video| !placed.contains(&*video.path));
+    imported.leftover = !complete || videos.iter().any(|video| !placed.contains(&*video.path));
+    imported.placed = placed.len();
+    imported.complete = complete;
     for part in &plan.parts {
         if imported.files.iter().any(|(id, _)| *id == part.id) {
             continue;
@@ -193,17 +223,18 @@ pub(super) fn import(plan: &Plan) -> Result<Imported, ImportError> {
 }
 
 /// The videos below `root`: regular files with a video extension, up to [`MAX_DEPTH`] folders
-/// down and [`MAX_ENTRIES`] entries looked at, by path. A link is not followed and is no video.
-/// A sample is left out. A folder that is not there has none.
-pub(super) fn list_videos(root: &Path) -> io::Result<Vec<Video>> {
+/// down and [`MAX_ENTRIES`] entries looked at, by path, and whether that was every entry. A link
+/// is not followed and is no video. A sample is left out. A folder that is not there has none.
+pub(super) fn list_videos(root: &Path) -> io::Result<Listing> {
     let mut videos = Vec::new();
+    let mut complete = true;
     let mut looked = 0;
     let mut stack = vec![(root.to_owned(), 0)];
     while let Some((dir, depth)) = stack.pop() {
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound && dir == root => {
-                return Ok(videos);
+                return Ok(Listing { videos, complete });
             }
             Err(error) => return Err(error),
         };
@@ -212,13 +243,18 @@ pub(super) fn list_videos(root: &Path) -> io::Result<Vec<Video>> {
             looked += 1;
             if looked > MAX_ENTRIES {
                 tracing::warn!(folder = %root.display(), "a finished folder has more entries than are looked at");
-                return Ok(sorted(videos));
+                return Ok(Listing {
+                    videos: sorted(videos),
+                    complete: false,
+                });
             }
             let kind = entry.file_type()?;
             let path = entry.path();
             if kind.is_dir() {
                 if depth < MAX_DEPTH {
                     stack.push((path, depth + 1));
+                } else {
+                    complete = false;
                 }
             } else if kind.is_file()
                 && let Some(extension) = video_extension(&path)
@@ -235,7 +271,10 @@ pub(super) fn list_videos(root: &Path) -> io::Result<Vec<Video>> {
             }
         }
     }
-    Ok(sorted(videos))
+    Ok(Listing {
+        videos: sorted(videos),
+        complete,
+    })
 }
 
 fn sorted(mut videos: Vec<Video>) -> Vec<Video> {
@@ -410,11 +449,21 @@ fn place(from: &Path, to: &Path, size: u64) -> io::Result<()> {
     }
 }
 
+/// The copy of [`place`] across filesystems. It is not begun when the target's filesystem has
+/// less room than the file needs: `ErrorKind::StorageFull`, and nothing is written.
 fn copy_over(from: &Path, to: &Path) -> io::Result<()> {
     let part = to.with_file_name(PART_NAME);
     match fs::remove_file(&part) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
+    }
+    let size = fs::metadata(from)?.len();
+    let room = fs4::available_space(to.parent().unwrap_or(to))?;
+    if room < size {
+        return Err(io::Error::new(
+            io::ErrorKind::StorageFull,
+            format!("{size} bytes do not fit in the {room} bytes free there"),
+        ));
     }
     let placed = fs::copy(from, &part)
         .and_then(|_| File::open(&part)?.sync_all())
@@ -496,9 +545,9 @@ fn named_quality(stem: &str) -> Option<Quality> {
     quality.parse().ok()
 }
 
-/// Removes the finished folder of a job whose videos were all imported. It does so only for a
-/// folder that sits directly in the job's output folder and is not the library or inside it,
-/// whatever the row of the job says.
+/// Removes the finished folder of a job, which [`Imported::folder_goes`] says may go. It does so
+/// only for a folder that sits directly in the job's output folder and is not the library or
+/// inside it, whatever the row of the job says.
 pub(super) fn remove_finished(storage: &Path, output_dir: &Path, library: &Path) -> io::Result<()> {
     if storage.parent() != Some(output_dir) || storage.starts_with(library) {
         return Ok(());
