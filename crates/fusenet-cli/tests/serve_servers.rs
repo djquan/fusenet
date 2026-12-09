@@ -495,6 +495,49 @@ async fn a_backup_that_refuses_the_login_while_a_session_still_delivers_is_refus
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn two_accounts_at_one_address_are_told_apart_by_their_login_when_the_first_is_refused() {
+    // Two accounts at one provider: the same host and port, another user. The first refuses the
+    // login and is left out of the job, so the job's one server is the second, and what it sends
+    // is counted under its name.
+    let stack = Stack::start(
+        "servers-two-accounts",
+        Make {
+            files: vec![("a.bin", 40_000)],
+            part_size: 20_000,
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    let text = std::fs::read_to_string(&stack.serve.config).unwrap();
+    let ours = support::stack::server_table(stack.news.addr().port());
+    let theirs = ours.replace("\"news\"", "\"other\"").replace(
+        &format!("username = \"{USER}\""),
+        "username = \"someone-else\"",
+    );
+    assert!(text.contains(&ours), "{text}");
+    std::fs::write(
+        &stack.serve.config,
+        text.replace(&ours, &format!("{theirs}\n{ours}")),
+    )
+    .unwrap();
+    let reloaded = stack.serve.reload().await;
+    assert_eq!(reloaded.status, 200, "{}", reloaded.text());
+    stack.refused("other").await;
+
+    let id = stack.add("Two.Accounts").await;
+    stack.completed(&id).await;
+    let stats = stack.call("mode=server_stats").await;
+    let total = stats.get("total").num();
+    assert!(total > 0.0, "{stats:?}");
+    assert_eq!(
+        stats.get("servers").get("news").get("total").num(),
+        total,
+        "what news sent is counted under news: {stats:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_server_saved_while_a_job_downloads_takes_the_job_over_with_no_restart() {
     // The first server holds every article of the job: the job downloads from it and gets
     // nothing until the settings name the second.
