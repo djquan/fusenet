@@ -3,7 +3,7 @@
 //! `job::apply` with a method of `domain::lifecycle`.
 
 use fusenet_config::HistoryRetention;
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 
 use super::{StoreError, history, job, narrate};
 use crate::domain::{HoldKind, JobRow, NzoId, Priority, Timestamp};
@@ -45,7 +45,8 @@ pub struct Removed {
 
 /// Makes a new job of the failed `old` and removes `old`, in one transaction: no row is both
 /// there and gone. The new row is last in the queue, and a `password` goes first in its list. A
-/// taken `new` is [`StoreError::DuplicateNzoId`], and the old row is still there then.
+/// grab of a show that names `old` goes with it (see [`follow_retry`]). A taken `new` is
+/// [`StoreError::DuplicateNzoId`], and the old row is still there then.
 pub(super) fn retry(
     conn: &Connection,
     old: &NzoId,
@@ -63,8 +64,38 @@ pub(super) fn retry(
     }
     job::delete(conn, old)?;
     job::insert(conn, &fresh)?;
+    follow_retry(conn, old, &fresh.nzo_id)?;
     narrate::retried(&row, &fresh.nzo_id);
     history::touch(conn)
+}
+
+/// The grab of a show that names the job `old` now names `new`, the job that retries it, and is
+/// live again: the watcher settled it when `old` failed, so the block of its release title and the
+/// searches that wait for its episodes, which that settling wrote, go. Nothing is done when no
+/// grab names `old`.
+fn follow_retry(conn: &Connection, old: &NzoId, new: &NzoId) -> Result<(), StoreError> {
+    let (old, new) = (old.as_str(), new.as_str());
+    conn.prepare(
+        "INSERT INTO series_grab (nzo_id, series, indexer, guid, title, quality, grabbed) \
+         SELECT ?2, series, indexer, guid, title, quality, grabbed FROM series_grab \
+         WHERE nzo_id = ?1",
+    )?
+    .execute(params![old, new])?;
+    conn.prepare("UPDATE series_grab_episode SET nzo_id = ?2 WHERE nzo_id = ?1")?
+        .execute(params![old, new])?;
+    conn.prepare("DELETE FROM series_grab WHERE nzo_id = ?1")?
+        .execute([old])?;
+    conn.prepare(
+        "DELETE FROM series_block WHERE (series, title) IN \
+         (SELECT series, title FROM series_grab WHERE nzo_id = ?1)",
+    )?
+    .execute([new])?;
+    conn.prepare(
+        "DELETE FROM series_search WHERE finished IS NULL AND episode IN \
+         (SELECT episode FROM series_grab_episode WHERE nzo_id = ?1)",
+    )?
+    .execute([new])?;
+    Ok(())
 }
 
 /// Takes every job held for `cause` back to waiting, in the position it had, and says which.
