@@ -1,9 +1,10 @@
 //! Bringing a stored show in step with what TVmaze says of it now.
 //!
 //! An episode is found again by TVmaze's id. One that TVmaze gave a new id keeps its row when
-//! its season and number are the same as a stored episode's that TVmaze no longer lists. What
+//! its season and number are the same as a stored episode's that TVmaze no longer lists (a
+//! special with no number is found by its id only). What
 //! is left of the stored ones is deleted unless it has a file, and what is left of TVmaze's is
-//! inserted, taking the show's `monitored`. `UNIQUE (series, season, number)` is checked as each
+//! inserted, monitored when the show takes new episodes (`monitor_new`). `UNIQUE (series, season, number)` is checked as each
 //! row is written, so an episode that TVmaze renumbers is first moved out of the way (to season
 //! -1, number -id), which no episode can be, and then written with its new place.
 
@@ -31,7 +32,7 @@ struct Stored {
     id: i64,
     tvmaze: u32,
     season: u16,
-    number: u16,
+    number: Option<u16>,
     title: String,
     aired: Option<i64>,
     has_file: bool,
@@ -48,7 +49,7 @@ pub(super) fn refresh(
     };
     conn.prepare(
         "UPDATE series SET tvdb = ?2, imdb = ?3, title = ?4, year = ?5, status = ?6, \
-         network = ?7, refreshed = ?8 WHERE id = ?1",
+         network = ?7, country = ?8, refreshed = ?9 WHERE id = ?1",
     )?
     .execute(params![
         id.get(),
@@ -58,6 +59,7 @@ pub(super) fn refresh(
         show.premiered.map(|date| date.year()),
         show.status.as_deref().unwrap_or("Unknown"),
         show.network,
+        show.country,
         now.secs(),
     ])?;
 
@@ -103,7 +105,7 @@ pub(super) fn refresh(
             new.number,
             new.name,
             new.aired,
-            series.monitored,
+            series.monitor_new,
         ])?;
         counts.added += 1;
     }
@@ -174,17 +176,18 @@ impl Plan {
         for at in loose_stored {
             let place = (stored[at].season, stored[at].number);
             match loose_listed.iter().position(|&listed_at| {
-                (listed[listed_at].season, listed[listed_at].number) == place
+                place.1.is_some() && (listed[listed_at].season, listed[listed_at].number) == place
             }) {
                 Some(found) => update.push((at, loose_listed.remove(found))),
                 None => left_stored.push(at),
             }
         }
 
-        let claimed: HashSet<(u16, u16)> = update
+        let claimed: HashSet<(u16, Option<u16>)> = update
             .iter()
             .map(|&(_, listed_at)| listed_at)
             .chain(loose_listed.iter().copied())
+            .filter(|&listed_at| listed[listed_at].number.is_some())
             .map(|listed_at| (listed[listed_at].season, listed[listed_at].number))
             .collect();
         let delete = left_stored
@@ -199,5 +202,54 @@ impl Plan {
             insert: loose_listed,
             delete,
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn stored(id: i64, tvmaze: u32, season: u16, number: Option<u16>) -> Stored {
+        Stored {
+            id,
+            tvmaze,
+            season,
+            number,
+            title: String::new(),
+            aired: None,
+            has_file: false,
+        }
+    }
+
+    fn listed(id: u32, season: u16, number: Option<u16>) -> Episode {
+        Episode {
+            id,
+            season,
+            number,
+            name: String::new(),
+            aired: None,
+        }
+    }
+
+    #[test]
+    fn a_special_with_no_number_is_found_by_its_id_and_never_by_its_place() {
+        let stored = [
+            stored(1, 10, 1, None),
+            stored(2, 11, 1, Some(1)),
+            stored(3, 12, 1, None),
+        ];
+        let listed = [
+            listed(20, 1, None),
+            listed(21, 1, Some(1)),
+            listed(12, 1, None),
+        ];
+        let plan = Plan::make(&stored, &listed);
+        assert_eq!(
+            plan.update,
+            [(2, 2), (1, 1)],
+            "the special found by its id, and the episode TVmaze gave a new id in its place"
+        );
+        assert_eq!(plan.insert, [0], "a special with a new id is a new special");
+        assert_eq!(plan.delete, [0]);
     }
 }

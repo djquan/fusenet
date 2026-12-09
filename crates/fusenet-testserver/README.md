@@ -120,7 +120,7 @@ async fn main() -> std::io::Result<()> {
 | --- | --- |
 | `TvmazeServer::start(TvmazeConfig)` | Binds a free port and serves until `shutdown()`. `addr()` and `url()` say where |
 | `TvmazeConfig::new(shows)` | The shows TVmaze knows, and the first `faults` |
-| `FakeShow::new(id, name, premiered)` | A running show. `premiered` is `Some("2013-09-24")` or `None`. Chain `tvdb(id)`, `status(..)`, `ended(date)`, `network(..)`, `web_channel(..)` and `updated(seconds)` |
+| `FakeShow::new(id, name, premiered)` | A running show. `premiered` is `Some("2013-09-24")` or `None`. Chain `tvdb(id)`, `status(..)`, `ended(date)`, `network(..)`, `web_channel(..)`, `country(Some("GB"))` (the channels' country, `US` unless set, `None` for none) and `updated(seconds)` |
 | `.episode(season, number, title, airstamp)`, `.special(season, title, airstamp)` | An episode, or a special with no number and the type `significant_special`. `airstamp` is seconds since 1970 or `None`: the episode's `airdate`, `airtime` and `airstamp` are written from it in UTC, and are `""`, `""` and `null` without one |
 | `set_shows`, `set_faults`, `requests()` | Replace the shows or the faults while it runs. `requests()` is every path and query seen, in order, whatever it was answered with |
 

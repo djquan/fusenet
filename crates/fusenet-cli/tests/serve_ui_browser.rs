@@ -3219,7 +3219,7 @@ async fn the_library_is_set_a_show_is_added_and_its_episodes_are_listed_and_foll
         browser
             .eval("Array.from(document.querySelectorAll('.season h2')).map((e) => e.textContent).join(',')")
             .await,
-        "Season 1,Season 2"
+        "Season 2,Season 1"
     );
     let state = |id: i64| format!("document.querySelector('#episode-{id} .state')?.textContent");
 
@@ -3267,6 +3267,13 @@ async fn the_library_is_set_a_show_is_added_and_its_episodes_are_listed_and_foll
     );
     assert_eq!(
         browser
+            .eval("document.querySelector('#show-facts div:nth-last-child(2) dd').textContent")
+            .await,
+        "2/2",
+        "the show's count follows its episode"
+    );
+    assert_eq!(
+        browser
             .eval("document.getElementById('monitor-show').getAttribute('aria-pressed')")
             .await,
         "true"
@@ -3294,7 +3301,7 @@ async fn the_library_is_set_a_show_is_added_and_its_episodes_are_listed_and_foll
         .await;
     browser
         .wait_for(
-            "document.getElementById('notice-text')?.textContent === 'Searching for S02E01 The Dundies.'",
+            &format!("document.querySelector('#episode-{dundies} .col-search button')?.textContent === 'Searching…'"),
             15,
         )
         .await;
@@ -3324,4 +3331,372 @@ async fn the_library_is_set_a_show_is_added_and_its_episodes_are_listed_and_foll
         )
         .await;
     browser.assert_clean("after Remove").await;
+}
+
+/// The pressed state of each episode's toggle on the page, in the page's order: the newest
+/// season first.
+const EPISODE_TOGGLES: &str = "Array.from(document.querySelectorAll('tr.episode')).map((tr) => tr.querySelector('.toggle')?.getAttribute('aria-pressed') ?? '-').join(',')";
+
+/// The word of each episode's state on the page, in the page's order.
+const EPISODE_STATES: &str = "Array.from(document.querySelectorAll('tr.episode .state')).map((e) => e.textContent).join(',')";
+
+#[tokio::test]
+async fn the_shows_toggle_keeps_the_episodes_it_was_added_to_watch_in_the_browser() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-toggle").await;
+    let id = world.add(526, "any", "future").await;
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    assert_eq!(
+        browser.eval(EPISODE_TOGGLES).await,
+        "false,true,false,false"
+    );
+
+    browser.click("#monitor-show").await;
+    browser
+        .wait_for(
+            "document.getElementById('monitor-show').getAttribute('aria-pressed') === 'false'",
+            15,
+        )
+        .await;
+    browser.click("#monitor-show").await;
+    browser
+        .wait_for(
+            "document.getElementById('monitor-show').getAttribute('aria-pressed') === 'true'",
+            15,
+        )
+        .await;
+    assert_eq!(
+        browser.eval(EPISODE_TOGGLES).await,
+        "false,true,false,false",
+        "the show's toggle left each episode's own"
+    );
+    assert_eq!(
+        browser.eval(EPISODE_STATES).await,
+        "Unmonitored,Unaired,Unmonitored,Unmonitored"
+    );
+    browser.goto(&format!("{url}/series/{id}")).await;
+    assert_eq!(
+        browser.eval(EPISODE_TOGGLES).await,
+        "false,true,false,false"
+    );
+    browser.assert_clean("the show's toggle").await;
+}
+
+#[tokio::test]
+async fn the_newest_season_is_first_and_a_season_with_nothing_to_do_opens_on_a_click_in_the_browser()
+ {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-seasons").await;
+    let id = world.add(526, "any", "all").await;
+    let pilot = world.episode(id, 1, 1);
+    world.give_file(pilot, "1080p WEB-DL");
+    world.give_file(world.episode(id, 1, 2), "720p");
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    assert_eq!(
+        browser
+            .eval("Array.from(document.querySelectorAll('.season h2')).map((h) => h.textContent + ':' + h.closest('details').open).join(',')")
+            .await,
+        "Season 2:true,Season 1:false"
+    );
+    let shown = format!("document.getElementById('episode-{pilot}').checkVisibility()");
+    assert_eq!(
+        browser.eval(&shown).await,
+        false,
+        "a folded season hides its rows"
+    );
+
+    browser.click("#season-1-head h2").await;
+    browser.wait_for(&shown, 15).await;
+    browser.click("#monitor-season-1").await;
+    browser
+        .wait_for(
+            "document.getElementById('monitor-season-1').getAttribute('aria-pressed') === 'false'",
+            15,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('season-1').open")
+            .await,
+        true,
+        "the season's toggle neither folds nor unfolds it"
+    );
+    assert_eq!(browser.eval(&shown).await, true);
+    browser.assert_clean("the seasons of a show").await;
+}
+
+/// How many elements of the page ask the server on a timer about its rows: a row that asks for
+/// itself, or the page's poller. (A busy Search asks about its search.)
+const POLLERS: &str = "document.querySelectorAll('tr[hx-trigger], [hx-trigger*=\"every\"][hx-get*=\"/grabbed\"]').length";
+
+#[tokio::test]
+async fn one_poller_follows_every_grabbed_row_of_a_show_in_the_browser() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-poll").await;
+    let id = world.add(526, "any", "all").await;
+    let (diversity, dundies) = (world.episode(id, 1, 2), world.episode(id, 2, 1));
+    let first = world.paused_job("First.Job").await;
+    let second = world.paused_job("Second.Job").await;
+    world.grab(id, diversity, &first);
+    world.grab(id, dundies, &second);
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    let state = |id: i64| format!("document.querySelector('#episode-{id} .state')?.textContent");
+    assert_eq!(browser.eval(&state(diversity)).await, "Grabbed");
+    assert_eq!(browser.eval(&state(dundies)).await, "Grabbed");
+    assert_eq!(
+        browser.eval(POLLERS).await,
+        1,
+        "one poller for two grabbed rows"
+    );
+
+    world.give_file(diversity, "720p");
+    world.settle(&first);
+    browser
+        .wait_for(&format!("{} === 'Have'", state(diversity)), 20)
+        .await;
+    assert_eq!(browser.eval(&state(dundies)).await, "Grabbed");
+    assert_eq!(browser.eval(POLLERS).await, 1);
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#season-1-head .season-count').textContent")
+            .await,
+        "1/2"
+    );
+
+    world.give_file(dundies, "1080p WEB-DL");
+    world.settle(&second);
+    browser
+        .wait_for(&format!("{} === 'Have'", state(dundies)), 20)
+        .await;
+    assert_eq!(
+        browser.eval(POLLERS).await,
+        0,
+        "nothing is grabbed, nothing asks"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#show-facts div:nth-last-child(2) dd').textContent")
+            .await,
+        "2/3"
+    );
+    browser.assert_clean("the poller of a show").await;
+}
+
+#[tokio::test]
+async fn a_row_says_how_its_last_grab_ended_and_links_to_its_job_in_the_browser() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::with_news("browser-series-outcome").await;
+    let id = world.add(526, "any", "all").await;
+    let diversity = world.episode(id, 1, 2);
+    let failed = world.finished_job("Failed.Job").await;
+    world.settled_grab(id, diversity, &failed, "no video for S01E02");
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    let cell = |part: &str| {
+        format!("document.querySelector('#episode-{diversity} .col-state {part}')?.textContent")
+    };
+    assert_eq!(browser.eval(&cell(".state")).await, "Wanted");
+    assert_eq!(
+        browser.eval(&cell(".state-note")).await,
+        "no video for S01E02"
+    );
+    assert_eq!(
+        browser
+            .eval(&format!(
+                "getComputedStyle(document.querySelector('#episode-{diversity} .state-note'), '::before').content"
+            ))
+            .await,
+        "\" · \"",
+        "the reason follows the word after a dot"
+    );
+    browser
+        .click(&format!("#episode-{diversity} .state-note"))
+        .await;
+    browser
+        .wait_for(
+            &format!(
+                "location.pathname === '/history' && document.getElementById('job-{failed}') !== null"
+            ),
+            15,
+        )
+        .await;
+    browser.assert_clean("the outcome of a grab").await;
+}
+
+#[tokio::test]
+async fn a_search_button_waits_for_its_search_and_a_notice_says_what_it_found_in_the_browser() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-search").await;
+    let id = world.add(526, "any", "none").await;
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    let button = "document.querySelector('#season-1-head [aria-label=\"Search Season 1\"]')";
+    browser
+        .click("#season-1-head [aria-label=\"Search Season 1\"]")
+        .await;
+    browser
+        .wait_for(&format!("{button}?.textContent === 'Searching…'"), 15)
+        .await;
+    world.finish_search(world.search_id(id, Some(1), None), 2, None);
+    browser
+        .wait_for(
+            "document.getElementById('notice-text')?.textContent === 'Season 1: 2 grabbed'",
+            15,
+        )
+        .await;
+    assert_eq!(
+        browser.eval(&format!("{button}.textContent")).await,
+        "Search"
+    );
+    browser
+        .wait_for("document.getElementById('notice').hidden", 15)
+        .await;
+    browser.assert_clean("a search's button").await;
+}
+
+#[tokio::test]
+async fn the_shows_sort_by_a_header_and_the_tabs_list_what_is_wanted_and_upcoming_in_the_browser() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-tabs").await;
+    world.add(335, "any", "all").await;
+    let office = world.add(526, "any", "all").await;
+    world.add(4000, "any", "all").await;
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series")).await;
+    let titles = "Array.from(document.querySelectorAll('#shows tbody .col-title a')).map((a) => a.textContent).join('|')";
+    assert_eq!(
+        browser.eval(titles).await,
+        "The Office (2005)|Severance (2022)|Sherlock (2010)"
+    );
+    browser.click("#shows thead .col-aired a").await;
+    browser
+        .wait_for("location.search === '?sort=next'", 15)
+        .await;
+    assert_eq!(
+        browser.eval(titles).await,
+        "Severance (2022)|The Office (2005)|Sherlock (2010)"
+    );
+
+    browser.click("nav.tabs a[href='/series/wanted']").await;
+    browser
+        .wait_for("location.pathname === '/series/wanted'", 15)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('[data-f=total]').textContent")
+            .await,
+        "5 wanted"
+    );
+    let pilot = world.episode(office, 1, 1);
+    let button = format!("#wanted button[hx-post='/series/{office}/episode/{pilot}/search']");
+    browser.click(&button).await;
+    browser
+        .wait_for(
+            &format!(
+                "document.querySelector('#wanted [hx-get^=\"/series/{office}/episode/{pilot}/search\"]')?.textContent === 'Searching…'"
+            ),
+            15,
+        )
+        .await;
+
+    browser.click("nav.tabs a[href='/series/upcoming']").await;
+    browser
+        .wait_for("location.pathname === '/series/upcoming'", 15)
+        .await;
+    assert_eq!(
+        browser
+            .eval("Array.from(document.querySelectorAll('#upcoming tbody .col-title')).map((td) => td.textContent).join('|')")
+            .await,
+        "Goodbye, Mrs. Selvig|Who Is Alive?"
+    );
+    browser.assert_clean("the tabs of Series").await;
+}
+
+/// What the rows of a show's page look like on a phone: for each, its buttons' sizes, and how far
+/// its state, toggle and Search are from one line.
+const PHONE_ROWS: &str = r"(() => {
+  const middle = (e) => { const r = e.getBoundingClientRect(); return r.top + r.height / 2; };
+  const rows = [];
+  for (const tr of document.querySelectorAll('tr.episode')) {
+    const state = tr.querySelector('.col-state .state');
+    const buttons = Array.from(tr.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
+    const off = Array.from(tr.querySelectorAll('button')).map((b) => Math.abs(middle(b) - middle(state)));
+    rows.push({
+      id: tr.id,
+      small: buttons.filter((r) => r.height < 44 || r.width < 44).length,
+      apart: off.length ? Math.max(...off) : 0,
+    });
+  }
+  return rows;
+})()";
+
+#[tokio::test]
+async fn on_a_phone_each_row_keeps_its_state_and_buttons_on_one_line_and_every_button_is_a_finger_wide()
+ {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-phone").await;
+    let id = world.add(526, "any", "all").await;
+    let (pilot, diversity, dundies) = (
+        world.episode(id, 1, 1),
+        world.episode(id, 1, 2),
+        world.episode(id, 2, 1),
+    );
+    world.give_file(pilot, "1080p WEB-DL");
+    let waiting = world.paused_job("Waiting.Job").await;
+    world.grab(id, diversity, &waiting);
+    world.settled_grab(id, dundies, "SABnzbd_nzo_deadbeef", "no video for S02E01");
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser
+        .call(json!({"cmd": "viewport", "width": 390, "height": 844, "scale": 2, "mobile": true}))
+        .await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    let rows = browser.eval(PHONE_ROWS).await;
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    for row in rows {
+        assert_eq!(row["small"], 0, "a button smaller than a finger: {row}");
+        assert!(
+            row["apart"].as_f64().unwrap() <= 2.0,
+            "a row's state and buttons are on one line: {row}"
+        );
+    }
+    assert_eq!(
+        browser
+            .eval("Array.from(document.querySelectorAll('.show-actions button, .season-head button')).filter((b) => b.getBoundingClientRect().height < 44).length")
+            .await,
+        0,
+        "the show's and the seasons' buttons too"
+    );
+    assert_eq!(
+        browser
+            .eval("document.documentElement.scrollWidth <= innerWidth")
+            .await,
+        true,
+        "nothing is wider than the phone"
+    );
+    browser.assert_clean("a show on a phone").await;
 }

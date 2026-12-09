@@ -9,7 +9,8 @@
 </form>
 <div id="add-results">
 {% if let Some(error) = error %}<div class="alert" role="alert" data-f="problem">{{ error }}</div>
-{% endif %}{% if let Some(hits) = hits %}<table id="hits" class="series-table hits">
+{% endif %}{% if let Some(count) = self.count() %}<p class="count" data-f="total">{{ count }}</p>
+{% endif %}{% if let Some(hits) = hits %}{% if !hits.is_empty() %}<table id="hits" class="series-table hits">
 <thead><tr><th scope="col" class="col-title">Title</th><th scope="col" class="col-year">Year</th><th scope="col" class="col-network">Network</th><th scope="col" class="col-status">Status</th><th scope="col" class="col-link"><a href="{{ credit }}" rel="noreferrer noopener" target="_blank">TVmaze</a></th><th scope="col" class="col-resolution">Resolution</th><th scope="col" class="col-monitor">Monitor</th><th scope="col" class="col-add"><span class="sr-only">Add</span></th></tr></thead>
 <tbody>
 {% for hit in hits %}<tr class="hit" id="hit-{{ hit.tvmaze }}">
@@ -18,11 +19,13 @@
 <td class="col-network" data-label="Network">{{ hit.network }}</td>
 <td class="col-status" data-label="Status">{{ hit.status }}</td>
 <td class="col-link" data-label="TVmaze"><a href="{{ hit.link }}" rel="noreferrer noopener" target="_blank">{{ hit.tvmaze }}</a></td>
-<td class="col-resolution" data-label="Resolution"><select name="resolution" form="add-{{ hit.tvmaze }}" aria-label="Resolution of {{ hit.title }}">{% for choice in resolutions %}<option value="{{ choice.value }}">{{ choice.label }}</option>{% endfor %}</select></td>
+{% if let Some(id) = hit.watched %}<td class="col-resolution"></td>
+<td class="col-monitor"></td>
+<td class="col-add"><a class="btn" href="{{ chrome.base }}/series/{{ id }}">Added</a></td>{% else %}<td class="col-resolution" data-label="Resolution"><select name="resolution" form="add-{{ hit.tvmaze }}" aria-label="Resolution of {{ hit.title }}">{% for choice in resolutions %}<option value="{{ choice.value }}">{{ choice.label }}</option>{% endfor %}</select></td>
 <td class="col-monitor" data-label="Monitor"><select name="monitor" form="add-{{ hit.tvmaze }}" aria-label="Monitor of {{ hit.title }}">{% for choice in monitors %}<option value="{{ choice.value }}">{{ choice.label }}</option>{% endfor %}</select></td>
-<td class="col-add"><form id="add-{{ hit.tvmaze }}" method="post" action="{{ chrome.base }}/series/add/{{ hit.tvmaze }}" hx-post="{{ chrome.base }}/series/add/{{ hit.tvmaze }}" hx-swap="none"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn btn--primary" type="submit" data-busy="Adding…" aria-label="Add {{ hit.title }}">Add</button></form></td>
+<td class="col-add"><form id="add-{{ hit.tvmaze }}" method="post" action="{{ chrome.base }}/series/add/{{ hit.tvmaze }}" hx-post="{{ chrome.base }}/series/add/{{ hit.tvmaze }}" hx-swap="none"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn btn--primary" type="submit" data-busy="Adding…" aria-label="Add {{ hit.title }}">Add</button></form></td>{% endif %}
 </tr>
 {% endfor %}</tbody>
 </table>
-{% endif %}</div>
+{% endif %}{% endif %}</div>
 {% endblock %}

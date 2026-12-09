@@ -15,12 +15,14 @@ const CSP: &str = "default-src 'self'; script-src 'self'; frame-ancestors 'self'
                    base-uri 'none'; form-action 'self'; object-src 'none'";
 
 /// The pages that need a session, with the entry of the navigation each marks as the current one.
-const PAGES: [(&str, &str); 8] = [
+const PAGES: [(&str, &str); 10] = [
     ("/", "Queue"),
     ("/queue", "Queue"),
     ("/history", "History"),
     ("/search", "Search"),
     ("/series", "Series"),
+    ("/series/wanted", "Series"),
+    ("/series/upcoming", "Series"),
     ("/settings/indexers", "Settings"),
     ("/settings/servers", "Settings"),
     ("/system/status", "System"),

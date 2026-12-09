@@ -61,7 +61,33 @@ async fn a_refresh_adds_the_new_episode_monitored_when_the_show_is() {
 }
 
 #[tokio::test]
-async fn a_refresh_adds_the_new_episode_unmonitored_when_the_show_is_not_monitored() {
+async fn a_refresh_adds_the_new_episode_monitored_while_the_show_is_not_watched() {
+    let rig = Rig::start(Vec::new()).await;
+    let now = rig.now();
+    rig.tvmaze.set_shows(vec![office(now)]);
+    let all = rig.add_all(OFFICE).await;
+    rig.series
+        .set_monitored(SeriesTarget::Show(all), false)
+        .await
+        .unwrap();
+    rig.tvmaze.set_shows(vec![office_with_one_more(now)]);
+    rig.series.refresh(all).await.unwrap();
+    let new = episode(&rig, all, 2, 3).await;
+    assert!(new.monitored, "the show takes new episodes as it was added");
+    assert_eq!(
+        new.state,
+        EpisodeState::Unmonitored,
+        "the show is not watched"
+    );
+    rig.series
+        .set_monitored(SeriesTarget::Show(all), true)
+        .await
+        .unwrap();
+    assert_eq!(episode(&rig, all, 2, 3).await.state, EpisodeState::Wanted);
+}
+
+#[tokio::test]
+async fn a_refresh_adds_the_new_episode_unmonitored_when_the_show_was_added_to_monitor_none() {
     let rig = Rig::start(Vec::new()).await;
     let now = rig.now();
     rig.tvmaze.set_shows(vec![office(now)]);
@@ -72,11 +98,13 @@ async fn a_refresh_adds_the_new_episode_unmonitored_when_the_show_is_not_monitor
     assert!(!new.monitored);
     assert_eq!(new.state, EpisodeState::Unmonitored);
 
-    // Turning the monitor of the show on is what makes the next new episode wanted.
-    rig.series
-        .set_monitored(SeriesTarget::Show(none), true)
-        .await
-        .unwrap();
+    // The show's toggle watches the show, and does not change which new episodes it takes.
+    for on in [false, true] {
+        rig.series
+            .set_monitored(SeriesTarget::Show(none), on)
+            .await
+            .unwrap();
+    }
     rig.tvmaze.set_shows(vec![office_with_one_more(now).episode(
         2,
         4,
@@ -84,7 +112,15 @@ async fn a_refresh_adds_the_new_episode_unmonitored_when_the_show_is_not_monitor
         Some(now - DAY),
     )]);
     rig.series.refresh(none).await.unwrap();
-    assert!(episode(&rig, none, 2, 4).await.monitored);
+    assert!(!episode(&rig, none, 2, 4).await.monitored);
+
+    // An episode monitored by hand is wanted: the show is watched.
+    let new = episode(&rig, none, 2, 4).await;
+    rig.series
+        .set_monitored(SeriesTarget::Episode(none, new.id), true)
+        .await
+        .unwrap();
+    assert_eq!(episode(&rig, none, 2, 4).await.state, EpisodeState::Wanted);
 }
 
 #[tokio::test]
@@ -96,6 +132,7 @@ async fn a_refresh_takes_a_changed_title_and_air_date_and_keeps_the_folder() {
     rig.tvmaze.set_shows(vec![
         FakeShow::new(OFFICE, "The Office (US)", Some("2005-03-24"))
             .network("NBC")
+            .country(None)
             .status("Ended")
             .episode(1, 1, "Pilot (extended)", Some(now - 30 * DAY))
             .episode(1, 2, "Diversity Day", Some(now - 19 * DAY))
@@ -109,9 +146,43 @@ async fn a_refresh_takes_a_changed_title_and_air_date_and_keeps_the_folder() {
     assert_eq!(detail.show.title, "The Office (US)");
     assert_eq!(detail.show.folder, "The Office (2005)");
     assert_eq!(detail.show.tvdb, None, "TVmaze no longer says");
+    assert_eq!(detail.show.country, None, "nor where NBC is");
     let first = &detail.episodes;
     assert_eq!(first[0].title, "Pilot (extended)");
     assert_eq!(first[1].aired, Some(at(now - 19 * DAY)));
+}
+
+#[tokio::test]
+async fn a_refresh_adds_a_new_special_with_no_number_and_drops_one_tvmaze_dropped() {
+    let rig = Rig::start(Vec::new()).await;
+    let now = rig.now();
+    rig.tvmaze.set_shows(vec![office(now)]);
+    let id = rig.add_all(OFFICE).await;
+    rig.tvmaze
+        .set_shows(vec![office(now).special(2, "Gag Reel", Some(now - DAY))]);
+    assert_eq!(rig.series.refresh(id).await.unwrap(), counts(1, 0, 0));
+    let titles = |detail: &fusenet_server::series::ShowDetail| -> Vec<(u16, String)> {
+        detail
+            .specials
+            .iter()
+            .map(|e| (e.season, e.title.clone()))
+            .collect()
+    };
+    let detail = rig.series.detail(id).await.unwrap().unwrap();
+    assert_eq!(
+        titles(&detail),
+        [
+            (1, "Behind the Scenes".to_owned()),
+            (2, "Gag Reel".to_owned())
+        ],
+        "by air date"
+    );
+    assert_eq!(detail.episodes.len(), 5);
+
+    rig.tvmaze.set_shows(vec![office(now)]);
+    assert_eq!(rig.series.refresh(id).await.unwrap(), counts(0, 0, 1));
+    let detail = rig.series.detail(id).await.unwrap().unwrap();
+    assert_eq!(titles(&detail), [(1, "Behind the Scenes".to_owned())]);
 }
 
 #[tokio::test]
@@ -199,7 +270,11 @@ async fn a_show_that_is_gone_from_tvmaze_or_from_the_store_is_not_found() {
         rig.series.refresh(SeriesId::new(99)).await,
         Err(SeriesError::NotFound)
     ));
-    assert_eq!(rig.rows("episode"), 5, "nothing was dropped for it");
+    assert_eq!(
+        rig.rows("episode"),
+        6,
+        "nothing was dropped for it, the special with no number among them"
+    );
 }
 
 #[tokio::test]

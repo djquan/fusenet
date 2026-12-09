@@ -11,7 +11,7 @@ use fusenet_server::series::SeriesError;
 use fusenet_server::store::{SearchScope, Settlement};
 use fusenet_testserver::FakeShow;
 use fusenet_tv::Resolution;
-use fusenet_tv::choose::{ResolutionFilter, SeasonFacts};
+use fusenet_tv::choose::{Offer, ResolutionFilter, SeasonFacts, choose};
 use futures_util::FutureExt;
 use series_kit::{DAY, OFFICE, Rig, at, episode, file, grab, how, import, office, quality};
 
@@ -57,7 +57,10 @@ async fn the_list_has_each_show_with_the_counts_of_its_episodes_and_the_next_air
     assert_eq!(office.next_air, Some(at(now + 10 * DAY)));
     assert_eq!(list[0].id, quiet);
     assert_eq!((list[0].had, list[0].aired, list[0].next_air), (0, 0, None));
-    assert!(!list[0].monitored);
+    assert!(
+        list[0].monitored,
+        "a show added to monitor no episode is watched: an episode monitored later is wanted"
+    );
 
     // One episode arrives, one is unmonitored, and ten days pass.
     let first = episode(&rig, id, 1, 1).await;
@@ -157,6 +160,49 @@ async fn the_detail_gives_the_state_of_each_episode_now() {
     assert_eq!(episode(&rig, id, 2, 2).await.state, EpisodeState::Unaired);
 }
 
+/// The Office of the kit has a special TVmaze gives no number, in season 1, that aired five days
+/// ago: it is listed, with what it is, and never wanted, whatever is monitored.
+#[tokio::test]
+async fn a_special_with_no_number_is_listed_and_never_wanted() {
+    let rig = rig().await;
+    let id = rig.add_all(OFFICE).await;
+    let special = |detail: &fusenet_server::series::ShowDetail| {
+        detail
+            .specials
+            .iter()
+            .find(|e| e.title == "Behind the Scenes")
+            .cloned()
+            .expect("the special is listed")
+    };
+    let detail = rig.series.detail(id).await.unwrap().unwrap();
+    assert_eq!(special(&detail).state, EpisodeState::Unmonitored);
+    rig.series
+        .set_monitored(SeriesTarget::Episode(id, special(&detail).id), true)
+        .await
+        .unwrap();
+    rig.series
+        .set_monitored(SeriesTarget::Season(id, 1), true)
+        .await
+        .unwrap();
+    let detail = rig.series.detail(id).await.unwrap().unwrap();
+    assert_eq!(special(&detail).state, EpisodeState::Unmonitored);
+    let hunt = rig.series.hunt(id).await.unwrap();
+    assert_eq!(
+        hunt.wants.episodes.iter().copied().collect::<Vec<_>>(),
+        [(1, 1), (1, 2), (1, 3)]
+    );
+    assert_eq!(
+        hunt.wants.seasons[&1],
+        SeasonFacts {
+            monitored: 3,
+            aired: true
+        },
+        "a season pack is chosen by its numbered episodes"
+    );
+    let list = rig.series.list().await.unwrap();
+    assert_eq!((list[0].had, list[0].aired), (0, 3));
+}
+
 #[tokio::test]
 async fn a_show_that_is_not_watched_has_no_detail_and_no_wants() {
     let rig = rig().await;
@@ -241,6 +287,66 @@ async fn the_choice_reads_the_show_by_the_key_of_its_title_its_ids_and_its_resol
     assert_eq!(shown.resolution, ResolutionFilter::Only(Resolution::R720));
 }
 
+/// What TVmaze says of the show's network names its country, and a release that adds a country
+/// to the show's title is this show only when it names that one.
+#[tokio::test]
+async fn the_choice_reads_the_show_with_its_year_and_the_country_of_its_network() {
+    let rig = rig().await;
+    let id = rig.add_all(OFFICE).await;
+    let hunt = rig.series.hunt(id).await.unwrap();
+    assert_eq!(hunt.show.year, Some(2005));
+    assert_eq!(hunt.show.country.as_deref(), Some("US"));
+    let offer = |title: &str| Offer {
+        indexer: 1,
+        priority: 25,
+        guid: title.to_owned(),
+        title: title.to_owned(),
+        size: 1_000_000_000,
+        posted: None,
+        tvdb: None,
+        tvmaze: None,
+        blocked: false,
+    };
+    let offers = [
+        offer("The.Office.UK.S01E01.1080p.WEB-DL-GRP"),
+        offer("The.Office.US.S01E02.1080p.WEB-DL-GRP"),
+        offer("The.Office.2005.S01E03.1080p.WEB-DL-GRP"),
+        offer("The.Office.2001.S01E03.720p.WEB-DL-GRP"),
+    ];
+    let picked: Vec<&str> = choose(&hunt.show, &hunt.wants, &offers)
+        .iter()
+        .map(|pick| offers[pick.offer].title.as_str())
+        .collect();
+    assert_eq!(
+        picked,
+        [
+            "The.Office.US.S01E02.1080p.WEB-DL-GRP",
+            "The.Office.2005.S01E03.1080p.WEB-DL-GRP"
+        ]
+    );
+
+    // The British one, on the BBC: its country is GB, which a release calls UK.
+    let now = rig.now();
+    rig.tvmaze.set_shows(vec![
+        FakeShow::new(527, "The Office", Some("2001-07-09"))
+            .network("BBC Two")
+            .country(Some("GB"))
+            .episode(1, 1, "Downsize", Some(now - DAY)),
+    ]);
+    let uk = rig.add_all(527).await;
+    let hunt = rig.series.hunt(uk).await.unwrap();
+    assert_eq!(hunt.show.country.as_deref(), Some("GB"));
+    let offers = [
+        offer("The.Office.US.S01E01.1080p.WEB-DL-GRP"),
+        offer("The.Office.UK.S01E01.720p.WEB-DL-GRP"),
+    ];
+    let picked: Vec<&str> = choose(&hunt.show, &hunt.wants, &offers)
+        .iter()
+        .map(|pick| offers[pick.offer].title.as_str())
+        .collect();
+    assert_eq!(picked, ["The.Office.UK.S01E01.720p.WEB-DL-GRP"]);
+}
+
 #[tokio::test]
 async fn a_hunt_has_what_the_watcher_needs_of_a_show_in_one_read() {
     let rig = rig().await;
@@ -321,15 +427,69 @@ async fn monitoring_a_show_a_season_or_an_episode_follows_the_target() {
         .set_monitored(SeriesTarget::Show(id), false)
         .await
         .unwrap();
-    assert_eq!(monitored().await, [false; 5]);
-    assert!(!rig.series.detail(id).await.unwrap().unwrap().show.monitored);
+    assert_eq!(
+        monitored().await,
+        [true, true, true, true, false],
+        "the show's toggle leaves each episode's own"
+    );
+    let detail = rig.series.detail(id).await.unwrap().unwrap();
+    assert!(!detail.show.monitored);
+    assert_eq!(
+        detail.episodes[0].state,
+        EpisodeState::Unmonitored,
+        "no episode of a show that is not watched is wanted"
+    );
     assert!(rig.series.hunt(id).await.unwrap().wants.episodes.is_empty());
+    assert_eq!(rig.series.list().await.unwrap()[0].aired, 0);
     rig.series
         .set_monitored(SeriesTarget::Show(id), true)
         .await
         .unwrap();
-    assert_eq!(monitored().await, [true; 5]);
+    assert_eq!(monitored().await, [true, true, true, true, false]);
     assert!(rig.series.detail(id).await.unwrap().unwrap().show.monitored);
+    assert_eq!(
+        rig.series
+            .hunt(id)
+            .await
+            .unwrap()
+            .wants
+            .episodes
+            .into_iter()
+            .collect::<Vec<_>>(),
+        [(1, 1), (1, 2), (1, 3)]
+    );
+}
+
+/// The reviewer's case: a show added for its future episodes, turned off and on again.
+#[tokio::test]
+async fn a_show_added_for_its_future_episodes_wants_none_that_aired_after_it_is_turned_off_and_on()
+{
+    let rig = rig().await;
+    let id = rig.series.add(OFFICE, how(Monitor::Future)).await.unwrap();
+    for on in [false, true] {
+        rig.series
+            .set_monitored(SeriesTarget::Show(id), on)
+            .await
+            .unwrap();
+    }
+    let detail = rig.series.detail(id).await.unwrap().unwrap();
+    assert_eq!(
+        detail
+            .episodes
+            .iter()
+            .map(|e| (e.monitored, e.state.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (false, EpisodeState::Unmonitored),
+            (false, EpisodeState::Unmonitored),
+            (false, EpisodeState::Unmonitored),
+            (true, EpisodeState::Unaired),
+            (true, EpisodeState::Unaired),
+        ]
+    );
+    assert!(rig.series.hunt(id).await.unwrap().wants.episodes.is_empty());
+    rig.clock.advance(11 * DAY);
+    assert_eq!(episode(&rig, id, 2, 1).await.state, EpisodeState::Wanted);
 }
 
 #[tokio::test]

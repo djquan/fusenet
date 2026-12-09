@@ -3,12 +3,13 @@
 //! the clock, in functions that read nothing else.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::PathBuf;
 
 use fusenet_tv::choose::{SeasonFacts, Show, Wants};
 use fusenet_tv::title::key;
 
 use crate::domain::{EpisodeId, EpisodeState, SeriesId, Timestamp, episode_state, has_aired};
-use crate::store::{SeriesCounts, SeriesEpisodes, SeriesRow};
+use crate::store::{SeriesCounts, SeriesEpisodes, SeriesRow, SettledGrab};
 
 /// One line of the list of shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -25,7 +26,7 @@ pub struct ShowSummary {
     pub network: Option<String>,
     /// TVmaze's status: `Running`, `Ended`, `To Be Determined` or `In Development`.
     pub status: String,
-    /// Whether the show is monitored (an episode TVmaze adds is).
+    /// Whether the show is watched: while it is not, none of its episodes is wanted.
     pub monitored: bool,
     /// The episodes that have a file.
     pub had: u32,
@@ -65,6 +66,8 @@ pub struct ShowDetail {
     pub show: SeriesRow,
     /// Its episodes by season and number, each with what it is now.
     pub episodes: Vec<EpisodeView>,
+    /// Its specials with no number, by air date, each with what it is now.
+    pub specials: Vec<SpecialView>,
 }
 
 /// What the watcher needs to look for the episodes of one show, read together.
@@ -118,10 +121,50 @@ pub struct EpisodeView {
     pub title: String,
     /// When it airs or aired, if TVmaze says.
     pub aired: Option<Timestamp>,
-    /// Whether the watcher looks for it.
+    /// Whether it is monitored itself. The watcher looks for it when its show is watched too.
     pub monitored: bool,
     /// What it is now. See [`episode_state`].
     pub state: EpisodeState,
+    /// The grab of it the watcher settled last, and how it ended.
+    pub last: Option<SettledGrab>,
+    /// Where its file is, below the library.
+    pub file: Option<PathBuf>,
+}
+
+/// A special with no number, with what it is now: never wanted, so `Unaired`, `Unmonitored` or
+/// `Have`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecialView {
+    /// The episode's number, which the pages' links carry.
+    pub id: EpisodeId,
+    /// The season TVmaze lists it in.
+    pub season: u16,
+    /// The title.
+    pub title: String,
+    /// When it airs or aired, if TVmaze says.
+    pub aired: Option<Timestamp>,
+    /// What it is now. See [`episode_state`].
+    pub state: EpisodeState,
+}
+
+/// The specials of a show with the state of each at `now`, in the order of the rows.
+pub(super) fn special_views(rows: &SeriesEpisodes, now: Timestamp) -> Vec<SpecialView> {
+    rows.specials
+        .iter()
+        .map(|special| SpecialView {
+            id: special.id,
+            season: special.season,
+            title: special.title.clone(),
+            aired: special.aired,
+            state: episode_state(
+                special.aired,
+                false,
+                special.file.as_ref().map(|file| file.quality),
+                rows.grabs.get(&special.id),
+                now,
+            ),
+        })
+        .collect()
 }
 
 /// The episodes of a show with the state of each at `now`, in the order of the rows.
@@ -135,9 +178,11 @@ pub(super) fn views(rows: &SeriesEpisodes, now: Timestamp) -> Vec<EpisodeView> {
             title: episode.title.clone(),
             aired: episode.aired,
             monitored: episode.monitored,
+            last: rows.settled.get(&episode.id).cloned(),
+            file: episode.file.as_ref().map(|file| file.path.clone()),
             state: episode_state(
                 episode.aired,
-                episode.monitored,
+                rows.series.monitored && episode.monitored,
                 episode.file.as_ref().map(|file| file.quality),
                 rows.grabs.get(&episode.id),
                 now,
@@ -181,6 +226,8 @@ pub(super) fn choose_show(series: &SeriesRow) -> Show {
         keys: keys(&series.title),
         tvdb: series.tvdb,
         tvmaze: Some(series.tvmaze),
+        year: series.year,
+        country: series.country.clone(),
         resolution: series.resolution,
     }
 }
@@ -209,9 +256,11 @@ mod tests {
             year: Some(2005),
             status: "Ended".to_owned(),
             network: Some("NBC".to_owned()),
+            country: Some("US".to_owned()),
             folder: "The Office (2005)".to_owned(),
             resolution: ResolutionFilter::Only(Resolution::R1080),
             monitored: true,
+            monitor_new: true,
             added: Timestamp::from_secs(1),
             refreshed: None,
         }
@@ -252,6 +301,8 @@ mod tests {
         SeriesEpisodes {
             series: series(),
             episodes,
+            specials: Vec::new(),
+            settled: HashMap::new(),
             grabs: grabs
                 .iter()
                 .map(|(episode, nzo)| (EpisodeId::new(*episode), NzoId::parse(nzo).unwrap()))
@@ -371,6 +422,8 @@ mod tests {
         assert_eq!(shown.keys, ["theoffice"]);
         assert_eq!(shown.tvdb, Some(73244));
         assert_eq!(shown.tvmaze, Some(526));
+        assert_eq!(shown.year, Some(2005));
+        assert_eq!(shown.country.as_deref(), Some("US"));
         assert_eq!(shown.resolution, ResolutionFilter::Only(Resolution::R1080));
     }
 }

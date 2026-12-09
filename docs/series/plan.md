@@ -184,14 +184,17 @@ A grab is live while `settled` is NULL. The watcher settles it when the job row 
 | Call | Does |
 | --- | --- |
 | `lookup(q)` | A TVmaze search: `Vec<ShowHit>`, best first. A blank search asks nothing |
-| `add(tvmaze, AddHow { resolution, monitor })` | Refused with `NoLibrary` before TVmaze is asked, and with `Already(id)` for a watched show. Reads the show with its episodes, makes the `[series] category` if the file lacks it, stores the show (`All`: every episode monitored and a search of the whole show queued, the watcher woken; `Future`: the episodes with no date or after now; `None`: none). The folder is `Title (Year)` through `folder_name` |
-| `refresh(id)`, `refresh_due(now)` | Reads the show again. A new episode takes the show's monitor flag, a changed title or date is taken, an episode TVmaze dropped is deleted unless it has a file. `refresh_due` reads the shows not read for 12 hours, at most 10 a call, and leaves a show whose read failed alone for 15 minutes |
+| `add(tvmaze, AddHow { resolution, monitor })` | Refused with `NoLibrary` before TVmaze is asked, and with `Already(id)` for a watched show. Reads the show with its episodes, makes the `[series] category` if the file lacks it, stores the show, watched, with its network's country (`All`: every episode monitored and a search of the whole show queued, the watcher woken; `Future`: the episodes with no date or after now; `None`: none). `All` and `Future` set `monitor_new`, so the episodes TVmaze adds later are monitored; `None` does not. The folder is `Title (Year)` through `folder_name` |
+| `refresh(id)`, `refresh_due(now)` | Reads the show again. A new episode is monitored when `monitor_new` says, a changed title, date or country is taken, an episode TVmaze dropped is deleted unless it has a file, and a special with no number is found again by its id only. `refresh_due` reads the shows not read for 12 hours, at most 10 a call, and leaves a show whose read failed alone for 15 minutes |
 | `remove(id)` | Deletes the rows of the show; the files stay |
-| `set_monitored(target, on)` | A show, a season or an episode. Searches for nothing |
+| `set_monitored(target, on)` | A show's toggle watches the show or stops (`series.monitored`) and leaves each episode's own flag; a season's sets its episodes; an episode's sets it. Searches for nothing |
 | `ask_search(target)` | A row of the queue of searches, and a notification on `wake()` |
 | `set_library(path)` | Probes the folder as a category's is probed, then writes `[series] library` |
-| `list()`, `detail(id)` | What the Series pages read: a count line for each show, and a show with its seasons and the state of each episode |
-| `hunt(id)` | What the watcher reads of a show, in one read: the episodes it wants and the facts of each season, the show as `choose` reads it, the row of each episode by season and number, and the blocked titles |
+| `list()`, `detail(id)` | What the Series pages read: a count line for each show, and a show with its seasons, the state of each episode, the grab of each the watcher settled last (`last`), its file, and its specials with no number apart |
+| `wanted(limit, offset)`, `upcoming()` | The episodes across shows: those wanted or grabbed now (aired, looked for, no file), the newest first, with their count; those that air in the next 14 days, the soonest first |
+| `hunt(id)` | What the watcher reads of a show, in one read: the episodes it wants and the facts of each season, the show as `choose` reads it (its keys, ids, year, country and resolution), the row of each episode by season and number, and the blocked titles |
+
+An episode is looked for when its show is watched (`series.monitored`), it is monitored itself and it has a number: that is what makes an aired episode with no file and no live grab `Wanted`, what a hunt wants, and what the counts call aired. A special TVmaze gives no number (a `significant_special`, like a film between seasons) is stored with a NULL number, listed under Specials and never looked for: the store gives these apart (`SeriesEpisodes::specials`), so the watcher and the import, which name an episode by season and number, never see one.
 
 A target is `SeriesTarget::{Show(SeriesId), Season(SeriesId, u16), Episode(SeriesId, EpisodeId)}`; an episode that is not the show's is refused. What the watcher writes it writes through the store: the grab's rows in the commit that adds its job (`Store::add_series_job`), `settle_series_grab` (the files of a finished job, or a block that queues the searches again), `block_series_title`, `queued_series_searches` and `finish_series_search`.
 
@@ -208,7 +211,7 @@ pub struct Release {
 }
 
 pub enum Numbering {
-    Episodes { season: u16, episodes: Vec<u16> },   // S01E02, S01E02E03, S01E02-E04, 1x02, S01.E02
+    Episodes { season: u16, episodes: Vec<u16> },   // S01E02, S01E02E03, S01E02-E04, 1x02, S01.E02, S01.EP02
     Season { season: u16 },                         // S01, Season 1, S01.COMPLETE
     Daily { year: u16, month: u8, day: u8 },        // 2024.01.15, parsed, not matched yet
 }
@@ -218,7 +221,9 @@ pub enum Resolution { Unknown, R480, R576, R720, R1080, R2160 }
 pub enum Source { Unknown, Tv, WebRip, WebDl, Bluray, Remux }
 ```
 
-`title::key(name) -> String` makes the key two titles are compared by: lowercase, `&` read as `and`, every run of non-alphanumerics dropped, a trailing year dropped. `"Marvel's Agents of S.H.I.E.L.D. (2013)"` and `"Marvels.Agents.of.S.H.I.E.L.D"` both give `marvelsagentsofshield`.
+`title::key(name) -> String` makes the key two titles are compared by: lowercase, `&` read as `and`, a Latin letter with a mark read as the letter without it (Latin-1 Supplement and Latin Extended-A, so `ß` is `ss`), every run of non-alphanumerics dropped, a trailing year dropped. `"Marvel's Agents of S.H.I.E.L.D. (2013)"` and `"Marvels.Agents.of.S.H.I.E.L.D"` both give `marvelsagentsofshield`, and `Shōgun` and `Shogun.2024` both give `shogun`. `title::Name::new(name)` reads a name as its `key`, the `year` the key leaves out (`Battlestar.Galactica.1978` has year 1978), which is how a release is told from another show of the same title, and its key `without_country`, when the name ends in `us`, `uk`, `au`, `nz` or `ca` after another word.
+
+A season number alone is the whole season only. When the word after it is `Vol`, `Volume`, `Part`, `Pt`, `Disc`, `Disk`, `Extras`, `Bonus`, `Special`, `Specials` or `Featurettes` (with or without a number), the release is a part of a season and gives `None`, so `Stranger.Things.S04.Part.1` is never taken for the whole of season 4. When it is `Episode`, `Ep` or `E` and a number (`Show.Name.S01.EP01`), the release is that episode, and a list or a range of them (`S01.EP01-EP03`) gives `None`.
 
 Hostile input: a title is at most 1,024 bytes (longer gives `None`), and an episode list holds at most 50 numbers. A fuzz target, `release_title`, runs `parse` on anything.
 
@@ -226,19 +231,19 @@ Hostile input: a title is at most 1,024 bytes (longer gives `None`), and an epis
 
 `choose::choose(show: &Show, wants: &Wants, offers: &[Offer]) -> Vec<Pick>` is pure.
 
-- `Show` is the show's title keys (its title, and its title without a year), its `tvdb` and `tvmaze` ids, and its resolution.
+- `Show` is the show's title keys (its title, and its title without a year), its `tvdb` and `tvmaze` ids, the `year` of its first episode, and its resolution.
 - `Wants` is the episodes the show wants now, keyed by `(season, number)`, with each season's count of monitored episodes and whether the season has fully aired.
 - `Offer` is one release from a search or a feed: indexer, guid, title, size, the `ids` and `attrs` of the item, and whether its title is blocked.
 
 An offer is accepted when every rule holds:
 
 1. Its title parses, and its numbering is `Episodes` or `Season`.
-2. It is this show: the item's `tvdbid` or `tvmazeid` equals the show's, or, when the item has neither, the parsed show's key is one of the show's keys.
+2. It is this show: the item's `tvdbid` or `tvmazeid` equals the show's (an id of 0, which an indexer writes for no match, is no id, as it is to Sonarr; the Newznab reader leaves it out of the item's ids), or, when the item has neither, the parsed show's key is one of the show's keys. A parsed show that ends in a year (1900 to 2099, after another word) also needs that year to be the show's `year`, so `Battlestar.Galactica.1978.S01E05` is not the show of 2003; a release with no year matches by key alone, and a show with no year is no release that names one, since the year cannot be confirmed. A parsed show may also end in a country word (`us`, `uk`, `au`, `nz`, `ca`) that the show's key lacks, so `The.Office.US` is the show `The Office`; the whole key is tried first (`This.Is.Us` stays itself), and a show whose own title has another country refuses it. The show does not say which country it is of, so the item's ids and the year are what tell `The.Office.UK` from `The.Office.US`.
 3. Every episode it covers is wanted. A season pack also needs its season fully aired and every monitored episode of it wanted.
 4. Its resolution is the show's, or the show's is `any`.
 5. Its title is not blocked.
 
-The accepted offers are ranked, best first, by: revision, then resolution for `any` (1080p, 720p, 2160p, 576p, 480p, unknown), then source (remux, Blu-ray, WEB-DL, WEBRip, TV, unknown), then the number of wanted episodes covered, then the indexer's priority, then the oldest post. The picks never overlap: walking the ranked list, an offer is picked only when none of its episodes is in an earlier pick.
+The accepted offers are ranked, best first, by: resolution for `any` (1080p, 720p, 2160p, 576p, 480p, unknown), then source (remux, Blu-ray, WEB-DL, WEBRip, TV, unknown), then revision, then the number of wanted episodes covered, then the indexer's priority, then the oldest post. The picture comes before the revision, as in Sonarr: a `PROPER` 480p is not a 1080p WEB-DL, and a `PROPER` replaces a release of its own picture and source only. The picks never overlap: walking the ranked list, an offer is picked only when none of its episodes is in an earlier pick.
 
 ## The watcher
 
@@ -282,11 +287,13 @@ The rail gains **Series** between Search and History.
 
 | Page | Path | Shows | Actions |
 | --- | --- | --- | --- |
-| Series | `/series` | A count, `N series`, as History shows its count. A table: title, network, status, episodes had of aired, next air date. With no library, the library form instead | Save the library folder, open a show |
-| Add | `/series/add` | A search field labelled Show, results as a table: title, year, network, status, a TVmaze link | Add, with the resolution and Monitor (all, future, none) |
-| Show | `/series/{id}` | A table per season: number, title, air date, state (Unaired, Wanted, Grabbed with a link to the job, Have with its quality) | Search the show, a season or an episode. Monitor or unmonitor a season or an episode. Remove the show (files stay) |
+| Series: Shows | `/series` | Tabs: Shows, Wanted, Upcoming. A count, `N series`. A table: title, network, status, episodes had of aired, next air date, by title without a leading The, A or An; with no library, the library form, which posts to `/series` | Sort by a header (title, status, missing episodes, next air; again for the other way), save the library folder, open a show |
+| Series: Wanted | `/series/wanted` | The tabs, a count, `N wanted`, and every watched show's aired episodes that are looked for and have no file, the newest first, 100 a page: show, episode, title, air date, state | Search an episode |
+| Series: Upcoming | `/series/upcoming` | The tabs, a count, `N upcoming`, and the episodes looked for that air in the next 14 days, the soonest first | Open a show |
+| Add | `/series/add` | A search field labelled Show, a count, `N shows`, and the results as a table: title, year, network, status, a TVmaze link; a watched show's row has Added, a link to it | Add, with the resolution and Monitor (all, future, none) |
+| Show | `/series/{id}` | The facts, then a table per season, the newest first and the specials last; a season with nothing to do (every episode had, or aired and not looked for) folded under its heading. A row: number, title (and the file's path), air date, state (Unaired; Unmonitored; Wanted, with the reason its last grab was blocked, linked to the job; Grabbed with a link to the job; Have with its quality and a link to the job that imported it) | Search the show, a season or an aired episode. Monitor or unmonitor the show (watch it), a season or an episode. Remove the show (files stay) |
 
-Every button posts with the CSRF header and answers htmx with the changed fragment, and a plain form with a redirect, as History does. A grabbed episode's state cell polls every 2 seconds while it is Grabbed, as a search row's state does.
+Every button posts with the CSRF header and answers htmx with the changed fragment, and a plain form with a redirect, as History does. A toggle's answer sends its season's heading and the show's facts out of band. A Search answers with its button, busy while its row of the queue waits, asking every 2 seconds at its own address with `?id=` (204 until the watcher has finished the row), then the button again with a notice of what the search came to (`Season 1: 2 grabbed`, `S01E02 Pilot: nothing found`). A show's page has one poller while an episode is grabbed: it names the grabbed rows by where their jobs are listed (`/series/{id}/grabbed?queue=…&history=…`), its answer is 204 until one changed, then the changed rows, their seasons' headings, the show's facts and the poller again, out of band; its read is of the named rows, and the whole show is read only on a change. On a phone a row is two lines, its state, toggle and Search on one, every button at least 44 px.
 
 ## Testing
 

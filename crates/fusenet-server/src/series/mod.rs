@@ -37,7 +37,7 @@ use tokio::sync::Notify;
 
 pub use add::{REFRESH_EVERY_SECS, REFRESH_PER_CALL, RefreshReport};
 pub use error::SeriesError;
-pub use model::{EpisodeView, Hunt, ShowDetail, ShowSummary};
+pub use model::{EpisodeView, Hunt, ShowDetail, ShowSummary, SpecialView};
 pub use tvmaze::{Tvmaze, TvmazeError};
 pub use watch::{Stepped, Watch};
 
@@ -47,10 +47,13 @@ use crate::domain::{SeriesId, SeriesTarget, Timestamp};
 use crate::indexers::Clock;
 use crate::outbound::BuildError;
 use crate::settings::{Live, set_series_library};
-use crate::store::Store;
+use crate::store::{AcrossRow, Store};
 
 /// The Newznab category a show's downloads are filed under: TV.
 const TV_NEWZNAB_CATEGORY: u32 = 5000;
+
+/// How many days ahead the episodes that air soon are listed.
+pub const UPCOMING_DAYS: i64 = 14;
 
 /// The watched series of this server. Cloning shares it.
 #[derive(Clone)]
@@ -119,9 +122,10 @@ impl Series {
         }
     }
 
-    /// Monitors or stops monitoring a show, a season or an episode. Monitoring a show or a
-    /// season takes in each of its episodes, and a show's new episodes. It searches for
-    /// nothing: [`ask_search`](Self::ask_search) does.
+    /// Monitors or stops monitoring a show, a season or an episode. A show's toggle watches the
+    /// show or stops, and leaves each episode's own flag as it is: an episode is wanted when both
+    /// are on. A season's sets each of its episodes. It searches for nothing:
+    /// [`ask_search`](Self::ask_search) does.
     pub async fn set_monitored(&self, target: SeriesTarget, on: bool) -> Result<(), SeriesError> {
         if self.inner.store.set_series_monitored(target, on).await? {
             Ok(())
@@ -190,6 +194,26 @@ impl Series {
         Ok(counts.into_iter().map(ShowSummary::of).collect())
     }
 
+    /// The episodes every watched show wants now, or holds a live grab of: aired, monitored, with
+    /// a number and no file, the newest first. `limit` of them from `offset`, and how many there
+    /// are.
+    pub async fn wanted(
+        &self,
+        limit: u32,
+        offset: u32,
+    ) -> Result<(Vec<AcrossRow>, u32), SeriesError> {
+        let now = self.inner.clock.now();
+        Ok(self.inner.store.wanted_episodes(now, limit, offset).await?)
+    }
+
+    /// The monitored episodes of every watched show that air in the next [`UPCOMING_DAYS`] days,
+    /// the soonest first.
+    pub async fn upcoming(&self) -> Result<Vec<AcrossRow>, SeriesError> {
+        let now = self.inner.clock.now();
+        let until = Timestamp::from_secs(now.secs() + UPCOMING_DAYS * 86_400);
+        Ok(self.inner.store.upcoming_episodes(now, until).await?)
+    }
+
     /// A show with the state of each episode now, by season and number, from one read of the
     /// store. `None` when no such show is watched.
     pub async fn detail(&self, id: SeriesId) -> Result<Option<ShowDetail>, SeriesError> {
@@ -199,6 +223,7 @@ impl Series {
         };
         Ok(Some(ShowDetail {
             episodes: model::views(&rows, now),
+            specials: model::special_views(&rows, now),
             show: rows.series,
         }))
     }

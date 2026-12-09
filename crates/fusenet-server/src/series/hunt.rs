@@ -508,6 +508,8 @@ mod tests {
             keys: vec!["theoffice".to_owned()],
             tvdb,
             tvmaze,
+            year: None,
+            country: None,
             resolution: ResolutionFilter::Any,
         }
     }

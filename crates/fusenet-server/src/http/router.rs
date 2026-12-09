@@ -254,7 +254,7 @@ const TABLE: &[Entry] = &[
     entry(&[Lit("queue")], Get, Fixed(Route::Ui)),
     entry(&[Lit("history")], Get, Fixed(Route::Ui)),
     entry(&[Lit("search")], Get, Fixed(Route::Ui)),
-    entry(&[Lit("series")], Get, Fixed(Route::Ui)),
+    entry(&[Lit("series")], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("indexers")], Get, Fixed(Route::Ui)),
     // A section's own address, which the UI sends to its first page, and each page with a slash
     // after it, which the UI takes off.

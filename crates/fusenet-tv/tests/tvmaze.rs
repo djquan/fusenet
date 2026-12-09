@@ -28,7 +28,7 @@ fn episode(id: u32, season: u16, number: u16, name: &str, aired: Option<i64>) ->
     Episode {
         id,
         season,
-        number,
+        number: Some(number),
         name: name.to_owned(),
         aired,
     }
@@ -147,7 +147,8 @@ fn an_ended_show_on_a_network_with_every_episode() {
         episode(711_203, 9, 25, "Finale (2)", Some(1_368_754_200))
     );
     assert!(show.episodes.iter().all(|e| e.aired.is_some()));
-    let mut seen: Vec<(u16, u16)> = show.episodes.iter().map(|e| (e.season, e.number)).collect();
+    let mut seen: Vec<(u16, Option<u16>)> =
+        show.episodes.iter().map(|e| (e.season, e.number)).collect();
     let in_document_order = seen.clone();
     seen.sort_unstable();
     assert_eq!(
@@ -174,8 +175,11 @@ fn a_show_with_four_seasons_of_three() {
     );
 }
 
+/// Sherlock has one special that counts (The Abominable Bride, a film between seasons 3 and 4)
+/// and five that do not (a pilot that never aired, making-of films): TVmaze gives none of them a
+/// number, and calls the first `significant_special` and the others `insignificant_special`.
 #[test]
-fn specials_have_no_number_and_are_left_out() {
+fn a_significant_special_is_kept_with_no_number_and_the_others_are_left_out() {
     let plain = show("show-sherlock");
     let with_specials = fixture("show-sherlock-specials", "episodes.json");
     let episodes: serde_json::Value = serde_json::from_slice(&with_specials).unwrap();
@@ -187,12 +191,62 @@ fn specials_have_no_number_and_are_left_out() {
         serde_json::from_slice(&fixture("show-sherlock", "show.json")).unwrap();
     document["_embedded"]["episodes"] = episodes;
     let read = read_show(document.to_string().as_bytes()).unwrap();
-    assert_eq!(read.episodes.len(), 12);
-    assert_eq!(read, plain);
-    assert!(
-        read.episodes
-            .iter()
-            .all(|e| e.name != "The Abominable Bride")
+    assert_eq!(read.episodes.len(), 13);
+    let names: Vec<&str> = read.episodes.iter().map(|e| e.name.as_str()).collect();
+    assert!(names.contains(&"The Abominable Bride"), "{names:?}");
+    let bride = read
+        .episodes
+        .iter()
+        .find(|e| e.name == "The Abominable Bride")
+        .unwrap();
+    assert_eq!(
+        (bride.id, bride.season, bride.number, bride.aired),
+        (401_163, 4, None, Some(1_451_682_000))
+    );
+    for left_out in [
+        "Unaired Pilot",
+        "Unlocking Sherlock",
+        "Sherlock Uncovered",
+        "Many Happy Returns",
+    ] {
+        assert!(!names.contains(&left_out), "{left_out}");
+    }
+    let numbered: Vec<&Episode> = read
+        .episodes
+        .iter()
+        .filter(|e| e.name != "The Abominable Bride")
+        .collect();
+    assert_eq!(
+        numbered,
+        plain.episodes.iter().collect::<Vec<_>>(),
+        "the numbered episodes are the same"
+    );
+}
+
+#[test]
+fn an_episode_with_no_number_is_kept_only_when_tvmaze_calls_it_a_significant_special() {
+    let shown = episode_json(
+        r#"{"id":1,"season":2,"number":null,"type":"significant_special","name":"kept"},
+           {"id":2,"season":2,"number":null,"type":"significant_special","name":"also kept"},
+           {"id":3,"season":2,"number":null,"type":"insignificant_special"},
+           {"id":4,"season":2,"number":null,"type":"regular"},
+           {"id":5,"season":2,"type":"significant_special","name":"no number at all"},
+           {"id":6,"season":null,"number":null,"type":"significant_special"},
+           {"id":1,"season":2,"number":null,"type":"significant_special","name":"same id"}"#,
+    );
+    let names: Vec<(u32, Option<u16>, &str)> = shown
+        .episodes
+        .iter()
+        .map(|e| (e.id, e.number, e.name.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [
+            (1, None, "kept"),
+            (2, None, "also kept"),
+            (5, None, "no number at all")
+        ],
+        "two specials with no number share a season, and an id is still kept once"
     );
 }
 
@@ -301,6 +355,7 @@ fn a_show_needs_only_an_id_and_a_name() {
             premiered: None,
             status: None,
             network: None,
+            country: None,
             tvdb: None,
             imdb: None,
             episodes: Vec::new(),
@@ -347,6 +402,50 @@ fn a_network_is_preferred_to_a_web_channel_and_a_web_channel_stands_in() {
     let empty =
         read(r#"{"id":1,"name":"X","network":{"name":""},"webChannel":{"name":"Peacock"}}"#);
     assert_eq!(empty.network.as_deref(), Some("Peacock"));
+}
+
+#[test]
+fn a_show_has_the_country_of_its_network_else_of_its_web_channel() {
+    for (case, country) in [
+        ("show-the-office", Some("US")),
+        ("show-the-last-of-us", Some("US")),
+        ("show-sherlock", Some("GB")),
+        ("show-chez-dean", Some("BE")),
+        ("show-severance", None),
+        ("show-in-development", None),
+    ] {
+        assert_eq!(show(case).country.as_deref(), country, "{case}");
+    }
+}
+
+#[test]
+fn a_country_is_two_letters_of_the_network_or_else_of_the_web_channel() {
+    for (json, country) in [
+        (
+            r#""network":{"name":"BBC","country":{"code":"GB"}},"webChannel":{"name":"W","country":{"code":"US"}}"#,
+            Some("GB"),
+        ),
+        (
+            r#""network":{"name":"BBC","country":null},"webChannel":{"name":"W","country":{"code":"US"}}"#,
+            Some("US"),
+        ),
+        (
+            r#""network":{"name":"BBC","country":{"code":null}},"webChannel":null"#,
+            None,
+        ),
+        (
+            r#""network":{"name":"BBC","country":{"code":"gb"}}"#,
+            Some("GB"),
+        ),
+        (r#""network":{"name":"BBC","country":{"code":"GBR"}}"#, None),
+        (r#""network":{"name":"BBC","country":{"code":""}}"#, None),
+        (r#""network":{"name":"BBC","country":{"code":"G1"}}"#, None),
+        (r#""network":{"name":"BBC","country":{"code":"É"}}"#, None),
+        (r#""network":{"name":"BBC"}"#, None),
+    ] {
+        let shown = read(&format!(r#"{{"id":1,"name":"X",{json}}}"#));
+        assert_eq!(shown.country.as_deref(), country, "{json}");
+    }
 }
 
 #[test]
@@ -456,12 +555,12 @@ fn season_zero_and_episode_zero_are_kept() {
     let shown = episode_json(
         r#"{"id":1,"season":0,"number":1},{"id":2,"season":1,"number":0},{"id":3,"season":65535,"number":65535}"#,
     );
-    let numbers: Vec<(u16, u16)> = shown
+    let numbers: Vec<(u16, Option<u16>)> = shown
         .episodes
         .iter()
         .map(|e| (e.season, e.number))
         .collect();
-    assert_eq!(numbers, [(0, 1), (1, 0), (65535, 65535)]);
+    assert_eq!(numbers, [(0, Some(1)), (1, Some(0)), (65535, Some(65535))]);
 }
 
 #[test]
@@ -597,7 +696,7 @@ fn show_of_episodes(count: usize) -> String {
 
 #[test]
 fn a_show_lists_at_most_the_episode_limit() {
-    assert_eq!(MAX_EPISODES, 10_000);
+    assert_eq!(MAX_EPISODES, 20_000);
     assert_eq!(
         read(&show_of_episodes(MAX_EPISODES)).episodes.len(),
         MAX_EPISODES
@@ -607,6 +706,27 @@ fn a_show_lists_at_most_the_episode_limit() {
         matches!(err, ReadError::TooMany { what: "episodes", limit } if limit == MAX_EPISODES),
         "{err}"
     );
+}
+
+/// Days of Our Lives, the longest show on TVmaze in 2026: 10,307 episodes, each with the fields
+/// TVmaze writes for one of them (no summary and no image, as most of its episodes have).
+#[test]
+fn a_show_as_long_as_days_of_our_lives_is_read_whole() {
+    let episodes: Vec<String> = (1..=10_307_u32)
+        .map(|n| {
+            format!(
+                r#"{{"id":{id},"url":"https://www.tvmaze.com/episodes/{id}/days-of-our-lives-{season}x{n}-episode-{n}","name":"Episode {n}","season":{season},"number":{n},"type":"regular","airdate":"1990-01-01","airtime":"13:00","airstamp":"1990-01-01T18:00:00+00:00","runtime":60,"rating":{{"average":null}},"image":null,"summary":null,"_links":{{"self":{{"href":"https://api.tvmaze.com/episodes/{id}"}},"show":{{"href":"https://api.tvmaze.com/shows/1180","name":"Days of Our Lives"}}}}}}"#,
+                id = 100_000 + n,
+                season = n / 250 + 1,
+            )
+        })
+        .collect();
+    let json = format!(
+        r#"{{"id":1180,"name":"Days of Our Lives","_embedded":{{"episodes":[{}]}}}}"#,
+        episodes.join(",")
+    );
+    assert!(json.len() < MAX_BYTES, "{} bytes", json.len());
+    assert_eq!(read(&json).episodes.len(), 10_307);
 }
 
 #[test]
@@ -667,7 +787,7 @@ fn the_errors_say_what_went_wrong() {
         .unwrap_err()
         .to_string();
     assert!(
-        too_many.contains("episodes") && too_many.contains("10000"),
+        too_many.contains("episodes") && too_many.contains("20000"),
         "{too_many}"
     );
     let json = read_show(b"{").unwrap_err().to_string();

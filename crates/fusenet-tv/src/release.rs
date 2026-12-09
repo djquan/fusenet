@@ -31,7 +31,8 @@ pub enum Numbering {
         /// The episodes, in the order the name gives them.
         episodes: Vec<u16>,
     },
-    /// `S01`, `Season 1`, `S01.COMPLETE`.
+    /// `S01`, `Season 1`, `S01.COMPLETE`. Not `S01.Vol.1`, `S01.Part.1`, `S01.Extras` or any
+    /// other part of a season.
     Season {
         /// The season.
         season: u16,
@@ -49,9 +50,16 @@ pub enum Numbering {
 /// leading `[Group]` and the separators at either end taken off, and is empty for a file named
 /// `S01E02.mkv`.
 ///
+/// A season number is a pack of the whole season unless the word after it is `Vol`, `Volume`,
+/// `Part`, `Pt`, `Disc`, `Disk`, `Extras`, `Bonus`, `Special`, `Specials` or `Featurettes`, with
+/// or without a number, which is a part of a season. When it is `Episode`, `Ep` or `E` and a
+/// number, as in `S01.EP01`, the name is that episode.
+///
 /// `None` when the name has no numbering; is longer than [`MAX_TITLE_BYTES`]; names more than
-/// [`MAX_EPISODES`] episodes; names a range that runs backwards or into another season; or is a
-/// pack of several seasons, which is no one season's pack.
+/// [`MAX_EPISODES`] episodes; names a range that runs backwards or into another season; is a
+/// pack of several seasons, which is no one season's pack; is a part of a season; or numbers
+/// an episode after a season by a label and then a list or a range of more, which cannot be
+/// read as one release's episodes.
 pub fn parse(title: &str) -> Option<Release> {
     if title.len() > MAX_TITLE_BYTES {
         return None;
@@ -147,11 +155,7 @@ fn season_marked(b: &[u8], i: usize) -> Scan {
     if names_another_season(b, after_season) {
         return Scan::Reject;
     }
-    Scan::Found(Found {
-        start: i,
-        end: after_season,
-        numbering: Numbering::Season { season },
-    })
+    season_alone(b, i, season, after_season)
 }
 
 /// A season marker, a separator and a season marker again, or a dash and digits straight after
@@ -183,26 +187,100 @@ fn season_word(b: &[u8], i: usize) -> Scan {
     {
         return Scan::Reject;
     }
-    let word = skip_separators(b, after_season);
-    for label in [&b"episode"[..], b"ep"] {
-        if b[word..].starts_with(label)
-            && let Some((episode, end)) = number(b, skip_separators(b, word + label.len()), 4)
-        {
-            return Scan::Found(Found {
-                start: i,
-                end,
-                numbering: Numbering::Episodes {
-                    season,
-                    episodes: vec![episode],
-                },
-            });
-        }
+    season_alone(b, i, season, after_season)
+}
+
+/// What a season number with no episode marker stands for, from the word after it. A pack of
+/// the whole season, unless that word says it is a part of one (`S04.Vol.1`, `S01.Extras`,
+/// `Season 2 Part 1`), which is refused. An episode label and a number (`S01.EP01`,
+/// `Season 1 Episode 2`) make it that one episode; a list or range of them, or a number that
+/// does not end where the episode does, is refused.
+fn season_alone(b: &[u8], start: usize, season: u16, end: usize) -> Scan {
+    let word = skip_separators(b, end);
+    if let Some(scan) = labelled_episode(b, start, season, word) {
+        return scan;
+    }
+    if is_part_word(b, word) {
+        return Scan::Reject;
     }
     Scan::Found(Found {
-        start: i,
-        end: after_season,
+        start,
+        end,
         numbering: Numbering::Season { season },
     })
+}
+
+/// `Episode 2`, `Ep.02`, `EP02` and `E02` at `word`, as the episode of `season`. `None` when
+/// the word is no episode label with a number after it.
+fn labelled_episode(b: &[u8], start: usize, season: u16, word: usize) -> Option<Scan> {
+    let digits = episode_label(b, word)?;
+    let single = number(b, digits, 4)
+        .filter(|&(_, end)| !b.get(end).is_some_and(u8::is_ascii_alphanumeric))
+        .filter(|&(_, end)| episode_label(b, skip_one_separator(b, end)).is_none())
+        .filter(|&(_, end)| !is_range(b, end));
+    Some(match single {
+        Some((episode, end)) => Scan::Found(Found {
+            start,
+            end,
+            numbering: Numbering::Episodes {
+                season,
+                episodes: vec![episode],
+            },
+        }),
+        None => Scan::Reject,
+    })
+}
+
+/// Where the number of an episode label at `at` starts: `Episode 2` and `Ep.02` may have
+/// separators before it, `EP02` and `E02` may not.
+fn episode_label(b: &[u8], at: usize) -> Option<usize> {
+    [(&b"episode"[..], true), (b"ep", true), (b"e", false)]
+        .into_iter()
+        .filter(|(label, _)| b[at..].starts_with(label))
+        .map(|(label, spaced)| {
+            let after = at + label.len();
+            if spaced {
+                skip_separators(b, after)
+            } else {
+                after
+            }
+        })
+        .find(|&digits| b.get(digits).is_some_and(u8::is_ascii_digit))
+}
+
+/// Whether a dash and a number of up to three digits that ends the word follow `end`.
+fn is_range(b: &[u8], end: usize) -> bool {
+    b.get(end) == Some(&b'-')
+        && number(b, end + 1, 3)
+            .is_some_and(|(_, after)| !b.get(after).is_some_and(u8::is_ascii_alphanumeric))
+}
+
+/// The words that say a release holds a part of a season, not the whole of it.
+const PART_WORDS: [&[u8]; 11] = [
+    b"vol",
+    b"volume",
+    b"part",
+    b"pt",
+    b"disc",
+    b"disk",
+    b"extras",
+    b"bonus",
+    b"special",
+    b"specials",
+    b"featurettes",
+];
+
+/// Whether the word at `word` is one of [`PART_WORDS`], whole, with or without a number after
+/// it (`Vol.1`, `Vol1`, `Extras`).
+fn is_part_word(b: &[u8], word: usize) -> bool {
+    let rest = &b[word..];
+    let run = &rest[..rest
+        .iter()
+        .take_while(|c| c.is_ascii_alphanumeric())
+        .count()];
+    let (letters, number) =
+        run.split_at(run.iter().take_while(|c| c.is_ascii_alphabetic()).count());
+    PART_WORDS.contains(&letters) && number.iter().all(u8::is_ascii_digit)
 }
 
 /// `1x02` and its lists.

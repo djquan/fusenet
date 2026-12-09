@@ -254,6 +254,7 @@ pub fn show(
         premiered: premiered.and_then(|(y, m, d)| AirDate::new(y, m, d)),
         status: Some("Running".to_owned()),
         network: None,
+        country: None,
         tvdb: None,
         imdb: None,
         episodes: episodes
@@ -261,7 +262,7 @@ pub fn show(
             .map(|&(id, season, number, name, aired)| Episode {
                 id,
                 season,
-                number,
+                number: Some(number),
                 name: name.to_owned(),
                 aired,
             })

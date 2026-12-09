@@ -14,6 +14,8 @@ fn show() -> Show {
         keys: vec![key("Show Name")],
         tvdb: Some(TVDB),
         tvmaze: Some(TVMAZE),
+        year: None,
+        country: None,
         resolution: ResolutionFilter::Any,
     }
 }
@@ -176,18 +178,370 @@ fn rule_2_an_item_with_no_id_is_this_show_when_its_title_key_is_one_of_the_keys(
         offer("SHOW_NAME.2020.S01E05.720p.HDTV"),
     ];
     let wants = wants(&[(1, 2), (1, 3), (1, 4), (1, 5)]);
-    assert_eq!(picks(&show(), &wants, &offers).len(), 4);
+    let of_2020 = Show {
+        year: Some(2020),
+        ..show()
+    };
+    assert_eq!(picks(&of_2020, &wants, &offers).len(), 4);
+}
+
+// Rule 2, the year: a release whose show part ends in a year is the show of that year.
+
+fn galactica(year: Option<u16>) -> Show {
+    Show {
+        keys: vec![key("Battlestar Galactica")],
+        year,
+        ..show()
+    }
+}
+
+#[test]
+fn rule_2_a_release_that_names_another_year_is_not_this_show() {
+    let offers = [
+        offer("Battlestar.Galactica.1978.S01E05.720p.HDTV"),
+        offer("Battlestar Galactica (1978) - S01E05 - Title [720p]"),
+        offer("[Group] Battlestar Galactica 1978 S01E05 [1080p]"),
+        offer("Battlestar.Galactica.2004.S01E05.720p.HDTV"),
+    ];
+    assert!(choose(&galactica(Some(2003)), &one((1, 5)), &offers).is_empty());
+}
+
+#[test]
+fn rule_2_a_release_that_names_the_year_of_the_show_is_this_show() {
+    let offers = [
+        offer("Battlestar.Galactica.2003.S01E05.720p.HDTV"),
+        offer("Battlestar Galactica (2003) - S01E06 - Title [720p]"),
+        offer("[Group] Battlestar Galactica 2003 S01E07 [1080p]"),
+    ];
+    assert_eq!(
+        picks(
+            &galactica(Some(2003)),
+            &wants(&[(1, 5), (1, 6), (1, 7)]),
+            &offers
+        )
+        .len(),
+        3
+    );
+    let pack = [offer("Battlestar.Galactica.2003.S01.720p.HDTV")];
+    assert_eq!(
+        picks(&galactica(Some(2003)), &wants(&[(1, 5), (1, 6)]), &pack),
+        [0]
+    );
+}
+
+#[test]
+fn rule_2_a_release_that_names_no_year_is_this_show_whatever_the_year_of_the_show() {
+    let offer = offer("Battlestar.Galactica.S01E05.720p.HDTV");
+    for year in [Some(2003), Some(1978), None] {
+        assert_eq!(
+            picks(&galactica(year), &one((1, 5)), std::slice::from_ref(&offer)),
+            [0],
+            "{year:?}"
+        );
+    }
+}
+
+#[test]
+fn rule_2_a_show_with_no_year_is_not_a_release_that_names_one() {
+    let offers = [
+        offer("Battlestar.Galactica.2003.S01E05.720p.HDTV"),
+        offer("Battlestar.Galactica.1978.S01E05.720p.HDTV"),
+    ];
+    assert!(choose(&galactica(None), &one((1, 5)), &offers).is_empty());
+}
+
+#[test]
+fn rule_2_the_year_of_the_release_decides_between_two_shows_of_one_title() {
+    let offers = [
+        offer("Battlestar.Galactica.1978.S01E05.720p.HDTV"),
+        offer("Battlestar.Galactica.2003.S01E05.720p.HDTV"),
+    ];
+    assert_eq!(picks(&galactica(Some(1978)), &one((1, 5)), &offers), [0]);
+    assert_eq!(picks(&galactica(Some(2003)), &one((1, 5)), &offers), [1]);
+}
+
+#[test]
+fn rule_2_the_ids_decide_before_the_year_does() {
+    let mut other_year = offer("Battlestar.Galactica.1978.S01E05.720p.HDTV");
+    other_year.tvdb = Some(TVDB);
+    assert_eq!(
+        picks(&galactica(Some(2003)), &one((1, 5)), &[other_year]),
+        [0],
+        "the item says it is this show"
+    );
+    let mut other_show = offer("Battlestar.Galactica.2003.S01E05.720p.HDTV");
+    other_show.tvdb = Some(TVDB + 1);
+    assert!(choose(&galactica(Some(2003)), &one((1, 5)), &[other_show]).is_empty());
+}
+
+#[test]
+fn rule_2_a_year_is_a_year_only_after_another_word() {
+    let year_is_the_title = Show {
+        keys: vec![key("1923")],
+        year: Some(2022),
+        ..show()
+    };
+    assert_eq!(
+        picks(
+            &year_is_the_title,
+            &one((1, 1)),
+            &[offer("1923.S01E01.1080p.WEB-DL")]
+        ),
+        [0],
+        "the title is the year"
+    );
+    assert_eq!(
+        picks(
+            &year_is_the_title,
+            &one((1, 1)),
+            &[offer("1923.2022.S01E01.1080p.WEB-DL")]
+        ),
+        [0]
+    );
+    assert!(
+        choose(
+            &year_is_the_title,
+            &one((1, 1)),
+            &[offer("1923.2023.S01E01.1080p.WEB-DL")]
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn rule_2_a_number_that_is_not_a_year_is_part_of_the_title() {
+    let hundred = Show {
+        keys: vec![key("The 100")],
+        year: Some(2014),
+        ..show()
+    };
+    assert_eq!(
+        picks(&hundred, &one((1, 1)), &[offer("The.100.S01E01.720p.HDTV")]),
+        [0]
+    );
+    let old_number = Show {
+        keys: vec![key("Show 1899")],
+        year: Some(2020),
+        ..show()
+    };
+    assert_eq!(
+        picks(
+            &old_number,
+            &one((1, 1)),
+            &[offer("Show.1899.S01E01.720p.HDTV")]
+        ),
+        [0],
+        "1899 is no year"
+    );
+}
+
+#[test]
+fn rule_2_a_release_written_without_the_marks_of_the_title_is_this_show() {
+    let shogun = Show {
+        keys: vec![key("Shōgun")],
+        ..show()
+    };
+    let offers = [
+        offer("Shogun.S01E01.1080p.WEB-DL"),
+        offer("SHOGUN - S01E02 - Title [1080p]"),
+        offer("Sh\u{14d}gun.S01E03.1080p.WEB-DL"),
+    ];
+    let mut picked = picks(&shogun, &wants(&[(1, 1), (1, 2), (1, 3)]), &offers);
+    picked.sort_unstable();
+    assert_eq!(picked, [0, 1, 2]);
 }
 
 #[test]
 fn rule_2_an_item_with_no_id_and_another_title_is_not_this_show() {
     let offers = [
         offer("Another.Show.S01E02.720p.HDTV"),
-        offer("Show.Name.US.S01E02.720p.HDTV"),
+        offer("Show.Name.Extra.S01E02.720p.HDTV"),
         offer("Show.S01E02.720p.HDTV"),
         offer("S01E02.720p.HDTV"),
     ];
     assert!(choose(&show(), &one((1, 2)), &offers).is_empty());
+}
+
+// Rule 2, the country: a release may add the country of the show to its title.
+
+/// A show of the United States, as TVmaze gives NBC's country.
+fn office(title: &str) -> Show {
+    Show {
+        keys: vec![key(title)],
+        country: Some("US".to_owned()),
+        ..show()
+    }
+}
+
+#[test]
+fn rule_2_a_trailing_country_word_of_the_shows_own_country_is_this_show() {
+    let offers = [
+        offer("The.Office.US.S01E05.720p.HDTV"),
+        offer("the office us - s01e10 - Title [720p]"),
+        offer("The Office (US) S01E11 720p HDTV"),
+    ];
+    let all = wants(&[(1, 5), (1, 10), (1, 11)]);
+    let mut picked = picks(&office("The Office"), &all, &offers);
+    picked.sort_unstable();
+    assert_eq!(picked, [0, 1, 2]);
+}
+
+#[test]
+fn rule_2_a_trailing_country_word_of_another_country_is_another_show() {
+    let offers = [
+        offer("The.Office.UK.S01E06.720p.HDTV"),
+        offer("The.Office.AU.S01E07.720p.HDTV"),
+        offer("The.Office.NZ.S01E08.720p.HDTV"),
+        offer("The.Office.CA.S01E09.720p.HDTV"),
+        offer("[Group] The_Office_Uk_S01E12_720p"),
+    ];
+    let all = wants(&[(1, 6), (1, 7), (1, 8), (1, 9), (1, 12)]);
+    assert!(choose(&office("The Office"), &all, &offers).is_empty());
+    let british = Show {
+        country: Some("GB".to_owned()),
+        ..office("The Office")
+    };
+    let mut picked = picks(&british, &all, &offers);
+    picked.sort_unstable();
+    assert_eq!(picked, [0, 4], "uk is Great Britain's code, GB");
+}
+
+#[test]
+fn rule_2_a_country_word_is_no_match_for_a_show_whose_country_is_not_known() {
+    let unknown = Show {
+        country: None,
+        ..office("The Office")
+    };
+    assert!(
+        choose(
+            &unknown,
+            &one((1, 5)),
+            &[offer("The.Office.US.S01E05.720p.HDTV")]
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        picks(
+            &unknown,
+            &one((1, 5)),
+            &[offer("The.Office.S01E05.720p.HDTV")]
+        ),
+        [0],
+        "a release with no country word still matches by its title"
+    );
+}
+
+#[test]
+fn rule_2_a_country_word_may_come_before_the_year_of_the_release() {
+    let of_2005 = Show {
+        year: Some(2005),
+        ..office("The Office")
+    };
+    assert_eq!(
+        picks(
+            &of_2005,
+            &one((1, 5)),
+            &[offer("The.Office.US.2005.S01E05.720p.HDTV")]
+        ),
+        [0]
+    );
+    assert!(
+        choose(
+            &of_2005,
+            &one((1, 5)),
+            &[offer("The.Office.US.2001.S01E05.720p.HDTV")]
+        )
+        .is_empty(),
+        "the year is still the show's"
+    );
+}
+
+#[test]
+fn rule_2_a_season_pack_may_name_the_country_too() {
+    assert_eq!(
+        picks(
+            &office("The Office"),
+            &wants(&[(1, 1), (1, 2)]),
+            &[offer("The.Office.US.S01.720p.HDTV")]
+        ),
+        [0]
+    );
+}
+
+#[test]
+fn rule_2_a_country_in_the_title_of_the_show_is_not_another_country() {
+    let uk = office("The Office UK");
+    let offers = [
+        offer("The.Office.US.S01E05.720p.HDTV"),
+        offer("The.Office.AU.S01E05.720p.HDTV"),
+        offer("The.Office.S01E05.720p.HDTV"),
+    ];
+    assert!(choose(&uk, &one((1, 5)), &offers).is_empty());
+    assert_eq!(
+        picks(
+            &uk,
+            &one((1, 5)),
+            &[offer("The.Office.UK.S01E05.720p.HDTV")]
+        ),
+        [0]
+    );
+    let bracketed = office("The Office (UK)");
+    assert!(
+        choose(
+            &bracketed,
+            &one((1, 5)),
+            &[offer("The.Office.US.S01E05.720p.HDTV")]
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn rule_2_only_these_five_country_words_are_dropped() {
+    let offers = [
+        offer("The.Office.DE.S01E05.720p.HDTV"),
+        offer("The.Office.GB.S01E05.720p.HDTV"),
+        offer("The.Office.USA.S01E05.720p.HDTV"),
+        offer("The.Office.Extra.S01E05.720p.HDTV"),
+    ];
+    assert!(choose(&office("The Office"), &one((1, 5)), &offers).is_empty());
+}
+
+#[test]
+fn rule_2_a_country_is_a_word_of_its_own_and_has_a_word_before_it() {
+    let jes = office("Jes");
+    assert!(
+        choose(
+            &jes,
+            &one((1, 5)),
+            &[offer("Jesus.S01E05.720p.HDTV"), offer("JesCA.S01E05")]
+        )
+        .is_empty(),
+        "the letters of a word are no country"
+    );
+    let us = office("Us");
+    assert_eq!(
+        picks(&us, &one((1, 5)), &[offer("US.S01E05.720p.HDTV")]),
+        [0],
+        "the title is the country word"
+    );
+    let this_is_us = office("This Is Us");
+    assert_eq!(
+        picks(
+            &this_is_us,
+            &one((1, 5)),
+            &[offer("This.Is.Us.S01E05.720p.HDTV")]
+        ),
+        [0],
+        "the key is tried whole before a country is left out of it"
+    );
+}
+
+#[test]
+fn rule_2_the_country_is_no_help_to_a_show_with_ids_that_differ() {
+    let mut elsewhere = offer("The.Office.US.S01E05.720p.HDTV");
+    elsewhere.tvdb = Some(TVDB + 1);
+    assert!(choose(&office("The Office"), &one((1, 5)), &[elsewhere]).is_empty());
 }
 
 #[test]
@@ -411,28 +765,88 @@ fn best_of(titles: &[&str]) -> usize {
 }
 
 #[test]
-fn ranking_a_higher_revision_wins_over_a_better_picture() {
+fn ranking_a_better_resolution_wins_over_a_higher_revision() {
     assert_eq!(
         best_of(&[
-            "Show.Name.S01E02.2160p.BluRay.REMUX",
-            "Show.Name.S01E02.480p.HDTV.PROPER"
+            "Show.Name.S01E02.480p.HDTV.PROPER",
+            "Show.Name.S01E02.1080p.WEB-DL"
+        ]),
+        1,
+        "a PROPER 480p is not a 1080p WEB-DL"
+    );
+    assert_eq!(
+        best_of(&[
+            "Show.Name.S01E02.720p.HDTV.REAL.PROPER",
+            "Show.Name.S01E02.1080p.HDTV"
         ]),
         1
     );
     assert_eq!(
         best_of(&[
-            "Show.Name.S01E02.1080p.WEB-DL",
-            "Show.Name.S01E02.720p.HDTV.PROPER",
-            "Show.Name.S01E02.480p.HDTV.REAL.PROPER",
+            "Show.Name.S01E02.2160p.BluRay.REMUX",
+            "Show.Name.S01E02.480p.HDTV.PROPER"
         ]),
-        2
+        0
     );
+}
+
+#[test]
+fn ranking_a_better_source_wins_over_a_higher_revision() {
+    assert_eq!(
+        best_of(&[
+            "Show.Name.S01E02.1080p.HDTV.PROPER",
+            "Show.Name.S01E02.1080p.WEB-DL"
+        ]),
+        1
+    );
+    assert_eq!(
+        best_of(&[
+            "Show.Name.S01E02.1080p.WEBRip.REAL.PROPER",
+            "Show.Name.S01E02.1080p.BluRay"
+        ]),
+        1
+    );
+}
+
+#[test]
+fn ranking_a_higher_revision_wins_when_the_picture_and_the_source_are_the_same() {
     assert_eq!(
         best_of(&[
             "Show.Name.S01E02.1080p.WEB-DL",
             "Show.Name.S01E02.1080p.WEB-DL.REPACK"
         ]),
         1
+    );
+    assert_eq!(
+        best_of(&[
+            "Show.Name.S01E02.720p.HDTV",
+            "Show.Name.S01E02.720p.HDTV.PROPER",
+            "Show.Name.S01E02.720p.HDTV.REAL.PROPER",
+        ]),
+        2
+    );
+    assert_eq!(
+        best_of(&[
+            "Show.Name.S01E02.HDTV.REAL.REPACK",
+            "Show.Name.S01E02.HDTV.PROPER",
+        ]),
+        0
+    );
+}
+
+#[test]
+fn ranking_a_higher_revision_wins_over_more_episodes_and_a_better_priority() {
+    let single = Offer {
+        priority: 50,
+        ..offer("Show.Name.S01E02.1080p.WEB-DL.PROPER")
+    };
+    let double = Offer {
+        priority: 1,
+        ..offer("Show.Name.S01E02E03.1080p.WEB-DL")
+    };
+    assert_eq!(
+        picks(&show(), &wants(&[(1, 2), (1, 3)]), &[double, single]),
+        [1]
     );
 }
 
@@ -600,7 +1014,11 @@ fn two_releases_of_different_episodes_are_both_picked_best_first() {
         offer("Show.Name.S01E04.720p.HDTV.PROPER"),
     ];
     let wants = wants(&[(1, 2), (1, 3), (1, 4)]);
-    assert_eq!(picks(&show(), &wants, &offers), [2, 1, 0]);
+    assert_eq!(
+        picks(&show(), &wants, &offers),
+        [1, 2, 0],
+        "1080p, then the PROPER 720p, then the plain 720p"
+    );
 }
 
 #[test]
@@ -689,15 +1107,6 @@ fn a_pick_says_the_offer_its_quality_and_its_revision() {
         picked,
         [
             Pick {
-                offer: 1,
-                episodes: vec![(1, 2)],
-                quality: Quality {
-                    resolution: R::R2160,
-                    source: S::Remux
-                },
-                revision: 3,
-            },
-            Pick {
                 offer: 0,
                 episodes: vec![(1, 1)],
                 quality: Quality {
@@ -705,6 +1114,15 @@ fn a_pick_says_the_offer_its_quality_and_its_revision() {
                     source: S::Tv
                 },
                 revision: 1,
+            },
+            Pick {
+                offer: 1,
+                episodes: vec![(1, 2)],
+                quality: Quality {
+                    resolution: R::R2160,
+                    source: S::Remux
+                },
+                revision: 3,
             },
         ]
     );

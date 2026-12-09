@@ -1,0 +1,20 @@
+{% extends "app.html" %}
+{% import "series_macros.html" as s %}
+{% import "settings_macros.html" as m %}
+{% block title %}Upcoming - Series - fusenet{% endblock %}
+{% block content %}
+{% call s::series_head(chrome.base, library) %}{% endcall %}
+{% call m::tabs(tabs, "Series") %}{% endcall %}
+<p class="count" data-f="total">{{ count }}</p>
+{% if !rows.is_empty() %}<table id="upcoming" class="series-table across">
+<thead><tr><th scope="col" class="col-aired">Air date</th><th scope="col" class="col-show">Show</th><th scope="col" class="col-number">Episode</th><th scope="col" class="col-title">Title</th></tr></thead>
+<tbody>
+{% for e in rows %}<tr class="episode-across" id="across-{{ e.id }}">
+<td class="col-aired">{% call s::when(e.aired) %}{% endcall %}</td>
+<td class="col-show"><a href="{{ chrome.base }}/series/{{ e.show }}">{{ e.heading }}</a></td>
+<td class="col-number" data-label="Episode">{{ e.code }}</td>
+<td class="col-title">{{ e.title }}</td>
+</tr>
+{% endfor %}</tbody>
+</table>
+{% endif %}{% endblock %}

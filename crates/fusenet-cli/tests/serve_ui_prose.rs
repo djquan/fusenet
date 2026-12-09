@@ -26,8 +26,9 @@ const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/ui_prose.txt");
 /// The most sentences the UI may say. Blessing does not raise it: lower it when a sentence goes,
 /// and raise it only when the operator asks for that sentence by name. The one exception is a line
 /// made of data, such as a count (the operator allowed it on 2026-12-08): 66 sentences, and the
-/// count of the Series page, `N series`.
-const CEILING: usize = 67;
+/// counts of the Series pages, `N series`, `N wanted`, `N upcoming`, and `N shows` on the two
+/// searches of the Add page.
+const CEILING: usize = 71;
 
 const HEADER: &str = "\
 # Every sentence the UI shows a reader, page by page: `<page> <kind>: <text>`, where the kind is
@@ -59,11 +60,13 @@ const STOPS: [&str; 26] = [
 ];
 
 /// The pages a signed-in visitor opens, in every state.
-const PAGES: [&str; 15] = [
+const PAGES: [&str; 17] = [
     "/queue",
     "/history",
     "/search",
     "/series",
+    "/series/wanted",
+    "/series/upcoming",
     "/settings/servers",
     "/settings/indexers",
     "/settings/categories",
