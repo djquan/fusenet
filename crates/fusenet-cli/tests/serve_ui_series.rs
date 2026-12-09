@@ -1256,6 +1256,45 @@ async fn the_shows_toggle_watches_the_show_and_leaves_each_episodes_own_choice()
     assert!(html.contains("<dt>Episodes</dt><dd>0/1</dd>"), "{html}");
 }
 
+/// The show's facts as an answer sends them out of band: what its `Episodes` says.
+fn episodes_fact(answer: &str) -> Option<String> {
+    let facts = between(
+        answer,
+        "<dl class=\"show-facts\" id=\"show-facts\" hx-swap-oob=\"true\">",
+        "</dl>",
+    )?;
+    between(facts, "<dt>Episodes</dt><dd>", "</dd>").map(str::to_owned)
+}
+
+/// The reviewer turned an episode off and the show's `Episodes 1/10` stayed as it was.
+#[tokio::test]
+async fn a_toggle_sends_the_shows_count_of_episodes_with_the_rows_it_changed() {
+    let world = World::start("series-facts").await;
+    let id = world.add(526, "any", "all").await;
+    let pilot = world.episode(id, 1, 1);
+    let off = world
+        .htmx(&format!("/series/{id}/episode/{pilot}/unmonitor"), &[])
+        .await
+        .text();
+    assert_eq!(episodes_fact(&off).as_deref(), Some("0/2"), "{off}");
+    let season = world
+        .htmx(&format!("/series/{id}/season/1/unmonitor"), &[])
+        .await
+        .text();
+    assert_eq!(episodes_fact(&season).as_deref(), Some("0/1"), "{season}");
+    let on = world
+        .htmx(&format!("/series/{id}/season/1/monitor"), &[])
+        .await
+        .text();
+    assert_eq!(episodes_fact(&on).as_deref(), Some("0/3"));
+    let page = world.get(&format!("/series/{id}")).await.text();
+    assert!(
+        page.contains("<dl class=\"show-facts\" id=\"show-facts\">"),
+        "the page's facts are what an answer replaces: {page}"
+    );
+    assert!(page.contains("<dt>Episodes</dt><dd>0/3</dd>"));
+}
+
 #[tokio::test]
 async fn a_button_for_a_part_the_show_does_not_have_changes_nothing() {
     let world = World::start("series-wrong-part").await;
