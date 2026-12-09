@@ -139,10 +139,12 @@ impl Engine {
         Arc::clone(&locked(&self.inner.servers))
     }
 
-    /// Replaces the servers for every job submitted after the call, checked as
-    /// [`Engine::new`] checks them. A job submitted before keeps the list it was submitted with,
-    /// which [`JobHandle::servers`] returns; jobs still download one at a time, so no server ever
-    /// has more connections than its limit. A list that is refused leaves the old one in force.
+    /// Replaces the servers that [`submit`](Self::submit) gives every job after the call, checked
+    /// as [`Engine::new`] checks them; a job given its own by [`submit_to`](Self::submit_to) does
+    /// not read them, so for a caller that submits only that way this is the check alone. A job
+    /// submitted before keeps the list it was submitted with, which [`JobHandle::servers`]
+    /// returns; jobs still download one at a time, so no server ever has more connections than its
+    /// limit. A list that is refused leaves the old one in force.
     pub fn set_servers(&self, servers: Vec<ServerConfig>) -> Result<(), ConfigError> {
         let list = ServerList::new(servers, &self.inner.tuning)?;
         *locked(&self.inner.servers) = Arc::new(list);

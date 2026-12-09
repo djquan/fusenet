@@ -1748,9 +1748,14 @@ impl Engine {
     /// Applies at once to the running job and to later ones. `None` lifts the limit.
     pub fn set_rate_limit(&self, limit: Option<ByteRate>);
     pub fn rate_limit(&self) -> Option<ByteRate>;
-    /// Replaces the servers for every job submitted after the call. A submitted job keeps
-    /// the list it was submitted with, which `JobHandle::servers` returns.
+    /// Replaces the servers `submit` gives every job after the call. A submitted job keeps
+    /// the list it was submitted with, which `JobHandle::servers` returns. Serve submits with
+    /// `submit_to` alone, so to serve it is the check of a new list.
     pub fn set_servers(&self, servers: Vec<ServerConfig>) -> Result<(), ConfigError>;
+    /// `submit` with the caller's servers for the job: serve gives it the enabled servers
+    /// whose login was not refused, read once with its decision to hold the job.
+    pub async fn submit_to(&self, servers: Vec<ServerConfig>, nzb_bytes: Vec<u8>,
+        options: JobOptions) -> Result<JobHandle, SubmitError>;
 }
 impl JobHandle { pub fn servers(&self) -> &[ServerConfig]; }
 
@@ -1782,11 +1787,12 @@ pub struct JobOptions {
 | `files` | SABnzbd `get_files`, the UI's expanded row | Scheduler answers a `Control` with a snapshot, in `note_while_closing` too ([E-F20](reviews/engine-state.md)) | Snapshot during download matches the plan; a snapshot during verify is not empty |
 | `set_rate_limit` | SABnzbd `config&name=speedlimit`, schedules | `Inner.rate_limit` becomes a `watch`; one more `select!` arm in `Scheduler::pump` rebuilds the token bucket (`scheduler.rs:435`, `limiter.rs:25`) | Limit changes mid-job, measured rate follows within 2 s |
 | `set_servers`, `JobHandle::servers` | Server edits, enable and disable, probing a held queue with the new list | `Inner.servers` behind a lock, read at `submit`, as `Scheduler::new` already builds `ServerState` there (`engine.rs:303-311`) ([E-F17](reviews/engine-state.md)) | Job N keeps old servers; job N+1 uses new ones |
+| `submit_to` (second UX sprint) | A job logs in to the enabled servers but those whose login was refused, read once with the decision to hold it; serve submits only this way, so `set_servers` is its check of a new list | `submit` with the caller's `ServerList`, checked as `Engine::new` checks one (`SubmitError::Servers`) | The job's servers are the list given; a refused list is `SubmitError::Servers` |
 | `Progress::server_bytes` | `server_stats` and history totals, including failed jobs, whose `JobReport` is lost | Scheduler tally of wire bytes | Per-server sums equal the wire bytes `fusenet-testserver` counted. The follower adds per-run deltas to `server_day`, never a maximum ([E-F18](reviews/engine-state.md)) |
 | `passwords` | Password list, retry with a password, `name / password` | `names.rs:155-174` tries the list first | First wrong, second right: unpacks |
 | `check_server` | **Test server** before saving | Shares `check_servers`' code (`engine.rs:346`) | Good, bad login, refused |
 
-Not in phase 1: a server `name` in the engine. The server maps `server_bytes` positions to names through `JobHandle::servers` ([Q17](#open-questions-for-the-operator)).
+Not in phase 1: a server `name` in the engine. The server maps `server_bytes` positions to names through the list it gave `submit_to`, which `JobHandle::servers` returns ([Q17](#open-questions-for-the-operator)).
 
 ### Phase 2: post-processing overlaps the next download
 
