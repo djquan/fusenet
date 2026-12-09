@@ -77,7 +77,7 @@ use crate::domain::{
 use crate::follow::{Follow, Followed, follow};
 use crate::live::Board;
 use crate::post::{PostError, Step, engine_options};
-use crate::server_status::ServerStatus;
+use crate::server_status::{NewsServer, ServerStatus};
 use crate::settings::EngineSlot;
 use crate::store::{Removed, Store, StoreError};
 use owed::{Owing, Then};
@@ -762,27 +762,25 @@ impl Actor {
                 return self.stop_row(&row, stopped, row.bytes_done).await;
             }
         };
-        let servers: Vec<ServerConfig> = self
-            .status
-            .usable()
-            .into_iter()
-            .map(|server| server.config)
-            .collect();
+        let servers = self.status.usable();
         if servers.is_empty() {
             return self.stop_row(&row, refused_logins(), row.bytes_done).await;
         }
+        let configs: Vec<ServerConfig> = servers.iter().map(|s| s.config.clone()).collect();
         let mut target = nzb.target;
         for _ in 0..MAX_REPICKS {
             match engine
                 .submit_to(
-                    servers.clone(),
+                    configs.clone(),
                     bytes.clone(),
                     engine_options(&row, &target),
                 )
                 .await
             {
                 Ok(handle) => {
-                    return self.follow(row, target, nzb.content, handle, engine).await;
+                    return self
+                        .follow(row, target, nzb.content, handle, engine, servers)
+                        .await;
                 }
                 Err(error) => {
                     let begun = hold::work_dir_exists(engine.work_dir(), nzb.content).await;
@@ -819,6 +817,7 @@ impl Actor {
         content: JobId,
         handle: JobHandle,
         engine: &Engine,
+        servers: Vec<NewsServer>,
     ) -> Result<(), StoreError> {
         if handle.name() != target.folder {
             debug_assert_eq!(
@@ -855,6 +854,7 @@ impl Actor {
             stats_flush: self.timing.stats_flush,
             wake: Arc::clone(&self.wake),
             status: self.status.clone(),
+            servers,
         }));
         self.runs.push(Run::Following(Following {
             nzo,

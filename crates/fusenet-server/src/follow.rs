@@ -25,7 +25,7 @@ use std::time::Duration;
 
 use fusenet::{
     Engine, JobError, JobEvent, JobHandle, JobState, JobWarning, Progress, ServerArticles,
-    ServerConfig, ServerFailure, ServerId, Tuning,
+    ServerFailure, ServerId, Tuning,
 };
 use tokio::sync::Notify;
 use tokio::time::{Instant, MissedTickBehavior};
@@ -60,6 +60,9 @@ pub(crate) struct Follow {
     pub wake: Arc<Notify>,
     /// Where a server the engine gives up on is noted as failing, and as working once it delivers.
     pub status: ServerStatus,
+    /// The servers the job was submitted to, in the order the engine numbers them, with the names
+    /// the settings give them.
+    pub servers: Vec<NewsServer>,
 }
 
 /// How the job ended, as far as the follower can tell.
@@ -127,31 +130,15 @@ impl Notes {
 /// each lost, and how many articles each had delivered when the job last reported.
 struct Health {
     status: ServerStatus,
-    /// Each of the job's servers by its place: the name the settings give it, and what the job
-    /// logs in to it with, whose digest says which login an outcome is of. `None` for a server
-    /// the settings no longer name.
-    servers: Vec<Option<(String, server_status::Target)>>,
+    /// Each of the job's servers by its place, with its name and the login the job has for it,
+    /// which says which login an outcome is of.
+    servers: Vec<NewsServer>,
     lost: Vec<Option<ServerFailure>>,
     delivered: Vec<u32>,
 }
 
 impl Health {
-    fn new(
-        status: ServerStatus,
-        servers: &[ServerConfig],
-        names: &[String],
-        known: &[NewsServer],
-    ) -> Self {
-        let servers: Vec<Option<(String, server_status::Target)>> = servers
-            .iter()
-            .zip(names)
-            .map(|(server, name)| {
-                known
-                    .iter()
-                    .any(|named| &named.name == name)
-                    .then(|| (name.clone(), server_status::target_of(server)))
-            })
-            .collect();
+    fn new(status: ServerStatus, servers: Vec<NewsServer>) -> Self {
         Self {
             status,
             lost: vec![None; servers.len()],
@@ -177,16 +164,16 @@ impl Health {
             JobEvent::ServerUnavailable { server, reason } => (server, Some(reason.clone())),
             _ => return,
         };
-        let Some(Some((name, target))) = self.servers.get(server.get() as usize) else {
+        let Some(named) = self.servers.get(server.get() as usize) else {
             return;
         };
         let failure =
             failure.unwrap_or_else(|| ServerFailure::Unreachable("nothing arrived".to_owned()));
         let problem =
-            server_status::problem_of(&failure, target, Tuning::default().connect_timeout);
+            server_status::problem_of(&failure, &named.target(), Tuning::default().connect_timeout);
         self.status.record(
-            name,
-            server_status::digest_of(target),
+            &named.name,
+            named.login,
             server_status::Probe::Failed(problem),
         );
     }
@@ -199,9 +186,8 @@ impl Health {
             };
             if articles.fetched > *delivered {
                 *delivered = articles.fetched;
-                if let Some(Some((name, target))) = self.servers.get(place) {
-                    self.status
-                        .note_working(name, server_status::digest_of(target));
+                if let Some(named) = self.servers.get(place) {
+                    self.status.note_working(&named.name, named.login);
                 }
             }
         }
@@ -223,11 +209,11 @@ pub(crate) async fn follow(job: Follow) -> Followed {
         stats_flush,
         wake,
         status,
+        servers,
     } = job;
     let nzo = row.nzo_id.clone();
-    let known = status.servers();
-    let server_names = names_of(handle.servers(), &known);
-    let mut health = Health::new(status, handle.servers(), &server_names, &known);
+    let server_names: Vec<String> = servers.iter().map(|server| server.name.clone()).collect();
+    let mut health = Health::new(status, servers);
     let mut counting = Counting::new(server_names.clone());
     let mut flush_clock = tokio::time::interval_at(Instant::now() + stats_flush, stats_flush);
     flush_clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -318,41 +304,6 @@ async fn see(event: &JobEvent, health: &mut Health, notes: &mut Notes, store: &S
     {
         tracing::warn!(%error, "could not write a warning row");
     }
-}
-
-/// The name each of the job's servers is counted under: the enabled `[[server]]` of the settings
-/// with the same login (host, port, TLS, user and password), so two accounts at one address are
-/// two names. A server whose login was saved since the job began takes the name of one at its host
-/// and port that no other server of the job took, and one the settings no longer have is
-/// `host:port`. The job keeps the servers it was submitted with, so this is read once, when the job
-/// begins.
-fn names_of(servers: &[ServerConfig], known: &[NewsServer]) -> Vec<String> {
-    let mut taken = vec![false; known.len()];
-    let mut names: Vec<Option<String>> = vec![None; servers.len()];
-    for by_login in [true, false] {
-        for (server, name) in servers.iter().zip(&mut names) {
-            if name.is_some() {
-                continue;
-            }
-            let login = server_status::login_of(server);
-            let same = |named: &NewsServer| {
-                if by_login {
-                    named.login == login
-                } else {
-                    named.config.host == server.host && named.config.port == server.port
-                }
-            };
-            if let Some(at) = (0..known.len()).find(|&at| !taken[at] && same(&known[at])) {
-                taken[at] = true;
-                *name = Some(known[at].name.clone());
-            }
-        }
-    }
-    servers
-        .iter()
-        .zip(names)
-        .map(|(server, name)| name.unwrap_or_else(|| format!("{}:{}", server.host, server.port)))
-        .collect()
 }
 
 /// What one server had sent in a run when it was last written down.
@@ -447,16 +398,10 @@ impl Counting {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fusenet::ServerConfig;
 
     fn engine_server(host: &str, port: u16) -> ServerConfig {
         ServerConfig::new(host, port)
-    }
-
-    /// The server at `host` and `port` that logs in as `user`.
-    fn account(host: &str, port: u16, user: &str) -> ServerConfig {
-        let mut server = engine_server(host, port);
-        server.credentials = Some(fusenet::Credentials::new(user, "password"));
-        server
     }
 
     fn named(name: &str, server: &ServerConfig) -> NewsServer {
@@ -467,14 +412,10 @@ mod tests {
     fn a_server_the_engine_leaves_alone_fails_for_the_connection_it_lost_and_one_unnamed_is_not_noted()
      {
         let status = ServerStatus::default();
-        let servers = [
-            engine_server("a.example", 563),
-            engine_server("gone.example", 119),
-        ];
-        let known = [named("primary", &servers[0])];
-        status.follow(known.to_vec());
-        let names = names_of(&servers, &known);
-        let mut health = Health::new(status.clone(), &servers, &names, &known);
+        let primary = named("primary", &engine_server("a.example", 563));
+        let gone = named("gone", &engine_server("gone.example", 119));
+        status.follow(vec![primary.clone()]);
+        let mut health = Health::new(status.clone(), vec![primary, gone]);
         health.see(&JobEvent::Warning(JobWarning::ConnectionLost {
             server: ServerId::new(0),
             failure: ServerFailure::Unreachable("connection refused".into()),
@@ -514,12 +455,8 @@ mod tests {
             server
         };
         let (old, new) = (with("wrong"), with("right"));
-        let known = [named("primary", &new)];
-        status.follow(known.to_vec());
-        let servers = [old];
-        let names = names_of(&servers, &known);
-        assert_eq!(names, ["primary"], "named by its host and port");
-        let mut health = Health::new(status.clone(), &servers, &names, &known);
+        status.follow(vec![named("primary", &new)]);
+        let mut health = Health::new(status.clone(), vec![named("primary", &old)]);
         health.see(&JobEvent::ServerUnavailable {
             server: ServerId::new(0),
             reason: ServerFailure::AuthFailed("481".into()),
@@ -529,43 +466,32 @@ mod tests {
     }
 
     #[test]
-    fn a_server_is_counted_under_the_name_the_settings_give_its_login() {
-        let (a, b) = (
-            engine_server("a.example", 563),
-            engine_server("b.example", 119),
+    fn a_refusal_is_kept_under_the_server_the_job_met_it_on_when_another_has_the_same_login() {
+        // One account entered twice. The first stays refused, so the job has the second alone.
+        let mut server = engine_server("x", 119);
+        server.credentials = Some(fusenet::Credentials::new("user", "password"));
+        let (other, news) = (named("other", &server), named("news", &server));
+        let status = ServerStatus::default();
+        status.follow(vec![other.clone(), news.clone()]);
+        status.record(
+            "other",
+            other.login,
+            server_status::Probe::Failed(server_status::problem_of(
+                &ServerFailure::AuthFailed("481".into()),
+                &other.target(),
+                Duration::ZERO,
+            )),
         );
-        let known = [named("primary", &a), named("fill", &b)];
-        assert_eq!(names_of(&[b, a], &known), ["fill", "primary"]);
-    }
-
-    #[test]
-    fn two_accounts_at_one_address_are_told_apart_by_their_login() {
-        // The first account refused the login and is not in the job.
-        let (one, two) = (account("x", 119, "one"), account("x", 119, "two"));
-        let known = [named("one", &one), named("two", &two)];
-        assert_eq!(names_of(std::slice::from_ref(&two), &known), ["two"]);
-        assert_eq!(names_of(&[two, one], &known), ["two", "one"]);
-    }
-
-    #[test]
-    fn a_server_whose_login_was_saved_since_takes_a_name_at_its_address_that_no_other_took() {
-        let (one, two) = (account("x", 119, "one"), account("x", 119, "two"));
-        let saved = account("x", 119, "renamed");
-        let known = [named("one", &saved), named("two", &two)];
-        assert_eq!(names_of(&[two, one], &known), ["two", "one"]);
-    }
-
-    #[test]
-    fn a_server_the_settings_no_longer_have_is_counted_under_its_address() {
-        let servers = [engine_server("gone.example", 563)];
-        assert_eq!(names_of(&servers, &[]), ["gone.example:563"]);
-        assert_eq!(
-            names_of(
-                &servers,
-                &[named("other", &engine_server("gone.example", 119))]
-            ),
-            ["gone.example:563"]
-        );
+        let names = |servers: Vec<NewsServer>| -> Vec<String> {
+            servers.into_iter().map(|server| server.name).collect()
+        };
+        assert_eq!(names(status.usable()), ["news"]);
+        let mut health = Health::new(status.clone(), vec![news]);
+        health.see(&JobEvent::ServerUnavailable {
+            server: ServerId::new(0),
+            reason: ServerFailure::AuthFailed("481".into()),
+        });
+        assert!(names(status.usable()).is_empty(), "news is refused too");
     }
 
     /// What the engine says: bytes, and (fetched, missing) for each server.
