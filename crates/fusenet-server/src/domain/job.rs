@@ -141,6 +141,8 @@ pub enum GrabOrigin {
     ApiV1,
     /// A link in a Newznab feed.
     NewznabLink,
+    /// The watcher of a watched show.
+    Series,
 }
 
 impl GrabOrigin {
@@ -150,6 +152,7 @@ impl GrabOrigin {
             Self::Ui => "ui",
             Self::ApiV1 => "api_v1",
             Self::NewznabLink => "newznab_link",
+            Self::Series => "series",
         }
     }
 
@@ -158,6 +161,7 @@ impl GrabOrigin {
             "ui" => Some(Self::Ui),
             "api_v1" => Some(Self::ApiV1),
             "newznab_link" => Some(Self::NewznabLink),
+            "series" => Some(Self::Series),
             _ => None,
         }
     }
@@ -348,6 +352,9 @@ mod tests {
             },
             Source::Grab {
                 origin: GrabOrigin::NewznabLink,
+            },
+            Source::Grab {
+                origin: GrabOrigin::Series,
             },
         ];
         for source in sources {

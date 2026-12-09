@@ -83,6 +83,27 @@ pub struct Wants {
     pub seasons: BTreeMap<u16, SeasonFacts>,
 }
 
+impl Wants {
+    /// The episodes wanted in `season`, in order.
+    pub fn in_season(&self, season: u16) -> Vec<(u16, u16)> {
+        self.episodes
+            .range((season, 0)..=(season, u16::MAX))
+            .copied()
+            .collect()
+    }
+
+    /// The episodes a pack of the whole `season` would give: those wanted in it, when the season
+    /// has fully aired and every monitored episode of it is wanted. `None` when no pack of the
+    /// season could be taken.
+    pub fn season_pack(&self, season: u16) -> Option<Vec<(u16, u16)>> {
+        let facts = self.seasons.get(&season)?;
+        let wanted = self.in_season(season);
+        let all_monitored_wanted =
+            usize::try_from(facts.monitored).is_ok_and(|monitored| monitored == wanted.len());
+        (facts.aired && !wanted.is_empty() && all_monitored_wanted).then_some(wanted)
+    }
+}
+
 /// One release from a search or a feed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Offer {
@@ -233,17 +254,7 @@ fn wanted_episodes(wants: &Wants, numbering: &Numbering) -> Option<Vec<(u16, u16
                 .all(|e| wants.episodes.contains(e))
                 .then_some(covered)
         }
-        Numbering::Season { season } => {
-            let facts = wants.seasons.get(season)?;
-            let wanted: Vec<(u16, u16)> = wants
-                .episodes
-                .range((*season, 0)..=(*season, u16::MAX))
-                .copied()
-                .collect();
-            let all_monitored_wanted =
-                usize::try_from(facts.monitored).is_ok_and(|monitored| monitored == wanted.len());
-            (facts.aired && !wanted.is_empty() && all_monitored_wanted).then_some(wanted)
-        }
+        Numbering::Season { season } => wants.season_pack(*season),
         Numbering::Daily(_) => None,
     }
 }

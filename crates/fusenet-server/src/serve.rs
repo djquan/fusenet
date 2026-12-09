@@ -41,6 +41,7 @@ use crate::http::setup;
 use crate::indexers::{Clock, Indexers};
 use crate::logging::{Logs, SETUP_TOKEN_LINE};
 use crate::redact::Redactor;
+use crate::series::Watch;
 use crate::server_status;
 use crate::settings::{DEFAULT_LISTEN, Live, seed_categories};
 use crate::stop::{StopRequest, Stopped};
@@ -353,6 +354,7 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
     Watcher::new(Arc::clone(&live), app.adder().clone(), store.clone())
         .asked_by(app.scan_now().clone())
         .spawn();
+    Watch::new(app.clone()).spawn();
     tracing::info!(%listen, "listening");
 
     let mut terminate =

@@ -16,11 +16,18 @@
 //!
 //! An episode's state is never stored: [`detail`](Series::detail) works it out from the row, the
 //! live grab and the clock (`domain::episode_state`).
+//!
+//! [`Watch`] is the task that uses the service for what the indexers and the jobs say: it searches,
+//! grabs, settles the jobs that ended and files their videos in the library. `watch.rs` is the
+//! task and its step, `hunt.rs` the searches, the feed and the grabs, `import.rs` the files.
 
 mod add;
 mod error;
+mod hunt;
+mod import;
 mod model;
 mod tvmaze;
+mod watch;
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -33,6 +40,7 @@ pub use add::{REFRESH_EVERY_SECS, REFRESH_PER_CALL, RefreshReport};
 pub use error::SeriesError;
 pub use model::{EpisodeView, Hunt, Season, ShowDetail, ShowSummary};
 pub use tvmaze::{Tvmaze, TvmazeError};
+pub use watch::{Stepped, Watch};
 
 use crate::category_dir::{AbsoluteDir, OwnFolders, Refusal};
 use crate::config_writer::ConfigWriter;
