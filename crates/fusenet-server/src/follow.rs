@@ -244,14 +244,7 @@ pub(crate) async fn follow(job: Follow) -> Followed {
         tokio::select! {
             biased;
             event = events.recv(), if listening => match event {
-                Some(event) => {
-                    health.see(&event);
-                    if let Some((kind, text)) = notes.see(&event)
-                        && let Err(error) = store.add_warning(Timestamp::now(), kind, &text).await
-                    {
-                        tracing::warn!(%error, "could not write a warning row");
-                    }
-                }
+                Some(event) => see(&event, &mut health, &mut notes, &store).await,
                 None => listening = false,
             },
             _ = flush_clock.tick() => {
@@ -274,6 +267,11 @@ pub(crate) async fn follow(job: Follow) -> Followed {
             result = &mut wait => break result,
         }
     };
+    // An event sent after `events` was polled and before the end was is still queued: it is read
+    // here, without waiting, since the direct unpack may hold the events open.
+    while let Ok(Some(event)) = tokio::time::timeout(Duration::ZERO, events.recv()).await {
+        see(&event, &mut health, &mut notes, &store).await;
+    }
     let (bytes_done, latest) = {
         let latest = progress.borrow().clone();
         (latest.bytes_done, latest)
@@ -309,6 +307,16 @@ pub(crate) async fn follow(job: Follow) -> Followed {
         Ok(()) => Followed::Completed,
         Err(PostError::RowGone) => Followed::RowGone,
         Err(error) => Followed::PostFailed(error),
+    }
+}
+
+/// Notes `event` in the job's health and, the first time of its kind, as a warning row.
+async fn see(event: &JobEvent, health: &mut Health, notes: &mut Notes, store: &Store) {
+    health.see(event);
+    if let Some((kind, text)) = notes.see(event)
+        && let Err(error) = store.add_warning(Timestamp::now(), kind, &text).await
+    {
+        tracing::warn!(%error, "could not write a warning row");
     }
 }
 
