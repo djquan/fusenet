@@ -133,7 +133,7 @@ fn rule_2_an_item_with_another_shows_id_is_not_this_show_though_its_title_matche
 }
 
 #[test]
-fn rule_2_an_id_of_a_show_that_has_none_matches_nothing() {
+fn rule_2_an_id_the_show_does_not_have_leaves_the_title_to_decide() {
     let unnumbered = Show {
         tvdb: None,
         tvmaze: None,
@@ -141,12 +141,29 @@ fn rule_2_an_id_of_a_show_that_has_none_matches_nothing() {
     };
     let mut item = offer("Show.Name.S01E02.720p.HDTV");
     item.tvdb = Some(TVDB);
-    assert!(choose(&unnumbered, &one((1, 2)), &[item.clone()]).is_empty());
-    item.tvdb = None;
     assert_eq!(
-        picks(&unnumbered, &one((1, 2)), &[item]),
+        picks(&unnumbered, &one((1, 2)), &[item.clone()]),
         [0],
-        "no id on either side: the title"
+        "the show has no tvdb id to compare: the title"
+    );
+    item.title = "Other.Show.S01E02.720p.HDTV".to_owned();
+    assert!(choose(&unnumbered, &one((1, 2)), &[item]).is_empty());
+
+    let tvmaze_only = Show {
+        tvdb: None,
+        ..show()
+    };
+    let mut tagged = offer("Show.Name.S01E02.720p.HDTV");
+    tagged.tvdb = Some(1);
+    assert_eq!(
+        picks(&tvmaze_only, &one((1, 2)), &[tagged.clone()]),
+        [0],
+        "a tvdb id against a show known only by TVmaze: the title"
+    );
+    tagged.tvmaze = Some(TVMAZE + 1);
+    assert!(
+        choose(&tvmaze_only, &one((1, 2)), &[tagged]).is_empty(),
+        "a tvmaze id both sides have, and it differs"
     );
 }
 
