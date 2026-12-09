@@ -1046,13 +1046,34 @@ async fn the_search_finds_shows_and_each_row_is_a_form_that_adds_one() {
         "the selects belong to the row's form"
     );
 
+    assert!(found.contains("<p class=\"count\" data-f=\"total\">2 shows</p>"));
     let none = world.get("/series/add?q=zzzzzz").await.text();
     assert!(
-        none.contains("<table id=\"hits\""),
-        "an empty result is the table's header"
+        none.contains("<p class=\"count\" data-f=\"total\">0 shows</p>"),
+        "the reviewer found a bare table header: an empty result is its count: {none}"
     );
-    assert!(!none.contains("<tr class=\"hit\""));
+    assert!(!none.contains("<table"), "and nothing else");
     assert_no_prose(&none, "no results");
+}
+
+/// The reviewer searched for a show that was watched already and was offered its Add again.
+#[tokio::test]
+async fn a_hit_that_is_watched_already_links_to_its_show() {
+    let world = World::start("series-search-added").await;
+    let id = world.add(526, "any", "all").await;
+    let found = world.get("/series/add?q=office").await.text();
+    let watched = between(&found, "<tr class=\"hit\" id=\"hit-526\">", "</tr>").unwrap();
+    assert!(
+        watched.contains(&format!(
+            "<td class=\"col-add\"><a class=\"btn\" href=\"/series/{id}\">Added</a></td>"
+        )),
+        "{watched}"
+    );
+    assert!(!watched.contains("<form"), "nothing to add");
+    assert!(!watched.contains("<select"), "nor to choose");
+    let other = between(&found, "<tr class=\"hit\" id=\"hit-527\">", "</tr>").unwrap();
+    assert!(other.contains("<form id=\"add-527\""));
+    assert_no_prose(&found, "a watched hit");
 }
 
 #[tokio::test]
