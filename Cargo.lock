@@ -862,6 +862,15 @@ dependencies = [
 ]
 
 [[package]]
+name = "fusenet-tv"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
+]
+
+[[package]]
 name = "fusenet-yenc"
 version = "0.1.0"
 dependencies = [

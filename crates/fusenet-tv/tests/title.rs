@@ -1,0 +1,157 @@
+//! `title::key`: the key two spellings of one show share, and the keys of two shows do not.
+
+use fusenet_tv::title::key;
+
+#[test]
+fn the_plans_example_gives_one_key_from_both_spellings() {
+    assert_eq!(
+        key("Marvel's Agents of S.H.I.E.L.D. (2013)"),
+        "marvelsagentsofshield"
+    );
+    assert_eq!(
+        key("Marvels.Agents.of.S.H.I.E.L.D"),
+        "marvelsagentsofshield"
+    );
+}
+
+#[test]
+fn a_title_and_the_way_a_release_writes_it_have_one_key() {
+    for (title, release, expected) in [
+        ("The Office", "the.office", "theoffice"),
+        ("Doctor Who (2005)", "Doctor.Who.2005", "doctorwho"),
+        ("Doctor Who", "Doctor.Who.2005", "doctorwho"),
+        ("Mr. Robot", "Mr.Robot", "mrrobot"),
+        (
+            "Brooklyn Nine-Nine",
+            "Brooklyn.Nine-Nine",
+            "brooklynninenine",
+        ),
+        (
+            "Brooklyn Nine-Nine",
+            "Brooklyn Nine Nine",
+            "brooklynninenine",
+        ),
+        ("Grey's Anatomy", "Greys.Anatomy", "greysanatomy"),
+        ("Grey\u{2019}s Anatomy", "Greys_Anatomy", "greysanatomy"),
+        ("Law & Order", "Law.and.Order", "lawandorder"),
+        ("Law & Order", "Law.&.Order", "lawandorder"),
+        ("Tom and Jerry", "TOM.AND.JERRY", "tomandjerry"),
+        ("The 100", "The.100", "the100"),
+        ("9-1-1", "9.1.1", "911"),
+        ("S.W.A.T. (2017)", "S.W.A.T.2017", "swat"),
+        ("Страшна сила", "СТРАШНА.СИЛА", "страшнасила"),
+        ("Café Society", "café.society", "cafésociety"),
+        ("  The   Office  ", "The_Office", "theoffice"),
+    ] {
+        assert_eq!(key(title), expected, "{title}");
+        assert_eq!(key(release), expected, "{release}");
+    }
+}
+
+#[test]
+fn an_ampersand_is_read_as_and() {
+    assert_eq!(key("&"), "and");
+    assert_eq!(key("R&B"), "randb");
+    assert_eq!(key("Tom & Jerry"), "tomandjerry");
+    assert_eq!(key("Tom&Jerry"), "tomandjerry");
+}
+
+#[test]
+fn only_a_trailing_year_is_dropped() {
+    assert_eq!(key("Show (2013)"), "show");
+    assert_eq!(key("Show 2013"), "show");
+    assert_eq!(key("Show.2013"), "show");
+    assert_eq!(key("Show [1999]"), "show");
+    assert_eq!(key("Show 1900"), "show");
+    assert_eq!(key("Show 2099"), "show");
+    assert_eq!(key("Show 2013 2014"), "show2013");
+    assert_eq!(key("2013 Show"), "2013show");
+    assert_eq!(key("Show 2013 Reloaded"), "show2013reloaded");
+    assert_eq!(key("Blade Runner 2049"), "bladerunner");
+    assert_eq!(key("Space: 1999"), "space");
+}
+
+#[test]
+fn a_number_that_is_not_a_year_stays() {
+    assert_eq!(key("Show 1899"), "show1899");
+    assert_eq!(key("Show 2100"), "show2100");
+    assert_eq!(key("Show 201"), "show201");
+    assert_eq!(key("Show 20135"), "show20135");
+    assert_eq!(key("Show S2013"), "shows2013");
+    assert_eq!(key("Show 2013a"), "show2013a");
+}
+
+#[test]
+fn a_title_that_is_only_a_year_or_a_number_keeps_it() {
+    assert_eq!(key("1883"), "1883");
+    assert_eq!(key("1923"), "1923");
+    assert_eq!(key("2012"), "2012");
+    assert_eq!(key("(2013)"), "2013");
+    assert_eq!(key("24"), "24");
+    assert_eq!(key("1923 (2022)"), "1923");
+}
+
+#[test]
+fn titles_with_nothing_to_compare_give_an_empty_key() {
+    for title in ["", " ", "...", "-_-", "()", "\u{1F600}", "!!!"] {
+        assert_eq!(key(title), "", "{title:?}");
+    }
+}
+
+#[test]
+fn two_shows_do_not_share_a_key() {
+    let titles = [
+        "The Office",
+        "Office",
+        "The Office US",
+        "Doctor Who",
+        "Doctor Who Confidential",
+        "Show",
+        "Show US",
+        "Shows",
+        "Law & Order",
+        "Law & Order SVU",
+        "The 100",
+        "100",
+    ];
+    for (i, a) in titles.iter().enumerate() {
+        for b in &titles[i + 1..] {
+            assert_ne!(key(a), key(b), "{a} and {b}");
+        }
+    }
+}
+
+#[test]
+fn a_key_is_its_own_key() {
+    for title in [
+        "Marvel's Agents of S.H.I.E.L.D. (2013)",
+        "Law & Order",
+        "Show 2013 2014",
+        "\u{130}stanbul",
+        "Straße",
+        "ΟΔΥΣΣΕΥΣ",
+        "1883",
+        "",
+    ] {
+        let once = key(title);
+        assert_eq!(key(&once), once, "{title}");
+    }
+}
+
+#[test]
+fn a_key_holds_only_lowercase_letters_and_digits() {
+    for title in ["Show.Name-X_Y (Z) [1]", "ΑΒΓ δεζ", "ǅungla", "\u{130}", "ﬃ"] {
+        let made = key(title);
+        assert!(
+            made.chars()
+                .all(|c| c.is_alphanumeric() && c.to_lowercase().eq(std::iter::once(c))),
+            "{title:?} gave {made:?}"
+        );
+    }
+}
+
+#[test]
+fn a_very_long_title_is_read_in_one_pass() {
+    let long = "word ".repeat(200_000);
+    assert_eq!(key(&long).len(), 4 * 200_000);
+}

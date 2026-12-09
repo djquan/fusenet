@@ -1,0 +1,18 @@
+[package]
+name = "fusenet-tv"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+repository.workspace = true
+description = "TV series for fusenet: release title parsing, the TVmaze reader and the choice of a release. No IO."
+keywords = ["tv", "series", "tvmaze", "usenet"]
+categories = ["parser-implementations"]
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+thiserror.workspace = true
+
+[lints]
+workspace = true

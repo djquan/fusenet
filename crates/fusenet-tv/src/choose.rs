@@ -1,0 +1,240 @@
+//! Choosing the releases to grab.
+
+use std::cmp::Reverse;
+use std::collections::{BTreeMap, BTreeSet};
+
+use crate::release::{Numbering, Release, parse};
+use crate::title::key;
+use crate::{Quality, Resolution, Source};
+
+/// What resolution a show is wanted in.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ResolutionFilter {
+    /// Any resolution, the best one first.
+    Any,
+    /// Only this one. `Only(Resolution::Unknown)` takes only a release that states none.
+    Only(Resolution),
+}
+
+impl ResolutionFilter {
+    fn allows(self, resolution: Resolution) -> bool {
+        match self {
+            ResolutionFilter::Any => true,
+            ResolutionFilter::Only(wanted) => wanted == resolution,
+        }
+    }
+}
+
+/// The show a release must belong to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Show {
+    /// The show's title keys, made with [`crate::title::key`]. An empty key matches nothing.
+    pub keys: Vec<String>,
+    /// TheTVDB id.
+    pub tvdb: Option<u32>,
+    /// TVmaze id.
+    pub tvmaze: Option<u32>,
+    /// The resolution wanted.
+    pub resolution: ResolutionFilter,
+}
+
+/// What one season holds, for the season pack rule.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct SeasonFacts {
+    /// How many of its episodes are monitored.
+    pub monitored: u32,
+    /// Whether every episode of the season has aired.
+    pub aired: bool,
+}
+
+/// What the show wants now.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Wants {
+    /// The episodes wanted, as `(season, number)`.
+    pub episodes: BTreeSet<(u16, u16)>,
+    /// The season facts, by season number.
+    pub seasons: BTreeMap<u16, SeasonFacts>,
+}
+
+/// One release from a search or a feed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Offer {
+    /// The indexer's number.
+    pub indexer: u16,
+    /// The indexer's priority, lower is better.
+    pub priority: u8,
+    /// The indexer's id for the release.
+    pub guid: String,
+    /// The release name.
+    pub title: String,
+    /// The size in bytes.
+    pub size: u64,
+    /// When it was posted, in unix seconds.
+    pub posted: Option<i64>,
+    /// The item's `tvdbid`.
+    pub tvdb: Option<u32>,
+    /// The item's `tvmazeid`.
+    pub tvmaze: Option<u32>,
+    /// Whether this title failed before.
+    pub blocked: bool,
+}
+
+/// An offer to grab.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pick {
+    /// The offer's index in the slice given to [`choose`].
+    pub offer: usize,
+    /// The wanted episodes it holds, as `(season, number)`, in order.
+    pub episodes: Vec<(u16, u16)>,
+    /// Its quality.
+    pub quality: Quality,
+    /// Its revision.
+    pub revision: u8,
+}
+
+/// The offers to grab, best first, none sharing an episode.
+///
+/// An offer is accepted when every rule holds:
+///
+/// 1. Its title parses, and its numbering is episodes or a season, not a date.
+/// 2. It is this show: the item's `tvdb` or `tvmaze` id equals the show's, or, when the item has
+///    neither, the title's show has one of the show's keys. An item with an id that is not the
+///    show's is refused whatever its title says, and an empty key is no show's key.
+/// 3. Every episode it covers is wanted. A season pack also needs its season fully aired and
+///    every monitored episode of it wanted.
+/// 4. Its resolution is the show's, or the show's is any.
+/// 5. Its title is not blocked.
+///
+/// The accepted offers are ranked, best first, by: revision, resolution (1080p, 720p, 2160p,
+/// 576p, 480p, none stated), source (remux, Blu-ray, WEB-DL, WEBRip, TV, none stated), the
+/// number of wanted episodes covered, the indexer's priority (lower first), and the oldest post
+/// (an unknown time last). What those leave equal keeps the order of `offers`. Walking that
+/// order, an offer is picked only when none of its episodes is in an earlier pick.
+pub fn choose(show: &Show, wants: &Wants, offers: &[Offer]) -> Vec<Pick> {
+    let mut candidates: Vec<Candidate> = offers
+        .iter()
+        .enumerate()
+        .filter_map(|(index, offer)| Candidate::accept(index, offer, show, wants))
+        .collect();
+    candidates.sort_by_key(Candidate::rank);
+    let mut taken = BTreeSet::new();
+    let mut picks = Vec::new();
+    for candidate in candidates {
+        if candidate.episodes.iter().any(|e| taken.contains(e)) {
+            continue;
+        }
+        taken.extend(candidate.episodes.iter().copied());
+        picks.push(Pick {
+            offer: candidate.offer,
+            episodes: candidate.episodes,
+            quality: candidate.quality,
+            revision: candidate.revision,
+        });
+    }
+    picks
+}
+
+/// An offer that passed every rule.
+struct Candidate {
+    offer: usize,
+    episodes: Vec<(u16, u16)>,
+    quality: Quality,
+    revision: u8,
+    priority: u8,
+    posted: Option<i64>,
+}
+
+impl Candidate {
+    fn accept(index: usize, offer: &Offer, show: &Show, wants: &Wants) -> Option<Candidate> {
+        let release = parse(&offer.title)?;
+        if matches!(release.numbering, Numbering::Daily(_)) {
+            return None;
+        }
+        if !is_this_show(show, offer, &release) {
+            return None;
+        }
+        let episodes = wanted_episodes(wants, &release.numbering)?;
+        if !show.resolution.allows(release.quality.resolution) {
+            return None;
+        }
+        if offer.blocked {
+            return None;
+        }
+        Some(Candidate {
+            offer: index,
+            episodes,
+            quality: release.quality,
+            revision: release.revision,
+            priority: offer.priority,
+            posted: offer.posted,
+        })
+    }
+
+    /// Smaller is better.
+    fn rank(&self) -> impl Ord + use<> {
+        (
+            Reverse(self.revision),
+            resolution_rank(self.quality.resolution),
+            source_rank(self.quality.source),
+            Reverse(self.episodes.len()),
+            self.priority,
+            self.posted.unwrap_or(i64::MAX),
+            self.offer,
+        )
+    }
+}
+
+fn is_this_show(show: &Show, offer: &Offer, release: &Release) -> bool {
+    if offer.tvdb.is_some() || offer.tvmaze.is_some() {
+        return offer.tvdb.is_some_and(|id| Some(id) == show.tvdb)
+            || offer.tvmaze.is_some_and(|id| Some(id) == show.tvmaze);
+    }
+    let title = key(&release.show);
+    !title.is_empty() && show.keys.contains(&title)
+}
+
+fn wanted_episodes(wants: &Wants, numbering: &Numbering) -> Option<Vec<(u16, u16)>> {
+    match numbering {
+        Numbering::Episodes { season, episodes } => {
+            let covered: Vec<(u16, u16)> = episodes.iter().map(|&n| (*season, n)).collect();
+            covered
+                .iter()
+                .all(|e| wants.episodes.contains(e))
+                .then_some(covered)
+        }
+        Numbering::Season { season } => {
+            let facts = wants.seasons.get(season)?;
+            let wanted: Vec<(u16, u16)> = wants
+                .episodes
+                .range((*season, 0)..=(*season, u16::MAX))
+                .copied()
+                .collect();
+            let all_monitored_wanted =
+                usize::try_from(facts.monitored).is_ok_and(|monitored| monitored == wanted.len());
+            (facts.aired && !wanted.is_empty() && all_monitored_wanted).then_some(wanted)
+        }
+        Numbering::Daily(_) => None,
+    }
+}
+
+fn resolution_rank(resolution: Resolution) -> u8 {
+    match resolution {
+        Resolution::R1080 => 0,
+        Resolution::R720 => 1,
+        Resolution::R2160 => 2,
+        Resolution::R576 => 3,
+        Resolution::R480 => 4,
+        Resolution::Unknown => 5,
+    }
+}
+
+fn source_rank(source: Source) -> u8 {
+    match source {
+        Source::Remux => 0,
+        Source::Bluray => 1,
+        Source::WebDl => 2,
+        Source::WebRip => 3,
+        Source::Tv => 4,
+        Source::Unknown => 5,
+    }
+}

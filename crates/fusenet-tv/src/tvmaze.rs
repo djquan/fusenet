@@ -1,0 +1,294 @@
+//! Reading TVmaze's JSON.
+
+use std::collections::HashSet;
+use std::fmt;
+use std::marker::PhantomData;
+
+use serde::Deserialize;
+use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
+
+use crate::{AirDate, parse_rfc3339};
+
+/// The largest answer read, in bytes.
+pub const MAX_BYTES: usize = 8 << 20;
+
+/// The most episodes read from one show.
+pub const MAX_EPISODES: usize = 10_000;
+
+/// The most hits read from one search.
+pub const MAX_HITS: usize = 1_000;
+
+/// An answer that could not be read.
+#[derive(Debug, thiserror::Error)]
+pub enum ReadError {
+    /// The answer is longer than [`MAX_BYTES`].
+    #[error("the answer is {len} bytes, more than the {limit} that are read")]
+    TooLarge {
+        /// Its length.
+        len: usize,
+        /// The limit.
+        limit: usize,
+    },
+    /// The answer lists more than the limit of one thing.
+    #[error("the answer lists more than {limit} {what}")]
+    TooMany {
+        /// What it lists.
+        what: &'static str,
+        /// The limit.
+        limit: usize,
+    },
+    /// The answer is not the JSON TVmaze sends.
+    #[error("the answer is not TVmaze's JSON: {0}")]
+    Json(#[from] serde_json::Error),
+}
+
+/// One show hit of a search.
+#[derive(Debug, Clone, PartialEq)]
+pub struct ShowHit {
+    /// TVmaze's score, higher is closer.
+    pub score: f64,
+    /// The show. A search embeds no episodes.
+    pub show: Show,
+}
+
+/// A show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Show {
+    /// TVmaze's id.
+    pub id: u32,
+    /// The title.
+    pub name: String,
+    /// The show's page on TVmaze.
+    pub url: Option<String>,
+    /// The day of the first episode.
+    pub premiered: Option<AirDate>,
+    /// `Running`, `Ended`, `To Be Determined` or `In Development`.
+    pub status: Option<String>,
+    /// The network, or the web channel when it has no network.
+    pub network: Option<String>,
+    /// TheTVDB id.
+    pub tvdb: Option<u32>,
+    /// IMDb id, with its `tt`.
+    pub imdb: Option<String>,
+    /// The episodes that have a number. Specials have none and are left out.
+    pub episodes: Vec<Episode>,
+}
+
+/// An episode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Episode {
+    /// TVmaze's id.
+    pub id: u32,
+    /// The season.
+    pub season: u16,
+    /// The number in the season.
+    pub number: u16,
+    /// The title.
+    pub name: String,
+    /// When it airs or aired, in unix seconds. Without a time, the start of its day in UTC.
+    pub aired: Option<i64>,
+}
+
+/// Reads the answer of `GET /search/shows?q=`.
+///
+/// Fails when the answer is over [`MAX_BYTES`], lists more than [`MAX_HITS`] hits, or is not a
+/// list of `{"score", "show"}`. A hit needs its show's `id` and `name`; everything else is
+/// optional.
+pub fn read_search(bytes: &[u8]) -> Result<Vec<ShowHit>, ReadError> {
+    check_size(bytes)?;
+    let hits: Capped<RawHit, MAX_HITS> = serde_json::from_slice(bytes)?;
+    if hits.overflow {
+        return Err(ReadError::TooMany {
+            what: "hits",
+            limit: MAX_HITS,
+        });
+    }
+    Ok(hits.items.into_iter().map(RawHit::into_hit).collect())
+}
+
+/// Reads the answer of `GET /shows/{id}?embed=episodes`.
+///
+/// Fails when the answer is over [`MAX_BYTES`], lists more than [`MAX_EPISODES`] episodes
+/// (counting the specials), or has no show `id` and `name`. An episode that has no number, a
+/// season or number outside 0 to 65535, or an id or season and number an earlier one has, is
+/// left out. An episode's `aired` is its `airstamp`, else the start of its `airdate` in UTC.
+pub fn read_show(bytes: &[u8]) -> Result<Show, ReadError> {
+    check_size(bytes)?;
+    let raw: RawShow = serde_json::from_slice(bytes)?;
+    if raw
+        .embedded
+        .as_ref()
+        .is_some_and(|e| e.episodes.as_ref().is_some_and(|c| c.overflow))
+    {
+        return Err(ReadError::TooMany {
+            what: "episodes",
+            limit: MAX_EPISODES,
+        });
+    }
+    Ok(raw.into_show())
+}
+
+fn check_size(bytes: &[u8]) -> Result<(), ReadError> {
+    if bytes.len() > MAX_BYTES {
+        return Err(ReadError::TooLarge {
+            len: bytes.len(),
+            limit: MAX_BYTES,
+        });
+    }
+    Ok(())
+}
+
+#[derive(Deserialize)]
+struct RawHit {
+    #[serde(default)]
+    score: f64,
+    show: RawShow,
+}
+
+impl RawHit {
+    fn into_hit(self) -> ShowHit {
+        ShowHit {
+            score: self.score,
+            show: self.show.into_show(),
+        }
+    }
+}
+
+#[derive(Deserialize)]
+struct RawShow {
+    id: u32,
+    name: String,
+    url: Option<String>,
+    premiered: Option<String>,
+    status: Option<String>,
+    network: Option<RawNamed>,
+    #[serde(rename = "webChannel")]
+    web_channel: Option<RawNamed>,
+    externals: Option<RawExternals>,
+    #[serde(rename = "_embedded")]
+    embedded: Option<RawEmbedded>,
+}
+
+#[derive(Deserialize)]
+struct RawNamed {
+    name: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawExternals {
+    thetvdb: Option<u64>,
+    imdb: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct RawEmbedded {
+    episodes: Option<Capped<RawEpisode, MAX_EPISODES>>,
+}
+
+#[derive(Deserialize)]
+struct RawEpisode {
+    id: u32,
+    season: Option<i64>,
+    number: Option<i64>,
+    name: Option<String>,
+    airdate: Option<String>,
+    airstamp: Option<String>,
+}
+
+impl RawShow {
+    fn into_show(self) -> Show {
+        let named = |named: Option<RawNamed>| named.and_then(|n| n.name).filter(|n| !n.is_empty());
+        let (tvdb, imdb) = match self.externals {
+            Some(e) => (e.thetvdb.and_then(|id| u32::try_from(id).ok()), e.imdb),
+            None => (None, None),
+        };
+        let raw_episodes = self
+            .embedded
+            .and_then(|e| e.episodes)
+            .map_or_else(Vec::new, |c| c.items);
+        Show {
+            id: self.id,
+            name: self.name,
+            url: self.url,
+            premiered: self.premiered.as_deref().and_then(AirDate::parse_iso),
+            status: self.status,
+            network: named(self.network).or_else(|| named(self.web_channel)),
+            tvdb,
+            imdb,
+            episodes: episodes(raw_episodes),
+        }
+    }
+}
+
+fn episodes(raw: Vec<RawEpisode>) -> Vec<Episode> {
+    let mut ids = HashSet::new();
+    let mut numbers = HashSet::new();
+    let mut kept = Vec::with_capacity(raw.len());
+    for e in raw {
+        let (Some(season), Some(number)) = (e.season, e.number) else {
+            continue;
+        };
+        let (Ok(season), Ok(number)) = (u16::try_from(season), u16::try_from(number)) else {
+            continue;
+        };
+        if !ids.insert(e.id) || !numbers.insert((season, number)) {
+            continue;
+        }
+        let aired = e.airstamp.as_deref().and_then(parse_rfc3339).or_else(|| {
+            e.airdate
+                .as_deref()
+                .and_then(AirDate::parse_iso)
+                .map(AirDate::unix)
+        });
+        kept.push(Episode {
+            id: e.id,
+            season,
+            number,
+            name: e.name.unwrap_or_default(),
+            aired,
+        });
+    }
+    kept
+}
+
+/// A list that keeps its first `LIMIT` items, and says whether it had more. The items after
+/// the limit are skipped without being built, so a flood of tiny elements costs time and not
+/// memory.
+struct Capped<T, const LIMIT: usize> {
+    items: Vec<T>,
+    overflow: bool,
+}
+
+impl<'de, T: Deserialize<'de>, const LIMIT: usize> Deserialize<'de> for Capped<T, LIMIT> {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> Result<Self, D::Error> {
+        struct Items<T, const LIMIT: usize>(PhantomData<T>);
+
+        impl<'de, T: Deserialize<'de>, const LIMIT: usize> Visitor<'de> for Items<T, LIMIT> {
+            type Value = Capped<T, LIMIT>;
+
+            fn expecting(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+                f.write_str("a list")
+            }
+
+            fn visit_seq<A: SeqAccess<'de>>(self, mut seq: A) -> Result<Self::Value, A::Error> {
+                let mut items = Vec::new();
+                while items.len() < LIMIT {
+                    match seq.next_element()? {
+                        Some(item) => items.push(item),
+                        None => {
+                            return Ok(Capped {
+                                items,
+                                overflow: false,
+                            });
+                        }
+                    }
+                }
+                let overflow = seq.next_element::<IgnoredAny>()?.is_some();
+                while seq.next_element::<IgnoredAny>()?.is_some() {}
+                Ok(Capped { items, overflow })
+            }
+        }
+
+        deserializer.deserialize_seq(Items(PhantomData))
+    }
+}
