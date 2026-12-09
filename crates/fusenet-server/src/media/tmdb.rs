@@ -1,22 +1,37 @@
 //! A client for The Movie Database, and the step that stores what it returns.
 //!
-//! The lookup is not wired yet: search and show refuse, and the parsers return nothing the
-//! fixtures describe. The tests name the sentences and the rows a later change has to produce.
+//! The key goes out as the `api_key` query parameter of API v3. The outbound client cannot set a
+//! header, so the v4 bearer token is not used. [`Purpose::Media`] reaches only
+//! `api.themoviedb.org` over https, which is why a test that serves these fixtures points a
+//! client of [`Purpose::App`] at its own listener: a metadata client refuses that listener before
+//! it connects.
+//!
+//! [`Client::open`] waits 10 seconds to connect, 20 seconds between reads, and 60 seconds for the
+//! whole call. A search asks for one page. A series asks for the show, then for each season whose
+//! `episode_count` is not zero. A season numbered 0 is the specials. A second store of a series
+//! that is already there refreshes episode titles and air dates and leaves the title, the folder
+//! and every monitored flag that was already stored.
 
+use std::collections::BTreeSet;
 use std::fmt;
+use std::time::Duration;
 
 use fusenet_config::{ConfigFile, Secret};
 use reqwest::Url;
+use serde::Deserialize;
 
-use crate::domain::media::{MonitorKind, SeriesDetail};
-use crate::outbound::{Outbound, Purpose, Timeouts};
+use crate::config_edit::RelativeDir;
+use crate::domain::media::{MonitorKind, NewEpisode, NewSeason, NewSeries, SeriesDetail};
+use crate::outbound::{BodyCap, Outbound, Purpose, Timeouts};
 use crate::plain::Phrase;
 use crate::redact::Redactor;
-use crate::store::Store;
+use crate::store::{Store, StoreError};
 
-/// What a missing series is called. The client does not say it yet.
-#[allow(dead_code)]
 const NO_SERIES: &str = "The Movie Database has no series with that id.";
+const NO_SEASON: &str = "The Movie Database has no episodes for that season.";
+const ORIGIN: &str = "https://api.themoviedb.org/";
+const LANGUAGE: &str = "en-US";
+const SEARCH_LIMIT: usize = 20;
 
 /// One series a search returned.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -115,42 +130,60 @@ impl std::error::Error for Error {}
 
 /// The Movie Database client. [`Debug`] names the origin and not the key.
 pub struct Client {
-    origin: String,
+    http: Outbound,
+    key: String,
+    origin: Url,
 }
 
 impl fmt::Debug for Client {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("Client")
-            .field("origin", &self.origin)
+            .field("origin", &self.origin.as_str())
             .finish_non_exhaustive()
     }
 }
 
 impl Client {
     /// A client for `https://api.themoviedb.org` that logs through `redactor`.
+    ///
+    /// `key` is sent as `api_key`. An empty key, or one with a control character, is refused
+    /// before a call. Pass the server's redactor so a log line blanks the key by value as well
+    /// as by the `api_key` name.
     pub fn open(redactor: Redactor, key: &str) -> Result<Self, Error> {
-        let _ = (redactor, Timeouts::default());
-        Self::assemble(key, "https://api.themoviedb.org/")
+        let http = Outbound::with_timeouts(
+            Purpose::Media,
+            redactor,
+            Timeouts {
+                connect: Duration::from_secs(10),
+                idle: Duration::from_secs(20),
+                total: Duration::from_secs(60),
+            },
+        )
+        .map_err(|_| Error::plain("The Movie Database client could not be built."))?;
+        Self::assemble(http, key, ORIGIN)
     }
 
-    /// A client aimed at `origin`, for a test whose listener [`Purpose::Media`] refuses.
+    /// A client of `http` aimed at `origin`, for a test whose listener [`Purpose::Media`] refuses.
     #[cfg(test)]
     fn pointing_at(http: Outbound, key: &str, origin: &str) -> Result<Self, Error> {
-        let _ = http;
-        Self::assemble(key, origin)
+        Self::assemble(http, key, origin)
     }
 
-    fn assemble(key: &str, origin: &str) -> Result<Self, Error> {
+    fn assemble(http: Outbound, key: &str, origin: &str) -> Result<Self, Error> {
         if key.is_empty() || key.chars().any(char::is_control) {
             return Err(Error::plain("No TMDB API key is set."));
         }
+        let origin = Url::parse(origin)
+            .map_err(|_| Error::plain("The Movie Database address could not be built."))?;
         Ok(Self {
-            origin: origin.to_owned(),
+            http,
+            key: key.to_owned(),
+            origin,
         })
     }
 
-    /// Series whose name matches `name`. A blank name, or one over 200 characters, is refused
-    /// before a call. The lookup itself is not implemented.
+    /// Series whose name matches `name`, at most 20. A blank name, or one over 200 characters,
+    /// is refused before a call. An empty page is an empty list, not an error.
     pub async fn search(&self, name: &str) -> Result<Vec<TvHit>, Error> {
         let name = name.trim();
         if name.is_empty() {
@@ -159,14 +192,81 @@ impl Client {
         if name.chars().count() > 200 {
             return Err(Error::plain("A series name is at most 200 characters."));
         }
-        let _ = self;
-        Err(Error::plain("not implemented"))
+        let body = self
+            .get_json("3/search/tv", &[("query", name)], None)
+            .await?;
+        parse_search(&body)
     }
 
-    /// The series `tmdb_id`. Not implemented.
+    /// The series `tmdb_id`, with each season that has episodes.
     pub async fn show(&self, tmdb_id: u32) -> Result<TvShow, Error> {
-        let _ = (self, tmdb_id);
-        Err(Error::plain("not implemented"))
+        let body = self
+            .get_json(&format!("3/tv/{tmdb_id}"), &[], Some(NO_SERIES))
+            .await?;
+        let (name, numbers) = plan_show(tmdb_id, &body)?;
+        let mut seasons = Vec::with_capacity(numbers.len());
+        for number in numbers {
+            let body = self
+                .get_json(
+                    &format!("3/tv/{tmdb_id}/season/{number}"),
+                    &[],
+                    Some(NO_SEASON),
+                )
+                .await?;
+            seasons.push(parse_season(number, &body)?);
+        }
+        Ok(TvShow {
+            tmdb_id,
+            name,
+            seasons,
+        })
+    }
+
+    async fn get_json(
+        &self,
+        path: &str,
+        query: &[(&str, &str)],
+        missing: Option<&'static str>,
+    ) -> Result<Vec<u8>, Error> {
+        let mut url = self
+            .origin
+            .join(path)
+            .map_err(|_| Error::plain("The Movie Database address could not be built."))?;
+        {
+            let mut pairs = url.query_pairs_mut();
+            pairs.append_pair("api_key", &self.key);
+            pairs.append_pair("language", LANGUAGE);
+            for (name, value) in query {
+                pairs.append_pair(name, value);
+            }
+        }
+        let reply = self
+            .http
+            .get(url.as_str(), BodyCap::Metadata)
+            .await
+            .map_err(|error| Error::Phrase(error.plain("The Movie Database")))?;
+        if reply.status.is_success() {
+            return Ok(reply.body);
+        }
+        let status = reply.status.as_u16();
+        if status == 401 || status == 403 {
+            return Err(Error::Phrase(Phrase::KeyRefused { text: None }));
+        }
+        if status == 429 {
+            return Err(Error::plain(
+                "The Movie Database says its request limit is reached.",
+            ));
+        }
+        if status == 404
+            && let Some(sentence) = missing
+        {
+            return Err(Error::plain(sentence));
+        }
+        Err(Error::Phrase(Phrase::Answered {
+            what: "The Movie Database".to_owned(),
+            text: safe_status_message(&reply.body, &self.key),
+            status,
+        }))
     }
 }
 
@@ -180,54 +280,361 @@ pub fn key_from(file: &ConfigFile) -> Result<Secret, Error> {
 }
 
 /// Searches for `name` and stores the one series it finds.
+///
+/// No match is an error. Two or more matches are [`Lookup::Choose`] and write nothing. One match
+/// is fetched and stored. A series already stored for that id is refreshed.
 pub async fn lookup_and_add(
     client: &Client,
     store: &Store,
     name: &str,
     place: &LibraryPlace,
 ) -> Result<Lookup, Error> {
-    let _ = (store, place);
-    let _hits = client.search(name).await?;
-    Err(Error::plain("not implemented"))
+    let hits = client.search(name).await?;
+    match hits.len() {
+        0 => Err(Error::plain("No series matches that name.")),
+        1 => {
+            let show = client.show(hits[0].tmdb_id).await?;
+            Ok(Lookup::Added(
+                store_show(client, store, &show, place).await?,
+            ))
+        }
+        _ => Ok(Lookup::Choose(hits)),
+    }
 }
 
-/// Fetches `tmdb_id` and stores it.
+/// Fetches `tmdb_id` and stores it, or refreshes it when the library already has it.
 pub async fn add_by_id(
     client: &Client,
     store: &Store,
     tmdb_id: u32,
     place: &LibraryPlace,
 ) -> Result<SeriesDetail, Error> {
-    let _ = (store, place);
-    let _show = client.show(tmdb_id).await?;
-    Err(Error::plain("not implemented"))
+    let show = client.show(tmdb_id).await?;
+    store_show(client, store, &show, place).await
 }
 
-fn parse_search(_body: &[u8]) -> Result<Vec<TvHit>, Error> {
-    Err(Error::plain("not implemented"))
+async fn store_show(
+    client: &Client,
+    store: &Store,
+    show: &TvShow,
+    place: &LibraryPlace,
+) -> Result<SeriesDetail, Error> {
+    let stored = store
+        .series_by_tmdb(show.tmdb_id)
+        .await
+        .map_err(|error| store_err(error, &client.key))?;
+    if let Some(existing) = stored {
+        return refresh(client, store, show, existing.series.monitor, place.now_secs).await;
+    }
+    let seasons = seasons_for(show, place.monitor, place.now_secs);
+    let added = store
+        .add_series(NewSeries {
+            tmdb_id: show.tmdb_id,
+            title: show.name.clone(),
+            sort_title: sort_title(&show.name),
+            root_folder_id: place.root_folder_id,
+            path_relative: folder_name(&show.name)?,
+            profile_id: place.profile_id,
+            monitor: place.monitor,
+            added_secs: place.added_secs,
+            seasons,
+        })
+        .await;
+    match added {
+        Ok(detail) => Ok(detail),
+        Err(error) => match store
+            .series_by_tmdb(show.tmdb_id)
+            .await
+            .map_err(|again| store_err(again, &client.key))?
+        {
+            Some(existing) => {
+                refresh(client, store, show, existing.series.monitor, place.now_secs).await
+            }
+            None => Err(store_err(error, &client.key)),
+        },
+    }
 }
 
-fn plan_show(_id: u32, _body: &[u8]) -> Result<(String, Vec<u32>), Error> {
-    Err(Error::plain("not implemented"))
+async fn refresh(
+    client: &Client,
+    store: &Store,
+    show: &TvShow,
+    monitor: MonitorKind,
+    now_secs: i64,
+) -> Result<SeriesDetail, Error> {
+    store
+        .refresh_series(show.tmdb_id, seasons_for(show, monitor, now_secs))
+        .await
+        .map_err(|error| store_err(error, &client.key))
 }
 
-fn parse_season(number: u32, _body: &[u8]) -> Result<TvSeason, Error> {
-    Ok(TvSeason {
-        number,
-        episodes: Vec::new(),
-    })
+fn seasons_for(show: &TvShow, monitor: MonitorKind, now_secs: i64) -> Vec<NewSeason> {
+    show.seasons
+        .iter()
+        .map(|season| {
+            let episodes = season
+                .episodes
+                .iter()
+                .map(|episode| NewEpisode {
+                    episode_number: episode.episode_number,
+                    title: episode.title.clone(),
+                    air_date_secs: episode.air_date_secs,
+                    monitored: monitor.monitors_episode(episode.air_date_secs, now_secs),
+                })
+                .collect::<Vec<_>>();
+            let monitored = episodes.iter().any(|episode| episode.monitored);
+            NewSeason {
+                number: season.number,
+                monitored,
+                episodes,
+            }
+        })
+        .collect()
 }
 
-fn sort_title(title: &str) -> String {
-    title.to_owned()
+fn store_err(error: StoreError, key: &str) -> Error {
+    let text = error.to_string();
+    if !key.is_empty() && text.contains(key) {
+        Error::plain("The library could not store the series.")
+    } else {
+        Error::plain(text)
+    }
 }
 
 fn folder_name(title: &str) -> Result<String, Error> {
-    Ok(title.to_owned())
+    let cleaned: String = title
+        .chars()
+        .filter(|c| *c != '/' && *c != '\\' && !c.is_control())
+        .collect();
+    match RelativeDir::new(cleaned.trim()) {
+        Some(dir) => Ok(dir.as_str().to_owned()),
+        None => Err(Error::plain("The series name is not a folder name.")),
+    }
 }
 
-fn air_date_secs(_text: &str) -> Option<i64> {
-    None
+fn sort_title(title: &str) -> String {
+    let lower = title.trim().to_lowercase();
+    for article in ["the ", "an ", "a "] {
+        if let Some(rest) = lower.strip_prefix(article)
+            && !rest.is_empty()
+        {
+            return rest.to_owned();
+        }
+    }
+    lower
+}
+
+fn unreadable() -> Error {
+    Error::Phrase(Phrase::Unreadable {
+        what: "The Movie Database".to_owned(),
+    })
+}
+
+fn fit_u32(value: i64) -> Option<u32> {
+    u32::try_from(value).ok()
+}
+
+fn parse_search(body: &[u8]) -> Result<Vec<TvHit>, Error> {
+    let page: SearchPage = serde_json::from_slice(body).map_err(|_| unreadable())?;
+    let mut hits = Vec::new();
+    for row in page.results {
+        if hits.len() == SEARCH_LIMIT {
+            break;
+        }
+        let Some(tmdb_id) = fit_u32(row.id).filter(|id| *id > 0) else {
+            continue;
+        };
+        let Some(name) = row.name else {
+            continue;
+        };
+        let name = name.trim();
+        if name.is_empty() {
+            continue;
+        }
+        hits.push(TvHit {
+            tmdb_id,
+            name: name.to_owned(),
+            year: year_of(row.first_air_date.as_deref()),
+        });
+    }
+    Ok(hits)
+}
+
+fn plan_show(id: u32, body: &[u8]) -> Result<(String, Vec<u32>), Error> {
+    let row: ShowRow = serde_json::from_slice(body).map_err(|_| unreadable())?;
+    if row.id != i64::from(id) {
+        return Err(Error::plain(
+            "The Movie Database answered for a different series.",
+        ));
+    }
+    let name = row.name.unwrap_or_default();
+    let name = name.trim();
+    if name.is_empty() {
+        return Err(Error::plain(
+            "The Movie Database sent a series with no name.",
+        ));
+    }
+    let mut numbers = Vec::new();
+    let mut seen = BTreeSet::new();
+    for season in row.seasons {
+        let Some(number) = fit_u32(season.season_number) else {
+            return Err(Error::plain(
+                "The Movie Database sent a season number this library cannot store.",
+            ));
+        };
+        if !seen.insert(number) {
+            return Err(Error::plain("The Movie Database listed a season twice."));
+        }
+        if season.episode_count > 0 {
+            numbers.push(number);
+        }
+    }
+    numbers.sort_unstable();
+    Ok((name.to_owned(), numbers))
+}
+
+fn parse_season(number: u32, body: &[u8]) -> Result<TvSeason, Error> {
+    let row: SeasonRow = serde_json::from_slice(body).map_err(|_| unreadable())?;
+    let Some(found) = fit_u32(row.season_number) else {
+        return Err(Error::plain(
+            "The Movie Database sent a season number this library cannot store.",
+        ));
+    };
+    if found != number {
+        return Err(Error::plain(
+            "The Movie Database answered for a different season.",
+        ));
+    }
+    let mut episodes = Vec::new();
+    let mut seen = BTreeSet::new();
+    for episode in row.episodes {
+        let Some(episode_number) = fit_u32(episode.episode_number) else {
+            return Err(Error::plain(
+                "The Movie Database sent an episode number this library cannot store.",
+            ));
+        };
+        if !seen.insert(episode_number) {
+            return Err(Error::plain("The Movie Database listed an episode twice."));
+        }
+        let title = episode.name.unwrap_or_default();
+        let title = title.trim();
+        let title = if title.is_empty() { "TBA" } else { title };
+        episodes.push(TvEpisode {
+            episode_number,
+            title: title.to_owned(),
+            air_date_secs: episode.air_date.as_deref().and_then(air_date_secs),
+        });
+    }
+    episodes.sort_by_key(|episode| episode.episode_number);
+    Ok(TvSeason { number, episodes })
+}
+
+fn year_of(text: Option<&str>) -> Option<i32> {
+    let text = text?;
+    let (year, rest) = text.split_at_checked(4)?;
+    if !rest.is_empty() && !rest.starts_with('-') {
+        return None;
+    }
+    let year = year.parse().ok()?;
+    (1000..=9999).contains(&year).then_some(year)
+}
+
+/// Midnight UTC of a `YYYY-MM-DD` date, or none when `text` is not one.
+fn air_date_secs(text: &str) -> Option<i64> {
+    let bytes = text.as_bytes();
+    if bytes.len() != 10 || bytes[4] != b'-' || bytes[7] != b'-' {
+        return None;
+    }
+    let year: i32 = std::str::from_utf8(&bytes[0..4]).ok()?.parse().ok()?;
+    let month: u32 = std::str::from_utf8(&bytes[5..7]).ok()?.parse().ok()?;
+    let day: u32 = std::str::from_utf8(&bytes[8..10]).ok()?.parse().ok()?;
+    if day == 0 || day > days_in_month(year, month) {
+        return None;
+    }
+    days_from_civil(year, month, day).checked_mul(86_400)
+}
+
+fn days_in_month(year: i32, month: u32) -> u32 {
+    match month {
+        1 | 3 | 5 | 7 | 8 | 10 | 12 => 31,
+        4 | 6 | 9 | 11 => 30,
+        2 if is_leap(year) => 29,
+        2 => 28,
+        _ => 0,
+    }
+}
+
+fn is_leap(year: i32) -> bool {
+    let year = i64::from(year);
+    year % 4 == 0 && (year % 100 != 0 || year % 400 == 0)
+}
+
+/// Days since the Unix epoch for a civil date. Howard Hinnant's `days_from_civil`.
+fn days_from_civil(year: i32, month: u32, day: u32) -> i64 {
+    let year = i64::from(year) - i64::from(month <= 2);
+    let era = year.div_euclid(400);
+    let yoe = year - era * 400;
+    let month = i64::from(month);
+    let shifted = if month > 2 { month - 3 } else { month + 9 };
+    let doy = (153 * shifted + 2) / 5 + i64::from(day) - 1;
+    let doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    era * 146_097 + doe - 719_468
+}
+
+fn safe_status_message(body: &[u8], key: &str) -> Option<String> {
+    let value: serde_json::Value = serde_json::from_slice(body).ok()?;
+    let text = value.get("status_message")?.as_str()?.trim();
+    if text.is_empty()
+        || text.chars().count() > 200
+        || text.chars().any(char::is_control)
+        || (!key.is_empty() && text.contains(key))
+    {
+        return None;
+    }
+    Some(text.to_owned())
+}
+
+#[derive(Deserialize)]
+struct SearchPage {
+    results: Vec<SearchRow>,
+}
+
+#[derive(Deserialize)]
+struct SearchRow {
+    id: i64,
+    name: Option<String>,
+    #[serde(default)]
+    first_air_date: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct ShowRow {
+    id: i64,
+    name: Option<String>,
+    #[serde(default)]
+    seasons: Vec<SeasonStub>,
+}
+
+#[derive(Deserialize)]
+struct SeasonStub {
+    season_number: i64,
+    #[serde(default)]
+    episode_count: u64,
+}
+
+#[derive(Deserialize)]
+struct SeasonRow {
+    season_number: i64,
+    #[serde(default)]
+    episodes: Vec<EpisodeRow>,
+}
+
+#[derive(Deserialize)]
+struct EpisodeRow {
+    episode_number: i64,
+    name: Option<String>,
+    #[serde(default)]
+    air_date: Option<String>,
 }
 
 #[cfg(test)]

@@ -71,8 +71,8 @@ impl Store {
         tmdb_id: u32,
         seasons: Vec<NewSeason>,
     ) -> Result<SeriesDetail, StoreError> {
-        let _ = (self, seasons);
-        Err(StoreError::NoSuchSeries(tmdb_id))
+        self.sql(move |conn| refresh_series(conn, tmdb_id, &seasons))
+            .await
     }
 
     /// Sets how the series monitors episodes, and resets every season and episode to match.
@@ -484,6 +484,82 @@ fn load_series_by_tmdb(
         Some(id) => load_series(conn, id),
         None => Ok(None),
     }
+}
+
+fn refresh_series(
+    conn: &Connection,
+    tmdb_id: u32,
+    seasons: &[NewSeason],
+) -> Result<SeriesDetail, StoreError> {
+    let series_id: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM series WHERE tmdb_id = ?1",
+            [tmdb_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(series_id) = series_id else {
+        return Err(StoreError::NoSuchSeries(tmdb_id));
+    };
+    for season in seasons {
+        let season_id: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM season WHERE series_id = ?1 AND number = ?2",
+                params![series_id, season.number],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let season_id = match season_id {
+            Some(id) => id,
+            None => {
+                conn.execute(
+                    "INSERT INTO season (series_id, number, monitored) VALUES (?1, ?2, ?3)",
+                    params![series_id, season.number, season.monitored],
+                )?;
+                conn.last_insert_rowid()
+            }
+        };
+        for episode in &season.episodes {
+            let existing: Option<i64> = conn
+                .query_row(
+                    "SELECT id FROM episode WHERE series_id = ?1 AND season_number = ?2 \
+                     AND episode_number = ?3",
+                    params![series_id, season.number, episode.episode_number],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match existing {
+                Some(id) => {
+                    conn.execute(
+                        "UPDATE episode SET title = ?1, air_date_secs = ?2 WHERE id = ?3",
+                        params![episode.title, episode.air_date_secs, id],
+                    )?;
+                }
+                None => {
+                    conn.execute(
+                        "INSERT INTO episode (series_id, season_id, season_number, \
+                         episode_number, title, air_date_secs, monitored) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        params![
+                            series_id,
+                            season_id,
+                            season.number,
+                            episode.episode_number,
+                            episode.title,
+                            episode.air_date_secs,
+                            episode.monitored,
+                        ],
+                    )?;
+                }
+            }
+        }
+    }
+    load_series(conn, series_id)?.ok_or(StoreError::CorruptMedia {
+        table: "series",
+        id: series_id,
+        column: "id",
+        value: series_id.to_string(),
+    })
 }
 
 fn load_series(conn: &Connection, id: i64) -> Result<Option<SeriesDetail>, StoreError> {
