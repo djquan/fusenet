@@ -1,6 +1,6 @@
 //! `title::key`: the key two spellings of one show share, and the keys of two shows do not.
 
-use fusenet_tv::title::key;
+use fusenet_tv::title::{Name, key};
 
 #[test]
 fn the_plans_example_gives_one_key_from_both_spellings() {
@@ -126,6 +126,66 @@ fn only_a_trailing_year_is_dropped() {
     assert_eq!(key("Show 2013 Reloaded"), "show2013reloaded");
     assert_eq!(key("Blade Runner 2049"), "bladerunner");
     assert_eq!(key("Space: 1999"), "space");
+}
+
+#[test]
+fn a_name_has_its_key_and_the_year_the_key_leaves_out() {
+    for (name, key, year) in [
+        (
+            "Battlestar Galactica 1978",
+            "battlestargalactica",
+            Some(1978),
+        ),
+        (
+            "Battlestar.Galactica.2003",
+            "battlestargalactica",
+            Some(2003),
+        ),
+        (
+            "Battlestar Galactica (2003)",
+            "battlestargalactica",
+            Some(2003),
+        ),
+        ("S.W.A.T. [2017]", "swat", Some(2017)),
+        ("Show 1900", "show", Some(1900)),
+        ("Show 2099", "show", Some(2099)),
+        ("Show 2013 2014", "show2013", Some(2014)),
+        ("The Office US 2005", "theofficeus", Some(2005)),
+        ("Battlestar Galactica", "battlestargalactica", None),
+        ("2013 Show", "2013show", None),
+        ("Show 2013 Reloaded", "show2013reloaded", None),
+        ("Show 1899", "show1899", None),
+        ("Show 2100", "show2100", None),
+        ("Show S2013", "shows2013", None),
+        ("1923", "1923", None),
+        ("(2013)", "2013", None),
+        ("1923 (2022)", "1923", Some(2022)),
+        ("", "", None),
+    ] {
+        assert_eq!(
+            Name::new(name),
+            Name {
+                key: key.to_owned(),
+                year
+            },
+            "{name}"
+        );
+    }
+}
+
+#[test]
+fn the_key_of_a_name_is_the_key_of_its_text() {
+    for title in [
+        "Marvel's Agents of S.H.I.E.L.D. (2013)",
+        "Law & Order",
+        "Show 2013 2014",
+        "Shōgun 2024",
+        "1923 (2022)",
+        "(2013)",
+        "",
+    ] {
+        assert_eq!(Name::new(title).key, key(title), "{title}");
+    }
 }
 
 #[test]

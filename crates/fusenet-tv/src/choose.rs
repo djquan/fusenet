@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 use crate::quality::TextError;
 use crate::release::{Numbering, Release, parse};
-use crate::title::key;
+use crate::title::Name;
 use crate::{Quality, Resolution, Source};
 
 /// What resolution a show is wanted in.
@@ -61,7 +61,9 @@ pub struct Show {
     pub tvdb: Option<u32>,
     /// TVmaze id.
     pub tvmaze: Option<u32>,
-    /// The year of the show's first episode, from TVmaze's premiere date.
+    /// The year of the show's first episode, from TVmaze's premiere date. A release whose show
+    /// part ends in a year is this show only when the year is this one, so a show with no year
+    /// is no release that names one.
     pub year: Option<u16>,
     /// The resolution wanted.
     pub resolution: ResolutionFilter,
@@ -150,7 +152,9 @@ pub struct Pick {
 /// 2. It is this show: an id of a kind both the item and the show have (`tvdb`, `tvmaze`) is
 ///    equal, or, when they share no kind of id, the title's show has one of the show's keys. An
 ///    item whose shared ids all differ is refused whatever its title says, and an empty key is
-///    no show's key.
+///    no show's key. When the title's show ends in a year, that year must also be the show's
+///    [`year`](Show::year): `Battlestar.Galactica.1978` is not the show of 2003, and no year is
+///    a year of a show that has none. A title that names no year is this show by its key alone.
 /// 3. Every episode it covers is wanted. A season pack also needs its season fully aired and
 ///    every monitored episode of it wanted.
 /// 4. Its resolution is the show's, or the show's is any.
@@ -243,8 +247,11 @@ fn is_this_show(show: &Show, offer: &Offer, release: &Release) -> bool {
     if !compared.is_empty() {
         return compared.contains(&true);
     }
-    let title = key(&release.show);
-    !title.is_empty() && show.keys.contains(&title)
+    let name = Name::new(&release.show);
+    if name.key.is_empty() || name.year.is_some_and(|year| show.year != Some(year)) {
+        return false;
+    }
+    show.keys.contains(&name.key)
 }
 
 fn wanted_episodes(wants: &Wants, numbering: &Numbering) -> Option<Vec<(u16, u16)>> {

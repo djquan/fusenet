@@ -12,6 +12,7 @@ The hostile input here is a release name from an indexer and a JSON answer from 
 | `release::Numbering` | `Episodes { season, episodes }` for `S01E02`, `S01E02E03`, `S01E02-E04`, `S01E02-04`, `S01E01-S01E03`, `1x02`, `S01.E02` and `Season 1 Episode 2`; `Season { season }` for `S01`, `S01.COMPLETE` and `Season 1`; `Daily(AirDate)` for `2024.01.15` and `2024-01-15` |
 | `Quality`, `Resolution`, `Source` | `480p`, `576p`, `720p`, `1080p` (and `1080i`), `2160p` (`4K`, `UHD`); `HDTV` (and `PDTV`, `SDTV`) as `Tv`, `WEBRip`, `WEB-DL` (and `WEB`), `BluRay` (and `BDRip`, `BRRip`) and `REMUX`. Read from the words after the numbering, the first of each. Each has one text (`1080p`, `WEB-DL`, `1080p WEB-DL`, `unknown`, and `any` or a resolution for `choose::ResolutionFilter`) that `Display` writes and `FromStr` reads in any case, which is how a store keeps them |
 | `title::key` | The key two spellings of a title share: lowercase, `&` read as `and`, a Latin letter with a mark (Latin-1 Supplement and Latin Extended-A) read as the letter without it, every run of other characters dropped, a last word that is a year (1900 to 2099) dropped when a word comes before it |
+| `title::Name::new` | A title or a release's show part read for comparing: its `key`, and the `year` that ended it, which the key leaves out |
 | `tvmaze::read_search` -> `ShowHit` | `GET /search/shows?q=`: the score and the `Show` of each hit |
 | `tvmaze::read_show` -> `Show` | `GET /shows/{id}?embed=episodes`: id, name, page, premiere (`AirDate`), status, network (the web channel when there is none), `thetvdb` and `imdb` ids, and the numbered `Episode`s with their air time in unix seconds |
 | `choose::choose` -> `Pick` | The offers to grab, from a `choose::Show`, the `Wants` and the `Offer`s: five rules, then a ranking, then no two picks that share an episode |
@@ -30,7 +31,12 @@ The hostile input here is a release name from an indexer and a JSON answer from 
 
 ## Choosing
 
-`choose::choose(show, wants, offers)` accepts an offer when its title parses to episodes or a season, it is this show (the item's `tvdb` or `tvmaze` id, or when it has neither the title's key), every episode it covers is wanted (a season pack also needs its season fully aired and every monitored episode of it wanted), its resolution is the show's, and its title is not blocked. The accepted offers are ranked by revision, resolution (1080p, 720p, 2160p, 576p, 480p, none stated), source (remux, Blu-ray, WEB-DL, WEBRip, TV, none stated), the wanted episodes covered, the indexer's priority and the oldest post; walking that order, an offer is picked only when none of its episodes is in an earlier pick. A better revision of one episode therefore keeps a season pack that holds it from being picked.
+`choose::choose(show, wants, offers)` accepts an offer when its title parses to episodes or a season, it is this show, every episode it covers is wanted (a season pack also needs its season fully aired and every monitored episode of it wanted), its resolution is the show's, and its title is not blocked. The accepted offers are ranked by revision, resolution (1080p, 720p, 2160p, 576p, 480p, none stated), source (remux, Blu-ray, WEB-DL, WEBRip, TV, none stated), the wanted episodes covered, the indexer's priority and the oldest post; walking that order, an offer is picked only when none of its episodes is in an earlier pick. A better revision of one episode therefore keeps a season pack that holds it from being picked.
+
+**Which show an offer is.** The item's `tvdb` or `tvmaze` id decides when both it and the show have one of a kind (an id of 0 is no id; the newznab reader leaves it out). With no id to compare, the title decides:
+
+- The key of the release's show part is one of the show's keys.
+- When that show part ends in a year (1900 to 2099, after another word), the year is the show's `year`: `Battlestar.Galactica.1978` is not the show of 2003. A release with no year matches by key, and a show with no year is no release that names one, since the year cannot be confirmed. A show whose own title ends in a year, such as `Space: 1999`, is matched by id, or by a release that names the year of its first episode.
 
 ## Examples
 

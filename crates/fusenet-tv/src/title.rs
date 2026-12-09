@@ -10,47 +10,72 @@
 /// those of every other script keep their marks. A title that has nothing but punctuation gives
 /// an empty key, which is a key of no show.
 pub fn key(name: &str) -> String {
-    let mut out = String::with_capacity(name.len());
-    let mut last_word = 0;
-    let mut words = 0;
-    let mut in_word = false;
-    for c in name.chars() {
-        if c == '&' {
-            last_word = out.len();
-            out.push_str("and");
-            words += 1;
-            in_word = false;
-        } else if c.is_alphanumeric() {
-            for lower in c.to_lowercase() {
-                let mut utf8 = [0; 4];
-                let letters = match fold(lower) {
-                    Some(plain) => plain,
-                    None if lower.is_alphanumeric() => lower.encode_utf8(&mut utf8),
-                    None => continue,
-                };
-                if !in_word {
-                    last_word = out.len();
-                    words += 1;
-                    in_word = true;
-                }
-                out.push_str(letters);
-            }
-        } else {
-            in_word = false;
-        }
-    }
-    if words > 1 && is_year(&out[last_word..]) {
-        out.truncate(last_word);
-    }
-    out
+    Name::new(name).key
 }
 
-fn is_year(word: &str) -> bool {
-    word.len() == 4
-        && word.bytes().all(|b| b.is_ascii_digit())
-        && word
-            .parse::<u16>()
-            .is_ok_and(|year| (1900..=2099).contains(&year))
+/// A title or a release's show part, read for comparing with another: its [`key`], and the
+/// year the key leaves out.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Name {
+    /// The key of the name.
+    pub key: String,
+    /// The year that ended the name, as a last word of 1900 to 2099 that has a word before it.
+    /// `"Battlestar Galactica 1978"` has the key `battlestargalactica` and the year 1978, and so
+    /// has `"Battlestar Galactica (1978)"`; `"1923"` has no year.
+    pub year: Option<u16>,
+}
+
+impl Name {
+    /// Reads a name.
+    pub fn new(name: &str) -> Name {
+        let mut key = String::with_capacity(name.len());
+        let mut last_word = 0;
+        let mut words = 0;
+        let mut in_word = false;
+        for c in name.chars() {
+            if c == '&' {
+                last_word = key.len();
+                key.push_str("and");
+                words += 1;
+                in_word = false;
+            } else if c.is_alphanumeric() {
+                for lower in c.to_lowercase() {
+                    let mut utf8 = [0; 4];
+                    let letters = match fold(lower) {
+                        Some(plain) => plain,
+                        None if lower.is_alphanumeric() => lower.encode_utf8(&mut utf8),
+                        None => continue,
+                    };
+                    if !in_word {
+                        last_word = key.len();
+                        words += 1;
+                        in_word = true;
+                    }
+                    key.push_str(letters);
+                }
+            } else {
+                in_word = false;
+            }
+        }
+        let year = if words > 1 {
+            year_of(&key[last_word..])
+        } else {
+            None
+        };
+        if year.is_some() {
+            key.truncate(last_word);
+        }
+        Name { key, year }
+    }
+}
+
+fn year_of(word: &str) -> Option<u16> {
+    if word.len() != 4 || !word.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    word.parse::<u16>()
+        .ok()
+        .filter(|year| (1900..=2099).contains(year))
 }
 
 /// A lowercase letter of Latin-1 Supplement or Latin Extended-A as the ASCII letters it is
