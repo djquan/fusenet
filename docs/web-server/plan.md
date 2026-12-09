@@ -1632,11 +1632,16 @@ impl Engine {
     /// Deletes a job directory with the engine's own removal protocol. Claims the running
     /// guard and the journal lock first; `NotFound` while demolishing is success.
     pub async fn discard(&self, job: JobId) -> Result<(), DiscardError>;
-    /// Logs in to every server but those in `skip` and fetches one body, discarding it. Sees a
-    /// server that lets a client in and then cannot deliver, which `check_servers` does not.
-    /// Uses the job connector, credentials and timeouts, and never touches a running job's
-    /// connections.
-    pub async fn check_article(&self, message_id: &str, skip: &[ServerId]) -> Vec<ArticleCheck>;
+    /// Logs in to each of `servers` and fetches one body, discarding it. Sees a server that
+    /// lets a client in and then cannot deliver, which `check_servers` does not. The caller
+    /// names the servers, and leaves out one that refused the login; each answer's `ServerId` is
+    /// its place in `servers`. Uses the job connector, credentials and timeouts, never touches a
+    /// running job's connections, and refuses a list `Engine::new` would refuse.
+    pub async fn check_article(
+        &self,
+        servers: Vec<ServerConfig>,
+        message_id: &str,
+    ) -> Result<Vec<ArticleCheck>, ConfigError>;
 }
 
 #[derive(Debug, thiserror::Error)]

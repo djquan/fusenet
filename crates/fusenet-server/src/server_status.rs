@@ -376,16 +376,19 @@ impl ServerStatus {
         self.known.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes `servers` as the enabled servers of the settings, forgets the outcomes of the servers
-    /// they no longer have, and gives the engine those that did not refuse the login. A server
-    /// whose login changed is no longer refused: the refusal was of the old login. An error is
-    /// the engine refusing the list, which keeps the one it had.
+    /// Takes `servers` as the enabled servers of the settings, forgets each outcome that is not of
+    /// a server they have with the login it has now, and gives the engine those that did not
+    /// refuse the login. A server whose login changed is no longer refused, and nothing is known
+    /// of it until a probe of the new login answers: the refusal was of the old login. An error
+    /// is the engine refusing the list, which keeps the one it had.
     pub fn follow(&self, servers: Vec<NewsServer>) -> Result<(), ConfigError> {
         let mut known = self.known();
         let before = known.refusals();
-        known
-            .entries
-            .retain(|name, _| servers.iter().any(|server| &server.name == name));
+        known.entries.retain(|name, entry| {
+            servers
+                .iter()
+                .any(|server| &server.name == name && server.login == entry.made_from)
+        });
         known.servers = servers;
         self.settle(&known, &before, true)
     }
