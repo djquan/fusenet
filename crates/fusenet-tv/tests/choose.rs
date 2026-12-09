@@ -731,28 +731,88 @@ fn best_of(titles: &[&str]) -> usize {
 }
 
 #[test]
-fn ranking_a_higher_revision_wins_over_a_better_picture() {
+fn ranking_a_better_resolution_wins_over_a_higher_revision() {
     assert_eq!(
         best_of(&[
-            "Show.Name.S01E02.2160p.BluRay.REMUX",
-            "Show.Name.S01E02.480p.HDTV.PROPER"
+            "Show.Name.S01E02.480p.HDTV.PROPER",
+            "Show.Name.S01E02.1080p.WEB-DL"
+        ]),
+        1,
+        "a PROPER 480p is not a 1080p WEB-DL"
+    );
+    assert_eq!(
+        best_of(&[
+            "Show.Name.S01E02.720p.HDTV.REAL.PROPER",
+            "Show.Name.S01E02.1080p.HDTV"
         ]),
         1
     );
     assert_eq!(
         best_of(&[
-            "Show.Name.S01E02.1080p.WEB-DL",
-            "Show.Name.S01E02.720p.HDTV.PROPER",
-            "Show.Name.S01E02.480p.HDTV.REAL.PROPER",
+            "Show.Name.S01E02.2160p.BluRay.REMUX",
+            "Show.Name.S01E02.480p.HDTV.PROPER"
         ]),
-        2
+        0
     );
+}
+
+#[test]
+fn ranking_a_better_source_wins_over_a_higher_revision() {
+    assert_eq!(
+        best_of(&[
+            "Show.Name.S01E02.1080p.HDTV.PROPER",
+            "Show.Name.S01E02.1080p.WEB-DL"
+        ]),
+        1
+    );
+    assert_eq!(
+        best_of(&[
+            "Show.Name.S01E02.1080p.WEBRip.REAL.PROPER",
+            "Show.Name.S01E02.1080p.BluRay"
+        ]),
+        1
+    );
+}
+
+#[test]
+fn ranking_a_higher_revision_wins_when_the_picture_and_the_source_are_the_same() {
     assert_eq!(
         best_of(&[
             "Show.Name.S01E02.1080p.WEB-DL",
             "Show.Name.S01E02.1080p.WEB-DL.REPACK"
         ]),
         1
+    );
+    assert_eq!(
+        best_of(&[
+            "Show.Name.S01E02.720p.HDTV",
+            "Show.Name.S01E02.720p.HDTV.PROPER",
+            "Show.Name.S01E02.720p.HDTV.REAL.PROPER",
+        ]),
+        2
+    );
+    assert_eq!(
+        best_of(&[
+            "Show.Name.S01E02.HDTV.REAL.REPACK",
+            "Show.Name.S01E02.HDTV.PROPER",
+        ]),
+        0
+    );
+}
+
+#[test]
+fn ranking_a_higher_revision_wins_over_more_episodes_and_a_better_priority() {
+    let single = Offer {
+        priority: 50,
+        ..offer("Show.Name.S01E02.1080p.WEB-DL.PROPER")
+    };
+    let double = Offer {
+        priority: 1,
+        ..offer("Show.Name.S01E02E03.1080p.WEB-DL")
+    };
+    assert_eq!(
+        picks(&show(), &wants(&[(1, 2), (1, 3)]), &[double, single]),
+        [1]
     );
 }
 
@@ -920,7 +980,11 @@ fn two_releases_of_different_episodes_are_both_picked_best_first() {
         offer("Show.Name.S01E04.720p.HDTV.PROPER"),
     ];
     let wants = wants(&[(1, 2), (1, 3), (1, 4)]);
-    assert_eq!(picks(&show(), &wants, &offers), [2, 1, 0]);
+    assert_eq!(
+        picks(&show(), &wants, &offers),
+        [1, 2, 0],
+        "1080p, then the PROPER 720p, then the plain 720p"
+    );
 }
 
 #[test]
@@ -1009,15 +1073,6 @@ fn a_pick_says_the_offer_its_quality_and_its_revision() {
         picked,
         [
             Pick {
-                offer: 1,
-                episodes: vec![(1, 2)],
-                quality: Quality {
-                    resolution: R::R2160,
-                    source: S::Remux
-                },
-                revision: 3,
-            },
-            Pick {
                 offer: 0,
                 episodes: vec![(1, 1)],
                 quality: Quality {
@@ -1025,6 +1080,15 @@ fn a_pick_says_the_offer_its_quality_and_its_revision() {
                     source: S::Tv
                 },
                 revision: 1,
+            },
+            Pick {
+                offer: 1,
+                episodes: vec![(1, 2)],
+                quality: Quality {
+                    resolution: R::R2160,
+                    source: S::Remux
+                },
+                revision: 3,
             },
         ]
     );
