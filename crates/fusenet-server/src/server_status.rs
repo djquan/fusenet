@@ -792,6 +792,30 @@ mod tests {
     }
 
     #[test]
+    fn a_save_of_another_login_stops_showing_the_refusal_of_the_old_one_at_once() {
+        // The Servers row, System and the Queue read get and failing: they say nothing of the
+        // server until a probe of the new login answers.
+        let status = ServerStatus::default();
+        let (old, other) = (
+            server("news", "news.example", "wrong"),
+            server("other", "other.example", "p"),
+        );
+        status.follow(vec![old.clone(), other.clone()]).unwrap();
+        status.record("news", old.login, refused_login(&old));
+        status.record("other", other.login, refused_login(&other));
+        status
+            .follow(vec![server("news", "news.example", "right"), other])
+            .unwrap();
+        assert!(status.get("news").is_none(), "{:?}", status.get("news"));
+        let failing: Vec<String> = status
+            .failing()
+            .into_iter()
+            .map(|(name, ..)| name)
+            .collect();
+        assert_eq!(failing, ["other"], "a save of news keeps other's refusal");
+    }
+
+    #[test]
     fn an_outcome_of_a_login_the_server_no_longer_has_is_not_kept() {
         // A probe out with the old password comes back after a save of the right one.
         let status = ServerStatus::default();
