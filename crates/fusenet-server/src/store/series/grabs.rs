@@ -316,15 +316,14 @@ fn queue_search(
             }
             (series, Some(season), None)
         }
-        SeriesTarget::Episode(episode) => {
-            let Some(series) = conn
-                .prepare("SELECT series FROM episode WHERE id = ?1")?
-                .query_row([episode.get()], |row| row.get::<_, i64>(0))
-                .optional()?
-            else {
+        SeriesTarget::Episode(series, episode) => {
+            let any: bool = conn
+                .prepare("SELECT EXISTS (SELECT 1 FROM episode WHERE id = ?1 AND series = ?2)")?
+                .query_row(params![episode.get(), series.get()], |row| row.get(0))?;
+            if !any {
                 return Ok(false);
-            };
-            (SeriesId::new(series), None, Some(episode))
+            }
+            (series, None, Some(episode))
         }
     };
     conn.prepare(

@@ -60,34 +60,6 @@ pub fn place(rest: &str) -> Option<Place> {
     }
 }
 
-/// The part of a show a button is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Part {
-    Show,
-    /// A season of the show, by its number: 0 is the specials.
-    Season(u16),
-    Episode(EpisodeId),
-}
-
-/// A show, or a season or an episode of it. The service knows an episode by its own id, so the
-/// show is here to say which page the button was on: an episode that is not the show's is not
-/// found.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Target {
-    pub show: SeriesId,
-    pub part: Part,
-}
-
-impl Target {
-    fn of_service(self) -> SeriesTarget {
-        match self.part {
-            Part::Show => SeriesTarget::Show(self.show),
-            Part::Season(number) => SeriesTarget::Season(self.show, number),
-            Part::Episode(id) => SeriesTarget::Episode(id),
-        }
-    }
-}
-
 /// What a button of the pages asks.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
@@ -96,9 +68,9 @@ pub enum Action {
     /// Stop watching the show. Its files stay.
     Remove(SeriesId),
     /// Ask the watcher to search for what the target still wants.
-    Search(Target),
+    Search(SeriesTarget),
     /// Monitor the target, or stop.
-    Monitor(Target, bool),
+    Monitor(SeriesTarget, bool),
 }
 
 #[derive(Clone, Copy)]
@@ -117,7 +89,7 @@ impl Verb {
         }
     }
 
-    fn on(self, target: Target) -> Action {
+    fn on(self, target: SeriesTarget) -> Action {
         match self {
             Self::Search => Action::Search(target),
             Self::Monitor(on) => Action::Monitor(target, on),
@@ -161,25 +133,13 @@ pub fn parse(path: &str) -> Option<Action> {
             .filter(|id| *id > 0)
             .map(Action::Add),
         [id, "remove"] => show_id(id).map(Action::Remove),
-        [id, verb] => {
-            let target = Target {
-                show: show_id(id)?,
-                part: Part::Show,
-            };
-            Some(Verb::of(verb)?.on(target))
-        }
+        [id, verb] => Some(Verb::of(verb)?.on(SeriesTarget::Show(show_id(id)?))),
         [id, "season", season, verb] => {
-            let target = Target {
-                show: show_id(id)?,
-                part: Part::Season(u16::try_from(number(season)?).ok()?),
-            };
-            Some(Verb::of(verb)?.on(target))
+            let season = u16::try_from(number(season)?).ok()?;
+            Some(Verb::of(verb)?.on(SeriesTarget::Season(show_id(id)?, season)))
         }
         [id, "episode", episode, verb] => {
-            let target = Target {
-                show: show_id(id)?,
-                part: Part::Episode(episode_id(episode)?),
-            };
+            let target = SeriesTarget::Episode(show_id(id)?, episode_id(episode)?);
             Some(Verb::of(verb)?.on(target))
         }
         _ => None,
@@ -429,78 +389,64 @@ async fn add(visit: &Visit, tvmaze: u32, fields: &[(String, String)]) -> Respons
     }
 }
 
-/// The part of `show` a target names, or the refusal that nothing of the show is.
-fn found(show: &Show, target: Target) -> Result<String, Response<Body>> {
-    let gone = || refused(&SeriesError::NotFound);
-    match target.part {
-        Part::Show => Ok(show.title.clone()),
-        Part::Season(number) => show
-            .season(number)
-            .map(|season| season.name.clone())
-            .ok_or_else(gone),
-        Part::Episode(id) => show
-            .episode(id)
-            .map(|(_, episode)| episode.name.clone())
-            .ok_or_else(gone),
+/// The show a target is on, or the answer that says why not.
+async fn open(visit: &Visit, show: SeriesId) -> Result<Show, Response<Body>> {
+    match load(visit, show).await {
+        Ok(Some(show)) => Ok(show),
+        Ok(None) => Err(refused(&SeriesError::NotFound)),
+        Err(error) => Err(read_failed(&error)),
     }
 }
 
-/// The show a target is on, with the name of the part it is about, or the answer that says why
-/// not.
-async fn open(visit: &Visit, target: Target) -> Result<(Show, String), Response<Body>> {
-    let show = match load(visit, target.show).await {
-        Ok(Some(show)) => show,
-        Ok(None) => return Err(refused(&SeriesError::NotFound)),
-        Err(error) => return Err(read_failed(&error)),
-    };
-    let name = found(&show, target)?;
-    Ok((show, name))
+/// What a notice calls the part of `show` a target names, if the show has it.
+fn name(show: &Show, target: SeriesTarget) -> Option<String> {
+    match target {
+        SeriesTarget::Show(_) => Some(show.title.clone()),
+        SeriesTarget::Season(_, number) => show.season(number).map(|season| season.name.clone()),
+        SeriesTarget::Episode(_, id) => show.episode(id).map(|(_, episode)| episode.name.clone()),
+    }
 }
 
-async fn search(visit: &Visit, target: Target) -> Response<Body> {
-    let (_, name) = match open(visit, target).await {
-        Ok(opened) => opened,
+async fn search(visit: &Visit, target: SeriesTarget) -> Response<Body> {
+    let show = match open(visit, target.series()).await {
+        Ok(show) => show,
         Err(refusal) => return refusal,
     };
-    match visit.app.series().ask_search(target.of_service()).await {
+    let Some(name) = name(&show, target) else {
+        return refused(&SeriesError::NotFound);
+    };
+    match visit.app.series().ask_search(target).await {
         Ok(()) if visit.htmx => with_notice(
             reply::empty(StatusCode::OK),
             Kind::Ok,
             &format!("Searching for {name}."),
         ),
-        Ok(()) => reply::redirect(&visit.at(&format!("/series/{}", target.show))),
+        Ok(()) => reply::redirect(&visit.at(&format!("/series/{}", target.series()))),
         Err(error) => refused(&error),
     }
 }
 
-async fn monitor(visit: &Visit, target: Target, on: bool) -> Response<Body> {
-    if let Err(refusal) = open(visit, target).await {
-        return refusal;
-    }
-    if let Err(error) = visit
-        .app
-        .series()
-        .set_monitored(target.of_service(), on)
-        .await
-    {
+/// Monitors the target or stops, and answers with the part of the page it changed. The service
+/// refuses what the show does not have, so the show is read once, after.
+async fn monitor(visit: &Visit, target: SeriesTarget, on: bool) -> Response<Body> {
+    if let Err(error) = visit.app.series().set_monitored(target, on).await {
         return refused(&error);
     }
     if !visit.htmx {
-        return reply::redirect(&visit.at(&format!("/series/{}", target.show)));
+        return reply::redirect(&visit.at(&format!("/series/{}", target.series())));
     }
-    let show = match load(visit, target.show).await {
-        Ok(Some(show)) => show,
-        Ok(None) => return refused(&SeriesError::NotFound),
-        Err(error) => return read_failed(&error),
+    let show = match open(visit, target.series()).await {
+        Ok(show) => show,
+        Err(refusal) => return refusal,
     };
     let base = visit.base.as_str();
-    match target.part {
-        Part::Show => fragment(&view::ShowFragment { base, show: &show }),
-        Part::Season(number) => match show.season(number) {
+    match target {
+        SeriesTarget::Show(_) => fragment(&view::ShowFragment { base, show: &show }),
+        SeriesTarget::Season(_, number) => match show.season(number) {
             Some(season) => fragment(&view::SeasonFragment { base, season }),
             None => refused(&SeriesError::NotFound),
         },
-        Part::Episode(id) => match show.episode(id) {
+        SeriesTarget::Episode(_, id) => match show.episode(id) {
             Some((season, episode)) => fragment(&view::EpisodeFragment {
                 base,
                 season,
@@ -514,13 +460,6 @@ async fn monitor(visit: &Visit, target: Target, on: bool) -> Response<Body> {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    fn target(show: i64, part: Part) -> Target {
-        Target {
-            show: SeriesId::new(show),
-            part,
-        }
-    }
 
     #[test]
     fn a_path_below_series_is_a_page_or_a_row_and_nothing_else() {
@@ -555,32 +494,25 @@ mod tests {
 
     #[test]
     fn each_button_of_the_pages_names_one_action() {
-        let show = |part| target(7, part);
+        let show = SeriesTarget::Show(SeriesId::new(7));
+        let season = |number| SeriesTarget::Season(SeriesId::new(7), number);
+        let episode = SeriesTarget::Episode(SeriesId::new(7), EpisodeId::new(12));
         for (path, action) in [
             ("/series/add/526", Action::Add(526)),
             ("/series/7/remove", Action::Remove(SeriesId::new(7))),
-            ("/series/7/search", Action::Search(show(Part::Show))),
-            ("/series/7/monitor", Action::Monitor(show(Part::Show), true)),
-            (
-                "/series/7/unmonitor",
-                Action::Monitor(show(Part::Show), false),
-            ),
-            (
-                "/series/7/season/2/search",
-                Action::Search(show(Part::Season(2))),
-            ),
+            ("/series/7/search", Action::Search(show)),
+            ("/series/7/monitor", Action::Monitor(show, true)),
+            ("/series/7/unmonitor", Action::Monitor(show, false)),
+            ("/series/7/season/2/search", Action::Search(season(2))),
             (
                 "/series/7/season/0/monitor",
-                Action::Monitor(show(Part::Season(0)), true),
+                Action::Monitor(season(0), true),
             ),
             (
                 "/series/7/episode/12/unmonitor",
-                Action::Monitor(show(Part::Episode(EpisodeId::new(12))), false),
+                Action::Monitor(episode, false),
             ),
-            (
-                "/series/7/episode/12/search",
-                Action::Search(show(Part::Episode(EpisodeId::new(12)))),
-            ),
+            ("/series/7/episode/12/search", Action::Search(episode)),
         ] {
             assert_eq!(parse(path), Some(action), "{path}");
         }

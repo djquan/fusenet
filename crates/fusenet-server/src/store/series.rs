@@ -393,9 +393,9 @@ fn set_monitored(conn: &Connection, target: SeriesTarget, on: bool) -> Result<bo
         SeriesTarget::Season(id, season) => conn
             .prepare("UPDATE episode SET monitored = ?3 WHERE series = ?1 AND season = ?2")?
             .execute(params![id.get(), season, on])?,
-        SeriesTarget::Episode(id) => conn
-            .prepare("UPDATE episode SET monitored = ?2 WHERE id = ?1")?
-            .execute(params![id.get(), on])?,
+        SeriesTarget::Episode(series, id) => conn
+            .prepare("UPDATE episode SET monitored = ?3 WHERE id = ?1 AND series = ?2")?
+            .execute(params![id.get(), series.get(), on])?,
     };
     Ok(changed > 0)
 }

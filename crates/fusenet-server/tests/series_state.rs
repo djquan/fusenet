@@ -66,7 +66,7 @@ async fn the_list_has_each_show_with_the_counts_of_its_episodes_and_the_next_air
     assert!(import(&rig, &job, &[first.id]).await);
     rig.series
         .set_monitored(
-            SeriesTarget::Episode(episode(&rig, id, 1, 2).await.id),
+            SeriesTarget::Episode(id, episode(&rig, id, 1, 2).await.id),
             false,
         )
         .await
@@ -115,7 +115,7 @@ async fn the_detail_gives_the_state_of_each_episode_now() {
         episode(&rig, id, 1, 3).await,
     );
     rig.series
-        .set_monitored(SeriesTarget::Episode(e3.id), false)
+        .set_monitored(SeriesTarget::Episode(id, e3.id), false)
         .await
         .unwrap();
     let live = grab(&rig, id, &[e2.id], "The.Office.S01E02.720p.HDTV-GRP").await;
@@ -202,7 +202,7 @@ async fn what_a_show_wants_leaves_out_what_it_has_what_is_being_fetched_and_what
     import(&rig, &done, &[e1.id]).await;
     grab(&rig, id, &[e2.id], "b").await;
     rig.series
-        .set_monitored(SeriesTarget::Episode(e3.id), false)
+        .set_monitored(SeriesTarget::Episode(id, e3.id), false)
         .await
         .unwrap();
     let wants = rig.series.hunt(id).await.unwrap().wants;
@@ -314,7 +314,7 @@ async fn monitoring_a_show_a_season_or_an_episode_follows_the_target() {
     assert_eq!(monitored().await, [true, true, true, false, false]);
     rig.series
         .set_monitored(
-            SeriesTarget::Episode(episode(&rig, id, 2, 1).await.id),
+            SeriesTarget::Episode(id, episode(&rig, id, 2, 1).await.id),
             true,
         )
         .await
@@ -343,7 +343,7 @@ async fn monitoring_what_is_not_there_is_not_found() {
         SeriesTarget::Show(SeriesId::new(99)),
         SeriesTarget::Season(id, 9),
         SeriesTarget::Season(SeriesId::new(99), 1),
-        SeriesTarget::Episode(EpisodeId::new(9_999)),
+        SeriesTarget::Episode(id, EpisodeId::new(9_999)),
     ] {
         assert!(
             matches!(
@@ -378,7 +378,7 @@ async fn asking_for_a_search_queues_a_row_and_wakes_the_watcher_once_for_the_sam
         .await
         .unwrap();
     rig.series
-        .ask_search(SeriesTarget::Episode(pilot.id))
+        .ask_search(SeriesTarget::Episode(id, pilot.id))
         .await
         .unwrap();
 
@@ -404,7 +404,7 @@ async fn asking_for_a_search_of_what_is_not_there_is_not_found_and_wakes_nobody(
     for target in [
         SeriesTarget::Show(SeriesId::new(99)),
         SeriesTarget::Season(id, 9),
-        SeriesTarget::Episode(EpisodeId::new(9_999)),
+        SeriesTarget::Episode(id, EpisodeId::new(9_999)),
     ] {
         assert!(
             matches!(

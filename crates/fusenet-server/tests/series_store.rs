@@ -396,7 +396,7 @@ async fn a_refresh_drops_what_tvmaze_dropped_unless_it_has_a_file() {
         .await
         .unwrap();
     rig.store
-        .queue_series_search(SeriesTarget::Episode(two), at(1_600))
+        .queue_series_search(SeriesTarget::Episode(id, two), at(1_600))
         .await
         .unwrap();
 
@@ -650,7 +650,7 @@ async fn monitoring_follows_the_target_and_names_nothing_that_is_not_there() {
 
     assert!(set(SeriesTarget::Season(id, 1), false).await);
     assert_eq!(monitored().await, [false, false, true]);
-    assert!(set(SeriesTarget::Episode(episodes[0].4), true).await);
+    assert!(set(SeriesTarget::Episode(id, episodes[0].4), true).await);
     assert_eq!(monitored().await, [true, false, true]);
     assert!(set(SeriesTarget::Show(id), false).await);
     assert_eq!(monitored().await, [false, false, false]);
@@ -662,7 +662,15 @@ async fn monitoring_follows_the_target_and_names_nothing_that_is_not_there() {
     assert!(!set(SeriesTarget::Show(SeriesId::new(99)), true).await);
     assert!(!set(SeriesTarget::Season(id, 9), true).await);
     assert!(!set(SeriesTarget::Season(SeriesId::new(99), 1), true).await);
-    assert!(!set(SeriesTarget::Episode(EpisodeId::new(9_999)), true).await);
+    assert!(!set(SeriesTarget::Episode(id, EpisodeId::new(9_999)), true).await);
+
+    let other = rig.add(three(2, "Other"), Monitor::None).await;
+    let others = rig.episodes(other).await[0].4;
+    assert!(
+        !set(SeriesTarget::Episode(id, others), true).await,
+        "an episode of another show is not this show's"
+    );
+    assert!(!rig.episodes(other).await[0].3);
 }
 
 #[tokio::test]
@@ -689,7 +697,7 @@ async fn the_counts_of_a_show_are_those_of_its_episodes_at_the_time_asked() {
         .await;
     let ids: Vec<EpisodeId> = rig.episodes(id).await.iter().map(|e| e.4).collect();
     rig.store
-        .set_series_monitored(SeriesTarget::Episode(ids[2]), false)
+        .set_series_monitored(SeriesTarget::Episode(id, ids[2]), false)
         .await
         .unwrap();
     let job = nzo();
@@ -1103,9 +1111,9 @@ async fn a_search_that_waits_is_asked_once_and_stays_until_it_is_finished() {
     assert!(ask(SeriesTarget::Show(id), 20).await);
     assert!(ask(SeriesTarget::Season(id, 1), 30).await);
     assert!(ask(SeriesTarget::Season(id, 1), 40).await);
-    assert!(ask(SeriesTarget::Episode(ids[1]), 50).await);
-    assert!(ask(SeriesTarget::Episode(ids[1]), 60).await);
-    assert!(ask(SeriesTarget::Episode(ids[0]), 70).await);
+    assert!(ask(SeriesTarget::Episode(id, ids[1]), 50).await);
+    assert!(ask(SeriesTarget::Episode(id, ids[1]), 60).await);
+    assert!(ask(SeriesTarget::Episode(id, ids[0]), 70).await);
 
     let waiting = rig.store.queued_series_searches(10).await.unwrap();
     assert_eq!(
@@ -1151,11 +1159,14 @@ async fn a_search_that_waits_is_asked_once_and_stays_until_it_is_finished() {
 async fn a_search_of_nothing_that_is_there_is_not_queued() {
     let rig = rig();
     let id = rig.add(three(1, "Show"), Monitor::None).await;
+    let other = rig.add(three(2, "Other"), Monitor::None).await;
+    let others = rig.episodes(other).await[0].4;
     for target in [
         SeriesTarget::Show(SeriesId::new(99)),
         SeriesTarget::Season(id, 2),
         SeriesTarget::Season(SeriesId::new(99), 1),
-        SeriesTarget::Episode(EpisodeId::new(9_999)),
+        SeriesTarget::Episode(id, EpisodeId::new(9_999)),
+        SeriesTarget::Episode(id, others),
     ] {
         assert!(
             !rig.store.queue_series_search(target, at(1)).await.unwrap(),

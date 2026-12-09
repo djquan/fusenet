@@ -81,15 +81,25 @@ pub struct AddHow {
     pub monitor: Monitor,
 }
 
-/// What a button of the Series pages is about.
+/// What a button of the Series pages is about: a show, or a season or an episode of it. An
+/// episode that is not the show's names nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeriesTarget {
     /// A show, every episode of it.
     Show(SeriesId),
-    /// A season of a show, as its number says.
+    /// A season of a show, as its number says: 0 is the specials.
     Season(SeriesId, u16),
-    /// One episode.
-    Episode(EpisodeId),
+    /// One episode of a show.
+    Episode(SeriesId, EpisodeId),
+}
+
+impl SeriesTarget {
+    /// The show the target is, or is part of.
+    pub fn series(self) -> SeriesId {
+        match self {
+            Self::Show(series) | Self::Season(series, _) | Self::Episode(series, _) => series,
+        }
+    }
 }
 
 /// What an episode is, now. It is worked out from the air date, the monitor flag, the file and a

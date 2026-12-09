@@ -87,7 +87,7 @@ pub(super) fn plan(scope: SearchScope, hunt: &Hunt) -> Plan {
                     wanted
                         .iter()
                         .filter_map(|key| hunt.episodes.get(key))
-                        .map(|&episode| SeriesTarget::Episode(episode))
+                        .map(|&episode| SeriesTarget::Episode(hunt.id, episode))
                         .collect(),
                 )
             } else {
@@ -609,8 +609,11 @@ mod tests {
             panic!("a season of 21 wanted episodes of 25 is cut");
         };
         assert_eq!(targets.len(), 21);
-        assert_eq!(targets[0], SeriesTarget::Episode(EpisodeId::new(101)));
-        assert_eq!(targets[20], SeriesTarget::Episode(EpisodeId::new(121)));
+        assert_eq!(targets[0], SeriesTarget::Episode(SHOW, EpisodeId::new(101)));
+        assert_eq!(
+            targets[20],
+            SeriesTarget::Episode(SHOW, EpisodeId::new(121))
+        );
 
         let few = hunt_of_season(20);
         assert_eq!(
