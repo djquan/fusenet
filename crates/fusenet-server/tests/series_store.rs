@@ -1,0 +1,1191 @@
+//! The tables of watched series on a real store: what is written in one commit, what a refresh
+//! does to the episodes it finds, the grabs and how they end, the blocks, and the queue of
+//! searches. The shows are values of `fusenet-tv`'s reader, with no TVmaze in between.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use crate::common;
+use crate::series_kit;
+
+use std::path::PathBuf;
+
+use common::TempDir;
+use fusenet_server::domain::{EpisodeId, Monitor, SearchId, SeriesId, SeriesTarget};
+use fusenet_server::store::{
+    EpisodeFile, NewSeries, NewSeriesGrab, Refreshed, SearchScope, SeriesAdded, Settlement, Store,
+};
+use fusenet_tv::choose::ResolutionFilter;
+use fusenet_tv::tvmaze::Show;
+use series_kit::{at, file, nzo, quality, show};
+
+struct Rig {
+    dir: TempDir,
+    store: Store,
+}
+
+fn rig() -> Rig {
+    let dir = TempDir::new("series-store");
+    let store = Store::open(common::lock(dir.path())).unwrap();
+    Rig { dir, store }
+}
+
+impl Rig {
+    async fn add(&self, show: Show, monitor: Monitor) -> SeriesId {
+        let folder = format!("{} (2020)", show.name);
+        match self
+            .store
+            .add_series(NewSeries {
+                show,
+                folder,
+                resolution: ResolutionFilter::Any,
+                monitor,
+                now: at(1_000),
+            })
+            .await
+            .unwrap()
+        {
+            SeriesAdded::Created(id) => id,
+            SeriesAdded::Existing(id) => panic!("{id} was stored already"),
+        }
+    }
+
+    async fn episodes(&self, id: SeriesId) -> Vec<(u16, u16, String, bool, EpisodeId)> {
+        self.store
+            .series_episodes(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .episodes
+            .into_iter()
+            .map(|e| (e.season, e.number, e.title, e.monitored, e.id))
+            .collect()
+    }
+
+    fn sql<T>(&self, read: impl FnOnce(&rusqlite::Connection) -> T) -> T {
+        read(&rusqlite::Connection::open(self.dir.path().join("fusenet.db")).unwrap())
+    }
+
+    fn count(&self, table: &str) -> i64 {
+        self.sql(|conn| {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+        })
+    }
+}
+
+/// Three episodes, with TVmaze's ids `id * 10 + 1` to `+ 3`, which are 11 to 13 for show 1.
+fn three(id: u32, name: &str) -> Show {
+    show(
+        id,
+        name,
+        Some((2020, 1, 1)),
+        &[
+            (id * 10 + 1, 1, 1, "One", Some(100)),
+            (id * 10 + 2, 1, 2, "Two", Some(200)),
+            (id * 10 + 3, 1, 3, "Three", Some(5_000)),
+        ],
+    )
+}
+
+// ---------------------------------------------------------------------------------------------
+// Adding
+
+#[tokio::test]
+async fn a_show_is_stored_with_its_episodes_and_the_monitor_it_was_added_with() {
+    let rig = rig();
+    for (monitor, expected) in [
+        (Monitor::All, [true, true, true]),
+        (Monitor::Future, [false, false, true]),
+        (Monitor::None, [false, false, false]),
+    ] {
+        let id = rig.add(three(rig_id(monitor), "Show"), monitor).await;
+        // Now is 1,000, and the third episode airs at 5,000.
+        let monitored: Vec<bool> = rig.episodes(id).await.iter().map(|e| e.3).collect();
+        assert_eq!(monitored, expected, "{monitor:?}");
+        let row = rig.store.series(id).await.unwrap().unwrap();
+        assert_eq!(row.monitored, monitor != Monitor::None, "{monitor:?}");
+        assert_eq!(row.refreshed, Some(at(1_000)), "it was just read");
+        assert_eq!(row.added, at(1_000));
+    }
+}
+
+fn rig_id(monitor: Monitor) -> u32 {
+    match monitor {
+        Monitor::All => 1,
+        Monitor::Future => 2,
+        Monitor::None => 3,
+    }
+}
+
+#[tokio::test]
+async fn an_episode_with_no_date_is_future_and_one_that_airs_this_second_is_not() {
+    let rig = rig();
+    let id = rig
+        .add(
+            show(
+                1,
+                "Show",
+                None,
+                &[
+                    (11, 1, 1, "Now", Some(1_000)),
+                    (12, 1, 2, "Later", Some(1_001)),
+                    (13, 1, 3, "Undated", None),
+                ],
+            ),
+            Monitor::Future,
+        )
+        .await;
+    let monitored: Vec<bool> = rig.episodes(id).await.iter().map(|e| e.3).collect();
+    assert_eq!(monitored, [false, true, true]);
+}
+
+#[tokio::test]
+async fn a_show_is_stored_once() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::All).await;
+    let again = rig
+        .store
+        .add_series(NewSeries {
+            show: three(1, "Show Again"),
+            folder: "Show Again".to_owned(),
+            resolution: ResolutionFilter::Any,
+            monitor: Monitor::None,
+            now: at(2_000),
+        })
+        .await
+        .unwrap();
+    assert_eq!(again, SeriesAdded::Existing(id));
+    assert_eq!(rig.count("series"), 1);
+    assert_eq!(rig.count("episode"), 3);
+    assert_eq!(
+        rig.store.series(id).await.unwrap().unwrap().title,
+        "Show",
+        "nothing was written"
+    );
+    assert_eq!(
+        rig.store
+            .series_by_tvmaze(1)
+            .await
+            .unwrap()
+            .map(|row| row.id),
+        Some(id)
+    );
+    assert_eq!(rig.store.series_by_tvmaze(2).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn adding_all_queues_one_search_of_the_whole_show_and_the_other_monitors_none() {
+    let rig = rig();
+    let all = rig.add(three(1, "All"), Monitor::All).await;
+    rig.add(three(2, "Future"), Monitor::Future).await;
+    rig.add(three(3, "None"), Monitor::None).await;
+    let searches = rig.store.queued_series_searches(10).await.unwrap();
+    assert_eq!(searches.len(), 1);
+    assert_eq!(searches[0].series, all);
+    assert_eq!(searches[0].scope, SearchScope::Show);
+    assert_eq!(searches[0].asked, at(1_000));
+}
+
+#[tokio::test]
+async fn a_show_whose_folder_is_taken_in_any_case_gets_its_tvmaze_id_in_brackets() {
+    let rig = rig();
+    let first = rig.add(three(1, "Same"), Monitor::None).await;
+    let second = rig
+        .store
+        .add_series(NewSeries {
+            show: three(2, "Same"),
+            folder: "SAME (2020)".to_owned(),
+            resolution: ResolutionFilter::Any,
+            monitor: Monitor::None,
+            now: at(1_000),
+        })
+        .await
+        .unwrap();
+    let SeriesAdded::Created(second) = second else {
+        panic!("{second:?}")
+    };
+    let folder = |id| rig.store.series(id);
+    assert_eq!(folder(first).await.unwrap().unwrap().folder, "Same (2020)");
+    assert_eq!(
+        folder(second).await.unwrap().unwrap().folder,
+        "SAME (2020) [2]"
+    );
+}
+
+#[tokio::test]
+async fn a_show_that_ends_in_the_middle_of_its_write_leaves_nothing() {
+    let rig = rig();
+    // Two episodes of one show share a season and number, which the reader never lets through.
+    let broken = show(
+        1,
+        "Broken",
+        None,
+        &[(11, 1, 1, "One", None), (12, 1, 1, "Also one", None)],
+    );
+    let result = rig
+        .store
+        .add_series(NewSeries {
+            show: broken,
+            folder: "Broken".to_owned(),
+            resolution: ResolutionFilter::Any,
+            monitor: Monitor::All,
+            now: at(1),
+        })
+        .await;
+    assert!(result.is_err());
+    assert_eq!(rig.count("series"), 0);
+    assert_eq!(rig.count("episode"), 0);
+    assert_eq!(rig.count("series_search"), 0);
+}
+
+#[tokio::test]
+async fn an_id_is_not_given_again_after_its_show_is_removed() {
+    let rig = rig();
+    let first = rig.add(three(1, "First"), Monitor::None).await;
+    let episodes = rig.episodes(first).await;
+    assert!(rig.store.remove_series(first).await.unwrap());
+    let second = rig.add(three(2, "Second"), Monitor::None).await;
+    assert!(second.get() > first.get());
+    let after = rig.episodes(second).await;
+    assert!(after[0].4.get() > episodes[2].4.get());
+}
+
+// ---------------------------------------------------------------------------------------------
+// Refreshing
+
+#[tokio::test]
+async fn a_refresh_that_changes_nothing_says_so() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::All).await;
+    let refreshed = rig
+        .store
+        .refresh_series(id, three(1, "Show"), at(9_000))
+        .await
+        .unwrap();
+    assert_eq!(refreshed, Some(Refreshed::default()));
+    assert_eq!(
+        rig.store.series(id).await.unwrap().unwrap().refreshed,
+        Some(at(9_000)),
+        "it was read"
+    );
+    assert_eq!(
+        rig.store
+            .refresh_series(SeriesId::new(99), three(1, "Show"), at(9_000))
+            .await
+            .unwrap(),
+        None,
+        "no such show"
+    );
+}
+
+#[tokio::test]
+async fn a_refresh_adds_the_new_episodes_with_the_monitor_of_the_show() {
+    let rig = rig();
+    for (tvmaze, monitor, expected) in [
+        (1, Monitor::All, true),
+        (2, Monitor::Future, true),
+        (3, Monitor::None, false),
+    ] {
+        let id = rig.add(three(tvmaze, "Show"), monitor).await;
+        let mut grown = three(tvmaze, "Show");
+        grown.episodes.extend(
+            show(
+                tvmaze,
+                "Show",
+                None,
+                &[
+                    (tvmaze * 10 + 4, 1, 4, "Four", Some(50)),
+                    (tvmaze * 10 + 5, 2, 1, "Next", None),
+                ],
+            )
+            .episodes,
+        );
+        let refreshed = rig
+            .store
+            .refresh_series(id, grown, at(2_000))
+            .await
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            refreshed,
+            Refreshed {
+                added: 2,
+                changed: 0,
+                removed: 0
+            },
+            "{monitor:?}"
+        );
+        let episodes = rig.episodes(id).await;
+        assert_eq!(episodes.len(), 5, "{monitor:?}");
+        assert_eq!(episodes[3].2, "Four");
+        assert_eq!(
+            (episodes[3].3, episodes[4].3),
+            (expected, expected),
+            "a new episode takes the show's flag, aired or not: {monitor:?}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_refresh_takes_a_changed_title_and_air_date_and_the_shows_new_facts() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::All).await;
+    let mut changed = show(
+        1,
+        "Show: Renamed",
+        Some((2021, 5, 5)),
+        &[
+            (11, 1, 1, "One, extended", Some(100)),
+            (12, 1, 2, "Two", Some(300)),
+            (13, 1, 3, "Three", Some(5_000)),
+        ],
+    );
+    changed.status = Some("Ended".to_owned());
+    changed.network = Some("HBO".to_owned());
+    changed.tvdb = Some(77);
+    changed.imdb = Some("tt1".to_owned());
+    let refreshed = rig
+        .store
+        .refresh_series(id, changed, at(2_000))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        refreshed,
+        Refreshed {
+            added: 0,
+            changed: 2,
+            removed: 0
+        }
+    );
+    let rows = rig.store.series_episodes(id).await.unwrap().unwrap();
+    assert_eq!(rows.episodes[0].title, "One, extended");
+    assert_eq!(rows.episodes[1].aired, Some(at(300)));
+    let row = rows.series;
+    assert_eq!(row.title, "Show: Renamed");
+    assert_eq!(row.year, Some(2021));
+    assert_eq!(row.status, "Ended");
+    assert_eq!(row.network.as_deref(), Some("HBO"));
+    assert_eq!((row.tvdb, row.imdb.as_deref()), (Some(77), Some("tt1")));
+    assert_eq!(row.folder, "Show (2020)", "the folder is never renamed");
+}
+
+#[tokio::test]
+async fn a_refresh_drops_what_tvmaze_dropped_unless_it_has_a_file() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::All).await;
+    let episodes = rig.episodes(id).await;
+    let (one, two) = (episodes[0].4, episodes[1].4);
+    let job = nzo();
+    rig.store
+        .record_series_grab(grab(&job, id, &[one, two]))
+        .await
+        .unwrap();
+    rig.store
+        .settle_series_grab(
+            &job,
+            at(1_500),
+            Settlement {
+                files: vec![(one, file(one))],
+                block: None,
+            },
+        )
+        .await
+        .unwrap();
+    rig.store
+        .queue_series_search(SeriesTarget::Episode(two), at(1_600))
+        .await
+        .unwrap();
+
+    let only_three = show(
+        1,
+        "Show",
+        Some((2020, 1, 1)),
+        &[(13, 1, 3, "Three", Some(5_000))],
+    );
+    let refreshed = rig
+        .store
+        .refresh_series(id, only_three, at(2_000))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        refreshed,
+        Refreshed {
+            added: 0,
+            changed: 0,
+            removed: 1
+        }
+    );
+    let kept: Vec<(u16, u16)> = rig.episodes(id).await.iter().map(|e| (e.0, e.1)).collect();
+    assert_eq!(kept, [(1, 1), (1, 3)], "the one with a file stays");
+    let grab = rig.store.series_grab(&job).await.unwrap().unwrap();
+    assert_eq!(grab.episodes, [one], "the dropped episode left the grab");
+    let waiting = rig.store.queued_series_searches(10).await.unwrap();
+    assert_eq!(
+        waiting.iter().map(|s| s.scope).collect::<Vec<_>>(),
+        [SearchScope::Show],
+        "the search for the dropped episode went with it"
+    );
+}
+
+#[tokio::test]
+async fn an_episode_tvmaze_gives_a_new_id_keeps_its_row_and_its_file() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::All).await;
+    let first = rig.episodes(id).await[0].4;
+    let job = nzo();
+    rig.store
+        .record_series_grab(grab(&job, id, &[first]))
+        .await
+        .unwrap();
+    rig.store
+        .settle_series_grab(
+            &job,
+            at(1_500),
+            Settlement {
+                files: vec![(first, file(first))],
+                block: None,
+            },
+        )
+        .await
+        .unwrap();
+    let merged = show(
+        1,
+        "Show",
+        Some((2020, 1, 1)),
+        &[
+            (911, 1, 1, "One", Some(100)),
+            (12, 1, 2, "Two", Some(200)),
+            (13, 1, 3, "Three", Some(5_000)),
+        ],
+    );
+    let refreshed = rig
+        .store
+        .refresh_series(id, merged, at(2_000))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        refreshed,
+        Refreshed {
+            added: 0,
+            changed: 1,
+            removed: 0
+        }
+    );
+    let rows = rig.store.series_episodes(id).await.unwrap().unwrap();
+    assert_eq!(rows.episodes.len(), 3);
+    assert_eq!(rows.episodes[0].id, first, "the same row");
+    assert_eq!(rows.episodes[0].tvmaze, 911);
+    assert_eq!(rows.episodes[0].file, Some(file(first)));
+}
+
+#[tokio::test]
+async fn episodes_that_swap_numbers_are_written_without_a_clash() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::All).await;
+    let before = rig.episodes(id).await;
+    let swapped = show(
+        1,
+        "Show",
+        Some((2020, 1, 1)),
+        &[
+            (11, 1, 2, "One", Some(100)),
+            (12, 1, 1, "Two", Some(200)),
+            (13, 1, 3, "Three", Some(5_000)),
+        ],
+    );
+    let refreshed = rig
+        .store
+        .refresh_series(id, swapped, at(2_000))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        refreshed,
+        Refreshed {
+            added: 0,
+            changed: 2,
+            removed: 0
+        }
+    );
+    let after = rig.episodes(id).await;
+    assert_eq!(
+        after
+            .iter()
+            .map(|e| (e.0, e.1, e.2.as_str()))
+            .collect::<Vec<_>>(),
+        [(1, 1, "Two"), (1, 2, "One"), (1, 3, "Three")]
+    );
+    assert_eq!(
+        after[0].4, before[1].4,
+        "each row is the episode TVmaze means"
+    );
+}
+
+#[tokio::test]
+async fn an_episode_that_moves_into_the_place_of_a_dropped_one_with_a_file_takes_it() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::All).await;
+    let second = rig.episodes(id).await[1].4;
+    let job = nzo();
+    rig.store
+        .record_series_grab(grab(&job, id, &[second]))
+        .await
+        .unwrap();
+    rig.store
+        .settle_series_grab(
+            &job,
+            at(1_500),
+            Settlement {
+                files: vec![(second, file(second))],
+                block: None,
+            },
+        )
+        .await
+        .unwrap();
+    // TVmaze drops episode 2, which has a file, and gives its number to episode 3.
+    let moved = show(
+        1,
+        "Show",
+        Some((2020, 1, 1)),
+        &[
+            (11, 1, 1, "One", Some(100)),
+            (13, 1, 2, "Three", Some(5_000)),
+        ],
+    );
+    let refreshed = rig
+        .store
+        .refresh_series(id, moved, at(2_000))
+        .await
+        .unwrap()
+        .unwrap();
+    assert_eq!(
+        refreshed,
+        Refreshed {
+            added: 0,
+            changed: 1,
+            removed: 1
+        }
+    );
+    let after = rig.episodes(id).await;
+    assert_eq!(
+        after
+            .iter()
+            .map(|e| (e.0, e.1, e.2.as_str()))
+            .collect::<Vec<_>>(),
+        [(1, 1, "One"), (1, 2, "Three")]
+    );
+}
+
+#[tokio::test]
+async fn the_shows_due_for_a_read_are_the_least_recently_read_first() {
+    let rig = rig();
+    let mut ids = Vec::new();
+    for (tvmaze, now) in [(1, 300), (2, 100), (3, 200)] {
+        let id = match rig
+            .store
+            .add_series(NewSeries {
+                show: three(tvmaze, &format!("Show {tvmaze}")),
+                folder: format!("Show {tvmaze}"),
+                resolution: ResolutionFilter::Any,
+                monitor: Monitor::None,
+                now: at(now),
+            })
+            .await
+            .unwrap()
+        {
+            SeriesAdded::Created(id) => id,
+            SeriesAdded::Existing(id) => id,
+        };
+        ids.push(id);
+    }
+    let due = |by: i64, limit: u32| {
+        let store = rig.store.clone();
+        async move { store.series_read_by(at(by), limit).await.unwrap() }
+    };
+    assert_eq!(due(99, 10).await, Vec::<SeriesId>::new());
+    assert_eq!(due(100, 10).await, [ids[1]], "read at that second is due");
+    assert_eq!(due(199, 10).await, [ids[1]]);
+    assert_eq!(due(1_000, 10).await, [ids[1], ids[2], ids[0]]);
+    assert_eq!(due(1_000, 2).await, [ids[1], ids[2]]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Monitoring, counts
+
+#[tokio::test]
+async fn monitoring_follows_the_target_and_names_nothing_that_is_not_there() {
+    let rig = rig();
+    let id = rig
+        .add(
+            show(
+                1,
+                "Show",
+                None,
+                &[
+                    (11, 1, 1, "A", Some(1)),
+                    (12, 1, 2, "B", Some(1)),
+                    (13, 2, 1, "C", Some(1)),
+                ],
+            ),
+            Monitor::All,
+        )
+        .await;
+    let monitored = || async {
+        rig.episodes(id)
+            .await
+            .iter()
+            .map(|e| e.3)
+            .collect::<Vec<_>>()
+    };
+    let episodes = rig.episodes(id).await;
+    let set = |target, on| {
+        let store = rig.store.clone();
+        async move { store.set_series_monitored(target, on).await.unwrap() }
+    };
+
+    assert!(set(SeriesTarget::Season(id, 1), false).await);
+    assert_eq!(monitored().await, [false, false, true]);
+    assert!(set(SeriesTarget::Episode(episodes[0].4), true).await);
+    assert_eq!(monitored().await, [true, false, true]);
+    assert!(set(SeriesTarget::Show(id), false).await);
+    assert_eq!(monitored().await, [false, false, false]);
+    assert!(!rig.store.series(id).await.unwrap().unwrap().monitored);
+    assert!(set(SeriesTarget::Show(id), true).await);
+    assert_eq!(monitored().await, [true, true, true]);
+    assert!(rig.store.series(id).await.unwrap().unwrap().monitored);
+
+    assert!(!set(SeriesTarget::Show(SeriesId::new(99)), true).await);
+    assert!(!set(SeriesTarget::Season(id, 9), true).await);
+    assert!(!set(SeriesTarget::Season(SeriesId::new(99), 1), true).await);
+    assert!(!set(SeriesTarget::Episode(EpisodeId::new(9_999)), true).await);
+}
+
+#[tokio::test]
+async fn the_counts_of_a_show_are_those_of_its_episodes_at_the_time_asked() {
+    let rig = rig();
+    let id = rig
+        .add(
+            show(
+                1,
+                "Show",
+                None,
+                &[
+                    (11, 1, 1, "had", Some(100)),
+                    (12, 1, 2, "wanted", Some(100)),
+                    (13, 1, 3, "unmonitored", Some(100)),
+                    (14, 1, 4, "soon", Some(500)),
+                    (15, 1, 5, "later", Some(900)),
+                    (16, 1, 6, "undated", None),
+                    (17, 1, 7, "had early", Some(2_000)),
+                ],
+            ),
+            Monitor::All,
+        )
+        .await;
+    let ids: Vec<EpisodeId> = rig.episodes(id).await.iter().map(|e| e.4).collect();
+    rig.store
+        .set_series_monitored(SeriesTarget::Episode(ids[2]), false)
+        .await
+        .unwrap();
+    let job = nzo();
+    rig.store
+        .record_series_grab(grab(&job, id, &[ids[0], ids[6]]))
+        .await
+        .unwrap();
+    rig.store
+        .settle_series_grab(
+            &job,
+            at(1_500),
+            Settlement {
+                files: vec![(ids[0], file(ids[0])), (ids[6], file(ids[6]))],
+                block: None,
+            },
+        )
+        .await
+        .unwrap();
+
+    let counts = rig.store.series_counts(at(600)).await.unwrap();
+    assert_eq!(counts.len(), 1);
+    // Aired by 600 and monitored: 1 (has a file) and 2, and 4; the file of the last, which has
+    // not aired, counts as aired too. 3 is not monitored.
+    assert_eq!(
+        (counts[0].had, counts[0].aired, counts[0].next_air),
+        (2, 4, Some(at(900)))
+    );
+    let counts = rig.store.series_counts(at(5_000)).await.unwrap();
+    assert_eq!(
+        (counts[0].had, counts[0].aired, counts[0].next_air),
+        (2, 5, None)
+    );
+}
+
+#[tokio::test]
+async fn the_list_of_shows_is_by_title_in_any_case() {
+    let rig = rig();
+    for (tvmaze, name) in [(1, "beta"), (2, "Alpha"), (3, "Gamma"), (4, "alpha two")] {
+        rig.add(three(tvmaze, name), Monitor::None).await;
+    }
+    let titles: Vec<String> = rig
+        .store
+        .series_counts(at(0))
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|counts| counts.series.title)
+        .collect();
+    assert_eq!(titles, ["Alpha", "alpha two", "beta", "Gamma"]);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Grabs
+
+fn grab(
+    job: &fusenet_server::domain::NzoId,
+    series: SeriesId,
+    episodes: &[EpisodeId],
+) -> NewSeriesGrab {
+    NewSeriesGrab {
+        nzo_id: job.clone(),
+        series,
+        indexer: 7,
+        guid: "guid-1".to_owned(),
+        title: "Show.S01E01E02.1080p.WEB-DL-GRP".to_owned(),
+        quality: quality(),
+        episodes: episodes.to_vec(),
+        grabbed: at(1_100),
+    }
+}
+
+#[tokio::test]
+async fn a_grab_is_live_with_its_episodes_until_it_is_settled_once() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::All).await;
+    let ids: Vec<EpisodeId> = rig.episodes(id).await.iter().map(|e| e.4).collect();
+    let (older, newer) = (nzo(), nzo());
+    let mut second = grab(&newer, id, &[ids[2]]);
+    second.grabbed = at(1_200);
+    rig.store.record_series_grab(second).await.unwrap();
+    rig.store
+        .record_series_grab(grab(&older, id, &[ids[1], ids[0], ids[0]]))
+        .await
+        .unwrap();
+
+    let live = rig.store.live_series_grabs().await.unwrap();
+    assert_eq!(
+        live.iter().map(|g| g.nzo_id.clone()).collect::<Vec<_>>(),
+        [older.clone(), newer.clone()],
+        "the oldest first"
+    );
+    assert_eq!(live[0].episodes, [ids[0], ids[1]], "once each, by id");
+    assert_eq!(live[0].indexer, 7);
+    assert_eq!(live[0].guid, "guid-1");
+    assert_eq!(live[0].quality, quality());
+    assert_eq!(live[0].series, id);
+    assert_eq!(live[0].settled, None);
+    let held = rig.store.series_episodes(id).await.unwrap().unwrap().grabs;
+    assert_eq!(held.len(), 3);
+    assert_eq!(held[&ids[2]], newer);
+
+    assert!(
+        rig.store
+            .settle_series_grab(
+                &older,
+                at(1_500),
+                Settlement {
+                    files: vec![(ids[0], file(ids[0])), (ids[1], file(ids[1]))],
+                    block: None,
+                },
+            )
+            .await
+            .unwrap()
+    );
+    let settled = rig.store.series_grab(&older).await.unwrap().unwrap();
+    assert_eq!(settled.settled, Some(at(1_500)));
+    let live_now: Vec<_> = rig
+        .store
+        .live_series_grabs()
+        .await
+        .unwrap()
+        .into_iter()
+        .map(|g| g.nzo_id)
+        .collect();
+    assert_eq!(live_now, std::slice::from_ref(&newer));
+    let rows = rig.store.series_episodes(id).await.unwrap().unwrap();
+    assert_eq!(rows.episodes[0].file, Some(file(ids[0])));
+    assert_eq!(rows.grabs.len(), 1, "a settled grab holds nothing");
+
+    // A step that runs again after a crash finds nothing to settle and changes nothing.
+    assert!(
+        !rig.store
+            .settle_series_grab(
+                &older,
+                at(9_999),
+                Settlement {
+                    files: vec![(ids[2], file(ids[2]))],
+                    block: Some("again".to_owned()),
+                },
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        rig.store
+            .series_grab(&older)
+            .await
+            .unwrap()
+            .unwrap()
+            .settled,
+        Some(at(1_500))
+    );
+    assert_eq!(
+        rig.store
+            .series_episodes(id)
+            .await
+            .unwrap()
+            .unwrap()
+            .episodes[2]
+            .file,
+        None
+    );
+    assert!(
+        rig.store
+            .blocked_series_titles(id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+    assert!(
+        !rig.store
+            .settle_series_grab(&nzo(), at(1), Settlement::default())
+            .await
+            .unwrap(),
+        "a job no grab has"
+    );
+    assert_eq!(rig.store.series_grab(&nzo()).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_grab_of_an_episode_that_is_not_stored_is_not_recorded_at_all() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::All).await;
+    let ids: Vec<EpisodeId> = rig.episodes(id).await.iter().map(|e| e.4).collect();
+    let job = nzo();
+    let result = rig
+        .store
+        .record_series_grab(grab(&job, id, &[ids[0], EpisodeId::new(9_999)]))
+        .await;
+    assert!(result.is_err());
+    assert_eq!(rig.store.series_grab(&job).await.unwrap(), None);
+    assert_eq!(rig.count("series_grab"), 0);
+    assert_eq!(rig.count("series_grab_episode"), 0);
+}
+
+#[tokio::test]
+async fn a_settlement_that_blocks_blocks_the_title_and_searches_for_the_episodes_without_a_file() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::None).await;
+    let ids: Vec<EpisodeId> = rig.episodes(id).await.iter().map(|e| e.4).collect();
+
+    // A job that failed: no file, the title is blocked, both episodes are looked for again.
+    let failed = nzo();
+    rig.store
+        .record_series_grab(grab(&failed, id, &[ids[0], ids[1]]))
+        .await
+        .unwrap();
+    assert!(
+        rig.store
+            .settle_series_grab(
+                &failed,
+                at(2_000),
+                Settlement {
+                    files: Vec::new(),
+                    block: Some("the job failed".to_owned()),
+                },
+            )
+            .await
+            .unwrap()
+    );
+    assert_eq!(
+        rig.store.blocked_series_titles(id).await.unwrap(),
+        ["Show.S01E01E02.1080p.WEB-DL-GRP".to_owned()].into()
+    );
+    let searches = rig.store.queued_series_searches(10).await.unwrap();
+    assert_eq!(
+        searches.iter().map(|s| s.scope).collect::<Vec<_>>(),
+        [SearchScope::Episode(ids[0]), SearchScope::Episode(ids[1])]
+    );
+    assert!(
+        searches
+            .iter()
+            .all(|s| s.series == id && s.asked == at(2_000))
+    );
+
+    // A job that imported one of its two episodes: the other is looked for again.
+    let partial = nzo();
+    let mut part = grab(&partial, id, &[ids[1], ids[2]]);
+    part.title = "Other.S01E02E03.720p".to_owned();
+    rig.store.record_series_grab(part).await.unwrap();
+    rig.store
+        .settle_series_grab(
+            &partial,
+            at(2_100),
+            Settlement {
+                files: vec![(ids[2], file(ids[2]))],
+                block: Some("no video for S01E02".to_owned()),
+            },
+        )
+        .await
+        .unwrap();
+    let blocked = rig.store.blocked_series_titles(id).await.unwrap();
+    assert_eq!(blocked.len(), 2);
+    assert!(blocked.contains("Other.S01E02E03.720p"));
+    let searches = rig.store.queued_series_searches(10).await.unwrap();
+    assert_eq!(
+        searches.len(),
+        2,
+        "the search for the second episode waits already; the third has its file"
+    );
+}
+
+#[tokio::test]
+async fn a_title_blocked_again_is_one_row_with_the_last_reason() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::None).await;
+    rig.store
+        .block_series_title(id, "Bad.Release", "first", at(10))
+        .await
+        .unwrap();
+    rig.store
+        .block_series_title(id, "Bad.Release", "second", at(20))
+        .await
+        .unwrap();
+    assert_eq!(rig.count("series_block"), 1);
+    let (reason, blocked): (String, i64) = rig.sql(|conn| {
+        conn.query_row("SELECT reason, blocked FROM series_block", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .unwrap()
+    });
+    assert_eq!((reason.as_str(), blocked), ("second", 20));
+    assert!(
+        rig.store
+            .blocked_series_titles(SeriesId::new(99))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+// ---------------------------------------------------------------------------------------------
+// The queue of searches
+
+#[tokio::test]
+async fn a_search_that_waits_is_asked_once_and_stays_until_it_is_finished() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::None).await;
+    let ids: Vec<EpisodeId> = rig.episodes(id).await.iter().map(|e| e.4).collect();
+    let ask = |target, now| {
+        let store = rig.store.clone();
+        async move { store.queue_series_search(target, at(now)).await.unwrap() }
+    };
+    assert!(ask(SeriesTarget::Show(id), 10).await);
+    assert!(ask(SeriesTarget::Show(id), 20).await);
+    assert!(ask(SeriesTarget::Season(id, 1), 30).await);
+    assert!(ask(SeriesTarget::Season(id, 1), 40).await);
+    assert!(ask(SeriesTarget::Episode(ids[1]), 50).await);
+    assert!(ask(SeriesTarget::Episode(ids[1]), 60).await);
+    assert!(ask(SeriesTarget::Episode(ids[0]), 70).await);
+
+    let waiting = rig.store.queued_series_searches(10).await.unwrap();
+    assert_eq!(
+        waiting
+            .iter()
+            .map(|s| (s.scope, s.asked))
+            .collect::<Vec<_>>(),
+        [
+            (SearchScope::Show, at(10)),
+            (SearchScope::Season(1), at(30)),
+            (SearchScope::Episode(ids[1]), at(50)),
+            (SearchScope::Episode(ids[0]), at(70)),
+        ],
+        "the first ask keeps its time"
+    );
+    assert_eq!(rig.store.queued_series_searches(2).await.unwrap().len(), 2);
+    assert!(
+        rig.store
+            .queued_series_searches(0)
+            .await
+            .unwrap()
+            .is_empty(),
+        "a limit of none"
+    );
+
+    assert!(rig.store.finish_series_search(waiting[0].id).await.unwrap());
+    assert!(!rig.store.finish_series_search(waiting[0].id).await.unwrap());
+    assert!(
+        !rig.store
+            .finish_series_search(SearchId::new(9_999))
+            .await
+            .unwrap()
+    );
+    assert_eq!(rig.store.queued_series_searches(10).await.unwrap().len(), 3);
+    assert!(
+        ask(SeriesTarget::Show(id), 80).await,
+        "a search that ran can be asked again"
+    );
+    assert_eq!(rig.store.queued_series_searches(10).await.unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn a_search_of_nothing_that_is_there_is_not_queued() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::None).await;
+    for target in [
+        SeriesTarget::Show(SeriesId::new(99)),
+        SeriesTarget::Season(id, 2),
+        SeriesTarget::Season(SeriesId::new(99), 1),
+        SeriesTarget::Episode(EpisodeId::new(9_999)),
+    ] {
+        assert!(
+            !rig.store.queue_series_search(target, at(1)).await.unwrap(),
+            "{target:?}"
+        );
+    }
+    assert_eq!(rig.count("series_search"), 0);
+}
+
+// ---------------------------------------------------------------------------------------------
+// Removing
+
+#[tokio::test]
+async fn removing_a_show_takes_every_row_that_belongs_to_it_and_no_other() {
+    let rig = rig();
+    let gone = rig.add(three(1, "Gone"), Monitor::All).await;
+    let kept = rig.add(three(2, "Kept"), Monitor::All).await;
+    for id in [gone, kept] {
+        let ids: Vec<EpisodeId> = rig.episodes(id).await.iter().map(|e| e.4).collect();
+        let job = nzo();
+        rig.store
+            .record_series_grab(grab(&job, id, &[ids[0], ids[1]]))
+            .await
+            .unwrap();
+        rig.store
+            .settle_series_grab(
+                &job,
+                at(1_500),
+                Settlement {
+                    files: vec![(ids[0], file(ids[0]))],
+                    block: Some("no video for S01E02".to_owned()),
+                },
+            )
+            .await
+            .unwrap();
+        rig.store
+            .record_series_grab(NewSeriesGrab {
+                nzo_id: nzo(),
+                title: "live".to_owned(),
+                ..grab(&job, id, &[ids[2]])
+            })
+            .await
+            .unwrap();
+        rig.store
+            .queue_series_search(SeriesTarget::Season(id, 1), at(2_000))
+            .await
+            .unwrap();
+    }
+    let tables = [
+        "series",
+        "episode",
+        "series_grab",
+        "series_grab_episode",
+        "series_block",
+        "series_search",
+    ];
+    let before: Vec<i64> = tables.iter().map(|t| rig.count(t)).collect();
+    assert_eq!(before, [2, 6, 4, 6, 2, 6], "two of each, and the searches");
+
+    assert!(rig.store.remove_series(gone).await.unwrap());
+    let after: Vec<i64> = tables.iter().map(|t| rig.count(t)).collect();
+    assert_eq!(after, [1, 3, 2, 3, 1, 3], "half of each is left");
+    assert!(rig.store.series(gone).await.unwrap().is_none());
+    assert!(rig.store.series_episodes(gone).await.unwrap().is_none());
+    assert!(rig.store.series(kept).await.unwrap().is_some());
+
+    assert!(
+        !rig.store.remove_series(gone).await.unwrap(),
+        "already gone"
+    );
+    assert!(rig.store.remove_series(kept).await.unwrap());
+    for table in tables {
+        assert_eq!(rig.count(table), 0, "{table}");
+    }
+}
+
+/// The path of an episode's file is stored as text and read back as the path.
+#[tokio::test]
+async fn an_episodes_file_is_stored_and_read_back_whole() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::All).await;
+    let first = rig.episodes(id).await[0].4;
+    let job = nzo();
+    rig.store
+        .record_series_grab(grab(&job, id, &[first]))
+        .await
+        .unwrap();
+    let placed = EpisodeFile {
+        path: PathBuf::from("Show (2020)/Season 01/Show (2020) - S01E01 - One [1080p WEB-DL].mkv"),
+        size: u64::try_from(i64::MAX).unwrap(),
+        quality: quality(),
+    };
+    rig.store
+        .settle_series_grab(
+            &job,
+            at(1_500),
+            Settlement {
+                files: vec![(first, placed.clone())],
+                block: None,
+            },
+        )
+        .await
+        .unwrap();
+    let rows = rig.store.series_episodes(id).await.unwrap().unwrap();
+    assert_eq!(rows.episodes[0].file, Some(placed));
+
+    let too_big = nzo();
+    rig.store
+        .record_series_grab(grab(&too_big, id, &[rig.episodes(id).await[1].4]))
+        .await
+        .unwrap();
+    let refused = rig
+        .store
+        .settle_series_grab(
+            &too_big,
+            at(1_600),
+            Settlement {
+                files: vec![(
+                    first,
+                    EpisodeFile {
+                        size: u64::MAX,
+                        ..file(first)
+                    },
+                )],
+                block: None,
+            },
+        )
+        .await;
+    assert!(refused.is_err(), "a size SQLite cannot hold");
+    assert!(
+        rig.store
+            .live_series_grabs()
+            .await
+            .unwrap()
+            .iter()
+            .any(|g| g.nzo_id == too_big),
+        "it stays live: nothing was written"
+    );
+}
