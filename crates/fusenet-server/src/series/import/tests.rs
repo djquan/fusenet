@@ -549,6 +549,35 @@ fn a_video_nobody_wanted_is_left_and_says_so() {
 }
 
 #[test]
+fn a_folder_with_more_than_the_listing_looks_at_is_never_all_imported() {
+    let tmp = TempDir::new("import-past-the-caps");
+    let deep = plan(&tmp, parts()[..1].to_vec());
+    write(&deep.storage.join("Show.S01E01.mkv"), b"one");
+    let mut below = deep.storage.clone();
+    for level in 0..=MAX_DEPTH {
+        below = below.join(format!("d{level}"));
+    }
+    write(&below.join("Show.S01E01.Extras.mkv"), b"never seen");
+    let imported = import(&deep).unwrap();
+    assert_eq!(imported.files.len(), 1, "the video it saw is imported");
+    assert!(
+        imported.leftover,
+        "a video below the depth it looks to is not known to be imported"
+    );
+
+    let tmp = TempDir::new("import-past-the-entries");
+    let wide = plan(&tmp, parts()[..1].to_vec());
+    write(&wide.storage.join("Show.S01E01.mkv"), b"one");
+    for n in 0..MAX_ENTRIES {
+        write(&wide.storage.join(format!("{n}.nfo")), b"");
+    }
+    assert!(
+        import(&wide).unwrap().leftover,
+        "the entries past those it looks at may hold a video"
+    );
+}
+
+#[test]
 fn an_import_that_runs_again_after_the_move_finds_the_files_it_put_there() {
     let tmp = TempDir::new("import-rerun");
     let plan = plan(&tmp, parts());

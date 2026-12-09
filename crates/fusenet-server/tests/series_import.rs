@@ -456,6 +456,28 @@ async fn an_import_that_stopped_after_the_copy_and_before_the_removal_is_finishe
 }
 
 #[tokio::test]
+async fn a_finished_folder_with_a_video_deeper_than_the_import_looks_is_kept() {
+    let (mut w, id) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
+    let (_, folder) = grabbed_and_completed(&mut w).await;
+    let mut deep = folder.clone();
+    for level in 0..10 {
+        deep = deep.join(format!("d{level}"));
+    }
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("The.Office.Extras.mkv"), b"never seen").unwrap();
+
+    w.step().await;
+
+    assert_eq!(w.library_files(), [PILOT]);
+    assert_eq!(w.state(id, 1, 1).await, EpisodeState::Have(web_1080()));
+    assert_eq!(
+        fs::read(deep.join("The.Office.Extras.mkv")).unwrap(),
+        b"never seen",
+        "the folder holds a video the import never looked at, so it stays"
+    );
+}
+
+#[tokio::test]
 async fn a_file_somebody_else_put_at_an_episodes_name_is_kept_and_is_the_episodes_file() {
     let (mut w, id) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
     let (_, folder) = grabbed_and_completed(&mut w).await;
