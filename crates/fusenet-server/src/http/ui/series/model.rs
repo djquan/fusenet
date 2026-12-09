@@ -11,6 +11,7 @@
 
 use std::collections::HashSet;
 
+use fusenet_tv::Resolution;
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::ShowHit;
 
@@ -94,76 +95,57 @@ pub fn count_text(shows: usize) -> String {
     format!("{shows} series")
 }
 
-/// One choice of a select: the value a form posts and what the person reads.
+/// One choice of a select: the value a form posts, what the person reads, and what it means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Choice {
+pub struct Choice<T> {
     pub value: &'static str,
     pub label: &'static str,
+    pub means: T,
+}
+
+const fn choice<T>(value: &'static str, label: &'static str, means: T) -> Choice<T> {
+    Choice {
+        value,
+        label,
+        means,
+    }
 }
 
 /// The resolutions a show can be wanted in, in the order the select lists them. `Any` is first
 /// and the default.
-pub const RESOLUTIONS: [Choice; 6] = [
-    Choice {
-        value: "any",
-        label: "Any",
-    },
-    Choice {
-        value: "2160p",
-        label: "2160p",
-    },
-    Choice {
-        value: "1080p",
-        label: "1080p",
-    },
-    Choice {
-        value: "720p",
-        label: "720p",
-    },
-    Choice {
-        value: "576p",
-        label: "576p",
-    },
-    Choice {
-        value: "480p",
-        label: "480p",
-    },
+pub const RESOLUTIONS: [Choice<ResolutionFilter>; 6] = [
+    choice("any", "Any", ResolutionFilter::Any),
+    choice("2160p", "2160p", ResolutionFilter::Only(Resolution::R2160)),
+    choice("1080p", "1080p", ResolutionFilter::Only(Resolution::R1080)),
+    choice("720p", "720p", ResolutionFilter::Only(Resolution::R720)),
+    choice("576p", "576p", ResolutionFilter::Only(Resolution::R576)),
+    choice("480p", "480p", ResolutionFilter::Only(Resolution::R480)),
 ];
 
 /// Which episodes a new show monitors, in the order the select lists them. `All` is the default.
-pub const MONITORS: [Choice; 3] = [
-    Choice {
-        value: "all",
-        label: "All",
-    },
-    Choice {
-        value: "future",
-        label: "Future",
-    },
-    Choice {
-        value: "none",
-        label: "None",
-    },
+pub const MONITORS: [Choice<Monitor>; 3] = [
+    choice("all", "All", Monitor::All),
+    choice("future", "Future", Monitor::Future),
+    choice("none", "None", Monitor::None),
 ];
+
+/// What the choice of `choices` that a form posts as `value` means, if one is.
+fn chosen<T: Copy>(choices: &[Choice<T>], value: &str) -> Option<T> {
+    choices
+        .iter()
+        .find(|choice| choice.value == value)
+        .map(|choice| choice.means)
+}
 
 /// The filter a form's `resolution` names: one of [`RESOLUTIONS`], nothing else (`unknown` is a
 /// resolution to the filter, and no choice of the select).
 pub fn resolution(value: &str) -> Option<ResolutionFilter> {
-    RESOLUTIONS
-        .iter()
-        .any(|choice| choice.value == value)
-        .then(|| value.parse().ok())
-        .flatten()
+    chosen(&RESOLUTIONS, value)
 }
 
 /// What a form's `monitor` names: one of [`MONITORS`].
 pub fn monitor(value: &str) -> Option<Monitor> {
-    match value {
-        "all" => Some(Monitor::All),
-        "future" => Some(Monitor::Future),
-        "none" => Some(Monitor::None),
-        _ => None,
-    }
+    chosen(&MONITORS, value)
 }
 
 /// One row of the results of a search of TVmaze.
@@ -494,8 +476,14 @@ mod tests {
             resolution("1080p"),
             Some(ResolutionFilter::Only(Resolution::R1080))
         );
-        for value in RESOLUTIONS {
-            assert!(resolution(value.value).is_some(), "{}", value.value);
+        for choice in RESOLUTIONS {
+            assert_eq!(
+                choice.value.parse::<ResolutionFilter>().ok(),
+                Some(choice.means),
+                "{} is the filter's own spelling",
+                choice.value
+            );
+            assert_eq!(resolution(choice.value), Some(choice.means));
         }
         for value in ["", "unknown", "1080", "Any", "4k", "1080p "] {
             assert_eq!(resolution(value), None, "{value:?}");
@@ -507,8 +495,8 @@ mod tests {
         assert_eq!(monitor("all"), Some(Monitor::All));
         assert_eq!(monitor("future"), Some(Monitor::Future));
         assert_eq!(monitor("none"), Some(Monitor::None));
-        for value in MONITORS {
-            assert!(monitor(value.value).is_some(), "{}", value.value);
+        for choice in MONITORS {
+            assert_eq!(monitor(choice.value), Some(choice.means));
         }
         for value in ["", "All", "everything", "some"] {
             assert_eq!(monitor(value), None, "{value:?}");

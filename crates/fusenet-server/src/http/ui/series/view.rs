@@ -3,8 +3,10 @@
 //! come from TVmaze.
 
 use askama::Template;
+use fusenet_tv::choose::ResolutionFilter;
 
 use super::model::{Choice, Episode, Hit, Line, MONITORS, RESOLUTIONS, Season, Show, TVMAZE};
+use crate::domain::Monitor;
 use crate::http::ui::Chrome;
 
 /// `/series`: the library folder and the watched shows.
@@ -33,8 +35,8 @@ pub struct AddPage<'a> {
     pub hits: Option<Vec<Hit>>,
     /// Why TVmaze gave none.
     pub error: Option<String>,
-    pub resolutions: [Choice; 6],
-    pub monitors: [Choice; 3],
+    pub resolutions: [Choice<ResolutionFilter>; 6],
+    pub monitors: [Choice<Monitor>; 3],
     /// TVmaze's own address, which the credit its data asks for links to.
     pub credit: &'static str,
 }
