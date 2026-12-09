@@ -19,8 +19,8 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use fusenet_tv::Quality;
 use fusenet_tv::release::{Numbering, parse};
-use fusenet_tv::{Quality, release};
 use rustix::fs::{CWD, RenameFlags};
 use rustix::io::Errno;
 
@@ -272,10 +272,11 @@ fn assign<'a>(videos: &'a [Video], parts: &'a [Part]) -> Vec<(&'a Video, Vec<&'a
     let mut found: Vec<(&Video, Vec<&Part>)> = videos
         .iter()
         .filter_map(|video| {
-            let covered = covers(video, parts).or_else(|| {
-                (parts.len() == 1 && videos.len() == 1 && names_no_episode(video))
-                    .then(|| vec![&parts[0]])
-            })?;
+            let covered = match numbering(video) {
+                Some(Numbering::Episodes { season, episodes }) => covers(season, &episodes, parts),
+                _ if parts.len() == 1 && videos.len() == 1 => Some(vec![&parts[0]]),
+                _ => None,
+            }?;
             Some((video, covered))
         })
         .collect();
@@ -292,33 +293,20 @@ fn assign<'a>(videos: &'a [Video], parts: &'a [Part]) -> Vec<(&'a Video, Vec<&'a
     found
 }
 
-/// The episodes of `parts` that the file name of `video` numbers, if it numbers any.
-fn covers<'a>(video: &Video, parts: &'a [Part]) -> Option<Vec<&'a Part>> {
-    let Numbering::Episodes { season, episodes } =
-        parse(video.path.file_stem()?.to_str()?)?.numbering
-    else {
-        return None;
-    };
+/// What the file name of `video` numbers, if it numbers anything.
+fn numbering(video: &Video) -> Option<Numbering> {
+    let stem = video.path.file_stem()?.to_str()?;
+    parse(stem).map(|release| release.numbering)
+}
+
+/// The episodes of `parts` in `season` that `episodes` numbers, if there are any.
+fn covers<'a>(season: u16, episodes: &[u16], parts: &'a [Part]) -> Option<Vec<&'a Part>> {
     let mut covered: Vec<&Part> = parts
         .iter()
         .filter(|part| part.season == season && episodes.contains(&part.number))
         .collect();
     covered.sort_by_key(|part| part.number);
     (!covered.is_empty()).then_some(covered)
-}
-
-/// Whether the file name of `video` has no episode numbering at all.
-fn names_no_episode(video: &Video) -> bool {
-    let Some(stem) = video.path.file_stem().and_then(|stem| stem.to_str()) else {
-        return true;
-    };
-    !matches!(
-        parse(stem),
-        Some(release::Release {
-            numbering: Numbering::Episodes { .. },
-            ..
-        })
-    )
 }
 
 /// `Season 01`.
