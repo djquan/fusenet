@@ -51,6 +51,16 @@ pub(super) struct Part {
     pub title: String,
 }
 
+/// What the listing of a job's folder found.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(super) struct Listing {
+    /// The videos, by path.
+    pub videos: Vec<Video>,
+    /// Whether every entry of the folder was looked at: none was below [`MAX_DEPTH`] folders,
+    /// and there were no more than [`MAX_ENTRIES`].
+    pub complete: bool,
+}
+
 /// A video file of the job's folder.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Video {
@@ -82,8 +92,9 @@ pub(super) struct Imported {
     pub files: Vec<(EpisodeId, EpisodeFile)>,
     /// The episodes of the job that have no file.
     pub missing: Vec<(u16, u16)>,
-    /// Whether a video of the job's folder was not imported: an episode nobody wanted, a video
-    /// no episode could be told from, or one a file in the library is in the way of.
+    /// Whether the job's folder may hold a video that was not imported: an episode nobody
+    /// wanted, a video no episode could be told from, one a file in the library is in the way
+    /// of, or a part of the folder the listing did not look at.
     pub leftover: bool,
 }
 
@@ -125,7 +136,7 @@ pub(super) fn import(plan: &Plan) -> Result<Imported, ImportError> {
         }
         _ => return Err(ImportError::Library(plan.library.clone())),
     }
-    let videos = list_videos(&plan.storage)
+    let Listing { videos, complete } = list_videos(&plan.storage)
         .map_err(io_error("cannot read the finished folder", &plan.storage))?;
     let mut imported = Imported::default();
     let mut placed: HashSet<&Path> = HashSet::new();
@@ -166,7 +177,7 @@ pub(super) fn import(plan: &Plan) -> Result<Imported, ImportError> {
             .files
             .extend(parts.iter().map(|part| (part.id, file.clone())));
     }
-    imported.leftover = videos.iter().any(|video| !placed.contains(&*video.path));
+    imported.leftover = !complete || videos.iter().any(|video| !placed.contains(&*video.path));
     for part in &plan.parts {
         if imported.files.iter().any(|(id, _)| *id == part.id) {
             continue;
@@ -193,17 +204,18 @@ pub(super) fn import(plan: &Plan) -> Result<Imported, ImportError> {
 }
 
 /// The videos below `root`: regular files with a video extension, up to [`MAX_DEPTH`] folders
-/// down and [`MAX_ENTRIES`] entries looked at, by path. A link is not followed and is no video.
-/// A sample is left out. A folder that is not there has none.
-pub(super) fn list_videos(root: &Path) -> io::Result<Vec<Video>> {
+/// down and [`MAX_ENTRIES`] entries looked at, by path, and whether that was every entry. A link
+/// is not followed and is no video. A sample is left out. A folder that is not there has none.
+pub(super) fn list_videos(root: &Path) -> io::Result<Listing> {
     let mut videos = Vec::new();
+    let mut complete = true;
     let mut looked = 0;
     let mut stack = vec![(root.to_owned(), 0)];
     while let Some((dir, depth)) = stack.pop() {
         let entries = match fs::read_dir(&dir) {
             Ok(entries) => entries,
             Err(error) if error.kind() == io::ErrorKind::NotFound && dir == root => {
-                return Ok(videos);
+                return Ok(Listing { videos, complete });
             }
             Err(error) => return Err(error),
         };
@@ -212,13 +224,18 @@ pub(super) fn list_videos(root: &Path) -> io::Result<Vec<Video>> {
             looked += 1;
             if looked > MAX_ENTRIES {
                 tracing::warn!(folder = %root.display(), "a finished folder has more entries than are looked at");
-                return Ok(sorted(videos));
+                return Ok(Listing {
+                    videos: sorted(videos),
+                    complete: false,
+                });
             }
             let kind = entry.file_type()?;
             let path = entry.path();
             if kind.is_dir() {
                 if depth < MAX_DEPTH {
                     stack.push((path, depth + 1));
+                } else {
+                    complete = false;
                 }
             } else if kind.is_file()
                 && let Some(extension) = video_extension(&path)
@@ -235,7 +252,10 @@ pub(super) fn list_videos(root: &Path) -> io::Result<Vec<Video>> {
             }
         }
     }
-    Ok(sorted(videos))
+    Ok(Listing {
+        videos: sorted(videos),
+        complete,
+    })
 }
 
 fn sorted(mut videos: Vec<Video>) -> Vec<Video> {

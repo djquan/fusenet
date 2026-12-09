@@ -273,7 +273,9 @@ fn the_videos_of_a_folder_are_its_regular_files_with_a_video_extension() {
     write(&elsewhere.join("Linked.S01E09.mkv"), b"not here");
     std::os::unix::fs::symlink(elsewhere.join("Linked.S01E09.mkv"), root.join("link.mkv")).unwrap();
     std::os::unix::fs::symlink(&elsewhere, root.join("folder-link")).unwrap();
-    let videos = list_videos(&root).unwrap();
+    let listing = list_videos(&root).unwrap();
+    assert!(listing.complete);
+    let videos = listing.videos;
     assert_eq!(
         names(&videos, &root),
         [
@@ -295,9 +297,13 @@ fn the_videos_of_a_folder_are_its_regular_files_with_a_video_extension() {
 #[test]
 fn a_folder_that_is_gone_or_empty_has_no_videos() {
     let tmp = TempDir::new("import-list-none");
-    assert!(list_videos(&tmp.path().join("gone")).unwrap().is_empty());
+    let none = Listing {
+        videos: Vec::new(),
+        complete: true,
+    };
+    assert_eq!(list_videos(&tmp.path().join("gone")).unwrap(), none);
     fs::create_dir(tmp.path().join("empty")).unwrap();
-    assert!(list_videos(&tmp.path().join("empty")).unwrap().is_empty());
+    assert_eq!(list_videos(&tmp.path().join("empty")).unwrap(), none);
 }
 
 #[test]
@@ -309,10 +315,32 @@ fn a_video_is_looked_for_only_so_deep() {
         write(&deep.join(format!("level-{level}.mkv")), b"x");
         deep = deep.join(format!("d{level}"));
     }
+    let listing = list_videos(&root).unwrap();
+    assert!(
+        listing.complete,
+        "a folder as deep as it looks is all looked at"
+    );
     write(&deep.join("too-deep.mkv"), b"x");
-    let found = names(&list_videos(&root).unwrap(), &root);
+    let listing = list_videos(&root).unwrap();
+    let found = names(&listing.videos, &root);
     assert_eq!(found.len(), MAX_DEPTH + 1, "{found:?}");
     assert!(found.iter().all(|name| !name.contains("too-deep")));
+    assert!(!listing.complete, "and one deeper is not");
+}
+
+#[test]
+fn a_folder_of_more_entries_than_are_looked_at_is_not_all_looked_at() {
+    let tmp = TempDir::new("import-entries");
+    let root = tmp.path().join("job");
+    for n in 0..MAX_ENTRIES {
+        write(&root.join(format!("{n}.nfo")), b"");
+    }
+    assert!(
+        list_videos(&root).unwrap().complete,
+        "as many as it looks at"
+    );
+    write(&root.join("one-more.nfo"), b"");
+    assert!(!list_videos(&root).unwrap().complete);
 }
 
 #[test]
