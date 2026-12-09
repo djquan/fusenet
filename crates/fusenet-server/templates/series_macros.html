@@ -125,7 +125,7 @@
 {#- The form that sets the library folder: the first run of the page, and behind a disclosure
     once a folder is set. -#}
 {%- macro library_form(base, csrf, typed, error) -%}
-<form class="library" method="post" action="{{ base }}/series/library">
+<form class="library" method="post" action="{{ base }}/series">
 <input type="hidden" name="csrf" value="{{ csrf }}">
 <div class="field{% if error.is_some() %} field--bad{% endif %}">
 <label for="series-library">Library folder</label>

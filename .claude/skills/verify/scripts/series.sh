@@ -63,8 +63,8 @@ expect "the Add page sends a visitor to /series while there is no library" test 
 
 # --- the library is a folder the UI sets and fusenet writes to config.toml
 expect "a library that is not an absolute path is refused with 422 and nothing is written" \
-  sh -c "[ \"\$(curl -s -m 30 -o /dev/null -w '%{http_code}' -b 'fusenet_session=$session' -H 'Origin: $WEB_URL' --data-urlencode 'csrf=$(token)' --data-urlencode 'library=relative/folder' '$WEB_URL/series/library')\" = 422 ] && ! grep -q '^library' '$config'"
-expect "the library form saves the folder and goes back to /series" test "$(post /series/library "library=$library")" = "303 $WEB_URL/series"
+  sh -c "[ \"\$(curl -s -m 30 -o /dev/null -w '%{http_code}' -b 'fusenet_session=$session' -H 'Origin: $WEB_URL' --data-urlencode 'csrf=$(token)' --data-urlencode 'library=relative/folder' '$WEB_URL/series')\" = 422 ] && ! grep -q '^library' '$config'"
+expect "the library form saves the folder and goes back to /series" test "$(post /series "library=$library")" = "303 $WEB_URL/series"
 expect "config.toml says it under [series], beside the metadata_url the launch wrote" \
   sh -c "awk '/^\[/ { in_series = (\$0 == \"[series]\") } in_series' '$config' | grep -qxF 'library = \"$library\"' && grep -q '^metadata_url = \"$TVMAZE_URL\"' '$config'"
 page /series > "$d/series-empty.html"

@@ -10,7 +10,7 @@
 //!   GET  /series/{id}                    Series::detail ──► seasons, episodes, the state of each
 //!   GET  /series/{id}/grabbed?queue=&history=   the page's poller: the grabbed rows that changed
 //!   GET  /series/{id}[/season/{n}|/episode/{eid}]/search?id=   a busy Search: has its search run
-//!   POST /series/library                 Series::set_library
+//!   POST /series                         Series::set_library, the library form
 //!   POST /series/add/{tvmaze}            Series::add ──► /series/{id}
 //!   POST /series/{id}/remove | search | monitor | unmonitor
 //!   POST /series/{id}/season/{n}/search | monitor | unmonitor
@@ -151,9 +151,10 @@ fn episode_id(text: &str) -> Option<EpisodeId> {
     row(text).map(EpisodeId::new)
 }
 
-/// Whether `path` is the form that sets the library folder.
+/// Whether `path` is the form that sets the library folder: the page it is on, so that a
+/// refusal answered there keeps an address a reload finds.
 pub fn is_library(path: &str) -> bool {
-    path == "/series/library"
+    path == "/series"
 }
 
 /// The action a path under `/series/` names, if it names one.
@@ -835,7 +836,8 @@ mod tests {
         ] {
             assert_eq!(parse(path), None, "{path}");
         }
-        assert!(is_library("/series/library"));
-        assert!(!is_library("/series/library/"));
+        assert!(is_library("/series"));
+        assert!(!is_library("/series/"));
+        assert!(!is_library("/series/library"));
     }
 }
