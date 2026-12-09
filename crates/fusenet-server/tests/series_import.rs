@@ -869,3 +869,48 @@ async fn the_running_watcher_imports_a_job_once_it_completes_without_waiting_for
     assert_eq!(w.library_files(), [PILOT]);
     assert_eq!(w.downloaded(), [E1]);
 }
+
+/// A job the category's script failed, retried from History: the script runs again on the same
+/// job, and the grab the watcher settled when the script failed is live again.
+#[tokio::test]
+async fn a_job_whose_script_failed_retried_from_history_is_imported() {
+    let mut spec = Spec::new(&[("The.Office.S01E01.mkv", 30_000)]);
+    spec.script = Some(
+        "#!/bin/sh\nif [ -e \"$0.ran\" ]; then exit 0; fi\n: > \"$0.ran\"\n\
+         echo 'the notifier is down'\nexit 1\n",
+    );
+    let (mut w, id) = pilot(spec).await;
+    w.step().await;
+    let grab = w.live_grabs().await.remove(0);
+    w.failed(&grab.nzo_id).await;
+    w.step().await;
+    assert_eq!(w.blocks(id).len(), 1, "the failure blocked the release");
+    assert!(w.grab(&grab.nzo_id).await.settled.is_some());
+
+    let retried = Retrier::new(
+        w.app.store(),
+        w.app.live().engine(),
+        w.app.adder().grabber(),
+        w.app.dispatcher(),
+    )
+    .retry(&grab.nzo_id, None)
+    .await
+    .unwrap();
+    assert_eq!(retried, Retried::Script(grab.nzo_id.clone()));
+    assert_eq!(
+        w.state(id, 1, 1).await,
+        EpisodeState::Grabbed(grab.nzo_id.clone()),
+        "the grab is live again"
+    );
+    assert!(w.blocks(id).is_empty());
+
+    w.completed(&grab.nzo_id).await;
+    w.step().await;
+    assert_eq!(w.library_files(), [PILOT]);
+    assert_eq!(w.state(id, 1, 1).await, EpisodeState::Have(web_1080()));
+    assert_eq!(
+        w.grab_end(&grab.nzo_id),
+        (Some("imported".to_owned()), 0, None)
+    );
+    assert_eq!(w.downloaded(), [E1]);
+}

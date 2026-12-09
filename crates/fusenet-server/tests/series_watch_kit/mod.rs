@@ -58,6 +58,9 @@ pub struct Spec {
     pub library_beside_complete: bool,
     /// More lines of `[series]`.
     pub series: &'static str,
+    /// The body of a script that the `series` category runs on each finished job, from a
+    /// `scripts_dir` of its own.
+    pub script: Option<&'static str>,
 }
 
 impl Spec {
@@ -68,6 +71,7 @@ impl Spec {
             indexer: true,
             library_beside_complete: false,
             series: "",
+            script: None,
         }
     }
 }
@@ -139,9 +143,18 @@ impl World {
         let indexer = IndexerServer::start(IndexerConfig::new(INDEXER_KEY, Vec::new()))
             .await
             .unwrap();
+        let scripts = dir.path().join("scripts");
+        let scripts_dir = match spec.script {
+            Some(body) => {
+                std::fs::create_dir_all(&scripts).unwrap();
+                common::write_executable(&scripts.join("post.sh"), body, 0o755);
+                format!("scripts_dir = \"{}\"\n", scripts.display())
+            }
+            None => String::new(),
+        };
         let mut text = format!(
             "work_dir = \"{work}\"\n\n[web]\nlisten = \"127.0.0.1:7272\"\n\n\
-             [downloads]\ncomplete_dir = \"{complete}\"\n\n\
+             [downloads]\ncomplete_dir = \"{complete}\"\n{scripts_dir}\n\
              [series]\nmetadata_url = \"{tvmaze}\"\nlibrary = \"{library}\"\n{extra}\n\
              [[server]]\nname = \"news\"\nhost = \"127.0.0.1\"\nport = {port}\ntls = false\n\
              username = \"{USER}\"\npassword = \"{PASSWORD}\"\nconnections = 4\n",
@@ -152,6 +165,11 @@ impl World {
             extra = spec.series,
             port = news.addr().port(),
         );
+        if spec.script.is_some() {
+            text.push_str(
+                "\n[[category]]\nname = \"series\"\nscript = \"post.sh\"\nnewznab = [5000]\n",
+            );
+        }
         if spec.indexer {
             text.push_str(&format!(
                 "\n[[indexer]]\nid = 3\nname = \"Fake\"\nurl = \"{}\"\napi_key = \"{INDEXER_KEY}\"\n\
@@ -573,8 +591,8 @@ fn rules_of(live: &Arc<Live>) -> Rules {
             download_free: None,
             history_retention: snapshot.settings.downloads.history_retention,
             scripts: ScriptRules {
-                dir: None,
-                timeout: Duration::from_secs(60),
+                dir: snapshot.dirs.scripts.clone(),
+                timeout: snapshot.settings.downloads.script_timeout,
             },
         }
     })
