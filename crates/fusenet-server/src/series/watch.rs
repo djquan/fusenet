@@ -43,22 +43,9 @@ pub(super) trait Reach<T> {
     fn reached(self, what: &str) -> Result<Option<T>, Stopped>;
 }
 
-impl<T> Reach<T> for Result<T, StoreError> {
+impl<T, E: Into<SeriesError>> Reach<T> for Result<T, E> {
     fn reached(self, what: &str) -> Result<Option<T>, Stopped> {
-        match self {
-            Ok(value) => Ok(Some(value)),
-            Err(StoreError::Closed) => Err(Stopped),
-            Err(error) => {
-                tracing::warn!(%error, "could not {what}");
-                Ok(None)
-            }
-        }
-    }
-}
-
-impl<T> Reach<T> for Result<T, SeriesError> {
-    fn reached(self, what: &str) -> Result<Option<T>, Stopped> {
-        match self {
+        match self.map_err(Into::into) {
             Ok(value) => Ok(Some(value)),
             Err(SeriesError::Store(StoreError::Closed)) => Err(Stopped),
             Err(error) => {
