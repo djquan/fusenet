@@ -599,3 +599,23 @@ async fn an_import_that_cannot_be_made_is_tried_again_by_the_next_step() {
     assert!(w.grab(&grab.nzo_id).await.settled.is_some());
     assert_eq!(files_below(&w.library), [PILOT]);
 }
+
+#[tokio::test]
+async fn a_library_that_is_gone_is_not_made_again_and_the_import_waits_for_it() {
+    let (mut w, id) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
+    let (grab, folder) = grabbed_and_completed(&mut w).await;
+    // The disk the library is on is not mounted.
+    fs::remove_dir(&w.library).unwrap();
+
+    w.step().await;
+
+    assert!(!w.library.exists(), "the library is not made");
+    assert_eq!(w.live_grabs().await.len(), 1, "still live");
+    assert!(folder.join("The.Office.S01E01.mkv").is_file());
+    assert!(w.blocks(id).is_empty());
+
+    fs::create_dir(&w.library).unwrap();
+    w.step().await;
+    assert_eq!(w.library_files(), [PILOT]);
+    assert!(w.grab(&grab.nzo_id).await.settled.is_some());
+}

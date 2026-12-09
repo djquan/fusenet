@@ -623,6 +623,16 @@ fn a_library_that_cannot_be_written_is_an_error_to_try_again() {
 }
 
 #[test]
+fn a_library_that_is_not_there_is_not_made_and_nothing_moves() {
+    let tmp = TempDir::new("import-no-library");
+    let plan = plan(&tmp, parts());
+    write(&plan.storage.join("Show.S01E01.mkv"), b"one");
+    assert!(import(&plan).is_err(), "a library that is not mounted waits");
+    assert!(!plan.library.exists(), "and is not made");
+    assert!(plan.storage.join("Show.S01E01.mkv").is_file());
+}
+
+#[test]
 fn what_an_earlier_import_put_in_a_season_folder_is_found_by_its_number() {
     let tmp = TempDir::new("import-adopt");
     let dir = tmp.path().join("Season 01");
