@@ -553,7 +553,7 @@ impl Actor {
                     else {
                         return Ok(None);
                     };
-                    if self.status.every_refused() && downloads_next(row) {
+                    if self.status.every_refused() {
                         self.stop_row(row, refused_logins(), row.bytes_done).await?;
                     } else {
                         self.submit(row, engine).await?;
@@ -1334,19 +1334,6 @@ async fn nap(deadline: Option<Instant>) {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => std::future::pending().await,
     }
-}
-
-/// Whether the engine would download for the row: it waits, or it was given to the engine and its
-/// download is not over. A row past its download is submitted again to post-process whatever the
-/// servers say.
-fn downloads_next(row: &JobRow) -> bool {
-    matches!(
-        row.phase,
-        Phase::Queued {
-            state: QueueState::Waiting | QueueState::Active { post: None },
-            ..
-        }
-    )
 }
 
 /// Whether the hold is for this cause. Kept next to the rule that releases holds by cause.
