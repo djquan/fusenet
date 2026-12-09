@@ -10,7 +10,9 @@ use crate::series_kit;
 use std::path::PathBuf;
 
 use common::TempDir;
-use fusenet_server::domain::{EpisodeId, Monitor, SearchId, SeriesId, SeriesTarget};
+use fusenet_server::domain::{
+    EpisodeId, Monitor, SearchId, SeriesId, SeriesTarget, counts_as_aired,
+};
 use fusenet_server::store::{
     EpisodeFile, NewSeries, NewSeriesGrab, Refreshed, SearchScope, SeriesAdded, SeriesPick,
     Settlement, Store,
@@ -696,10 +698,12 @@ async fn the_counts_of_a_show_are_those_of_its_episodes_at_the_time_asked() {
         )
         .await;
     let ids: Vec<EpisodeId> = rig.episodes(id).await.iter().map(|e| e.4).collect();
-    rig.store
-        .set_series_monitored(SeriesTarget::Episode(id, ids[2]), false)
-        .await
-        .unwrap();
+    for unmonitored in [ids[2], ids[6]] {
+        rig.store
+            .set_series_monitored(SeriesTarget::Episode(id, unmonitored), false)
+            .await
+            .unwrap();
+    }
     let job = nzo();
     rig.store
         .record_series_grab(&job, grab(id, &[ids[0], ids[6]]))
@@ -720,7 +724,7 @@ async fn the_counts_of_a_show_are_those_of_its_episodes_at_the_time_asked() {
     let counts = rig.store.series_counts(at(600)).await.unwrap();
     assert_eq!(counts.len(), 1);
     // Aired by 600 and monitored: 1 (has a file) and 2, and 4; the file of the last, which has
-    // not aired, counts as aired too. 3 is not monitored.
+    // not aired and is not monitored, counts as aired too. 3 is not monitored.
     assert_eq!(
         (counts[0].had, counts[0].aired, counts[0].next_air),
         (2, 4, Some(at(900)))
@@ -730,6 +734,18 @@ async fn the_counts_of_a_show_are_those_of_its_episodes_at_the_time_asked() {
         (counts[0].had, counts[0].aired, counts[0].next_air),
         (2, 5, None)
     );
+
+    // The list counts in SQL by the rule the show's page counts by.
+    let rows = rig.store.series_episodes(id).await.unwrap().unwrap();
+    for now in [0, 99, 100, 499, 500, 600, 900, 1_999, 2_000, 5_000] {
+        let by_rule = rows
+            .episodes
+            .iter()
+            .filter(|e| counts_as_aired(e.aired, e.monitored, e.file.is_some(), at(now)))
+            .count();
+        let listed = rig.store.series_counts(at(now)).await.unwrap()[0].aired;
+        assert_eq!(usize::try_from(listed).unwrap(), by_rule, "at {now}");
+    }
 }
 
 #[tokio::test]

@@ -154,6 +154,18 @@ pub fn has_aired(aired: Option<Timestamp>, now: Timestamp) -> bool {
     aired.is_some_and(|at| at <= now)
 }
 
+/// Whether an episode counts among the aired of its show and its season, which the pages show
+/// as `had/aired`: it has a file, or it has aired and is monitored. An episode with a file is
+/// always counted, so the aired are never fewer than the had.
+pub fn counts_as_aired(
+    aired: Option<Timestamp>,
+    monitored: bool,
+    has_file: bool,
+    now: Timestamp,
+) -> bool {
+    has_file || (monitored && has_aired(aired, now))
+}
+
 #[cfg(test)]
 mod tests {
     use fusenet_tv::{Resolution, Source};
@@ -268,6 +280,25 @@ mod tests {
         assert!(has_aired(at(1_000), NOW));
         assert!(!has_aired(at(1_001), NOW));
         assert!(!has_aired(None, NOW));
+    }
+
+    #[test]
+    fn an_episode_counts_as_aired_when_it_has_a_file_or_aired_and_is_monitored() {
+        for (aired, monitored, file, counts) in [
+            (at(1), true, false, true),
+            (at(1_000), true, false, true),
+            (at(1), false, false, false),
+            (at(1_001), true, false, false),
+            (None, true, false, false),
+            (at(1_001), false, true, true),
+            (None, false, true, true),
+        ] {
+            assert_eq!(
+                counts_as_aired(aired, monitored, file, NOW),
+                counts,
+                "aired {aired:?}, monitored {monitored}, file {file}"
+            );
+        }
     }
 
     #[test]

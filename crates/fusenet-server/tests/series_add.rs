@@ -104,9 +104,8 @@ async fn adding_a_show_stores_it_with_its_numbered_episodes_and_a_folder_of_its_
     assert_eq!(show.refreshed, Some(rig.clock.now()));
 
     let episodes: Vec<(u16, u16, &str)> = detail
-        .seasons
+        .episodes
         .iter()
-        .flat_map(|season| &season.episodes)
         .map(|e| (e.season, e.number, e.title.as_str()))
         .collect();
     assert_eq!(
@@ -137,9 +136,8 @@ async fn a_show_added_for_future_episodes_monitors_those_that_have_not_aired() {
             .await
             .unwrap()
             .unwrap()
-            .seasons
+            .episodes
             .into_iter()
-            .flat_map(|season| season.episodes)
             .map(|e| (e.season, e.number, e.monitored, e.state))
             .collect::<Vec<_>>()
     };
@@ -181,13 +179,7 @@ async fn a_show_added_with_no_monitor_wants_nothing_and_its_new_episodes_stay_un
     let id = rig.series.add(OFFICE, how(Monitor::None)).await.unwrap();
     let detail = rig.series.detail(id).await.unwrap().unwrap();
     assert!(!detail.show.monitored);
-    assert!(
-        detail
-            .seasons
-            .iter()
-            .flat_map(|season| &season.episodes)
-            .all(|e| !e.monitored)
-    );
+    assert!(detail.episodes.iter().all(|e| !e.monitored));
     assert!(
         rig.store
             .queued_series_searches(10)

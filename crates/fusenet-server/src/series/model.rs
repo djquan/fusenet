@@ -1,5 +1,5 @@
-//! What the Series pages read: a show's summary, a show with its seasons and the state of each
-//! episode, and what a show wants now. All of it is worked out from the rows of the store and
+//! What the Series pages read: a show's summary, a show with the state of each episode, and what
+//! a show wants now. All of it is worked out from the rows of the store and
 //! the clock, in functions that read nothing else.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
@@ -29,8 +29,7 @@ pub struct ShowSummary {
     pub monitored: bool,
     /// The episodes that have a file.
     pub had: u32,
-    /// The episodes that have aired and are monitored, and those that have a file. Never less
-    /// than `had`.
+    /// The episodes that [count as aired](crate::domain::counts_as_aired).
     pub aired: u32,
     /// When the next episode airs, if one is dated after now.
     pub next_air: Option<Timestamp>,
@@ -59,37 +58,13 @@ impl ShowSummary {
     }
 }
 
-/// A show with its episodes, by season.
+/// A show with its episodes.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ShowDetail {
     /// The show as stored: its ids, status, folder, resolution, monitor flag and times.
     pub show: SeriesRow,
-    /// Its seasons by number, with their episodes by number.
-    pub seasons: Vec<Season>,
-}
-
-/// A season of a show.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Season {
-    /// The season's number.
-    pub number: u16,
-    /// Its episodes by number.
+    /// Its episodes by season and number, each with what it is now.
     pub episodes: Vec<EpisodeView>,
-}
-
-impl Season {
-    /// Whether every episode of the season is monitored.
-    pub fn monitored(&self) -> bool {
-        self.episodes.iter().all(|episode| episode.monitored)
-    }
-
-    /// How many episodes of the season have a file.
-    pub fn had(&self) -> usize {
-        self.episodes
-            .iter()
-            .filter(|episode| matches!(episode.state, EpisodeState::Have(_)))
-            .count()
-    }
 }
 
 /// What the watcher needs to look for the episodes of one show, read together.
@@ -169,22 +144,6 @@ pub(super) fn views(rows: &SeriesEpisodes, now: Timestamp) -> Vec<EpisodeView> {
             ),
         })
         .collect()
-}
-
-/// The episodes grouped into seasons, which are in the order of their numbers when the episodes
-/// are in the order of theirs.
-pub(super) fn seasons(views: Vec<EpisodeView>) -> Vec<Season> {
-    let mut seasons: Vec<Season> = Vec::new();
-    for episode in views {
-        match seasons.last_mut() {
-            Some(season) if season.number == episode.season => season.episodes.push(episode),
-            _ => seasons.push(Season {
-                number: episode.season,
-                episodes: vec![episode],
-            }),
-        }
-    }
-    seasons
 }
 
 /// What the show wants: the episodes that are [`EpisodeState::Wanted`], and for each season how
@@ -330,25 +289,6 @@ mod tests {
                 EpisodeState::Unaired,
             ]
         );
-    }
-
-    #[test]
-    fn episodes_are_grouped_by_season_in_order() {
-        let rows = snapshot(
-            vec![
-                episode(1, 1, 1, Some(10), true),
-                episode(2, 1, 2, Some(10), true),
-                episode(3, 2, 1, Some(10), false),
-            ],
-            &[],
-        );
-        let grouped = seasons(views(&rows, Timestamp::from_secs(NOW)));
-        assert_eq!(grouped.len(), 2);
-        assert_eq!((grouped[0].number, grouped[0].episodes.len()), (1, 2));
-        assert_eq!((grouped[1].number, grouped[1].episodes.len()), (2, 1));
-        assert!(grouped[0].monitored());
-        assert!(!grouped[1].monitored());
-        assert!(seasons(Vec::new()).is_empty());
     }
 
     #[test]

@@ -34,6 +34,6 @@ pub(crate) use row::shapes;
 pub use row::{JobColumns, JobRow, RowError, Unrepresentable};
 pub use script::{ScriptName, ScriptOutput, is_no_script};
 pub use series::{
-    AddHow, EpisodeId, EpisodeState, Monitor, SearchId, SeriesId, SeriesTarget, episode_state,
-    has_aired,
+    AddHow, EpisodeId, EpisodeState, Monitor, SearchId, SeriesId, SeriesTarget, counts_as_aired,
+    episode_state, has_aired,
 };

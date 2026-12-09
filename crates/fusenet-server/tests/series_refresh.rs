@@ -36,7 +36,7 @@ async fn a_refresh_that_finds_the_same_show_changes_nothing_and_says_it_was_read
     rig.clock.advance(HOUR);
     assert_eq!(rig.series.refresh(id).await.unwrap(), counts(0, 0, 0));
     let after = rig.series.detail(id).await.unwrap().unwrap();
-    assert_eq!(after.seasons, before.seasons);
+    assert_eq!(after.episodes, before.episodes);
     assert_eq!(after.show.refreshed, Some(rig.clock.now()));
     assert_ne!(after.show.refreshed, before.show.refreshed);
 }
@@ -109,7 +109,7 @@ async fn a_refresh_takes_a_changed_title_and_air_date_and_keeps_the_folder() {
     assert_eq!(detail.show.title, "The Office (US)");
     assert_eq!(detail.show.folder, "The Office (2005)");
     assert_eq!(detail.show.tvdb, None, "TVmaze no longer says");
-    let first = &detail.seasons[0].episodes;
+    let first = &detail.episodes;
     assert_eq!(first[0].title, "Pilot (extended)");
     assert_eq!(first[1].aired, Some(at(now - 19 * DAY)));
 }
@@ -135,9 +135,8 @@ async fn a_refresh_drops_an_episode_tvmaze_dropped_and_keeps_one_that_has_a_file
     assert_eq!(rig.series.refresh(id).await.unwrap(), counts(0, 0, 1));
     let detail = rig.series.detail(id).await.unwrap().unwrap();
     let left: Vec<(u16, u16)> = detail
-        .seasons
+        .episodes
         .iter()
-        .flat_map(|season| &season.episodes)
         .map(|e| (e.season, e.number))
         .collect();
     assert_eq!(

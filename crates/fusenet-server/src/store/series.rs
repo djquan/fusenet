@@ -125,8 +125,7 @@ pub struct SeriesCounts {
     pub series: SeriesRow,
     /// The episodes that have a file.
     pub had: u32,
-    /// The episodes that have aired and are monitored, and those that have a file: what the
-    /// show can be said to lack, and what it has.
+    /// The episodes that [count as aired](crate::domain::counts_as_aired).
     pub aired: u32,
     /// When the next episode airs, if one is dated after now.
     pub next_air: Option<Timestamp>,
@@ -215,7 +214,8 @@ impl Store {
             .await
     }
 
-    /// Every show by title, with the counts of its episodes at `now`, as one read.
+    /// Every show by title, with the counts of its episodes at `now`, as one read. `aired` is
+    /// [`counts_as_aired`](crate::domain::counts_as_aired) in SQL; a test holds the two together.
     pub async fn series_counts(&self, now: Timestamp) -> Result<Vec<SeriesCounts>, StoreError> {
         self.inner
             .readers

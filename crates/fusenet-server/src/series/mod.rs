@@ -37,7 +37,7 @@ use tokio::sync::Notify;
 
 pub use add::{REFRESH_EVERY_SECS, REFRESH_PER_CALL, RefreshReport};
 pub use error::SeriesError;
-pub use model::{EpisodeView, Hunt, Season, ShowDetail, ShowSummary};
+pub use model::{EpisodeView, Hunt, ShowDetail, ShowSummary};
 pub use tvmaze::{Tvmaze, TvmazeError};
 pub use watch::{Stepped, Watch};
 
@@ -190,15 +190,15 @@ impl Series {
         Ok(counts.into_iter().map(ShowSummary::of).collect())
     }
 
-    /// A show with its seasons and the state of each episode now, from one read of the store.
-    /// `None` when no such show is watched.
+    /// A show with the state of each episode now, by season and number, from one read of the
+    /// store. `None` when no such show is watched.
     pub async fn detail(&self, id: SeriesId) -> Result<Option<ShowDetail>, SeriesError> {
         let now = self.inner.clock.now();
         let Some(rows) = self.inner.store.series_episodes(id).await? else {
             return Ok(None);
         };
         Ok(Some(ShowDetail {
-            seasons: model::seasons(model::views(&rows, now)),
+            episodes: model::views(&rows, now),
             show: rows.series,
         }))
     }

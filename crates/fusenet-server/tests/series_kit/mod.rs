@@ -177,9 +177,8 @@ pub fn library(rig: &Rig) -> PathBuf {
 pub async fn episode(rig: &Rig, series: SeriesId, season: u16, number: u16) -> EpisodeView {
     let detail = rig.series.detail(series).await.unwrap().unwrap();
     detail
-        .seasons
+        .episodes
         .into_iter()
-        .flat_map(|season| season.episodes)
         .find(|episode| (episode.season, episode.number) == (season, number))
         .unwrap_or_else(|| panic!("no episode {season}x{number}"))
 }

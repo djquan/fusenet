@@ -23,9 +23,8 @@ async fn rig() -> Rig {
 
 fn states(detail: &fusenet_server::series::ShowDetail) -> Vec<(u16, u16, EpisodeState)> {
     detail
-        .seasons
+        .episodes
         .iter()
-        .flat_map(|season| &season.episodes)
         .map(|e| (e.season, e.number, e.state.clone()))
         .collect()
 }
@@ -104,10 +103,6 @@ async fn the_detail_gives_the_state_of_each_episode_now() {
             (2, 2, EpisodeState::Unaired),
         ]
     );
-    assert_eq!(
-        detail.seasons.iter().map(|s| s.number).collect::<Vec<_>>(),
-        [1, 2]
-    );
 
     let (e1, e2, e3) = (
         episode(&rig, id, 1, 1).await,
@@ -141,10 +136,13 @@ async fn the_detail_gives_the_state_of_each_episode_now() {
             (2, 2, false)
         ]
     );
-    let season = &detail.seasons[0];
-    assert_eq!(season.had(), 1);
-    assert!(!season.monitored());
-    assert!(detail.seasons[1].monitored());
+    assert!(
+        detail
+            .episodes
+            .iter()
+            .filter(|e| e.season == 2)
+            .all(|e| e.monitored)
+    );
 
     // The job ends: the grab is settled with no file and the episode is wanted again.
     rig.store
@@ -301,9 +299,8 @@ async fn monitoring_a_show_a_season_or_an_episode_follows_the_target() {
     let monitored = || async {
         let detail = rig.series.detail(id).await.unwrap().unwrap();
         detail
-            .seasons
+            .episodes
             .iter()
-            .flat_map(|season| &season.episodes)
             .map(|e| e.monitored)
             .collect::<Vec<_>>()
     };
