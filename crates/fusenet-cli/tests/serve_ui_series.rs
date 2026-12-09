@@ -78,7 +78,7 @@ impl World {
     }
 
     /// The same with a news server, so that a job can finish.
-    async fn with_news(name: &str) -> Self {
+    pub(crate) async fn with_news(name: &str) -> Self {
         Self::build(name, true, false).await
     }
 
@@ -225,7 +225,7 @@ impl World {
 
     /// A job that finished, and that the watcher cannot import: its finished folder is a file,
     /// which it cannot read. The grab of it stays live, and the page links it to the history.
-    async fn unimportable_job(&self, name: &str) -> String {
+    pub(crate) async fn unimportable_job(&self, name: &str) -> String {
         let job = self.stack.add(name).await;
         let slot = self.stack.completed(&job).await;
         let storage = PathBuf::from(slot.get("storage").str());
@@ -1058,8 +1058,19 @@ async fn the_newest_season_is_first_the_specials_last_and_a_season_with_nothing_
     );
 }
 
+/// The page's one poller: where it asks, and how often. `None` when the page asks for nothing.
+fn poller(html: &str) -> Option<(String, String)> {
+    let tag = between(html, "<div id=\"show-poll\"", ">")?;
+    let url = between(tag, "hx-get=\"", "\"")?.replace("&amp;", "&");
+    let every = between(tag, "hx-trigger=\"", "\"")?.to_owned();
+    Some((url, every))
+}
+
+/// The reviewer measured each grabbed row asking for itself every two seconds and the server
+/// reading the whole show for each: a page of 250 grabbed rows took half a core. The page has one
+/// poller, which names the grabbed rows, and its answer is nothing until one of them changes.
 #[tokio::test]
-async fn an_episode_that_has_a_file_or_a_grab_says_so_and_a_grabbed_one_asks_again() {
+async fn an_episode_that_has_a_file_or_a_grab_says_so_and_one_poller_follows_the_grabs() {
     let world = World::with_news("series-states").await;
     let id = world.add(526, "any", "all").await;
     let done = world.unimportable_job("Finished.Job").await;
@@ -1077,19 +1088,19 @@ async fn an_episode_that_has_a_file_or_a_grab_says_so_and_a_grabbed_one_asks_aga
     assert_eq!(states(&html), ["Have", "Grabbed", "Grabbed", "Unaired"]);
     let all = by_episode(&html);
     assert_eq!(all[0].quality, "1080p WEB-DL");
-    assert!(!all[0].polls, "a file is settled");
-    assert!(all[1].polls && all[2].polls);
+    assert!(all.iter().all(|row| !row.polls), "no row asks for itself");
+    assert_eq!(html.matches("hx-trigger=\"every").count(), 1, "{html}");
     assert_eq!(all[1].link, format!("/queue#job-{running}"));
     assert_eq!(
         all[2].link,
         format!("/history#job-{done}"),
         "a job that finished is in history"
     );
-    assert!(
-        html.contains(&format!(
-            "<tr class=\"episode\" id=\"episode-{diversity}\" hx-get=\"/series/{id}/episode/{diversity}\" hx-trigger=\"every 2s\">"
-        )),
-        "{html}"
+    let (url, every) = poller(&html).expect("the page asks while something is grabbed");
+    assert_eq!(every, "every 2s");
+    assert_eq!(
+        url,
+        format!("/series/{id}/grabbed?queue={diversity}&history={dundies}")
     );
     assert_eq!(
         season_count(&html, 1),
@@ -1098,28 +1109,93 @@ async fn an_episode_that_has_a_file_or_a_grab_says_so_and_a_grabbed_one_asks_aga
     );
     assert!(html.contains("<dt>Episodes</dt><dd>1/3</dd>"));
 
-    let poll = world
-        .htmx_get(&format!("/series/{id}/episode/{diversity}"))
-        .await;
-    assert_eq!(poll.status, 200);
-    let row = poll.text();
-    assert!(row.starts_with("<tr class=\"episode\""), "{row}");
-    assert!(row.contains("hx-trigger=\"every 2s\""), "still grabbed");
-    assert!(
-        row.contains("<summary class=\"season-head\" id=\"season-1-head\" hx-swap-oob=\"true\">"),
-        "the season's count follows its rows: {row}"
+    let quiet = world.htmx_get(&url).await;
+    assert_eq!(
+        (quiet.status, quiet.text().as_str()),
+        (204, ""),
+        "nothing changed, so nothing is sent"
     );
 
     world.give_file(diversity, "720p");
     world.settle(&running);
-    let poll = world
-        .htmx_get(&format!("/series/{id}/episode/{diversity}"))
+    let poll = world.htmx_get(&url).await;
+    assert_eq!(poll.status, 200);
+    let changed = poll.text();
+    let rows_sent = rows(&changed);
+    assert_eq!(
+        rows_sent
+            .iter()
+            .map(|row| (row.id, row.state.as_str(), row.quality.as_str()))
+            .collect::<Vec<_>>(),
+        [(diversity, "Have", "720p")],
+        "only the row that changed: {changed}"
+    );
+    assert!(changed.contains(&format!(
+        "<tr class=\"episode\" id=\"episode-{diversity}\" hx-swap-oob=\"true\">"
+    )));
+    assert!(
+        changed.contains("id=\"season-1-head\" hx-swap-oob=\"true\""),
+        "the season's count follows its rows: {changed}"
+    );
+    assert_eq!(season_count(&changed, 1), "2/2");
+    assert!(!changed.contains("id=\"season-2-head\""));
+    assert_eq!(episodes_fact(&changed).as_deref(), Some("2/3"));
+    assert!(changed.contains("<div id=\"show-poll\" hx-swap-oob=\"true\""));
+    let (url, _) = poller(&changed).expect("one row is grabbed still");
+    assert_eq!(url, format!("/series/{id}/grabbed?history={dundies}"));
+
+    world.give_file(dundies, "720p");
+    world.settle(&done);
+    let last = world.htmx_get(&url).await.text();
+    assert_eq!(rows(&last)[0].state, "Have");
+    assert_eq!(
+        poller(&last),
+        None,
+        "nothing is grabbed, so the page stops asking"
+    );
+    assert!(last.contains("<div id=\"show-poll\" hx-swap-oob=\"true\" hidden></div>"));
+    let html = world.get(&format!("/series/{id}")).await.text();
+    assert_eq!(poller(&html), None);
+}
+
+#[tokio::test]
+async fn the_poller_answers_a_row_that_is_gone_and_a_show_that_is_gone() {
+    let world = World::start("series-poll-gone").await;
+    let id = world.add(526, "any", "all").await;
+    let pilot = world.episode(id, 1, 1);
+    let other = world.add(527, "any", "all").await;
+    let theirs = world.episode(other, 1, 1);
+    let answer = world
+        .htmx_get(&format!("/series/{id}/grabbed?queue={pilot},{theirs},999"))
         .await
         .text();
-    let row = &rows(&poll)[0];
-    assert_eq!((row.state.as_str(), row.quality.as_str()), ("Have", "720p"));
-    assert!(!row.polls, "the row stops asking once the grab is over");
-    assert_eq!(season_count(&poll, 1), "2/2");
+    assert_eq!(
+        rows(&answer).iter().map(|row| row.id).collect::<Vec<_>>(),
+        [pilot],
+        "a row of another show is not this show's, and one that is not there is taken away"
+    );
+    assert!(
+        answer.contains("<tr id=\"episode-999\" hx-swap-oob=\"delete\"></tr>"),
+        "{answer}"
+    );
+    assert!(!answer.contains(&format!("episode-{theirs}\"")));
+    world.htmx(&format!("/series/{id}/remove"), &[]).await;
+    let gone = world
+        .htmx_get(&format!("/series/{id}/grabbed?queue={pilot}"))
+        .await;
+    assert_eq!(gone.status, 200);
+    assert_eq!(
+        gone.text(),
+        "<div id=\"show-poll\" hx-swap-oob=\"true\" hidden></div>",
+        "the page stops asking"
+    );
+    for path in [
+        format!("/series/{other}/grabbed?queue=x"),
+        format!("/series/{other}/grabbed"),
+    ] {
+        let answer = world.htmx_get(&path).await;
+        assert_eq!(answer.status, 204, "{path}: nothing to answer");
+    }
 }
 
 #[tokio::test]
@@ -1157,7 +1233,7 @@ async fn a_grab_of_a_job_in_the_queue_is_grabbed_after_a_step_of_the_watcher() {
 }
 
 #[tokio::test]
-async fn a_show_that_is_not_watched_is_not_found_and_a_row_that_is_gone_is_taken_away() {
+async fn a_show_that_is_not_watched_is_not_found_and_a_row_is_no_page() {
     let world = World::start("series-missing").await;
     let id = world.add(526, "any", "all").await;
     for path in ["/series/999", "/series/0", "/series/x", "/series/1/nothing"] {
@@ -1171,14 +1247,12 @@ async fn a_show_that_is_not_watched_is_not_found_and_a_row_that_is_gone_is_taken
     let row = world.episode(id, 1, 1);
     let other = world.add(527, "any", "all").await;
     for path in [
+        format!("/series/{id}/episode/{row}"),
         format!("/series/999/episode/{row}"),
-        format!("/series/{id}/episode/999"),
         format!("/series/{other}/episode/{row}"),
     ] {
-        let htmx = world.htmx_get(&path).await;
-        assert_eq!((htmx.status, htmx.text().as_str()), (200, ""), "{path}");
-        let plain = world.get(&path).await;
-        assert_eq!(plain.status, 404, "{path}");
+        assert_eq!(world.htmx_get(&path).await.status, 404, "{path}");
+        assert_eq!(world.get(&path).await.status, 404, "{path}");
     }
 }
 

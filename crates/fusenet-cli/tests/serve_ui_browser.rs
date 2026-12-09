@@ -3432,3 +3432,63 @@ async fn the_newest_season_is_first_and_a_season_with_nothing_to_do_opens_on_a_c
     assert_eq!(browser.eval(&shown).await, true);
     browser.assert_clean("the seasons of a show").await;
 }
+
+/// How many elements of the page ask the server for something on a timer.
+const POLLERS: &str = "document.querySelectorAll('[hx-trigger*=\"every\"]').length";
+
+#[tokio::test]
+async fn one_poller_follows_every_grabbed_row_of_a_show_in_the_browser() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-poll").await;
+    let id = world.add(526, "any", "all").await;
+    let (diversity, dundies) = (world.episode(id, 1, 2), world.episode(id, 2, 1));
+    let first = world.paused_job("First.Job").await;
+    let second = world.paused_job("Second.Job").await;
+    world.grab(id, diversity, &first);
+    world.grab(id, dundies, &second);
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    let state = |id: i64| format!("document.querySelector('#episode-{id} .state')?.textContent");
+    assert_eq!(browser.eval(&state(diversity)).await, "Grabbed");
+    assert_eq!(browser.eval(&state(dundies)).await, "Grabbed");
+    assert_eq!(
+        browser.eval(POLLERS).await,
+        1,
+        "one poller for two grabbed rows"
+    );
+
+    world.give_file(diversity, "720p");
+    world.settle(&first);
+    browser
+        .wait_for(&format!("{} === 'Have'", state(diversity)), 20)
+        .await;
+    assert_eq!(browser.eval(&state(dundies)).await, "Grabbed");
+    assert_eq!(browser.eval(POLLERS).await, 1);
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#season-1-head .season-count').textContent")
+            .await,
+        "1/2"
+    );
+
+    world.give_file(dundies, "1080p WEB-DL");
+    world.settle(&second);
+    browser
+        .wait_for(&format!("{} === 'Have'", state(dundies)), 20)
+        .await;
+    assert_eq!(
+        browser.eval(POLLERS).await,
+        0,
+        "nothing is grabbed, nothing asks"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#show-facts div:nth-last-child(2) dd').textContent")
+            .await,
+        "2/3"
+    );
+    browser.assert_clean("the poller of a show").await;
+}
