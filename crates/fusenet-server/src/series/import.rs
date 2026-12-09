@@ -21,6 +21,8 @@ use std::path::{Component, Path, PathBuf};
 
 use fusenet_tv::release::{Numbering, parse};
 use fusenet_tv::{Quality, release};
+use rustix::fs::{CWD, RenameFlags};
+use rustix::io::Errno;
 
 use crate::domain::EpisodeId;
 use crate::store::EpisodeFile;
@@ -376,10 +378,16 @@ fn cut(text: &str, max: usize) -> String {
     fusenet::folder_name(cut).unwrap_or_default()
 }
 
+/// The name a copy is written under, in the season's folder, until it is whole. It is short, so
+/// that the longest name an episode gets still has room beside it, and fixed, so that the next
+/// copy replaces what a crash cut short. The one watcher imports one file at a time.
+const PART_NAME: &str = ".fusenet-import.part";
+
 /// Puts the file `from` at `to`, which holds nothing but a file of the same size: that is the
 /// same import made before, and `from`, if it is still there, is taken away. A rename, or across
 /// filesystems a copy to a name of its own, an fsync, a rename and the removal of `from`, so that
-/// `to` is never half a file. `ErrorKind::AlreadyExists` when something else is at `to`.
+/// `to` is never half a file. Neither rename replaces anything: `ErrorKind::AlreadyExists` when
+/// something else is at `to`, or took the name meanwhile.
 fn place(from: &Path, to: &Path, size: u64) -> io::Result<()> {
     match fs::symlink_metadata(to) {
         Ok(have) if have.is_file() && have.len() == size => {
@@ -397,26 +405,45 @@ fn place(from: &Path, to: &Path, size: u64) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    match fs::rename(from, to) {
+    match rename_new(from, to) {
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => copy_over(from, to),
         other => other,
     }
 }
 
 fn copy_over(from: &Path, to: &Path) -> io::Result<()> {
-    let name = to.file_name().unwrap_or_default().to_string_lossy();
-    let part = to.with_file_name(format!(".{name}.part"));
+    let part = to.with_file_name(PART_NAME);
     match fs::remove_file(&part) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    fs::copy(from, &part)?;
-    File::open(&part)?.sync_all()?;
-    fs::rename(&part, to)?;
+    let placed = fs::copy(from, &part)
+        .and_then(|_| File::open(&part)?.sync_all())
+        .and_then(|()| rename_new(&part, to));
+    if placed.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    placed?;
     if let Some(parent) = to.parent() {
         File::open(parent)?.sync_all()?;
     }
     fs::remove_file(from)
+}
+
+/// Renames `from` to `to` in one step unless something is at `to`, and fails with
+/// `ErrorKind::AlreadyExists` then. On a filesystem whose rename cannot refuse, a hard link,
+/// which refuses the same way, puts the file at `to` and `from` is removed after.
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    match rustix::fs::renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(()),
+        Err(error)
+            if [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&error) =>
+        {
+            fs::hard_link(from, to)?;
+            fs::remove_file(from)
+        }
+        Err(error) => Err(error.into()),
+    }
 }
 
 /// The file an earlier import of this episode put in `season_dir`, if one is there: a file of

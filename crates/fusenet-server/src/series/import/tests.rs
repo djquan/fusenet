@@ -359,11 +359,27 @@ fn a_file_of_another_size_at_the_target_is_left_alone() {
 }
 
 #[test]
+fn a_rename_never_replaces_what_is_at_the_target() {
+    let tmp = TempDir::new("import-rename-taken");
+    let (from, to) = (tmp.path().join("a.mkv"), tmp.path().join("b.mkv"));
+    write(&from, b"video");
+    write(&to, b"somebody else's");
+    let error = rename_new(&from, &to).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&to).unwrap(), b"somebody else's");
+    assert_eq!(fs::read(&from).unwrap(), b"video");
+    fs::remove_file(&to).unwrap();
+    rename_new(&from, &to).unwrap();
+    assert_eq!(fs::read(&to).unwrap(), b"video");
+    assert!(!from.exists());
+}
+
+#[test]
 fn a_copy_across_filesystems_never_leaves_half_a_file_at_the_target() {
     let tmp = TempDir::new("import-copy");
     let (from, to) = (tmp.path().join("job/a.mkv"), tmp.path().join("lib/b.mkv"));
     write(&from, &[7; 4096]);
-    write(&tmp.path().join("lib/.b.mkv.part"), b"left by a crash");
+    write(&tmp.path().join("lib").join(PART_NAME), b"left by a crash");
     copy_over(&from, &to).unwrap();
     assert_eq!(fs::read(&to).unwrap(), vec![7; 4096]);
     assert!(!from.exists(), "the original is removed after the copy");
@@ -378,7 +394,10 @@ fn a_copy_across_filesystems_never_leaves_half_a_file_at_the_target() {
 fn a_copy_to_a_name_as_long_as_a_name_may_be_is_made() {
     let tmp = TempDir::new("import-copy-long");
     let name = format!("{}.mkv", "x".repeat(MAX_NAME_BYTES - ".mkv".len()));
-    let (from, to) = (tmp.path().join("job/a.mkv"), tmp.path().join("lib").join(name));
+    let (from, to) = (
+        tmp.path().join("job/a.mkv"),
+        tmp.path().join("lib").join(name),
+    );
     write(&from, b"video");
     fs::create_dir_all(to.parent().unwrap()).unwrap();
     copy_over(&from, &to).unwrap();
