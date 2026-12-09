@@ -6,16 +6,55 @@ use askama::Template;
 use fusenet_tv::choose::ResolutionFilter;
 
 use super::model::{
-    Choice, Episode, Hit, Line, MONITORS, RESOLUTIONS, SearchButton, Season, Show, TVMAZE,
+    AcrossLine, Choice, Episode, Header, Hit, Line, MONITORS, RESOLUTIONS, SearchButton, Season,
+    Show, Sort, SortKey, TVMAZE,
 };
 use crate::domain::{EpisodeId, Monitor};
 use crate::http::ui::Chrome;
+use crate::http::ui::settings::Tab;
+
+/// The tabs of the Series pages, `current` marked: Shows, Wanted, Upcoming.
+pub fn tabs(base: &str, current: &str) -> Vec<Tab> {
+    [
+        ("Shows", "/series"),
+        ("Wanted", "/series/wanted"),
+        ("Upcoming", "/series/upcoming"),
+    ]
+    .into_iter()
+    .map(|(label, path)| Tab {
+        label: label.to_owned(),
+        href: format!("{base}{path}"),
+        current: label == current,
+    })
+    .collect()
+}
+
+/// The headers of the list of shows that sort it.
+pub struct Headers {
+    pub title: Header,
+    pub status: Header,
+    pub missing: Header,
+    pub next: Header,
+}
+
+impl Headers {
+    pub fn of(base: &str, sort: Sort) -> Self {
+        Self {
+            title: sort.header(base, SortKey::Title),
+            status: sort.header(base, SortKey::Status),
+            missing: sort.header(base, SortKey::Missing),
+            next: sort.header(base, SortKey::Next),
+        }
+    }
+}
 
 /// `/series`: the library folder and the watched shows.
 #[derive(Template)]
 #[template(path = "series.html")]
 pub struct ListPage<'a> {
     pub chrome: &'a Chrome,
+    pub tabs: Vec<Tab>,
+    pub headers: Headers,
     /// The folder the episodes are filed in, once one is set.
     pub library: Option<String>,
     /// What the folder field holds: the folder, or what a refused form was sent with.
@@ -117,4 +156,36 @@ pub struct GrabbedAnswer<'a> {
 pub struct SearchFragment<'a> {
     pub base: &'a str,
     pub button: &'a SearchButton,
+}
+
+/// `/series/wanted`: the episodes every watched show wants, or has grabbed, the newest first.
+#[derive(Template)]
+#[template(path = "series_wanted.html")]
+pub struct WantedPage<'a> {
+    pub chrome: &'a Chrome,
+    pub tabs: Vec<Tab>,
+    pub library: bool,
+    pub count: String,
+    pub rows: Vec<AcrossLine>,
+    /// The page of them, from 1, and how many pages there are.
+    pub page: u32,
+    pub pages: u32,
+}
+
+impl WantedPage<'_> {
+    /// The address of the page `page` of the list.
+    pub fn page_href(&self, page: u32) -> String {
+        format!("{}/series/wanted?page={page}", self.chrome.base)
+    }
+}
+
+/// `/series/upcoming`: the episodes that air in the next days, the soonest first.
+#[derive(Template)]
+#[template(path = "series_upcoming.html")]
+pub struct UpcomingPage<'a> {
+    pub chrome: &'a Chrome,
+    pub tabs: Vec<Tab>,
+    pub library: bool,
+    pub count: String,
+    pub rows: Vec<AcrossLine>,
 }

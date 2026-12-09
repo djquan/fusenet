@@ -295,6 +295,14 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
             let chrome = frame(&ctx, &entry, Some(Nav::Series)).await;
             series::page(&Visit::of(&ctx), &chrome).await
         }
+        Page::Series(series::Place::Wanted) => {
+            let chrome = frame(&ctx, &entry, Some(Nav::Series)).await;
+            series::wanted_page(&Visit::of(&ctx), &chrome).await
+        }
+        Page::Series(series::Place::Upcoming) => {
+            let chrome = frame(&ctx, &entry, Some(Nav::Series)).await;
+            series::upcoming_page(&Visit::of(&ctx), &chrome).await
+        }
         Page::Series(series::Place::Add) => {
             let chrome = frame(&ctx, &entry, Some(Nav::Series)).await;
             series::add_page(&Visit::of(&ctx), &chrome).await

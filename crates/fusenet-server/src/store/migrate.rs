@@ -22,6 +22,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/009_grab_pruned.sql"),
     include_str!("migrations/010_failed_storage_kind.sql"),
     include_str!("migrations/011_series.sql"),
+    include_str!("migrations/012_series_reads.sql"),
 ];
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
@@ -168,6 +169,8 @@ mod tests {
         assert_eq!(
             names(&conn, "index"),
             [
+                "episode_airs",
+                "episode_missing",
                 "grab_at",
                 "grab_content",
                 "indexer_event_window",

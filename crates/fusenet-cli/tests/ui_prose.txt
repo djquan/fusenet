@@ -26,6 +26,8 @@
 /search?q=nothing+has+this empty: No releases found.
 /search?q=nothing+has+this p: Searching N indexer…
 /series p: N series
+/series/upcoming p: N upcoming
+/series/wanted p: N wanted
 /settings/apps hint: Empty: Lidarr.
 /settings/apps hint: Empty: Radarr.
 /settings/apps hint: Empty: Sonarr.

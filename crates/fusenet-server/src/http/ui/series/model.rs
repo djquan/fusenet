@@ -17,11 +17,11 @@ use fusenet_tv::tvmaze::ShowHit;
 
 use crate::domain::{
     EpisodeId, EpisodeState, GrabOutcome, Monitor, NzoId, SearchId, SeriesId, SeriesTarget,
-    Timestamp, counts_as_aired,
+    Timestamp, counts_as_aired, episode_state,
 };
 use crate::http::date::iso8601;
 use crate::series::{EpisodeView, ShowDetail, ShowSummary, SpecialView};
-use crate::store::{SearchResult, SeriesRow, SettledGrab};
+use crate::store::{AcrossRow, SearchResult, SeriesRow, SettledGrab};
 
 /// Where a show is on TVmaze, by its id there.
 const TVMAZE_SHOW: &str = "https://www.tvmaze.com/shows/";
@@ -78,6 +78,8 @@ pub struct Line {
     pub had: u32,
     pub aired: u32,
     pub next: Option<When>,
+    /// The title as the list sorts it: in lower case, without a leading `The`, `A` or `An`.
+    by_title: String,
 }
 
 impl Line {
@@ -85,6 +87,7 @@ impl Line {
         Self {
             id: show.id,
             heading: heading(&show.title, show.year),
+            by_title: sort_title(&show.title),
             network: show.network.unwrap_or_default(),
             status: show.status,
             had: show.had,
@@ -92,6 +95,188 @@ impl Line {
             next: show.next_air.map(When::of),
         }
     }
+
+    /// The episodes that aired and have no file.
+    fn missing(&self) -> u32 {
+        self.aired.saturating_sub(self.had)
+    }
+}
+
+/// A title as a list sorts it: in lower case, without a leading `The`, `A` or `An`, so that The
+/// Office is among the Os.
+pub fn sort_title(title: &str) -> String {
+    let lower = title.trim().to_lowercase();
+    ["the ", "a ", "an "]
+        .iter()
+        .find_map(|article| lower.strip_prefix(article))
+        .map_or(lower.clone(), |rest| rest.trim_start().to_owned())
+}
+
+/// What the list of shows can be sorted by: a header of its table.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SortKey {
+    Title,
+    Status,
+    /// The episodes that aired and have no file.
+    Missing,
+    /// When the next episode airs.
+    Next,
+}
+
+impl SortKey {
+    const ALL: [Self; 4] = [Self::Title, Self::Status, Self::Missing, Self::Next];
+
+    /// The word of the address: `?sort=missing`.
+    fn word(self) -> &'static str {
+        match self {
+            Self::Title => "title",
+            Self::Status => "status",
+            Self::Missing => "missing",
+            Self::Next => "next",
+        }
+    }
+
+    /// The way a first click sorts: the most missing first, the rest from the start.
+    fn first(self) -> Sort {
+        Sort {
+            key: self,
+            descending: self == Self::Missing,
+        }
+    }
+}
+
+/// How the list of shows is sorted: by title from A unless the address says otherwise.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Sort {
+    pub key: SortKey,
+    pub descending: bool,
+}
+
+impl Default for Sort {
+    fn default() -> Self {
+        SortKey::Title.first()
+    }
+}
+
+/// A header of the list that sorts it: where its link goes, and `aria-sort` for the one the list
+/// is sorted by (empty for the others).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Header {
+    pub href: String,
+    pub aria: &'static str,
+}
+
+impl Sort {
+    /// The sort `?sort=` names: a key, after a `-` for the other way. Anything else is the
+    /// default.
+    pub fn parse(text: &str) -> Self {
+        let (descending, word) = match text.strip_prefix('-') {
+            Some(word) => (true, word),
+            None => (false, text),
+        };
+        SortKey::ALL
+            .into_iter()
+            .find(|key| key.word() == word)
+            .map_or_else(Self::default, |key| Self { key, descending })
+    }
+
+    /// The value of `?sort=` that names this sort.
+    fn value(self) -> String {
+        format!(
+            "{}{}",
+            if self.descending { "-" } else { "" },
+            self.key.word()
+        )
+    }
+
+    /// The header of `key` while the list is sorted this way: a second click turns the way.
+    pub fn header(self, base: &str, key: SortKey) -> Header {
+        let (next, aria) = if self.key == key {
+            let aria = if self.descending {
+                "descending"
+            } else {
+                "ascending"
+            };
+            (
+                Self {
+                    key,
+                    descending: !self.descending,
+                },
+                aria,
+            )
+        } else {
+            (key.first(), "")
+        };
+        Header {
+            href: format!("{base}/series?sort={}", next.value()),
+            aria,
+        }
+    }
+
+    /// `lines` in this order. A show with nothing to come is after those with a date whichever
+    /// way, and a tie is by title.
+    pub fn apply(self, lines: &mut [Line]) {
+        lines.sort_by(|a, b| {
+            let by_title = a.by_title.cmp(&b.by_title).then(a.id.cmp(&b.id));
+            let key = match self.key {
+                SortKey::Title => a.by_title.cmp(&b.by_title),
+                SortKey::Status => a.status.to_lowercase().cmp(&b.status.to_lowercase()),
+                SortKey::Missing => a.missing().cmp(&b.missing()),
+                SortKey::Next => match (&a.next, &b.next) {
+                    (Some(a), Some(b)) => a.secs.cmp(&b.secs),
+                    (Some(_), None) => return std::cmp::Ordering::Less,
+                    (None, Some(_)) => return std::cmp::Ordering::Greater,
+                    (None, None) => std::cmp::Ordering::Equal,
+                },
+            };
+            let key = if self.descending { key.reverse() } else { key };
+            key.then(by_title)
+        });
+    }
+}
+
+/// An episode of a page that lists episodes across shows: Wanted and Upcoming.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AcrossLine {
+    pub id: EpisodeId,
+    pub show: SeriesId,
+    /// `Title (Year)` of the show.
+    pub heading: String,
+    /// `S01E02`.
+    pub code: String,
+    pub title: String,
+    pub aired: Option<When>,
+    pub state: State,
+    pub search: SearchButton,
+}
+
+impl AcrossLine {
+    /// `finished` holds the jobs in history, and `searching` the searches that wait.
+    pub fn of(
+        row: AcrossRow,
+        now: Timestamp,
+        finished: &HashSet<NzoId>,
+        searching: &Searching,
+    ) -> Self {
+        let code = format!("S{:02}E{:02}", row.season, row.number);
+        let label = format!("{code} {}", row.title).trim_end().to_owned();
+        let state = episode_state(row.aired, true, None, row.live.as_ref(), now);
+        Self {
+            id: row.id,
+            show: row.series,
+            heading: heading(&row.show, row.year),
+            search: SearchButton::of(SeriesTarget::Episode(row.series, row.id), &label, searching),
+            code,
+            title: row.title,
+            aired: row.aired.map(When::of),
+            state: State::of(&state, finished, row.last.as_ref()),
+        }
+    }
+}
+
+/// How many episodes a list of them across shows has, as its count line says it.
+pub fn episodes_count(count: u32, what: &str) -> String {
+    format!("{count} {what}")
 }
 
 /// How many shows are watched, as the list's count line says it.
@@ -734,6 +919,58 @@ mod tests {
         assert!(!show.search.quiet);
         assert_eq!(show.search.waiting, None);
         assert_eq!(show.search_of(target), search(1).as_ref());
+    }
+
+    #[test]
+    fn a_title_sorts_without_its_article_and_in_any_case() {
+        assert_eq!(sort_title("The Office"), "office");
+        assert_eq!(sort_title("A Touch of Frost"), "touch of frost");
+        assert_eq!(sort_title("An Idiot Abroad"), "idiot abroad");
+        assert_eq!(
+            sort_title("Theodosia"),
+            "theodosia",
+            "a word that begins The is no article"
+        );
+        assert_eq!(sort_title("Andor"), "andor");
+        assert_eq!(sort_title("the  Wire "), "wire");
+        assert_eq!(sort_title("The"), "the");
+    }
+
+    #[test]
+    fn a_sort_is_read_from_the_address_and_each_header_links_to_the_next() {
+        assert_eq!(Sort::parse(""), Sort::default());
+        assert_eq!(Sort::parse("nonsense"), Sort::default());
+        assert_eq!(Sort::parse("--title"), Sort::default());
+        assert_eq!(
+            Sort::parse("-next"),
+            Sort {
+                key: SortKey::Next,
+                descending: true
+            }
+        );
+        let by_title = Sort::default();
+        assert_eq!(
+            by_title.header("/base", SortKey::Title),
+            Header {
+                href: "/base/series?sort=-title".to_owned(),
+                aria: "ascending"
+            }
+        );
+        assert_eq!(
+            by_title.header("", SortKey::Missing),
+            Header {
+                href: "/series?sort=-missing".to_owned(),
+                aria: ""
+            },
+            "the most missing first, on a first click"
+        );
+        assert_eq!(
+            Sort::parse("-missing").header("", SortKey::Missing),
+            Header {
+                href: "/series?sort=missing".to_owned(),
+                aria: "descending"
+            }
+        );
     }
 
     #[test]

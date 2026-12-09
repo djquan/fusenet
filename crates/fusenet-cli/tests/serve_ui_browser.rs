@@ -3580,7 +3580,7 @@ async fn the_shows_sort_by_a_header_and_the_tabs_list_what_is_wanted_and_upcomin
     let world = World::start("browser-series-tabs").await;
     world.add(335, "any", "all").await;
     let office = world.add(526, "any", "all").await;
-    world.add(44933, "any", "all").await;
+    world.add(4000, "any", "all").await;
     let url = base(&world.stack);
     browser.sign_in(&url, &world.visit.session).await;
     browser.goto(&format!("{url}/series")).await;

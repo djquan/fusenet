@@ -3452,6 +3452,10 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   margin: 0;
 }
 
+.series-head + .tabs {
+  margin-bottom: 1rem;
+}
+
 .library-box {
   margin: 0 0 1rem;
 }
@@ -3572,6 +3576,26 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 .series-table .col-add {
   padding-right: 0;
   text-align: right;
+}
+
+.series-table > thead th[aria-sort] a {
+  color: var(--ink);
+}
+
+.series-table > thead th[aria-sort="ascending"] a::after {
+  content: " \25B4";
+}
+
+.series-table > thead th[aria-sort="descending"] a::after {
+  content: " \25BE";
+}
+
+.across .col-show {
+  white-space: nowrap;
+}
+
+.across > tbody > tr > .col-title {
+  font-weight: 400;
 }
 
 .hits > tbody > tr > .col-monitor {

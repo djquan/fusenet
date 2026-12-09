@@ -107,6 +107,21 @@
 {% endfor %}</div>
 {%- endmacro -%}
 
+{#- The heading of the Series pages, with Add once a library is set. -#}
+{%- macro series_head(base, library) -%}
+<div class="series-head"><h1>Series</h1>{% if library %}<a class="btn btn--primary" href="{{ base }}/series/add">Add</a>{% endif %}</div>
+{%- endmacro -%}
+
+{#- A header of the list of shows: a link that sorts by it, and the way it sorts while it does. -#}
+{%- macro sort_header(class, h, label) -%}
+<th scope="col" class="{{ class }}"{% if !h.aria.is_empty() %} aria-sort="{{ h.aria }}"{% endif %}><a href="{{ h.href }}">{{ label }}</a></th>
+{%- endmacro -%}
+
+{#- A time, which the page's script writes in the visitor's own time. -#}
+{%- macro when(at) -%}
+{%- if let Some(when) = at -%}<time datetime="{{ when.iso }}" data-ts="{{ when.secs }}">{{ when.text }}</time>{%- endif -%}
+{%- endmacro -%}
+
 {#- The form that sets the library folder: the first run of the page, and behind a disclosure
     once a folder is set. -#}
 {%- macro library_form(base, csrf, typed, error) -%}

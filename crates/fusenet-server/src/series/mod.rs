@@ -47,10 +47,13 @@ use crate::domain::{SeriesId, SeriesTarget, Timestamp};
 use crate::indexers::Clock;
 use crate::outbound::BuildError;
 use crate::settings::{Live, set_series_library};
-use crate::store::Store;
+use crate::store::{AcrossRow, Store};
 
 /// The Newznab category a show's downloads are filed under: TV.
 const TV_NEWZNAB_CATEGORY: u32 = 5000;
+
+/// How many days ahead the episodes that air soon are listed.
+pub const UPCOMING_DAYS: i64 = 14;
 
 /// The watched series of this server. Cloning shares it.
 #[derive(Clone)]
@@ -189,6 +192,26 @@ impl Series {
         let now = self.inner.clock.now();
         let counts = self.inner.store.series_counts(now).await?;
         Ok(counts.into_iter().map(ShowSummary::of).collect())
+    }
+
+    /// The episodes every watched show wants now, or holds a live grab of: aired, monitored, with
+    /// a number and no file, the newest first. `limit` of them from `offset`, and how many there
+    /// are.
+    pub async fn wanted(
+        &self,
+        limit: u32,
+        offset: u32,
+    ) -> Result<(Vec<AcrossRow>, u32), SeriesError> {
+        let now = self.inner.clock.now();
+        Ok(self.inner.store.wanted_episodes(now, limit, offset).await?)
+    }
+
+    /// The monitored episodes of every watched show that air in the next [`UPCOMING_DAYS`] days,
+    /// the soonest first.
+    pub async fn upcoming(&self) -> Result<Vec<AcrossRow>, SeriesError> {
+        let now = self.inner.clock.now();
+        let until = Timestamp::from_secs(now.secs() + UPCOMING_DAYS * 86_400);
+        Ok(self.inner.store.upcoming_episodes(now, until).await?)
     }
 
     /// A show with the state of each episode now, by season and number, from one read of the

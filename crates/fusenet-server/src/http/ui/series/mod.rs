@@ -3,6 +3,9 @@
 //!
 //! ```text
 //!   GET  /series                         the library folder, or the shows
+//!   GET  /series?sort=                   the shows, sorted by a header
+//!   GET  /series/wanted?page=            Series::wanted ──► every show's aired episodes with no file
+//!   GET  /series/upcoming                Series::upcoming ──► what airs in the next 14 days
 //!   GET  /series/add?q=                  Series::lookup ──► a table of hits, each with its Add
 //!   GET  /series/{id}                    Series::detail ──► seasons, episodes, the state of each
 //!   GET  /series/{id}/grabbed?queue=&history=   the page's poller: the grabbed rows that changed
@@ -35,8 +38,8 @@ use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
 use crate::series::{SeriesError, TvmazeError};
-use crate::store::{EpisodeGrab, SearchRow};
-use model::{Hit, Line, Listed, Show, count_text};
+use crate::store::{AcrossRow, EpisodeGrab, SearchRow};
+use model::{Hit, Line, Listed, Show, Sort, count_text};
 
 /// A page or a fragment of the section, by its path below `/series/`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,6 +48,10 @@ pub enum Place {
     List,
     /// `/series/add`.
     Add,
+    /// `/series/wanted`.
+    Wanted,
+    /// `/series/upcoming`.
+    Upcoming,
     /// `/series/{id}`.
     Show(SeriesId),
     /// `/series/{id}/grabbed`: what the poller of a show's page asks, not a page.
@@ -57,7 +64,10 @@ pub enum Place {
 impl Place {
     /// Whether it is a page a visitor can be sent to, and not a piece of one.
     pub fn is_page(self) -> bool {
-        matches!(self, Self::List | Self::Add | Self::Show(_))
+        matches!(
+            self,
+            Self::List | Self::Add | Self::Wanted | Self::Upcoming | Self::Show(_)
+        )
     }
 }
 
@@ -66,6 +76,8 @@ pub fn place(rest: &str) -> Option<Place> {
     let parts: Vec<&str> = rest.split('/').collect();
     match parts.as_slice() {
         ["add"] => Some(Place::Add),
+        ["wanted"] => Some(Place::Wanted),
+        ["upcoming"] => Some(Place::Upcoming),
         [id] => show_id(id).map(Place::Show),
         [id, "grabbed"] => show_id(id).map(Place::Grabbed),
         [id, "search"] => show_id(id).map(|id| Place::Search(SeriesTarget::Show(id))),
@@ -224,7 +236,7 @@ async fn load(visit: &Visit, id: SeriesId) -> Result<Option<Show>, SeriesError> 
             finished.insert(job);
         }
     }
-    let searching = visit.app.store().waiting_series_searches(id).await?;
+    let searching = visit.app.store().waiting_series_searches(Some(id)).await?;
     Ok(Some(Show::of(
         detail,
         series.clock().now(),
@@ -266,17 +278,103 @@ async fn list(visit: &Visit, chrome: &Chrome, refusal: Option<Refusal>) -> Respo
         None => (StatusCode::OK, library.clone().unwrap_or_default(), None),
     };
     let count = count_text(shows.len());
+    let sort = Sort::parse(visit.params.get("sort").unwrap_or_default());
+    let mut lines: Vec<Line> = shows.into_iter().map(Line::of).collect();
+    sort.apply(&mut lines);
     reply::html(
         status,
         render(&view::ListPage {
             chrome,
+            tabs: view::tabs(&visit.base, "Shows"),
+            headers: view::Headers::of(&visit.base, sort),
             library,
             typed,
             error,
-            shows: shows.into_iter().map(Line::of).collect(),
+            shows: lines,
             count,
         }),
     )
+}
+
+/// How many episodes a page of Wanted lists.
+const WANTED_PER_PAGE: u32 = 100;
+
+/// `/series/wanted`, at `?page=`: every watched show's episodes that aired and have no file.
+pub async fn wanted_page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
+    let page = visit
+        .params
+        .get("page")
+        .and_then(number)
+        .and_then(|page| u32::try_from(page).ok())
+        .unwrap_or(1)
+        .max(1);
+    let series = visit.app.series();
+    let offset = (page - 1).saturating_mul(WANTED_PER_PAGE);
+    let (rows, total) = match series.wanted(WANTED_PER_PAGE, offset).await {
+        Ok(found) => found,
+        Err(error) => return read_failed(&error),
+    };
+    let rows = match across(visit, rows).await {
+        Ok(rows) => rows,
+        Err(error) => return read_failed(&error),
+    };
+    reply::html(
+        StatusCode::OK,
+        render(&view::WantedPage {
+            chrome,
+            tabs: view::tabs(&visit.base, "Wanted"),
+            library: series.library().is_some(),
+            count: model::episodes_count(total, "wanted"),
+            rows,
+            page,
+            pages: total.div_ceil(WANTED_PER_PAGE).max(1),
+        }),
+    )
+}
+
+/// `/series/upcoming`: the monitored episodes that air in the next days.
+pub async fn upcoming_page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
+    let series = visit.app.series();
+    let rows = match series.upcoming().await {
+        Ok(rows) => rows,
+        Err(error) => return read_failed(&error),
+    };
+    let rows = match across(visit, rows).await {
+        Ok(rows) => rows,
+        Err(error) => return read_failed(&error),
+    };
+    reply::html(
+        StatusCode::OK,
+        render(&view::UpcomingPage {
+            chrome,
+            tabs: view::tabs(&visit.base, "Upcoming"),
+            library: series.library().is_some(),
+            count: model::episodes_count(u32::try_from(rows.len()).unwrap_or(u32::MAX), "upcoming"),
+            rows,
+        }),
+    )
+}
+
+/// The lines of episodes across shows, with where each grabbed one's job is and the searches
+/// that wait.
+async fn across(
+    visit: &Visit,
+    rows: Vec<AcrossRow>,
+) -> Result<Vec<model::AcrossLine>, SeriesError> {
+    let store = visit.app.store();
+    let mut finished = HashSet::new();
+    let jobs: HashSet<&NzoId> = rows.iter().filter_map(|row| row.live.as_ref()).collect();
+    for job in jobs {
+        if store.job(job).await?.is_some_and(|row| row.in_history()) {
+            finished.insert(job.clone());
+        }
+    }
+    let searching = store.waiting_series_searches(None).await?;
+    let now = visit.app.series().clock().now();
+    Ok(rows
+        .into_iter()
+        .map(|row| model::AcrossLine::of(row, now, &finished, &searching))
+        .collect())
 }
 
 /// `/series/add`: the search, and what TVmaze finds. With no library nothing can be added, so
@@ -542,7 +640,7 @@ async fn search(visit: &Visit, target: SeriesTarget) -> Response<Body> {
     let searching = match visit
         .app
         .store()
-        .waiting_series_searches(target.series())
+        .waiting_series_searches(Some(target.series()))
         .await
     {
         Ok(searching) => searching,

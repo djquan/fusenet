@@ -55,7 +55,7 @@ fn shows() -> Vec<FakeShow> {
             .status("Ended")
             .special(4, "The Abominable Bride", Some(now - 60 * DAY))
             .episode(4, 1, "The Six Thatchers", Some(now - 30 * DAY)),
-        FakeShow::new(44933, "Severance", Some("2022-02-18"))
+        FakeShow::new(4000, "Severance", Some("2022-02-18"))
             .web_channel("Apple TV")
             .country(None)
             .episode(2, 1, "Hello, Ms. Cobel", Some(now - 7 * DAY))
@@ -743,7 +743,7 @@ async fn wanted_lists_every_shows_aired_episodes_that_have_no_file_newest_first(
 #[tokio::test]
 async fn upcoming_lists_the_monitored_episodes_that_air_in_the_next_fourteen_days_soonest_first() {
     let world = World::start("series-upcoming").await;
-    let severance = world.add(44933, "any", "all").await;
+    let severance = world.add(4000, "any", "all").await;
     world.add(526, "any", "all").await;
     let html = world.get("/series/upcoming").await.text();
     assert_no_prose(&html, "upcoming");
