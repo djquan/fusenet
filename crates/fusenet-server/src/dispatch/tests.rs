@@ -809,3 +809,82 @@ async fn nothing_to_ask_for_is_not_every_server_refusing() {
     let none_left = super::hold::ask_servers(engine, gone, Vec::new(), status);
     assert_eq!(none_left.await, super::Probed::Silent);
 }
+
+/// L4 of the third review of the refused logins: a probe of a held queue that logged in to one
+/// server and waits on another for its article does not end a refusal of the first that was noted
+/// while it waited, as by a Test of it. The refusal is the newer word.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_probe_that_logged_in_does_not_end_a_refusal_noted_while_it_waited() {
+    const PATIENCE: Duration = Duration::from_secs(60);
+    let dir = TempDir::new("probe-late-ok");
+    let source = ArticleSource::Files {
+        files: vec![("a.bin".into(), vec![0x5a; 20_000])],
+        part_size: 20_000,
+    };
+    let text = source.nzb("news.test");
+    let nzb = dir.path().join("job.nzb");
+    std::fs::write(&nzb, &text).unwrap();
+    let article =
+        crate::domain::dispatch::probe_article(&fusenet::nzb::parse(text.as_bytes()).unwrap())
+            .unwrap();
+    let start = |faults: Faults| {
+        TestServer::start(NewsConfig {
+            credentials: Some(("user".into(), "pass".into())),
+            faults,
+            ..NewsConfig::new(source.clone())
+        })
+    };
+    let quick = start(Faults::default()).await.unwrap();
+    let slow = start(Faults {
+        hold: [article.clone()].into(),
+        ..Faults::default()
+    })
+    .await
+    .unwrap();
+    let named = |name: &str, server: &TestServer| {
+        let mut config = ServerConfig::new("127.0.0.1", server.addr().port());
+        config.tls = TlsMode::None;
+        config.credentials = Some(fusenet::Credentials::new("user", "pass"));
+        NewsServer::new(name.to_owned(), config)
+    };
+    let (a, b) = (named("a", &quick), named("b", &slow));
+    let engine = Engine::new(Config::new(
+        vec![a.config.clone(), b.config.clone()],
+        dir.path().join("work"),
+    ))
+    .unwrap();
+    let status = ServerStatus::default();
+    status.follow(vec![a.clone(), b.clone()]);
+
+    let probe = tokio::spawn(super::hold::ask_servers(
+        engine,
+        nzb,
+        vec![a.clone(), b.clone()],
+        status.clone(),
+    ));
+    let asked = std::time::Instant::now();
+    while quick.stats().auth_successes == 0 || slow.stats().body_count(&article) == 0 {
+        assert!(asked.elapsed() < PATIENCE, "the probe never reached both");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let refused = crate::server_status::problem_of(
+        &fusenet::ServerFailure::AuthFailed("481".into()),
+        &a.target(),
+        Duration::ZERO,
+    );
+    status.record("a", a.login, crate::server_status::Probe::Failed(refused));
+    slow.set_faults(Faults::default());
+    assert_eq!(
+        tokio::time::timeout(PATIENCE, probe)
+            .await
+            .unwrap()
+            .unwrap(),
+        super::Probed::Answered
+    );
+    let usable: Vec<String> = status
+        .usable()
+        .into_iter()
+        .map(|server| server.name)
+        .collect();
+    assert_eq!(usable, ["b"], "a stays refused");
+}
