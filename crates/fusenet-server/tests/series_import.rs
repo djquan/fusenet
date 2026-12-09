@@ -7,14 +7,17 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::dispatch_kit::PATIENCE;
 use crate::series_kit::{DAY, OFFICE};
 use crate::series_watch_kit::{Spec, World, files_below, pack, release};
 
 use std::fs;
+use std::time::{Duration, Instant};
 
 use fusenet_config::HistoryRetention;
 use fusenet_server::domain::{EpisodeState, SeriesId, SeriesTarget, Timestamp};
 use fusenet_server::retry::{Retried, Retrier};
+use fusenet_server::series::Watch;
 use fusenet_server::store::{Removal, SeriesGrab};
 use fusenet_testserver::{ErrorReply, FakeShow, Faults, IndexerFaults};
 use fusenet_tv::{Quality, Resolution, Source};
@@ -839,4 +842,30 @@ async fn an_episode_blocked_five_times_in_a_week_is_grabbed_again_only_when_it_i
     w.step().await;
     assert_eq!(w.downloaded().len(), 6);
     assert_eq!(w.live_grabs().await.len(), 1);
+}
+
+/// The watcher as `fusenet serve` runs it, with a tick far longer than the test: what it does
+/// after its first step, it does because a job changed.
+#[tokio::test]
+async fn the_running_watcher_imports_a_job_once_it_completes_without_waiting_for_its_tick() {
+    let (w, id) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
+    let watcher = Watch::new(w.app.clone())
+        .every(Duration::from_secs(3_600))
+        .spawn();
+    let started = Instant::now();
+    loop {
+        if matches!(w.state(id, 1, 1).await, EpisodeState::Have(_)) {
+            break;
+        }
+        assert!(
+            started.elapsed() < PATIENCE,
+            "never imported: {:?}, {:?}",
+            w.state(id, 1, 1).await,
+            w.live_grabs().await
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    watcher.abort();
+    assert_eq!(w.library_files(), [PILOT]);
+    assert_eq!(w.downloaded(), [E1]);
 }
