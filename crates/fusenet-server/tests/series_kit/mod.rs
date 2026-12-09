@@ -14,7 +14,7 @@ use fusenet_server::indexers::Clock;
 use fusenet_server::redact::Redactor;
 use fusenet_server::series::{EpisodeView, Series};
 use fusenet_server::settings::Live;
-use fusenet_server::store::{EpisodeFile, NewSeriesGrab, Settlement, Store};
+use fusenet_server::store::{EpisodeFile, NewSeriesGrab, SeriesPick, Settlement, Store};
 use fusenet_testserver::{FakeShow, TvmazeConfig, TvmazeServer};
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::{Episode, Show};
@@ -188,16 +188,20 @@ pub async fn episode(rig: &Rig, series: SeriesId, season: u16, number: u16) -> E
 pub async fn grab(rig: &Rig, series: SeriesId, episodes: &[EpisodeId], title: &str) -> NzoId {
     let nzo_id = nzo();
     rig.store
-        .record_series_grab(NewSeriesGrab {
-            nzo_id: nzo_id.clone(),
-            series,
-            indexer: 3,
-            guid: format!("guid-{title}"),
-            title: title.to_owned(),
-            quality: quality(),
-            episodes: episodes.to_vec(),
-            grabbed: rig.clock.now(),
-        })
+        .record_series_grab(
+            &nzo_id,
+            NewSeriesGrab {
+                indexer: 3,
+                guid: format!("guid-{title}"),
+                title: title.to_owned(),
+                pick: SeriesPick {
+                    series,
+                    quality: quality(),
+                    episodes: episodes.to_vec(),
+                    grabbed: rig.clock.now(),
+                },
+            },
+        )
         .await
         .unwrap();
     nzo_id

@@ -24,12 +24,12 @@ use fusenet_tv::choose::{self, Offer, Pick, Show};
 use super::watch::{Reach, Stopped};
 use super::{Hunt, SeriesError, TV_NEWZNAB_CATEGORY};
 use crate::app::AppState;
-use crate::domain::{EpisodeId, GrabOrigin, SeriesId, SeriesTarget, Timestamp};
+use crate::domain::{GrabOrigin, SeriesId, SeriesTarget, Timestamp};
 use crate::indexers::Who;
 use crate::indexers::aggregate::{Post, Scope, Search};
 use crate::release;
 use crate::settings::Snapshot;
-use crate::store::{NewSeriesGrab, SearchScope, SeriesSearch};
+use crate::store::{SearchScope, SeriesPick, SeriesSearch};
 
 /// How many times one step asks the indexers for a search.
 pub(super) const SEARCHES_PER_STEP: usize = 20;
@@ -440,8 +440,9 @@ impl<'a> Hunter<'a> {
         }
     }
 
-    /// Grabs the pick, from the first copy of its post that can be had, and records the grab.
-    /// `false` when no copy could be had: nothing is blocked, and the episodes stay wanted.
+    /// Grabs the pick, from the first copy of its post that can be had, as a job and the grab
+    /// that names it, written together. `false` when no copy could be had or the job could not be
+    /// added: nothing is blocked, and the episodes stay wanted.
     async fn grab(&mut self, hunt: &Hunt, post: &Post, pick: &Pick) -> Result<bool, Stopped> {
         let store = self.app.store();
         let mut copies = Vec::new();
@@ -455,6 +456,16 @@ impl<'a> Hunter<'a> {
             }
         }
         let category = self.snap.settings.series.category.as_str();
+        let for_show = SeriesPick {
+            series: hunt.id,
+            quality: pick.quality,
+            episodes: pick
+                .episodes
+                .iter()
+                .filter_map(|key| hunt.episodes.get(key).copied())
+                .collect(),
+            grabbed: self.app.series().clock().now(),
+        };
         let grabbed = release::grab_first(
             self.app,
             &self.snap,
@@ -462,6 +473,7 @@ impl<'a> Hunter<'a> {
             Some(category),
             GrabOrigin::Series,
             &self.who,
+            Some(for_show),
         )
         .await;
         let grabbed = match grabbed {
@@ -474,26 +486,6 @@ impl<'a> Hunter<'a> {
         self.taken.insert(grabbed.release.title.clone());
         self.taken
             .extend(post.copies().map(|copy| copy.item.title.clone()));
-        let episodes: Vec<EpisodeId> = pick
-            .episodes
-            .iter()
-            .filter_map(|key| hunt.episodes.get(key).copied())
-            .collect();
-        let recorded = store
-            .record_series_grab(NewSeriesGrab {
-                nzo_id: grabbed.job.clone(),
-                series: hunt.id,
-                indexer: grabbed.release.indexer_id,
-                guid: grabbed.release.guid.clone(),
-                title: grabbed.release.title.clone(),
-                quality: pick.quality,
-                episodes,
-                grabbed: self.app.series().clock().now(),
-            })
-            .await;
-        if recorded.reached("record a grab")?.is_none() {
-            tracing::error!(job = %grabbed.job, show = %hunt.title, "a job was added for a show and its grab could not be recorded");
-        }
         tracing::info!(show = %hunt.title, release = %grabbed.release.title, job = %grabbed.job, "a release of a show was grabbed");
         Ok(true)
     }
@@ -506,6 +498,7 @@ mod tests {
     use fusenet_tv::choose::{ResolutionFilter, SeasonFacts, Wants};
 
     use super::*;
+    use crate::domain::EpisodeId;
 
     const SHOW: SeriesId = SeriesId::new(7);
 

@@ -8,25 +8,31 @@ use rusqlite::{Connection, OptionalExtension, params};
 use super::{EpisodeFile, Store, StoreError, nzo_id, parsed, series_by_id, time, time_opt};
 use crate::domain::{EpisodeId, NzoId, SearchId, SeriesId, SeriesTarget, Timestamp};
 
-/// A download made for a show, to record.
+/// What a show grabs a release for.
 #[derive(Debug, Clone)]
-pub struct NewSeriesGrab {
-    /// The job.
-    pub nzo_id: NzoId,
+pub struct SeriesPick {
     /// The show.
     pub series: SeriesId,
+    /// What the release's name says of the picture.
+    pub quality: Quality,
+    /// The episodes it holds.
+    pub episodes: Vec<EpisodeId>,
+    /// When it was grabbed.
+    pub grabbed: Timestamp,
+}
+
+/// A download made for a show, to record with its job: the release the job is of, and what the
+/// show picked it for.
+#[derive(Debug, Clone)]
+pub struct NewSeriesGrab {
     /// The indexer the release came from.
     pub indexer: u16,
     /// The indexer's id for the release.
     pub guid: String,
     /// The release's name.
     pub title: String,
-    /// What the name says of the picture.
-    pub quality: Quality,
-    /// The episodes it holds.
-    pub episodes: Vec<EpisodeId>,
-    /// When it was grabbed.
-    pub grabbed: Timestamp,
+    /// What the show picked it for.
+    pub pick: SeriesPick,
 }
 
 /// A download made for a show. It is live until it is settled; the row stays as history.
@@ -87,32 +93,17 @@ pub struct SeriesSearch {
 }
 
 impl Store {
-    /// Records a download made for a show, with the episodes it holds, in one commit. It is live
-    /// until [`Store::settle_series_grab`]. An episode that is not stored fails the commit.
-    pub async fn record_series_grab(&self, grab: NewSeriesGrab) -> Result<(), StoreError> {
-        self.sql(move |conn| {
-            conn.prepare(
-                "INSERT INTO series_grab (nzo_id, series, indexer, guid, title, quality, grabbed) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
-            )?
-            .execute(params![
-                grab.nzo_id.as_str(),
-                grab.series.get(),
-                grab.indexer,
-                grab.guid,
-                grab.title,
-                grab.quality.to_string(),
-                grab.grabbed.secs(),
-            ])?;
-            let mut link = conn.prepare(
-                "INSERT OR IGNORE INTO series_grab_episode (nzo_id, episode) VALUES (?1, ?2)",
-            )?;
-            for episode in &grab.episodes {
-                link.execute(params![grab.nzo_id.as_str(), episode.get()])?;
-            }
-            Ok(())
-        })
-        .await
+    /// Records a download made for a show as the grab of the job `nzo_id`, with the episodes it
+    /// holds, in one commit. It is live until [`Store::settle_series_grab`]. An episode or a show
+    /// that is not stored fails the commit. The watcher records a grab in the commit that adds its
+    /// job, with [`Store::add_series_job`].
+    pub async fn record_series_grab(
+        &self,
+        nzo_id: &NzoId,
+        grab: NewSeriesGrab,
+    ) -> Result<(), StoreError> {
+        let nzo_id = nzo_id.clone();
+        self.sql(move |conn| record(conn, &nzo_id, &grab)).await
     }
 
     /// Settles a live grab, in one commit: the files of [`Settlement`] go on their episodes, a
@@ -260,6 +251,34 @@ impl Store {
         })
         .await
     }
+}
+
+/// Writes the grab of the job `nzo` and the episodes it holds.
+pub(in crate::store) fn record(
+    conn: &Connection,
+    nzo: &NzoId,
+    grab: &NewSeriesGrab,
+) -> Result<(), StoreError> {
+    let pick = &grab.pick;
+    conn.prepare(
+        "INSERT INTO series_grab (nzo_id, series, indexer, guid, title, quality, grabbed) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?
+    .execute(params![
+        nzo.as_str(),
+        pick.series.get(),
+        grab.indexer,
+        grab.guid,
+        grab.title,
+        pick.quality.to_string(),
+        pick.grabbed.secs(),
+    ])?;
+    let mut link = conn
+        .prepare("INSERT OR IGNORE INTO series_grab_episode (nzo_id, episode) VALUES (?1, ?2)")?;
+    for episode in &pick.episodes {
+        link.execute(params![nzo.as_str(), episode.get()])?;
+    }
+    Ok(())
 }
 
 /// Queues the search of a whole show unless it waits already.
