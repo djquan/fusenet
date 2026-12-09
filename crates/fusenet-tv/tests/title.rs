@@ -40,12 +40,69 @@ fn a_title_and_the_way_a_release_writes_it_have_one_key() {
         ("9-1-1", "9.1.1", "911"),
         ("S.W.A.T. (2017)", "S.W.A.T.2017", "swat"),
         ("Страшна сила", "СТРАШНА.СИЛА", "страшнасила"),
-        ("Café Society", "café.society", "cafésociety"),
+        ("Café Society", "café.society", "cafesociety"),
+        ("Shōgun", "Shogun", "shogun"),
+        ("Shōgun (2024)", "Shogun.2024", "shogun"),
         ("  The   Office  ", "The_Office", "theoffice"),
     ] {
         assert_eq!(key(title), expected, "{title}");
         assert_eq!(key(release), expected, "{release}");
     }
+}
+
+#[test]
+fn the_latin_letters_with_marks_are_the_letters_without() {
+    for (marked, plain) in [
+        ("Shōgun", "shogun"),
+        ("Pokémon", "pokemon"),
+        ("Zoë", "zoe"),
+        ("Jürgen Klopp", "jurgenklopp"),
+        ("Señor Líder", "senorlider"),
+        ("Škoda Škoda", "skodaskoda"),
+        ("Łódź", "lodz"),
+        ("Çağrı", "cagri"),
+        ("Dvořák", "dvorak"),
+        ("Ångström", "angstrom"),
+        ("Ñandú", "nandu"),
+        ("Þór", "thor"),
+        ("Straße", "strasse"),
+        ("Æon Flux", "aeonflux"),
+        ("Cœur de Pirate", "coeurdepirate"),
+        ("Ørnen", "ornen"),
+        ("Đorđe", "dorde"),
+        ("ŌSAKA", "osaka"),
+        ("ŸÝ", "yy"),
+        ("Ĳsselmeer", "ijsselmeer"),
+    ] {
+        assert_eq!(key(marked), plain, "{marked}");
+        assert_eq!(key(plain), plain, "{plain}");
+    }
+}
+
+#[test]
+fn a_mark_written_as_its_own_character_is_dropped_too() {
+    assert_eq!(key("Sho\u{304}gun"), "shogun");
+    assert_eq!(key("Cafe\u{301} Society"), "cafesociety");
+}
+
+#[test]
+fn no_letter_of_latin_1_or_latin_extended_a_is_left_with_a_mark() {
+    let mut left = Vec::new();
+    for c in ('\u{c0}'..='\u{17f}').filter(|c| !matches!(c, '\u{d7}' | '\u{f7}')) {
+        let made = key(&c.to_string());
+        if !made.chars().all(|m| m.is_ascii_lowercase()) {
+            left.push(format!("{c} U+{:04X} -> {made}", c as u32));
+        }
+    }
+    assert!(left.is_empty(), "{}", left.join("\n"));
+}
+
+#[test]
+fn letters_that_are_not_latin_keep_their_marks() {
+    assert_eq!(key("Страшна сила"), "страшнасила");
+    assert_eq!(key("Ёлка"), "ёлка");
+    assert_eq!(key("Ελλάδα"), "ελλάδα");
+    assert_eq!(key("日本語"), "日本語");
 }
 
 #[test]
