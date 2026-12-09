@@ -12,7 +12,8 @@ use crate::series_watch_kit::{Spec, World, files_below, pack, release};
 
 use std::fs;
 
-use fusenet_server::domain::{EpisodeState, SeriesId};
+use fusenet_config::HistoryRetention;
+use fusenet_server::domain::{EpisodeState, SeriesId, Timestamp};
 use fusenet_server::store::{Removal, SeriesGrab};
 use fusenet_testserver::FakeShow;
 use fusenet_tv::{Quality, Resolution, Source};
@@ -339,6 +340,59 @@ async fn a_job_the_user_deleted_blocks_its_release_and_wants_its_episode_again()
     assert!(w.grab(&first.nzo_id).await.settled.is_some());
     assert_eq!(w.live_titles().await, [next]);
     assert!(w.library_files().is_empty(), "nothing was imported");
+}
+
+#[tokio::test]
+async fn history_retention_keeps_the_jobs_of_shows_until_they_are_imported() {
+    let mut w = World::start(Spec::new(&[
+        ("The.Office.S01E01.mkv", 20_000),
+        ("The.Office.S01E02.mkv", 20_000),
+    ]))
+    .await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(w.now() - 2 * DAY))
+            .episode(1, 2, "Diversity Day", Some(w.now() - DAY)),
+    ]);
+    let e2 = "The.Office.S01E02.1080p.WEB.h264-FUSE";
+    w.indexer.set_releases(vec![
+        release(E1, Some(TVDB), 1, 1, w.nzb(0)),
+        release(e2, Some(TVDB), 1, 2, w.nzb(1)),
+    ]);
+    let id = w.add_all(OFFICE).await;
+    w.step().await;
+    let grabs = w.live_grabs().await;
+    assert_eq!(grabs.len(), 2, "{grabs:?}");
+    for grab in &grabs {
+        w.completed(&grab.nzo_id).await;
+    }
+    // Both jobs end before the watcher looks, and history is pruned to one job as it is after a
+    // job ends with `history_retention = "number:1"`.
+    let gone = w
+        .store
+        .retain_history(HistoryRetention::Number(1), Timestamp::now())
+        .await
+        .unwrap();
+    assert!(gone.is_empty(), "{gone:?}");
+    for grab in &grabs {
+        assert!(w.job(&grab.nzo_id).await.is_some(), "{}", grab.title);
+    }
+
+    w.step().await;
+
+    assert!(w.live_grabs().await.is_empty());
+    assert!(w.blocks(id).is_empty(), "{:?}", w.blocks(id));
+    assert_eq!(w.state(id, 1, 1).await, EpisodeState::Have(web_1080()));
+    assert_eq!(w.state(id, 1, 2).await, EpisodeState::Have(web_1080()));
+    assert_eq!(w.library_files().len(), 2);
+    // Once both are imported, history keeps one again.
+    let gone = w
+        .store
+        .retain_history(HistoryRetention::Number(1), Timestamp::now())
+        .await
+        .unwrap();
+    assert_eq!(gone.len(), 1, "{gone:?}");
 }
 
 /// What an import that stopped after the move and before the grab was settled leaves, and what
