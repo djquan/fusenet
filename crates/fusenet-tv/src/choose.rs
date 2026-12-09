@@ -97,9 +97,10 @@ pub struct Pick {
 /// An offer is accepted when every rule holds:
 ///
 /// 1. Its title parses, and its numbering is episodes or a season, not a date.
-/// 2. It is this show: the item's `tvdb` or `tvmaze` id equals the show's, or, when the item has
-///    neither, the title's show has one of the show's keys. An item with an id that is not the
-///    show's is refused whatever its title says, and an empty key is no show's key.
+/// 2. It is this show: an id of a kind both the item and the show have (`tvdb`, `tvmaze`) is
+///    equal, or, when they share no kind of id, the title's show has one of the show's keys. An
+///    item whose shared ids all differ is refused whatever its title says, and an empty key is
+///    no show's key.
 /// 3. Every episode it covers is wanted. A season pack also needs its season fully aired and
 ///    every monitored episode of it wanted.
 /// 4. Its resolution is the show's, or the show's is any.
@@ -185,9 +186,12 @@ impl Candidate {
 }
 
 fn is_this_show(show: &Show, offer: &Offer, release: &Release) -> bool {
-    if offer.tvdb.is_some() || offer.tvmaze.is_some() {
-        return offer.tvdb.is_some_and(|id| Some(id) == show.tvdb)
-            || offer.tvmaze.is_some_and(|id| Some(id) == show.tvmaze);
+    let compared: Vec<bool> = [(offer.tvdb, show.tvdb), (offer.tvmaze, show.tvmaze)]
+        .into_iter()
+        .filter_map(|(item, show)| Some(item? == show?))
+        .collect();
+    if !compared.is_empty() {
+        return compared.contains(&true);
     }
     let title = key(&release.show);
     !title.is_empty() && show.keys.contains(&title)
