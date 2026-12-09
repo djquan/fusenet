@@ -6,17 +6,17 @@
 //!        │                      │
 //!        │                      └─► Redactor: every secret value
 //!        ├─ an enabled server ──► Engine::new ──► EngineSlot (once, for the process's life)
-//!        ├─ a changed server list ──► Engine::set_servers (checked) ──► ServerStatus::follow, whose
-//!        │                            servers but those that refused the login each job is given
+//!        ├─ a changed server list ──► Engine::set_servers, which checks it ──► ServerStatus::follow
+//!        │                            (each job is given its servers but those that refused the login)
 //!        └─ a changed rate_limit ──► Engine::set_rate_limit
 //! ```
 //!
 //! The security keys of `[web]` apply at once, because a request reads the snapshot, and so do the
 //! servers and `rate_limit` of an engine that exists (`Engine::set_servers` checks the servers,
-//! `set_rate_limit`: the next job takes the servers, the running one keeps the list it was given). `listen`,
-//! `url_base` and `data_dir` are fixed when the process starts, and so is `work_dir` once an
-//! engine exists (HP15), and so are servers the engine refuses: a change to them is saved, and
-//! [`Live::restart_pending`] says the process has not caught up.
+//! and `set_rate_limit`: the next job takes the servers, the running one keeps the list it was
+//! given). `listen`, `url_base` and `data_dir` are fixed when the process starts, and so is
+//! `work_dir` once an engine exists (HP15), and so are servers the engine refuses: a change to
+//! them is saved, and [`Live::restart_pending`] says the process has not caught up.
 
 use std::collections::{BTreeMap, HashMap};
 use std::net::{IpAddr, Ipv4Addr, SocketAddr};

@@ -111,8 +111,8 @@ async fn has_room(
 /// does on a connection of its own: it sees a server that lets a client in and then cannot
 /// deliver, which logging in does not. What each server's login came to goes to `status` under
 /// the login it was asked with, as every probe's does: a refused one keeps the server out of the
-/// next jobs and probes, and one that logged in ends a refusal. With no server to ask, since every one refused the login,
-/// nothing is connected to.
+/// next jobs and probes, and one that logged in ends a refusal. With no server to ask, since
+/// every one refused the login, nothing is connected to.
 pub(super) async fn ask_servers(
     engine: Engine,
     nzb: std::path::PathBuf,

@@ -19,9 +19,8 @@
 //! the login it was made with. It is the one place a refused login is kept: some providers lock an
 //! account after repeated bad logins, so a server whose login was refused, as it is now, is left
 //! out of the servers a job is submitted to, of the probes of a held queue and of the two-minute
-//! recheck, until a
-//! save changes its login or a Test of it passes. An outcome made with a login the server no
-//! longer has says nothing of it and is not kept.
+//! recheck, until a save changes its login or a Test of it passes. An outcome made with a login
+//! the server no longer has says nothing of it and is not kept.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
