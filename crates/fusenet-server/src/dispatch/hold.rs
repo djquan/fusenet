@@ -111,8 +111,9 @@ async fn has_room(
 /// does on a connection of its own: it sees a server that lets a client in and then cannot
 /// deliver, which logging in does not. What each server's login came to goes to `status` under
 /// the login it was asked with, as every probe's does: a refused one keeps the server out of the
-/// next jobs and probes, and one that logged in ends a refusal. With no server to ask, since
-/// every one refused the login, nothing is connected to.
+/// next jobs and probes, and one that logged in ends a refusal noted before the probe began, not
+/// one noted while it waited. With no server to ask, since every one refused the login, nothing is
+/// connected to.
 pub(super) async fn ask_servers(
     engine: Engine,
     nzb: std::path::PathBuf,
@@ -134,6 +135,7 @@ pub(super) async fn ask_servers(
         return Probed::Unknown;
     };
     let configs = servers.iter().map(|server| server.config.clone()).collect();
+    let begun = status.mark();
     let checks = match engine.check_article(configs, &article).await {
         Ok(checks) => checks,
         Err(error) => {
@@ -149,12 +151,13 @@ pub(super) async fn ask_servers(
             continue;
         };
         match &check.outcome {
-            Ok(_) => status.record(
+            Ok(_) => status.record_since(
                 &server.name,
                 server.login,
                 server_status::Probe::Ok {
                     ms: u64::try_from(check.elapsed.as_millis()).unwrap_or(u64::MAX),
                 },
+                begun,
             ),
             Err(failure) if locks_out(failure) => status.record(
                 &server.name,

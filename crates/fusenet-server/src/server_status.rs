@@ -294,6 +294,8 @@ struct Entry {
     checked: Checked,
     /// A digest of the login the outcome was made with.
     made_from: [u8; 32],
+    /// [`Known::noted`] when it was noted.
+    noted: u64,
 }
 
 /// The servers as the settings give them now, and the last outcome of each.
@@ -302,9 +304,28 @@ struct Known {
     /// The enabled servers, in the order of the settings.
     servers: Vec<NewsServer>,
     entries: BTreeMap<String, Entry>,
+    /// How many outcomes were noted: what orders them, where `Checked::at` is to the second.
+    noted: u64,
 }
 
+/// How many outcomes the status had noted when a probe began ([`ServerStatus::mark`]).
+#[derive(Debug, Clone, Copy)]
+pub struct Mark(u64);
+
 impl Known {
+    /// The entry of an outcome noted now.
+    fn entry(&mut self, probe: Probe, made_from: [u8; 32]) -> Entry {
+        self.noted += 1;
+        Entry {
+            checked: Checked {
+                at: Timestamp::now(),
+                probe,
+            },
+            made_from,
+            noted: self.noted,
+        }
+    }
+
     /// Whether an outcome made with `made_from` is about the server `name` as it is now.
     fn current(&self, name: &str, made_from: [u8; 32]) -> bool {
         self.servers
@@ -396,21 +417,34 @@ impl ServerStatus {
     /// `made_from` digests. An outcome of a login the server no longer has, or of a server the
     /// settings no longer have, is not noted.
     pub fn record(&self, name: &str, made_from: [u8; 32], probe: Probe) {
+        self.note(name, made_from, probe, None);
+    }
+
+    /// Where the outcomes stand, for [`record_since`](Self::record_since): taken before a probe
+    /// that may wait long for its answers.
+    pub fn mark(&self) -> Mark {
+        Mark(self.known().noted)
+    }
+
+    /// Notes what a probe begun at `begun` found, as [`record`](Self::record) does, unless an
+    /// outcome of the server was noted since: a refusal noted while the probe waited is newer than
+    /// a login the probe made before it.
+    pub fn record_since(&self, name: &str, made_from: [u8; 32], probe: Probe, begun: Mark) {
+        self.note(name, made_from, probe, Some(begun));
+    }
+
+    fn note(&self, name: &str, made_from: [u8; 32], probe: Probe, begun: Option<Mark>) {
         let mut known = self.known();
-        if !known.current(name, made_from) {
+        let newer = known
+            .entries
+            .get(name)
+            .is_some_and(|entry| begun.is_some_and(|Mark(at)| entry.noted > at));
+        if newer || !known.current(name, made_from) {
             return;
         }
         let before = known.refusals();
-        known.entries.insert(
-            name.to_owned(),
-            Entry {
-                checked: Checked {
-                    at: Timestamp::now(),
-                    probe,
-                },
-                made_from,
-            },
-        );
+        let entry = known.entry(probe, made_from);
+        known.entries.insert(name.to_owned(), entry);
         self.tell_returned(&known, &before);
     }
 
@@ -425,16 +459,11 @@ impl ServerStatus {
             return;
         }
         let before = known.refusals();
-        if let Some(entry) = known.entries.get_mut(name)
-            && matches!(&entry.checked.probe, Probe::Failed(problem) if !problem.lockout)
-        {
-            *entry = Entry {
-                checked: Checked {
-                    at: Timestamp::now(),
-                    probe: Probe::Ok { ms: 0 },
-                },
-                made_from,
-            };
+        if known.entries.get(name).is_some_and(
+            |entry| matches!(&entry.checked.probe, Probe::Failed(problem) if !problem.lockout),
+        ) {
+            let entry = known.entry(Probe::Ok { ms: 0 }, made_from);
+            known.entries.insert(name.to_owned(), entry);
         }
         self.tell_returned(&known, &before);
     }
@@ -748,6 +777,28 @@ mod tests {
         status.note_working("a", a.login);
         assert!(status.usable().is_empty(), "{:?}", status.get("a"));
         assert_eq!(status.failing().len(), 1);
+    }
+
+    #[test]
+    fn a_probe_that_logged_in_ends_a_refusal_noted_before_it_began_and_not_one_noted_since() {
+        let status = ServerStatus::default();
+        let a = server("a", "a.example", "p");
+        status.follow(vec![a.clone()]);
+        let begun = status.mark();
+        status.record("a", a.login, refused_login(&a));
+        status.record_since("a", a.login, Probe::Ok { ms: 5 }, begun);
+        assert!(status.usable().is_empty(), "{:?}", status.get("a"));
+
+        let begun = status.mark();
+        status.record_since("a", a.login, Probe::Ok { ms: 5 }, begun);
+        assert_eq!(names(&status.usable()), ["a"]);
+        assert_eq!(status.get("a").unwrap().probe, Probe::Ok { ms: 5 });
+
+        // A probe that found nothing known of the server notes what it found.
+        let b = server("b", "b.example", "p");
+        status.follow(vec![a.clone(), b.clone()]);
+        status.record_since("b", b.login, refused_login(&b), begun);
+        assert_eq!(names(&status.usable()), ["a"]);
     }
 
     #[test]
