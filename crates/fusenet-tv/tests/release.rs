@@ -254,6 +254,90 @@ fn packs() -> Vec<Case> {
     ]
 }
 
+/// A season number followed by what says the release holds a part of the season, or one episode.
+fn partial_packs() -> Vec<Case> {
+    vec![
+        ("Show.Name.S04.Vol.1.1080p.WEB-DL", None),
+        ("Show.Name.S04.Vol1.1080p.WEB-DL", None),
+        ("Show.Name.S04.VOL.2.720p.HDTV", None),
+        ("Show.Name.S04.Volume.1.720p.HDTV", None),
+        ("Show.Name.S04.Volume.02.720p.HDTV", None),
+        ("Show Name S04 Vol. 1 720p", None),
+        (
+            "Stranger.Things.S04.Part.1.1080p.NF.WEB-DL.DDP5.1.Atmos.x264-GRP",
+            None,
+        ),
+        ("Stranger.Things.S04.Part1.1080p.NF.WEB-DL", None),
+        ("Show.Name.S01.Pt.2.1080p.WEB-DL", None),
+        ("Show.Name.S01.Pt2.720p.HDTV", None),
+        ("Show.Name.S01.Disc.1.1080p.BluRay.x264", None),
+        ("Show.Name.S01.Disc1.1080p.BluRay", None),
+        ("Show.Name.S01.Disk.2.720p.BluRay", None),
+        ("Show.Name.S01.Extras.1080p.BluRay", None),
+        ("Show.Name.S01.Bonus.1080p.BluRay", None),
+        ("Show.Name.S01.Special.720p.HDTV", None),
+        ("Show.Name.S01.Specials.720p.HDTV", None),
+        ("Show.Name.S01.Featurettes.1080p.BluRay", None),
+        ("Show Name Season 2 Part 1 720p", None),
+        ("Show Name Season 2 Vol 2 720p", None),
+        ("Show Name Season 3 Extras", None),
+        ("Show Name Season 1 Specials 1080p", None),
+        ("Show.Name.Season.1.Disc.2.BluRay", None),
+        (
+            "Show.Name.S01.EP01.720p",
+            eps("Show.Name", 1, &[1], q(R::R720, S::Unknown), 1),
+        ),
+        (
+            "Show.Name.S01.Ep.05.1080p.WEB-DL",
+            eps("Show.Name", 1, &[5], q(R::R1080, S::WebDl), 1),
+        ),
+        (
+            "Show Name S01 EP 12 720p HDTV",
+            eps("Show Name", 1, &[12], q(R::R720, S::Tv), 1),
+        ),
+        (
+            "Show.Name.S01.Episode.03.720p.HDTV",
+            eps("Show.Name", 1, &[3], q(R::R720, S::Tv), 1),
+        ),
+        (
+            "Show.Name.S01.EP1.mkv",
+            eps("Show.Name", 1, &[1], NOTHING, 1),
+        ),
+        (
+            "Show Name - S01 - E02 - Title [720p]",
+            eps("Show Name", 1, &[2], q(R::R720, S::Unknown), 1),
+        ),
+        (
+            "Show Name Season 1 E05 720p",
+            eps("Show Name", 1, &[5], q(R::R720, S::Unknown), 1),
+        ),
+        ("Show.Name.S01.EP01-EP03.720p", None),
+        ("Show.Name.S01.EP01.EP02.720p", None),
+        ("Show.Name.S01.EP01-03.720p", None),
+        ("Show.Name.S01.EP01E02.720p", None),
+        ("Show.Name.S01.EP01abc.720p", None),
+        ("Show.Name.S01.EP12345.720p", None),
+        ("Show Name Season 2 Episode 5-6 1080p", None),
+        ("Show Name Season 2 Episode 5 Episode 6 1080p", None),
+        (
+            "Show.Name.S01.Discovery.1080p.WEB-DL",
+            pack("Show.Name", 1, q(R::R1080, S::WebDl), 1),
+        ),
+        (
+            "Show.Name.S01.Extended.1080p.BluRay",
+            pack("Show.Name", 1, q(R::R1080, S::Bluray), 1),
+        ),
+        (
+            "Show.Name.S01.Complete.Collection.720p.HDTV",
+            pack("Show.Name", 1, q(R::R720, S::Tv), 1),
+        ),
+        (
+            "Show.Name.S01.Eternal.720p.HDTV",
+            pack("Show.Name", 1, q(R::R720, S::Tv), 1),
+        ),
+    ]
+}
+
 fn dailies() -> Vec<Case> {
     vec![
         (
@@ -543,6 +627,11 @@ fn season_packs_and_the_packs_of_many_seasons() {
 }
 
 #[test]
+fn a_part_of_a_season_is_no_season_pack_and_an_episode_label_is_an_episode() {
+    check(partial_packs());
+}
+
+#[test]
 fn daily_shows_are_read_by_their_date() {
     check(dailies());
 }
@@ -578,6 +667,7 @@ fn the_table_holds_at_least_sixty_titles() {
         scene_episodes(),
         revisions(),
         packs(),
+        partial_packs(),
         dailies(),
         qualities(),
         p2p(),
@@ -596,6 +686,7 @@ fn every_case() -> Vec<Case> {
         scene_episodes(),
         revisions(),
         packs(),
+        partial_packs(),
         dailies(),
         qualities(),
         p2p(),

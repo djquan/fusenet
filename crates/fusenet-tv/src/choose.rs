@@ -7,7 +7,7 @@ use std::str::FromStr;
 
 use crate::quality::TextError;
 use crate::release::{Numbering, Release, parse};
-use crate::title::key;
+use crate::title::Name;
 use crate::{Quality, Resolution, Source};
 
 /// What resolution a show is wanted in.
@@ -61,6 +61,12 @@ pub struct Show {
     pub tvdb: Option<u32>,
     /// TVmaze id.
     pub tvmaze: Option<u32>,
+    /// The year of the show's first episode, from TVmaze's premiere date. A release whose show
+    /// part ends in a year is this show only when the year is this one, so a show with no year
+    /// is no release that names one.
+    pub year: Option<u16>,
+    /// The country of the show's network, as ISO 3166 gives it (`US`, `GB`), from TVmaze.
+    pub country: Option<String>,
     /// The resolution wanted.
     pub resolution: ResolutionFilter,
 }
@@ -148,17 +154,25 @@ pub struct Pick {
 /// 2. It is this show: an id of a kind both the item and the show have (`tvdb`, `tvmaze`) is
 ///    equal, or, when they share no kind of id, the title's show has one of the show's keys. An
 ///    item whose shared ids all differ is refused whatever its title says, and an empty key is
-///    no show's key.
+///    no show's key. When the title's show ends in a year, that year must also be the show's
+///    [`year`](Show::year): `Battlestar.Galactica.1978` is not the show of 2003, and no year is
+///    a year of a show that has none. A title that names no year is this show by its key alone.
+///    A title's show may also end in a country word (`us`, `uk`, `au`, `nz`, `ca`) that the
+///    show's key lacks, when the word names the show's own country: `The.Office.US` is the
+///    show `The Office` of the `US`, not the one of `GB`, and no show whose country is not
+///    known. It is tried after the whole key, so a show whose title ends in such a word keeps
+///    it.
 /// 3. Every episode it covers is wanted. A season pack also needs its season fully aired and
 ///    every monitored episode of it wanted.
 /// 4. Its resolution is the show's, or the show's is any.
 /// 5. Its title is not blocked.
 ///
-/// The accepted offers are ranked, best first, by: revision, resolution (1080p, 720p, 2160p,
-/// 576p, 480p, none stated), source (remux, Blu-ray, WEB-DL, WEBRip, TV, none stated), the
-/// number of wanted episodes covered, the indexer's priority (lower first), and the oldest post
-/// (an unknown time last). What those leave equal keeps the order of `offers`. Walking that
-/// order, an offer is picked only when none of its episodes is in an earlier pick.
+/// The accepted offers are ranked, best first, by: resolution (1080p, 720p, 2160p, 576p, 480p,
+/// none stated), source (remux, Blu-ray, WEB-DL, WEBRip, TV, none stated), revision, the number
+/// of wanted episodes covered, the indexer's priority (lower first), and the oldest post (an
+/// unknown time last). The picture comes before the revision, as in Sonarr: a `PROPER` 480p is
+/// not a 1080p WEB-DL. What those leave equal keeps the order of `offers`. Walking that order,
+/// an offer is picked only when none of its episodes is in an earlier pick.
 pub fn choose(show: &Show, wants: &Wants, offers: &[Offer]) -> Vec<Pick> {
     let mut candidates: Vec<Candidate> = offers
         .iter()
@@ -222,9 +236,9 @@ impl Candidate {
     /// Smaller is better.
     fn rank(&self) -> impl Ord + use<> {
         (
-            Reverse(self.revision),
             resolution_rank(self.quality.resolution),
             source_rank(self.quality.source),
+            Reverse(self.revision),
             Reverse(self.episodes.len()),
             self.priority,
             self.posted.unwrap_or(i64::MAX),
@@ -241,8 +255,15 @@ fn is_this_show(show: &Show, offer: &Offer, release: &Release) -> bool {
     if !compared.is_empty() {
         return compared.contains(&true);
     }
-    let title = key(&release.show);
-    !title.is_empty() && show.keys.contains(&title)
+    let name = Name::new(&release.show);
+    if name.key.is_empty() || name.year.is_some_and(|year| show.year != Some(year)) {
+        return false;
+    }
+    show.keys.contains(&name.key)
+        || name
+            .without_country
+            .as_ref()
+            .is_some_and(|key| show.keys.contains(key) && name.country == show.country.as_deref())
 }
 
 fn wanted_episodes(wants: &Wants, numbering: &Numbering) -> Option<Vec<(u16, u16)>> {

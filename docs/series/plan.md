@@ -208,7 +208,7 @@ pub struct Release {
 }
 
 pub enum Numbering {
-    Episodes { season: u16, episodes: Vec<u16> },   // S01E02, S01E02E03, S01E02-E04, 1x02, S01.E02
+    Episodes { season: u16, episodes: Vec<u16> },   // S01E02, S01E02E03, S01E02-E04, 1x02, S01.E02, S01.EP02
     Season { season: u16 },                         // S01, Season 1, S01.COMPLETE
     Daily { year: u16, month: u8, day: u8 },        // 2024.01.15, parsed, not matched yet
 }
@@ -218,7 +218,9 @@ pub enum Resolution { Unknown, R480, R576, R720, R1080, R2160 }
 pub enum Source { Unknown, Tv, WebRip, WebDl, Bluray, Remux }
 ```
 
-`title::key(name) -> String` makes the key two titles are compared by: lowercase, `&` read as `and`, every run of non-alphanumerics dropped, a trailing year dropped. `"Marvel's Agents of S.H.I.E.L.D. (2013)"` and `"Marvels.Agents.of.S.H.I.E.L.D"` both give `marvelsagentsofshield`.
+`title::key(name) -> String` makes the key two titles are compared by: lowercase, `&` read as `and`, a Latin letter with a mark read as the letter without it (Latin-1 Supplement and Latin Extended-A, so `ß` is `ss`), every run of non-alphanumerics dropped, a trailing year dropped. `"Marvel's Agents of S.H.I.E.L.D. (2013)"` and `"Marvels.Agents.of.S.H.I.E.L.D"` both give `marvelsagentsofshield`, and `Shōgun` and `Shogun.2024` both give `shogun`. `title::Name::new(name)` reads a name as its `key`, the `year` the key leaves out (`Battlestar.Galactica.1978` has year 1978), which is how a release is told from another show of the same title, and its key `without_country`, when the name ends in `us`, `uk`, `au`, `nz` or `ca` after another word.
+
+A season number alone is the whole season only. When the word after it is `Vol`, `Volume`, `Part`, `Pt`, `Disc`, `Disk`, `Extras`, `Bonus`, `Special`, `Specials` or `Featurettes` (with or without a number), the release is a part of a season and gives `None`, so `Stranger.Things.S04.Part.1` is never taken for the whole of season 4. When it is `Episode`, `Ep` or `E` and a number (`Show.Name.S01.EP01`), the release is that episode, and a list or a range of them (`S01.EP01-EP03`) gives `None`.
 
 Hostile input: a title is at most 1,024 bytes (longer gives `None`), and an episode list holds at most 50 numbers. A fuzz target, `release_title`, runs `parse` on anything.
 
@@ -226,19 +228,19 @@ Hostile input: a title is at most 1,024 bytes (longer gives `None`), and an epis
 
 `choose::choose(show: &Show, wants: &Wants, offers: &[Offer]) -> Vec<Pick>` is pure.
 
-- `Show` is the show's title keys (its title, and its title without a year), its `tvdb` and `tvmaze` ids, and its resolution.
+- `Show` is the show's title keys (its title, and its title without a year), its `tvdb` and `tvmaze` ids, the `year` of its first episode, and its resolution.
 - `Wants` is the episodes the show wants now, keyed by `(season, number)`, with each season's count of monitored episodes and whether the season has fully aired.
 - `Offer` is one release from a search or a feed: indexer, guid, title, size, the `ids` and `attrs` of the item, and whether its title is blocked.
 
 An offer is accepted when every rule holds:
 
 1. Its title parses, and its numbering is `Episodes` or `Season`.
-2. It is this show: the item's `tvdbid` or `tvmazeid` equals the show's, or, when the item has neither, the parsed show's key is one of the show's keys.
+2. It is this show: the item's `tvdbid` or `tvmazeid` equals the show's (an id of 0, which an indexer writes for no match, is no id, as it is to Sonarr; the Newznab reader leaves it out of the item's ids), or, when the item has neither, the parsed show's key is one of the show's keys. A parsed show that ends in a year (1900 to 2099, after another word) also needs that year to be the show's `year`, so `Battlestar.Galactica.1978.S01E05` is not the show of 2003; a release with no year matches by key alone, and a show with no year is no release that names one, since the year cannot be confirmed. A parsed show may also end in a country word (`us`, `uk`, `au`, `nz`, `ca`) that the show's key lacks, so `The.Office.US` is the show `The Office`; the whole key is tried first (`This.Is.Us` stays itself), and a show whose own title has another country refuses it. The show does not say which country it is of, so the item's ids and the year are what tell `The.Office.UK` from `The.Office.US`.
 3. Every episode it covers is wanted. A season pack also needs its season fully aired and every monitored episode of it wanted.
 4. Its resolution is the show's, or the show's is `any`.
 5. Its title is not blocked.
 
-The accepted offers are ranked, best first, by: revision, then resolution for `any` (1080p, 720p, 2160p, 576p, 480p, unknown), then source (remux, Blu-ray, WEB-DL, WEBRip, TV, unknown), then the number of wanted episodes covered, then the indexer's priority, then the oldest post. The picks never overlap: walking the ranked list, an offer is picked only when none of its episodes is in an earlier pick.
+The accepted offers are ranked, best first, by: resolution for `any` (1080p, 720p, 2160p, 576p, 480p, unknown), then source (remux, Blu-ray, WEB-DL, WEBRip, TV, unknown), then revision, then the number of wanted episodes covered, then the indexer's priority, then the oldest post. The picture comes before the revision, as in Sonarr: a `PROPER` 480p is not a 1080p WEB-DL, and a `PROPER` replaces a release of its own picture and source only. The picks never overlap: walking the ranked list, an offer is picked only when none of its episodes is in an earlier pick.
 
 ## The watcher
 
