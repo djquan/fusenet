@@ -6,6 +6,7 @@
 //!   GET  /series/add?q=                  Series::lookup ──► a table of hits, each with its Add
 //!   GET  /series/{id}                    Series::detail ──► seasons, episodes, the state of each
 //!   GET  /series/{id}/grabbed?queue=&history=   the page's poller: the grabbed rows that changed
+//!   GET  /series/{id}[/season/{n}|/episode/{eid}]/search?id=   a busy Search: has its search run
 //!   POST /series/library                 Series::set_library
 //!   POST /series/add/{tvmaze}            Series::add ──► /series/{id}
 //!   POST /series/{id}/remove | search | monitor | unmonitor
@@ -29,12 +30,12 @@ use axum::http::{HeaderValue, Response, StatusCode};
 
 use super::notice::{Kind, with_notice};
 use super::{Chrome, Visit};
-use crate::domain::{AddHow, EpisodeId, NzoId, SeriesId, SeriesTarget};
+use crate::domain::{AddHow, EpisodeId, NzoId, SearchId, SeriesId, SeriesTarget};
 use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
 use crate::series::{SeriesError, TvmazeError};
-use crate::store::EpisodeGrab;
+use crate::store::{EpisodeGrab, SearchRow};
 use model::{Hit, Line, Listed, Show, count_text};
 
 /// A page or a fragment of the section, by its path below `/series/`.
@@ -48,6 +49,9 @@ pub enum Place {
     Show(SeriesId),
     /// `/series/{id}/grabbed`: what the poller of a show's page asks, not a page.
     Grabbed(SeriesId),
+    /// `/series/{id}[/season/{n}|/episode/{eid}]/search?id=`: what a busy Search button asks,
+    /// not a page.
+    Search(SeriesTarget),
 }
 
 impl Place {
@@ -64,6 +68,15 @@ pub fn place(rest: &str) -> Option<Place> {
         ["add"] => Some(Place::Add),
         [id] => show_id(id).map(Place::Show),
         [id, "grabbed"] => show_id(id).map(Place::Grabbed),
+        [id, "search"] => show_id(id).map(|id| Place::Search(SeriesTarget::Show(id))),
+        [id, "season", season, "search"] => Some(Place::Search(SeriesTarget::Season(
+            show_id(id)?,
+            u16::try_from(number(season)?).ok()?,
+        ))),
+        [id, "episode", episode, "search"] => Some(Place::Search(SeriesTarget::Episode(
+            show_id(id)?,
+            episode_id(episode)?,
+        ))),
         _ => None,
     }
 }
@@ -211,7 +224,13 @@ async fn load(visit: &Visit, id: SeriesId) -> Result<Option<Show>, SeriesError> 
             finished.insert(job);
         }
     }
-    Ok(Some(Show::of(detail, series.clock().now(), &finished)))
+    let searching = visit.app.store().waiting_series_searches(id).await?;
+    Ok(Some(Show::of(
+        detail,
+        series.clock().now(),
+        &finished,
+        &searching,
+    )))
 }
 
 fn read_failed(error: &SeriesError) -> Response<Body> {
@@ -504,31 +523,79 @@ async fn open(visit: &Visit, show: SeriesId) -> Result<Show, Response<Body>> {
     }
 }
 
-/// What a notice calls the part of `show` a target names, if the show has it.
-fn name(show: &Show, target: SeriesTarget) -> Option<String> {
-    match target {
-        SeriesTarget::Show(_) => Some(show.title.clone()),
-        SeriesTarget::Season(_, number) => show.season(number).map(|season| season.name.clone()),
-        SeriesTarget::Episode(_, id) => show.episode(id).map(|(_, episode)| episode.name.clone()),
-    }
-}
-
+/// Asks for the search of a target the show has a Search for, and answers with its button,
+/// busy while the search waits.
 async fn search(visit: &Visit, target: SeriesTarget) -> Response<Body> {
     let show = match open(visit, target.series()).await {
         Ok(show) => show,
         Err(refusal) => return refusal,
     };
-    let Some(name) = name(&show, target) else {
+    let Some(button) = show.search_of(target) else {
         return refused(&SeriesError::NotFound);
     };
-    match visit.app.series().ask_search(target).await {
-        Ok(()) if visit.htmx => with_notice(
-            reply::empty(StatusCode::OK),
+    if let Err(error) = visit.app.series().ask_search(target).await {
+        return refused(&error);
+    }
+    if !visit.htmx {
+        return reply::redirect(&visit.at(&format!("/series/{}", target.series())));
+    }
+    let searching = match visit
+        .app
+        .store()
+        .waiting_series_searches(target.series())
+        .await
+    {
+        Ok(searching) => searching,
+        Err(error) => return read_failed(&error.into()),
+    };
+    let button = model::SearchButton {
+        waiting: searching.get(&target).copied(),
+        ..button.clone()
+    };
+    fragment(&view::SearchFragment {
+        base: &visit.base,
+        button: &button,
+    })
+}
+
+/// What a busy Search button asks every two seconds: whether the search `?id=` of its target
+/// has run. While it waits the answer is 204. Once it finished, the answer is the button again
+/// and a notice of what it came to; once it is gone, the button again and nothing to say. A
+/// target the show has no Search for any more is answered with nothing, which takes the button
+/// away.
+pub async fn search_state(visit: &Visit, target: SeriesTarget) -> Response<Body> {
+    let asked = visit.params.get("id").and_then(row).map(SearchId::new);
+    let found = match asked {
+        Some(id) => visit.app.store().series_search_row(id).await,
+        None => Ok(None),
+    };
+    let found = match found {
+        Ok(found) => found.filter(|row| row.target == target),
+        Err(error) => return read_failed(&error.into()),
+    };
+    let result = match found {
+        Some(SearchRow { result: None, .. }) => return reply::empty(StatusCode::NO_CONTENT),
+        Some(SearchRow { result, .. }) => result,
+        None => None,
+    };
+    let show = match load(visit, target.series()).await {
+        Ok(show) => show,
+        Err(error) => return read_failed(&error),
+    };
+    let Some(button) = show.as_ref().and_then(|show| show.search_of(target)) else {
+        return reply::html(StatusCode::OK, String::new());
+    };
+    let answer = fragment(&view::SearchFragment {
+        base: &visit.base,
+        button,
+    });
+    match result {
+        Some(result) => with_notice(
+            answer,
             Kind::Ok,
-            &format!("Searching for {name}."),
+            &model::result_text(&button.label, &result),
         ),
-        Ok(()) => reply::redirect(&visit.at(&format!("/series/{}", target.series()))),
-        Err(error) => refused(&error),
+        None => answer,
     }
 }
 
@@ -593,10 +660,12 @@ mod tests {
             "7/episode/x",
             "7/episode/12",
             "7/episodes/1",
+            "7/season/x/search",
+            "7/episode/0/search",
+            "7/remove",
             "0/grabbed",
             "7/grabbed/1",
             "7/season/1",
-            "7/episode/1/search",
             "99999999999999999999",
         ] {
             assert_eq!(place(rest), None, "{rest:?}");

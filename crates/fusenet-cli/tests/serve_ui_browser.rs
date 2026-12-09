@@ -3301,7 +3301,7 @@ async fn the_library_is_set_a_show_is_added_and_its_episodes_are_listed_and_foll
         .await;
     browser
         .wait_for(
-            "document.getElementById('notice-text')?.textContent === 'Searching for S02E01 The Dundies.'",
+            &format!("document.querySelector('#episode-{dundies} .col-search button')?.textContent === 'Searching…'"),
             15,
         )
         .await;
@@ -3433,8 +3433,9 @@ async fn the_newest_season_is_first_and_a_season_with_nothing_to_do_opens_on_a_c
     browser.assert_clean("the seasons of a show").await;
 }
 
-/// How many elements of the page ask the server for something on a timer.
-const POLLERS: &str = "document.querySelectorAll('[hx-trigger*=\"every\"]').length";
+/// How many elements of the page ask the server on a timer about its rows: a row that asks for
+/// itself, or the page's poller. (A busy Search asks about its search.)
+const POLLERS: &str = "document.querySelectorAll('tr[hx-trigger], [hx-trigger*=\"every\"][hx-get*=\"/grabbed\"]').length";
 
 #[tokio::test]
 async fn one_poller_follows_every_grabbed_row_of_a_show_in_the_browser() {

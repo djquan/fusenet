@@ -84,7 +84,7 @@ pub struct AddHow {
 
 /// What a button of the Series pages is about: a show, or a season or an episode of it. An
 /// episode that is not the show's names nothing.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum SeriesTarget {
     /// A show, every episode of it.
     Show(SeriesId),

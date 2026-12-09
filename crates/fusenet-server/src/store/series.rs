@@ -21,7 +21,7 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::{Store, StoreError};
 use crate::domain::{
-    EpisodeId, GrabOutcome, Monitor, NzoId, SeriesId, SeriesTarget, Timestamp, has_aired,
+    EpisodeId, GrabOutcome, Monitor, NzoId, SearchId, SeriesId, SeriesTarget, Timestamp, has_aired,
 };
 
 use grabs::queue_whole_show_search;
@@ -156,6 +156,24 @@ pub struct EpisodeGrab {
     pub has_file: bool,
     /// The job of the newest live grab that holds it.
     pub live: Option<NzoId>,
+}
+
+/// A search of the queue, as the button that asked for it reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchRow {
+    /// What it looks for.
+    pub target: SeriesTarget,
+    /// What came of it, once the watcher has run it.
+    pub result: Option<SearchResult>,
+}
+
+/// What a search came to.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchResult {
+    /// The releases it grabbed.
+    pub grabbed: u32,
+    /// Why it grabbed none, as the watcher wrote it: `nothing found`, `nothing wanted`.
+    pub note: Option<String>,
 }
 
 /// A show with the counts the list of shows gives.
@@ -409,6 +427,63 @@ impl Store {
             .await
     }
 
+    /// The searches of the show `series` that wait to run, by what each looks for: what the
+    /// page shows as a busy button.
+    pub async fn waiting_series_searches(
+        &self,
+        series: SeriesId,
+    ) -> Result<HashMap<SeriesTarget, SearchId>, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| {
+                let mut statement = conn.prepare(
+                    "SELECT id, season, episode FROM series_search \
+                     WHERE series = ?1 AND finished IS NULL",
+                )?;
+                let rows = statement.query_map([series.get()], |row| {
+                    Ok((
+                        search_target(series, row.get(1)?, row.get(2)?),
+                        SearchId::new(row.get(0)?),
+                    ))
+                })?;
+                Ok(rows.collect::<Result<_, _>>()?)
+            })
+            .await
+    }
+
+    /// The search `id` of the queue, waiting or finished. `None` once it is gone: pruned, or
+    /// its show removed.
+    pub async fn series_search_row(&self, id: SearchId) -> Result<Option<SearchRow>, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| {
+                Ok(conn
+                    .prepare(
+                        "SELECT series, season, episode, finished, grabbed, note \
+                         FROM series_search WHERE id = ?1",
+                    )?
+                    .query_row([id.get()], |row| {
+                        let finished: Option<i64> = row.get(3)?;
+                        Ok(SearchRow {
+                            target: search_target(
+                                SeriesId::new(row.get(0)?),
+                                row.get(1)?,
+                                row.get(2)?,
+                            ),
+                            result: match finished {
+                                Some(_) => Some(SearchResult {
+                                    grabbed: row.get::<_, Option<u32>>(4)?.unwrap_or_default(),
+                                    note: row.get(5)?,
+                                }),
+                                None => None,
+                            },
+                        })
+                    })
+                    .optional()?)
+            })
+            .await
+    }
+
     /// The shows last read from TVmaze at `by` or before, or never: the least recently read
     /// first.
     pub async fn series_read_by(&self, by: Timestamp) -> Result<Vec<SeriesId>, StoreError> {
@@ -425,6 +500,16 @@ impl Store {
                 Ok(ids)
             })
             .await
+    }
+}
+
+/// What a row of `series_search` looks for: the whole show when both are NULL, a season, or an
+/// episode.
+fn search_target(series: SeriesId, season: Option<u16>, episode: Option<i64>) -> SeriesTarget {
+    match (season, episode) {
+        (_, Some(episode)) => SeriesTarget::Episode(series, EpisodeId::new(episode)),
+        (Some(season), None) => SeriesTarget::Season(series, season),
+        (None, None) => SeriesTarget::Show(series),
     }
 }
 

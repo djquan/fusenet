@@ -951,7 +951,7 @@ async fn a_show_page_has_a_table_for_each_season_and_the_state_of_each_episode()
     assert!(pressed(&html, "monitor-season-1"));
     for button in [
         format!(
-            "hx-post=\"/series/{id}/search\" hx-target=\"this\" hx-swap=\"outerHTML\" aria-label=\"Search The Office\">Search</button>"
+            "hx-get=\"/series/{id}/search?id=1\" hx-trigger=\"every 2s\" hx-target=\"this\" hx-swap=\"outerHTML\" aria-label=\"Search The Office\">Searching…</button>"
         ),
         format!(
             "hx-post=\"/series/{id}/unmonitor\" hx-target=\"#show\" hx-swap=\"outerHTML\">Monitored</button>"
@@ -1138,7 +1138,6 @@ async fn an_episode_that_has_a_file_or_a_grab_says_so_and_one_poller_follows_the
     let all = by_episode(&html);
     assert_eq!(all[0].quality, "1080p WEB-DL");
     assert!(all.iter().all(|row| !row.polls), "no row asks for itself");
-    assert_eq!(html.matches("hx-trigger=\"every").count(), 1, "{html}");
     assert_eq!(all[1].link, format!("/queue#job-{running}"));
     assert_eq!(
         all[2].link,
@@ -1605,7 +1604,8 @@ async fn a_button_for_a_part_the_show_does_not_have_changes_nothing() {
 
 /// The search of a target, as its busy button asks for it: where, and the row it waits on.
 fn busy(html: &str) -> Option<String> {
-    let tag = between(html, "<button", ">Searching…</button>")?;
+    let end = html.find(">Searching…</button>")?;
+    let tag = &html[html[..end].rfind("<button")?..end];
     assert!(
         tag.contains("aria-busy=\"true\"") && tag.contains("hx-trigger=\"every 2s\""),
         "{tag}"

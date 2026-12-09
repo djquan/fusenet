@@ -5,7 +5,9 @@
 use askama::Template;
 use fusenet_tv::choose::ResolutionFilter;
 
-use super::model::{Choice, Episode, Hit, Line, MONITORS, RESOLUTIONS, Season, Show, TVMAZE};
+use super::model::{
+    Choice, Episode, Hit, Line, MONITORS, RESOLUTIONS, SearchButton, Season, Show, TVMAZE,
+};
 use crate::domain::{EpisodeId, Monitor};
 use crate::http::ui::Chrome;
 
@@ -107,4 +109,12 @@ pub struct GrabbedAnswer<'a> {
     pub rows: Vec<&'a Episode>,
     pub gone: Vec<EpisodeId>,
     pub heads: Vec<&'a Season>,
+}
+
+/// A Search button, as its own click and its poll answer it.
+#[derive(Template)]
+#[template(path = "series_search_button.html")]
+pub struct SearchFragment<'a> {
+    pub base: &'a str,
+    pub button: &'a SearchButton,
 }

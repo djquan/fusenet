@@ -9,18 +9,19 @@
 //!   Series::detail ──► Show ─► Season ─► Episode  /series/{id}, a season, one row of it
 //! ```
 
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, HashMap, HashSet};
 
 use fusenet_tv::Resolution;
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::ShowHit;
 
 use crate::domain::{
-    EpisodeId, EpisodeState, GrabOutcome, Monitor, NzoId, SeriesId, Timestamp, counts_as_aired,
+    EpisodeId, EpisodeState, GrabOutcome, Monitor, NzoId, SearchId, SeriesId, SeriesTarget,
+    Timestamp, counts_as_aired,
 };
 use crate::http::date::iso8601;
 use crate::series::{EpisodeView, ShowDetail, ShowSummary, SpecialView};
-use crate::store::{SeriesRow, SettledGrab};
+use crate::store::{SearchResult, SeriesRow, SettledGrab};
 
 /// Where a show is on TVmaze, by its id there.
 const TVMAZE_SHOW: &str = "https://www.tvmaze.com/shows/";
@@ -294,6 +295,49 @@ impl State {
     }
 }
 
+/// The searches that wait, by what each looks for.
+pub type Searching = HashMap<SeriesTarget, SearchId>;
+
+/// A Search button: what it asks for, and the search of it that waits, while one does. A waiting
+/// search makes it busy, asking every two seconds whether its row of the queue has finished.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SearchButton {
+    /// Where it posts: `/series/7/season/2/search`. Its busy form asks here too, with `?id=`.
+    pub path: String,
+    /// What it searches for, as its label and its notice say: `Season 2`, `S01E02 Pilot`.
+    pub label: String,
+    /// Whether it is the quiet kind of a row or a heading, and not the show's own.
+    pub quiet: bool,
+    /// The search of it that waits.
+    pub waiting: Option<SearchId>,
+}
+
+impl SearchButton {
+    fn of(target: SeriesTarget, label: &str, searching: &Searching) -> Self {
+        let path = match target {
+            SeriesTarget::Show(show) => format!("/series/{show}/search"),
+            SeriesTarget::Season(show, number) => format!("/series/{show}/season/{number}/search"),
+            SeriesTarget::Episode(show, id) => format!("/series/{show}/episode/{id}/search"),
+        };
+        Self {
+            path,
+            label: label.to_owned(),
+            quiet: !matches!(target, SeriesTarget::Show(_)),
+            waiting: searching.get(&target).copied(),
+        }
+    }
+}
+
+/// What a notice says a finished search came to: `Season 1: 2 grabbed`, `S01E02 Pilot: nothing
+/// found` (the watcher's note), `The Office: nothing new`.
+pub fn result_text(label: &str, result: &SearchResult) -> String {
+    match (result.grabbed, result.note.as_deref()) {
+        (0, Some(note)) => format!("{label}: {note}"),
+        (0, None) => format!("{label}: nothing new"),
+        (grabbed, _) => format!("{label}: {grabbed} grabbed"),
+    }
+}
+
 /// One row of a season's table.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Episode {
@@ -307,6 +351,8 @@ pub struct Episode {
     pub aired: Option<When>,
     pub monitored: bool,
     pub state: State,
+    /// Its Search: none for an episode that has not aired or has no number.
+    pub search: Option<SearchButton>,
     /// Where its file is, below the library.
     pub file: Option<String>,
     /// Whether it counts among the aired of its season (see `counts_as_aired`).
@@ -318,16 +364,26 @@ pub struct Episode {
 impl Episode {
     /// `watched` is whether the show is: an episode is looked for when its show is watched and it
     /// is monitored itself.
-    fn of(show: &SeriesRow, view: EpisodeView, now: Timestamp, finished: &HashSet<NzoId>) -> Self {
+    fn of(
+        show: &SeriesRow,
+        view: EpisodeView,
+        now: Timestamp,
+        finished: &HashSet<NzoId>,
+        searching: &Searching,
+    ) -> Self {
         let has = matches!(view.state, EpisodeState::Have(_));
         let looked_for = show.monitored && view.monitored;
+        let name = format!("S{:02}E{:02} {}", view.season, view.number, view.title)
+            .trim_end()
+            .to_owned();
         Self {
             id: view.id,
             show: show.id,
             number: Some(view.number),
-            name: format!("S{:02}E{:02} {}", view.season, view.number, view.title)
-                .trim_end()
-                .to_owned(),
+            search: (view.state != EpisodeState::Unaired).then(|| {
+                SearchButton::of(SeriesTarget::Episode(show.id, view.id), &name, searching)
+            }),
+            name,
             counted: counts_as_aired(view.aired, looked_for, has, now),
             idle: is_idle(&view.state),
             title: view.title,
@@ -352,6 +408,7 @@ impl Episode {
             aired: view.aired.map(When::of),
             monitored: false,
             state: State::of(&view.state, finished, None),
+            search: None,
             file: None,
         }
     }
@@ -376,32 +433,35 @@ pub struct Season {
     pub aired: usize,
     /// Whether every episode of it that has a number is monitored.
     pub monitored: bool,
-    /// Whether it has an episode with a number, which its buttons act on. The specials can be
-    /// only specials with none.
-    pub numbered: bool,
     /// Whether it is shown folded under its heading: nothing is to do for any of its episodes.
     pub folded: bool,
+    /// Its Search, with its Monitored, where it has an episode with a number for them to act on:
+    /// the specials can be only specials with none.
+    pub search: Option<SearchButton>,
     pub episodes: Vec<Episode>,
 }
 
 impl Season {
     /// The season `number` of `show`, of its episodes in order.
-    fn of(show: SeriesId, number: u16, episodes: Vec<Episode>) -> Self {
+    fn of(show: SeriesId, number: u16, episodes: Vec<Episode>, searching: &Searching) -> Self {
         let numbered = || episodes.iter().filter(|episode| episode.number.is_some());
+        let name = match number {
+            0 => "Specials".to_owned(),
+            number => format!("Season {number}"),
+        };
         Self {
             show,
             number,
-            name: match number {
-                0 => "Specials".to_owned(),
-                number => format!("Season {number}"),
-            },
+            search: numbered()
+                .next()
+                .map(|_| SearchButton::of(SeriesTarget::Season(show, number), &name, searching)),
+            name,
             had: episodes
                 .iter()
                 .filter(|episode| episode.state.word == "Have")
                 .count(),
             aired: episodes.iter().filter(|episode| episode.counted).count(),
             monitored: numbered().all(|episode| episode.monitored),
-            numbered: numbered().next().is_some(),
             folded: episodes.iter().all(|episode| episode.idle),
             episodes,
         }
@@ -428,28 +488,38 @@ pub struct Show {
     /// The show's page on TVmaze.
     pub link: String,
     pub tvmaze: u32,
+    /// The Search of the whole show.
+    pub search: SearchButton,
     pub seasons: Vec<Season>,
 }
 
 impl Show {
     /// `finished` holds the jobs that are in history, which a grabbed episode links to there and
-    /// not in the queue.
-    pub fn of(detail: ShowDetail, now: Timestamp, finished: &HashSet<NzoId>) -> Self {
+    /// not in the queue, and `searching` the searches of the show that wait.
+    pub fn of(
+        detail: ShowDetail,
+        now: Timestamp,
+        finished: &HashSet<NzoId>,
+        searching: &Searching,
+    ) -> Self {
         let show = detail.show;
-        let episodes = detail
-            .episodes
-            .into_iter()
-            .map(|view| (view.season, Episode::of(&show, view, now, finished)));
+        let episodes = detail.episodes.into_iter().map(|view| {
+            (
+                view.season,
+                Episode::of(&show, view, now, finished, searching),
+            )
+        });
         let specials = detail
             .specials
             .into_iter()
             .map(|view| (0, Episode::special(show.id, view, finished)));
         let seasons: Vec<Season> = by_season(episodes.chain(specials))
             .into_iter()
-            .map(|(number, episodes)| Season::of(show.id, number, episodes))
+            .map(|(number, episodes)| Season::of(show.id, number, episodes, searching))
             .collect();
         Self {
             id: show.id,
+            search: SearchButton::of(SeriesTarget::Show(show.id), &show.title, searching),
             heading: heading(&show.title, show.year),
             title: show.title,
             network: show.network.unwrap_or_default(),
@@ -491,6 +561,15 @@ impl Show {
         self.seasons
             .iter()
             .flat_map(|season| season.episodes.iter())
+    }
+
+    /// The Search of `target`, where the show has one.
+    pub fn search_of(&self, target: SeriesTarget) -> Option<&SearchButton> {
+        match target {
+            SeriesTarget::Show(_) => Some(&self.search),
+            SeriesTarget::Season(_, number) => self.season(number)?.search.as_ref(),
+            SeriesTarget::Episode(_, id) => self.episode(id)?.1.search.as_ref(),
+        }
     }
 
     /// The season with this number.
@@ -606,6 +685,58 @@ mod tests {
     }
 
     #[test]
+    fn a_finished_search_says_what_it_grabbed_or_why_it_grabbed_nothing() {
+        let result = |grabbed, note: Option<&str>| SearchResult {
+            grabbed,
+            note: note.map(str::to_owned),
+        };
+        assert_eq!(
+            result_text("Season 1", &result(2, None)),
+            "Season 1: 2 grabbed"
+        );
+        assert_eq!(
+            result_text("Season 1", &result(1, Some("nothing found"))),
+            "Season 1: 1 grabbed",
+            "what it grabbed says enough"
+        );
+        assert_eq!(
+            result_text("S01E02 Pilot", &result(0, Some("nothing found"))),
+            "S01E02 Pilot: nothing found"
+        );
+        assert_eq!(
+            result_text("The Office", &result(0, None)),
+            "The Office: nothing new"
+        );
+    }
+
+    #[test]
+    fn an_episode_that_has_not_aired_or_has_no_number_has_no_search_and_a_waiting_one_is_busy() {
+        let target = SeriesTarget::Episode(SeriesId::new(3), EpisodeId::new(1));
+        let searching = HashMap::from([(target, SearchId::new(9))]);
+        let mut unaired = view(2, 1, 2, EpisodeState::Unaired, true);
+        unaired.aired = Some(Timestamp::from_secs(NOW.secs() + 100));
+        let mut shown = detail(vec![view(1, 1, 1, EpisodeState::Wanted, true), unaired]);
+        shown.specials = vec![special(3, 1, "Special", EpisodeState::Unmonitored)];
+        let show = Show::of(shown, NOW, &HashSet::new(), &searching);
+        let search = |id: i64| show.episode(EpisodeId::new(id)).unwrap().1.search.clone();
+        assert_eq!(
+            search(1),
+            Some(SearchButton {
+                path: "/series/3/episode/1/search".to_owned(),
+                label: "S01E01 Episode 1".to_owned(),
+                quiet: true,
+                waiting: Some(SearchId::new(9)),
+            })
+        );
+        assert_eq!(search(2), None, "unaired");
+        assert_eq!(search(3), None, "no number");
+        assert_eq!(show.search.path, "/series/3/search");
+        assert!(!show.search.quiet);
+        assert_eq!(show.search.waiting, None);
+        assert_eq!(show.search_of(target), search(1).as_ref());
+    }
+
+    #[test]
     fn a_title_has_its_year_when_it_has_one() {
         assert_eq!(heading("Severance", Some(2022)), "Severance (2022)");
         assert_eq!(heading("Severance", None), "Severance");
@@ -686,7 +817,7 @@ mod tests {
                 ..view(6, 1, 6, EpisodeState::Have(quality), false)
             },
         ];
-        let show = Show::of(detail(episodes), NOW, &HashSet::new());
+        let show = Show::of(detail(episodes), NOW, &HashSet::new(), &HashMap::new());
         let season = show.season(1).unwrap();
         assert_eq!(season.had, 2);
         assert_eq!(
@@ -714,7 +845,7 @@ mod tests {
                     view(i64::from(number), 1, number, state, true)
                 })
                 .collect();
-            Show::of(detail(episodes), NOW, &HashSet::new()).seasons[0].folded
+            Show::of(detail(episodes), NOW, &HashSet::new(), &HashMap::new()).seasons[0].folded
         };
         assert!(folded(vec![
             EpisodeState::Have(quality),
@@ -738,9 +869,10 @@ mod tests {
             detail(vec![view(1, 0, 1, EpisodeState::Wanted, true)]),
             NOW,
             &HashSet::new(),
+            &HashMap::new(),
         );
         assert_eq!(show.seasons[0].name, "Specials");
-        assert!(show.seasons[0].numbered);
+        assert!(show.seasons[0].search.is_some());
     }
 
     #[test]
@@ -754,12 +886,12 @@ mod tests {
             special(2, 4, "The Abominable Bride", EpisodeState::Unmonitored),
             special(3, 2, "Kept", EpisodeState::Have(quality)),
         ];
-        let show = Show::of(shown, NOW, &HashSet::new());
+        let show = Show::of(shown, NOW, &HashSet::new(), &HashMap::new());
         let names: Vec<&str> = show.seasons.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["Season 4", "Specials"], "the specials last");
         let specials = &show.seasons[1];
         assert!(
-            !specials.numbered,
+            specials.search.is_none(),
             "no button acts on season 0, which has none"
         );
         assert_eq!(
@@ -905,6 +1037,7 @@ mod tests {
             ]),
             NOW,
             &finished,
+            &HashMap::new(),
         );
         assert_eq!(
             show.poll().as_deref(),
@@ -915,6 +1048,7 @@ mod tests {
             detail(vec![view(1, 1, 1, EpisodeState::Wanted, true)]),
             NOW,
             &finished,
+            &HashMap::new(),
         );
         assert_eq!(idle.poll(), None);
     }
@@ -926,7 +1060,7 @@ mod tests {
             view(2, 1, 2, EpisodeState::Wanted, true),
             view(3, 2, 1, EpisodeState::Wanted, false),
         ]);
-        let show = Show::of(detail, NOW, &HashSet::new());
+        let show = Show::of(detail, NOW, &HashSet::new(), &HashMap::new());
         assert_eq!(show.heading, "The Office (2005)");
         assert_eq!(show.resolution, "1080p");
         assert_eq!(show.link, "https://www.tvmaze.com/shows/526");
