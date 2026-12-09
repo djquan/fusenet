@@ -694,7 +694,7 @@ One table, matched in order: the first row that matches wins. Every route below 
 | 12 | `GET /static/{hashed name}` | | Vendored assets, `Cache-Control: immutable` | none |
 | 13 | `GET, POST /setup` | no password set | First-run page | setup token |
 | 14 | `GET, POST /login`, `POST /logout` | | Session | none |
-| 15 | `GET /`, `/queue`, `/history`, `/search`, `/indexers`, `/settings/*`, `/system/*` and their fragment routes | | UI | session |
+| 15 | `GET /`, `/queue`, `/history`, `/search`, `/series/*`, `/indexers`, `/settings/*`, `/system/*` and their fragment routes | | UI | session |
 
 Rows 6 and 7 come before row 8, so `/api/v1/indexer/{id}/download` and `/newznab` never reach the Tier 2 handler ([C-m12](reviews/compat.md), [S-A15](reviews/build-security.md)).
 
@@ -740,7 +740,7 @@ Rows 6 and 7 come before row 8, so `/api/v1/indexer/{id}/download` and `/newznab
 | --- | --- |
 | `url_base = ""` | Routes at the root. |
 | `url_base = "/fusenet"` | Routes match with the prefix. A request without the prefix is accepted too, so a proxy that strips the prefix still works. A path matches the prefixed form first. |
-| Reserved bases | `url_base` cannot be the first segment of any row of the table (`/api`, `/sabnzbd`, `/newznab`, `/native`, `/static`, `/ping`, `/metrics`, `/setup`, `/login`, `/logout`, `/queue`, `/history`, `/search`, `/indexers`, `/settings`, `/system`) or a number. Validation derives the list from the table in `routes.rs`, so a new row cannot be forgotten; seven of these make axum panic while it builds the router ([S3](spikes.md#s3-dispatch-table)). |
+| Reserved bases | `url_base` cannot be the first segment of any row of the table (`/api`, `/sabnzbd`, `/newznab`, `/native`, `/static`, `/ping`, `/metrics`, `/setup`, `/login`, `/logout`, `/queue`, `/history`, `/search`, `/series`, `/indexers`, `/settings`, `/system`) or a number. Validation derives the list from the table in `routes.rs`, so a new row cannot be forgotten; seven of these make axum panic while it builds the router ([S3](spikes.md#s3-dispatch-table)). |
 | Links fusenet writes (RSS download links, redirects, cookie `Path`) | `public_url` when set. Otherwise the request's scheme and `Host`, plus `url_base`. `X-Forwarded-Proto`, `X-Forwarded-Host` and `X-Forwarded-Prefix` count only when the TCP peer is in `trusted_proxies`. |
 | Forwarded headers from a peer not in `trusted_proxies` | Ignored for links. The request is never local. A health warning on System says "requests arrive with X-Forwarded-* from <peer>, which is not a trusted proxy; set `trusted_proxies` or `public_url`" ([C-m11](reviews/compat.md)). |
 

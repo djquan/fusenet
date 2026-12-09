@@ -12,6 +12,8 @@ use crate::support;
 use std::collections::BTreeSet;
 use std::path::Path;
 
+use fusenet_testserver::{FakeShow, TvmazeConfig, TvmazeServer};
+use support::Scratch;
 use support::indexers::{Opts as WorldOpts, World};
 use support::markup::unescape;
 use support::sab::multipart;
@@ -22,8 +24,10 @@ use support::ui::{Visit, set_password, stack};
 const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/ui_prose.txt");
 
 /// The most sentences the UI may say. Blessing does not raise it: lower it when a sentence goes,
-/// and raise it only when the operator asks for that sentence by name.
-const CEILING: usize = 66;
+/// and raise it only when the operator asks for that sentence by name. The one exception is a line
+/// made of data, such as a count (the operator allowed it on 2026-12-08): 66 sentences, and the
+/// count of the Series page, `N series`.
+const CEILING: usize = 67;
 
 const HEADER: &str = "\
 # Every sentence the UI shows a reader, page by page: `<page> <kind>: <text>`, where the kind is
@@ -55,10 +59,11 @@ const STOPS: [&str; 26] = [
 ];
 
 /// The pages a signed-in visitor opens, in every state.
-const PAGES: [&str; 14] = [
+const PAGES: [&str; 15] = [
     "/queue",
     "/history",
     "/search",
+    "/series",
     "/settings/servers",
     "/settings/indexers",
     "/settings/categories",
@@ -233,12 +238,28 @@ async fn read_the_ui() -> BTreeSet<String> {
     }
     every_page(&mut prose, &empty).await;
 
-    // A news server, an indexer, a category, a finished job and a waiting one.
+    // A news server, an indexer, a category, a finished job and a waiting one, a library and a
+    // watched show.
+    let tvmaze = TvmazeServer::start(TvmazeConfig::new(vec![
+        FakeShow::new(526, "The Office", Some("2005-03-24"))
+            .network("NBC")
+            .episode(1, 1, "Pilot", Some(1_111_000_000))
+            .episode(1, 2, "Diversity Day", Some(4_000_000_000)),
+        FakeShow::new(527, "The Office (UK)", Some("2001-07-09")),
+    ]))
+    .await
+    .unwrap();
+    let library = Scratch::new("prose-library");
+    std::fs::create_dir_all(library.root.join("tv")).unwrap();
     let world = World::start(
         "prose-full",
         WorldOpts {
             make: Make {
-                downloads: "[[category]]\nname = \"tv\"\ndir = \"tv\"\n".to_owned(),
+                downloads: format!(
+                    "[[category]]\nname = \"tv\"\ndir = \"tv\"\n\n[series]\nmetadata_url = \"{}\"\nlibrary = \"{}\"\n",
+                    tvmaze.url(),
+                    library.root.join("tv").display()
+                ),
                 ..Make::default()
             },
             ..WorldOpts::default()
@@ -251,8 +272,30 @@ async fn read_the_ui() -> BTreeSet<String> {
     full.completed(&done).await;
     full.add_nzb("Waiting.Job", full.nzb.as_bytes(), "&priority=-2")
         .await;
-    every_page(&mut prose, full).await;
     let visit = Visit::of(full).await;
+    prose.read_page(
+        "/series",
+        &page(full, &visit, "/series").await,
+        &full.serve.scratch.root,
+    );
+    let added = full
+        .serve
+        .send(&visit.htmx(full, "/series/add/526").form(&[]))
+        .await;
+    assert_eq!(added.status, 200, "{}", added.text());
+    every_page(&mut prose, full).await;
+    for path in [
+        "/series/add",
+        "/series/add?q=office",
+        "/series/add?q=nothing+has+this",
+        "/series/1",
+    ] {
+        prose.read_page(
+            path,
+            &page(full, &visit, path).await,
+            &full.serve.scratch.root,
+        );
+    }
     for path in ["/search?q=Show", "/search?q=nothing+has+this"] {
         prose.read_page(
             path,

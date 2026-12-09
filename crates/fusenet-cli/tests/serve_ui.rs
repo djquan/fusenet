@@ -15,11 +15,12 @@ const CSP: &str = "default-src 'self'; script-src 'self'; frame-ancestors 'self'
                    base-uri 'none'; form-action 'self'; object-src 'none'";
 
 /// The pages that need a session, with the entry of the navigation each marks as the current one.
-const PAGES: [(&str, &str); 7] = [
+const PAGES: [(&str, &str); 8] = [
     ("/", "Queue"),
     ("/queue", "Queue"),
     ("/history", "History"),
     ("/search", "Search"),
+    ("/series", "Series"),
     ("/settings/indexers", "Settings"),
     ("/settings/servers", "Settings"),
     ("/system/status", "System"),
@@ -108,7 +109,7 @@ fn headers_of_a_page(response: &Resp, what: &str) {
 
 /// Every `<script` has a `src`, and nothing styles or scripts a page from inside it, which the
 /// CSP would block and which would mean the page only works where it is not enforced.
-fn assert_nothing_inline(page: &str, what: &str) {
+pub(crate) fn assert_nothing_inline(page: &str, what: &str) {
     for (at, _) in page.match_indices("<script") {
         let tag = &page[at..at + page[at..].find('>').unwrap()];
         assert!(tag.contains(" src=\""), "{what}: an inline script: {tag}");
@@ -388,6 +389,7 @@ async fn each_page_has_the_navigation_and_marks_its_own_entry() {
     let expected = [
         ("/queue", "Queue"),
         ("/search", "Search"),
+        ("/series", "Series"),
         ("/history", "History"),
         ("/settings/servers", "Settings"),
         ("/system/status", "System"),

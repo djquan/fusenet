@@ -4,7 +4,7 @@
 
 ## Sub-features
 
-- `ui-login` the login form in a browser: a right password lands on the Queue page (`/`, title `Queue - fusenet`) with the five-entry navigation (Queue, Search, History, Settings, System) and Queue marked; a wrong one says so. The login, the first-run `/setup` page and the refusal of a `Host` use the same stylesheet.
+- `ui-login` the login form in a browser: a right password lands on the Queue page (`/`, title `Queue - fusenet`) with the six-entry navigation (Queue, Search, Series, History, Settings, System) and Queue marked; a wrong one says so. The login, the first-run `/setup` page and the refusal of a `Host` use the same stylesheet.
 - `ui-queue` the Queue page lists the jobs that are not finished, in the order the dispatcher runs them (the SABnzbd API's order), each with its name, status, category, priority, a native `<progress>`, the percent, the bytes done and the size, the speed and time left, and the buttons that fit its state. An empty queue says what to do.
 - `ui-escape` a job's name is text. A name such as `<img src=x onerror="window.__xss=1">` is the row's `textContent`: no `img`, no inline script, nothing ran. It holds on the page, in every fragment the stream sends and in the answer of each button.
 - `ui-live` the running job's bar, percent, speed and time left move on the page, and so does the speed readout above the list (the job says "Starting…" in place of a speed until the engine has measured two seconds of its fetching; the readout above is what the engine fetched over the last 10 s), from a stream (`GET /native/v1/events`) that sends a JSON message of numbers a second and markup only when the list changes. A job that finishes leaves the page by itself.

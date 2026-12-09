@@ -102,6 +102,7 @@ mod serve_ui_queue;
 mod serve_ui_search;
 mod serve_ui_search_sort;
 mod serve_ui_search_sort_browser;
+mod serve_ui_series;
 mod serve_ui_session;
 mod serve_ui_settings;
 mod serve_ui_settings_browser;
