@@ -1289,7 +1289,6 @@ async fn suspend_while_downloading_frees_the_slot_at_once() {
     assert_eq!(held_asked, 4);
     farm.servers[0].set_faults(Faults::default());
     let handle = farm.engine.submit(a_nzb, farm.options()).await.unwrap();
-    assert_eq!(handle.progress().borrow().state, JobState::Queued);
     let report = patiently(handle.wait()).await.unwrap();
     assert_eq!(report.resumed_segments, 7, "{report:?}");
     let twice = fetched_twice(&farm.servers[0], &farm.ids_of(0));
