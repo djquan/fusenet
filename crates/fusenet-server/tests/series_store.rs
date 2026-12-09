@@ -1319,6 +1319,128 @@ async fn the_searches_due_are_queued_longest_due_first_one_for_each_season_and_n
 }
 
 #[tokio::test]
+async fn an_episode_is_held_while_five_of_its_grabs_were_blocked_in_the_week_before() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::None).await;
+    let ids: Vec<EpisodeId> = rig.episodes(id).await.iter().map(|e| e.4).collect();
+    let end = |episodes: Vec<EpisodeId>, settled, block: Option<&'static str>| {
+        let store = rig.store.clone();
+        async move {
+            let job = nzo();
+            store
+                .record_series_grab(&job, grab(id, &episodes))
+                .await
+                .unwrap();
+            store
+                .settle_series_grab(
+                    &job,
+                    at(settled),
+                    Settlement {
+                        files: Vec::new(),
+                        block: block.map(str::to_owned),
+                    },
+                )
+                .await
+                .unwrap();
+        }
+    };
+    let held = |now| {
+        let store = rig.store.clone();
+        async move {
+            let mut held: Vec<EpisodeId> = store
+                .held_series_episodes(id, at(now))
+                .await
+                .unwrap()
+                .into_iter()
+                .collect();
+            held.sort();
+            held
+        }
+    };
+    const WEEK: i64 = 7 * 86_400;
+    // The first episode: four blocks of its own and a fifth of a grab of two episodes.
+    for settled in [10_000, 20_000, 30_000, 40_000] {
+        end(vec![ids[0]], settled, Some("no video for S01E01")).await;
+    }
+    assert!(held(40_000).await.is_empty(), "four are not enough");
+    end(vec![ids[0], ids[1]], 50_000, Some("removed")).await;
+    assert_eq!(held(50_000).await, [ids[0]]);
+    assert_eq!(held(10_000 + WEEK - 1).await, [ids[0]]);
+    assert!(
+        held(10_000 + WEEK).await.is_empty(),
+        "the first block is a week old"
+    );
+    // A grab that was imported is no block.
+    end(vec![ids[1]], 60_000, None).await;
+    for settled in [61_000, 62_000, 63_000] {
+        end(vec![ids[1]], settled, Some("failed: gone")).await;
+    }
+    assert_eq!(held(63_000).await, [ids[0]], "the second has four blocks");
+    assert!(
+        held(63_000).await.iter().all(|episode| *episode != ids[2]),
+        "and the third none"
+    );
+    assert!(
+        rig.store
+            .held_series_episodes(SeriesId::new(99), at(63_000))
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
+async fn a_settlement_does_not_search_for_an_episode_its_block_holds() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::None).await;
+    let ids: Vec<EpisodeId> = rig.episodes(id).await.iter().map(|e| e.4).collect();
+    for settled in 1..=5 {
+        let job = nzo();
+        rig.store
+            .record_series_grab(&job, grab(id, &[ids[0], ids[1]]))
+            .await
+            .unwrap();
+        rig.store
+            .settle_series_grab(
+                &job,
+                at(10_000 + settled),
+                Settlement {
+                    files: Vec::new(),
+                    block: Some("no video for S01E01".to_owned()),
+                },
+            )
+            .await
+            .unwrap();
+        let waiting: Vec<SearchScope> = rig
+            .store
+            .queued_series_searches(10)
+            .await
+            .unwrap()
+            .into_iter()
+            .map(|search| search.scope)
+            .collect();
+        if settled < 5 {
+            assert_eq!(
+                waiting,
+                [SearchScope::Episode(ids[0]), SearchScope::Episode(ids[1])],
+                "block {settled}"
+            );
+        } else {
+            assert!(
+                waiting.is_empty(),
+                "the fifth block holds both: {waiting:?}"
+            );
+        }
+        for search in rig.store.queued_series_searches(10).await.unwrap() {
+            rig.store
+                .finish_series_search(search.id, at(10_000 + settled), 0, None)
+                .await
+                .unwrap();
+        }
+    }
+}
+
+#[tokio::test]
 async fn a_search_of_nothing_that_is_there_is_not_queued() {
     let rig = rig();
     let id = rig.add(three(1, "Show"), Monitor::None).await;

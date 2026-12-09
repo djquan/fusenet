@@ -606,6 +606,95 @@ fn a_folder_with_more_than_the_listing_looks_at_is_never_all_imported() {
 }
 
 #[test]
+fn a_folder_goes_when_all_it_lists_is_in_the_library_or_it_gave_nothing() {
+    let file = || {
+        (
+            EpisodeId::new(1),
+            EpisodeFile {
+                path: PathBuf::from("a.mkv"),
+                size: 1,
+                quality: WEB_1080,
+            },
+        )
+    };
+    let imported = |files: usize, missing: usize, leftover, placed, complete| Imported {
+        files: (0..files).map(|_| file()).collect(),
+        missing: (0..missing)
+            .map(|n| (1, u16::try_from(n).unwrap()))
+            .collect(),
+        leftover,
+        placed,
+        complete,
+    };
+    for (what, case, goes) in [
+        ("every video placed", imported(2, 0, false, 2, true), true),
+        (
+            "placed before a crash",
+            imported(1, 0, false, 0, true),
+            true,
+        ),
+        (
+            "some placed, one episode with none",
+            imported(1, 1, false, 1, true),
+            true,
+        ),
+        (
+            "nothing in it the library takes",
+            imported(0, 1, false, 0, true),
+            true,
+        ),
+        (
+            "only a video of no episode in it",
+            imported(0, 1, true, 0, true),
+            true,
+        ),
+        (
+            "a video left beside those placed",
+            imported(1, 0, true, 1, true),
+            false,
+        ),
+        (
+            "a video left, one episode with none",
+            imported(1, 1, true, 1, true),
+            false,
+        ),
+        (
+            "a part not looked at",
+            imported(1, 0, true, 1, false),
+            false,
+        ),
+        (
+            "nothing placed, a part not looked at",
+            imported(0, 1, true, 0, false),
+            false,
+        ),
+        (
+            "a grab of no episode",
+            imported(0, 0, false, 0, true),
+            false,
+        ),
+    ] {
+        assert_eq!(case.folder_goes(), goes, "{what}");
+    }
+}
+
+#[test]
+fn an_import_counts_the_videos_it_placed() {
+    let tmp = TempDir::new("import-placed");
+    let plan = plan(&tmp, parts());
+    write(&plan.storage.join("Show.S01E01.mkv"), b"one");
+    write(&plan.storage.join("Show.S01E02E03.mkv"), b"twothree");
+    let first = import(&plan).unwrap();
+    assert_eq!((first.placed, first.complete), (2, true));
+    let again = import(&plan).unwrap();
+    assert_eq!(
+        (again.files.len(), again.placed),
+        (3, 0),
+        "a run after the move finds the files and places none"
+    );
+}
+
+#[test]
 fn an_import_that_runs_again_after_the_move_finds_the_files_it_put_there() {
     let tmp = TempDir::new("import-rerun");
     let plan = plan(&tmp, parts());
@@ -616,10 +705,12 @@ fn an_import_that_runs_again_after_the_move_finds_the_files_it_put_there() {
     // The step stopped before it settled the grab. The videos are in the library now.
     let again = import(&plan).unwrap();
     assert_eq!(
-        again, first,
+        (&again.files, &again.missing),
+        (&first.files, &first.missing),
         "the same files, the same sizes, nothing missing"
     );
     assert!(!again.leftover);
+    assert!(again.folder_goes());
     assert_eq!(
         fs::read_dir(plan.library.join("Show (2005)/Season 01"))
             .unwrap()

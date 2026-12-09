@@ -33,6 +33,10 @@ const TICK: Duration = Duration::from_secs(60);
 /// The longest reason a block of a release is given, in characters.
 const MAX_REASON_CHARS: usize = 200;
 
+/// What the warning of an episode that its blocks hold says after the show and the episode.
+const HELD: &str = "five of its releases were blocked in a week, so it is grabbed again only \
+                    when it is searched for";
+
 /// How long the watcher waits before it tries an import again after the first failure, the
 /// second and so on, in seconds. The last wait is kept for every failure after.
 const IMPORT_WAITS: [i64; 5] = [60, 300, 900, 3_600, 21_600];
@@ -166,7 +170,7 @@ impl Watch {
                 continue;
             };
             match row.map(|row| row.phase) {
-                None => self.block(&grab, "removed").await?,
+                None => self.block(state, &grab, "removed").await?,
                 Some(Phase::Finished(Outcome::Completed { .. }))
                     if grab.next_try.is_some_and(|at| at > now) => {}
                 Some(Phase::Finished(Outcome::Completed { nzb, storage, .. })) => {
@@ -174,7 +178,7 @@ impl Watch {
                         .await?;
                 }
                 Some(Phase::Finished(Outcome::Failed { message, .. })) => {
-                    self.block(&grab, &format!("failed: {}", shortened(&message)))
+                    self.block(state, &grab, &format!("failed: {}", shortened(&message)))
                         .await?;
                 }
                 Some(_) => {}
@@ -184,7 +188,12 @@ impl Watch {
     }
 
     /// Settles the grab with a block of its release, which wants its episodes again.
-    async fn block(&self, grab: &SeriesGrab, reason: &str) -> Result<(), Stopped> {
+    async fn block(
+        &self,
+        state: &mut State,
+        grab: &SeriesGrab,
+        reason: &str,
+    ) -> Result<(), Stopped> {
         let now = self.app.series().clock().now();
         let settlement = Settlement {
             files: Vec::new(),
@@ -198,6 +207,43 @@ impl Watch {
             .reached("settle a grab")?;
         if settled == Some(true) {
             tracing::info!(release = %grab.title, reason, "a release of a show is blocked");
+            self.say_held(state, grab).await?;
+        }
+        Ok(())
+    }
+
+    /// Says, once, of each episode of the grab that its blocks now hold (see
+    /// `Store::held_series_episodes`), that only a search of it grabs it again.
+    async fn say_held(&self, state: &mut State, grab: &SeriesGrab) -> Result<(), Stopped> {
+        let store = self.app.store();
+        let now = self.app.series().clock().now();
+        let Some(held) = store
+            .held_series_episodes(grab.series, now)
+            .await
+            .reached("read the held episodes of a show")?
+        else {
+            return Ok(());
+        };
+        if !grab.episodes.iter().any(|episode| held.contains(episode)) {
+            return Ok(());
+        }
+        let Some(Some(rows)) = store
+            .series_episodes(grab.series)
+            .await
+            .reached("read a show")?
+        else {
+            return Ok(());
+        };
+        for episode in rows
+            .episodes
+            .iter()
+            .filter(|episode| grab.episodes.contains(&episode.id) && held.contains(&episode.id))
+        {
+            let text = format!(
+                "{} S{:02}E{:02}: {HELD}",
+                rows.series.title, episode.season, episode.number
+            );
+            self.say(state, &text).await?;
         }
         Ok(())
     }
@@ -261,7 +307,7 @@ impl Watch {
                 .collect();
             format!("no video for {}", codes.join(", "))
         });
-        let any = !imported.files.is_empty();
+        let folder_goes = imported.folder_goes();
         let now = series.clock().now();
         let settled = self
             .app
@@ -282,10 +328,11 @@ impl Watch {
         match &block {
             Some(reason) => {
                 tracing::info!(release = %grab.title, reason, "a release of a show is blocked");
+                self.say_held(state, grab).await?;
             }
             None => tracing::info!(release = %grab.title, "a release of a show is imported"),
         }
-        if any && !imported.leftover {
+        if folder_goes {
             let storage = storage.to_owned();
             let output_dir = output_dir.to_owned();
             let removed = tokio::task::spawn_blocking(move || {

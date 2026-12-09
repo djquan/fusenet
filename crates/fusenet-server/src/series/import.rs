@@ -96,6 +96,23 @@ pub(super) struct Imported {
     /// wanted, a video no episode could be told from, one a file in the library is in the way
     /// of, or a part of the folder the listing did not look at.
     pub leftover: bool,
+    /// How many videos this import placed in the library.
+    pub placed: usize,
+    /// Whether the listing looked at every entry of the job's folder.
+    pub complete: bool,
+}
+
+impl Imported {
+    /// Whether the job's folder goes once the grab is settled. It goes when the listing looked at
+    /// all of it and either every video it lists is in the library (placed now, or by the run
+    /// that a crash cut short before its grab was settled) and an episode has a file, or nothing
+    /// was placed and an episode got no video, which blocks a release whose folder holds nothing
+    /// the library takes: a release with nothing in it is not kept to fill the disk.
+    pub(super) fn folder_goes(&self) -> bool {
+        let all_in = !self.leftover && !self.files.is_empty();
+        let worthless = self.complete && self.placed == 0 && !self.missing.is_empty();
+        all_in || worthless
+    }
 }
 
 /// Why an import could not be made, so that the next step makes it again.
@@ -178,6 +195,8 @@ pub(super) fn import(plan: &Plan) -> Result<Imported, ImportError> {
             .extend(parts.iter().map(|part| (part.id, file.clone())));
     }
     imported.leftover = !complete || videos.iter().any(|video| !placed.contains(&*video.path));
+    imported.placed = placed.len();
+    imported.complete = complete;
     for part in &plan.parts {
         if imported.files.iter().any(|(id, _)| *id == part.id) {
             continue;
@@ -526,9 +545,9 @@ fn named_quality(stem: &str) -> Option<Quality> {
     quality.parse().ok()
 }
 
-/// Removes the finished folder of a job whose videos were all imported. It does so only for a
-/// folder that sits directly in the job's output folder and is not the library or inside it,
-/// whatever the row of the job says.
+/// Removes the finished folder of a job, which [`Imported::folder_goes`] says may go. It does so
+/// only for a folder that sits directly in the job's output folder and is not the library or
+/// inside it, whatever the row of the job says.
 pub(super) fn remove_finished(storage: &Path, output_dir: &Path, library: &Path) -> io::Result<()> {
     if storage.parent() != Some(output_dir) || storage.starts_with(library) {
         return Ok(());

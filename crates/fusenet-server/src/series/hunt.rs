@@ -208,6 +208,26 @@ impl End {
     }
 }
 
+/// Whether the episodes a show holds from the grabs nobody asked for (see
+/// `Store::held_series_episodes`) count as wanted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holds {
+    /// They do not: the feed, the schedule, and a search of a season or a show.
+    Kept,
+    /// They do: a search of one episode, which only the user asks for while it is held.
+    Lifted,
+}
+
+impl Holds {
+    /// What holds a search of `scope` reads the show with.
+    fn of(scope: SearchScope) -> Self {
+        match scope {
+            SearchScope::Episode(_) => Self::Lifted,
+            SearchScope::Show | SearchScope::Season(_) => Self::Kept,
+        }
+    }
+}
+
 /// A show as the watcher reads it.
 enum Looked {
     Watched(Box<Hunt>),
@@ -307,20 +327,33 @@ impl<'a> Hunter<'a> {
         }
     }
 
-    /// What the show wants now.
-    async fn look(&self, series: SeriesId) -> Result<Looked, Stopped> {
-        Ok(match self.app.series().hunt(series).await {
-            Ok(hunt) => Looked::Watched(Box::new(hunt)),
-            Err(SeriesError::NotFound) => Looked::Gone,
+    /// What the show wants now, with its held episodes left out when `holds` keeps them.
+    async fn look(&self, series: SeriesId, holds: Holds) -> Result<Looked, Stopped> {
+        let mut hunt = match self.app.series().hunt(series).await {
+            Ok(hunt) => Box::new(hunt),
+            Err(SeriesError::NotFound) => return Ok(Looked::Gone),
             Err(error) => {
                 Err::<(), _>(error).reached("read what a show wants")?;
-                Looked::Unreadable
+                return Ok(Looked::Unreadable);
             }
-        })
+        };
+        if holds == Holds::Kept {
+            let now = self.app.series().clock().now();
+            let held = self.app.store().held_series_episodes(series, now).await;
+            let Some(held) = held.reached("read the held episodes of a show")? else {
+                return Ok(Looked::Unreadable);
+            };
+            let episodes = &hunt.episodes;
+            hunt.wants
+                .episodes
+                .retain(|key| episodes.get(key).is_none_or(|id| !held.contains(id)));
+        }
+        Ok(Looked::Watched(hunt))
     }
 
     async fn run(&mut self, search: SeriesSearch, asked: &mut usize) -> Result<Ran, Stopped> {
-        let hunt = match self.look(search.series).await? {
+        let holds = Holds::of(search.scope);
+        let hunt = match self.look(search.series, holds).await? {
             Looked::Watched(hunt) => hunt,
             Looked::Gone => return self.over(&search, End::NothingWanted).await,
             Looked::Unreadable => return Ok(Ran::Wait),
@@ -338,13 +371,13 @@ impl<'a> Hunter<'a> {
                     return Ok(Ran::Wait);
                 }
                 let (series, episodes) = (hunt.id, hunt.episodes.clone());
-                let (grabbed, cut) = match self.ask(hunt, ask, asked).await? {
+                let (grabbed, cut) = match self.ask(hunt, holds, ask, asked).await? {
                     Answer::Heard { grabbed, cut } => (grabbed, cut),
                     Answer::Postponed | Answer::Silence => return Ok(Ran::Wait),
                 };
                 match ask {
                     Ask::Season(season) if cut => {
-                        let Looked::Watched(again) = self.look(series).await? else {
+                        let Looked::Watched(again) = self.look(series, Holds::Kept).await? else {
                             return Ok(Ran::Wait);
                         };
                         let each = again
@@ -406,6 +439,7 @@ impl<'a> Hunter<'a> {
     async fn ask(
         &mut self,
         hunt: Box<Hunt>,
+        holds: Holds,
         ask: Ask,
         asked: &mut usize,
     ) -> Result<Answer, Stopped> {
@@ -456,7 +490,7 @@ impl<'a> Hunter<'a> {
                 break;
             }
         }
-        let grabbed = self.grab_best(hunt, &posts).await?;
+        let grabbed = self.grab_best(hunt, holds, &posts).await?;
         Ok(Answer::Heard { grabbed, cut })
     }
 
@@ -498,7 +532,7 @@ impl<'a> Hunter<'a> {
         };
         let mut wanting = Vec::new();
         for show in shows {
-            if let Looked::Watched(hunt) = self.look(show.id).await?
+            if let Looked::Watched(hunt) = self.look(show.id, Holds::Kept).await?
                 && !hunt.wants.episodes.is_empty()
             {
                 wanting.push(hunt);
@@ -539,7 +573,7 @@ impl<'a> Hunter<'a> {
             }
         }
         for hunt in wanting {
-            self.grab_best(hunt, &posts).await?;
+            self.grab_best(hunt, Holds::Kept, &posts).await?;
         }
         Ok(true)
     }
@@ -548,9 +582,14 @@ impl<'a> Hunter<'a> {
     /// or season, as `choose` picks them. A release that none of its copies could be had of is
     /// left out and the rest chosen again, so that the next best is tried in the same step. The
     /// picks of one choice hold no episode twice, each grab is recorded with its job, and the
-    /// show is read again before the next choice, so an episode is never grabbed twice. Says how
-    /// many releases were grabbed.
-    async fn grab_best(&mut self, mut hunt: Box<Hunt>, posts: &[Post]) -> Result<u32, Stopped> {
+    /// show is read again, with the same `holds`, before the next choice, so an episode is never
+    /// grabbed twice. Says how many releases were grabbed.
+    async fn grab_best(
+        &mut self,
+        mut hunt: Box<Hunt>,
+        holds: Holds,
+        posts: &[Post],
+    ) -> Result<u32, Stopped> {
         let mut failed: HashSet<String> = HashSet::new();
         let mut grabbed = 0;
         loop {
@@ -576,7 +615,7 @@ impl<'a> Hunter<'a> {
             if unhad == 0 {
                 return Ok(grabbed);
             }
-            let Looked::Watched(again) = self.look(hunt.id).await? else {
+            let Looked::Watched(again) = self.look(hunt.id, holds).await? else {
                 return Ok(grabbed);
             };
             hunt = again;
