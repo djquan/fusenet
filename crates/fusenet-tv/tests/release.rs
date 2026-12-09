@@ -730,6 +730,39 @@ fn an_episode_named_twice_is_listed_once() {
 }
 
 #[test]
+fn a_range_over_episodes_already_listed_lists_each_once() {
+    for (title, listed) in [
+        ("Show.Name.S01E02E01-E04.720p", vec![2, 1, 3, 4]),
+        ("Show.Name.S01E02E1-5.720p", vec![2, 1, 3, 4, 5]),
+        ("Show.Name.S01E01E03-E05.720p", vec![1, 3, 4, 5]),
+        ("Show.Name.S01E03-E05E04.720p", vec![3, 4, 5]),
+        ("Show.Name.1x02x01-04.720p", vec![2, 1, 3, 4]),
+    ] {
+        assert_eq!(
+            parse(title).unwrap().numbering,
+            Numbering::Episodes {
+                season: 1,
+                episodes: listed
+            },
+            "{title}"
+        );
+    }
+}
+
+#[test]
+fn a_range_counts_only_the_episodes_it_adds_against_the_limit() {
+    let listed: String = (1..=45).map(|n| format!("E{n:02}")).collect();
+    let numbering = parse(&format!("Show.Name.S01{listed}E01-E50.720p"))
+        .unwrap()
+        .numbering;
+    let Numbering::Episodes { episodes, .. } = numbering else {
+        panic!("not episodes");
+    };
+    assert_eq!(episodes, (1..=50).collect::<Vec<u16>>());
+    assert_eq!(parse(&format!("Show.Name.S01{listed}E01-E51.720p")), None);
+}
+
+#[test]
 fn input_that_is_hostile_is_answered_without_a_panic() {
     let long_digits = format!("Show.S{}E1", "9".repeat(1000));
     let hostile = [
