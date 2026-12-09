@@ -157,32 +157,34 @@ pub(super) fn delete_queued(conn: &Connection, ids: &[NzoId]) -> Result<Vec<Remo
 
 /// Deletes the finished jobs that `retention` lets go of, archived or not, oldest first, and gives
 /// back each one. `days` lets go of those that finished before `now` less that many days, and
-/// `number` of all but the ones that finished last, ties going to the one added last.
+/// `number` of all but the ones that finished last, ties going to the one added last. A job that a
+/// grab of a show names stays until the watcher has settled the grab, because its row is how the
+/// watcher learns what became of it; it still counts as one of the `number` kept.
 pub(super) fn retain(
     conn: &Connection,
     retention: HistoryRetention,
     now: Timestamp,
 ) -> Result<Vec<Removed>, StoreError> {
-    let mut ids: Vec<String> = match retention {
+    let (sql, bound) = match retention {
         HistoryRetention::All => return Ok(Vec::new()),
-        HistoryRetention::Days(days) => {
-            let cutoff = now.secs().saturating_sub(i64::from(days) * SECONDS_PER_DAY);
-            conn.prepare(
-                "SELECT nzo_id FROM job WHERE phase = 'finished' AND finished < ?1 \
-                 ORDER BY finished DESC, id DESC",
-            )?
-            .query_map([cutoff], |row| row.get(0))?
-            .collect::<Result<_, _>>()?
-        }
-        HistoryRetention::Number(keep) => conn
-            .prepare(
-                "SELECT nzo_id FROM job WHERE phase = 'finished' \
-                 ORDER BY finished DESC, id DESC LIMIT -1 OFFSET ?1",
-            )?
-            .query_map([i64::from(keep)], |row| row.get(0))?
-            .collect::<Result<_, _>>()?,
+        HistoryRetention::Days(days) => (
+            "SELECT nzo_id, finished, id FROM job WHERE phase = 'finished' AND finished < ?1",
+            now.secs().saturating_sub(i64::from(days) * SECONDS_PER_DAY),
+        ),
+        HistoryRetention::Number(keep) => (
+            "SELECT nzo_id, finished, id FROM job WHERE phase = 'finished' \
+             ORDER BY finished DESC, id DESC LIMIT -1 OFFSET ?1",
+            i64::from(keep),
+        ),
     };
-    ids.reverse();
+    let ids: Vec<String> = conn
+        .prepare(&format!(
+            "SELECT nzo_id FROM ({sql}) AS old WHERE NOT EXISTS \
+             (SELECT 1 FROM series_grab g WHERE g.nzo_id = old.nzo_id AND g.settled IS NULL) \
+             ORDER BY finished, id"
+        ))?
+        .query_map([bound], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
     let ids: Vec<NzoId> = ids.iter().filter_map(|id| NzoId::parse(id)).collect();
     delete_history(conn, &ids, Removal::Delete)
 }
