@@ -946,6 +946,7 @@ async fn test(
             next: String::new(),
             detail: String::new(),
             login: false,
+            lockout: false,
         }),
         Ok((change, stored)) => {
             let (asked, found) = probe(&change, stored).await;

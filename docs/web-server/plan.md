@@ -1491,7 +1491,7 @@ S7 prototyped the fix, and it is in the [groundwork](#groundwork-before-the-slic
 
 | Hold | What the dispatcher does | Released when |
 | --- | --- | --- |
-| `servers` | Persists `bytes_done`. Submits nothing while any row is held for `servers`, and raises a warning. Probes with `Engine::check_article` on the first held job's message id after 30 s, 1, 2, 5 and 10 min, then every 10 min. A probe is given what a job's connection is given to connect, finish TLS and log in (the connect and TLS timeouts and three read-idle timeouts), then the article deadline for the body. | A server answers the probe, with a whole body or with `430`. Every `servers`-held row returns to `waiting` in its old position, and dispatch resumes. |
+| `servers` | Persists `bytes_done`. Submits nothing while any row is held for `servers`, and raises a warning. Probes with `Engine::check_article` on the first held job's message id after 30 s, 1, 2, 5 and 10 min, then every 10 min. A probe is given what a job's connection is given to connect, finish TLS and log in (the connect and TLS timeouts and three read-idle timeouts), then the article deadline for the body. A refused login is kept in one place, the server's status (`ServerStatus`, by name and under a digest of the login it was made with): since some providers lock an account after repeated bad logins, a server whose login, as it is now, was refused is left out of the servers each job is submitted to (`Engine::submit_to`, with the list read once at the submit), of every probe and of the two-minute recheck, and an outcome made with a login the server no longer has is not kept. Once every server has refused, a job is held for the servers without being submitted and no probe is scheduled; a save that changes a server's login, or a Test of it that logs in, gives it back and probes at once, and `unblock_server` asks the refused ones too. | A server answers the probe, with a whole body or with `430`. Every `servers`-held row returns to `waiting` in its old position, and dispatch resumes. |
 | `disk` | Holds this job only and dispatches the next head that fits. | Free space on the hold's `path` reaches `needed` (M3), or `needed + download_free` (M5 watchdog) ([HP17](#hp17-disk-space)). |
 | `busy` | Holds this job only. Tries again in 30 s. `SubmitError::AlreadyRunning`, `WorkDirInUse` and `Io`, and `JobError::Io` with `EIO`, land here. | The submit succeeds. |
 
@@ -1632,10 +1632,16 @@ impl Engine {
     /// Deletes a job directory with the engine's own removal protocol. Claims the running
     /// guard and the journal lock first; `NotFound` while demolishing is success.
     pub async fn discard(&self, job: JobId) -> Result<(), DiscardError>;
-    /// Logs in to every server and fetches one body, discarding it. Sees a server that lets
-    /// a client in and then cannot deliver, which `check_servers` does not. Uses the job
-    /// connector, credentials and timeouts, and never touches a running job's connections.
-    pub async fn check_article(&self, message_id: &str) -> Vec<ArticleCheck>;
+    /// Logs in to each of `servers` and fetches one body, discarding it. Sees a server that
+    /// lets a client in and then cannot deliver, which `check_servers` does not. The caller
+    /// names the servers, and leaves out one that refused the login; each answer's `ServerId` is
+    /// its place in `servers`. Uses the job connector, credentials and timeouts, never touches a
+    /// running job's connections, and refuses a list `Engine::new` would refuse.
+    pub async fn check_article(
+        &self,
+        servers: Vec<ServerConfig>,
+        message_id: &str,
+    ) -> Result<Vec<ArticleCheck>, ConfigError>;
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -1742,9 +1748,14 @@ impl Engine {
     /// Applies at once to the running job and to later ones. `None` lifts the limit.
     pub fn set_rate_limit(&self, limit: Option<ByteRate>);
     pub fn rate_limit(&self) -> Option<ByteRate>;
-    /// Replaces the servers for every job submitted after the call. A submitted job keeps
-    /// the list it was submitted with, which `JobHandle::servers` returns.
+    /// Replaces the servers `submit` gives every job after the call. A submitted job keeps
+    /// the list it was submitted with, which `JobHandle::servers` returns. Serve submits with
+    /// `submit_to` alone, so to serve it is the check of a new list.
     pub fn set_servers(&self, servers: Vec<ServerConfig>) -> Result<(), ConfigError>;
+    /// `submit` with the caller's servers for the job: serve gives it the enabled servers
+    /// whose login was not refused, read once with its decision to hold the job.
+    pub async fn submit_to(&self, servers: Vec<ServerConfig>, nzb_bytes: Vec<u8>,
+        options: JobOptions) -> Result<JobHandle, SubmitError>;
 }
 impl JobHandle { pub fn servers(&self) -> &[ServerConfig]; }
 
@@ -1776,11 +1787,12 @@ pub struct JobOptions {
 | `files` | SABnzbd `get_files`, the UI's expanded row | Scheduler answers a `Control` with a snapshot, in `note_while_closing` too ([E-F20](reviews/engine-state.md)) | Snapshot during download matches the plan; a snapshot during verify is not empty |
 | `set_rate_limit` | SABnzbd `config&name=speedlimit`, schedules | `Inner.rate_limit` becomes a `watch`; one more `select!` arm in `Scheduler::pump` rebuilds the token bucket (`scheduler.rs:435`, `limiter.rs:25`) | Limit changes mid-job, measured rate follows within 2 s |
 | `set_servers`, `JobHandle::servers` | Server edits, enable and disable, probing a held queue with the new list | `Inner.servers` behind a lock, read at `submit`, as `Scheduler::new` already builds `ServerState` there (`engine.rs:303-311`) ([E-F17](reviews/engine-state.md)) | Job N keeps old servers; job N+1 uses new ones |
+| `submit_to` (second UX sprint) | A job logs in to the enabled servers but those whose login was refused, read once with the decision to hold it; serve submits only this way, so `set_servers` is its check of a new list | `submit` with the caller's `ServerList`, checked as `Engine::new` checks one (`SubmitError::Servers`) | The job's servers are the list given; a refused list is `SubmitError::Servers` |
 | `Progress::server_bytes` | `server_stats` and history totals, including failed jobs, whose `JobReport` is lost | Scheduler tally of wire bytes | Per-server sums equal the wire bytes `fusenet-testserver` counted. The follower adds per-run deltas to `server_day`, never a maximum ([E-F18](reviews/engine-state.md)) |
 | `passwords` | Password list, retry with a password, `name / password` | `names.rs:155-174` tries the list first | First wrong, second right: unpacks |
 | `check_server` | **Test server** before saving | Shares `check_servers`' code (`engine.rs:346`) | Good, bad login, refused |
 
-Not in phase 1: a server `name` in the engine. The server maps `server_bytes` positions to names through `JobHandle::servers` ([Q17](#open-questions-for-the-operator)).
+Not in phase 1: a server `name` in the engine. The server maps `server_bytes` positions to names through the list it gave `submit_to`, which `JobHandle::servers` returns ([Q17](#open-questions-for-the-operator)).
 
 ### Phase 2: post-processing overlaps the next download
 

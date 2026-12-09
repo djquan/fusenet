@@ -13,6 +13,7 @@ use dispatch_kit::*;
 use fusenet::{Credentials, JobOptions, PostProcess, ServerConfig, TlsMode};
 use fusenet_server::dispatch::{Files, Timing};
 use fusenet_server::domain::{FailKind, Hold, Outcome, Phase, QueueState};
+use fusenet_server::server_status::{NewsServer, Probe};
 use fusenet_testserver::{DiskFiller, Faults, ServerConfig as ServerSetup, TestServer};
 
 const FILES: [(&str, usize); 3] = [("a.bin", 200_000), ("b.bin", 200_000), ("c.bin", 200_000)];
@@ -36,12 +37,14 @@ async fn warned(rig: &Rig, kind: &str) -> bool {
         .any(|warning| warning.kind == kind)
 }
 
-/// Three jobs queued behind a fault that stops the servers: all stay in the queue under their ids
-/// and nothing reaches history, and when the fault clears all three complete. A first job whose
-/// download ends with its articles lost, and whose post-processing then fails for the servers,
-/// has left its download first: the dispatcher may have given the second job to the engine
-/// meanwhile (M13), and that one is held in turn. Nothing is submitted behind a held job.
-async fn the_queue_survives(faults: Faults) {
+/// Three jobs queued behind a fault that stops the servers: all stay in the queue under their ids,
+/// nothing reaches history, and the servers are probed, unless the fault is a refused login, which
+/// the status keeps and no probe tries again. A first job whose download ends with its
+/// articles lost, and whose post-processing then fails for the servers, has left its download
+/// first: the dispatcher may have given the second job to the engine meanwhile (M13), and that
+/// one is held in turn. Nothing is submitted behind a held job.
+async fn held_queue(faults: Faults) -> (Rig, [fusenet_server::domain::NzoId; 3]) {
+    let refused = faults.auth_fail;
     let rig = Rig::with(Setup {
         faults,
         tuning: hurried(),
@@ -62,11 +65,18 @@ async fn the_queue_survives(faults: Faults) {
     let second = rig.row(&ids[1]).await;
     assert!(!second.is_finished(), "{second:?}");
     assert!(is_waiting(&rig.row(&ids[2]).await));
-    let attempts = rig.server.stats().connections_opened;
-    rig.eventually("the held queue probes the servers again", async || {
-        rig.server.stats().connections_opened > attempts
-    })
-    .await;
+    if refused {
+        assert!(
+            rig.status.usable().is_empty(),
+            "the job's refused login is kept"
+        );
+    } else {
+        let attempts = rig.server.stats().connections_opened;
+        rig.eventually("the held queue probes the servers again", async || {
+            rig.server.stats().connections_opened > attempts
+        })
+        .await;
+    }
     for id in &ids {
         let row = rig.row(id).await;
         assert!(
@@ -92,20 +102,36 @@ async fn the_queue_survives(faults: Faults) {
         warned(&rig, "servers").await,
         "System says the servers are down"
     );
-    rig.server.set_faults(Faults::default());
+    (rig, ids)
+}
+
+async fn all_complete(rig: &Rig, ids: &[fusenet_server::domain::NzoId]) {
     for (position, id) in ids.iter().enumerate() {
         rig.completed(id).await;
         rig.assert_delivered(u32::try_from(position).unwrap() + 1, position);
     }
 }
 
+/// [`held_queue`], and when the fault clears all three complete.
+async fn the_queue_survives(faults: Faults) {
+    let (rig, ids) = held_queue(faults).await;
+    rig.server.set_faults(Faults::default());
+    all_complete(&rig, &ids).await;
+}
+
 #[tokio::test]
-async fn refused_logins_hold_every_queued_job_and_the_probe_releases_them_when_the_fault_clears() {
-    the_queue_survives(Faults {
+async fn refused_logins_hold_every_queued_job_and_an_ask_of_the_servers_releases_them_once_the_login_works()
+ {
+    // The probe does not try a refused login again, as some providers lock an account after
+    // repeated bad logins: the operator's ask does.
+    let (rig, ids) = held_queue(Faults {
         auth_fail: true,
         ..Faults::default()
     })
     .await;
+    rig.server.set_faults(Faults::default());
+    assert!(rig.dispatcher.unblock_servers().await.unwrap());
+    all_complete(&rig, &ids).await;
 }
 
 #[tokio::test]
@@ -397,8 +423,7 @@ async fn a_queue_held_for_the_servers_is_probed_at_once_with_the_new_list_when_t
     config.credentials = Some(Credentials::new(USER, PASSWORD));
     config.tls = TlsMode::None;
     config.max_connections = 4;
-    rig.engine.set_servers(vec![config]).unwrap();
-    rig.slot.servers_changed();
+    rig.save_servers(config);
 
     rig.completed(&id).await;
     rig.assert_delivered(1, 0);
@@ -407,4 +432,146 @@ async fn a_queue_held_for_the_servers_is_probed_at_once_with_the_new_list_when_t
         "the job came from the server the list names now"
     );
     assert_eq!(rig.server.stats().total_bodies(), 0);
+}
+
+/// How many jobs [`a_job_that_ends_on_refused_logins_leaves_every_refusal_kept_every_time`] runs:
+/// a follower that read the job's end before its last event would lose the last refusal in about
+/// half of them, so all of them pass by chance once in 2^16.
+const ROUNDS: usize = 16;
+
+#[tokio::test]
+async fn a_job_that_ends_on_refused_logins_leaves_every_refusal_kept_every_time() {
+    // Both servers refuse the login. The first refusal costs the follower a warning row, and
+    // while it writes it the second refusal comes, and with it the job's end, since no server is
+    // left: the two reach the follower together. No probe of the held queue is due within the
+    // test, so a refusal is kept only if the follower read it from the job.
+    let refusing = Faults {
+        auth_fail: true,
+        ..Faults::default()
+    };
+    for round in 0..ROUNDS {
+        let rig = Rig::with(Setup {
+            faults: refusing.clone(),
+            tuning: hurried(),
+            timing: Timing {
+                probes: vec![Duration::from_secs(3_600)],
+                ..Timing::quick()
+            },
+            ..Setup::new(&FILES[..1])
+        })
+        .await;
+        let other = TestServer::start(ServerSetup {
+            credentials: Some((USER.into(), PASSWORD.into())),
+            faults: refusing.clone(),
+            ..ServerSetup::new(rig.source.clone())
+        })
+        .await
+        .unwrap();
+        rig.add_server("other", &other);
+        let id = rig.add(1, 0).await;
+        rig.until(&id, "held", is_held).await;
+        assert!(
+            rig.status.usable().is_empty(),
+            "job {round} ended on two refused logins and the status does not keep both: {:?} {:?}",
+            rig.status.get(SERVER),
+            rig.status.get("other")
+        );
+        rig.stop().await;
+        other.shutdown().await;
+    }
+}
+
+#[tokio::test]
+async fn a_refusal_the_judging_probe_meets_under_a_login_saved_over_meanwhile_is_dropped_and_the_queue_is_probed_at_once()
+ {
+    // A job ends for its servers, and the probe that judges its end asks `news`, whose provider
+    // has just begun refusing the login, and `drops`, which holds the answer. The login of `news`
+    // is saved over while the probe is out. When the probe comes back with nothing, the job is
+    // held, but its refusal of the old login says nothing of `news` now: the held queue is asked
+    // at once, the new `news` answers, and the job completes. The hold's own probe is an hour
+    // away, and the tuning outlasts every hold, so no clock decides anything here.
+    let rig = Rig::with(Setup {
+        part_size: 60_000,
+        tuning: patient(),
+        timing: Timing {
+            probes: vec![Duration::from_secs(3_600)],
+            ..Timing::quick()
+        },
+        ..Setup::new(&[("a.bin", 120_000)])
+    })
+    .await;
+    let (asked, other) = (rig.source.message_id(0, 1), rig.source.message_id(0, 2));
+    let lacking = Faults {
+        missing: [asked.clone(), other.clone()].into(),
+        ..Faults::default()
+    };
+    rig.server.set_faults(lacking.clone());
+    let drops = TestServer::start(ServerSetup {
+        credentials: Some((USER.into(), PASSWORD.into())),
+        faults: Faults {
+            hold: [other.clone()].into(),
+            ..Faults::default()
+        },
+        ..ServerSetup::new(rig.source.clone())
+    })
+    .await
+    .unwrap();
+    rig.add_server("drops", &drops);
+
+    // `drops` delivers the article the probe asks for and holds the other, so the job cannot end
+    // yet. Then it drops the other and holds the probe's: the job ends for its servers, and the
+    // probe that judges its end waits on the hold.
+    let id = rig.add(1, 0).await;
+    rig.eventually(
+        "the job fetched one article and waits on the other",
+        async || {
+            let stats = drops.stats();
+            stats.body_count(&asked) >= 1 && stats.body_count(&other) >= 1
+        },
+    )
+    .await;
+    let refused = rig.server.stats().auth_attempts;
+    rig.server.set_faults(Faults {
+        auth_fail: true,
+        ..lacking
+    });
+    drops.set_faults(Faults {
+        hold: [asked.clone()].into(),
+        disconnect_mid_body: [other.clone()].into(),
+        ..Faults::default()
+    });
+    rig.eventually(
+        "the probe that judges the job's end asked both",
+        async || {
+            drops.stats().body_count(&asked) >= 2 && rig.server.stats().auth_attempts > refused
+        },
+    )
+    .await;
+
+    let right = TestServer::start(ServerSetup {
+        credentials: Some((USER.into(), PASSWORD.into())),
+        ..ServerSetup::new(rig.source.clone())
+    })
+    .await
+    .unwrap();
+    rig.status.follow(vec![
+        NewsServer::new(SERVER.into(), engine_server(&right)),
+        NewsServer::new("drops".into(), engine_server(&drops)),
+    ]);
+    rig.slot.servers_changed();
+    drops.set_faults(Faults {
+        disconnect_mid_body: [asked, other].into(),
+        ..Faults::default()
+    });
+
+    rig.completed(&id).await;
+    assert!(right.stats().total_bodies() > 0, "the new news delivered");
+    assert!(
+        matches!(
+            rig.status.get(SERVER).map(|checked| checked.probe),
+            Some(Probe::Ok { .. })
+        ),
+        "{:?}",
+        rig.status.get(SERVER)
+    );
 }

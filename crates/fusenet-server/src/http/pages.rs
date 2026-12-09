@@ -225,6 +225,7 @@ mod tests {
                 next: HOSTILE.to_owned(),
                 detail: HOSTILE.to_owned(),
                 login: false,
+                lockout: false,
             })),
             &form,
         );

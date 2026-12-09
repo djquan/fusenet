@@ -6,7 +6,8 @@
 //!
 //! A server the engine leaves alone or gives up on is failing in [`ServerStatus`], in the words a
 //! probe would use, until it delivers articles again (D13 of the second UX sprint): the Queue,
-//! the Servers rows, System and `servererror` read it there.
+//! the Servers rows, System and `servererror` read it there. A refused login stays until a save
+//! or a Test ends it, whatever the job's other sessions deliver.
 //!
 //! ```text
 //!   JobHandle ──events()──▶ ┌────────────────────────────┐
@@ -24,17 +25,17 @@ use std::time::Duration;
 
 use fusenet::{
     Engine, JobError, JobEvent, JobHandle, JobState, JobWarning, Progress, ServerArticles,
-    ServerConfig, ServerFailure, ServerId, TlsMode, Tuning,
+    ServerFailure, ServerId, Tuning,
 };
 use tokio::sync::Notify;
 use tokio::time::{Instant, MissedTickBehavior};
 
-use crate::dispatch::{Rules, ServerLabel};
+use crate::dispatch::Rules;
 use crate::domain::stats::{Calendar, DayCount};
 use crate::domain::{JobRow, Target, Timestamp};
 use crate::live::Board;
 use crate::post::{PostError, Step};
-use crate::server_status::{self, ServerStatus};
+use crate::server_status::{self, NewsServer, ServerStatus};
 use crate::store::Store;
 
 /// Everything a follower needs.
@@ -59,6 +60,9 @@ pub(crate) struct Follow {
     pub wake: Arc<Notify>,
     /// Where a server the engine gives up on is noted as failing, and as working once it delivers.
     pub status: ServerStatus,
+    /// The servers the job was submitted to, in the order the engine numbers them, with the names
+    /// the settings give them.
+    pub servers: Vec<NewsServer>,
 }
 
 /// How the job ended, as far as the follower can tell.
@@ -126,35 +130,15 @@ impl Notes {
 /// each lost, and how many articles each had delivered when the job last reported.
 struct Health {
     status: ServerStatus,
-    /// Each of the job's servers by its place: the name the settings give it, and its address for
-    /// the words of a problem. `None` for a server the settings no longer name.
-    servers: Vec<Option<(String, server_status::Target)>>,
+    /// Each of the job's servers by its place, with its name and the login the job has for it,
+    /// which says which login an outcome is of.
+    servers: Vec<NewsServer>,
     lost: Vec<Option<ServerFailure>>,
     delivered: Vec<u32>,
 }
 
 impl Health {
-    fn new(
-        status: ServerStatus,
-        servers: &[ServerConfig],
-        names: &[String],
-        labels: &[ServerLabel],
-    ) -> Self {
-        let servers: Vec<Option<(String, server_status::Target)>> = servers
-            .iter()
-            .zip(names)
-            .map(|(server, name)| {
-                labels.iter().any(|label| &label.name == name).then(|| {
-                    let target = server_status::Target {
-                        host: server.host.clone(),
-                        port: server.port,
-                        tls: !matches!(server.tls, TlsMode::None),
-                        login: None,
-                    };
-                    (name.clone(), target)
-                })
-            })
-            .collect();
+    fn new(status: ServerStatus, servers: Vec<NewsServer>) -> Self {
         Self {
             status,
             lost: vec![None; servers.len()],
@@ -180,14 +164,18 @@ impl Health {
             JobEvent::ServerUnavailable { server, reason } => (server, Some(reason.clone())),
             _ => return,
         };
-        let Some(Some((name, target))) = self.servers.get(server.get() as usize) else {
+        let Some(named) = self.servers.get(server.get() as usize) else {
             return;
         };
         let failure =
             failure.unwrap_or_else(|| ServerFailure::Unreachable("nothing arrived".to_owned()));
         let problem =
-            server_status::problem_of(&failure, target, Tuning::default().connect_timeout);
-        self.status.note_failure(name, problem);
+            server_status::problem_of(&failure, &named.target(), Tuning::default().connect_timeout);
+        self.status.record(
+            &named.name,
+            named.login,
+            server_status::Probe::Failed(problem),
+        );
     }
 
     /// A server that delivered an article since the last report works.
@@ -198,8 +186,8 @@ impl Health {
             };
             if articles.fetched > *delivered {
                 *delivered = articles.fetched;
-                if let Some(Some((name, _))) = self.servers.get(place) {
-                    self.status.note_working(name);
+                if let Some(named) = self.servers.get(place) {
+                    self.status.note_working(&named.name, named.login);
                 }
             }
         }
@@ -221,11 +209,11 @@ pub(crate) async fn follow(job: Follow) -> Followed {
         stats_flush,
         wake,
         status,
+        servers,
     } = job;
     let nzo = row.nzo_id.clone();
-    let labels = rules().servers;
-    let server_names = names_of(handle.servers(), &labels);
-    let mut health = Health::new(status, handle.servers(), &server_names, &labels);
+    let server_names: Vec<String> = servers.iter().map(|server| server.name.clone()).collect();
+    let mut health = Health::new(status, servers);
     let mut counting = Counting::new(server_names.clone());
     let mut flush_clock = tokio::time::interval_at(Instant::now() + stats_flush, stats_flush);
     flush_clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -236,18 +224,13 @@ pub(crate) async fn follow(job: Follow) -> Followed {
     let mut notes = Notes::default();
     let wait = handle.wait();
     tokio::pin!(wait);
+    // Biased, with the job's end last: the engine sends an event before it ends the job, so the
+    // events queued when the end is ready are read first, a refused login that ends the job too.
     let result = loop {
         tokio::select! {
-            result = &mut wait => break result,
+            biased;
             event = events.recv(), if listening => match event {
-                Some(event) => {
-                    health.see(&event);
-                    if let Some((kind, text)) = notes.see(&event)
-                        && let Err(error) = store.add_warning(Timestamp::now(), kind, &text).await
-                    {
-                        tracing::warn!(%error, "could not write a warning row");
-                    }
-                }
+                Some(event) => see(&event, &mut health, &mut notes, &store).await,
                 None => listening = false,
             },
             _ = flush_clock.tick() => {
@@ -267,8 +250,14 @@ pub(crate) async fn follow(job: Follow) -> Followed {
                 }
                 Err(_) => sampling = false,
             },
+            result = &mut wait => break result,
         }
     };
+    // An event sent after `events` was polled and before the end was is still queued: it is read
+    // here, without waiting, since the direct unpack may hold the events open.
+    while let Ok(Some(event)) = tokio::time::timeout(Duration::ZERO, events.recv()).await {
+        see(&event, &mut health, &mut notes, &store).await;
+    }
     let (bytes_done, latest) = {
         let latest = progress.borrow().clone();
         (latest.bytes_done, latest)
@@ -307,27 +296,14 @@ pub(crate) async fn follow(job: Follow) -> Followed {
     }
 }
 
-/// The name each of the job's servers is counted under: the enabled `[[server]]` of the settings
-/// with the same host and port that no earlier server of the job took, or `host:port` when the
-/// settings have changed so that none is left. The job keeps the servers it was submitted with,
-/// so this is read once, when the job begins.
-fn names_of(servers: &[ServerConfig], labels: &[ServerLabel]) -> Vec<String> {
-    let mut taken = vec![false; labels.len()];
-    servers
-        .iter()
-        .map(|server| {
-            let found = labels.iter().enumerate().find(|(position, label)| {
-                !taken[*position] && label.host == server.host && label.port == server.port
-            });
-            match found {
-                Some((position, label)) => {
-                    taken[position] = true;
-                    label.name.clone()
-                }
-                None => format!("{}:{}", server.host, server.port),
-            }
-        })
-        .collect()
+/// Notes `event` in the job's health and, the first time of its kind, as a warning row.
+async fn see(event: &JobEvent, health: &mut Health, notes: &mut Notes, store: &Store) {
+    health.see(event);
+    if let Some((kind, text)) = notes.see(event)
+        && let Err(error) = store.add_warning(Timestamp::now(), kind, &text).await
+    {
+        tracing::warn!(%error, "could not write a warning row");
+    }
 }
 
 /// What one server had sent in a run when it was last written down.
@@ -422,30 +398,24 @@ impl Counting {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fusenet::ServerConfig;
 
     fn engine_server(host: &str, port: u16) -> ServerConfig {
         ServerConfig::new(host, port)
     }
 
-    fn label(host: &str, port: u16, name: &str) -> ServerLabel {
-        ServerLabel {
-            host: host.to_owned(),
-            port,
-            name: name.to_owned(),
-        }
+    fn named(name: &str, server: &ServerConfig) -> NewsServer {
+        NewsServer::new(name.to_owned(), server.clone())
     }
 
     #[test]
     fn a_server_the_engine_leaves_alone_fails_for_the_connection_it_lost_and_one_unnamed_is_not_noted()
      {
         let status = ServerStatus::default();
-        let servers = [
-            engine_server("a.example", 563),
-            engine_server("gone.example", 119),
-        ];
-        let labels = [label("a.example", 563, "primary")];
-        let names = names_of(&servers, &labels);
-        let mut health = Health::new(status.clone(), &servers, &names, &labels);
+        let primary = named("primary", &engine_server("a.example", 563));
+        let gone = named("gone", &engine_server("gone.example", 119));
+        status.follow(vec![primary.clone()]);
+        let mut health = Health::new(status.clone(), vec![primary, gone]);
         health.see(&JobEvent::Warning(JobWarning::ConnectionLost {
             server: ServerId::new(0),
             failure: ServerFailure::Unreachable("connection refused".into()),
@@ -475,33 +445,53 @@ mod tests {
     }
 
     #[test]
-    fn a_server_is_counted_under_the_name_the_settings_give_its_host_and_port() {
-        let labels = [
-            label("a.example", 563, "primary"),
-            label("b.example", 119, "fill"),
-        ];
-        let servers = [
-            engine_server("b.example", 119),
-            engine_server("a.example", 563),
-        ];
-        assert_eq!(names_of(&servers, &labels), ["fill", "primary"]);
+    fn a_refused_login_of_a_job_that_ran_with_a_password_since_replaced_is_not_noted() {
+        // The job was given the server before the right password was saved; its connections'
+        // refusals say nothing of the new password.
+        let status = ServerStatus::default();
+        let with = |password: &str| {
+            let mut server = engine_server("a.example", 563);
+            server.credentials = Some(fusenet::Credentials::new("user", password));
+            server
+        };
+        let (old, new) = (with("wrong"), with("right"));
+        status.follow(vec![named("primary", &new)]);
+        let mut health = Health::new(status.clone(), vec![named("primary", &old)]);
+        health.see(&JobEvent::ServerUnavailable {
+            server: ServerId::new(0),
+            reason: ServerFailure::AuthFailed("481".into()),
+        });
+        assert!(status.failing().is_empty(), "{:?}", status.failing());
+        assert_eq!(status.usable().len(), 1);
     }
 
     #[test]
-    fn two_servers_at_one_address_are_two_names_in_the_order_they_are_listed() {
-        let labels = [label("x", 119, "one"), label("x", 119, "two")];
-        let servers = [engine_server("x", 119), engine_server("x", 119)];
-        assert_eq!(names_of(&servers, &labels), ["one", "two"]);
-    }
-
-    #[test]
-    fn a_server_the_settings_no_longer_have_is_counted_under_its_address() {
-        let servers = [engine_server("gone.example", 563)];
-        assert_eq!(names_of(&servers, &[]), ["gone.example:563"]);
-        assert_eq!(
-            names_of(&servers, &[label("gone.example", 119, "other")]),
-            ["gone.example:563"]
+    fn a_refusal_is_kept_under_the_server_the_job_met_it_on_when_another_has_the_same_login() {
+        // One account entered twice. The first stays refused, so the job has the second alone.
+        let mut server = engine_server("x", 119);
+        server.credentials = Some(fusenet::Credentials::new("user", "password"));
+        let (other, news) = (named("other", &server), named("news", &server));
+        let status = ServerStatus::default();
+        status.follow(vec![other.clone(), news.clone()]);
+        status.record(
+            "other",
+            other.login,
+            server_status::Probe::Failed(server_status::problem_of(
+                &ServerFailure::AuthFailed("481".into()),
+                &other.target(),
+                Duration::ZERO,
+            )),
         );
+        let names = |servers: Vec<NewsServer>| -> Vec<String> {
+            servers.into_iter().map(|server| server.name).collect()
+        };
+        assert_eq!(names(status.usable()), ["news"]);
+        let mut health = Health::new(status.clone(), vec![news]);
+        health.see(&JobEvent::ServerUnavailable {
+            server: ServerId::new(0),
+            reason: ServerFailure::AuthFailed("481".into()),
+        });
+        assert!(names(status.usable()).is_empty(), "news is refused too");
     }
 
     /// What the engine says: bytes, and (fetched, missing) for each server.

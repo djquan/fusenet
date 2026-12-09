@@ -37,9 +37,6 @@ pub struct DownloadRules {
     /// `[downloads] download_free` in bytes: the disk watchdog pauses downloading below it, and
     /// a disk hold is released only when its disk has the room the job needs on top of it.
     pub download_free: Option<u64>,
-    /// The enabled `[[server]]`s, in the order the engine has them: what a job's statistics are
-    /// counted under.
-    pub servers: Vec<ServerLabel>,
     /// `[downloads] history_retention`: how long finished jobs stay in history.
     pub history_retention: HistoryRetention,
     /// `[downloads] scripts_dir`, resolved, and `script_timeout`: where a job's script is looked
@@ -56,17 +53,6 @@ pub struct ScriptRules {
     pub timeout: Duration,
 }
 
-/// An enabled server: where the engine connects, and the name its bytes are counted under.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ServerLabel {
-    /// `[[server]] host`.
-    pub host: String,
-    /// `[[server]] port`.
-    pub port: u16,
-    /// `[[server]] name`, which is the host when the file gives none.
-    pub name: String,
-}
-
 /// A way to read [`DownloadRules`].
 pub type Rules = Arc<dyn Fn() -> DownloadRules + Send + Sync>;
 
@@ -80,6 +66,9 @@ pub struct Inputs {
     pub rules: Rules,
     /// The clocks of holds and probes.
     pub timing: Timing,
+    /// What each news server's health is: which servers a job and a probe may log in to, and
+    /// where the followers and the probes write what they find.
+    pub status: ServerStatus,
 }
 
 /// Why a command did not run.
@@ -164,6 +153,7 @@ impl Dispatcher {
             engine: slot,
             rules,
             timing,
+            status,
         } = inputs;
         let mut power_loss_owed = store.meta(MetaKey::PowerLoss).await?.is_some();
         if let Some(engine) = slot.get() {
@@ -177,7 +167,6 @@ impl Dispatcher {
         }
         reconcile::lose_nzbs(&store).await?;
         let board = Board::new();
-        let status = ServerStatus::default();
         let wake = Arc::new(Notify::new());
         let (commands, inbox) = mpsc::channel(64);
         let (stopped_tx, stopped) = watch::channel(false);
@@ -186,6 +175,7 @@ impl Dispatcher {
             store,
             engine_changes: slot.subscribe(),
             servers_changes: slot.subscribe_servers(),
+            returned: status.returned(),
             slot,
             rules,
             timing,
@@ -197,6 +187,7 @@ impl Dispatcher {
             questions: super::Questions::default(),
             failed_probes: 0,
             probe_now: false,
+            ask_refused: false,
             servers_changed: false,
             deadline: None,
             woken: None,
@@ -238,8 +229,8 @@ impl Dispatcher {
         &self.shared.board
     }
 
-    /// What each news server's health is: the last probe of it, and what the engine said of it
-    /// while it ran a job.
+    /// What each news server's health is: the last probe of it, what the engine said of it while
+    /// it ran a job, and whether it refused the login.
     pub fn server_status(&self) -> &ServerStatus {
         &self.shared.status
     }

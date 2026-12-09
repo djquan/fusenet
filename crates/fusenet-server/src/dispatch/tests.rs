@@ -17,9 +17,17 @@ use crate::domain::{
 use crate::http::read::tests::history_of;
 use crate::http::sab::{JobProgress, LiveProgress};
 use crate::live::Board;
+use crate::server_status::{NewsServer, ServerStatus};
 use crate::settings::EngineSlot;
 use crate::store::testing::TempDir;
 use crate::store::{DataDirLock, NewJob, Removal, Store};
+
+/// A status that has `server` as the one news server, called `news`, with nothing known of it.
+fn status_of(server: &ServerConfig) -> ServerStatus {
+    let status = ServerStatus::default();
+    status.follow(vec![NewsServer::new("news".to_owned(), server.clone())]);
+    status
+}
 
 /// What the API handler reads of the board for a request.
 fn live_of(board: &Board) -> LiveProgress {
@@ -79,6 +87,7 @@ async fn a_job_the_engine_fails_has_its_outcome_in_history_when_the_board_lets_i
     let mut news = ServerConfig::new("127.0.0.1", server.addr().port());
     news.tls = TlsMode::None;
     news.max_connections = 2;
+    let status = status_of(&news);
     let mut config = Config::new(vec![news], places.path().join("work"));
     config.tuning = Tuning::quick();
     let engine = Engine::new(config).unwrap();
@@ -92,7 +101,6 @@ async fn a_job_the_engine_fails_has_its_outcome_in_history_when_the_board_lets_i
             category_dirs: Vec::new(),
             permissions: None,
             download_free: None,
-            servers: Vec::new(),
             history_retention: fusenet_config::HistoryRetention::All,
             scripts: ScriptRules {
                 dir: None,
@@ -105,6 +113,7 @@ async fn a_job_the_engine_fails_has_its_outcome_in_history_when_the_board_lets_i
         engine: slot,
         rules,
         timing: Timing::quick(),
+        status,
     })
     .await
     .unwrap();
@@ -229,6 +238,7 @@ async fn a_cancel_of_post_processing_stops_the_job_fails_it_cancelled_and_a_retr
     let mut news = ServerConfig::new("127.0.0.1", server.addr().port());
     news.tls = TlsMode::None;
     news.max_connections = 4;
+    let status = status_of(&news);
     let mut config = Config::new(vec![news], places.path().join("work"));
     config.tuning = Tuning::quick();
     let engine = Engine::new(config).unwrap();
@@ -242,7 +252,6 @@ async fn a_cancel_of_post_processing_stops_the_job_fails_it_cancelled_and_a_retr
             category_dirs: Vec::new(),
             permissions: None,
             download_free: None,
-            servers: Vec::new(),
             history_retention: fusenet_config::HistoryRetention::All,
             scripts: ScriptRules {
                 dir: None,
@@ -255,6 +264,7 @@ async fn a_cancel_of_post_processing_stops_the_job_fails_it_cancelled_and_a_retr
         engine: slot,
         rules,
         timing: Timing::quick(),
+        status,
     })
     .await
     .unwrap();
@@ -429,6 +439,7 @@ async fn a_delete_after_a_cancel_of_post_processing_takes_the_folder_of_a_job_th
         .unwrap();
     let mut news = ServerConfig::new("127.0.0.1", server.addr().port());
     news.tls = TlsMode::None;
+    let status = status_of(&news);
     let mut config = Config::new(vec![news], places.path().join("work"));
     config.tuning = Tuning::quick();
     let engine = Engine::new(config).unwrap();
@@ -442,7 +453,6 @@ async fn a_delete_after_a_cancel_of_post_processing_takes_the_folder_of_a_job_th
             category_dirs: Vec::new(),
             permissions: None,
             download_free: None,
-            servers: Vec::new(),
             history_retention: fusenet_config::HistoryRetention::All,
             scripts: ScriptRules {
                 dir: None,
@@ -455,6 +465,7 @@ async fn a_delete_after_a_cancel_of_post_processing_takes_the_folder_of_a_job_th
         engine: slot,
         rules,
         timing: Timing::quick(),
+        status,
     })
     .await
     .unwrap();
@@ -554,7 +565,6 @@ async fn a_burst_of_adds_is_read_a_few_times_and_not_once_for_each() {
             category_dirs: Vec::new(),
             permissions: None,
             download_free: None,
-            servers: Vec::new(),
             history_retention: fusenet_config::HistoryRetention::All,
             scripts: ScriptRules {
                 dir: None,
@@ -566,6 +576,7 @@ async fn a_burst_of_adds_is_read_a_few_times_and_not_once_for_each() {
     let dispatcher = Dispatcher::start(Inputs {
         store: store.clone(),
         engine: EngineSlot::default(),
+        status: ServerStatus::default(),
         rules,
         timing: Timing {
             disk_recheck: hour,
@@ -752,4 +763,128 @@ async fn the_orphans_among_many_work_directories_are_found_in_one_read_of_the_st
     assert_eq!(found, strays);
     assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1);
     store.shutdown().await.unwrap();
+}
+
+/// What a probe of the held servers says: a server that answers, with the article or a 430, ends
+/// the hold, and a server that fails, a refused login included, does not. Nothing asked is not
+/// knowing, which releases the hold.
+#[test]
+fn a_probe_is_answered_by_one_server_that_answers_and_unknown_when_nothing_was_asked() {
+    use super::Probed;
+    use fusenet::ServerFailure;
+
+    let refused = Err(ServerFailure::AuthFailed("481".into()));
+    let away = Err(ServerFailure::Unreachable("reset".into()));
+    assert_eq!(
+        Probed::of([&refused, &Ok(false)]),
+        Probed::Answered,
+        "a 430 is an answer"
+    );
+    assert_eq!(Probed::of([&refused, &away]), Probed::Silent);
+    assert_eq!(Probed::of([]), Probed::Unknown);
+}
+
+/// L1 of the review of the refused logins: a probe that asks no server because there is nothing to
+/// ask for (here, an NZB that is gone) is not knowing, which releases the hold, where no server
+/// left to ask, every one having refused the login, is silence, which keeps it. The engine's own
+/// test says an id no server can be asked for comes back as no answer at all, which is the same
+/// not knowing; fusenet-nzb drops such an id before it gets here.
+#[tokio::test]
+async fn nothing_to_ask_for_is_not_every_server_refusing() {
+    let dir = TempDir::new("nothing-to-ask");
+    // Nothing listens on the port: a server that were asked would fail, which is silence.
+    let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = unused.local_addr().unwrap().port();
+    drop(unused);
+    let mut config = ServerConfig::new("127.0.0.1", port);
+    config.tls = TlsMode::None;
+    let engine = Engine::new(Config::new(vec![config.clone()], dir.path().join("work"))).unwrap();
+    let status = ServerStatus::default();
+    let news = NewsServer::new("news".to_owned(), config);
+    status.follow(vec![news.clone()]);
+    let gone = dir.path().join("gone.nzb");
+
+    let asked = super::hold::ask_servers(engine.clone(), gone.clone(), vec![news], status.clone());
+    assert_eq!(asked.await, super::Probed::Unknown);
+    let none_left = super::hold::ask_servers(engine, gone, Vec::new(), status);
+    assert_eq!(none_left.await, super::Probed::Silent);
+}
+
+/// L4 of the third review of the refused logins: a probe of a held queue that logged in to one
+/// server and waits on another for its article does not end a refusal of the first that was noted
+/// while it waited, as by a Test of it. The refusal is the newer word.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_probe_that_logged_in_does_not_end_a_refusal_noted_while_it_waited() {
+    const PATIENCE: Duration = Duration::from_secs(60);
+    let dir = TempDir::new("probe-late-ok");
+    let source = ArticleSource::Files {
+        files: vec![("a.bin".into(), vec![0x5a; 20_000])],
+        part_size: 20_000,
+    };
+    let text = source.nzb("news.test");
+    let nzb = dir.path().join("job.nzb");
+    std::fs::write(&nzb, &text).unwrap();
+    let article =
+        crate::domain::dispatch::probe_article(&fusenet::nzb::parse(text.as_bytes()).unwrap())
+            .unwrap();
+    let start = |faults: Faults| {
+        TestServer::start(NewsConfig {
+            credentials: Some(("user".into(), "pass".into())),
+            faults,
+            ..NewsConfig::new(source.clone())
+        })
+    };
+    let quick = start(Faults::default()).await.unwrap();
+    let slow = start(Faults {
+        hold: [article.clone()].into(),
+        ..Faults::default()
+    })
+    .await
+    .unwrap();
+    let named = |name: &str, server: &TestServer| {
+        let mut config = ServerConfig::new("127.0.0.1", server.addr().port());
+        config.tls = TlsMode::None;
+        config.credentials = Some(fusenet::Credentials::new("user", "pass"));
+        NewsServer::new(name.to_owned(), config)
+    };
+    let (a, b) = (named("a", &quick), named("b", &slow));
+    let engine = Engine::new(Config::new(
+        vec![a.config.clone(), b.config.clone()],
+        dir.path().join("work"),
+    ))
+    .unwrap();
+    let status = ServerStatus::default();
+    status.follow(vec![a.clone(), b.clone()]);
+
+    let probe = tokio::spawn(super::hold::ask_servers(
+        engine,
+        nzb,
+        vec![a.clone(), b.clone()],
+        status.clone(),
+    ));
+    let asked = std::time::Instant::now();
+    while quick.stats().auth_successes == 0 || slow.stats().body_count(&article) == 0 {
+        assert!(asked.elapsed() < PATIENCE, "the probe never reached both");
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    let refused = crate::server_status::problem_of(
+        &fusenet::ServerFailure::AuthFailed("481".into()),
+        &a.target(),
+        Duration::ZERO,
+    );
+    status.record("a", a.login, crate::server_status::Probe::Failed(refused));
+    slow.set_faults(Faults::default());
+    assert_eq!(
+        tokio::time::timeout(PATIENCE, probe)
+            .await
+            .unwrap()
+            .unwrap(),
+        super::Probed::Answered
+    );
+    let usable: Vec<String> = status
+        .usable()
+        .into_iter()
+        .map(|server| server.name)
+        .collect();
+    assert_eq!(usable, ["b"], "a stays refused");
 }

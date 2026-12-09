@@ -119,8 +119,9 @@ impl Dispatcher {
 
 impl Dispatcher {
     /// Asks the servers at once about the queue that is held because none of them logs in, and
-    /// does not wait for the next probe, which comes later each time. Says whether a job was
-    /// held for the servers: when none was, there is nothing to ask and nothing changes.
+    /// does not wait for the next probe, which comes later each time. A server that refused the
+    /// login is asked again too. Says whether a job was held for the servers: when none was,
+    /// there is nothing to ask and nothing changes.
     pub async fn unblock_servers(&self) -> Result<bool, DispatchError> {
         self.ask(|reply| Command::Surface(Surface::UnblockServers { reply }))
             .await
@@ -240,8 +241,8 @@ impl Actor {
 }
 
 impl Actor {
-    /// A queue held for the servers is probed at the next pass, and the delays of the probes that
-    /// failed start from the first again.
+    /// A queue held for the servers is probed at the next pass, the servers that refused the
+    /// login included, and the delays of the probes that failed start from the first again.
     async fn unblock_servers(&mut self) -> Result<bool, StoreError> {
         let held = self
             .store
@@ -251,6 +252,7 @@ impl Actor {
             .any(|row| held_for(row, HoldKind::Servers).is_some());
         if held {
             self.probe_now = true;
+            self.ask_refused = true;
             self.failed_probes = 0;
         }
         Ok(held)

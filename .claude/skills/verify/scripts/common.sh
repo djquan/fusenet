@@ -140,13 +140,14 @@ stats_idle() {
   done
 }
 
-# stats_quiet SECONDS [FILE]: waits until the server's BODY counter has held one value for SECONDS, which
-# is how a paused or held queue shows that it asks for nothing: what was in flight lands first and starts
-# the count again. Fails, as a command, when no stretch that long comes in SECONDS + 30.
+# stats_quiet SECONDS [FILE] [COUNTER]: waits until the server's BODY counter (or COUNTER, such as
+# connections_opened) has held one value for SECONDS, which is how a paused or held queue shows that it
+# asks for nothing: what was in flight lands first and starts the count again. Fails, as a command, when
+# no stretch that long comes in SECONDS + 30.
 stats_quiet() {
-  local file=${2:-$RUN/stats} last="" now still=0 polls=$(( $1 * 10 )) end=$((SECONDS + $1 + 30))
+  local file=${2:-$RUN/stats} name=${3:-bodies} last="" now still=0 polls=$(( $1 * 10 )) end=$((SECONDS + $1 + 30))
   while [ "$SECONDS" -lt "$end" ]; do
-    now=$(counter bodies "$file")
+    now=$(counter "$name" "$file")
     if [ "$now" = "$last" ]; then still=$((still + 1)); else last=$now still=0; fi
     [ "$still" -ge "$polls" ] && return 0
     sleep 0.1

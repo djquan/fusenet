@@ -139,10 +139,12 @@ impl Engine {
         Arc::clone(&locked(&self.inner.servers))
     }
 
-    /// Replaces the servers for every job submitted after the call, checked as
-    /// [`Engine::new`] checks them. A job submitted before keeps the list it was submitted with,
-    /// which [`JobHandle::servers`] returns; jobs still download one at a time, so no server ever
-    /// has more connections than its limit. A list that is refused leaves the old one in force.
+    /// Replaces the servers that [`submit`](Self::submit) gives every job after the call, checked
+    /// as [`Engine::new`] checks them; a job given its own by [`submit_to`](Self::submit_to) does
+    /// not read them, so for a caller that submits only that way this is the check alone. A job
+    /// submitted before keeps the list it was submitted with, which [`JobHandle::servers`]
+    /// returns; jobs still download one at a time, so no server ever has more connections than its
+    /// limit. A list that is refused leaves the old one in force.
     pub fn set_servers(&self, servers: Vec<ServerConfig>) -> Result<(), ConfigError> {
         let list = ServerList::new(servers, &self.inner.tuning)?;
         *locked(&self.inner.servers) = Arc::new(list);
@@ -183,10 +185,34 @@ impl Engine {
         nzb_bytes: Vec<u8>,
         options: JobOptions,
     ) -> Result<JobHandle, SubmitError> {
+        self.submit_with(self.servers(), nzb_bytes, options).await
+    }
+
+    /// [`submit`](Self::submit), with `servers` for the job in place of the engine's list. A
+    /// caller that decides which servers a job may log in to, and holds the job when there is
+    /// none, reads the list once and gives it here, so no change of the engine's list between
+    /// its decision and the submit reaches the job. A list [`Engine::new`] would refuse is
+    /// [`SubmitError::Servers`]. The job's connections are its own, as every job's are.
+    pub async fn submit_to(
+        &self,
+        servers: Vec<ServerConfig>,
+        nzb_bytes: Vec<u8>,
+        options: JobOptions,
+    ) -> Result<JobHandle, SubmitError> {
+        let servers = ServerList::new(servers, &self.inner.tuning).map_err(SubmitError::Servers)?;
+        self.submit_with(Arc::new(servers), nzb_bytes, options)
+            .await
+    }
+
+    async fn submit_with(
+        &self,
+        servers: Arc<ServerList>,
+        nzb_bytes: Vec<u8>,
+        options: JobOptions,
+    ) -> Result<JobHandle, SubmitError> {
         if *self.inner.shutdown.borrow() {
             return Err(SubmitError::EngineShutDown);
         }
-        let servers = self.servers();
         let id = JobId::from_nzb_bytes(&nzb_bytes);
         let post_process = options.post_process;
         let (nzb, mut plan, nzb_bytes) = blocking(move || {
@@ -479,25 +505,32 @@ impl Engine {
         found
     }
 
-    /// Connects to every configured server at once, logs in, and fetches one article's body,
-    /// which it throws away. A server that lets a client in and then cannot deliver, which
-    /// [`check_servers`](Self::check_servers) does not see, fails here. Nothing is stored, and
-    /// no job is started or disturbed: the check opens connections of its own, with the job's
-    /// credentials and timeouts. Connecting and logging in have what a job's connection has for
+    /// Connects to each of `servers` at once, logs in, and fetches one article's body, which it
+    /// throws away. A server that lets a client in and then cannot deliver, which
+    /// [`check_servers`](Self::check_servers) does not see, fails here. The servers need not be
+    /// the engine's own: a caller names the ones it wants asked, and leaves out one that refused
+    /// the login, since some providers lock an account after repeated bad logins. Nothing is
+    /// stored, and no job is started or disturbed: the check opens connections of its own, with
+    /// the engine's timeouts. Connecting and logging in have what a job's connection has for
     /// them, and a body that takes longer than [`Tuning::article_deadline_floor`] is a failure.
+    /// A list [`Engine::new`] would refuse is refused here the same way.
     ///
     /// `message_id` is the id as the NZB gives it, without the angle brackets. An id that
     /// cannot be sent to a server, because it is empty, longer than 248 bytes, or holds a
     /// space, a control character, a non-ASCII character or a bracket, is asked of no server,
-    /// and the result is empty. An engine always has a server, so an empty result means that.
+    /// and the result is empty.
     ///
-    /// The results are in the order of the configuration.
-    pub async fn check_article(&self, message_id: &str) -> Vec<ArticleCheck> {
+    /// The results are in the order of `servers`, and each one's [`ServerId`] is its place there.
+    pub async fn check_article(
+        &self,
+        servers: Vec<ServerConfig>,
+        message_id: &str,
+    ) -> Result<Vec<ArticleCheck>, ConfigError> {
         let Some(article) = ArticleId::parse(message_id) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let deadline = self.inner.tuning.article_deadline_floor;
-        let servers = self.servers();
+        let servers = ServerList::new(servers, &self.inner.tuning)?;
         let mut checks = JoinSet::new();
         for server in &servers.runtimes {
             let (id, connector, article) =
@@ -519,7 +552,7 @@ impl Engine {
             }
         }
         found.sort_by_key(|check| check.server);
-        found
+        Ok(found)
     }
 
     /// Stops every job, keeping their work directories, and waits until they have stopped. Jobs

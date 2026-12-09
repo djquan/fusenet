@@ -243,8 +243,8 @@ pub fn downloading<'a>(world: &World<'a>) -> Option<(&'a JobRow, Option<Running>
 /// pass is suspended: past it a suspend throws away the slice hashes and the stage's work.
 ///
 /// - Its user paused it: suspended at once, with no timing rule.
-/// - The settings gave the engine other servers: suspended at once, so that the next submit takes
-///   them (D13 of the second UX sprint). `Engine::set_servers` reaches later submits only.
+/// - The settings have other servers: suspended at once, so that the next submit takes them (D13
+///   of the second UX sprint). A submitted job keeps the servers it was given.
 /// - A `Force` job waits under the global pause: suspended at once, because the job is paused in
 ///   place and has nothing to lose by it.
 /// - A job of a strictly higher priority waits: suspended once the job has run for
@@ -502,6 +502,21 @@ pub fn on_ended(error: &JobError, left: u64) -> Ended {
 
 const ENOSPC: i32 = 28;
 const EIO: i32 = 5;
+
+/// Every news server refused the login, so the job is held for the servers before it is given to
+/// the engine: no login is tried, which some providers lock an account for, and no strike is
+/// counted, since nothing ran.
+pub fn refused_logins() -> Stopped {
+    Stopped {
+        cause: Cause::Servers,
+        strike: false,
+        warn: true,
+        failing: Failing::new(
+            FailKind::ServerFailure,
+            "every news server refused the login",
+        ),
+    }
+}
 
 fn servers_down(failing: Failing) -> Stopped {
     Stopped {

@@ -30,7 +30,7 @@ use crate::admin;
 use crate::app::{AppState, Startup};
 use crate::apps::AppSync;
 use crate::config_writer::{ConfigWriter, ConfigWriterError};
-use crate::dispatch::{self, Dispatcher, DownloadRules, Inputs, ScriptRules, ServerLabel, Timing};
+use crate::dispatch::{self, Dispatcher, DownloadRules, Inputs, ScriptRules, Timing};
 use crate::domain::Timestamp;
 use crate::http::accept::{self, Exempt, Limits};
 use crate::http::auth::session;
@@ -434,17 +434,6 @@ async fn start_dispatcher(store: &Store, live: &Arc<Live>) -> Result<Dispatcher,
                     .downloads
                     .download_free
                     .map(ByteSize::bytes),
-                servers: snapshot
-                    .settings
-                    .servers
-                    .iter()
-                    .filter(|server| server.enabled)
-                    .map(|server| ServerLabel {
-                        host: server.host.clone(),
-                        port: server.port,
-                        name: server.name.clone(),
-                    })
-                    .collect(),
                 history_retention: snapshot.settings.downloads.history_retention,
                 scripts: ScriptRules {
                     dir: snapshot.dirs.scripts.clone(),
@@ -458,6 +447,7 @@ async fn start_dispatcher(store: &Store, live: &Arc<Live>) -> Result<Dispatcher,
         engine: live.engine().clone(),
         rules,
         timing: Timing::for_process(),
+        status: live.server_status().clone(),
     })
     .await?)
 }
@@ -609,20 +599,16 @@ fn warn_on_open_files() {
 /// server's address, login or state differ from when it was last probed, and a failing server
 /// again on its own clock.
 fn spawn_server_checks(app: &AppState, writer: &ConfigWriter) {
-    let (status, changed, app) = (
-        app.server_status().clone(),
-        writer.changed_signal(),
-        app.clone(),
-    );
-    status.refresh(&app.snapshot());
+    let (status, changed) = (app.server_status().clone(), writer.changed_signal());
+    status.refresh();
     let every = server_status::recheck_for_process();
     let mut rechecks = tokio::time::interval_at(tokio::time::Instant::now() + every, every);
     rechecks.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
     tokio::spawn(async move {
         loop {
             tokio::select! {
-                () = changed.notified() => status.refresh(&app.snapshot()),
-                _ = rechecks.tick() => status.recheck(&app.snapshot()),
+                () = changed.notified() => status.refresh(),
+                _ = rechecks.tick() => status.recheck(),
             }
         }
     });

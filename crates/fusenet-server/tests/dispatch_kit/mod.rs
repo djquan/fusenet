@@ -8,12 +8,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use fusenet::{Config, Credentials, Engine, ServerConfig, TlsMode, Tuning};
+use fusenet::{Config, Credentials, Engine, ServerConfig, ServerFailure, TlsMode, Tuning};
 use fusenet_config::HistoryRetention;
 use fusenet_server::dispatch::{
-    Dispatcher, DownloadRules, Inputs, Rules, ScriptRules, ServerLabel, Timing, begin_run,
+    Dispatcher, DownloadRules, Inputs, Rules, ScriptRules, Timing, begin_run,
 };
 use fusenet_server::domain::{JobRow, NzoId, Outcome, Phase, QueueState, Source, Target};
+use fusenet_server::server_status::{NewsServer, Probe, ServerStatus, problem_of};
 use fusenet_server::settings::EngineSlot;
 use fusenet_server::store::{NewJob, Store};
 use fusenet_testserver::{
@@ -98,6 +99,16 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
+/// How the engine connects to the test server `server`: the rig's login, no TLS, four
+/// connections.
+pub fn engine_server(server: &TestServer) -> ServerConfig {
+    let mut config = ServerConfig::new("127.0.0.1", server.addr().port());
+    config.credentials = Some(Credentials::new(USER, PASSWORD));
+    config.tls = TlsMode::None;
+    config.max_connections = 4;
+    config
+}
+
 /// A tuning that gives a server that fails every article up in a second or two.
 pub fn hurried() -> Tuning {
     let mut tuning = Tuning::quick();
@@ -146,6 +157,9 @@ pub struct Setup {
     pub download_free: Option<u64>,
     /// `[downloads] history_retention`.
     pub history_retention: HistoryRetention,
+    /// The status keeps the server's login as refused before the dispatcher starts, as a refusal
+    /// met earlier in the same process leaves it.
+    pub refused: bool,
 }
 
 impl Setup {
@@ -162,6 +176,7 @@ impl Setup {
             permissions: None,
             download_free: None,
             history_retention: HistoryRetention::All,
+            refused: false,
         }
     }
 }
@@ -176,6 +191,8 @@ pub struct Rig {
     pub source: ArticleSource,
     pub slot: EngineSlot,
     pub engine: Engine,
+    /// What the news server's health is, as `fusenet serve` keeps it: it knows the one server.
+    pub status: ServerStatus,
     pub dispatcher: Dispatcher,
     pub work: PathBuf,
     pub complete: PathBuf,
@@ -243,16 +260,24 @@ impl Rig {
         .unwrap();
         let work = places.path().join("work");
         let complete = places.path().join("complete");
-        let mut server_config = ServerConfig::new("127.0.0.1", server.addr().port());
-        server_config.credentials = Some(Credentials::new(USER, PASSWORD));
-        server_config.tls = TlsMode::None;
-        server_config.max_connections = 4;
-        let mut config = Config::new(vec![server_config], &work);
+        let server_config = engine_server(&server);
+        let mut config = Config::new(vec![server_config.clone()], &work);
         config.tuning = setup.tuning.clone();
         let engine = Engine::new(config).unwrap();
         let slot = EngineSlot::default();
         if setup.engine {
             assert!(slot.fill(engine.clone()));
+        }
+        let status = ServerStatus::default();
+        let news = NewsServer::new(SERVER.into(), server_config);
+        status.follow(vec![news.clone()]);
+        if setup.refused {
+            let refused = problem_of(
+                &ServerFailure::AuthFailed("481 Authentication failed".into()),
+                &news.target(),
+                Duration::ZERO,
+            );
+            status.record(SERVER, news.login, Probe::Failed(refused));
         }
         let rules = Arc::new(Mutex::new(DownloadRules {
             complete_dir: complete.clone(),
@@ -260,17 +285,12 @@ impl Rig {
             permissions: setup.permissions.map(|bits| bits.parse().unwrap()),
             download_free: setup.download_free,
             history_retention: setup.history_retention,
-            servers: vec![ServerLabel {
-                host: "127.0.0.1".into(),
-                port: server.addr().port(),
-                name: SERVER.into(),
-            }],
             scripts: ScriptRules {
                 dir: None,
                 timeout: std::time::Duration::from_secs(60),
             },
         }));
-        let dispatcher = Self::dispatcher(&store, &slot, &rules, &setup).await;
+        let dispatcher = Self::dispatcher(&store, &slot, &status, &rules, &setup).await;
         Self {
             rules,
             data,
@@ -280,6 +300,7 @@ impl Rig {
             source,
             slot,
             engine,
+            status,
             dispatcher,
             work,
             complete,
@@ -290,6 +311,7 @@ impl Rig {
     async fn dispatcher(
         store: &Store,
         slot: &EngineSlot,
+        status: &ServerStatus,
         rules: &Arc<Mutex<DownloadRules>>,
         setup: &Setup,
     ) -> Dispatcher {
@@ -300,6 +322,7 @@ impl Rig {
             engine: slot.clone(),
             rules,
             timing: setup.timing.clone(),
+            status: status.clone(),
         })
         .await
         .unwrap()
@@ -353,6 +376,24 @@ impl Rig {
         self.store.add_job(job).await.unwrap();
         self.dispatcher.wake();
         nzo(n)
+    }
+
+    /// Saves `server` as the one news server's new settings, as `Live` applies a save: the engine
+    /// checks it, the status takes it, and the dispatcher is told the servers changed.
+    pub fn save_servers(&self, server: ServerConfig) {
+        self.engine.set_servers(vec![server.clone()]).unwrap();
+        self.status
+            .follow(vec![NewsServer::new(SERVER.into(), server)]);
+        self.slot.servers_changed();
+    }
+
+    /// Adds `server` to the settings as a second news server called `name`, after the rig's own,
+    /// as `Live` applies a save before any job: the status takes both.
+    pub fn add_server(&self, name: &str, server: &TestServer) {
+        self.status.follow(vec![
+            NewsServer::new(SERVER.into(), engine_server(&self.server)),
+            NewsServer::new(name.into(), engine_server(server)),
+        ]);
     }
 
     /// Edits `history_retention` as a user edits the settings file.

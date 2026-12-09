@@ -377,6 +377,7 @@ async fn test_server(server: Option<&NewServer>) -> Probe {
             next: "Fill in its host first.".to_owned(),
             detail: String::new(),
             login: false,
+            lockout: false,
         });
     };
     server_status::probe(&Target {

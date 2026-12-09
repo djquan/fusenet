@@ -72,7 +72,7 @@
 </details>
 </div>
 {%- if let Some(down) = c.servers_down -%}
-<p class="alert">No news server answers. {{ down.name }}: {{ down.problem }} <a class="btn" href="{{ base }}/settings/servers#server-{{ down.index }}">Edit server</a></p>
+<p class="alert">{% if down.login %}{{ down.name }} cannot log in. {{ down.problem }}{% else %}No news server answers. {{ down.name }}: {{ down.problem }}{% endif %} <a class="btn" href="{{ base }}/settings/servers#server-{{ down.index }}">Edit server</a></p>
 {%- endif -%}
 {%- if let Some(disk) = c.disk -%}
 <p class="alert">{{ disk.sentence() }} <a class="btn" href="{{ base }}/settings/downloads#d-download_free">Edit limit</a></p>

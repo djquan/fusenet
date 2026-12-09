@@ -13,6 +13,7 @@ use crate::domain::watchdog::{self, Move};
 use crate::domain::{
     Hold, HoldKind, JobRow, NzoId, PauseReason, PauseState, Phase, Progress, QueueState, Timestamp,
 };
+use crate::server_status::{self, NewsServer, ServerStatus, locks_out, problem_of};
 use crate::store::{Store, StoreError};
 
 /// The jobs held back, and why.
@@ -106,10 +107,22 @@ async fn has_room(
     .unwrap_or(true)
 }
 
-/// Asks the servers for the first article of the NZB's largest file, which is what `check_article`
+/// Asks `servers` for the first article of the NZB's largest file, which is what `check_article`
 /// does on a connection of its own: it sees a server that lets a client in and then cannot
-/// deliver, which logging in does not.
-pub(super) async fn ask_servers(engine: Engine, nzb: std::path::PathBuf) -> Probed {
+/// deliver, which logging in does not. What each server's login came to goes to `status` under
+/// the login it was asked with, as every probe's does: a refused one keeps the server out of the
+/// next jobs and probes, and one that logged in ends a refusal noted before the probe began, not
+/// one noted while it waited. With no server to ask, since every one refused the login, nothing is
+/// connected to.
+pub(super) async fn ask_servers(
+    engine: Engine,
+    nzb: std::path::PathBuf,
+    servers: Vec<NewsServer>,
+    status: ServerStatus,
+) -> Probed {
+    if servers.is_empty() {
+        return Probed::Silent;
+    }
     let article = tokio::task::spawn_blocking(move || {
         let bytes = std::fs::read(nzb).ok()?;
         let parsed = fusenet::nzb::parse(&bytes).ok()?;
@@ -121,14 +134,40 @@ pub(super) async fn ask_servers(engine: Engine, nzb: std::path::PathBuf) -> Prob
     let Some(article) = article else {
         return Probed::Unknown;
     };
-    let checks = engine.check_article(&article).await;
-    if checks.is_empty() {
-        Probed::Unknown
-    } else if checks.iter().any(|check| check.outcome.is_ok()) {
-        Probed::Answered
-    } else {
-        Probed::Silent
+    let configs = servers.iter().map(|server| server.config.clone()).collect();
+    let begun = status.mark();
+    let checks = match engine.check_article(configs, &article).await {
+        Ok(checks) => checks,
+        Err(error) => {
+            tracing::warn!(%error, "the servers could not be asked for an article");
+            return Probed::Unknown;
+        }
+    };
+    for check in &checks {
+        let Some(server) = usize::try_from(check.server.get())
+            .ok()
+            .and_then(|at| servers.get(at))
+        else {
+            continue;
+        };
+        match &check.outcome {
+            Ok(_) => status.record_since(
+                &server.name,
+                server.login,
+                server_status::Probe::Ok {
+                    ms: u64::try_from(check.elapsed.as_millis()).unwrap_or(u64::MAX),
+                },
+                begun,
+            ),
+            Err(failure) if locks_out(failure) => status.record(
+                &server.name,
+                server.login,
+                server_status::Probe::Failed(problem_of(failure, &server.target(), check.elapsed)),
+            ),
+            Err(_) => {}
+        }
     }
+    Probed::of(checks.iter().map(|check| &check.outcome))
 }
 
 fn seconds(later: Timestamp, now: Timestamp) -> Duration {
@@ -175,6 +214,7 @@ impl Actor {
             .find_map(|row| held_for(row, HoldKind::Servers).map(|hold| (row, hold)));
         if held.is_none() {
             self.probe_now = false;
+            self.ask_refused = false;
         }
         if self.questions.idle()
             && let Some(engine) = engine
@@ -182,15 +222,25 @@ impl Actor {
             && (self.probe_now || due(hold, now))
             && let Some(nzb) = row.nzb()
         {
-            let task = tokio::spawn(ask_servers(
-                engine.clone(),
-                self.store.nzb_path(&nzb.content),
-            ));
-            self.questions.asking = Some(Probe {
-                why: Why::Held(row.nzo_id.clone()),
-                task,
-            });
+            let servers = if self.ask_refused {
+                self.status.servers()
+            } else {
+                self.status.usable()
+            };
             self.probe_now = false;
+            self.ask_refused = false;
+            if !servers.is_empty() {
+                let task = tokio::spawn(ask_servers(
+                    engine.clone(),
+                    self.store.nzb_path(&nzb.content),
+                    servers,
+                    self.status.clone(),
+                ));
+                self.questions.asking = Some(Probe {
+                    why: Why::Held(row.nzo_id.clone()),
+                    task,
+                });
+            }
         }
         Ok(released)
     }
@@ -276,9 +326,9 @@ impl Actor {
     }
 
     /// How long until something the dispatcher watches is due: the end of a timed pause, the next
-    /// probe, the next try of a busy job, the next look at the disks (always, so that a
-    /// `download_free` that is added while a job runs is read within one), and when the rule says to
-    /// look again at a job a higher priority waits for (`look_again`).
+    /// probe while a server is left to ask, the next try of a busy job, the next look at the disks
+    /// (always, so that a `download_free` that is added while a job runs is read within one), and
+    /// when the rule says to look again at a job a higher priority waits for (`look_again`).
     pub(super) fn nap_for(
         &self,
         rows: &[JobRow],
@@ -308,7 +358,10 @@ impl Actor {
                 Hold::Busy { next_try, .. } => soon(seconds(*next_try, now)),
                 Hold::Disk { .. } => {}
                 Hold::Servers { next_probe, .. } => {
-                    if !std::mem::replace(&mut servers_seen, true) && self.questions.idle() {
+                    if !std::mem::replace(&mut servers_seen, true)
+                        && self.questions.idle()
+                        && !self.status.usable().is_empty()
+                    {
                         soon(seconds(*next_probe, now));
                     }
                 }

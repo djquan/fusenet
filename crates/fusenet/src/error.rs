@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use fusenet_nzb::ParseError;
 pub use fusenet_rar::{CorruptReason as RarCorruption, Unsupported as RarUnsupported};
 
+use crate::config::ConfigError;
 use crate::events::ServerFailure;
 use crate::ids::{JobId, ServerId};
 use crate::text::human_size;
@@ -85,6 +86,10 @@ pub enum SubmitError {
         #[source]
         source: io::Error,
     },
+    /// The servers named for the job ([`Engine::submit_to`](crate::Engine::submit_to)) are a
+    /// list [`Engine::new`](crate::Engine::new) would refuse.
+    #[error("the servers cannot be used: {0}")]
+    Servers(#[source] ConfigError),
 }
 
 /// Why a job did not complete.
@@ -470,6 +475,8 @@ pub enum SubmitKind {
     /// Preparing the work directory, or looking at the output directory, failed
     /// ([`SubmitError::Io`]).
     Io,
+    /// The servers named for the job cannot be used ([`SubmitError::Servers`]).
+    Servers,
 }
 
 impl SubmitKind {
@@ -486,6 +493,7 @@ impl SubmitKind {
             Self::AlreadyRunning => "already_running",
             Self::EngineShutDown => "engine_shut_down",
             Self::Io => "io",
+            Self::Servers => "servers",
         }
     }
 }
@@ -503,6 +511,7 @@ impl SubmitError {
             Self::AlreadyRunning { .. } => SubmitKind::AlreadyRunning,
             Self::EngineShutDown => SubmitKind::EngineShutDown,
             Self::Io { .. } => SubmitKind::Io,
+            Self::Servers(_) => SubmitKind::Servers,
         }
     }
 }
@@ -1009,6 +1018,11 @@ mod tests {
                 SubmitKind::Io,
                 "io",
             ),
+            (
+                SubmitError::Servers(ConfigError::NoServers),
+                SubmitKind::Servers,
+                "servers",
+            ),
         ];
         let mut names = Vec::new();
         for (error, kind, name) in cases {
@@ -1018,7 +1032,7 @@ mod tests {
         }
         names.sort_unstable();
         names.dedup();
-        assert_eq!(names.len(), 9);
+        assert_eq!(names.len(), 10);
     }
 
     #[test]

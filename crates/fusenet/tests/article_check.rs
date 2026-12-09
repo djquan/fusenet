@@ -15,6 +15,14 @@ fn source() -> fusenet_testserver::ArticleSource {
     files_source(&[("a.bin", 300_000)], 100_000)
 }
 
+/// What a check of every server of the farm finds.
+async fn ask(farm: &Farm, id: &str) -> Vec<ArticleCheck> {
+    farm.engine
+        .check_article(farm.config.servers.clone(), id)
+        .await
+        .unwrap()
+}
+
 fn failing(check: &ArticleCheck) -> &ServerFailure {
     check.outcome.as_ref().unwrap_err()
 }
@@ -60,7 +68,7 @@ async fn check_article_tells_delivered_missing_and_failing_apart() {
     let (farm, id) = farm_of_every_shape().await;
     let read_idle = steady().read_idle_timeout;
 
-    let checks = farm.engine.check_article(&id).await;
+    let checks = ask(&farm, &id).await;
     assert_eq!(
         checks.iter().map(|check| check.server).collect::<Vec<_>>(),
         (0..5).map(ServerId::new).collect::<Vec<_>>(),
@@ -100,7 +108,7 @@ async fn check_article_tells_delivered_missing_and_failing_apart() {
 async fn logging_in_says_nothing_about_a_server_that_cannot_deliver() {
     let (farm, id) = farm_of_every_shape().await;
     let logins = farm.engine.check_servers().await;
-    let checks = farm.engine.check_article(&id).await;
+    let checks = ask(&farm, &id).await;
     for shape in [3, 4] {
         assert_eq!(
             logins[shape].outcome,
@@ -126,9 +134,42 @@ async fn an_id_that_cannot_be_asked_for_is_asked_of_no_server() {
         "a\r\nQUIT",
         long.as_str(),
     ] {
-        assert!(farm.engine.check_article(id).await.is_empty(), "{id:?}");
+        assert!(ask(&farm, id).await.is_empty(), "{id:?}");
     }
     assert_eq!(farm.servers[0].stats().connections_opened, 0);
+}
+
+#[tokio::test]
+async fn a_check_asks_only_the_servers_it_is_given_and_numbers_them_by_their_place() {
+    // The engine has both servers; the check is given the second alone, as a caller leaves out
+    // one that refused the login.
+    let source = source();
+    let id = source.message_id(0, 1);
+    let refusing = Faults {
+        auth_fail: true,
+        ..Faults::default()
+    };
+    let farm = Farm::start(
+        source,
+        vec![refusing, Faults::default()],
+        2,
+        Tuning::quick(),
+    )
+    .await;
+    let checks = farm
+        .engine
+        .check_article(vec![farm.config.servers[1].clone()], &id)
+        .await
+        .unwrap();
+    assert_eq!(checks.len(), 1, "{checks:?}");
+    assert_eq!(checks[0].server, ServerId::new(0));
+    assert_eq!(checks[0].outcome, Ok(true));
+    assert_eq!(farm.servers[0].stats().connections_opened, 0);
+    assert_eq!(
+        farm.engine.check_article(Vec::new(), &id).await,
+        Err(fusenet::ConfigError::NoServers),
+        "a list the engine would refuse"
+    );
 }
 
 #[tokio::test]
@@ -144,7 +185,7 @@ async fn a_server_that_sends_the_article_too_slowly_fails_at_the_article_deadlin
     };
     let farm = Farm::start(source, vec![slow], 2, tuning).await;
 
-    let checks = farm.engine.check_article(&id).await;
+    let checks = ask(&farm, &id).await;
     assert_eq!(checks.len(), 1);
     assert!(
         matches!(failing(&checks[0]), ServerFailure::Unreachable(_)),
@@ -177,7 +218,7 @@ async fn the_article_check_gives_logging_in_what_a_job_connection_gives_it_and_n
     };
     let farm = Farm::start(source, vec![trickling], 2, tuning).await;
 
-    let checks = farm.engine.check_article(&id).await;
+    let checks = ask(&farm, &id).await;
     assert_eq!(farm.servers[0].stats().bodies_read, 0, "{checks:?}");
     let ServerFailure::Unreachable(text) = failing(&checks[0]) else {
         panic!("{:?}", checks[0]);
@@ -200,7 +241,7 @@ async fn a_server_that_logs_in_slowly_and_delivers_the_article_passes_the_check(
     };
     let farm = Farm::start(source, vec![slow_login], 2, tuning).await;
 
-    let checks = farm.engine.check_article(&id).await;
+    let checks = ask(&farm, &id).await;
     assert_eq!(checks[0].outcome, Ok(true), "{checks:?}");
     assert_eq!(farm.servers[0].stats().bodies_finished, 1);
 }
@@ -227,7 +268,10 @@ async fn a_check_uses_connections_of_its_own_and_leaves_a_running_job_alone() {
     })
     .await;
 
-    let checks = rig.engine.check_article(&id).await;
+    let mut server = fusenet::ServerConfig::new("127.0.0.1", rig.server.addr().port());
+    server.credentials = Some(fusenet::Credentials::new(USER, PASSWORD));
+    server.tls = fusenet::TlsMode::None;
+    let checks = rig.engine.check_article(vec![server], &id).await.unwrap();
     assert_eq!(checks.len(), 1);
     assert_eq!(checks[0].outcome, Ok(true));
     rig.server.set_faults(Faults::default());

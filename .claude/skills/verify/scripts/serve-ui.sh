@@ -80,8 +80,8 @@ expect "the stylesheet applies to it (the login column is 24rem wide)" \
 b_eval "document.querySelector('#password').value = '$password'; document.querySelector('form').requestSubmit(); true" > /dev/null
 expect "the right password lands on the Queue page" b_wait "location.pathname === '/' && document.querySelector('h1').textContent === 'Queue'" 15
 expect "its title is Queue - fusenet" test "$(b_eval 'document.title')" = 'Queue - fusenet'
-expect "the navigation has Queue, History, Search, Settings and System, Queue marked" \
-  test "$(b_eval "Array.from(document.querySelectorAll('.nav a')).map((a) => a.textContent + (a.getAttribute('aria-current') ? '*' : '')).join(' ')")" = 'Queue* History Search Settings System'
+expect "the navigation has Queue, Search, History, Settings and System, Queue marked" \
+  test "$(b_eval "Array.from(document.querySelectorAll('.nav a')).map((a) => a.textContent + (a.getAttribute('aria-current') ? '*' : '')).join(' ')")" = 'Queue* Search History Settings System'
 
 # --- four jobs
 a=$(add 'Paper.Comets.S06E03.1080p.WEB-DL.DDP5.1.H.264-FUSE' a tv 0)
