@@ -191,9 +191,9 @@ A grab is live while `settled` is NULL. The watcher settles it when the job row 
 | `ask_search(target)` | A row of the queue of searches, and a notification on `wake()` |
 | `set_library(path)` | Probes the folder as a category's is probed, then writes `[series] library` |
 | `list()`, `detail(id)` | What the Series pages read: a count line for each show, and a show with its seasons and the state of each episode |
-| `hunt(id)`, `wants(id)`, `choose_show(id)` | What the watcher reads of a show: the episodes it wants and the facts of each season, the show as `choose` reads it, the row of each episode by season and number, and the blocked titles |
+| `hunt(id)` | What the watcher reads of a show, in one read: the episodes it wants and the facts of each season, the show as `choose` reads it, the row of each episode by season and number, and the blocked titles |
 
-A target is `SeriesTarget::{Show(SeriesId), Season(SeriesId, u16), Episode(EpisodeId)}`. What the watcher writes it writes through the store: `record_series_grab`, `settle_series_grab` (the files of a finished job, or a block that queues the searches again), `block_series_title`, `queued_series_searches` and `finish_series_search`.
+A target is `SeriesTarget::{Show(SeriesId), Season(SeriesId, u16), Episode(SeriesId, EpisodeId)}`; an episode that is not the show's is refused. What the watcher writes it writes through the store: the grab's rows in the commit that adds its job (`Store::add_series_job`), `settle_series_grab` (the files of a finished job, or a block that queues the searches again), `block_series_title`, `queued_series_searches` and `finish_series_search`.
 
 ## Parsing a release title
 
