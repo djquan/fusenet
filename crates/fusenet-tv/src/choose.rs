@@ -65,6 +65,8 @@ pub struct Show {
     /// part ends in a year is this show only when the year is this one, so a show with no year
     /// is no release that names one.
     pub year: Option<u16>,
+    /// The country of the show's network, as ISO 3166 gives it (`US`, `GB`), from TVmaze.
+    pub country: Option<String>,
     /// The resolution wanted.
     pub resolution: ResolutionFilter,
 }

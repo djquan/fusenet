@@ -127,6 +127,7 @@ fn main() {
         tvdb: Some(73244),
         tvmaze: Some(526),
         year: Some(2005),
+        country: Some("US".to_owned()),
         resolution: ResolutionFilter::Any,
     };
     let mut wants = Wants::default();

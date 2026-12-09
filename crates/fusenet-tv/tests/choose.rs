@@ -15,6 +15,7 @@ fn show() -> Show {
         tvdb: Some(TVDB),
         tvmaze: Some(TVMAZE),
         year: None,
+        country: None,
         resolution: ResolutionFilter::Any,
     }
 }
@@ -363,38 +364,67 @@ fn rule_2_an_item_with_no_id_and_another_title_is_not_this_show() {
 
 // Rule 2, the country: a release may add the country of the show to its title.
 
+/// A show of the United States, as TVmaze gives NBC's country.
 fn office(title: &str) -> Show {
     Show {
         keys: vec![key(title)],
+        country: Some("US".to_owned()),
         ..show()
     }
 }
 
 #[test]
-fn rule_2_a_trailing_country_word_that_the_title_of_the_show_lacks_is_this_show() {
+fn rule_2_a_trailing_country_word_of_the_shows_own_country_is_this_show() {
     let offers = [
         offer("The.Office.US.S01E05.720p.HDTV"),
+        offer("the office us - s01e10 - Title [720p]"),
+        offer("The Office (US) S01E11 720p HDTV"),
+    ];
+    let all = wants(&[(1, 5), (1, 10), (1, 11)]);
+    let mut picked = picks(&office("The Office"), &all, &offers);
+    picked.sort_unstable();
+    assert_eq!(picked, [0, 1, 2]);
+}
+
+#[test]
+fn rule_2_a_trailing_country_word_of_another_country_is_another_show() {
+    let offers = [
         offer("The.Office.UK.S01E06.720p.HDTV"),
         offer("The.Office.AU.S01E07.720p.HDTV"),
         offer("The.Office.NZ.S01E08.720p.HDTV"),
         offer("The.Office.CA.S01E09.720p.HDTV"),
-        offer("the office us - s01e10 - Title [720p]"),
-        offer("The Office (US) S01E11 720p HDTV"),
         offer("[Group] The_Office_Uk_S01E12_720p"),
     ];
-    let all = wants(&[
-        (1, 5),
-        (1, 6),
-        (1, 7),
-        (1, 8),
-        (1, 9),
-        (1, 10),
-        (1, 11),
-        (1, 12),
-    ]);
-    let mut picked = picks(&office("The Office"), &all, &offers);
+    let all = wants(&[(1, 6), (1, 7), (1, 8), (1, 9), (1, 12)]);
+    assert!(choose(&office("The Office"), &all, &offers).is_empty());
+    let british = Show {
+        country: Some("GB".to_owned()),
+        ..office("The Office")
+    };
+    let mut picked = picks(&british, &all, &offers);
     picked.sort_unstable();
-    assert_eq!(picked, [0, 1, 2, 3, 4, 5, 6, 7]);
+    assert_eq!(picked, [0, 4], "uk is Great Britain's code, GB");
+}
+
+#[test]
+fn rule_2_a_country_word_is_no_match_for_a_show_whose_country_is_not_known() {
+    let unknown = Show {
+        country: None,
+        ..office("The Office")
+    };
+    assert!(
+        choose(
+            &unknown,
+            &one((1, 5)),
+            &[offer("The.Office.US.S01E05.720p.HDTV")]
+        )
+        .is_empty()
+    );
+    assert_eq!(
+        picks(&unknown, &one((1, 5)), &[offer("The.Office.S01E05.720p.HDTV")]),
+        [0],
+        "a release with no country word still matches by its title"
+    );
 }
 
 #[test]
