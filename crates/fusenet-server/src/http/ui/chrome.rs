@@ -18,8 +18,8 @@ pub enum Nav {
 impl Nav {
     pub const ALL: [Self; 5] = [
         Self::Queue,
-        Self::History,
         Self::Search,
+        Self::History,
         Self::Settings,
         Self::System,
     ];
