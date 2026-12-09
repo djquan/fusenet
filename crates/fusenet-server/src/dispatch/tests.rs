@@ -17,11 +17,19 @@ use crate::domain::{
 use crate::http::read::tests::history_of;
 use crate::http::sab::{JobProgress, LiveProgress};
 use crate::live::Board;
+use crate::server_status::{NewsServer, ServerStatus};
 use crate::settings::EngineSlot;
 use crate::store::testing::TempDir;
 use crate::store::{DataDirLock, NewJob, Removal, Store};
 
 /// What the API handler reads of the board for a request.
+/// A status that has `server` as the one news server, called `news`, with nothing known of it.
+fn status_of(server: &ServerConfig) -> ServerStatus {
+    let status = ServerStatus::default();
+    status.follow(vec![NewsServer::new("news".to_owned(), server.clone())]);
+    status
+}
+
 fn live_of(board: &Board) -> LiveProgress {
     let view = board.view();
     LiveProgress {
@@ -79,6 +87,7 @@ async fn a_job_the_engine_fails_has_its_outcome_in_history_when_the_board_lets_i
     let mut news = ServerConfig::new("127.0.0.1", server.addr().port());
     news.tls = TlsMode::None;
     news.max_connections = 2;
+    let status = status_of(&news);
     let mut config = Config::new(vec![news], places.path().join("work"));
     config.tuning = Tuning::quick();
     let engine = Engine::new(config).unwrap();
@@ -104,7 +113,7 @@ async fn a_job_the_engine_fails_has_its_outcome_in_history_when_the_board_lets_i
         engine: slot,
         rules,
         timing: Timing::quick(),
-        status: crate::server_status::ServerStatus::default(),
+        status,
     })
     .await
     .unwrap();
@@ -229,6 +238,7 @@ async fn a_cancel_of_post_processing_stops_the_job_fails_it_cancelled_and_a_retr
     let mut news = ServerConfig::new("127.0.0.1", server.addr().port());
     news.tls = TlsMode::None;
     news.max_connections = 4;
+    let status = status_of(&news);
     let mut config = Config::new(vec![news], places.path().join("work"));
     config.tuning = Tuning::quick();
     let engine = Engine::new(config).unwrap();
@@ -254,7 +264,7 @@ async fn a_cancel_of_post_processing_stops_the_job_fails_it_cancelled_and_a_retr
         engine: slot,
         rules,
         timing: Timing::quick(),
-        status: crate::server_status::ServerStatus::default(),
+        status,
     })
     .await
     .unwrap();
@@ -429,6 +439,7 @@ async fn a_delete_after_a_cancel_of_post_processing_takes_the_folder_of_a_job_th
         .unwrap();
     let mut news = ServerConfig::new("127.0.0.1", server.addr().port());
     news.tls = TlsMode::None;
+    let status = status_of(&news);
     let mut config = Config::new(vec![news], places.path().join("work"));
     config.tuning = Tuning::quick();
     let engine = Engine::new(config).unwrap();
@@ -454,7 +465,7 @@ async fn a_delete_after_a_cancel_of_post_processing_takes_the_folder_of_a_job_th
         engine: slot,
         rules,
         timing: Timing::quick(),
-        status: crate::server_status::ServerStatus::default(),
+        status,
     })
     .await
     .unwrap();
@@ -565,7 +576,7 @@ async fn a_burst_of_adds_is_read_a_few_times_and_not_once_for_each() {
     let dispatcher = Dispatcher::start(Inputs {
         store: store.clone(),
         engine: EngineSlot::default(),
-        status: crate::server_status::ServerStatus::default(),
+        status: ServerStatus::default(),
         rules,
         timing: Timing {
             disk_recheck: hour,
@@ -788,9 +799,9 @@ async fn nothing_to_ask_for_is_not_every_server_refusing() {
     let mut config = ServerConfig::new("127.0.0.1", port);
     config.tls = TlsMode::None;
     let engine = Engine::new(Config::new(vec![config.clone()], dir.path().join("work"))).unwrap();
-    let status = crate::server_status::ServerStatus::default();
-    let news = crate::server_status::NewsServer::new("news".to_owned(), config);
-    status.follow(vec![news.clone()]).unwrap();
+    let status = ServerStatus::default();
+    let news = NewsServer::new("news".to_owned(), config);
+    status.follow(vec![news.clone()]);
     let gone = dir.path().join("gone.nzb");
 
     let asked = super::hold::ask_servers(engine.clone(), gone.clone(), vec![news], status.clone());

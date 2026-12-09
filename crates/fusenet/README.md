@@ -12,6 +12,7 @@ It is Unix only (Linux, macOS, the BSDs): it places a job's files through folder
 | --- | --- |
 | `Engine::new(Config)` | Checks the config and starts the engine. It downloads one job at a time and post-processes one at a time, so the next job downloads while the last is verified, repaired and unpacked, and it never opens more connections than a server allows. Clones share one engine |
 | `Engine::submit(nzb_bytes, JobOptions)` | Starts a job, or continues the one an earlier run of the same NZB left in the work directory |
+| `Engine::submit_to(servers, nzb_bytes, JobOptions)` | `submit` with the caller's servers for the job in place of the engine's list, checked as `Engine::new` checks them (`SubmitError::Servers`). A caller that holds a job when no server may be logged in to reads the list once and gives it here, so nothing changes between its decision and the job |
 | `JobHandle` | `events()`, `progress()`, `pause()`, `resume()`, `cancel()`, `suspend()`, `files()`, and `wait()` for the `JobReport` or a `JobError` |
 | `JobHandle::controller()` | A cloneable `JobControl` with the same `pause()`, `resume()`, `cancel()`, `suspend()` and `files()`, so one task can `wait()` while another controls the job |
 | `JobControl::files()` | A snapshot of every file of the job, in the NZB's order, with its name, size, segments and stage (`Skipped`, `Queued`, `Downloading`, `Done`, `Missing`), answered in every phase; `None` once the job has ended |

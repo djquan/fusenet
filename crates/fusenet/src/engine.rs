@@ -183,10 +183,34 @@ impl Engine {
         nzb_bytes: Vec<u8>,
         options: JobOptions,
     ) -> Result<JobHandle, SubmitError> {
+        self.submit_with(self.servers(), nzb_bytes, options).await
+    }
+
+    /// [`submit`](Self::submit), with `servers` for the job in place of the engine's list. A
+    /// caller that decides which servers a job may log in to, and holds the job when there is
+    /// none, reads the list once and gives it here, so no change of the engine's list between
+    /// its decision and the submit reaches the job. A list [`Engine::new`] would refuse is
+    /// [`SubmitError::Servers`]. The job's connections are its own, as every job's are.
+    pub async fn submit_to(
+        &self,
+        servers: Vec<ServerConfig>,
+        nzb_bytes: Vec<u8>,
+        options: JobOptions,
+    ) -> Result<JobHandle, SubmitError> {
+        let servers = ServerList::new(servers, &self.inner.tuning).map_err(SubmitError::Servers)?;
+        self.submit_with(Arc::new(servers), nzb_bytes, options)
+            .await
+    }
+
+    async fn submit_with(
+        &self,
+        servers: Arc<ServerList>,
+        nzb_bytes: Vec<u8>,
+        options: JobOptions,
+    ) -> Result<JobHandle, SubmitError> {
         if *self.inner.shutdown.borrow() {
             return Err(SubmitError::EngineShutDown);
         }
-        let servers = self.servers();
         let id = JobId::from_nzb_bytes(&nzb_bytes);
         let post_process = options.post_process;
         let (nzb, mut plan, nzb_bytes) = blocking(move || {

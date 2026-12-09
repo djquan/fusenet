@@ -268,9 +268,9 @@ impl Rig {
         if setup.engine {
             assert!(slot.fill(engine.clone()));
         }
-        let status = ServerStatus::new(slot.clone());
+        let status = ServerStatus::default();
         let news = NewsServer::new(SERVER.into(), server_config);
-        status.follow(vec![news.clone()]).unwrap();
+        status.follow(vec![news.clone()]);
         if setup.refused {
             let refused = problem_of(
                 &ServerFailure::AuthFailed("481 Authentication failed".into()),
@@ -378,24 +378,22 @@ impl Rig {
         nzo(n)
     }
 
-    /// Saves `server` as the one news server's new settings, as `Live` applies a save: the status
-    /// takes them, and through it the engine, and the dispatcher is told the servers changed.
+    /// Saves `server` as the one news server's new settings, as `Live` applies a save: the engine
+    /// checks it, the status takes it, and the dispatcher is told the servers changed.
     pub fn save_servers(&self, server: ServerConfig) {
+        self.engine.set_servers(vec![server.clone()]).unwrap();
         self.status
-            .follow(vec![NewsServer::new(SERVER.into(), server)])
-            .unwrap();
+            .follow(vec![NewsServer::new(SERVER.into(), server)]);
         self.slot.servers_changed();
     }
 
     /// Adds `server` to the settings as a second news server called `name`, after the rig's own,
     /// as `Live` applies a save before any job: the status takes both.
     pub fn add_server(&self, name: &str, server: &TestServer) {
-        self.status
-            .follow(vec![
-                NewsServer::new(SERVER.into(), engine_server(&self.server)),
-                NewsServer::new(name.into(), engine_server(server)),
-            ])
-            .unwrap();
+        self.status.follow(vec![
+            NewsServer::new(SERVER.into(), engine_server(&self.server)),
+            NewsServer::new(name.into(), engine_server(server)),
+        ]);
     }
 
     /// Edits `history_retention` as a user edits the settings file.

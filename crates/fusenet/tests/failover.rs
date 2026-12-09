@@ -9,7 +9,8 @@ use std::collections::HashSet;
 use std::time::Duration;
 
 use fusenet::{
-    CorruptReason, JobError, JobEvent, JobWarning, MissingReason, ServerFailure, ServerId, Tuning,
+    ConfigError, CorruptReason, JobError, JobEvent, JobWarning, MissingReason, ServerFailure,
+    ServerId, SubmitError, Tuning,
 };
 use fusenet_testserver::{ArticleSource, DeadAddress, Faults};
 use support::*;
@@ -113,6 +114,48 @@ async fn a_backup_that_is_never_needed_is_never_connected_to() {
     assert_eq!(farm.servers[1].stats().connections_opened, 0);
     assert_eq!(farm.servers[1].stats().total_bodies(), 0);
     assert_eq!(report.servers[1].articles_fetched, 0);
+}
+
+#[tokio::test]
+async fn a_job_submitted_to_servers_the_caller_names_connects_to_those_alone() {
+    // The engine's list has a server that refuses the login; the caller leaves it out of the job.
+    let farm = Farm::start(
+        post(),
+        vec![
+            Faults {
+                auth_fail: true,
+                ..Faults::default()
+            },
+            Faults::default(),
+        ],
+        3,
+        steady(),
+    )
+    .await;
+    let handle = farm
+        .engine
+        .submit_to(
+            vec![farm.config.servers[1].clone()],
+            farm.nzb(),
+            farm.options(),
+        )
+        .await
+        .unwrap();
+    let ports: Vec<u16> = handle.servers().iter().map(|server| server.port).collect();
+    assert_eq!(ports, [farm.config.servers[1].port]);
+    patiently(handle.wait()).await.unwrap();
+    farm.assert_identical();
+    assert_eq!(farm.servers[0].stats().connections_opened, 0);
+
+    let refused = farm
+        .engine
+        .submit_to(Vec::new(), farm.nzb(), farm.options())
+        .await
+        .unwrap_err();
+    assert!(
+        matches!(refused, SubmitError::Servers(ConfigError::NoServers)),
+        "{refused}"
+    );
 }
 
 #[tokio::test]

@@ -464,7 +464,7 @@ mod tests {
             engine_server("gone.example", 119),
         ];
         let known = [named("primary", &servers[0])];
-        status.follow(known.to_vec()).unwrap();
+        status.follow(known.to_vec());
         let names = names_of(&servers, &known);
         let mut health = Health::new(status.clone(), &servers, &names, &known);
         health.see(&JobEvent::Warning(JobWarning::ConnectionLost {
@@ -507,7 +507,7 @@ mod tests {
         };
         let (old, new) = (with("wrong"), with("right"));
         let known = [named("primary", &new)];
-        status.follow(known.to_vec()).unwrap();
+        status.follow(known.to_vec());
         let servers = [old];
         let names = names_of(&servers, &known);
         assert_eq!(names, ["primary"], "named by its host and port");

@@ -6,14 +6,14 @@
 //!        │                      │
 //!        │                      └─► Redactor: every secret value
 //!        ├─ an enabled server ──► Engine::new ──► EngineSlot (once, for the process's life)
-//!        ├─ a changed server list ──► ServerStatus::follow ──► Engine::set_servers, all but the
-//!        │                                                     servers that refused the login
+//!        ├─ a changed server list ──► Engine::set_servers (checked) ──► ServerStatus::follow, whose
+//!        │                            servers but those that refused the login each job is given
 //!        └─ a changed rate_limit ──► Engine::set_rate_limit
 //! ```
 //!
 //! The security keys of `[web]` apply at once, because a request reads the snapshot, and so do the
-//! servers and `rate_limit` of an engine that exists (`Engine::set_servers`, `set_rate_limit`:
-//! the next job takes the servers, the running one keeps the list it was given). `listen`,
+//! servers and `rate_limit` of an engine that exists (`Engine::set_servers` checks the servers,
+//! `set_rate_limit`: the next job takes the servers, the running one keeps the list it was given). `listen`,
 //! `url_base` and `data_dir` are fixed when the process starts, and so is `work_dir` once an
 //! engine exists (HP15), and so are servers the engine refuses: a change to them is saved, and
 //! [`Live::restart_pending`] says the process has not caught up.
@@ -341,7 +341,7 @@ fn machine_names() -> Vec<String> {
 #[derive(Debug, Clone)]
 pub struct EngineSlot {
     slot: Arc<watch::Sender<Option<Engine>>>,
-    /// Counts the times the engine's servers were replaced.
+    /// Counts the times the settings' servers were replaced.
     servers: Arc<watch::Sender<u64>>,
 }
 
@@ -360,7 +360,7 @@ impl EngineSlot {
         self.slot.borrow().clone()
     }
 
-    /// Says the engine's servers were replaced. The dispatcher probes a queue that is held for
+    /// Says the settings' servers were replaced. The dispatcher probes a queue that is held for
     /// the servers at once, with the new list.
     pub fn servers_changed(&self) {
         self.servers
@@ -438,7 +438,7 @@ pub struct Applied {
 }
 
 /// The live settings: the snapshot, the redactor it feeds, the engine slot, and the status of the
-/// news servers, which gives the engine its servers.
+/// news servers, which says the servers each job is given.
 #[derive(Debug)]
 pub struct Live {
     snapshot: RwLock<Arc<Snapshot>>,
@@ -464,12 +464,11 @@ impl Live {
     /// secrets go to `redactor` before this returns, so no line logged afterwards can show them.
     pub fn start(file: &ConfigFile, redactor: Redactor) -> Result<Self, ConfigError> {
         let snapshot = Arc::new(Snapshot::read(file)?);
-        let engine = EngineSlot::default();
         let live = Self {
             snapshot: RwLock::new(snapshot),
             redactor,
-            status: ServerStatus::new(engine.clone()),
-            engine,
+            status: ServerStatus::default(),
+            engine: EngineSlot::default(),
             engine_error: Mutex::new(None),
             servers_with: Mutex::new(None),
             restart_causes: Mutex::new(Vec::new()),
@@ -524,7 +523,7 @@ impl Live {
         &self.engine
     }
 
-    /// What each news server's health is, which decides the servers the engine logs in to.
+    /// What each news server's health is, which decides the servers each job logs in to.
     pub fn server_status(&self) -> &ServerStatus {
         &self.status
     }
@@ -656,8 +655,9 @@ impl Live {
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
                 if *have != Some(digest) {
-                    match self.status.follow(news_servers(file, built)) {
+                    match engine.set_servers(built.config.servers.clone()) {
                         Ok(()) => {
+                            self.status.follow(news_servers(file, built));
                             *have = Some(digest);
                             self.engine.servers_changed();
                         }
@@ -693,14 +693,12 @@ impl Live {
 }
 
 impl Live {
-    /// Gives the status of the news servers the enabled servers of `file`, and through it the
-    /// engine those whose login was not refused. An error, in words, is a server the engine
-    /// cannot use, which keeps the list it had.
+    /// Gives the status of the news servers the enabled servers of `file`. An error, in words,
+    /// is servers the settings cannot build, which keeps the list it had.
     fn give_servers(&self, file: &ConfigFile) -> Result<(), String> {
         let built = file.engine_config().map_err(|error| error.to_string())?;
-        self.status
-            .follow(news_servers(file, built))
-            .map_err(|error| error.to_string())
+        self.status.follow(news_servers(file, built));
+        Ok(())
     }
 }
 

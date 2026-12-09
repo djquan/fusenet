@@ -8,7 +8,8 @@
 //!   a probe of a held queue ─────────────────┤
 //!   engine events (follow.rs) ───────────────┴─► ServerStatus ──► Servers row, System, Queue, `servererror`
 //!   the settings (Live) ─► the servers now ──────►     │
-//!                                                     └─► Engine::set_servers: all but the refused
+//!                                                     └─► usable: all but the refused, which
+//!                                                         a job is submitted to and a probe asks
 //! ```
 //!
 //! One [`probe`] connects and logs in as a job's connections do, and every page that tests a
@@ -17,7 +18,8 @@
 //! [`ServerStatus`] keeps the last outcome of each server and when it was seen, under a digest of
 //! the login it was made with. It is the one place a refused login is kept: some providers lock an
 //! account after repeated bad logins, so a server whose login was refused, as it is now, is left
-//! out of the engine's list, of the probes of a held queue and of the two-minute recheck, until a
+//! out of the servers a job is submitted to, of the probes of a held queue and of the two-minute
+//! recheck, until a
 //! save changes its login or a Test of it passes. An outcome made with a login the server no
 //! longer has says nothing of it and is not kept.
 
@@ -25,13 +27,13 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use fusenet::{ConfigError, Credentials, ServerConfig, ServerFailure, TlsMode, Tuning};
+use fusenet::{Credentials, ServerConfig, ServerFailure, TlsMode, Tuning};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
 use crate::domain::Timestamp;
 use crate::plain::Phrase;
-use crate::settings::{EngineSlot, Snapshot};
+use crate::settings::Snapshot;
 
 /// How long a probe waits for a server before it says nothing answers.
 pub const PROBE_TIME: Duration = Duration::from_secs(15);
@@ -338,22 +340,24 @@ impl Known {
     }
 }
 
-/// The last outcome of each news server, by name, and the servers the engine is given: every
-/// enabled server of the settings but those whose login was refused. Cloning shares it.
+/// The last outcome of each news server, by name, and the servers a job logs in to: every enabled
+/// server of the settings but those whose login was refused. Cloning shares it.
 #[derive(Debug, Clone)]
 pub struct ServerStatus {
     known: Arc<Mutex<Known>>,
     /// The servers a probe is out for: a refresh while it waits does not send another.
     probing: Arc<Mutex<BTreeSet<Probing>>>,
-    /// The engine whose server list follows the refusals.
-    engine: EngineSlot,
     /// Counts the refusals that ended: a Test that logged in, a save that changed the login.
     returned: Arc<watch::Sender<u64>>,
 }
 
 impl Default for ServerStatus {
     fn default() -> Self {
-        Self::new(EngineSlot::default())
+        Self {
+            known: Arc::default(),
+            probing: Arc::default(),
+            returned: Arc::new(watch::Sender::new(0)),
+        }
     }
 }
 
@@ -361,27 +365,15 @@ impl Default for ServerStatus {
 type Probing = (String, [u8; 32]);
 
 impl ServerStatus {
-    /// A status that knows no server yet, and gives the engine of `engine`, once there is one,
-    /// the servers that did not refuse the login.
-    pub fn new(engine: EngineSlot) -> Self {
-        Self {
-            known: Arc::default(),
-            probing: Arc::default(),
-            engine,
-            returned: Arc::new(watch::Sender::new(0)),
-        }
-    }
-
     fn known(&self) -> MutexGuard<'_, Known> {
         self.known.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Takes `servers` as the enabled servers of the settings, forgets each outcome that is not of
-    /// a server they have with the login it has now, and gives the engine those that did not
-    /// refuse the login. A server whose login changed is no longer refused, and nothing is known
-    /// of it until a probe of the new login answers: the refusal was of the old login. An error
-    /// is the engine refusing the list, which keeps the one it had.
-    pub fn follow(&self, servers: Vec<NewsServer>) -> Result<(), ConfigError> {
+    /// Takes `servers` as the enabled servers of the settings and forgets each outcome that is not
+    /// of a server they have with the login it has now. A server whose login changed is no longer
+    /// refused, and nothing is known of it until a probe of the new login answers: the refusal was
+    /// of the old login.
+    pub fn follow(&self, servers: Vec<NewsServer>) {
         let mut known = self.known();
         let before = known.refusals();
         known.entries.retain(|name, entry| {
@@ -390,7 +382,7 @@ impl ServerStatus {
                 .any(|server| &server.name == name && server.login == entry.made_from)
         });
         known.servers = servers;
-        self.settle(&known, &before, true)
+        self.tell_returned(&known, &before);
     }
 
     /// The last outcome of the server called `name`.
@@ -420,7 +412,7 @@ impl ServerStatus {
                 made_from,
             },
         );
-        self.settled(&known, &before);
+        self.tell_returned(&known, &before);
     }
 
     /// Notes that a job's session to the server `name`, logged in to with the login `made_from`
@@ -445,51 +437,21 @@ impl ServerStatus {
                 made_from,
             };
         }
-        self.settled(&known, &before);
+        self.tell_returned(&known, &before);
     }
 
-    /// [`settle`](Self::settle) after an outcome, which the engine refusing the list does not
-    /// undo.
-    fn settled(&self, known: &Known, before: &BTreeSet<String>) {
-        if let Err(error) = self.settle(known, before, false) {
-            tracing::warn!(%error, "the downloader refused the servers that did not refuse the login");
-        }
-    }
-
-    /// When the refusals changed since `before`, or `always`, gives the engine the servers that
-    /// did not refuse the login, and says a refusal that ended to whoever waits for one. When
-    /// every server refused, the engine keeps its list: an engine always has a server, and the
-    /// dispatcher gives it no job then. Settings with no server give the engine none, which it
-    /// refuses, as it refuses any list it cannot use.
-    fn settle(
-        &self,
-        known: &Known,
-        before: &BTreeSet<String>,
-        always: bool,
-    ) -> Result<(), ConfigError> {
-        let after = known.refusals();
-        if !before.is_subset(&after) {
+    /// Wakes whoever waits for a refusal to end when one ended since `before`.
+    fn tell_returned(&self, known: &Known, before: &BTreeSet<String>) {
+        if !before.is_subset(&known.refusals()) {
             self.returned
                 .send_modify(|count| *count = count.wrapping_add(1));
-        }
-        if !always && *before == after {
-            return Ok(());
-        }
-        let usable: Vec<ServerConfig> = known
-            .usable()
-            .into_iter()
-            .map(|server| server.config)
-            .collect();
-        match self.engine.get() {
-            Some(engine) if !usable.is_empty() || known.servers.is_empty() => {
-                engine.set_servers(usable)
-            }
-            _ => Ok(()),
         }
     }
 
     /// The servers that did not refuse the login, as the settings give them now: those a job and
-    /// a probe of a held queue log in to.
+    /// a probe of a held queue log in to. Empty when every one refused, since an engine exists
+    /// only for settings with a server. Read it once for a decision and what it acts on, as a
+    /// submit does, so a refusal that lands between the two cannot reach either.
     pub fn usable(&self) -> Vec<NewsServer> {
         self.known().usable()
     }
@@ -497,12 +459,6 @@ impl ServerStatus {
     /// Every enabled server, as the settings give it now.
     pub fn servers(&self) -> Vec<NewsServer> {
         self.known().servers.clone()
-    }
-
-    /// Whether the settings have a server and every one of them refused the login.
-    pub fn every_refused(&self) -> bool {
-        let known = self.known();
-        !known.servers.is_empty() && known.usable().is_empty()
     }
 
     /// A receiver that wakes each time a refusal ends.
@@ -747,7 +703,7 @@ mod tests {
     fn the_status_keeps_the_last_outcome_by_name_and_lists_the_failing() {
         let status = ServerStatus::default();
         let (a, b) = (server("a", "a.example", "p"), server("b", "b.example", "p"));
-        status.follow(vec![a.clone(), b.clone()]).unwrap();
+        status.follow(vec![a.clone(), b.clone()]);
         status.record("a", a.login, Probe::Ok { ms: 5 });
         status.record("b", b.login, refused_login(&b));
         assert_eq!(status.get("a").unwrap().probe, Probe::Ok { ms: 5 });
@@ -761,7 +717,7 @@ mod tests {
     fn a_failure_the_engine_noted_is_over_once_the_server_delivers_and_keeps_what_was_probed() {
         let status = ServerStatus::default();
         let a = server("a", "a.example", "p");
-        status.follow(vec![a.clone()]).unwrap();
+        status.follow(vec![a.clone()]);
         status.record("a", a.login, Probe::Ok { ms: 5 });
         let lost = problem_of(
             &ServerFailure::Unreachable("connection refused".into()),
@@ -787,10 +743,10 @@ mod tests {
         // nothing of the login, which a new session would be refused.
         let status = ServerStatus::default();
         let a = server("a", "a.example", "p");
-        status.follow(vec![a.clone()]).unwrap();
+        status.follow(vec![a.clone()]);
         status.record("a", a.login, refused_login(&a));
         status.note_working("a", a.login);
-        assert!(status.every_refused(), "{:?}", status.get("a"));
+        assert!(status.usable().is_empty(), "{:?}", status.get("a"));
         assert_eq!(status.failing().len(), 1);
     }
 
@@ -803,12 +759,10 @@ mod tests {
             server("news", "news.example", "wrong"),
             server("other", "other.example", "p"),
         );
-        status.follow(vec![old.clone(), other.clone()]).unwrap();
+        status.follow(vec![old.clone(), other.clone()]);
         status.record("news", old.login, refused_login(&old));
         status.record("other", other.login, refused_login(&other));
-        status
-            .follow(vec![server("news", "news.example", "right"), other])
-            .unwrap();
+        status.follow(vec![server("news", "news.example", "right"), other]);
         assert!(status.get("news").is_none(), "{:?}", status.get("news"));
         let failing: Vec<String> = status
             .failing()
@@ -824,8 +778,8 @@ mod tests {
         let status = ServerStatus::default();
         let old = server("news", "news.example", "wrong");
         let new = server("news", "news.example", "right");
-        status.follow(vec![old.clone()]).unwrap();
-        status.follow(vec![new.clone()]).unwrap();
+        status.follow(vec![old.clone()]);
+        status.follow(vec![new.clone()]);
         status.record("news", old.login, refused_login(&old));
         assert!(status.get("news").is_none());
         assert_eq!(names(&status.usable()), ["news"]);
@@ -842,10 +796,9 @@ mod tests {
         let status = ServerStatus::default();
         let mut returned = status.returned();
         let (a, b) = (server("a", "a.example", "p"), server("b", "b.example", "p"));
-        status.follow(vec![a.clone(), b.clone()]).unwrap();
+        status.follow(vec![a.clone(), b.clone()]);
         status.record("a", a.login, refused_login(&a));
         assert_eq!(names(&status.usable()), ["b"]);
-        assert!(!status.every_refused());
         assert!(!returned.has_changed().unwrap());
 
         // A full server or one that cannot be reached is no refused login.
@@ -858,15 +811,13 @@ mod tests {
         assert_eq!(names(&status.usable()), ["b"]);
         status.record("b", b.login, refused_login(&b));
         assert!(status.usable().is_empty());
-        assert!(status.every_refused());
+        assert!(status.usable().is_empty());
 
         // A save of b's connections keeps its login, and a's refusal with it.
         let mut more = b.config.clone();
         more.max_connections = 9;
-        status
-            .follow(vec![a.clone(), NewsServer::new("b".to_owned(), more)])
-            .unwrap();
-        assert!(status.every_refused());
+        status.follow(vec![a.clone(), NewsServer::new("b".to_owned(), more)]);
+        assert!(status.usable().is_empty());
         assert!(!returned.has_changed().unwrap());
 
         // A Test of a that logs in ends its refusal, and says so.
@@ -876,18 +827,9 @@ mod tests {
         returned.mark_unchanged();
 
         // A save of b's password ends b's: the refusal was of the old one.
-        status
-            .follow(vec![a.clone(), server("b", "b.example", "q")])
-            .unwrap();
+        status.follow(vec![a.clone(), server("b", "b.example", "q")]);
         assert_eq!(names(&status.usable()), ["a", "b"]);
         assert!(returned.has_changed().unwrap());
-    }
-
-    #[test]
-    fn with_no_server_none_refused() {
-        let status = ServerStatus::default();
-        assert!(!status.every_refused());
-        assert!(status.usable().is_empty());
     }
 
     #[test]

@@ -67,7 +67,7 @@ async fn held_queue(faults: Faults) -> (Rig, [fusenet_server::domain::NzoId; 3])
     assert!(is_waiting(&rig.row(&ids[2]).await));
     if refused {
         assert!(
-            rig.status.every_refused(),
+            rig.status.usable().is_empty(),
             "the job's refused login is kept"
         );
     } else {
@@ -471,7 +471,7 @@ async fn a_job_that_ends_on_refused_logins_leaves_every_refusal_kept_every_time(
         let id = rig.add(1, 0).await;
         rig.until(&id, "held", is_held).await;
         assert!(
-            rig.status.every_refused(),
+            rig.status.usable().is_empty(),
             "job {round} ended on two refused logins and the status does not keep both: {:?} {:?}",
             rig.status.get(SERVER),
             rig.status.get("other")
@@ -554,12 +554,10 @@ async fn a_refusal_the_judging_probe_meets_under_a_login_saved_over_meanwhile_is
     })
     .await
     .unwrap();
-    rig.status
-        .follow(vec![
-            NewsServer::new(SERVER.into(), engine_server(&right)),
-            NewsServer::new("drops".into(), engine_server(&drops)),
-        ])
-        .unwrap();
+    rig.status.follow(vec![
+        NewsServer::new(SERVER.into(), engine_server(&right)),
+        NewsServer::new("drops".into(), engine_server(&drops)),
+    ]);
     rig.slot.servers_changed();
     drops.set_faults(Faults {
         disconnect_mid_body: [asked, other].into(),

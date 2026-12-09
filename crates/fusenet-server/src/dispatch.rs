@@ -50,7 +50,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use fusenet::{Engine, JobControl, JobHandle, JobId, ServerFailure};
+use fusenet::{Engine, JobControl, JobHandle, JobId, ServerConfig, ServerFailure};
 use fusenet_config::HistoryRetention;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::{JoinError, JoinHandle};
@@ -334,13 +334,13 @@ struct Actor {
     questions: Questions,
     /// Probes of the held servers that found no answer since they were last released.
     failed_probes: usize,
-    /// The engine has other servers since the held ones were last asked, or a refused login
+    /// The settings have other servers since the held ones were last asked, or a refused login
     /// ended, so they are asked at once.
     probe_now: bool,
     /// `unblock_server` asked: the next probe of the held queue asks the servers that refused
     /// the login too.
     ask_refused: bool,
-    /// The engine has other servers since the job that downloads was submitted, so it is
+    /// The settings have other servers since the job that downloads was submitted, so it is
     /// submitted again with them.
     servers_changed: bool,
     deadline: Option<Instant>,
@@ -425,7 +425,7 @@ impl Actor {
         let _ = self.stopped.send(true);
     }
 
-    /// The engine has other servers: a probe in flight asked the old ones, so it is dropped, the
+    /// The settings have other servers: a probe in flight asked the old ones, so it is dropped, the
     /// held queue is probed again at once, and the job that downloads is submitted again.
     fn servers_replaced(&mut self) {
         self.servers_changed = true;
@@ -551,7 +551,7 @@ impl Actor {
                     else {
                         return Ok(None);
                     };
-                    if self.status.every_refused() {
+                    if self.status.usable().is_empty() {
                         self.stop_row(row, refused_logins(), row.bytes_done).await?;
                     } else {
                         self.submit(row, engine).await?;
@@ -736,8 +736,10 @@ impl Actor {
     }
 
     /// Gives an active row an engine job: the same bytes, the same folder, the same options, so
-    /// the engine resumes what an earlier submit began. A refusal is answered by the table of
-    /// HP1.
+    /// the engine resumes what an earlier submit began, with the servers that did not refuse the
+    /// login, read once: when every one refused, the row is held with no login tried, and a
+    /// refusal that lands after the read cannot reach the job. A refusal of the submit is
+    /// answered by the table of HP1.
     async fn launch(&mut self, row: JobRow, engine: &Engine) -> Result<(), StoreError> {
         let Some(nzb) = row.nzb().cloned() else {
             return Ok(());
@@ -760,10 +762,23 @@ impl Actor {
                 return self.stop_row(&row, stopped, row.bytes_done).await;
             }
         };
+        let servers: Vec<ServerConfig> = self
+            .status
+            .usable()
+            .into_iter()
+            .map(|server| server.config)
+            .collect();
+        if servers.is_empty() {
+            return self.stop_row(&row, refused_logins(), row.bytes_done).await;
+        }
         let mut target = nzb.target;
         for _ in 0..MAX_REPICKS {
             match engine
-                .submit(bytes.clone(), engine_options(&row, &target))
+                .submit_to(
+                    servers.clone(),
+                    bytes.clone(),
+                    engine_options(&row, &target),
+                )
                 .await
             {
                 Ok(handle) => {

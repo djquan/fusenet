@@ -243,8 +243,8 @@ pub fn downloading<'a>(world: &World<'a>) -> Option<(&'a JobRow, Option<Running>
 /// pass is suspended: past it a suspend throws away the slice hashes and the stage's work.
 ///
 /// - Its user paused it: suspended at once, with no timing rule.
-/// - The settings gave the engine other servers: suspended at once, so that the next submit takes
-///   them (D13 of the second UX sprint). `Engine::set_servers` reaches later submits only.
+/// - The settings have other servers: suspended at once, so that the next submit takes them (D13
+///   of the second UX sprint). A submitted job keeps the servers it was given.
 /// - A `Force` job waits under the global pause: suspended at once, because the job is paused in
 ///   place and has nothing to lose by it.
 /// - A job of a strictly higher priority waits: suspended once the job has run for
