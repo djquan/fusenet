@@ -21,6 +21,8 @@ use crate::http::sab::server_test::AT_ONCE;
 use crate::http::ui::Hub;
 use crate::indexers::Indexers;
 use crate::logging::Logs;
+use crate::outbound::BuildError;
+use crate::series::Series;
 use crate::server_status::ServerStatus;
 use crate::settings::{Live, Snapshot};
 use crate::stop::StopRequest;
@@ -76,6 +78,7 @@ struct Inner {
     dispatcher: Dispatcher,
     indexers: Indexers,
     apps: AppSync,
+    series: Series,
     server_status: ServerStatus,
     hasher: Hasher,
     hub: Hub,
@@ -129,7 +132,8 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl AppState {
-    /// The state of a running server. The add path wakes `dispatcher` when a job can run.
+    /// The state of a running server. The add path wakes `dispatcher` when a job can run. The
+    /// watched series read the time the indexers read.
     pub fn new(
         live: Arc<Live>,
         store: Store,
@@ -138,7 +142,13 @@ impl AppState {
         indexers: Indexers,
         apps: AppSync,
         startup: Startup,
-    ) -> Self {
+    ) -> Result<Self, BuildError> {
+        let series = Series::new(
+            store.clone(),
+            Arc::clone(&live),
+            writer.clone(),
+            indexers.clock().clone(),
+        )?;
         let wake = Wake::new();
         let woken = dispatcher.clone();
         wake.set(Arc::new(move || woken.wake()));
@@ -149,7 +159,7 @@ impl AppState {
             server_status.clone(),
             Arc::clone(&live),
         );
-        Self {
+        Ok(Self {
             inner: Arc::new(Inner {
                 adder: Adder::new(store.clone(), Arc::clone(&live), wake),
                 live,
@@ -158,6 +168,7 @@ impl AppState {
                 dispatcher,
                 indexers,
                 apps,
+                series,
                 server_status,
                 hasher: Hasher::default(),
                 hub,
@@ -169,7 +180,7 @@ impl AppState {
                 scan_now: ScanNow::new(),
                 startup,
             }),
-        }
+        })
     }
 
     pub fn live(&self) -> &Live {
@@ -203,6 +214,11 @@ impl AppState {
     /// Connecting Sonarr, Radarr and Lidarr, and keeping them in step.
     pub fn apps(&self) -> &AppSync {
         &self.inner.apps
+    }
+
+    /// The watched series: the shows, their episodes and what each is, and TVmaze.
+    pub fn series(&self) -> &Series {
+        &self.inner.series
     }
 
     /// What fusenet last found of each news server.
