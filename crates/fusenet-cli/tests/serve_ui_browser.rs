@@ -3384,3 +3384,50 @@ async fn the_shows_toggle_keeps_the_episodes_it_was_added_to_watch_in_the_browse
     );
     browser.assert_clean("the show's toggle").await;
 }
+
+#[tokio::test]
+async fn the_newest_season_is_first_and_a_season_with_nothing_to_do_opens_on_a_click_in_the_browser()
+ {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-seasons").await;
+    let id = world.add(526, "any", "all").await;
+    let pilot = world.episode(id, 1, 1);
+    world.give_file(pilot, "1080p WEB-DL");
+    world.give_file(world.episode(id, 1, 2), "720p");
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    assert_eq!(
+        browser
+            .eval("Array.from(document.querySelectorAll('.season h2')).map((h) => h.textContent + ':' + h.closest('details').open).join(',')")
+            .await,
+        "Season 2:true,Season 1:false"
+    );
+    let shown = format!("document.getElementById('episode-{pilot}').checkVisibility()");
+    assert_eq!(
+        browser.eval(&shown).await,
+        false,
+        "a folded season hides its rows"
+    );
+
+    browser.click("#season-1-head h2").await;
+    browser.wait_for(&shown, 15).await;
+    browser.click("#monitor-season-1").await;
+    browser
+        .wait_for(
+            "document.getElementById('monitor-season-1').getAttribute('aria-pressed') === 'false'",
+            15,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('season-1').open")
+            .await,
+        true,
+        "the season's toggle neither folds nor unfolds it"
+    );
+    assert_eq!(browser.eval(&shown).await, true);
+    browser.assert_clean("the seasons of a show").await;
+}

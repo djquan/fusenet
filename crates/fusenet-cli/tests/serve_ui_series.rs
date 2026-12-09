@@ -398,21 +398,44 @@ fn rows(html: &str) -> Vec<Row> {
         .collect()
 }
 
-/// What the states of the page's episodes are, in order: the word each cell says.
+/// The rows of the markup in the order TVmaze lists the episodes (the order of their ids), which
+/// is not the order of the page: the newest season is first.
+fn by_episode(html: &str) -> Vec<Row> {
+    let mut all = rows(html);
+    all.sort_by_key(|row| row.id);
+    all
+}
+
+/// What the states of the episodes are, in the order TVmaze lists them: the word each cell says.
 fn states(html: &str) -> Vec<String> {
-    rows(html).into_iter().map(|row| row.state).collect()
+    by_episode(html).into_iter().map(|row| row.state).collect()
 }
 
 fn titles(html: &str) -> Vec<String> {
-    rows(html).into_iter().map(|row| row.title).collect()
+    by_episode(html).into_iter().map(|row| row.title).collect()
 }
 
 /// The count of the season, as its heading says it.
 fn season_count(html: &str, season: u16) -> String {
-    let head = between(html, &format!("id=\"season-{season}-head\""), "</header>").unwrap();
+    let head = html
+        .split_once(&format!("id=\"season-{season}-head\""))
+        .unwrap()
+        .1;
     between(head, "class=\"season-count\">", "</span>")
         .unwrap()
         .to_owned()
+}
+
+/// The seasons of the page in its order: each one's heading, and whether it is open.
+fn seasons(html: &str) -> Vec<(String, bool)> {
+    html.split("<details class=\"season\"")
+        .skip(1)
+        .map(|chunk| {
+            let tag = chunk.split('>').next().unwrap();
+            let name = between(chunk, "<h2>", "</h2>").unwrap().to_owned();
+            (name, tag.contains(" open"))
+        })
+        .collect()
 }
 
 /// Whether a toggle of the markup is on: `id` is the toggle's id.
@@ -853,8 +876,8 @@ async fn a_show_page_has_a_table_for_each_season_and_the_state_of_each_episode()
     ] {
         assert!(html.contains(fact), "{fact}: {html}");
     }
-    assert!(html.contains("<section class=\"season\" id=\"season-1\">"));
-    assert!(html.contains("<section class=\"season\" id=\"season-2\">"));
+    assert!(html.contains("<details class=\"season\" id=\"season-1\" open>"));
+    assert!(html.contains("<details class=\"season\" id=\"season-2\" open>"));
     assert!(html.contains("<h2>Season 1</h2>"));
     assert!(!html.contains("Season 0") && !html.contains("Specials"));
     assert_eq!(season_count(&html, 1), "0/2");
@@ -897,7 +920,7 @@ async fn a_show_page_has_a_table_for_each_season_and_the_state_of_each_episode()
             "hx-post=\"/series/{id}/season/1/search\" hx-swap=\"none\" aria-label=\"Search Season 1\">Search</button>"
         ),
         format!(
-            "hx-post=\"/series/{id}/season/1/unmonitor\" hx-target=\"#season-1\" hx-swap=\"outerHTML\">Monitored"
+            "hx-post=\"/series/{id}/season/1/unmonitor\" hx-target=\"#season-1-rows\" hx-swap=\"outerHTML\">Monitored"
         ),
     ] {
         assert!(html.contains(&button), "{button}\n{html}");
@@ -965,6 +988,72 @@ async fn a_special_with_no_number_is_listed_under_the_specials_and_has_no_button
         "it is stored"
     );
     assert!(html.contains("<dt>Episodes</dt><dd>0/1</dd>"), "{html}");
+}
+
+/// The reviewer's long show listed its specials and Season 1 first, and the season airing now 32
+/// screens down.
+#[tokio::test]
+async fn the_newest_season_is_first_the_specials_last_and_a_season_with_nothing_to_do_is_folded() {
+    let world = World::start("series-season-order").await;
+    let id = world.add(526, "any", "all").await;
+    let html = world.get(&format!("/series/{id}")).await.text();
+    assert_eq!(
+        seasons(&html),
+        [("Season 2".to_owned(), true), ("Season 1".to_owned(), true)]
+    );
+    assert_eq!(
+        rows(&html)
+            .iter()
+            .map(|row| row.title.as_str())
+            .collect::<Vec<_>>(),
+        ["The Dundies", "Sexual Harassment", "Pilot", "Diversity Day"],
+        "a season's episodes are in their order"
+    );
+    for (season, number) in [(1, 1), (1, 2)] {
+        world.give_file(world.episode(id, season, number), "1080p WEB-DL");
+    }
+    let html = world.get(&format!("/series/{id}")).await.text();
+    assert_eq!(
+        seasons(&html),
+        [
+            ("Season 2".to_owned(), true),
+            ("Season 1".to_owned(), false)
+        ],
+        "every episode of season 1 is had"
+    );
+    assert!(
+        html.contains("<summary class=\"season-head\" id=\"season-1-head\">"),
+        "a season's heading is what folds and unfolds it: {html}"
+    );
+
+    let sherlock = world.add(335, "any", "future").await;
+    let html = world.get(&format!("/series/{sherlock}")).await.text();
+    assert_eq!(
+        seasons(&html),
+        [
+            ("Season 4".to_owned(), false),
+            ("Specials".to_owned(), false)
+        ],
+        "added for its future: nothing aired is wanted, and nothing is to come"
+    );
+    world
+        .htmx(
+            &format!(
+                "/series/{sherlock}/episode/{}/monitor",
+                world.episode(sherlock, 4, 1)
+            ),
+            &[],
+        )
+        .await;
+    let html = world.get(&format!("/series/{sherlock}")).await.text();
+    assert_eq!(
+        seasons(&html),
+        [
+            ("Season 4".to_owned(), true),
+            ("Specials".to_owned(), false)
+        ],
+        "an episode wanted opens its season"
+    );
 }
 
 #[tokio::test]
@@ -1140,9 +1229,10 @@ async fn monitoring_an_episode_a_season_or_the_show_answers_with_what_changed() 
     assert_eq!(season.status, 200);
     let html = season.text();
     assert!(
-        html.starts_with("<section class=\"season\" id=\"season-1\">"),
-        "{html}"
+        html.starts_with("<tbody id=\"season-1-rows\""),
+        "the rows, and not the season, whose fold stays as the visitor left it: {html}"
     );
+    assert!(html.contains("id=\"season-1-head\" hx-swap-oob=\"true\""));
     assert_eq!(states(&html), ["Unmonitored", "Unmonitored"]);
     assert!(!pressed(&html, "monitor-season-1"));
     let page = world.get(&format!("/series/{id}")).await.text();
