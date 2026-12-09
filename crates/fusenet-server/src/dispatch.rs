@@ -60,9 +60,7 @@ pub use crate::domain::dispatch::Files;
 pub use bulk::{HistoryBulk, Which, delete_history as delete_history_bulk};
 pub use edit::JobChange;
 use handle::Command;
-pub use handle::{
-    DispatchError, Dispatcher, DownloadRules, Inputs, Rules, ScriptRules, ServerLabel,
-};
+pub use handle::{DispatchError, Dispatcher, DownloadRules, Inputs, Rules, ScriptRules};
 pub use reconcile::{RunStart, begin_run, current_boot_id};
 pub use surface::{Discarded, PostCancel};
 pub use timing::Timing;

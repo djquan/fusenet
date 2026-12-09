@@ -37,9 +37,6 @@ pub struct DownloadRules {
     /// `[downloads] download_free` in bytes: the disk watchdog pauses downloading below it, and
     /// a disk hold is released only when its disk has the room the job needs on top of it.
     pub download_free: Option<u64>,
-    /// The enabled `[[server]]`s, in the order the engine has them: what a job's statistics are
-    /// counted under.
-    pub servers: Vec<ServerLabel>,
     /// `[downloads] history_retention`: how long finished jobs stay in history.
     pub history_retention: HistoryRetention,
     /// `[downloads] scripts_dir`, resolved, and `script_timeout`: where a job's script is looked
@@ -54,17 +51,6 @@ pub struct ScriptRules {
     pub dir: Option<PathBuf>,
     /// `[downloads] script_timeout`.
     pub timeout: Duration,
-}
-
-/// An enabled server: where the engine connects, and the name its bytes are counted under.
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct ServerLabel {
-    /// `[[server]] host`.
-    pub host: String,
-    /// `[[server]] port`.
-    pub port: u16,
-    /// `[[server]] name`, which is the host when the file gives none.
-    pub name: String,
 }
 
 /// A way to read [`DownloadRules`].

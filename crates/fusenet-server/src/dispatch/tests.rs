@@ -92,7 +92,6 @@ async fn a_job_the_engine_fails_has_its_outcome_in_history_when_the_board_lets_i
             category_dirs: Vec::new(),
             permissions: None,
             download_free: None,
-            servers: Vec::new(),
             history_retention: fusenet_config::HistoryRetention::All,
             scripts: ScriptRules {
                 dir: None,
@@ -243,7 +242,6 @@ async fn a_cancel_of_post_processing_stops_the_job_fails_it_cancelled_and_a_retr
             category_dirs: Vec::new(),
             permissions: None,
             download_free: None,
-            servers: Vec::new(),
             history_retention: fusenet_config::HistoryRetention::All,
             scripts: ScriptRules {
                 dir: None,
@@ -444,7 +442,6 @@ async fn a_delete_after_a_cancel_of_post_processing_takes_the_folder_of_a_job_th
             category_dirs: Vec::new(),
             permissions: None,
             download_free: None,
-            servers: Vec::new(),
             history_retention: fusenet_config::HistoryRetention::All,
             scripts: ScriptRules {
                 dir: None,
@@ -557,7 +554,6 @@ async fn a_burst_of_adds_is_read_a_few_times_and_not_once_for_each() {
             category_dirs: Vec::new(),
             permissions: None,
             download_free: None,
-            servers: Vec::new(),
             history_retention: fusenet_config::HistoryRetention::All,
             scripts: ScriptRules {
                 dir: None,

@@ -30,12 +30,12 @@ use fusenet::{
 use tokio::sync::Notify;
 use tokio::time::{Instant, MissedTickBehavior};
 
-use crate::dispatch::{Rules, ServerLabel};
+use crate::dispatch::Rules;
 use crate::domain::stats::{Calendar, DayCount};
 use crate::domain::{JobRow, Target, Timestamp};
 use crate::live::Board;
 use crate::post::{PostError, Step};
-use crate::server_status::{self, ServerStatus};
+use crate::server_status::{self, NewsServer, ServerStatus};
 use crate::store::Store;
 
 /// Everything a follower needs.
@@ -140,15 +140,15 @@ impl Health {
         status: ServerStatus,
         servers: &[ServerConfig],
         names: &[String],
-        labels: &[ServerLabel],
+        known: &[NewsServer],
     ) -> Self {
         let servers: Vec<Option<(String, server_status::Target)>> = servers
             .iter()
             .zip(names)
             .map(|(server, name)| {
-                labels
+                known
                     .iter()
-                    .any(|label| &label.name == name)
+                    .any(|named| &named.name == name)
                     .then(|| (name.clone(), server_status::target_of(server)))
             })
             .collect();
@@ -225,9 +225,9 @@ pub(crate) async fn follow(job: Follow) -> Followed {
         status,
     } = job;
     let nzo = row.nzo_id.clone();
-    let labels = rules().servers;
-    let server_names = names_of(handle.servers(), &labels);
-    let mut health = Health::new(status, handle.servers(), &server_names, &labels);
+    let known = status.servers();
+    let server_names = names_of(handle.servers(), &known);
+    let mut health = Health::new(status, handle.servers(), &server_names, &known);
     let mut counting = Counting::new(server_names.clone());
     let mut flush_clock = tokio::time::interval_at(Instant::now() + stats_flush, stats_flush);
     flush_clock.set_missed_tick_behavior(MissedTickBehavior::Delay);
@@ -313,25 +313,37 @@ pub(crate) async fn follow(job: Follow) -> Followed {
 }
 
 /// The name each of the job's servers is counted under: the enabled `[[server]]` of the settings
-/// with the same host and port that no earlier server of the job took, or `host:port` when the
-/// settings have changed so that none is left. The job keeps the servers it was submitted with,
-/// so this is read once, when the job begins.
-fn names_of(servers: &[ServerConfig], labels: &[ServerLabel]) -> Vec<String> {
-    let mut taken = vec![false; labels.len()];
+/// with the same login (host, port, TLS, user and password), so two accounts at one address are
+/// two names. A server whose login was saved since the job began takes the name of one at its host
+/// and port that no other server of the job took, and one the settings no longer have is
+/// `host:port`. The job keeps the servers it was submitted with, so this is read once, when the job
+/// begins.
+fn names_of(servers: &[ServerConfig], known: &[NewsServer]) -> Vec<String> {
+    let mut taken = vec![false; known.len()];
+    let mut names: Vec<Option<String>> = vec![None; servers.len()];
+    for by_login in [true, false] {
+        for (server, name) in servers.iter().zip(&mut names) {
+            if name.is_some() {
+                continue;
+            }
+            let login = server_status::login_of(server);
+            let same = |named: &NewsServer| {
+                if by_login {
+                    named.login == login
+                } else {
+                    named.config.host == server.host && named.config.port == server.port
+                }
+            };
+            if let Some(at) = (0..known.len()).find(|&at| !taken[at] && same(&known[at])) {
+                taken[at] = true;
+                *name = Some(known[at].name.clone());
+            }
+        }
+    }
     servers
         .iter()
-        .map(|server| {
-            let found = labels.iter().enumerate().find(|(position, label)| {
-                !taken[*position] && label.host == server.host && label.port == server.port
-            });
-            match found {
-                Some((position, label)) => {
-                    taken[position] = true;
-                    label.name.clone()
-                }
-                None => format!("{}:{}", server.host, server.port),
-            }
-        })
+        .zip(names)
+        .map(|(server, name)| name.unwrap_or_else(|| format!("{}:{}", server.host, server.port)))
         .collect()
 }
 
@@ -432,12 +444,15 @@ mod tests {
         ServerConfig::new(host, port)
     }
 
-    fn label(host: &str, port: u16, name: &str) -> ServerLabel {
-        ServerLabel {
-            host: host.to_owned(),
-            port,
-            name: name.to_owned(),
-        }
+    /// The server at `host` and `port` that logs in as `user`.
+    fn account(host: &str, port: u16, user: &str) -> ServerConfig {
+        let mut server = engine_server(host, port);
+        server.credentials = Some(fusenet::Credentials::new(user, "password"));
+        server
+    }
+
+    fn named(name: &str, server: &ServerConfig) -> NewsServer {
+        NewsServer::new(name.to_owned(), server.clone())
     }
 
     #[test]
@@ -448,15 +463,10 @@ mod tests {
             engine_server("a.example", 563),
             engine_server("gone.example", 119),
         ];
-        status
-            .follow(vec![server_status::NewsServer::new(
-                "primary".to_owned(),
-                servers[0].clone(),
-            )])
-            .unwrap();
-        let labels = [label("a.example", 563, "primary")];
-        let names = names_of(&servers, &labels);
-        let mut health = Health::new(status.clone(), &servers, &names, &labels);
+        let known = [named("primary", &servers[0])];
+        status.follow(known.to_vec()).unwrap();
+        let names = names_of(&servers, &known);
+        let mut health = Health::new(status.clone(), &servers, &names, &known);
         health.see(&JobEvent::Warning(JobWarning::ConnectionLost {
             server: ServerId::new(0),
             failure: ServerFailure::Unreachable("connection refused".into()),
@@ -496,16 +506,12 @@ mod tests {
             server
         };
         let (old, new) = (with("wrong"), with("right"));
-        status
-            .follow(vec![server_status::NewsServer::new(
-                "primary".to_owned(),
-                new,
-            )])
-            .unwrap();
-        let labels = [label("a.example", 563, "primary")];
+        let known = [named("primary", &new)];
+        status.follow(known.to_vec()).unwrap();
         let servers = [old];
-        let names = names_of(&servers, &labels);
-        let mut health = Health::new(status.clone(), &servers, &names, &labels);
+        let names = names_of(&servers, &known);
+        assert_eq!(names, ["primary"], "named by its host and port");
+        let mut health = Health::new(status.clone(), &servers, &names, &known);
         health.see(&JobEvent::ServerUnavailable {
             server: ServerId::new(0),
             reason: ServerFailure::AuthFailed("481".into()),
@@ -515,23 +521,30 @@ mod tests {
     }
 
     #[test]
-    fn a_server_is_counted_under_the_name_the_settings_give_its_host_and_port() {
-        let labels = [
-            label("a.example", 563, "primary"),
-            label("b.example", 119, "fill"),
-        ];
-        let servers = [
-            engine_server("b.example", 119),
+    fn a_server_is_counted_under_the_name_the_settings_give_its_login() {
+        let (a, b) = (
             engine_server("a.example", 563),
-        ];
-        assert_eq!(names_of(&servers, &labels), ["fill", "primary"]);
+            engine_server("b.example", 119),
+        );
+        let known = [named("primary", &a), named("fill", &b)];
+        assert_eq!(names_of(&[b, a], &known), ["fill", "primary"]);
     }
 
     #[test]
-    fn two_servers_at_one_address_are_two_names_in_the_order_they_are_listed() {
-        let labels = [label("x", 119, "one"), label("x", 119, "two")];
-        let servers = [engine_server("x", 119), engine_server("x", 119)];
-        assert_eq!(names_of(&servers, &labels), ["one", "two"]);
+    fn two_accounts_at_one_address_are_told_apart_by_their_login() {
+        // The first account refused the login and is not in the job.
+        let (one, two) = (account("x", 119, "one"), account("x", 119, "two"));
+        let known = [named("one", &one), named("two", &two)];
+        assert_eq!(names_of(std::slice::from_ref(&two), &known), ["two"]);
+        assert_eq!(names_of(&[two, one], &known), ["two", "one"]);
+    }
+
+    #[test]
+    fn a_server_whose_login_was_saved_since_takes_a_name_at_its_address_that_no_other_took() {
+        let (one, two) = (account("x", 119, "one"), account("x", 119, "two"));
+        let saved = account("x", 119, "renamed");
+        let known = [named("one", &saved), named("two", &two)];
+        assert_eq!(names_of(&[two, one], &known), ["two", "one"]);
     }
 
     #[test]
@@ -539,7 +552,10 @@ mod tests {
         let servers = [engine_server("gone.example", 563)];
         assert_eq!(names_of(&servers, &[]), ["gone.example:563"]);
         assert_eq!(
-            names_of(&servers, &[label("gone.example", 119, "other")]),
+            names_of(
+                &servers,
+                &[named("other", &engine_server("gone.example", 119))]
+            ),
             ["gone.example:563"]
         );
     }

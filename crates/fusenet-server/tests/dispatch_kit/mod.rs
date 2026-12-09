@@ -11,7 +11,7 @@ use std::time::{Duration, Instant};
 use fusenet::{Config, Credentials, Engine, ServerConfig, TlsMode, Tuning};
 use fusenet_config::HistoryRetention;
 use fusenet_server::dispatch::{
-    Dispatcher, DownloadRules, Inputs, Rules, ScriptRules, ServerLabel, Timing, begin_run,
+    Dispatcher, DownloadRules, Inputs, Rules, ScriptRules, Timing, begin_run,
 };
 use fusenet_server::domain::{JobRow, NzoId, Outcome, Phase, QueueState, Source, Target};
 use fusenet_server::server_status::{NewsServer, ServerStatus};
@@ -274,11 +274,6 @@ impl Rig {
             permissions: setup.permissions.map(|bits| bits.parse().unwrap()),
             download_free: setup.download_free,
             history_retention: setup.history_retention,
-            servers: vec![ServerLabel {
-                host: "127.0.0.1".into(),
-                port: server.addr().port(),
-                name: SERVER.into(),
-            }],
             scripts: ScriptRules {
                 dir: None,
                 timeout: std::time::Duration::from_secs(60),
@@ -390,11 +385,6 @@ impl Rig {
                 NewsServer::new(name.into(), engine_server(server)),
             ])
             .unwrap();
-        self.rules.lock().unwrap().servers.push(ServerLabel {
-            host: "127.0.0.1".into(),
-            port: server.addr().port(),
-            name: name.into(),
-        });
     }
 
     /// Edits `history_retention` as a user edits the settings file.

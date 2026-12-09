@@ -30,7 +30,7 @@ use crate::admin;
 use crate::app::{AppState, Startup};
 use crate::apps::AppSync;
 use crate::config_writer::{ConfigWriter, ConfigWriterError};
-use crate::dispatch::{self, Dispatcher, DownloadRules, Inputs, ScriptRules, ServerLabel, Timing};
+use crate::dispatch::{self, Dispatcher, DownloadRules, Inputs, ScriptRules, Timing};
 use crate::domain::Timestamp;
 use crate::http::accept::{self, Exempt, Limits};
 use crate::http::auth::session;
@@ -434,17 +434,6 @@ async fn start_dispatcher(store: &Store, live: &Arc<Live>) -> Result<Dispatcher,
                     .downloads
                     .download_free
                     .map(ByteSize::bytes),
-                servers: snapshot
-                    .settings
-                    .servers
-                    .iter()
-                    .filter(|server| server.enabled)
-                    .map(|server| ServerLabel {
-                        host: server.host.clone(),
-                        port: server.port,
-                        name: server.name.clone(),
-                    })
-                    .collect(),
                 history_retention: snapshot.settings.downloads.history_retention,
                 scripts: ScriptRules {
                     dir: snapshot.dirs.scripts.clone(),
