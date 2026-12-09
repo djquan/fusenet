@@ -12,7 +12,7 @@ pub mod title;
 pub mod tvmaze;
 
 pub use date::{AirDate, parse_rfc3339};
-pub use quality::{Quality, Resolution, Source};
+pub use quality::{Quality, Resolution, Source, TextError};
 
 /// The README's examples, compiled and run as doctests.
 #[cfg(doctest)]
