@@ -213,6 +213,42 @@ impl Stack {
         self.complete.join("tv").join(name)
     }
 
+    /// What `fullstatus` says of each news server: its name and its `servererror`, empty for one
+    /// that works.
+    pub async fn server_errors(&self) -> Vec<(String, String)> {
+        self.call("mode=fullstatus&skip_dashboard=1")
+            .await
+            .get("status")
+            .get("servers")
+            .arr()
+            .iter()
+            .map(|server| {
+                (
+                    server.get("servername").str().to_owned(),
+                    server.get("servererror").str().to_owned(),
+                )
+            })
+            .collect()
+    }
+
+    /// Polls until `fullstatus` says that the news server `name` refused the login.
+    pub async fn refused(&self, name: &str) {
+        let started = Instant::now();
+        loop {
+            let errors = self.server_errors().await;
+            if errors.iter().any(|(server, error)| {
+                server == name && error.contains("Wrong user name or password")
+            }) {
+                return;
+            }
+            assert!(
+                started.elapsed() < super::PATIENCE,
+                "{name} was never said to refuse the login: {errors:?}"
+            );
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+    }
+
     /// The `warning` rows of the store, as `(kind, text)`, newest last, read as another tool would.
     pub fn warnings(&self) -> Vec<(String, String)> {
         let conn = rusqlite::Connection::open(self.serve.data_dir().join("fusenet.db")).unwrap();

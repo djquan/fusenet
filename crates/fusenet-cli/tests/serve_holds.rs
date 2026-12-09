@@ -1,7 +1,8 @@
 //! Outages, a full disk and a power loss through the running binary: HP20's two outage shapes (a
 //! server that refuses the login, one that logs in and drops every body, and one that closes
-//! every session), a refused login that the probe does not try again and that a save or a Test
-//! of the server ends, HP17's disk hold and its release, and HP2's power-loss rule. The library-level
+//! every session), a refused login that neither a job nor a probe tries again, that a save or a
+//! Test of the server ends, and that a probe's answer about the old password does not bring back,
+//! HP17's disk hold and its release, and HP2's power-loss rule. The library-level
 //! versions are `fusenet-server/tests/dispatch_holds.rs` and `dispatch_restart.rs`; these go
 //! through the router, the SABnzbd API and a real process that is killed and started again.
 //!
@@ -273,49 +274,23 @@ async fn refused_logins_hold_every_queued_job_until_a_test_of_the_server_passes(
     }
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn a_save_of_the_right_password_releases_the_jobs_a_refused_login_held_and_the_queue_says_so()
-{
-    let stack = Stack::start("hold-auth-save", make(Faults::default())).await;
-    set_password(&stack);
+/// Writes a wrong password for `news` into the file and reloads it: the probe of the changed
+/// server meets the refused login.
+async fn wrong_password(stack: &Stack) {
     let text = std::fs::read_to_string(&stack.serve.config).unwrap();
     let right = format!("password = \"{PASSWORD}\"");
     assert!(text.contains(&right), "{text}");
     std::fs::write(
         &stack.serve.config,
-        text.replace(&right, "password = \"not-the-password\""),
+        text.replacen(&right, "password = \"not-the-password\"", 1),
     )
     .unwrap();
     let reloaded = stack.serve.reload().await;
     assert_eq!(reloaded.status, 200, "{}", reloaded.text());
-    let names = ["Held.One", "Held.Two"];
-    let mut ids = Vec::new();
-    for (file, name) in names.iter().enumerate() {
-        ids.push(stack.add_nzb(name, &stack.nzb_of(file), "").await);
-    }
-    stack
-        .until(&ids[0], "held", |list, slot| {
-            list == "queue" && Stack::labels(slot).iter().any(|l| l.starts_with("HELD:"))
-        })
-        .await;
+}
 
-    // The Queue and System say that the login was refused, and lead to the server's form.
-    let visit = Visit::of(&stack).await;
-    let refused = "news cannot log in. Wrong user name or password.";
-    let queue = stack.serve.send(&visit.get("/queue")).await.text();
-    let after = queue
-        .split(refused)
-        .nth(1)
-        .unwrap_or_else(|| panic!("{queue}"));
-    assert!(
-        after
-            .trim_start()
-            .starts_with("<a class=\"btn\" href=\"/settings/servers#server-0\">Edit server</a>"),
-        "{queue}"
-    );
-    let system = stack.serve.send(&visit.get("/system/status")).await.text();
-    assert!(system.contains(refused), "{system}");
-
+/// Saves `news`, the first server, with the right password, through its form on the Servers page.
+async fn save_the_right_password(stack: &Stack, visit: &Visit) {
     let port = stack.news.addr().port().to_string();
     let saved = stack
         .serve
@@ -338,11 +313,196 @@ async fn a_save_of_the_right_password_releases_the_jobs_a_refused_login_held_and
         )
         .await;
     assert_eq!(saved.status, 303, "{}", saved.text());
+}
+
+fn held(list: &str, slot: &support::json::Json) -> bool {
+    list == "queue"
+        && Stack::labels(slot)
+            .iter()
+            .any(|label| label.starts_with("HELD:"))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_of_the_right_password_releases_the_jobs_a_refused_login_held_and_the_queue_says_so()
+{
+    let stack = Stack::start("hold-auth-save", make(Faults::default())).await;
+    set_password(&stack);
+    wrong_password(&stack).await;
+    let names = ["Held.One", "Held.Two"];
+    let mut ids = Vec::new();
+    for (file, name) in names.iter().enumerate() {
+        ids.push(stack.add_nzb(name, &stack.nzb_of(file), "").await);
+    }
+    stack.until(&ids[0], "held", held).await;
+
+    // The Queue and System say that the login was refused, and lead to the server's form.
+    let visit = Visit::of(&stack).await;
+    let refused = "news cannot log in. Wrong user name or password.";
+    let queue = stack.serve.send(&visit.get("/queue")).await.text();
+    let after = queue
+        .split(refused)
+        .nth(1)
+        .unwrap_or_else(|| panic!("{queue}"));
+    assert!(
+        after
+            .trim_start()
+            .starts_with("<a class=\"btn\" href=\"/settings/servers#server-0\">Edit server</a>"),
+        "{queue}"
+    );
+    let system = stack.serve.send(&visit.get("/system/status")).await.text();
+    assert!(system.contains(refused), "{system}");
+
+    save_the_right_password(&stack, &visit).await;
     for (file, (id, name)) in ids.iter().zip(names).enumerate() {
         let slot = stack.completed(id).await;
         assert_eq!(slot.get("nzo_id").str(), id.as_str());
         delivered(&stack, name, file);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn while_every_server_refuses_the_login_a_job_is_held_with_no_login_and_nothing_is_probed() {
+    // Some providers lock an account after repeated bad logins: once the one server has refused
+    // the login, a job added is held for the servers without being given to the engine, and no
+    // probe of the held queue logs in.
+    let stack = Stack::start("hold-auth-every", make(Faults::default())).await;
+    wrong_password(&stack).await;
+    stack.refused("news").await;
+    let (logins, opened) = (
+        stack.news.stats().auth_attempts,
+        stack.news.stats().connections_opened,
+    );
+    let first = stack.add_nzb(NAMES[0], &stack.nzb_of(0), "").await;
+    let second = stack.add_nzb(NAMES[1], &stack.nzb_of(1), "").await;
+    stack.until(&first, "held", held).await;
+    stack
+        .until(&second, "waiting behind it", |list, slot| {
+            list == "queue" && slot.get("status").str() == "Queued"
+        })
+        .await;
+    assert_eq!(
+        stack.news.stats().auth_attempts,
+        logins,
+        "a job logged in to the server that refused the login"
+    );
+
+    // Under the quick clocks a probe of the held servers is due a second after the hold, and the
+    // dispatcher looks every 200 ms: this is three times that, so a probe that were scheduled
+    // would have connected. A slow machine only delays such a probe past the wait, which can make
+    // this check pass when it should not, never fail when it should pass.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert_eq!(
+        (
+            stack.news.stats().auth_attempts,
+            stack.news.stats().connections_opened
+        ),
+        (logins, opened),
+        "a probe connected to the server that refused the login"
+    );
+    let (list, slot) = stack.find(&first).await.unwrap();
+    assert!(held(list, &slot), "{slot:?}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_of_another_server_costs_the_server_that_refused_the_login_no_login() {
+    // The save changes `drops`, and nothing of `news`: the probe it brings at once asks `drops`
+    // alone.
+    let (stack, drops) = beside_a_server_that_drops_every_body("hold-auth-other-save").await;
+    held_and_probed(&stack, &drops).await;
+    let logins = stack.news.stats().auth_attempts;
+    let asked = drops.stats().bodies_read;
+    let text = std::fs::read_to_string(&stack.serve.config).unwrap();
+    let at = text.find("name = \"drops\"").unwrap();
+    let (before, after) = text.split_at(at);
+    let edited = format!(
+        "{before}{}",
+        after.replacen("connections = 4", "connections = 3", 1)
+    );
+    assert_ne!(edited, text);
+    std::fs::write(&stack.serve.config, edited).unwrap();
+    let reloaded = stack.serve.reload().await;
+    assert_eq!(reloaded.status, 200, "{}", reloaded.text());
+    support::eventually("the probe the save brings, and the next", || {
+        drops.stats().bodies_read >= asked + 2
+    })
+    .await;
+    assert_eq!(
+        stack.news.stats().auth_attempts,
+        logins,
+        "a save of another server logged in to the one that refused the login"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_refused_login_the_judging_probe_meets_after_a_save_of_the_right_password_does_not_hold_the_queue()
+ {
+    // A job ends for its servers, and the probe that judges its end is held on `drops` while the
+    // right password for `news` is saved. When the probe comes back, what it says of the old
+    // password must not keep `news` out: the queue goes on with it, and nothing says it refuses.
+    // The engine's own clocks, not the quick ones: a held answer outlasts their 400 ms read
+    // timeout only under the 30 s one, and nothing here waits for a probe's timer.
+    let stack = Stack::start(
+        "hold-auth-race",
+        Make {
+            files: vec![("big.bin", 60_000), ("small.bin", 20_000)],
+            part_size: 60_000,
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    let (big, small) = (stack.source.message_id(0, 1), stack.source.message_id(1, 1));
+    let drops = TestServer::start(ServerConfig {
+        credentials: Some((USER.into(), PASSWORD.into())),
+        faults: Faults {
+            hold: [small.clone()].into(),
+            ..Faults::default()
+        },
+        ..ServerConfig::new(stack.source.clone())
+    })
+    .await
+    .unwrap();
+    let text = std::fs::read_to_string(&stack.serve.config).unwrap();
+    let table = server_table(drops.addr().port()).replace("\"news\"", "\"drops\"");
+    std::fs::write(&stack.serve.config, format!("{text}\n{table}")).unwrap();
+    wrong_password(&stack).await;
+    stack.refused("news").await;
+
+    // `drops` delivers the probe's article, the first of the largest file, to the job and holds
+    // the other, so the job cannot end yet. Then it drops the other and holds the probe's: the job
+    // ends for its servers, and the probe that judges its end waits on the hold.
+    let id = stack.add("Judged").await;
+    support::eventually(
+        "the job fetched the probe's article and waits on the other",
+        || {
+            let stats = drops.stats();
+            stats.body_count(&big) >= 1 && stats.body_count(&small) >= 1
+        },
+    )
+    .await;
+    drops.set_faults(Faults {
+        hold: [big.clone()].into(),
+        disconnect_mid_body: [small.clone()].into(),
+        ..Faults::default()
+    });
+    support::eventually("the probe that judges the job's end asked for it", || {
+        drops.stats().body_count(&big) >= 2
+    })
+    .await;
+
+    let visit = Visit::of(&stack).await;
+    save_the_right_password(&stack, &visit).await;
+    drops.set_faults(Faults {
+        disconnect_mid_body: [big, small].into(),
+        ..Faults::default()
+    });
+    let slot = stack.completed(&id).await;
+    assert_eq!(slot.get("nzo_id").str(), id.as_str());
+    let refused = "news cannot log in";
+    let queue = stack.serve.send(&visit.get("/queue")).await.text();
+    assert!(!queue.contains(refused), "{queue}");
+    let system = stack.serve.send(&visit.get("/system/status")).await.text();
+    assert!(!system.contains(refused), "{system}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

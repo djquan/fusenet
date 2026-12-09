@@ -3,7 +3,8 @@
 //! second UX sprint). A queue held because its server refuses every login goes on when the file
 //! names one that does not, and the status says nothing waits for a restart. A server that stops
 //! answering while a job downloads is named by `fullstatus` and the Queue page until it delivers
-//! again, and is probed again with no job running unless it refused the login.
+//! again, and is probed again with no job running unless it refused the login. A backup that
+//! refused the login is left out of jobs until a Test of it passes.
 //!
 //! It needs the binary built with `--features crash-points`, for the quick clocks that make a
 //! refused login a hold in seconds (`FUSENET_TEST_TUNING=quick`). Without the feature this file is
@@ -98,23 +99,6 @@ async fn a_held_queue_goes_on_when_the_file_names_a_server_that_delivers_and_not
 }
 
 /// The `servererror` of each server in `fullstatus`, by name.
-async fn server_errors(stack: &Stack) -> Vec<(String, String)> {
-    stack
-        .call("mode=fullstatus&skip_dashboard=1")
-        .await
-        .get("status")
-        .get("servers")
-        .arr()
-        .iter()
-        .map(|server| {
-            (
-                server.get("servername").str().to_owned(),
-                server.get("servererror").str().to_owned(),
-            )
-        })
-        .collect()
-}
-
 #[tokio::test(flavor = "multi_thread")]
 async fn a_server_that_stops_answering_while_a_job_downloads_is_named_by_the_status_and_the_queue()
 {
@@ -148,7 +132,7 @@ async fn a_server_that_stops_answering_while_a_job_downloads_is_named_by_the_sta
     });
     let started = Instant::now();
     let error = loop {
-        let errors = server_errors(&stack).await;
+        let errors = stack.server_errors().await;
         if let Some((_, error)) = errors
             .iter()
             .find(|(name, error)| name == "news" && !error.is_empty())
@@ -177,7 +161,7 @@ async fn a_server_that_stops_answering_while_a_job_downloads_is_named_by_the_sta
     stack.news.set_faults(Faults::default());
     stack.completed(&id).await;
     assert_eq!(
-        server_errors(&stack).await,
+        stack.server_errors().await,
         [("news".to_owned(), String::new())]
     );
     let page = stack.serve.send(&visit.get("/queue")).await.text();
@@ -188,7 +172,7 @@ async fn a_server_that_stops_answering_while_a_job_downloads_is_named_by_the_sta
 async fn errors_until(stack: &Stack, what: &str, check: impl Fn(&[(String, String)]) -> bool) {
     let started = Instant::now();
     loop {
-        let errors = server_errors(stack).await;
+        let errors = stack.server_errors().await;
         if check(&errors) {
             return;
         }
@@ -322,6 +306,88 @@ async fn a_server_that_refused_the_login_is_not_probed_again_while_a_full_one_is
         refused,
         "the refused login was tried again"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_backup_that_refused_the_login_is_left_out_of_jobs_until_a_test_of_it_passes() {
+    // Some providers lock an account after repeated bad logins. The primary lacks one article of
+    // each job, which only the backup could fill: once the backup has refused the login, a job
+    // does without it rather than log in to it again.
+    let files = vec![("a.bin", 40_000), ("b.bin", 40_000), ("c.bin", 40_000)];
+    let stack = Stack::start(
+        "servers-backup-refused",
+        Make {
+            files: files.clone(),
+            part_size: 20_000,
+            env: vec![("FUSENET_TEST_TUNING".into(), "quick".into())],
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    let lacking: Vec<String> = (0..files.len())
+        .map(|file| stack.source.message_id(file, 2))
+        .collect();
+    stack.news.set_faults(Faults {
+        missing: lacking.iter().cloned().collect(),
+        ..Faults::default()
+    });
+    let backup = TestServer::start(ServerConfig {
+        credentials: Some((USER.into(), PASSWORD.into())),
+        faults: Faults {
+            auth_fail: true,
+            ..Faults::default()
+        },
+        ..ServerConfig::new(stack.source.clone())
+    })
+    .await
+    .unwrap();
+    let text = std::fs::read_to_string(&stack.serve.config).unwrap();
+    let table = support::stack::server_table(backup.addr().port())
+        .replace("\"news\"", "\"backup\"")
+        .replace("connections = 4\n", "connections = 4\npriority = 1\n");
+    std::fs::write(&stack.serve.config, format!("{text}\n{table}")).unwrap();
+    let reloaded = stack.serve.reload().await;
+    assert_eq!(reloaded.status, 200, "{}", reloaded.text());
+    stack.refused("backup").await;
+    let logins = backup.stats().auth_attempts;
+    assert!(logins <= 1, "the backup's login was tried {logins} times");
+
+    let first = stack.add_nzb("Lacking.One", &stack.nzb_of(0), "").await;
+    let second = stack.add_nzb("Lacking.Two", &stack.nzb_of(1), "").await;
+    for id in [&first, &second] {
+        stack
+            .until(id, "ended", |list, slot| {
+                list == "history" && matches!(slot.get("status").str(), "Completed" | "Failed")
+            })
+            .await;
+    }
+    assert_eq!(
+        backup.stats().auth_attempts,
+        logins,
+        "a job logged in to the backup that refused the login"
+    );
+
+    // The provider takes the login again, and a Test of the backup says so: the next job has it.
+    backup.set_faults(Faults::default());
+    let visit = Visit::of(&stack).await;
+    let tested = stack
+        .serve
+        .send(
+            &visit
+                .htmx(&stack, "/settings/servers/1/test")
+                .form(&[("where", "row")]),
+        )
+        .await;
+    assert_eq!(tested.status, 200);
+    assert!(
+        tested.text().contains("Connected and logged in ("),
+        "{}",
+        tested.text()
+    );
+    let third = stack.add_nzb("Lacking.Three", &stack.nzb_of(2), "").await;
+    stack.completed(&third).await;
+    assert_eq!(backup.stats().body_count(&lacking[2]), 1);
 }
 
 #[tokio::test(flavor = "multi_thread")]
