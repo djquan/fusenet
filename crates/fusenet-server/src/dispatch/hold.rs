@@ -110,8 +110,8 @@ async fn has_room(
 /// Asks `servers` for the first article of the NZB's largest file, which is what `check_article`
 /// does on a connection of its own: it sees a server that lets a client in and then cannot
 /// deliver, which logging in does not. What each server's login came to goes to `status` under
-/// the login it was asked with: a refused one keeps the server out of the next jobs and probes,
-/// and one that worked ends a refusal. With no server to ask, since every one refused the login,
+/// the login it was asked with, as every probe's does: a refused one keeps the server out of the
+/// next jobs and probes, and one that logged in ends a refusal. With no server to ask, since every one refused the login,
 /// nothing is connected to.
 pub(super) async fn ask_servers(
     engine: Engine,
@@ -149,7 +149,13 @@ pub(super) async fn ask_servers(
             continue;
         };
         match &check.outcome {
-            Ok(_) => status.note_working(&server.name, server.login),
+            Ok(_) => status.record(
+                &server.name,
+                server.login,
+                server_status::Probe::Ok {
+                    ms: u64::try_from(check.elapsed.as_millis()).unwrap_or(u64::MAX),
+                },
+            ),
             Err(failure) if locks_out(failure) => status.record(
                 &server.name,
                 server.login,

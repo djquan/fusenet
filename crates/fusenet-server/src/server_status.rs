@@ -420,9 +420,11 @@ impl ServerStatus {
         self.settled(&known, &before);
     }
 
-    /// Notes that the server `name`, logged in to with the login `made_from` digests, delivered an
-    /// article or said it does not have one: a failure it had is over. A server with no failure
-    /// is left as its probe found it.
+    /// Notes that a job's session to the server `name`, logged in to with the login `made_from`
+    /// digests, delivered an article or said it does not have one: a failure it had is over. A
+    /// server with no failure is left as its probe found it, and so is a refused login: a session
+    /// that logged in before the provider began refusing still delivers, and says nothing of the
+    /// login. A save of another login, a Test, or a probe that logs in ends a refusal.
     pub fn note_working(&self, name: &str, made_from: [u8; 32]) {
         let mut known = self.known();
         if !known.current(name, made_from) {
@@ -430,7 +432,7 @@ impl ServerStatus {
         }
         let before = known.refusals();
         if let Some(entry) = known.entries.get_mut(name)
-            && matches!(entry.checked.probe, Probe::Failed(_))
+            && matches!(&entry.checked.probe, Probe::Failed(problem) if !problem.lockout)
         {
             *entry = Entry {
                 checked: Checked {

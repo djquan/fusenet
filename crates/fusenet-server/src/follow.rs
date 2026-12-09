@@ -6,7 +6,8 @@
 //!
 //! A server the engine leaves alone or gives up on is failing in [`ServerStatus`], in the words a
 //! probe would use, until it delivers articles again (D13 of the second UX sprint): the Queue,
-//! the Servers rows, System and `servererror` read it there.
+//! the Servers rows, System and `servererror` read it there. A refused login stays until a save
+//! or a Test ends it, whatever the job's other sessions deliver.
 //!
 //! ```text
 //!   JobHandle ──events()──▶ ┌────────────────────────────┐
@@ -237,9 +238,11 @@ pub(crate) async fn follow(job: Follow) -> Followed {
     let mut notes = Notes::default();
     let wait = handle.wait();
     tokio::pin!(wait);
+    // Biased, with the job's end last: the engine sends an event before it ends the job, so the
+    // events queued when the end is ready are read first, a refused login that ends the job too.
     let result = loop {
         tokio::select! {
-            result = &mut wait => break result,
+            biased;
             event = events.recv(), if listening => match event {
                 Some(event) => {
                     health.see(&event);
@@ -268,6 +271,7 @@ pub(crate) async fn follow(job: Follow) -> Followed {
                 }
                 Err(_) => sampling = false,
             },
+            result = &mut wait => break result,
         }
     };
     let (bytes_done, latest) = {
