@@ -849,6 +849,8 @@ async fn an_episode_blocked_five_times_in_a_week_is_grabbed_again_only_when_it_i
 #[tokio::test]
 async fn the_running_watcher_imports_a_job_once_it_completes_without_waiting_for_its_tick() {
     let (w, id) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
+    // The add woke the watcher; that wake is taken, so the step after the first is the tick's.
+    w.app.series().wake().notified().await;
     let watcher = Watch::new(w.app.clone())
         .every(Duration::from_secs(3_600))
         .spawn();
