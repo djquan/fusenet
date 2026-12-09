@@ -1,0 +1,282 @@
+# Media management plan
+
+fusenet serve gains Sonarr-shaped TV management: a series library, monitoring, wanted episodes, quality profiles, a calendar, and automatic search and grab. The goal is to **replace Sonarr** for usenet TV. Movies and music stay out of this plan. Torrents stay out (existing non-goal).
+
+This document is the build checklist. An owner runs it PR by PR. The operator audits from the evidence each PR names. Execution starts only on the operator's explicit go.
+
+Related: [`docs/web-server/plan.md`](../web-server/plan.md) remains the download and indexer plan. Where that plan says the *arr apps own RSS, sorting and notifications, this plan takes TV monitoring and release choice back into fusenet. SABnzbd and Prowlarr API compatibility stay. Settings, Apps "Connect Sonarr" stays for migration, then becomes optional.
+
+## What changes for the user
+
+Today a user runs Sonarr beside fusenet: Sonarr holds the library and decides what to grab; fusenet downloads. After this plan, fusenet holds the TV library and decides what to grab, downloads through the engine it already has, and imports into the series folder. Sonarr can leave the stack.
+
+Jellyseerr / Overseerr need Sonarr's HTTP API. That surface is **tabled** for this plan (see [Sonarr API](#sonarr-api-tabled)). Native pages and a fusenet-native API cover the first replace path. A later plan can map the domain onto Sonarr's `/api/v3` once the domain is proven.
+
+## Product decisions
+
+| # | Decision | Why |
+| --- | --- | --- |
+| P1 | TV only | Experience First: one polished loop beats a thin Sonarr/Radarr/Lidarr clone. |
+| P2 | Replace Sonarr, not coexist as the long-term design | User call. Connect Sonarr remains during migration. |
+| P3 | Table inbound Sonarr HTTP API for v1 | fusenet already speaks two large external APIs (SABnzbd, Prowlarr). Sonarr's `/api/v3` is a third. See [Sonarr API](#sonarr-api-tabled). |
+| P4 | Reuse today's Newznab search and grab | `Indexers::search` / `search_newest` and `Indexers::take` already land a job. Media code scores releases and calls those. No second indexer stack. |
+| P5 | Metadata via TMDB (outbound), gated | One provider for the first slice. Needs operator sign-off before MM2 (API key in secrets, outbound host allow). No new crate until a second provider forces one. |
+| P6 | Domain and store first, UI second | Foundational Thinking: series / episode / profile tables before pages. |
+| P7 | fusenet imports into the library | After a job completes, media code places files under the series root. Sonarr no longer imports from `history.storage` for TV fusenet manages. |
+
+## Hard gates
+
+- [ ] Operator signs off this plan (go to start MM0).
+- [ ] Operator signs off TMDB as the metadata provider (host, API key shape, rate limits) before MM2 links any outbound call.
+- [ ] Any new crate still needs dependency sign-off per [`docs/web-server/plan.md`](../web-server/plan.md#dependency-sign-off). This plan starts with **no** new crate.
+
+## Landing order and dependency graph
+
+Independent PRs branch from `main`. Stacked PRs wait on the named parent.
+
+```mermaid
+flowchart TD
+  MM0[MM0 design record] --> MM1[MM1 domain and store]
+  MM1 --> MM2[MM2 TMDB metadata]
+  MM1 --> MM3[MM3 quality profiles and scoring]
+  MM2 --> MM4[MM4 series library UI]
+  MM3 --> MM4
+  MM4 --> MM5[MM5 monitor and wanted]
+  MM5 --> MM6[MM6 manual search and grab]
+  MM3 --> MM6
+  MM6 --> MM7[MM7 import into library]
+  MM4 --> MM8[MM8 calendar]
+  MM7 --> MM9[MM9 automatic search loop]
+  MM8 --> MM9
+```
+
+| PR | Depends on | May touch | One change |
+| --- | --- | --- | --- |
+| MM0 | none | `docs/media/`, `docs/web-server/plan.md` (pointer + non-goal note), `AGENTS.md` docs map, `crates/fusenet-server/README.md` pointer | Design record lands; web-server plan points here |
+| MM1 | MM0 | `crates/fusenet-server/src/domain/media/`, `store/migrations/011_*.sql`, `store/media*.rs` | Series, season, episode, profile, root folder tables and types |
+| MM2 | MM1 + TMDB gate | `crates/fusenet-server/src/media/tmdb.rs`, `fusenet-config` secrets/settings for the key, `outbound` Purpose | Lookup and refresh of series metadata |
+| MM3 | MM1 | `crates/fusenet-server/src/domain/media/quality.rs`, `score.rs` | Profiles and pure scoring of a Newznab release against an episode |
+| MM4 | MM2, MM3 | `http/ui/` nav and pages, `pages.rs`, `chrome.rs`, settings root folders | Series library UI + root folder settings |
+| MM5 | MM4 | media store + Wanted page | Monitor flags and missing/cutoff wanted lists |
+| MM6 | MM5, MM3 | media search task → `indexers` | Manual episode search and grab into the existing add path |
+| MM7 | MM6 | `post.rs` / media import, library paths | Completed TV job lands in the series folder |
+| MM8 | MM4 | Calendar page | Upcoming and aired-uncollected view |
+| MM9 | MM7, MM8 | scheduler task in serve loop | RSS + missing search on a timer |
+
+**Review-gated before merge (interaction changes):** MM4, MM7, MM8.
+
+**Tabled (not in this graph):** inbound Sonarr `/api/v3` for Jellyseerr / Overseerr.
+
+## Core loop
+
+```mermaid
+sequenceDiagram
+  participant U as User
+  participant UI as fusenet UI
+  participant M as Media domain
+  participant T as TMDB
+  participant I as Indexers
+  participant Q as Job queue
+  participant E as Engine
+
+  U->>UI: Add series, set monitor and profile
+  UI->>T: Lookup
+  T-->>M: Series and episode list
+  M-->>UI: Library row
+  M->>I: tvsearch for wanted episode
+  I-->>M: Releases
+  M->>M: Score against quality profile
+  M->>I: take best release
+  I->>Q: Add job
+  Q->>E: Download and post-process
+  E-->>M: Completed
+  M->>M: Import into series folder
+```
+
+## Domain shape (MM1)
+
+Encode the domain in types and tables, not scattered conditionals.
+
+| Concept | Holds | Notes |
+| --- | --- | --- |
+| `RootFolder` | Absolute path fusenet may write | Same safety rules as category full paths today |
+| `QualityProfile` | Ordered qualities, cutoff, upgrades | Start with a small fixed set (HDTV / WEB / BluRay × 720 / 1080 / 2160) |
+| `Series` | TMDB id, title, path under a root, profile id, monitor kind | Monitor: all, future, none (enough for v1) |
+| `Season` / `Episode` | Numbers, air date, title, monitored | Wanted = monitored and missing or below cutoff |
+| `EpisodeFile` | Path relative to series, quality, size, episode id(s) | Multi-episode files allowed later; v1 one file one episode is enough |
+| `MediaGrab` | Links episode → job / release | So history and Wanted know an attempt is in flight |
+
+Reuse [`series_key`](../../crates/fusenet-server/src/domain/dupes.rs) only for SABnzbd history `duplicate_key`. Media matching uses TMDB episode ids and release titles scored in MM3, not `series_key` alone.
+
+## Sonarr API (tabled)
+
+**Verdict: complex.** Keep it out of this plan.
+
+Evidence:
+
+- fusenet already maintains SABnzbd Tier 1–3 and Prowlarr Tier 1–2 shapes, fixtures, and client corpora ([`docs/web-server/plan.md`](../web-server/plan.md), [`crates/fusenet-server/docs/sabnzbd-tier3.md`](../../crates/fusenet-server/docs/sabnzbd-tier3.md)).
+- Outbound Apps sync only touches Sonarr's `system/status`, `indexer`, and `downloadclient` ([`crates/fusenet-server/src/apps/arr.rs`](../../crates/fusenet-server/src/apps/arr.rs)). That is a client, not an emulator.
+- A useful inbound Sonarr surface for Jellyseerr needs series CRUD, root folders, quality profiles, commands (`SeriesSearch`, `EpisodeSearch`), calendar, wanted, and queue/history bridging. That is another multi-milestone API with its own conformance corpus.
+
+When the native loop works, a follow-up plan can add a thin `/api/v3` map over the same domain. Until then, "replace Sonarr" means replace it for operators who use fusenet's UI (and later a fusenet-native API), not yet for Overseerr-driven stacks.
+
+## Reuse map
+
+| Need | Existing surface |
+| --- | --- |
+| TV search | `Indexers` aggregate `tvsearch` ([`indexers/aggregate/find.rs`](../../crates/fusenet-server/src/indexers/aggregate/find.rs)), UI form already reads `SxxExx` ([`http/ui/search/form.rs`](../../crates/fusenet-server/src/http/ui/search/form.rs)) |
+| Grab → job | `Indexers::take` ([`indexers/grab.rs`](../../crates/fusenet-server/src/indexers/grab.rs)) into the add path |
+| Download | Engine + dispatcher unchanged |
+| Finished folder today | Category `dir` under complete; history `storage` |
+| Nav shell | [`http/ui/chrome.rs`](../../crates/fusenet-server/src/http/ui/chrome.rs) `Nav` enum; extend with Series / Calendar / Wanted |
+| Store migrations | [`store/migrate.rs`](../../crates/fusenet-server/src/store/migrate.rs) next file `011_*.sql` |
+| Outbound HTTP | `Outbound` + purpose (Apps already use `Purpose::App`) |
+| Fake indexer | `fusenet-testserver` Newznab server for live journeys |
+| Proof harness | `.claude/skills/verify` + new feature docs under `features/` |
+
+## PR checklist
+
+### MM0. Design record
+
+- [ ] Depends on: operator go on this plan
+- [ ] Files: `docs/media/plan.md` (this file), pointer from `docs/web-server/plan.md` and `AGENTS.md` docs map, short note in `crates/fusenet-server/README.md`
+- [ ] Change: the product decision and PR graph are in-tree; web-server non-goal row for "RSS / sorting live only in *arr" gains a pointer that TV monitoring moves here
+- [ ] Result: a reader of either plan sees one story
+- [ ] Verification
+  - [ ] Unit: n/a (docs)
+  - [ ] Live: n/a
+  - [ ] Perf: n/a
+  - [ ] Review: operator reads and says go for MM1
+
+### MM1. Domain and store
+
+- [ ] Depends on: MM0
+- [ ] Files: `domain/media/`, `store/migrations/011_media.sql`, store accessors; tests beside them
+- [ ] Change: empty library can round-trip series, episodes, one profile, one root folder in SQLite
+- [ ] Result: no UI yet; `cargo test -p fusenet-server` covers inserts and monitors
+- [ ] Verification
+  - [ ] Unit: CRUD and monitor queries; migration up from v10
+  - [ ] Live: open a data dir, restart, rows survive
+  - [ ] Perf: 10k episode rows; list-wanted under 50 ms on the CI machine (measure trunk baseline for a comparable store read first; fail if over 50 ms or over 2× baseline of a 10k history list)
+
+### MM2. TMDB metadata
+
+- [ ] Depends on: MM1, TMDB gate
+- [ ] Files: `media/tmdb.rs`, config/secrets for `tmdb_api_key`, fixtures of recorded TMDB JSON under `fixtures/media/`
+- [ ] Change: lookup by name and by id fills series and episodes; refresh updates air dates
+- [ ] Result: a test with a fake HTTP server (or recorded bodies through outbound) adds a series with seasons
+- [ ] Verification
+  - [ ] Unit: parse fixtures; error phrases hold no key
+  - [ ] Live: against a local stub that speaks the TMDB paths we call; real TMDB only in an `#[ignore]` journey with a key from the environment
+  - [ ] Perf: one series refresh under 200 ms local stub; no regression to idle serve RSS beyond existing 20 MB budget when idle with metadata cache cold then warm (measure serve-idle before/after)
+
+### MM3. Quality profiles and scoring
+
+- [ ] Depends on: MM1
+- [ ] Files: `domain/media/quality.rs`, `score.rs`; pure functions over Newznab item fields + profile
+- [ ] Change: given releases and a profile, pick a winner or none (below cutoff, wrong season, sample)
+- [ ] Result: table-driven tests pin accept / reject / upgrade
+- [ ] Verification
+  - [ ] Unit: every row of the accept/reject table
+  - [ ] Live: n/a (pure)
+  - [ ] Perf: score 1,000 synthetic releases under 5 ms
+
+### MM4. Series library UI
+
+- [ ] Depends on: MM2, MM3
+- [ ] Files: `Nav`, `pages.rs`, Series list/detail/add, Settings root folders; `ui_prose.txt` if new sentences
+- [ ] Change: operator adds a series from search, sets profile and monitor, sees it on Series
+- [ ] Result: headless Chrome journey; review-gated
+- [ ] Verification
+  - [ ] Unit: form parse / refuse
+  - [ ] Live: `serve_ui_browser` (or verify feature) adds a series against TMDB stub + empty indexers; Series page lists it
+  - [ ] Perf: Series list of 500 titles first paint holds existing UI budgets in `serve_ui_load` spirit (document number; fail if p95 over 2× trunk Queue page)
+  - [ ] Review: operator clicks through add flow
+
+### MM5. Monitor and Wanted
+
+- [ ] Depends on: MM4
+- [ ] Files: Wanted page, monitor edits on series/episode
+- [ ] Change: monitored missing episodes appear on Wanted; unmonitor removes them
+- [ ] Result: Wanted count matches seeded missing rows
+- [ ] Verification
+  - [ ] Unit: wanted query for each monitor kind
+  - [ ] Live: seed series with air dates in the past and no files; Wanted lists them; toggle monitor clears
+  - [ ] Perf: Wanted over 5k missing rows under 100 ms query time
+
+### MM6. Manual search and grab
+
+- [ ] Depends on: MM5, MM3
+- [ ] Files: episode Search action → `Indexers::search` → score → `take` → add path; category `tv` (or series override)
+- [ ] Change: from an episode, Search shows scored releases; Grab queues a job linked as `MediaGrab`
+- [ ] Result: fake Newznab indexer + news server; job appears in Queue
+- [ ] Verification
+  - [ ] Unit: scoring picks the fixture winner
+  - [ ] Live: verify journey `media-manual-grab`: Wanted → Search → Grab → Queue row with series/episode mark
+  - [ ] Perf: manual search uses existing season-search burst budget (RSS idle + 20 MB)
+
+### MM7. Import into library
+
+- [ ] Depends on: MM6
+- [ ] Files: after server post step for a media-linked job, import planner + place files; `EpisodeFile` row
+- [ ] Change: completed grab ends with the video under `RootFolder/Series Name/...` and Wanted clears
+- [ ] Result: review-gated; permissions follow `[downloads] permissions`
+- [ ] Verification
+  - [ ] Unit: rename planner pure tests (hostile names through `names.rs` rules)
+  - [ ] Live: end-to-end download of a tiny fixture; file exists on disk; Wanted empty; History still truthful
+  - [ ] Perf: import of a 4-file job under 100 ms of server work beyond link/copy (measure; fail if over 500 ms on SSD excluding copy bytes)
+  - [ ] Review: operator checks folder naming
+
+### MM8. Calendar
+
+- [ ] Depends on: MM4
+- [ ] Files: Calendar page (month or agenda; match existing UI density, no card soup)
+- [ ] Change: aired and upcoming monitored episodes show; missing ones link to Wanted/Search
+- [ ] Result: review-gated
+- [ ] Verification
+  - [ ] Unit: range query
+  - [ ] Live: seeded air dates render; browser smoke
+  - [ ] Perf: 90-day window over 500 series under 100 ms query
+
+### MM9. Automatic search loop
+
+- [ ] Depends on: MM7, MM8
+- [ ] Files: media scheduler task beside watcher/dispatcher; config intervals; RSS via existing aggregate newest search
+- [ ] Change: on a timer, missing search and RSS grab through the same score + take path; idempotent while a `MediaGrab` is in flight
+- [ ] Result: with stub indexer holding a release, a monitored missing episode becomes a completed library file without a click
+- [ ] Verification
+  - [ ] Unit: scheduler state machine (idle → search → grab → wait → import)
+  - [ ] Live: verify journey `media-auto-grab` with holds, no `sleep`-then-assert (wait on Wanted count / EpisodeFile)
+  - [ ] Perf: idle serve with scheduler enabled stays within 20 MB RSS and 0.2 % core; measure serve-idle baseline on trunk first
+
+## Out of scope (this plan)
+
+- Radarr / Lidarr / Readarr
+- Torrents / Torznab
+- Inbound Sonarr `/api/v3`
+- Custom formats as rich as Sonarr's (start with quality + resolution + source tokens only)
+- Anime absolute numbering (second slice)
+- Importing an existing Sonarr Postgres library (possible later via `fusenet import`)
+- Notifications, profiles beyond quality, delay profiles
+
+## Perf summary
+
+Every code PR measures against trunk before claiming a number. Fail the PR when:
+
+| Probe | Fail if |
+| --- | --- |
+| `serve-idle` with media schema empty | RSS over 20 MB or CPU over 0.2 % core (existing G7 budget) |
+| `serve-idle` with scheduler on, 100 series | RSS over idle+5 MB |
+| Wanted / Calendar queries | Over the per-PR ms caps above |
+| Manual/auto search burst | Over existing season-search +20 MB budget |
+
+## What stays unproven until built
+
+- Whether TMDB alone is enough for anime and non-English naming (assumed enough for v1 English TV).
+- Whether folder naming should match Sonarr's `{Series Title}` scheme exactly (MM7 review decides from a short sample).
+- Whether Jellyseerr users will accept a fusenet-native API later, or will force the tabled Sonarr shim sooner.
+- Real-world indexer title parsing quality of MM3 scoring (fixtures first; widen from verify failures).
+
+## Operator go
+
+Reply with go (and TMDB sign-off, or a different metadata provider) to start MM0 on a branch. Until then this file is the proposal.
