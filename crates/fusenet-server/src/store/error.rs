@@ -18,6 +18,22 @@ pub enum StoreError {
     /// A value the database cannot hold: a path that is not UTF-8, a size past `i64::MAX`.
     #[error("{0} cannot be stored")]
     Unrepresentable(&'static str),
+    /// A library path the store will not write.
+    #[error("{kind} must be {need}")]
+    MediaPath {
+        /// What was given: a root folder, a series path, or an episode file.
+        kind: &'static str,
+        /// The shape it had to have.
+        need: &'static str,
+    },
+    /// No series or episode has this id.
+    #[error("no {kind} has the id {id}")]
+    NoSuchMedia {
+        /// `series` or `episode`.
+        kind: &'static str,
+        /// The id that was asked for.
+        id: i64,
+    },
     /// No job has this id, so a move on it had nothing to move.
     #[error("no job has the id {0}")]
     NoSuchJob(NzoId),
@@ -40,6 +56,18 @@ pub enum StoreError {
         nzo_id: String,
         /// What is wrong with it.
         source: RowError,
+    },
+    /// A stored media row holds a text the domain does not.
+    #[error("the stored {table} row {id} has a {column} of {value:?}")]
+    CorruptMedia {
+        /// The table.
+        table: &'static str,
+        /// The row, or the profile an item belongs to.
+        id: i64,
+        /// The column.
+        column: &'static str,
+        /// The text that was stored.
+        value: String,
     },
     /// The stored global pause is not a pause.
     #[error(transparent)]
