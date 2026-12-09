@@ -374,6 +374,35 @@ fn a_copy_across_filesystems_never_leaves_half_a_file_at_the_target() {
     assert_eq!(left, ["b.mkv"], "no part file is left");
 }
 
+#[test]
+fn a_copy_to_a_name_as_long_as_a_name_may_be_is_made() {
+    let tmp = TempDir::new("import-copy-long");
+    let name = format!("{}.mkv", "x".repeat(MAX_NAME_BYTES - ".mkv".len()));
+    let (from, to) = (tmp.path().join("job/a.mkv"), tmp.path().join("lib").join(name));
+    write(&from, b"video");
+    fs::create_dir_all(to.parent().unwrap()).unwrap();
+    copy_over(&from, &to).unwrap();
+    assert_eq!(fs::read(&to).unwrap(), b"video");
+    assert!(!from.exists());
+}
+
+#[test]
+fn a_copy_never_replaces_a_file_that_took_the_name_meanwhile() {
+    let tmp = TempDir::new("import-copy-taken");
+    let (from, to) = (tmp.path().join("job/a.mkv"), tmp.path().join("lib/b.mkv"));
+    write(&from, b"video");
+    write(&to, b"somebody else's");
+    let error = copy_over(&from, &to).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&to).unwrap(), b"somebody else's");
+    assert_eq!(fs::read(&from).unwrap(), b"video", "the original stays");
+    let left: Vec<String> = fs::read_dir(to.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, ["b.mkv"], "no part file is left");
+}
+
 fn parts() -> Vec<Part> {
     (1..=3)
         .map(|number| Part {
