@@ -23,30 +23,37 @@
 </tr>
 {%- endmacro -%}
 
-{#- The heading of a season: its name, what it has, and its two buttons. An answer that changes an
-    episode sends it again out of band, so the count and the toggle follow the row. -#}
+{#- The heading of a season: its name, what it has, and its two buttons. It is the summary that
+    folds and unfolds the season. An answer that changes an episode sends it again out of band, so
+    the count and the toggle follow the row. -#}
 {%- macro season_head(base, season, oob) -%}
-<header class="season-head" id="season-{{ season.number }}-head"{% if oob %} hx-swap-oob="true"{% endif %}>
+<summary class="season-head" id="season-{{ season.number }}-head"{% if oob %} hx-swap-oob="true"{% endif %}>
 <h2>{{ season.name }}</h2>
 <span class="season-count">{{ season.count() }}</span>
 {% if season.numbered %}<span class="season-actions">
 <button class="btn btn--quiet" type="button" hx-post="{{ base }}/series/{{ season.show }}/season/{{ season.number }}/search" hx-swap="none" aria-label="Search {{ season.name }}">Search</button>
-<button id="monitor-season-{{ season.number }}" class="btn btn--quiet toggle" type="button" aria-pressed="{{ season.monitored }}" hx-post="{{ base }}/series/{{ season.show }}/season/{{ season.number }}/{% if season.monitored %}unmonitor{% else %}monitor{% endif %}" hx-target="#season-{{ season.number }}" hx-swap="outerHTML">Monitored<span class="sr-only"> {{ season.name }}</span></button>
+<button id="monitor-season-{{ season.number }}" class="btn btn--quiet toggle" type="button" aria-pressed="{{ season.monitored }}" hx-post="{{ base }}/series/{{ season.show }}/season/{{ season.number }}/{% if season.monitored %}unmonitor{% else %}monitor{% endif %}" hx-target="#season-{{ season.number }}-rows" hx-swap="outerHTML">Monitored<span class="sr-only"> {{ season.name }}</span></button>
 </span>
 {% endif %}
-</header>
+</summary>
+{%- endmacro -%}
+
+{#- The rows of a season: what its own toggle answers with, so that the season stays folded or
+    open as the visitor left it. -#}
+{%- macro season_rows(base, season) -%}
+<tbody id="season-{{ season.number }}-rows" hx-target="closest tr" hx-swap="outerHTML">
+{% for episode in season.episodes %}{% call episode_row(base, episode) %}{% endcall %}
+{% endfor %}</tbody>
 {%- endmacro -%}
 
 {%- macro season_section(base, season) -%}
-<section class="season" id="season-{{ season.number }}">
+<details class="season" id="season-{{ season.number }}"{% if !season.folded %} open{% endif %}>
 {% call season_head(base, season, false) %}{% endcall %}
 <table class="series-table episodes">
 <thead><tr><th scope="col" class="col-number">#</th><th scope="col" class="col-title">Title</th><th scope="col" class="col-aired">Air date</th><th scope="col" class="col-state">State</th><th scope="col" class="col-monitor">Monitored</th><th scope="col" class="col-search"><span class="sr-only">Search</span></th></tr></thead>
-<tbody hx-target="closest tr" hx-swap="outerHTML">
-{% for episode in season.episodes %}{% call episode_row(base, episode) %}{% endcall %}
-{% endfor %}</tbody>
+{% call season_rows(base, season) %}{% endcall %}
 </table>
-</section>
+</details>
 {%- endmacro -%}
 
 {#- The facts of a show. An answer that changes an episode sends them again out of band, so the

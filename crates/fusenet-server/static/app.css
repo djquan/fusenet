@@ -3644,6 +3644,29 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   margin: 0;
 }
 
+/* A season folds under its heading, which is its summary: the marker is drawn before the name,
+   and a button in the heading acts without folding it. */
+.season > summary {
+  list-style: none;
+  cursor: pointer;
+}
+
+.season > summary::-webkit-details-marker {
+  display: none;
+}
+
+.season-head > h2::before {
+  content: "\25B8";
+  display: inline-block;
+  width: 1.1em;
+  color: var(--ink-soft);
+  font-size: 0.8em;
+}
+
+.season[open] > .season-head > h2::before {
+  content: "\25BE";
+}
+
 .season-count {
   color: var(--ink-soft);
 }

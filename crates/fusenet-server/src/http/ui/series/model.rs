@@ -245,6 +245,8 @@ pub struct Episode {
     pub state: State,
     /// Whether it counts among the aired of its season (see `counts_as_aired`).
     counted: bool,
+    /// Whether there is nothing to do for it: it is had, or it aired and is not looked for.
+    idle: bool,
 }
 
 impl Episode {
@@ -261,6 +263,7 @@ impl Episode {
                 .trim_end()
                 .to_owned(),
             counted: counts_as_aired(view.aired, looked_for, has, now),
+            idle: is_idle(&view.state),
             title: view.title,
             aired: view.aired.map(When::of),
             monitored: view.monitored,
@@ -277,12 +280,19 @@ impl Episode {
                 .trim_end()
                 .to_owned(),
             counted: matches!(view.state, EpisodeState::Have(_)),
+            idle: is_idle(&view.state),
             title: view.title,
             aired: view.aired.map(When::of),
             monitored: false,
             state: State::of(&view.state, finished),
         }
     }
+}
+
+/// Whether an episode in `state` leaves nothing to do: it is had, or it aired and is not looked
+/// for. One that is wanted, grabbed or still to air is something to watch.
+fn is_idle(state: &EpisodeState) -> bool {
+    matches!(state, EpisodeState::Have(_) | EpisodeState::Unmonitored)
 }
 
 /// A season: its heading with what it has, and its episodes.
@@ -301,6 +311,8 @@ pub struct Season {
     /// Whether it has an episode with a number, which its buttons act on. The specials can be
     /// only specials with none.
     pub numbered: bool,
+    /// Whether it is shown folded under its heading: nothing is to do for any of its episodes.
+    pub folded: bool,
     pub episodes: Vec<Episode>,
 }
 
@@ -322,6 +334,7 @@ impl Season {
             aired: episodes.iter().filter(|episode| episode.counted).count(),
             monitored: numbered().all(|episode| episode.monitored),
             numbered: numbered().next().is_some(),
+            folded: episodes.iter().all(|episode| episode.idle),
             episodes,
         }
     }
@@ -405,13 +418,15 @@ impl Show {
     }
 }
 
-/// The episodes in seasons by number, each season's in the order they come in.
+/// The episodes in seasons, the newest first and the specials (season 0) last, each season's in
+/// the order they come in.
 fn by_season(episodes: impl Iterator<Item = (u16, Episode)>) -> Vec<(u16, Vec<Episode>)> {
     let mut seasons: BTreeMap<u16, Vec<Episode>> = BTreeMap::new();
     for (season, episode) in episodes {
         seasons.entry(season).or_default().push(episode);
     }
-    seasons.into_iter().collect()
+    let specials = seasons.remove_entry(&0);
+    seasons.into_iter().rev().chain(specials).collect()
 }
 
 /// The jobs that grabbed episodes of `detail`, each once: the ones to ask the store about.
@@ -590,6 +605,40 @@ mod tests {
     }
 
     #[test]
+    fn a_season_with_nothing_to_do_is_folded() {
+        let quality = Quality {
+            resolution: Resolution::R1080,
+            source: Source::WebDl,
+        };
+        let job = job("SABnzbd_nzo_aaaaaaaa");
+        let folded = |states: Vec<EpisodeState>| {
+            let episodes = states
+                .into_iter()
+                .enumerate()
+                .map(|(at, state)| {
+                    let number = u16::try_from(at).unwrap() + 1;
+                    view(i64::from(number), 1, number, state, true)
+                })
+                .collect();
+            Show::of(detail(episodes), NOW, &HashSet::new()).seasons[0].folded
+        };
+        assert!(folded(vec![
+            EpisodeState::Have(quality),
+            EpisodeState::Unmonitored
+        ]));
+        for busy in [
+            EpisodeState::Wanted,
+            EpisodeState::Grabbed(job),
+            EpisodeState::Unaired,
+        ] {
+            assert!(
+                !folded(vec![EpisodeState::Have(quality), busy.clone()]),
+                "{busy:?}"
+            );
+        }
+    }
+
+    #[test]
     fn season_zero_is_the_specials() {
         let show = Show::of(
             detail(vec![view(1, 0, 1, EpisodeState::Wanted, true)]),
@@ -613,8 +662,8 @@ mod tests {
         ];
         let show = Show::of(shown, NOW, &HashSet::new());
         let names: Vec<&str> = show.seasons.iter().map(|s| s.name.as_str()).collect();
-        assert_eq!(names, ["Specials", "Season 4"]);
-        let specials = &show.seasons[0];
+        assert_eq!(names, ["Season 4", "Specials"], "the specials last");
+        let specials = &show.seasons[1];
         assert!(
             !specials.numbered,
             "no button acts on season 0, which has none"
@@ -709,8 +758,8 @@ mod tests {
                 .iter()
                 .map(|season| (season.number, season.episodes.len(), season.monitored))
                 .collect::<Vec<_>>(),
-            [(1, 2, true), (2, 1, false)],
-            "the episodes in their seasons, in order"
+            [(2, 1, false), (1, 2, true)],
+            "the episodes in their seasons, the newest season first"
         );
         assert_eq!(show.season(2).map(|season| season.number), Some(2));
         assert!(show.season(3).is_none());

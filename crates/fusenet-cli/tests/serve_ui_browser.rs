@@ -3219,7 +3219,7 @@ async fn the_library_is_set_a_show_is_added_and_its_episodes_are_listed_and_foll
         browser
             .eval("Array.from(document.querySelectorAll('.season h2')).map((e) => e.textContent).join(',')")
             .await,
-        "Season 1,Season 2"
+        "Season 2,Season 1"
     );
     let state = |id: i64| format!("document.querySelector('#episode-{id} .state')?.textContent");
 
@@ -3333,10 +3333,11 @@ async fn the_library_is_set_a_show_is_added_and_its_episodes_are_listed_and_foll
     browser.assert_clean("after Remove").await;
 }
 
-/// The pressed state of each episode's toggle on the page, in order.
+/// The pressed state of each episode's toggle on the page, in the page's order: the newest
+/// season first.
 const EPISODE_TOGGLES: &str = "Array.from(document.querySelectorAll('tr.episode')).map((tr) => tr.querySelector('.toggle')?.getAttribute('aria-pressed') ?? '-').join(',')";
 
-/// The word of each episode's state on the page, in order.
+/// The word of each episode's state on the page, in the page's order.
 const EPISODE_STATES: &str = "Array.from(document.querySelectorAll('tr.episode .state')).map((e) => e.textContent).join(',')";
 
 #[tokio::test]
@@ -3351,7 +3352,7 @@ async fn the_shows_toggle_keeps_the_episodes_it_was_added_to_watch_in_the_browse
     browser.goto(&format!("{url}/series/{id}")).await;
     assert_eq!(
         browser.eval(EPISODE_TOGGLES).await,
-        "false,false,false,true"
+        "false,true,false,false"
     );
 
     browser.click("#monitor-show").await;
@@ -3370,17 +3371,17 @@ async fn the_shows_toggle_keeps_the_episodes_it_was_added_to_watch_in_the_browse
         .await;
     assert_eq!(
         browser.eval(EPISODE_TOGGLES).await,
-        "false,false,false,true",
+        "false,true,false,false",
         "the show's toggle left each episode's own"
     );
     assert_eq!(
         browser.eval(EPISODE_STATES).await,
-        "Unmonitored,Unmonitored,Unmonitored,Unaired"
+        "Unmonitored,Unaired,Unmonitored,Unmonitored"
     );
     browser.goto(&format!("{url}/series/{id}")).await;
     assert_eq!(
         browser.eval(EPISODE_TOGGLES).await,
-        "false,false,false,true"
+        "false,true,false,false"
     );
     browser.assert_clean("the show's toggle").await;
 }

@@ -887,7 +887,7 @@ async fn a_show_page_has_a_table_for_each_season_and_the_state_of_each_episode()
         ["Pilot", "Diversity Day", "The Dundies", "Sexual Harassment"]
     );
     assert_eq!(states(&html), ["Wanted", "Wanted", "Wanted", "Unaired"]);
-    let all = rows(&html);
+    let all = by_episode(&html);
     assert_eq!(
         all.iter()
             .map(|row| row.number.as_str())
@@ -937,7 +937,9 @@ async fn a_show_page_has_a_table_for_each_season_and_the_state_of_each_episode()
         assert!(html.contains(&button), "{button}\n{html}");
     }
     assert!(
-        html.contains("<tbody hx-target=\"closest tr\" hx-swap=\"outerHTML\">"),
+        html.contains(
+            "<tbody id=\"season-1-rows\" hx-target=\"closest tr\" hx-swap=\"outerHTML\">"
+        ),
         "a row's buttons swap the row"
     );
 
@@ -1073,7 +1075,7 @@ async fn an_episode_that_has_a_file_or_a_grab_says_so_and_a_grabbed_one_asks_aga
 
     let html = world.get(&format!("/series/{id}")).await.text();
     assert_eq!(states(&html), ["Have", "Grabbed", "Grabbed", "Unaired"]);
-    let all = rows(&html);
+    let all = by_episode(&html);
     assert_eq!(all[0].quality, "1080p WEB-DL");
     assert!(!all[0].polls, "a file is settled");
     assert!(all[1].polls && all[2].polls);
@@ -1104,7 +1106,7 @@ async fn an_episode_that_has_a_file_or_a_grab_says_so_and_a_grabbed_one_asks_aga
     assert!(row.starts_with("<tr class=\"episode\""), "{row}");
     assert!(row.contains("hx-trigger=\"every 2s\""), "still grabbed");
     assert!(
-        row.contains("<header class=\"season-head\" id=\"season-1-head\" hx-swap-oob=\"true\">"),
+        row.contains("<summary class=\"season-head\" id=\"season-1-head\" hx-swap-oob=\"true\">"),
         "the season's count follows its rows: {row}"
     );
 
@@ -1151,7 +1153,7 @@ async fn a_grab_of_a_job_in_the_queue_is_grabbed_after_a_step_of_the_watcher() {
     assert_eq!(world.block_reason(id, "Release"), None);
     let html = world.get(&format!("/series/{id}")).await.text();
     assert_eq!(states(&html), ["Wanted", "Grabbed", "Wanted", "Unaired"]);
-    assert_eq!(rows(&html)[1].link, format!("/queue#job-{waiting}"));
+    assert_eq!(by_episode(&html)[1].link, format!("/queue#job-{waiting}"));
 }
 
 #[tokio::test]
@@ -1297,7 +1299,7 @@ async fn the_shows_toggle_watches_the_show_and_leaves_each_episodes_own_choice()
     let id = world.add(526, "any", "future").await;
     let page = || async { world.get(&format!("/series/{id}")).await.text() };
     let toggles =
-        |html: &str| -> Vec<bool> { rows(html).iter().map(|row| row.monitored).collect() };
+        |html: &str| -> Vec<bool> { by_episode(html).iter().map(|row| row.monitored).collect() };
     let html = page().await;
     assert_eq!(
         states(&html),
