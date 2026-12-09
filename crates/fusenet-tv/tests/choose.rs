@@ -354,11 +354,160 @@ fn rule_2_a_release_written_without_the_marks_of_the_title_is_this_show() {
 fn rule_2_an_item_with_no_id_and_another_title_is_not_this_show() {
     let offers = [
         offer("Another.Show.S01E02.720p.HDTV"),
-        offer("Show.Name.US.S01E02.720p.HDTV"),
+        offer("Show.Name.Extra.S01E02.720p.HDTV"),
         offer("Show.S01E02.720p.HDTV"),
         offer("S01E02.720p.HDTV"),
     ];
     assert!(choose(&show(), &one((1, 2)), &offers).is_empty());
+}
+
+// Rule 2, the country: a release may add the country of the show to its title.
+
+fn office(title: &str) -> Show {
+    Show {
+        keys: vec![key(title)],
+        ..show()
+    }
+}
+
+#[test]
+fn rule_2_a_trailing_country_word_that_the_title_of_the_show_lacks_is_this_show() {
+    let offers = [
+        offer("The.Office.US.S01E05.720p.HDTV"),
+        offer("The.Office.UK.S01E06.720p.HDTV"),
+        offer("The.Office.AU.S01E07.720p.HDTV"),
+        offer("The.Office.NZ.S01E08.720p.HDTV"),
+        offer("The.Office.CA.S01E09.720p.HDTV"),
+        offer("the office us - s01e10 - Title [720p]"),
+        offer("The Office (US) S01E11 720p HDTV"),
+        offer("[Group] The_Office_Uk_S01E12_720p"),
+    ];
+    let all = wants(&[
+        (1, 5),
+        (1, 6),
+        (1, 7),
+        (1, 8),
+        (1, 9),
+        (1, 10),
+        (1, 11),
+        (1, 12),
+    ]);
+    let mut picked = picks(&office("The Office"), &all, &offers);
+    picked.sort_unstable();
+    assert_eq!(picked, [0, 1, 2, 3, 4, 5, 6, 7]);
+}
+
+#[test]
+fn rule_2_a_country_word_may_come_before_the_year_of_the_release() {
+    let of_2005 = Show {
+        year: Some(2005),
+        ..office("The Office")
+    };
+    assert_eq!(
+        picks(
+            &of_2005,
+            &one((1, 5)),
+            &[offer("The.Office.US.2005.S01E05.720p.HDTV")]
+        ),
+        [0]
+    );
+    assert!(
+        choose(
+            &of_2005,
+            &one((1, 5)),
+            &[offer("The.Office.US.2001.S01E05.720p.HDTV")]
+        )
+        .is_empty(),
+        "the year is still the show's"
+    );
+}
+
+#[test]
+fn rule_2_a_season_pack_may_name_the_country_too() {
+    assert_eq!(
+        picks(
+            &office("The Office"),
+            &wants(&[(1, 1), (1, 2)]),
+            &[offer("The.Office.US.S01.720p.HDTV")]
+        ),
+        [0]
+    );
+}
+
+#[test]
+fn rule_2_a_country_in_the_title_of_the_show_is_not_another_country() {
+    let uk = office("The Office UK");
+    let offers = [
+        offer("The.Office.US.S01E05.720p.HDTV"),
+        offer("The.Office.AU.S01E05.720p.HDTV"),
+        offer("The.Office.S01E05.720p.HDTV"),
+    ];
+    assert!(choose(&uk, &one((1, 5)), &offers).is_empty());
+    assert_eq!(
+        picks(
+            &uk,
+            &one((1, 5)),
+            &[offer("The.Office.UK.S01E05.720p.HDTV")]
+        ),
+        [0]
+    );
+    let bracketed = office("The Office (UK)");
+    assert!(
+        choose(
+            &bracketed,
+            &one((1, 5)),
+            &[offer("The.Office.US.S01E05.720p.HDTV")]
+        )
+        .is_empty()
+    );
+}
+
+#[test]
+fn rule_2_only_these_five_country_words_are_dropped() {
+    let offers = [
+        offer("The.Office.DE.S01E05.720p.HDTV"),
+        offer("The.Office.GB.S01E05.720p.HDTV"),
+        offer("The.Office.USA.S01E05.720p.HDTV"),
+        offer("The.Office.Extra.S01E05.720p.HDTV"),
+    ];
+    assert!(choose(&office("The Office"), &one((1, 5)), &offers).is_empty());
+}
+
+#[test]
+fn rule_2_a_country_is_a_word_of_its_own_and_has_a_word_before_it() {
+    let jes = office("Jes");
+    assert!(
+        choose(
+            &jes,
+            &one((1, 5)),
+            &[offer("Jesus.S01E05.720p.HDTV"), offer("JesCA.S01E05")]
+        )
+        .is_empty(),
+        "the letters of a word are no country"
+    );
+    let us = office("Us");
+    assert_eq!(
+        picks(&us, &one((1, 5)), &[offer("US.S01E05.720p.HDTV")]),
+        [0],
+        "the title is the country word"
+    );
+    let this_is_us = office("This Is Us");
+    assert_eq!(
+        picks(
+            &this_is_us,
+            &one((1, 5)),
+            &[offer("This.Is.Us.S01E05.720p.HDTV")]
+        ),
+        [0],
+        "the key is tried whole before a country is left out of it"
+    );
+}
+
+#[test]
+fn rule_2_the_country_is_no_help_to_a_show_with_ids_that_differ() {
+    let mut elsewhere = offer("The.Office.US.S01E05.720p.HDTV");
+    elsewhere.tvdb = Some(TVDB + 1);
+    assert!(choose(&office("The Office"), &one((1, 5)), &[elsewhere]).is_empty());
 }
 
 #[test]
