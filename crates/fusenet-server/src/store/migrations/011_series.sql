@@ -14,7 +14,8 @@ CREATE TABLE series (
   network      TEXT,
   folder       TEXT NOT NULL,        -- "Show (Year)", made safe once at add, never renamed
   resolution   TEXT NOT NULL,        -- any, or one resolution: 480p, 576p, 720p, 1080p, 2160p, unknown
-  monitored    INTEGER NOT NULL CHECK (monitored IN (0, 1)),  -- a new episode is monitored when 1
+  monitored    INTEGER NOT NULL CHECK (monitored IN (0, 1)),  -- the show is watched: no episode is wanted while 0
+  monitor_new  INTEGER NOT NULL DEFAULT 1 CHECK (monitor_new IN (0, 1)),  -- a new episode is monitored when 1
   added        INTEGER NOT NULL,
   refreshed    INTEGER               -- the last good read of TVmaze
 );
@@ -27,13 +28,14 @@ CREATE TABLE episode (
   series       INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
   tvmaze       INTEGER NOT NULL UNIQUE,
   season       INTEGER NOT NULL,
-  number       INTEGER NOT NULL,
+  number       INTEGER,              -- NULL for a special TVmaze gives no number: listed, never wanted
   title        TEXT NOT NULL,
   aired        INTEGER,              -- unix seconds of the airstamp, NULL when unknown
   monitored    INTEGER NOT NULL CHECK (monitored IN (0, 1)),
   file         TEXT,                 -- path below the library once imported
   file_size    INTEGER,
   file_quality TEXT,
+  searched     INTEGER,              -- the last search that asked for it, for the backlog schedule
   UNIQUE (series, season, number)
 );
 
@@ -45,7 +47,10 @@ CREATE TABLE series_grab (
   title        TEXT NOT NULL,
   quality      TEXT NOT NULL,
   grabbed      INTEGER NOT NULL,
-  settled      INTEGER               -- set once imported or blocked; the row stays as history
+  settled      INTEGER,              -- set once imported or blocked; the row stays as history
+  outcome      TEXT,                 -- why it settled: NULL while live, 'imported', or the block reason
+  tries        INTEGER NOT NULL DEFAULT 0,  -- imports that failed
+  next_try     INTEGER               -- no import before this time after a failure
 );
 
 CREATE INDEX series_grab_series ON series_grab (series);
@@ -67,17 +72,21 @@ CREATE TABLE series_block (
   PRIMARY KEY (series, title)
 );
 
--- A durable queue of searches. Both NULL is the whole show; a season alone is that season; an
--- episode is that episode. A search that is asked again while it waits is one row.
+-- A durable queue of searches and their results. Both NULL is the whole show; a season alone is
+-- that season; an episode is that episode. A search that is asked again while it waits is one row;
+-- a finished row keeps what it found until it is pruned.
 CREATE TABLE series_search (
   id           INTEGER PRIMARY KEY,
   series       INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
   season       INTEGER,
   episode      INTEGER REFERENCES episode(id) ON DELETE CASCADE,
   asked        INTEGER NOT NULL,
+  finished     INTEGER,              -- NULL while it waits; a finished row is its result
+  grabbed      INTEGER,              -- releases it grabbed
+  note         TEXT,                 -- why it grabbed nothing: no indexer answered, nothing wanted
   CHECK (episode IS NULL OR season IS NULL)
 );
 
 CREATE UNIQUE INDEX series_search_once
-  ON series_search (series, COALESCE(season, -1), COALESCE(episode, -1));
+  ON series_search (series, COALESCE(season, -1), COALESCE(episode, -1)) WHERE finished IS NULL;
 CREATE INDEX series_search_episode ON series_search (episode);
