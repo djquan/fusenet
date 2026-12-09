@@ -69,22 +69,30 @@ pub(super) fn retry(
     history::touch(conn)
 }
 
-/// The grab of a show that names the job `old` now names `new`, the job that retries it, and is
-/// live again: the watcher settled it when `old` failed, so the block of its release title and the
-/// searches that wait for its episodes, which that settling wrote, go. Nothing is done when no
-/// grab names `old`.
-fn follow_retry(conn: &Connection, old: &NzoId, new: &NzoId) -> Result<(), StoreError> {
+/// The grab of a show that names the job `old` now names `new`, the job that retries it, which
+/// is `old` itself when a script runs again, and is live again: the watcher settled it when `old`
+/// failed, so the settling is undone, and the block of its release title and the searches that
+/// wait for its episodes, which that settling wrote, go. Nothing is done when no grab names
+/// `old`.
+pub(super) fn follow_retry(conn: &Connection, old: &NzoId, new: &NzoId) -> Result<(), StoreError> {
     let (old, new) = (old.as_str(), new.as_str());
+    if old != new {
+        conn.prepare(
+            "INSERT INTO series_grab (nzo_id, series, indexer, guid, title, quality, grabbed) \
+             SELECT ?2, series, indexer, guid, title, quality, grabbed FROM series_grab \
+             WHERE nzo_id = ?1",
+        )?
+        .execute(params![old, new])?;
+        conn.prepare("UPDATE series_grab_episode SET nzo_id = ?2 WHERE nzo_id = ?1")?
+            .execute(params![old, new])?;
+        conn.prepare("DELETE FROM series_grab WHERE nzo_id = ?1")?
+            .execute([old])?;
+    }
     conn.prepare(
-        "INSERT INTO series_grab (nzo_id, series, indexer, guid, title, quality, grabbed) \
-         SELECT ?2, series, indexer, guid, title, quality, grabbed FROM series_grab \
+        "UPDATE series_grab SET settled = NULL, outcome = NULL, tries = 0, next_try = NULL \
          WHERE nzo_id = ?1",
     )?
-    .execute(params![old, new])?;
-    conn.prepare("UPDATE series_grab_episode SET nzo_id = ?2 WHERE nzo_id = ?1")?
-        .execute(params![old, new])?;
-    conn.prepare("DELETE FROM series_grab WHERE nzo_id = ?1")?
-        .execute([old])?;
+    .execute([new])?;
     conn.prepare(
         "DELETE FROM series_block WHERE (series, title) IN \
          (SELECT series, title FROM series_grab WHERE nzo_id = ?1)",
