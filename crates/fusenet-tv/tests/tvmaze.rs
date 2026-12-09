@@ -609,6 +609,27 @@ fn a_show_lists_at_most_the_episode_limit() {
     );
 }
 
+/// Days of Our Lives, the longest show on TVmaze in 2026: 10,307 episodes, each with the fields
+/// TVmaze writes for one of them (no summary and no image, as most of its episodes have).
+#[test]
+fn a_show_as_long_as_days_of_our_lives_is_read_whole() {
+    let episodes: Vec<String> = (1..=10_307_u32)
+        .map(|n| {
+            format!(
+                r#"{{"id":{id},"url":"https://www.tvmaze.com/episodes/{id}/days-of-our-lives-{season}x{n}-episode-{n}","name":"Episode {n}","season":{season},"number":{n},"type":"regular","airdate":"1990-01-01","airtime":"13:00","airstamp":"1990-01-01T18:00:00+00:00","runtime":60,"rating":{{"average":null}},"image":null,"summary":null,"_links":{{"self":{{"href":"https://api.tvmaze.com/episodes/{id}"}},"show":{{"href":"https://api.tvmaze.com/shows/1180","name":"Days of Our Lives"}}}}}}"#,
+                id = 100_000 + n,
+                season = n / 250 + 1,
+            )
+        })
+        .collect();
+    let json = format!(
+        r#"{{"id":1180,"name":"Days of Our Lives","_embedded":{{"episodes":[{}]}}}}"#,
+        episodes.join(",")
+    );
+    assert!(json.len() < MAX_BYTES, "{} bytes", json.len());
+    assert_eq!(read(&json).episodes.len(), 10_307);
+}
+
 #[test]
 fn the_episode_limit_counts_what_is_listed_and_not_what_is_kept() {
     let specials = vec![r#"{"id":1,"season":1,"number":null}"#; MAX_EPISODES + 1].join(",");
