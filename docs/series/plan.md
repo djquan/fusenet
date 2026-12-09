@@ -242,28 +242,27 @@ The accepted offers are ranked, best first, by: revision, then resolution for `a
 
 ## The watcher
 
-`series::Watch` is one task, spawned in `serve.rs` beside the indexers' upkeep. It takes an `indexers::Clock` and has a stepped form for tests, as `Watcher` has. Each step runs these in order and is safe to rerun after a crash:
+`series::Watch` is one task, spawned in `serve.rs` beside the indexers' upkeep. It has a stepped form for tests, as `Watcher` has, and reads the time the series service reads (`indexers::Clock`). It steps every minute, and at once when `Series::wake` says so (an add, a button). Each step runs these in order and is safe to rerun after a crash:
 
-1. **Settle.** For each live grab, read its job row. Completed: import, then settle. Failed: block the release's title, settle, and queue a search for its episodes. In the queue or held: nothing.
-2. **Refresh.** Each show read from TVmaze more than 12 hours ago is read again: episodes are upserted by TVmaze id, a new episode takes the show's `monitored`, and an episode TVmaze dropped is deleted unless it has a file.
-3. **Search.** The queue of searches (from an add, a button, or a failed grab) is worked: per season, one `tvsearch` with `season` when the season pack rule could pass, else one `tvsearch` per wanted episode with `season` and `ep`. A search asks by `tvdbid` and `tvmazeid` when the show has them, and by `q` with the title otherwise. At most 20 searches per step, the rest wait for the next step.
-4. **Feed.** Every `rss_every` (15 minutes by default), one `tvsearch` with only the TV category per enabled indexer. The items go to `choose` for every show.
+1. **Settle.** For each live grab, read its job row. Completed: import, then settle. Failed: block the release's title with the reason `failed: <the job's message>`, settle, and queue a search for the episodes it left without a file. A job that is gone (the user deleted it from history) is blocked the same way with the reason `removed`. In the queue or held: nothing.
+2. **Refresh.** Each show read from TVmaze more than 12 hours ago is read again (`Series::refresh_due`). A show that gained episodes has a search of the whole show queued.
+3. **Search.** The queue of searches is worked, the oldest first, while an indexer is enabled; with none the queue stays as it is. A search of the whole show becomes one search of each season that wants something. A search of a season is one `tvsearch` with `season` when the season pack rule could pass (`Wants::season_pack`), else one `tvsearch` per wanted episode with `season` and `ep`. A season that wants more episodes than a step asks for becomes a search of each episode. A search asks by `tvdbid` when the show has a TheTVDB id, else by `tvmazeid`, and by `q` with the title only for a show with neither. A step asks the indexers at most 20 times; a search that does not fit in what is left, and one that no indexer answered, stay in the queue for the next step. A search is taken out of the queue only after it has run.
+4. **Feed.** Every `rss_every` (15 minutes by default), one `tvsearch` with only the TV category for each enabled indexer, and only while some show wants an episode. The items go to `choose` for every show. The feed is not counted in the 20.
 
-Each pick is grabbed with `release::grab`, category `[series] category`, origin `GrabOrigin::Series`, and its `series_grab` row is written in the same step. A grab that fails on every copy blocks nothing; the episode stays wanted and the next feed or search tries again.
-
-A step runs every minute, and at once when the UI asks (an add, a button), through a `Notify` the way `ScanNow` wakes the watched folder.
+Each pick is grabbed with `release::grab_first` over the copies of its post, best first, in category `[series] category`, origin `GrabOrigin::Series`, and its `series_grab` row is written as soon as the job is added. A release that no copy of could be had is left out for that step and the rest chosen again, so the next best release is tried at once; it blocks nothing, and the episode stays wanted. The show is read again before each choice, so an episode is never grabbed twice. A release grabbed for a show in the last 14 days is taken: another show whose name it fits does not grab it again.
 
 ## Import
 
-When a grab's job is Completed, its row gives the published folder.
+When a grab's job is Completed, its row gives the finished folder. The import is blocking file work in `series/import.rs` that reads no database: the watcher tells it which episodes the job holds.
 
-1. List the folder, recursively, for videos: `mkv`, `mp4`, `m4v`, `avi`, `ts`, `wmv`. Skip a file whose name has a `sample` word and that is under 300 MB.
-2. Match each video to the grab's episodes: parse its file name; when that gives no numbering and the grab has one episode and the folder one video, the video is that episode.
-3. Move each matched video to `<library>/<folder>/Season NN/<Show (Year)> - SxxEyy - <Episode title> [<quality>].<ext>`. A multi-episode file is named `SxxEyy-Ezz`. Every part made from TVmaze text goes through `fusenet::folder_name`. The move is a rename; across filesystems it is a copy, an fsync and a remove. An existing file at the target is replaced only if it is the same size (a rerun after a crash).
-4. Record the file on each episode, then settle the grab.
-5. Remove the job's folder when every video in it was imported.
+1. List the folder, recursively (8 folders deep, 10,000 entries), for videos: regular files, not links, with the extension `mkv`, `mp4`, `m4v`, `avi`, `ts` or `wmv`. Skip a file that has the word `sample` in its name or in the name of a folder it is in, and that is under 300 MB.
+2. Match each video to the grab's episodes: parse its file name; a name that numbers episodes is those of them that the grab holds. A video whose name numbers no episode is the episode of a grab that holds one, when it is the folder's only video. Of two videos of one episode the larger is it.
+3. Move each matched video to `<library>/<Show (Year)>/Season NN/<Show (Year)> - SxxEyy - <Episode title> [<quality>].<ext>`. A file of several episodes is named `SxxEyy-Ezz` when they follow one another and `SxxEyyEzz` when not, and has all their titles joined with ` + `. Every part made from TVmaze text goes through `fusenet::folder_name`, and a name that would be longer than 255 bytes loses the end of its show part, then of its title. The move is a rename; across filesystems it is a copy to a `.name.part` file, an fsync, a rename and the removal of the original. A file of the same size at the target is the same import made before, and the original, if it is still there, is taken away. A file of another size is never replaced.
+4. An episode with no matched video is looked for in its season folder, by a name this import gave: that is what a step finds that runs again after the move and before the grab was settled. A file that is there, whoever put it, is the episode's file.
+5. Record the file on each episode, then settle the grab. The quality of every file is the release's.
+6. Remove the job's folder when every video in it was imported, at least one was, and the folder is a direct child of the job's output folder and not in the library.
 
-An episode of the grab with no video found stays wanted, and the import is still settled: the release is blocked with the reason "no video for S01E02".
+An episode of the grab with no video found stays wanted, and the import is still settled: the release is blocked with the reason `no video for S01E02`, and the episode is searched for again. An import that cannot be made (no library set, the library cannot be written) leaves the grab live and is made again by the next step; it writes one `series` warning.
 
 ## Config
 
@@ -308,7 +307,7 @@ No mocks. Every test that needs TVmaze starts the fake from `fusenet-testserver`
 | S1 | `fusenet-tv`: parse, key, TVmaze reader, choose, fuzz targets | Its tests and `cargo +nightly fuzz build` pass |
 | S2 | Fake TVmaze in `fusenet-testserver`; `[series]` in `fusenet-config` | Their tests pass |
 | S3 | Store migration and `store/series.rs`; TVmaze client; add and refresh | Server tests add and refresh a show against the fake |
-| S4 | The watcher: search, feed, grab, settle, import, block | Server tests run the whole loop against the fakes |
+| S4 | The watcher: search, feed, grab, settle, import, block | Server tests run the whole loop against the fakes (built) |
 | S5 | The Series pages | CLI UI tests and the browser test pass, no fixed sentence added |
 | S6 | verify journey, READMEs, `AGENTS.md` layout row | `scripts/ci-local/run.sh` and the journey pass |
 
