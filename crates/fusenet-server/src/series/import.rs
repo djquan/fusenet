@@ -19,8 +19,10 @@ use std::fs::{self, File};
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
+use fusenet_tv::Quality;
 use fusenet_tv::release::{Numbering, parse};
-use fusenet_tv::{Quality, release};
+use rustix::fs::{CWD, RenameFlags};
+use rustix::io::Errno;
 
 use crate::domain::EpisodeId;
 use crate::store::EpisodeFile;
@@ -91,6 +93,9 @@ pub(super) enum ImportError {
     /// The show's folder is not a folder name.
     #[error("the show's folder {0:?} is not a folder name")]
     Folder(String),
+    /// The library is not a folder that is there: the disk it is on may not be mounted.
+    #[error("the library {} is not a folder that is there", .0.display())]
+    Library(PathBuf),
     /// A file or a folder could not be read, made or moved.
     #[error("{what} {}: {source}", .path.display())]
     Io {
@@ -108,10 +113,18 @@ fn io_error(what: &'static str, path: &Path) -> impl FnOnce(io::Error) -> Import
     }
 }
 
-/// Moves the videos of `plan.storage` that are episodes of the job into the library.
+/// Moves the videos of `plan.storage` that are episodes of the job into the library, which must
+/// be a folder that is there: the import makes the show's folders in it, never the library.
 pub(super) fn import(plan: &Plan) -> Result<Imported, ImportError> {
     let folder = fusenet::folder_name(&plan.folder)
         .ok_or_else(|| ImportError::Folder(plan.folder.clone()))?;
+    match fs::metadata(&plan.library) {
+        Ok(library) if library.is_dir() => {}
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            return Err(io_error("cannot read the library", &plan.library)(error));
+        }
+        _ => return Err(ImportError::Library(plan.library.clone())),
+    }
     let videos = list_videos(&plan.storage)
         .map_err(io_error("cannot read the finished folder", &plan.storage))?;
     let mut imported = Imported::default();
@@ -162,14 +175,14 @@ pub(super) fn import(plan: &Plan) -> Result<Imported, ImportError> {
         match adopt(&season_dir, &folder, part.season, part.number)
             .map_err(io_error("cannot read the folder", &season_dir))?
         {
-            Some((name, size)) => imported.files.push((
+            Some((name, size, quality)) => imported.files.push((
                 part.id,
                 EpisodeFile {
                     path: Path::new(&folder)
                         .join(season_folder(part.season))
                         .join(name),
                     size,
-                    quality: plan.quality,
+                    quality,
                 },
             )),
             None => imported.missing.push((part.season, part.number)),
@@ -259,10 +272,11 @@ fn assign<'a>(videos: &'a [Video], parts: &'a [Part]) -> Vec<(&'a Video, Vec<&'a
     let mut found: Vec<(&Video, Vec<&Part>)> = videos
         .iter()
         .filter_map(|video| {
-            let covered = covers(video, parts).or_else(|| {
-                (parts.len() == 1 && videos.len() == 1 && names_no_episode(video))
-                    .then(|| vec![&parts[0]])
-            })?;
+            let covered = match numbering(video) {
+                Some(Numbering::Episodes { season, episodes }) => covers(season, &episodes, parts),
+                _ if parts.len() == 1 && videos.len() == 1 => Some(vec![&parts[0]]),
+                _ => None,
+            }?;
             Some((video, covered))
         })
         .collect();
@@ -279,33 +293,20 @@ fn assign<'a>(videos: &'a [Video], parts: &'a [Part]) -> Vec<(&'a Video, Vec<&'a
     found
 }
 
-/// The episodes of `parts` that the file name of `video` numbers, if it numbers any.
-fn covers<'a>(video: &Video, parts: &'a [Part]) -> Option<Vec<&'a Part>> {
-    let Numbering::Episodes { season, episodes } =
-        parse(video.path.file_stem()?.to_str()?)?.numbering
-    else {
-        return None;
-    };
+/// What the file name of `video` numbers, if it numbers anything.
+fn numbering(video: &Video) -> Option<Numbering> {
+    let stem = video.path.file_stem()?.to_str()?;
+    parse(stem).map(|release| release.numbering)
+}
+
+/// The episodes of `parts` in `season` that `episodes` numbers, if there are any.
+fn covers<'a>(season: u16, episodes: &[u16], parts: &'a [Part]) -> Option<Vec<&'a Part>> {
     let mut covered: Vec<&Part> = parts
         .iter()
         .filter(|part| part.season == season && episodes.contains(&part.number))
         .collect();
     covered.sort_by_key(|part| part.number);
     (!covered.is_empty()).then_some(covered)
-}
-
-/// Whether the file name of `video` has no episode numbering at all.
-fn names_no_episode(video: &Video) -> bool {
-    let Some(stem) = video.path.file_stem().and_then(|stem| stem.to_str()) else {
-        return true;
-    };
-    !matches!(
-        parse(stem),
-        Some(release::Release {
-            numbering: Numbering::Episodes { .. },
-            ..
-        })
-    )
 }
 
 /// `Season 01`.
@@ -376,10 +377,16 @@ fn cut(text: &str, max: usize) -> String {
     fusenet::folder_name(cut).unwrap_or_default()
 }
 
+/// The name a copy is written under, in the season's folder, until it is whole. It is short, so
+/// that the longest name an episode gets still has room beside it, and fixed, so that the next
+/// copy replaces what a crash cut short. The one watcher imports one file at a time.
+const PART_NAME: &str = ".fusenet-import.part";
+
 /// Puts the file `from` at `to`, which holds nothing but a file of the same size: that is the
 /// same import made before, and `from`, if it is still there, is taken away. A rename, or across
 /// filesystems a copy to a name of its own, an fsync, a rename and the removal of `from`, so that
-/// `to` is never half a file. `ErrorKind::AlreadyExists` when something else is at `to`.
+/// `to` is never half a file. Neither rename replaces anything: `ErrorKind::AlreadyExists` when
+/// something else is at `to`, or took the name meanwhile.
 fn place(from: &Path, to: &Path, size: u64) -> io::Result<()> {
     match fs::symlink_metadata(to) {
         Ok(have) if have.is_file() && have.len() == size => {
@@ -397,44 +404,64 @@ fn place(from: &Path, to: &Path, size: u64) -> io::Result<()> {
         Err(error) if error.kind() == io::ErrorKind::NotFound => {}
         Err(error) => return Err(error),
     }
-    match fs::rename(from, to) {
+    match rename_new(from, to) {
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => copy_over(from, to),
         other => other,
     }
 }
 
 fn copy_over(from: &Path, to: &Path) -> io::Result<()> {
-    let name = to.file_name().unwrap_or_default().to_string_lossy();
-    let part = to.with_file_name(format!(".{name}.part"));
+    let part = to.with_file_name(PART_NAME);
     match fs::remove_file(&part) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
     }
-    fs::copy(from, &part)?;
-    File::open(&part)?.sync_all()?;
-    fs::rename(&part, to)?;
+    let placed = fs::copy(from, &part)
+        .and_then(|_| File::open(&part)?.sync_all())
+        .and_then(|()| rename_new(&part, to));
+    if placed.is_err() {
+        let _ = fs::remove_file(&part);
+    }
+    placed?;
     if let Some(parent) = to.parent() {
         File::open(parent)?.sync_all()?;
     }
     fs::remove_file(from)
 }
 
+/// Renames `from` to `to` in one step unless something is at `to`, and fails with
+/// `ErrorKind::AlreadyExists` then. On a filesystem whose rename cannot refuse, a hard link,
+/// which refuses the same way, puts the file at `to` and `from` is removed after.
+fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
+    match rustix::fs::renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
+        Ok(()) => Ok(()),
+        Err(error)
+            if [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&error) =>
+        {
+            fs::hard_link(from, to)?;
+            fs::remove_file(from)
+        }
+        Err(error) => Err(error.into()),
+    }
+}
+
 /// The file an earlier import of this episode put in `season_dir`, if one is there: a file of
-/// this show's name whose number includes the episode. That is what an import finds when it ran
-/// again after the move and before the grab was settled.
+/// this show's name whose number includes the episode, with its size and the quality its name
+/// says. That is what an import finds when it ran again after the move and before the grab was
+/// settled, or after another release of the episode was imported.
 fn adopt(
     season_dir: &Path,
     folder: &str,
     season: u16,
     number: u16,
-) -> io::Result<Option<(String, u64)>> {
+) -> io::Result<Option<(String, u64, Quality)>> {
     let entries = match fs::read_dir(season_dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
     let prefix = format!("{folder} - ");
-    let mut found: Vec<(String, u64)> = Vec::new();
+    let mut found: Vec<(String, u64, Quality)> = Vec::new();
     for entry in entries {
         let entry = entry?;
         if !entry.file_type()?.is_file() {
@@ -447,17 +474,26 @@ fn adopt(
         let Some(stem) = Path::new(rest).file_stem().and_then(|stem| stem.to_str()) else {
             continue;
         };
-        if video_extension(Path::new(&name)).is_some()
-            && matches!(
-                parse(stem).map(|release| release.numbering),
-                Some(Numbering::Episodes { season: s, episodes }) if s == season && episodes.contains(&number)
-            )
+        if video_extension(Path::new(&name)).is_none() {
+            continue;
+        }
+        let Some(read) = parse(stem) else {
+            continue;
+        };
+        if matches!(&read.numbering, Numbering::Episodes { season: s, episodes } if *s == season && episodes.contains(&number))
         {
-            found.push((name, entry.metadata()?.len()));
+            let quality = named_quality(stem).unwrap_or(read.quality);
+            found.push((name, entry.metadata()?.len(), quality));
         }
     }
-    found.sort();
-    Ok(found.into_iter().next())
+    Ok(found.into_iter().min_by(|a, b| a.0.cmp(&b.0)))
+}
+
+/// The quality in the brackets that end a name [`target_name`] gave: `720p HDTV` of
+/// `Show - S01E01 - Pilot [720p HDTV]`.
+fn named_quality(stem: &str) -> Option<Quality> {
+    let (_, quality) = stem.strip_suffix(']')?.rsplit_once(" [")?;
+    quality.parse().ok()
 }
 
 /// Removes the finished folder of a job whose videos were all imported. It does so only for a

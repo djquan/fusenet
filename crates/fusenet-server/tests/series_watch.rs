@@ -90,7 +90,7 @@ async fn a_search_grabs_the_wanted_aired_episode_and_not_an_unaired_an_unmonitor
     let e2 = w.episode(id, 1, 2).await;
     w.app
         .series()
-        .set_monitored(SeriesTarget::Episode(e2.id), false)
+        .set_monitored(SeriesTarget::Episode(id, e2.id), false)
         .await
         .unwrap();
     w.have(id, 1, 3).await;
@@ -175,7 +175,7 @@ async fn an_episode_with_a_grab_is_never_grabbed_again_whoever_asks() {
     for target in [
         SeriesTarget::Show(id),
         SeriesTarget::Season(id, 1),
-        SeriesTarget::Episode(e1.id),
+        SeriesTarget::Episode(id, e1.id),
     ] {
         w.app.series().ask_search(target).await.unwrap();
         w.advance(60);

@@ -11,12 +11,15 @@
 
 use std::collections::HashSet;
 
+use fusenet_tv::Resolution;
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::ShowHit;
 
-use crate::domain::{EpisodeId, EpisodeState, Monitor, NzoId, SeriesId, Timestamp, has_aired};
+use crate::domain::{
+    EpisodeId, EpisodeState, Monitor, NzoId, SeriesId, Timestamp, counts_as_aired,
+};
 use crate::http::date::iso8601;
-use crate::series::{EpisodeView, Season as SeasonRows, ShowDetail, ShowSummary};
+use crate::series::{EpisodeView, ShowDetail, ShowSummary};
 
 /// Where a show is on TVmaze, by its id there.
 const TVMAZE_SHOW: &str = "https://www.tvmaze.com/shows/";
@@ -94,76 +97,57 @@ pub fn count_text(shows: usize) -> String {
     format!("{shows} series")
 }
 
-/// One choice of a select: the value a form posts and what the person reads.
+/// One choice of a select: the value a form posts, what the person reads, and what it means.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub struct Choice {
+pub struct Choice<T> {
     pub value: &'static str,
     pub label: &'static str,
+    pub means: T,
+}
+
+const fn choice<T>(value: &'static str, label: &'static str, means: T) -> Choice<T> {
+    Choice {
+        value,
+        label,
+        means,
+    }
 }
 
 /// The resolutions a show can be wanted in, in the order the select lists them. `Any` is first
 /// and the default.
-pub const RESOLUTIONS: [Choice; 6] = [
-    Choice {
-        value: "any",
-        label: "Any",
-    },
-    Choice {
-        value: "2160p",
-        label: "2160p",
-    },
-    Choice {
-        value: "1080p",
-        label: "1080p",
-    },
-    Choice {
-        value: "720p",
-        label: "720p",
-    },
-    Choice {
-        value: "576p",
-        label: "576p",
-    },
-    Choice {
-        value: "480p",
-        label: "480p",
-    },
+pub const RESOLUTIONS: [Choice<ResolutionFilter>; 6] = [
+    choice("any", "Any", ResolutionFilter::Any),
+    choice("2160p", "2160p", ResolutionFilter::Only(Resolution::R2160)),
+    choice("1080p", "1080p", ResolutionFilter::Only(Resolution::R1080)),
+    choice("720p", "720p", ResolutionFilter::Only(Resolution::R720)),
+    choice("576p", "576p", ResolutionFilter::Only(Resolution::R576)),
+    choice("480p", "480p", ResolutionFilter::Only(Resolution::R480)),
 ];
 
 /// Which episodes a new show monitors, in the order the select lists them. `All` is the default.
-pub const MONITORS: [Choice; 3] = [
-    Choice {
-        value: "all",
-        label: "All",
-    },
-    Choice {
-        value: "future",
-        label: "Future",
-    },
-    Choice {
-        value: "none",
-        label: "None",
-    },
+pub const MONITORS: [Choice<Monitor>; 3] = [
+    choice("all", "All", Monitor::All),
+    choice("future", "Future", Monitor::Future),
+    choice("none", "None", Monitor::None),
 ];
+
+/// What the choice of `choices` that a form posts as `value` means, if one is.
+fn chosen<T: Copy>(choices: &[Choice<T>], value: &str) -> Option<T> {
+    choices
+        .iter()
+        .find(|choice| choice.value == value)
+        .map(|choice| choice.means)
+}
 
 /// The filter a form's `resolution` names: one of [`RESOLUTIONS`], nothing else (`unknown` is a
 /// resolution to the filter, and no choice of the select).
 pub fn resolution(value: &str) -> Option<ResolutionFilter> {
-    RESOLUTIONS
-        .iter()
-        .any(|choice| choice.value == value)
-        .then(|| value.parse().ok())
-        .flatten()
+    chosen(&RESOLUTIONS, value)
 }
 
 /// What a form's `monitor` names: one of [`MONITORS`].
 pub fn monitor(value: &str) -> Option<Monitor> {
-    match value {
-        "all" => Some(Monitor::All),
-        "future" => Some(Monitor::Future),
-        "none" => Some(Monitor::None),
-        _ => None,
-    }
+    chosen(&MONITORS, value)
 }
 
 /// One row of the results of a search of TVmaze.
@@ -293,29 +277,31 @@ pub struct Season {
 }
 
 impl Season {
-    fn of(show: SeriesId, rows: SeasonRows, now: Timestamp, finished: &HashSet<NzoId>) -> Self {
-        let had = rows.had();
-        let monitored = rows.monitored();
-        let aired = rows
-            .episodes
-            .iter()
-            .filter(|episode| {
-                matches!(episode.state, EpisodeState::Have(_))
-                    || (episode.monitored && has_aired(episode.aired, now))
-            })
-            .count();
+    /// The season `number` of `show`, of its episodes in order.
+    fn of(
+        show: SeriesId,
+        number: u16,
+        episodes: Vec<EpisodeView>,
+        now: Timestamp,
+        finished: &HashSet<NzoId>,
+    ) -> Self {
+        let has = |episode: &EpisodeView| matches!(episode.state, EpisodeState::Have(_));
         Self {
             show,
-            number: rows.number,
-            name: match rows.number {
+            number,
+            name: match number {
                 0 => "Specials".to_owned(),
                 number => format!("Season {number}"),
             },
-            had,
-            aired,
-            monitored,
-            episodes: rows
-                .episodes
+            had: episodes.iter().filter(|episode| has(episode)).count(),
+            aired: episodes
+                .iter()
+                .filter(|episode| {
+                    counts_as_aired(episode.aired, episode.monitored, has(episode), now)
+                })
+                .count(),
+            monitored: episodes.iter().all(|episode| episode.monitored),
+            episodes: episodes
                 .into_iter()
                 .map(|view| Episode::of(show, view, finished))
                 .collect(),
@@ -351,10 +337,9 @@ impl Show {
     /// not in the queue.
     pub fn of(detail: ShowDetail, now: Timestamp, finished: &HashSet<NzoId>) -> Self {
         let show = detail.show;
-        let seasons: Vec<Season> = detail
-            .seasons
+        let seasons: Vec<Season> = by_season(detail.episodes)
             .into_iter()
-            .map(|rows| Season::of(show.id, rows, now, finished))
+            .map(|(number, episodes)| Season::of(show.id, number, episodes, now, finished))
             .collect();
         Self {
             id: show.id,
@@ -394,17 +379,28 @@ impl Show {
     }
 }
 
+/// The episodes in seasons, which are in the order of their numbers when the episodes are in
+/// the order of theirs.
+fn by_season(episodes: Vec<EpisodeView>) -> Vec<(u16, Vec<EpisodeView>)> {
+    let mut seasons: Vec<(u16, Vec<EpisodeView>)> = Vec::new();
+    for episode in episodes {
+        match seasons.last_mut() {
+            Some((number, episodes)) if *number == episode.season => episodes.push(episode),
+            _ => seasons.push((episode.season, vec![episode])),
+        }
+    }
+    seasons
+}
+
 /// The jobs that grabbed episodes of `detail`, each once: the ones to ask the store about.
 pub fn grabs(detail: &ShowDetail) -> Vec<NzoId> {
     let mut seen = HashSet::new();
     let mut jobs = Vec::new();
-    for season in &detail.seasons {
-        for episode in &season.episodes {
-            if let EpisodeState::Grabbed(job) = &episode.state
-                && seen.insert(job.clone())
-            {
-                jobs.push(job.clone());
-            }
+    for episode in &detail.episodes {
+        if let EpisodeState::Grabbed(job) = &episode.state
+            && seen.insert(job.clone())
+        {
+            jobs.push(job.clone());
         }
     }
     jobs
@@ -459,10 +455,10 @@ mod tests {
         }
     }
 
-    fn detail(seasons: Vec<SeasonRows>) -> ShowDetail {
+    fn detail(episodes: Vec<EpisodeView>) -> ShowDetail {
         ShowDetail {
             show: row(),
-            seasons,
+            episodes,
         }
     }
 
@@ -494,8 +490,14 @@ mod tests {
             resolution("1080p"),
             Some(ResolutionFilter::Only(Resolution::R1080))
         );
-        for value in RESOLUTIONS {
-            assert!(resolution(value.value).is_some(), "{}", value.value);
+        for choice in RESOLUTIONS {
+            assert_eq!(
+                choice.value.parse::<ResolutionFilter>().ok(),
+                Some(choice.means),
+                "{} is the filter's own spelling",
+                choice.value
+            );
+            assert_eq!(resolution(choice.value), Some(choice.means));
         }
         for value in ["", "unknown", "1080", "Any", "4k", "1080p "] {
             assert_eq!(resolution(value), None, "{value:?}");
@@ -507,8 +509,8 @@ mod tests {
         assert_eq!(monitor("all"), Some(Monitor::All));
         assert_eq!(monitor("future"), Some(Monitor::Future));
         assert_eq!(monitor("none"), Some(Monitor::None));
-        for value in MONITORS {
-            assert!(monitor(value.value).is_some(), "{}", value.value);
+        for choice in MONITORS {
+            assert_eq!(monitor(choice.value), Some(choice.means));
         }
         for value in ["", "All", "everything", "some"] {
             assert_eq!(monitor(value), None, "{value:?}");
@@ -524,27 +526,24 @@ mod tests {
         let aired = Some(Timestamp::from_secs(NOW.secs() - 100));
         let mut unaired = view(5, 1, 5, EpisodeState::Unaired, true);
         unaired.aired = Some(Timestamp::from_secs(NOW.secs() + 100));
-        let rows = SeasonRows {
-            number: 1,
-            episodes: vec![
-                view(1, 1, 1, EpisodeState::Have(quality), true),
-                view(2, 1, 2, EpisodeState::Wanted, true),
-                view(3, 1, 3, EpisodeState::Unmonitored, false),
-                view(
-                    4,
-                    1,
-                    4,
-                    EpisodeState::Grabbed(job("SABnzbd_nzo_aaaaaaaa")),
-                    true,
-                ),
-                unaired,
-                EpisodeView {
-                    aired,
-                    ..view(6, 1, 6, EpisodeState::Have(quality), false)
-                },
-            ],
-        };
-        let season = Season::of(SeriesId::new(3), rows, NOW, &HashSet::new());
+        let episodes = vec![
+            view(1, 1, 1, EpisodeState::Have(quality), true),
+            view(2, 1, 2, EpisodeState::Wanted, true),
+            view(3, 1, 3, EpisodeState::Unmonitored, false),
+            view(
+                4,
+                1,
+                4,
+                EpisodeState::Grabbed(job("SABnzbd_nzo_aaaaaaaa")),
+                true,
+            ),
+            unaired,
+            EpisodeView {
+                aired,
+                ..view(6, 1, 6, EpisodeState::Have(quality), false)
+            },
+        ];
+        let season = Season::of(SeriesId::new(3), 1, episodes, NOW, &HashSet::new());
         assert_eq!(season.had, 2);
         assert_eq!(
             season.aired, 4,
@@ -557,11 +556,8 @@ mod tests {
 
     #[test]
     fn season_zero_is_the_specials() {
-        let rows = SeasonRows {
-            number: 0,
-            episodes: vec![view(1, 0, 1, EpisodeState::Wanted, true)],
-        };
-        let season = Season::of(SeriesId::new(3), rows, NOW, &HashSet::new());
+        let episodes = vec![view(1, 0, 1, EpisodeState::Wanted, true)];
+        let season = Season::of(SeriesId::new(3), 0, episodes, NOW, &HashSet::new());
         assert_eq!(season.name, "Specials");
     }
 
@@ -620,23 +616,27 @@ mod tests {
     #[test]
     fn a_show_finds_its_seasons_and_episodes_and_counts_all_of_them() {
         let detail = detail(vec![
-            SeasonRows {
-                number: 1,
-                episodes: vec![
-                    view(1, 1, 1, EpisodeState::Wanted, true),
-                    view(2, 1, 2, EpisodeState::Wanted, true),
-                ],
-            },
-            SeasonRows {
-                number: 2,
-                episodes: vec![view(3, 2, 1, EpisodeState::Wanted, true)],
-            },
+            view(1, 1, 1, EpisodeState::Wanted, true),
+            view(2, 1, 2, EpisodeState::Wanted, true),
+            view(3, 2, 1, EpisodeState::Wanted, false),
         ]);
         let show = Show::of(detail, NOW, &HashSet::new());
         assert_eq!(show.heading, "The Office (2005)");
         assert_eq!(show.resolution, "1080p");
         assert_eq!(show.link, "https://www.tvmaze.com/shows/526");
-        assert_eq!(show.count(), "0/3");
+        assert_eq!(
+            show.count(),
+            "0/2",
+            "the episode of season 2 is not monitored"
+        );
+        assert_eq!(
+            show.seasons
+                .iter()
+                .map(|season| (season.number, season.episodes.len(), season.monitored))
+                .collect::<Vec<_>>(),
+            [(1, 2, true), (2, 1, false)],
+            "the episodes in their seasons, in order"
+        );
         assert_eq!(show.season(2).map(|season| season.number), Some(2));
         assert!(show.season(3).is_none());
         let (season, episode) = show.episode(EpisodeId::new(3)).unwrap();
@@ -649,15 +649,12 @@ mod tests {
     fn the_jobs_of_a_show_are_each_listed_once() {
         let pack = job("SABnzbd_nzo_aaaaaaaa");
         let other = job("SABnzbd_nzo_bbbbbbbb");
-        let detail = detail(vec![SeasonRows {
-            number: 1,
-            episodes: vec![
-                view(1, 1, 1, EpisodeState::Grabbed(pack.clone()), true),
-                view(2, 1, 2, EpisodeState::Grabbed(pack.clone()), true),
-                view(3, 1, 3, EpisodeState::Wanted, true),
-                view(4, 1, 4, EpisodeState::Grabbed(other.clone()), true),
-            ],
-        }]);
+        let detail = detail(vec![
+            view(1, 1, 1, EpisodeState::Grabbed(pack.clone()), true),
+            view(2, 1, 2, EpisodeState::Grabbed(pack.clone()), true),
+            view(3, 1, 3, EpisodeState::Wanted, true),
+            view(4, 1, 4, EpisodeState::Grabbed(other.clone()), true),
+        ]);
         assert_eq!(grabs(&detail), [pack, other]);
     }
 }

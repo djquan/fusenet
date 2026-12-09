@@ -10,9 +10,12 @@ use crate::series_kit;
 use std::path::PathBuf;
 
 use common::TempDir;
-use fusenet_server::domain::{EpisodeId, Monitor, SearchId, SeriesId, SeriesTarget};
+use fusenet_server::domain::{
+    EpisodeId, Monitor, SearchId, SeriesId, SeriesTarget, counts_as_aired,
+};
 use fusenet_server::store::{
-    EpisodeFile, NewSeries, NewSeriesGrab, Refreshed, SearchScope, SeriesAdded, Settlement, Store,
+    EpisodeFile, NewSeries, NewSeriesGrab, Refreshed, SearchScope, SeriesAdded, SeriesPick,
+    Settlement, Store,
 };
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::Show;
@@ -380,7 +383,7 @@ async fn a_refresh_drops_what_tvmaze_dropped_unless_it_has_a_file() {
     let (one, two) = (episodes[0].4, episodes[1].4);
     let job = nzo();
     rig.store
-        .record_series_grab(grab(&job, id, &[one, two]))
+        .record_series_grab(&job, grab(id, &[one, two]))
         .await
         .unwrap();
     rig.store
@@ -395,7 +398,7 @@ async fn a_refresh_drops_what_tvmaze_dropped_unless_it_has_a_file() {
         .await
         .unwrap();
     rig.store
-        .queue_series_search(SeriesTarget::Episode(two), at(1_600))
+        .queue_series_search(SeriesTarget::Episode(id, two), at(1_600))
         .await
         .unwrap();
 
@@ -438,7 +441,7 @@ async fn an_episode_tvmaze_gives_a_new_id_keeps_its_row_and_its_file() {
     let first = rig.episodes(id).await[0].4;
     let job = nzo();
     rig.store
-        .record_series_grab(grab(&job, id, &[first]))
+        .record_series_grab(&job, grab(id, &[first]))
         .await
         .unwrap();
     rig.store
@@ -533,7 +536,7 @@ async fn an_episode_that_moves_into_the_place_of_a_dropped_one_with_a_file_takes
     let second = rig.episodes(id).await[1].4;
     let job = nzo();
     rig.store
-        .record_series_grab(grab(&job, id, &[second]))
+        .record_series_grab(&job, grab(id, &[second]))
         .await
         .unwrap();
     rig.store
@@ -603,15 +606,14 @@ async fn the_shows_due_for_a_read_are_the_least_recently_read_first() {
         };
         ids.push(id);
     }
-    let due = |by: i64, limit: u32| {
+    let due = |by: i64| {
         let store = rig.store.clone();
-        async move { store.series_read_by(at(by), limit).await.unwrap() }
+        async move { store.series_read_by(at(by)).await.unwrap() }
     };
-    assert_eq!(due(99, 10).await, Vec::<SeriesId>::new());
-    assert_eq!(due(100, 10).await, [ids[1]], "read at that second is due");
-    assert_eq!(due(199, 10).await, [ids[1]]);
-    assert_eq!(due(1_000, 10).await, [ids[1], ids[2], ids[0]]);
-    assert_eq!(due(1_000, 2).await, [ids[1], ids[2]]);
+    assert_eq!(due(99).await, Vec::<SeriesId>::new());
+    assert_eq!(due(100).await, [ids[1]], "read at that second is due");
+    assert_eq!(due(199).await, [ids[1]]);
+    assert_eq!(due(1_000).await, [ids[1], ids[2], ids[0]]);
 }
 
 // ---------------------------------------------------------------------------------------------
@@ -650,7 +652,7 @@ async fn monitoring_follows_the_target_and_names_nothing_that_is_not_there() {
 
     assert!(set(SeriesTarget::Season(id, 1), false).await);
     assert_eq!(monitored().await, [false, false, true]);
-    assert!(set(SeriesTarget::Episode(episodes[0].4), true).await);
+    assert!(set(SeriesTarget::Episode(id, episodes[0].4), true).await);
     assert_eq!(monitored().await, [true, false, true]);
     assert!(set(SeriesTarget::Show(id), false).await);
     assert_eq!(monitored().await, [false, false, false]);
@@ -662,7 +664,15 @@ async fn monitoring_follows_the_target_and_names_nothing_that_is_not_there() {
     assert!(!set(SeriesTarget::Show(SeriesId::new(99)), true).await);
     assert!(!set(SeriesTarget::Season(id, 9), true).await);
     assert!(!set(SeriesTarget::Season(SeriesId::new(99), 1), true).await);
-    assert!(!set(SeriesTarget::Episode(EpisodeId::new(9_999)), true).await);
+    assert!(!set(SeriesTarget::Episode(id, EpisodeId::new(9_999)), true).await);
+
+    let other = rig.add(three(2, "Other"), Monitor::None).await;
+    let others = rig.episodes(other).await[0].4;
+    assert!(
+        !set(SeriesTarget::Episode(id, others), true).await,
+        "an episode of another show is not this show's"
+    );
+    assert!(!rig.episodes(other).await[0].3);
 }
 
 #[tokio::test]
@@ -688,13 +698,15 @@ async fn the_counts_of_a_show_are_those_of_its_episodes_at_the_time_asked() {
         )
         .await;
     let ids: Vec<EpisodeId> = rig.episodes(id).await.iter().map(|e| e.4).collect();
-    rig.store
-        .set_series_monitored(SeriesTarget::Episode(ids[2]), false)
-        .await
-        .unwrap();
+    for unmonitored in [ids[2], ids[6]] {
+        rig.store
+            .set_series_monitored(SeriesTarget::Episode(id, unmonitored), false)
+            .await
+            .unwrap();
+    }
     let job = nzo();
     rig.store
-        .record_series_grab(grab(&job, id, &[ids[0], ids[6]]))
+        .record_series_grab(&job, grab(id, &[ids[0], ids[6]]))
         .await
         .unwrap();
     rig.store
@@ -712,7 +724,7 @@ async fn the_counts_of_a_show_are_those_of_its_episodes_at_the_time_asked() {
     let counts = rig.store.series_counts(at(600)).await.unwrap();
     assert_eq!(counts.len(), 1);
     // Aired by 600 and monitored: 1 (has a file) and 2, and 4; the file of the last, which has
-    // not aired, counts as aired too. 3 is not monitored.
+    // not aired and is not monitored, counts as aired too. 3 is not monitored.
     assert_eq!(
         (counts[0].had, counts[0].aired, counts[0].next_air),
         (2, 4, Some(at(900)))
@@ -722,6 +734,18 @@ async fn the_counts_of_a_show_are_those_of_its_episodes_at_the_time_asked() {
         (counts[0].had, counts[0].aired, counts[0].next_air),
         (2, 5, None)
     );
+
+    // The list counts in SQL by the rule the show's page counts by.
+    let rows = rig.store.series_episodes(id).await.unwrap().unwrap();
+    for now in [0, 99, 100, 499, 500, 600, 900, 1_999, 2_000, 5_000] {
+        let by_rule = rows
+            .episodes
+            .iter()
+            .filter(|e| counts_as_aired(e.aired, e.monitored, e.file.is_some(), at(now)))
+            .count();
+        let listed = rig.store.series_counts(at(now)).await.unwrap()[0].aired;
+        assert_eq!(usize::try_from(listed).unwrap(), by_rule, "at {now}");
+    }
 }
 
 #[tokio::test]
@@ -744,21 +768,75 @@ async fn the_list_of_shows_is_by_title_in_any_case() {
 // ---------------------------------------------------------------------------------------------
 // Grabs
 
-fn grab(
-    job: &fusenet_server::domain::NzoId,
-    series: SeriesId,
-    episodes: &[EpisodeId],
-) -> NewSeriesGrab {
+fn grab(series: SeriesId, episodes: &[EpisodeId]) -> NewSeriesGrab {
     NewSeriesGrab {
-        nzo_id: job.clone(),
-        series,
         indexer: 7,
         guid: "guid-1".to_owned(),
         title: "Show.S01E01E02.1080p.WEB-DL-GRP".to_owned(),
+        pick: pick(series, episodes),
+    }
+}
+
+/// What a show grabs a release for.
+fn pick(series: SeriesId, episodes: &[EpisodeId]) -> SeriesPick {
+    SeriesPick {
+        series,
         quality: quality(),
         episodes: episodes.to_vec(),
         grabbed: at(1_100),
     }
+}
+
+#[tokio::test]
+async fn the_job_of_a_shows_grab_and_the_grab_are_written_in_one_commit() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::All).await;
+    let first = rig.episodes(id).await[0].4;
+    let add = |job: fusenet_server::domain::NzoId, pick: SeriesPick| async {
+        let staged = rig.store.stage(b"an nzb".to_vec()).await.unwrap();
+        rig.store
+            .add_series_job(
+                common::new_job(job, staged),
+                NewSeriesGrab {
+                    indexer: 7,
+                    guid: "guid-1".to_owned(),
+                    title: "Show.S01E01.1080p.WEB-DL-GRP".to_owned(),
+                    pick,
+                },
+            )
+            .await
+    };
+
+    let job = nzo();
+    add(job.clone(), pick(id, &[first])).await.unwrap();
+    assert!(rig.store.job(&job).await.unwrap().is_some());
+    let grab = rig.store.series_grab(&job).await.unwrap().unwrap();
+    assert_eq!((grab.series, grab.episodes), (id, vec![first]));
+    assert_eq!(grab.title, "Show.S01E01.1080p.WEB-DL-GRP");
+    assert!(grab.settled.is_none());
+
+    // A grab that cannot be recorded leaves no job behind: one of an episode that is not stored,
+    // and one of a show that was removed while the release was fetched.
+    let unstored = nzo();
+    assert!(
+        add(unstored.clone(), pick(id, &[EpisodeId::new(9_999)]))
+            .await
+            .is_err()
+    );
+    let removed = nzo();
+    assert!(
+        add(removed.clone(), pick(SeriesId::new(9_999), &[]))
+            .await
+            .is_err()
+    );
+    for job in [unstored, removed] {
+        assert!(rig.store.job(&job).await.unwrap().is_none(), "{job}");
+        assert!(
+            rig.store.series_grab(&job).await.unwrap().is_none(),
+            "{job}"
+        );
+    }
+    assert_eq!((rig.count("job"), rig.count("series_grab")), (1, 1));
 }
 
 #[tokio::test]
@@ -767,11 +845,11 @@ async fn a_grab_is_live_with_its_episodes_until_it_is_settled_once() {
     let id = rig.add(three(1, "Show"), Monitor::All).await;
     let ids: Vec<EpisodeId> = rig.episodes(id).await.iter().map(|e| e.4).collect();
     let (older, newer) = (nzo(), nzo());
-    let mut second = grab(&newer, id, &[ids[2]]);
-    second.grabbed = at(1_200);
-    rig.store.record_series_grab(second).await.unwrap();
+    let mut second = grab(id, &[ids[2]]);
+    second.pick.grabbed = at(1_200);
+    rig.store.record_series_grab(&newer, second).await.unwrap();
     rig.store
-        .record_series_grab(grab(&older, id, &[ids[1], ids[0], ids[0]]))
+        .record_series_grab(&older, grab(id, &[ids[1], ids[0], ids[0]]))
         .await
         .unwrap();
 
@@ -877,7 +955,7 @@ async fn a_grab_of_an_episode_that_is_not_stored_is_not_recorded_at_all() {
     let job = nzo();
     let result = rig
         .store
-        .record_series_grab(grab(&job, id, &[ids[0], EpisodeId::new(9_999)]))
+        .record_series_grab(&job, grab(id, &[ids[0], EpisodeId::new(9_999)]))
         .await;
     assert!(result.is_err());
     assert_eq!(rig.store.series_grab(&job).await.unwrap(), None);
@@ -894,7 +972,7 @@ async fn a_settlement_that_blocks_blocks_the_title_and_searches_for_the_episodes
     // A job that failed: no file, the title is blocked, both episodes are looked for again.
     let failed = nzo();
     rig.store
-        .record_series_grab(grab(&failed, id, &[ids[0], ids[1]]))
+        .record_series_grab(&failed, grab(id, &[ids[0], ids[1]]))
         .await
         .unwrap();
     assert!(
@@ -927,9 +1005,9 @@ async fn a_settlement_that_blocks_blocks_the_title_and_searches_for_the_episodes
 
     // A job that imported one of its two episodes: the other is looked for again.
     let partial = nzo();
-    let mut part = grab(&partial, id, &[ids[1], ids[2]]);
+    let mut part = grab(id, &[ids[1], ids[2]]);
     part.title = "Other.S01E02E03.720p".to_owned();
-    rig.store.record_series_grab(part).await.unwrap();
+    rig.store.record_series_grab(&partial, part).await.unwrap();
     rig.store
         .settle_series_grab(
             &partial,
@@ -993,14 +1071,10 @@ async fn the_titles_no_show_may_grab_again_are_those_grabbed_since_a_time_and_ev
         (&recent, "Recent.S01E02.720p-B", episodes[1].4, 900, true),
         (&live, "Live.S01E03.720p-C", episodes[2].4, 50, false),
     ] {
-        rig.store
-            .record_series_grab(NewSeriesGrab {
-                title: title.to_owned(),
-                grabbed: at(grabbed),
-                ..grab(job, id, &[episode])
-            })
-            .await
-            .unwrap();
+        let mut new = grab(id, &[episode]);
+        new.title = title.to_owned();
+        new.pick.grabbed = at(grabbed);
+        rig.store.record_series_grab(job, new).await.unwrap();
         if settle {
             rig.store
                 .settle_series_grab(job, at(1_000), Settlement::default())
@@ -1053,9 +1127,9 @@ async fn a_search_that_waits_is_asked_once_and_stays_until_it_is_finished() {
     assert!(ask(SeriesTarget::Show(id), 20).await);
     assert!(ask(SeriesTarget::Season(id, 1), 30).await);
     assert!(ask(SeriesTarget::Season(id, 1), 40).await);
-    assert!(ask(SeriesTarget::Episode(ids[1]), 50).await);
-    assert!(ask(SeriesTarget::Episode(ids[1]), 60).await);
-    assert!(ask(SeriesTarget::Episode(ids[0]), 70).await);
+    assert!(ask(SeriesTarget::Episode(id, ids[1]), 50).await);
+    assert!(ask(SeriesTarget::Episode(id, ids[1]), 60).await);
+    assert!(ask(SeriesTarget::Episode(id, ids[0]), 70).await);
 
     let waiting = rig.store.queued_series_searches(10).await.unwrap();
     assert_eq!(
@@ -1101,11 +1175,14 @@ async fn a_search_that_waits_is_asked_once_and_stays_until_it_is_finished() {
 async fn a_search_of_nothing_that_is_there_is_not_queued() {
     let rig = rig();
     let id = rig.add(three(1, "Show"), Monitor::None).await;
+    let other = rig.add(three(2, "Other"), Monitor::None).await;
+    let others = rig.episodes(other).await[0].4;
     for target in [
         SeriesTarget::Show(SeriesId::new(99)),
         SeriesTarget::Season(id, 2),
         SeriesTarget::Season(SeriesId::new(99), 1),
-        SeriesTarget::Episode(EpisodeId::new(9_999)),
+        SeriesTarget::Episode(id, EpisodeId::new(9_999)),
+        SeriesTarget::Episode(id, others),
     ] {
         assert!(
             !rig.store.queue_series_search(target, at(1)).await.unwrap(),
@@ -1127,7 +1204,7 @@ async fn removing_a_show_takes_every_row_that_belongs_to_it_and_no_other() {
         let ids: Vec<EpisodeId> = rig.episodes(id).await.iter().map(|e| e.4).collect();
         let job = nzo();
         rig.store
-            .record_series_grab(grab(&job, id, &[ids[0], ids[1]]))
+            .record_series_grab(&job, grab(id, &[ids[0], ids[1]]))
             .await
             .unwrap();
         rig.store
@@ -1142,11 +1219,13 @@ async fn removing_a_show_takes_every_row_that_belongs_to_it_and_no_other() {
             .await
             .unwrap();
         rig.store
-            .record_series_grab(NewSeriesGrab {
-                nzo_id: nzo(),
-                title: "live".to_owned(),
-                ..grab(&job, id, &[ids[2]])
-            })
+            .record_series_grab(
+                &nzo(),
+                NewSeriesGrab {
+                    title: "live".to_owned(),
+                    ..grab(id, &[ids[2]])
+                },
+            )
             .await
             .unwrap();
         rig.store
@@ -1190,7 +1269,7 @@ async fn an_episodes_file_is_stored_and_read_back_whole() {
     let first = rig.episodes(id).await[0].4;
     let job = nzo();
     rig.store
-        .record_series_grab(grab(&job, id, &[first]))
+        .record_series_grab(&job, grab(id, &[first]))
         .await
         .unwrap();
     let placed = EpisodeFile {
@@ -1214,7 +1293,7 @@ async fn an_episodes_file_is_stored_and_read_back_whole() {
 
     let too_big = nzo();
     rig.store
-        .record_series_grab(grab(&too_big, id, &[rig.episodes(id).await[1].4]))
+        .record_series_grab(&too_big, grab(id, &[rig.episodes(id).await[1].4]))
         .await
         .unwrap();
     let refused = rig

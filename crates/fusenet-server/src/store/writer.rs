@@ -12,6 +12,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::files::{self, Layout};
 use super::job::{self, Added, NewJob};
 use super::meta::{self, MetaKey};
+use super::series::{self, NewSeriesGrab};
 use super::session;
 use super::{DataDirLock, StagedNzb, StoreError, nzb};
 use crate::domain::Timestamp;
@@ -48,6 +49,8 @@ pub(super) enum Command {
     },
     AddJob {
         job: Box<NewJob>,
+        /// The grab of a show the job is for, written with it.
+        grab: Option<Box<NewSeriesGrab>>,
         reply: Reply<Added>,
     },
     CreateSession {
@@ -192,9 +195,19 @@ impl Command {
                 Settled::new(reply, meta::set(conn, key, &value))
             }
             Self::DeleteMeta { key, reply } => Settled::new(reply, meta::delete(conn, key)),
-            Self::AddJob { job, reply } => Settled::new(
+            Self::AddJob { job, grab, reply } => Settled::new(
                 reply,
-                published.and_then(|()| atomically(conn, || job::add(conn, &job))),
+                published.and_then(|()| {
+                    atomically(conn, || {
+                        let added = job::add(conn, &job)?;
+                        if let Some(grab) = &grab
+                            && added.target().is_some()
+                        {
+                            series::record_grab(conn, &job.nzo_id, grab)?;
+                        }
+                        Ok(added)
+                    })
+                }),
             ),
             Self::CreateSession {
                 token_hash,

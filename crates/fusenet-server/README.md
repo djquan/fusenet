@@ -931,9 +931,9 @@ Settings, Apps connects Sonarr, Radarr and Lidarr in one step: fusenet becomes t
 | Module | Owns |
 | --- | --- |
 | `store/series.rs` with `store/series/refresh.rs` and `grabs.rs` | The six tables of migration 011. A show is stored with its episodes in one commit; a refresh matches episodes by TVmaze's id (then by season and number for an episode TVmaze gave a new id) and moves renumbered episodes out of the way of `UNIQUE (series, season, number)` first; `settle_series_grab` writes a job's files, the block and the searches for what is left, and the settling, in one commit and answers `false` the second time |
-| `domain/series.rs` | `SeriesId`, `EpisodeId`, `SearchId`, `Monitor`, `AddHow`, `SeriesTarget`, and `episode_state`, the one pure function that works an episode's state out |
+| `domain/series.rs` | `SeriesId`, `EpisodeId`, `SearchId`, `Monitor`, `AddHow`, `SeriesTarget` (an episode carries its show), `episode_state`, the one pure function that works an episode's state out, and `counts_as_aired`, the rule of the `had/aired` counts |
 | `series/tvmaze.rs` | `Tvmaze`: `search(q)` and `show(id)` through `Outbound` (`Purpose::Metadata`), with the URL read from the live settings at each call and a typed `TvmazeError` (`Unreachable`, `RateLimited`, `NotFound`, `Status`, `Malformed`) |
-| `series/mod.rs`, `add.rs`, `model.rs` | `Series`, the service, and the types of what it reads: `ShowSummary`, `ShowDetail`, `Season`, `EpisodeView`, `Hunt` |
+| `series/mod.rs`, `add.rs`, `model.rs` | `Series`, the service, and the types of what it reads: `ShowSummary`, `ShowDetail` (the show and its episodes in order), `EpisodeView`, `Hunt` |
 | `series/watch.rs`, `hunt.rs`, `import.rs` | The watcher: `Watch`, the task `serve.rs` spawns, and `Stepped`, its form for tests; `hunt.rs`, which asks the indexers for the queue of searches and the feed and grabs what `choose` picks; `import.rs`, which files the videos of a finished job in the library |
 
 `Series` is `Clone`, held by `AppState` (`app.series()`), and has no task of its own: it does what it is asked and wakes the watcher through `wake()`. [The watcher](#the-watcher) is the task.
@@ -942,10 +942,10 @@ Settings, Apps connects Sonarr, Radarr and Lidarr in one step: fusenet becomes t
 | --- | --- |
 | `lookup(q)`, `add(tvmaze, AddHow)`, `remove(id)` | `add` is refused with `NoLibrary` before TVmaze is asked, and with `Already(id)` for a watched show. It makes the `[series] category` (Newznab 5000) if the file lacks it |
 | `refresh(id)`, `refresh_due(now)` | `refresh_due` reads at most 10 shows a call, the least recently read first, those not read for 12 hours, stops at the first failure that says TVmaze is down, and leaves a failed show alone for 15 minutes. It takes `now` so a test's clock decides |
-| `set_monitored(SeriesTarget, bool)`, `ask_search(SeriesTarget)` | A show, a season or an episode. `ask_search` writes a row of the queue, which the watcher reads with `Store::queued_series_searches` and removes with `finish_series_search`, and notifies `wake()` |
+| `set_monitored(SeriesTarget, bool)`, `ask_search(SeriesTarget)` | A show, a season or an episode of a show; an episode that is not the show's is `NotFound`. `ask_search` writes a row of the queue, which the watcher reads with `Store::queued_series_searches` and removes with `finish_series_search`, and notifies `wake()` |
 | `set_library(path)` | The probe of a category's full path (`category_dir::AbsoluteDir::probe`), then `[series] library` through the config writer. `library()` reads it |
-| `list()`, `detail(id)` | For the pages. The counts of a show: `had` is the episodes with a file; `aired` is the episodes that have aired and are monitored plus those with a file, so it is never less than `had` |
-| `hunt(id)`, `wants(id)`, `choose_show(id)` | For the watcher: `Hunt` is the wants, the show as `choose` reads it, the row of each episode by season and number, and the blocked titles, from one read |
+| `list()`, `detail(id)` | For the pages, which group a show's episodes into seasons. The counts of a show: `had` is the episodes with a file; `aired` is those that `counts_as_aired` (a file, or aired and monitored), so it is never less than `had`. The list counts in SQL, which a test holds to the rule |
+| `hunt(id)` | For the watcher: `Hunt` is the wants, the show as `choose` reads it, the row of each episode by season and number, and the blocked titles, from one read |
 
 Decisions the plan left open:
 
@@ -969,16 +969,16 @@ flowchart LR
   refresh -->|"episodes added"| ask["ask a search of the show"]
   searches --> grab["choose, then release::grab_first"]
   feed --> grab
-  grab --> rec["series_grab, in the same step"]
+  grab --> rec["the job and its series_grab, in one commit"]
 ```
 
 | Part | Does |
 | --- | --- |
-| Settle | Reads each live grab's job row (`Store::job`). `Completed` is imported; `Failed` is blocked as `failed: <message>`; a job that is gone, which the user deleted from history, as `removed` |
+| Settle | Reads each live grab's job row (`Store::job`). `Completed` is imported; `Failed` is blocked as `failed: <message>`; a job that is gone, which the user deleted from history, as `removed`. History retention keeps a job while a live grab names it |
 | Searches | `hunt::plan` turns a queued search into asks: a show into one search of each season that wants something, a season into one ask when `Wants::season_pack` could pass and one per wanted episode otherwise, and a season of more episodes than a step asks for into searches of each episode, which stay in the queue. At most 20 asks a step; with no enabled indexer the queue is left as it is, and a search no indexer answered stays in it |
 | Feed | Every `rss_every`, one `tvsearch` of category 5000 for each enabled indexer, while some show wants an episode. The feed is not part of the 20 |
-| Grab | `choose` picks, `release::grab_first` grabs over the copies of the post, and `record_series_grab` follows at once. A release no copy of could be had is left out and the rest chosen again, in the same step. A release grabbed for any show in 14 days is taken |
-| Import | `import.rs`: the videos of the finished folder, the sample rule, the match of each to the grab's episodes, the name, the move (a rename, or a copy through a `.part` file with an fsync), what a step that ran again finds, and the folder's removal |
+| Grab | `choose` picks, and `release::grab_first` grabs over the copies of the post with the show's `SeriesPick`: the store adds the job and writes its `series_grab` in one commit (`Store::add_series_job`), so a grab that cannot be written adds no job. A release no copy of could be had is left out and the rest chosen again, in the same step. A release grabbed for any show in 14 days is taken |
+| Import | `import.rs`: the videos of the finished folder, the sample rule, the match of each to the grab's episodes, the name, the move (a rename that never replaces, or a copy through `.fusenet-import.part` with an fsync), what a step that ran again finds, and the folder's removal. It never makes the library folder itself |
 
 Decisions the plan left open:
 
@@ -986,7 +986,8 @@ Decisions the plan left open:
 - **The feed is read only while a show wants something**, and the time of the last read is kept in memory, so a start reads it at once.
 - **A refresh that adds episodes queues a search of the show.** The search of a show is cut into seasons in the queue, so every part of it waits for its turn.
 - **A release that could not be had blocks nothing.** The watcher leaves it out for the step and chooses again; the next step may take it.
-- **A file already at an episode's name is its file.** The import never replaces a file of another size, so it takes the file that is there as the episode's and leaves the download where it is.
+- **A file already at an episode's name is its file.** The import never replaces a file of another size, nor one that takes the name during a copy, so it takes the file that is there as the episode's, of the quality its name says, and leaves the download where it is.
+- **A library that is gone waits.** A library on a disk that is not mounted is not made again below the mount point: the import fails, the grab stays live, and the next step after the disk is back imports it.
 - **The job's folder goes** only when every video in it was imported and at least one was, and only if it is a direct child of the job's output folder and outside the library.
 - **A failed import is a `series` warning, written once.** The grab stays live, and the next step tries again.
 

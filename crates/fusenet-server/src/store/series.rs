@@ -23,7 +23,8 @@ use super::{Store, StoreError};
 use crate::domain::{EpisodeId, Monitor, NzoId, SeriesId, SeriesTarget, Timestamp, has_aired};
 
 use grabs::queue_whole_show_search;
-pub use grabs::{NewSeriesGrab, SearchScope, SeriesGrab, SeriesSearch, Settlement};
+pub(super) use grabs::record as record_grab;
+pub use grabs::{NewSeriesGrab, SearchScope, SeriesGrab, SeriesPick, SeriesSearch, Settlement};
 pub use refresh::Refreshed;
 
 /// A watched show.
@@ -124,8 +125,7 @@ pub struct SeriesCounts {
     pub series: SeriesRow,
     /// The episodes that have a file.
     pub had: u32,
-    /// The episodes that have aired and are monitored, and those that have a file: what the
-    /// show can be said to lack, and what it has.
+    /// The episodes that [count as aired](crate::domain::counts_as_aired).
     pub aired: u32,
     /// When the next episode airs, if one is dated after now.
     pub next_air: Option<Timestamp>,
@@ -214,7 +214,8 @@ impl Store {
             .await
     }
 
-    /// Every show by title, with the counts of its episodes at `now`, as one read.
+    /// Every show by title, with the counts of its episodes at `now`, as one read. `aired` is
+    /// [`counts_as_aired`](crate::domain::counts_as_aired) in SQL; a test holds the two together.
     pub async fn series_counts(&self, now: Timestamp) -> Result<Vec<SeriesCounts>, StoreError> {
         self.inner
             .readers
@@ -281,23 +282,17 @@ impl Store {
     }
 
     /// The shows last read from TVmaze at `by` or before, or never: the least recently read
-    /// first, at most `limit`.
-    pub async fn series_read_by(
-        &self,
-        by: Timestamp,
-        limit: u32,
-    ) -> Result<Vec<SeriesId>, StoreError> {
+    /// first.
+    pub async fn series_read_by(&self, by: Timestamp) -> Result<Vec<SeriesId>, StoreError> {
         self.inner
             .readers
             .read(move |conn| {
                 let mut statement = conn.prepare(
                     "SELECT id FROM series WHERE refreshed IS NULL OR refreshed <= ?1 \
-                     ORDER BY refreshed IS NOT NULL, refreshed, id LIMIT ?2",
+                     ORDER BY refreshed IS NOT NULL, refreshed, id",
                 )?;
                 let ids = statement
-                    .query_map(params![by.secs(), limit], |row| {
-                        Ok(SeriesId::new(row.get(0)?))
-                    })?
+                    .query_map([by.secs()], |row| Ok(SeriesId::new(row.get(0)?)))?
                     .collect::<Result<_, _>>()?;
                 Ok(ids)
             })
@@ -398,9 +393,9 @@ fn set_monitored(conn: &Connection, target: SeriesTarget, on: bool) -> Result<bo
         SeriesTarget::Season(id, season) => conn
             .prepare("UPDATE episode SET monitored = ?3 WHERE series = ?1 AND season = ?2")?
             .execute(params![id.get(), season, on])?,
-        SeriesTarget::Episode(id) => conn
-            .prepare("UPDATE episode SET monitored = ?2 WHERE id = ?1")?
-            .execute(params![id.get(), on])?,
+        SeriesTarget::Episode(series, id) => conn
+            .prepare("UPDATE episode SET monitored = ?3 WHERE id = ?1 AND series = ?2")?
+            .execute(params![id.get(), series.get(), on])?,
     };
     Ok(changed > 0)
 }

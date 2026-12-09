@@ -81,15 +81,25 @@ pub struct AddHow {
     pub monitor: Monitor,
 }
 
-/// What a button of the Series pages is about.
+/// What a button of the Series pages is about: a show, or a season or an episode of it. An
+/// episode that is not the show's names nothing.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum SeriesTarget {
     /// A show, every episode of it.
     Show(SeriesId),
-    /// A season of a show, as its number says.
+    /// A season of a show, as its number says: 0 is the specials.
     Season(SeriesId, u16),
-    /// One episode.
-    Episode(EpisodeId),
+    /// One episode of a show.
+    Episode(SeriesId, EpisodeId),
+}
+
+impl SeriesTarget {
+    /// The show the target is, or is part of.
+    pub fn series(self) -> SeriesId {
+        match self {
+            Self::Show(series) | Self::Season(series, _) | Self::Episode(series, _) => series,
+        }
+    }
 }
 
 /// What an episode is, now. It is worked out from the air date, the monitor flag, the file and a
@@ -142,6 +152,18 @@ pub fn episode_state(
 /// Whether an episode with this air date has aired at `now`: the date is known and not after it.
 pub fn has_aired(aired: Option<Timestamp>, now: Timestamp) -> bool {
     aired.is_some_and(|at| at <= now)
+}
+
+/// Whether an episode counts among the aired of its show and its season, which the pages show
+/// as `had/aired`: it has a file, or it has aired and is monitored. An episode with a file is
+/// always counted, so the aired are never fewer than the had.
+pub fn counts_as_aired(
+    aired: Option<Timestamp>,
+    monitored: bool,
+    has_file: bool,
+    now: Timestamp,
+) -> bool {
+    has_file || (monitored && has_aired(aired, now))
 }
 
 #[cfg(test)]
@@ -258,6 +280,25 @@ mod tests {
         assert!(has_aired(at(1_000), NOW));
         assert!(!has_aired(at(1_001), NOW));
         assert!(!has_aired(None, NOW));
+    }
+
+    #[test]
+    fn an_episode_counts_as_aired_when_it_has_a_file_or_aired_and_is_monitored() {
+        for (aired, monitored, file, counts) in [
+            (at(1), true, false, true),
+            (at(1_000), true, false, true),
+            (at(1), false, false, false),
+            (at(1_001), true, false, false),
+            (None, true, false, false),
+            (at(1_001), false, true, true),
+            (None, false, true, true),
+        ] {
+            assert_eq!(
+                counts_as_aired(aired, monitored, file, NOW),
+                counts,
+                "aired {aired:?}, monitored {monitored}, file {file}"
+            );
+        }
     }
 
     #[test]

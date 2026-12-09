@@ -359,14 +359,62 @@ fn a_file_of_another_size_at_the_target_is_left_alone() {
 }
 
 #[test]
+fn a_rename_never_replaces_what_is_at_the_target() {
+    let tmp = TempDir::new("import-rename-taken");
+    let (from, to) = (tmp.path().join("a.mkv"), tmp.path().join("b.mkv"));
+    write(&from, b"video");
+    write(&to, b"somebody else's");
+    let error = rename_new(&from, &to).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&to).unwrap(), b"somebody else's");
+    assert_eq!(fs::read(&from).unwrap(), b"video");
+    fs::remove_file(&to).unwrap();
+    rename_new(&from, &to).unwrap();
+    assert_eq!(fs::read(&to).unwrap(), b"video");
+    assert!(!from.exists());
+}
+
+#[test]
 fn a_copy_across_filesystems_never_leaves_half_a_file_at_the_target() {
     let tmp = TempDir::new("import-copy");
     let (from, to) = (tmp.path().join("job/a.mkv"), tmp.path().join("lib/b.mkv"));
     write(&from, &[7; 4096]);
-    write(&tmp.path().join("lib/.b.mkv.part"), b"left by a crash");
+    write(&tmp.path().join("lib").join(PART_NAME), b"left by a crash");
     copy_over(&from, &to).unwrap();
     assert_eq!(fs::read(&to).unwrap(), vec![7; 4096]);
     assert!(!from.exists(), "the original is removed after the copy");
+    let left: Vec<String> = fs::read_dir(to.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert_eq!(left, ["b.mkv"], "no part file is left");
+}
+
+#[test]
+fn a_copy_to_a_name_as_long_as_a_name_may_be_is_made() {
+    let tmp = TempDir::new("import-copy-long");
+    let name = format!("{}.mkv", "x".repeat(MAX_NAME_BYTES - ".mkv".len()));
+    let (from, to) = (
+        tmp.path().join("job/a.mkv"),
+        tmp.path().join("lib").join(name),
+    );
+    write(&from, b"video");
+    fs::create_dir_all(to.parent().unwrap()).unwrap();
+    copy_over(&from, &to).unwrap();
+    assert_eq!(fs::read(&to).unwrap(), b"video");
+    assert!(!from.exists());
+}
+
+#[test]
+fn a_copy_never_replaces_a_file_that_took_the_name_meanwhile() {
+    let tmp = TempDir::new("import-copy-taken");
+    let (from, to) = (tmp.path().join("job/a.mkv"), tmp.path().join("lib/b.mkv"));
+    write(&from, b"video");
+    write(&to, b"somebody else's");
+    let error = copy_over(&from, &to).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&to).unwrap(), b"somebody else's");
+    assert_eq!(fs::read(&from).unwrap(), b"video", "the original stays");
     let left: Vec<String> = fs::read_dir(to.parent().unwrap())
         .unwrap()
         .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
@@ -385,9 +433,12 @@ fn parts() -> Vec<Part> {
         .collect()
 }
 
+/// The plan of an import into a library that is there.
 fn plan(tmp: &TempDir, parts: Vec<Part>) -> Plan {
+    let library = tmp.path().join("library");
+    fs::create_dir_all(&library).unwrap();
     Plan {
-        library: tmp.path().join("library"),
+        library,
         folder: "Show (2005)".to_owned(),
         storage: tmp.path().join("complete/Show.S01.1080p.WEB-GRP"),
         quality: WEB_1080,
@@ -547,8 +598,9 @@ fn a_job_with_no_folder_and_no_video_has_nothing_to_import() {
     assert!(imported.files.is_empty());
     assert_eq!(imported.missing, [(1, 1), (1, 2), (1, 3)]);
     assert!(!imported.leftover);
-    assert!(
-        !plan.library.exists(),
+    assert_eq!(
+        fs::read_dir(&plan.library).unwrap().count(),
+        0,
         "nothing is made in the library for nothing"
     );
 }
@@ -566,12 +618,50 @@ fn a_show_whose_folder_is_no_folder_name_is_not_imported() {
 #[test]
 fn a_library_that_cannot_be_written_is_an_error_to_try_again() {
     let tmp = TempDir::new("import-readonly");
-    let mut plan = plan(&tmp, parts());
+    let plan = plan(&tmp, parts());
     write(&plan.storage.join("Show.S01E01.mkv"), b"one");
-    write(&tmp.path().join("library"), b"a file, not a folder");
-    plan.library = tmp.path().join("library");
-    assert!(matches!(import(&plan), Err(ImportError::Io { .. })));
+    fs::remove_dir(&plan.library).unwrap();
+    write(&plan.library, b"a file, not a folder");
+    assert!(matches!(import(&plan), Err(ImportError::Library(_))));
     assert!(plan.storage.join("Show.S01E01.mkv").is_file());
+}
+
+#[test]
+fn a_library_that_is_not_there_is_not_made_and_nothing_moves() {
+    let tmp = TempDir::new("import-no-library");
+    let plan = plan(&tmp, parts());
+    fs::remove_dir(&plan.library).unwrap();
+    write(&plan.storage.join("Show.S01E01.mkv"), b"one");
+    assert!(
+        matches!(import(&plan), Err(ImportError::Library(_))),
+        "a library that is not mounted waits"
+    );
+    assert!(!plan.library.exists(), "and is not made");
+    assert!(plan.storage.join("Show.S01E01.mkv").is_file());
+}
+
+#[test]
+fn a_file_an_earlier_import_put_there_has_the_quality_its_name_says() {
+    let tmp = TempDir::new("import-adopt-quality");
+    let plan = plan(&tmp, parts()[..1].to_vec());
+    let had = PathBuf::from("Show (2005)/Season 01/Show (2005) - S01E01 - Title 1 [720p HDTV].mkv");
+    write(&plan.library.join(&had), b"old");
+    let imported = import(&plan).unwrap();
+    assert_eq!(
+        imported.files,
+        [(
+            EpisodeId::new(1),
+            EpisodeFile {
+                path: had,
+                size: 3,
+                quality: Quality {
+                    resolution: Resolution::R720,
+                    source: Source::Tv,
+                },
+            }
+        )],
+        "not the quality of the release that was grabbed"
+    );
 }
 
 #[test]
@@ -586,16 +676,37 @@ fn what_an_earlier_import_put_in_a_season_folder_is_found_by_its_number() {
     write(&dir.join("Show - S01E04 - Four [720p].nfo"), b"text");
     write(&dir.join("Other - S01E05 - Five [720p].mkv"), b"5");
     write(&dir.join("S01E06.mkv"), b"6");
+    write(
+        &dir.join("Show - S01E07 - The Web [1080p BluRay].mkv"),
+        b"7",
+    );
+    write(&dir.join("Show - S01E08 - Eight.480p.HDTV.mkv"), b"8");
     let found = |number| adopt(&dir, "Show", 1, number).unwrap();
+    let quality = |resolution, source| Quality { resolution, source };
+    let p720 = quality(Resolution::R720, Source::Unknown);
     assert_eq!(
         found(1),
-        Some(("Show - S01E01 - One [720p].mkv".to_owned(), 1))
+        Some(("Show - S01E01 - One [720p].mkv".to_owned(), 1, p720))
     );
     assert_eq!(
         found(3),
-        Some(("Show - S01E02-E03 - Two + Three [720p].mkv".to_owned(), 3))
+        Some((
+            "Show - S01E02-E03 - Two + Three [720p].mkv".to_owned(),
+            3,
+            p720
+        ))
     );
-    for none in [4, 5, 6, 7] {
+    assert_eq!(
+        found(7).map(|(_, _, quality)| quality),
+        Some(quality(Resolution::R1080, Source::Bluray)),
+        "the brackets the import wrote, not a word of the title"
+    );
+    assert_eq!(
+        found(8).map(|(_, _, quality)| quality),
+        Some(quality(Resolution::R480, Source::Tv)),
+        "a name with no brackets is read as a release's"
+    );
+    for none in [4, 5, 6, 9] {
         assert_eq!(found(none), None, "{none}");
     }
     assert_eq!(adopt(&dir, "Show", 2, 1).unwrap(), None, "another season");

@@ -23,9 +23,8 @@ async fn rig() -> Rig {
 
 fn states(detail: &fusenet_server::series::ShowDetail) -> Vec<(u16, u16, EpisodeState)> {
     detail
-        .seasons
+        .episodes
         .iter()
-        .flat_map(|season| &season.episodes)
         .map(|e| (e.season, e.number, e.state.clone()))
         .collect()
 }
@@ -66,7 +65,7 @@ async fn the_list_has_each_show_with_the_counts_of_its_episodes_and_the_next_air
     assert!(import(&rig, &job, &[first.id]).await);
     rig.series
         .set_monitored(
-            SeriesTarget::Episode(episode(&rig, id, 1, 2).await.id),
+            SeriesTarget::Episode(id, episode(&rig, id, 1, 2).await.id),
             false,
         )
         .await
@@ -104,10 +103,6 @@ async fn the_detail_gives_the_state_of_each_episode_now() {
             (2, 2, EpisodeState::Unaired),
         ]
     );
-    assert_eq!(
-        detail.seasons.iter().map(|s| s.number).collect::<Vec<_>>(),
-        [1, 2]
-    );
 
     let (e1, e2, e3) = (
         episode(&rig, id, 1, 1).await,
@@ -115,7 +110,7 @@ async fn the_detail_gives_the_state_of_each_episode_now() {
         episode(&rig, id, 1, 3).await,
     );
     rig.series
-        .set_monitored(SeriesTarget::Episode(e3.id), false)
+        .set_monitored(SeriesTarget::Episode(id, e3.id), false)
         .await
         .unwrap();
     let live = grab(&rig, id, &[e2.id], "The.Office.S01E02.720p.HDTV-GRP").await;
@@ -141,10 +136,13 @@ async fn the_detail_gives_the_state_of_each_episode_now() {
             (2, 2, false)
         ]
     );
-    let season = &detail.seasons[0];
-    assert_eq!(season.had(), 1);
-    assert!(!season.monitored());
-    assert!(detail.seasons[1].monitored());
+    assert!(
+        detail
+            .episodes
+            .iter()
+            .filter(|e| e.season == 2)
+            .all(|e| e.monitored)
+    );
 
     // The job ends: the grab is settled with no file and the episode is wanted again.
     rig.store
@@ -165,11 +163,7 @@ async fn a_show_that_is_not_watched_has_no_detail_and_no_wants() {
     let gone = SeriesId::new(99);
     assert!(rig.series.detail(gone).await.unwrap().is_none());
     assert!(matches!(
-        rig.series.wants(gone).await,
-        Err(SeriesError::NotFound)
-    ));
-    assert!(matches!(
-        rig.series.choose_show(gone).await,
+        rig.series.hunt(gone).await,
         Err(SeriesError::NotFound)
     ));
 }
@@ -178,7 +172,7 @@ async fn a_show_that_is_not_watched_has_no_detail_and_no_wants() {
 async fn what_a_show_wants_leaves_out_what_it_has_what_is_being_fetched_and_what_is_not_wanted() {
     let rig = rig().await;
     let id = rig.add_all(OFFICE).await;
-    let wants = rig.series.wants(id).await.unwrap();
+    let wants = rig.series.hunt(id).await.unwrap().wants;
     assert_eq!(
         wants.episodes.iter().copied().collect::<Vec<_>>(),
         [(1, 1), (1, 2), (1, 3)]
@@ -206,10 +200,10 @@ async fn what_a_show_wants_leaves_out_what_it_has_what_is_being_fetched_and_what
     import(&rig, &done, &[e1.id]).await;
     grab(&rig, id, &[e2.id], "b").await;
     rig.series
-        .set_monitored(SeriesTarget::Episode(e3.id), false)
+        .set_monitored(SeriesTarget::Episode(id, e3.id), false)
         .await
         .unwrap();
-    let wants = rig.series.wants(id).await.unwrap();
+    let wants = rig.series.hunt(id).await.unwrap().wants;
     assert!(wants.episodes.is_empty());
     assert_eq!(
         wants.seasons[&1],
@@ -221,7 +215,7 @@ async fn what_a_show_wants_leaves_out_what_it_has_what_is_being_fetched_and_what
     );
 
     rig.clock.advance(11 * DAY);
-    let wants = rig.series.wants(id).await.unwrap();
+    let wants = rig.series.hunt(id).await.unwrap().wants;
     assert_eq!(wants.episodes.iter().copied().collect::<Vec<_>>(), [(2, 1)]);
     assert!(!wants.seasons[&2].aired, "the undated one has not");
 }
@@ -240,7 +234,7 @@ async fn the_choice_reads_the_show_by_the_key_of_its_title_its_ids_and_its_resol
         )
         .await
         .unwrap();
-    let shown = rig.series.choose_show(id).await.unwrap();
+    let shown = rig.series.hunt(id).await.unwrap().show;
     assert_eq!(shown.keys, ["theoffice"]);
     assert_eq!(shown.tvdb, Some(73244));
     assert_eq!(shown.tvmaze, Some(OFFICE));
@@ -269,8 +263,6 @@ async fn a_hunt_has_what_the_watcher_needs_of_a_show_in_one_read() {
     assert_eq!(hunt.id, id);
     assert_eq!(hunt.title, "The Office");
     assert_eq!(hunt.folder, "The Office (2005)");
-    assert_eq!(hunt.show, rig.series.choose_show(id).await.unwrap());
-    assert_eq!(hunt.wants, rig.series.wants(id).await.unwrap());
     assert_eq!(
         hunt.wants.episodes.iter().copied().collect::<Vec<_>>(),
         [(1, 1), (1, 2), (1, 3)],
@@ -307,9 +299,8 @@ async fn monitoring_a_show_a_season_or_an_episode_follows_the_target() {
     let monitored = || async {
         let detail = rig.series.detail(id).await.unwrap().unwrap();
         detail
-            .seasons
+            .episodes
             .iter()
-            .flat_map(|season| &season.episodes)
             .map(|e| e.monitored)
             .collect::<Vec<_>>()
     };
@@ -320,7 +311,7 @@ async fn monitoring_a_show_a_season_or_an_episode_follows_the_target() {
     assert_eq!(monitored().await, [true, true, true, false, false]);
     rig.series
         .set_monitored(
-            SeriesTarget::Episode(episode(&rig, id, 2, 1).await.id),
+            SeriesTarget::Episode(id, episode(&rig, id, 2, 1).await.id),
             true,
         )
         .await
@@ -332,7 +323,7 @@ async fn monitoring_a_show_a_season_or_an_episode_follows_the_target() {
         .unwrap();
     assert_eq!(monitored().await, [false; 5]);
     assert!(!rig.series.detail(id).await.unwrap().unwrap().show.monitored);
-    assert!(rig.series.wants(id).await.unwrap().episodes.is_empty());
+    assert!(rig.series.hunt(id).await.unwrap().wants.episodes.is_empty());
     rig.series
         .set_monitored(SeriesTarget::Show(id), true)
         .await
@@ -349,7 +340,7 @@ async fn monitoring_what_is_not_there_is_not_found() {
         SeriesTarget::Show(SeriesId::new(99)),
         SeriesTarget::Season(id, 9),
         SeriesTarget::Season(SeriesId::new(99), 1),
-        SeriesTarget::Episode(EpisodeId::new(9_999)),
+        SeriesTarget::Episode(id, EpisodeId::new(9_999)),
     ] {
         assert!(
             matches!(
@@ -384,7 +375,7 @@ async fn asking_for_a_search_queues_a_row_and_wakes_the_watcher_once_for_the_sam
         .await
         .unwrap();
     rig.series
-        .ask_search(SeriesTarget::Episode(pilot.id))
+        .ask_search(SeriesTarget::Episode(id, pilot.id))
         .await
         .unwrap();
 
@@ -410,7 +401,7 @@ async fn asking_for_a_search_of_what_is_not_there_is_not_found_and_wakes_nobody(
     for target in [
         SeriesTarget::Show(SeriesId::new(99)),
         SeriesTarget::Season(id, 9),
-        SeriesTarget::Episode(EpisodeId::new(9_999)),
+        SeriesTarget::Episode(id, EpisodeId::new(9_999)),
     ] {
         assert!(
             matches!(

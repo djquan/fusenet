@@ -22,7 +22,7 @@ use crate::domain::{GrabOrigin, NzoId, ReleaseLink};
 use crate::indexers::Who;
 use crate::indexers::classify::Failure;
 use crate::settings::Snapshot;
-use crate::store::ReleaseRow;
+use crate::store::{NewSeriesGrab, ReleaseRow, SeriesPick};
 
 /// Which release to grab, and how.
 pub struct Grab<'a> {
@@ -115,7 +115,16 @@ pub async fn grab(
         .await
         .map_err(|error| GrabError::Store(error.to_string()))?
         .ok_or(GrabError::Unknown)?;
-    grab_first(app, snap, &[release], wanted.category, wanted.origin, who).await
+    grab_first(
+        app,
+        snap,
+        &[release],
+        wanted.category,
+        wanted.origin,
+        who,
+        None,
+    )
+    .await
 }
 
 /// Grabs the first of `copies`, which are copies of one release in the order to try them, whose
@@ -124,6 +133,8 @@ pub async fn grab(
 /// next. When none can be had, the answer says why for each; fusenet's own failure to keep an
 /// NZB ends it at once, because another copy would meet it too. A job that the add path
 /// refuses (a duplicate, an NZB it cannot use) is the end as well: that is not the indexer's.
+/// A grab for a show says what the show picked the release for, and the job is added with the
+/// grab of the copy that was had, in one commit.
 pub async fn grab_first(
     app: &AppState,
     snap: &Snapshot,
@@ -131,11 +142,20 @@ pub async fn grab_first(
     category: Option<&str>,
     origin: GrabOrigin,
     who: &Who,
+    for_show: Option<SeriesPick>,
 ) -> Result<Grabbed, GrabError> {
     let mut sources: Vec<Source> = Vec::new();
     for release in copies {
         match app.indexers().take(snap, release, who, origin).await {
-            Ok(intake) => return add(app, snap, release, intake, category, origin).await,
+            Ok(intake) => {
+                let series = for_show.map(|pick| NewSeriesGrab {
+                    indexer: release.indexer_id,
+                    guid: release.guid.clone(),
+                    title: release.title.clone(),
+                    pick,
+                });
+                return add(app, snap, release, intake, category, origin, series).await;
+            }
             Err(failure) => {
                 let indexer = indexer_name(snap, release)
                     .map_or_else(|| format!("Indexer {}", release.indexer_id), str::to_owned);
@@ -173,6 +193,7 @@ async fn add(
     intake: Intake,
     category: Option<&str>,
     origin: GrabOrigin,
+    series: Option<NewSeriesGrab>,
 ) -> Result<Grabbed, GrabError> {
     let how = Wanted {
         nzbname: Some(release.title.clone()),
@@ -188,7 +209,7 @@ async fn add(
     };
     let job = app
         .adder()
-        .grabbed(snap, intake, &how, link, origin)
+        .grabbed(snap, intake, &how, link, origin, series)
         .await
         .map_err(|error| match error {
             error @ (AddError::Invalid(_) | AddError::Duplicate) => {

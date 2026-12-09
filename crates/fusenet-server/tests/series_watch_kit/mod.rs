@@ -26,7 +26,9 @@ use fusenet_server::redact::Redactor;
 use fusenet_server::series::{Stepped, Watch};
 use fusenet_server::settings::Live;
 use fusenet_server::stop::StopRequest;
-use fusenet_server::store::{EpisodeFile, NewSeriesGrab, SeriesGrab, Settlement, Store};
+use fusenet_server::store::{
+    EpisodeFile, NewSeriesGrab, SeriesGrab, SeriesPick, Settlement, Store,
+};
 use fusenet_testserver::{
     ArticleSource, Faults, IndexerConfig, IndexerServer, Release, SeenKind, SeenRequest,
     ServerConfig as NewsConfig, TestServer, TvmazeConfig, TvmazeServer,
@@ -279,9 +281,8 @@ impl World {
     ) -> fusenet_server::series::EpisodeView {
         let detail = self.app.series().detail(series).await.unwrap().unwrap();
         detail
-            .seasons
+            .episodes
             .into_iter()
-            .flat_map(|season| season.episodes)
             .find(|episode| (episode.season, episode.number) == (season, number))
             .unwrap_or_else(|| panic!("no episode {season}x{number}"))
     }
@@ -297,16 +298,20 @@ impl World {
         let job = NzoId::generate().unwrap();
         let now = self.clock.now();
         self.store
-            .record_series_grab(NewSeriesGrab {
-                nzo_id: job.clone(),
-                series,
-                indexer: 3,
-                guid: format!("had-{season}-{number}"),
-                title: format!("Had.S{season:02}E{number:02}.720p.HDTV-OLD"),
-                quality,
-                episodes: vec![episode.id],
-                grabbed: now,
-            })
+            .record_series_grab(
+                &job,
+                NewSeriesGrab {
+                    indexer: 3,
+                    guid: format!("had-{season}-{number}"),
+                    title: format!("Had.S{season:02}E{number:02}.720p.HDTV-OLD"),
+                    pick: SeriesPick {
+                        series,
+                        quality,
+                        episodes: vec![episode.id],
+                        grabbed: now,
+                    },
+                },
+            )
             .await
             .unwrap();
         let file = EpisodeFile {

@@ -24,12 +24,12 @@ use fusenet_tv::choose::{self, Offer, Pick, Show};
 use super::watch::{Reach, Stopped};
 use super::{Hunt, SeriesError, TV_NEWZNAB_CATEGORY};
 use crate::app::AppState;
-use crate::domain::{EpisodeId, GrabOrigin, SeriesId, SeriesTarget, Timestamp};
+use crate::domain::{GrabOrigin, SeriesId, SeriesTarget, Timestamp};
 use crate::indexers::Who;
 use crate::indexers::aggregate::{Post, Scope, Search};
-use crate::release::{self, GrabError};
+use crate::release;
 use crate::settings::Snapshot;
-use crate::store::{NewSeriesGrab, SearchScope, SeriesSearch};
+use crate::store::{SearchScope, SeriesPick, SeriesSearch};
 
 /// How many times one step asks the indexers for a search.
 pub(super) const SEARCHES_PER_STEP: usize = 20;
@@ -87,7 +87,7 @@ pub(super) fn plan(scope: SearchScope, hunt: &Hunt) -> Plan {
                     wanted
                         .iter()
                         .filter_map(|key| hunt.episodes.get(key))
-                        .map(|&episode| SeriesTarget::Episode(episode))
+                        .map(|&episode| SeriesTarget::Episode(hunt.id, episode))
                         .collect(),
                 )
             } else {
@@ -339,7 +339,7 @@ impl<'a> Hunter<'a> {
             .await;
         match searched.found {
             Ok(found) => {
-                self.grab_best(series, &found.posts).await?;
+                self.grab_best(hunt, &found.posts).await?;
                 Ok(Answer::Heard)
             }
             Err(failure) => {
@@ -363,7 +363,7 @@ impl<'a> Hunter<'a> {
             if let Looked::Watched(hunt) = self.look(show.id).await?
                 && !hunt.wants.episodes.is_empty()
             {
-                wanting.push(show.id);
+                wanting.push(hunt);
             }
         }
         if wanting.is_empty() {
@@ -400,23 +400,20 @@ impl<'a> Hunter<'a> {
                 }
             }
         }
-        for series in wanting {
-            self.grab_best(series, &posts).await?;
+        for hunt in wanting {
+            self.grab_best(hunt, &posts).await?;
         }
         Ok(true)
     }
 
-    /// Grabs what the show wants of `posts`: the best release of each episode or season, as
-    /// `choose` picks them. A release that none of its copies could be had of is left out and
-    /// the rest chosen again, so that the next best is tried in the same step. Each grab is
-    /// recorded as soon as it is made, and the show is read again before each choice, so an
-    /// episode is never grabbed twice.
-    async fn grab_best(&mut self, series: SeriesId, posts: &[Post]) -> Result<(), Stopped> {
+    /// Grabs what the show, as `hunt` read it, wants of `posts`: the best release of each episode
+    /// or season, as `choose` picks them. A release that none of its copies could be had of is
+    /// left out and the rest chosen again, so that the next best is tried in the same step. The
+    /// picks of one choice hold no episode twice, each grab is recorded with its job, and the
+    /// show is read again before the next choice, so an episode is never grabbed twice.
+    async fn grab_best(&mut self, mut hunt: Box<Hunt>, posts: &[Post]) -> Result<(), Stopped> {
         let mut failed: HashSet<String> = HashSet::new();
         loop {
-            let Looked::Watched(hunt) = self.look(series).await? else {
-                return Ok(());
-            };
             let offers = offers(posts, |title| {
                 hunt.blocked.contains(title) || self.taken.contains(title) || failed.contains(title)
             });
@@ -437,11 +434,16 @@ impl<'a> Hunter<'a> {
             if unhad == 0 {
                 return Ok(());
             }
+            let Looked::Watched(again) = self.look(hunt.id).await? else {
+                return Ok(());
+            };
+            hunt = again;
         }
     }
 
-    /// Grabs the pick, from the first copy of its post that can be had, and records the grab.
-    /// `false` when no copy could be had: nothing is blocked, and the episodes stay wanted.
+    /// Grabs the pick, from the first copy of its post that can be had, as a job and the grab
+    /// that names it, written together. `false` when no copy could be had or the job could not be
+    /// added: nothing is blocked, and the episodes stay wanted.
     async fn grab(&mut self, hunt: &Hunt, post: &Post, pick: &Pick) -> Result<bool, Stopped> {
         let store = self.app.store();
         let mut copies = Vec::new();
@@ -455,6 +457,16 @@ impl<'a> Hunter<'a> {
             }
         }
         let category = self.snap.settings.series.category.as_str();
+        let for_show = SeriesPick {
+            series: hunt.id,
+            quality: pick.quality,
+            episodes: pick
+                .episodes
+                .iter()
+                .filter_map(|key| hunt.episodes.get(key).copied())
+                .collect(),
+            grabbed: self.app.series().clock().now(),
+        };
         let grabbed = release::grab_first(
             self.app,
             &self.snap,
@@ -462,42 +474,19 @@ impl<'a> Hunter<'a> {
             Some(category),
             GrabOrigin::Series,
             &self.who,
+            Some(for_show),
         )
         .await;
         let grabbed = match grabbed {
             Ok(grabbed) => grabbed,
             Err(error) => {
-                let why = match &error {
-                    GrabError::Failed(refused) => refused.to_string(),
-                    other => other.to_string(),
-                };
-                tracing::warn!(show = %hunt.title, release = %post.best().item.title, %why, "a release of a show could not be grabbed");
+                tracing::warn!(show = %hunt.title, release = %post.best().item.title, %error, "a release of a show could not be grabbed");
                 return Ok(false);
             }
         };
         self.taken.insert(grabbed.release.title.clone());
         self.taken
             .extend(post.copies().map(|copy| copy.item.title.clone()));
-        let episodes: Vec<EpisodeId> = pick
-            .episodes
-            .iter()
-            .filter_map(|key| hunt.episodes.get(key).copied())
-            .collect();
-        let recorded = store
-            .record_series_grab(NewSeriesGrab {
-                nzo_id: grabbed.job.clone(),
-                series: hunt.id,
-                indexer: grabbed.release.indexer_id,
-                guid: grabbed.release.guid.clone(),
-                title: grabbed.release.title.clone(),
-                quality: pick.quality,
-                episodes,
-                grabbed: self.app.series().clock().now(),
-            })
-            .await;
-        if recorded.reached("record a grab")?.is_none() {
-            tracing::error!(job = %grabbed.job, show = %hunt.title, "a job was added for a show and its grab could not be recorded");
-        }
         tracing::info!(show = %hunt.title, release = %grabbed.release.title, job = %grabbed.job, "a release of a show was grabbed");
         Ok(true)
     }
@@ -510,6 +499,7 @@ mod tests {
     use fusenet_tv::choose::{ResolutionFilter, SeasonFacts, Wants};
 
     use super::*;
+    use crate::domain::EpisodeId;
 
     const SHOW: SeriesId = SeriesId::new(7);
 
@@ -619,8 +609,11 @@ mod tests {
             panic!("a season of 21 wanted episodes of 25 is cut");
         };
         assert_eq!(targets.len(), 21);
-        assert_eq!(targets[0], SeriesTarget::Episode(EpisodeId::new(101)));
-        assert_eq!(targets[20], SeriesTarget::Episode(EpisodeId::new(121)));
+        assert_eq!(targets[0], SeriesTarget::Episode(SHOW, EpisodeId::new(101)));
+        assert_eq!(
+            targets[20],
+            SeriesTarget::Episode(SHOW, EpisodeId::new(121))
+        );
 
         let few = hunt_of_season(20);
         assert_eq!(
