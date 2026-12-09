@@ -12,7 +12,8 @@ use std::path::PathBuf;
 use common::TempDir;
 use fusenet_server::domain::{EpisodeId, Monitor, SearchId, SeriesId, SeriesTarget};
 use fusenet_server::store::{
-    EpisodeFile, NewSeries, NewSeriesGrab, Refreshed, SearchScope, SeriesAdded, Settlement, Store,
+    EpisodeFile, NewSeries, NewSeriesGrab, Refreshed, SearchScope, SeriesAdded, SeriesPick,
+    Settlement, Store,
 };
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::Show;
@@ -759,6 +760,65 @@ fn grab(
         episodes: episodes.to_vec(),
         grabbed: at(1_100),
     }
+}
+
+/// What a show grabs a release for.
+fn pick(series: SeriesId, episodes: &[EpisodeId]) -> SeriesPick {
+    SeriesPick {
+        series,
+        quality: quality(),
+        episodes: episodes.to_vec(),
+        grabbed: at(1_100),
+    }
+}
+
+#[tokio::test]
+async fn the_job_of_a_shows_grab_and_the_grab_are_written_in_one_commit() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::All).await;
+    let first = rig.episodes(id).await[0].4;
+    let add = |job: fusenet_server::domain::NzoId, pick: SeriesPick| async {
+        let staged = rig.store.stage(b"an nzb".to_vec()).await.unwrap();
+        rig.store
+            .add_series_job(
+                common::new_job(job, staged),
+                NewSeriesGrab {
+                    indexer: 7,
+                    guid: "guid-1".to_owned(),
+                    title: "Show.S01E01.1080p.WEB-DL-GRP".to_owned(),
+                    pick,
+                },
+            )
+            .await
+    };
+
+    let job = nzo();
+    add(job.clone(), pick(id, &[first])).await.unwrap();
+    assert!(rig.store.job(&job).await.unwrap().is_some());
+    let grab = rig.store.series_grab(&job).await.unwrap().unwrap();
+    assert_eq!((grab.series, grab.episodes), (id, vec![first]));
+    assert_eq!(grab.title, "Show.S01E01.1080p.WEB-DL-GRP");
+    assert!(grab.settled.is_none());
+
+    // A grab that cannot be recorded leaves no job behind: one of an episode that is not stored,
+    // and one of a show that was removed while the release was fetched.
+    let unstored = nzo();
+    assert!(
+        add(unstored.clone(), pick(id, &[EpisodeId::new(9_999)]))
+            .await
+            .is_err()
+    );
+    let removed = nzo();
+    assert!(
+        add(removed.clone(), pick(SeriesId::new(9_999), &[]))
+            .await
+            .is_err()
+    );
+    for job in [unstored, removed] {
+        assert!(rig.store.job(&job).await.unwrap().is_none(), "{job}");
+        assert!(rig.store.series_grab(&job).await.unwrap().is_none(), "{job}");
+    }
+    assert_eq!((rig.count("job"), rig.count("series_grab")), (1, 1));
 }
 
 #[tokio::test]
