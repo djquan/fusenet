@@ -6,13 +6,15 @@
 //!                                                        │ settle   a live grab's job ended:  │
 //!   step ──► settle ──► refresh ──► searches ──► feed    │          import it, or block it   │
 //!                                                        │ refresh  shows TVmaze changed      │
-//!                                                        │ searches the queue of searches     │
+//!   between steps, while a grab is live, settle alone    │ searches the ones due, then the    │
+//!   when the store's count of job changes moves          │          queue of searches         │
 //!                                                        │ feed     every rss_every           │
 //!                                                        └────────────────────────────────────┘
 //! ```
 //!
 //! The watcher learns what became of a job by reading its row, never from a notice, so a step
 //! that runs after a crash, a restart or a long pause finds the same things to do and does them.
+//! The count of job changes only says when to read the rows again sooner.
 
 use std::collections::HashSet;
 use std::path::Path;
@@ -29,6 +31,10 @@ use crate::store::{SeriesGrab, Settlement, StoreError};
 
 /// How long the watcher waits for something to wake it before it looks again.
 const TICK: Duration = Duration::from_secs(60);
+
+/// How often the watcher reads the store's count of job changes between its steps while a grab
+/// is live, to settle a job that ended without waiting for the next step.
+const JOB_POLL: Duration = Duration::from_secs(2);
 
 /// The longest reason a block of a release is given, in characters.
 const MAX_REASON_CHARS: usize = 200;
@@ -75,6 +81,8 @@ pub struct Watch {
 struct State {
     /// When the feeds were last read.
     fed: Option<Timestamp>,
+    /// Whether a grab was live when the grabs were last read.
+    live: bool,
     /// The warnings already written, so that a step that meets the same trouble again does not
     /// write it again.
     said: HashSet<String>,
@@ -119,16 +127,33 @@ impl Watch {
         }
     }
 
+    /// Steps, then waits for the tick or a wake. While a grab is live it also reads the store's
+    /// count of job changes every [`JOB_POLL`], and settles alone when the count moved, so a job
+    /// that ended is imported or blocked within seconds instead of at the next step.
     async fn run(self) {
         let wake = self.app.series().wake();
         let mut state = State::default();
         loop {
+            let mut seen = self.app.store().job_changes();
             if self.step(&mut state).await.is_err() {
                 return;
             }
-            tokio::select! {
-                () = tokio::time::sleep(self.tick) => {}
-                () = wake.notified() => {}
+            let tick = tokio::time::sleep(self.tick);
+            tokio::pin!(tick);
+            loop {
+                tokio::select! {
+                    () = &mut tick => break,
+                    () = wake.notified() => break,
+                    () = tokio::time::sleep(JOB_POLL), if state.live => {
+                        let changes = self.app.store().job_changes();
+                        if changes != seen {
+                            seen = changes;
+                            if self.settle(&mut state).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
             }
         }
     }
@@ -164,6 +189,7 @@ impl Watch {
         else {
             return Ok(());
         };
+        state.live = !grabs.is_empty();
         let now = self.app.series().clock().now();
         for grab in grabs {
             let Some(row) = store.job(&grab.nzo_id).await.reached("read a job")? else {
