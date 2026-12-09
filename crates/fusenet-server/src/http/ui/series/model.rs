@@ -1,0 +1,663 @@
+//! The Series pages as they show: what the service reads (`ShowSummary`, `ShowDetail`, a TVmaze
+//! hit) turned into the lines, seasons and cells a template prints. Everything here is a pure
+//! function of what it is given, so a page, a fragment a button answers with and the tests all
+//! say the same thing.
+//!
+//! ```text
+//!   Series::list   ──► Line                      one row of /series
+//!   Series::lookup ──► Hit                       one row of the results of /series/add
+//!   Series::detail ──► Show ─► Season ─► Episode  /series/{id}, a season, one row of it
+//! ```
+
+use std::collections::HashSet;
+
+use fusenet_tv::choose::ResolutionFilter;
+use fusenet_tv::tvmaze::ShowHit;
+
+use crate::domain::{EpisodeId, EpisodeState, Monitor, NzoId, SeriesId, Timestamp, has_aired};
+use crate::http::date::iso8601;
+use crate::series::{EpisodeView, Season as SeasonRows, ShowDetail, ShowSummary};
+
+/// Where a show is on TVmaze, by its id there.
+const TVMAZE_SHOW: &str = "https://www.tvmaze.com/shows/";
+
+/// Where TVmaze is, for the credit its data asks for.
+pub const TVMAZE: &str = "https://www.tvmaze.com/";
+
+/// An instant as a `<time>` writes it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct When {
+    /// Seconds since 1970, which the page's script writes in the visitor's own time.
+    pub secs: i64,
+    /// `<time datetime>`.
+    pub iso: String,
+    /// The instant in words for a browser that does not run the script: UTC to the minute.
+    pub text: String,
+}
+
+impl When {
+    pub fn of(at: Timestamp) -> Self {
+        let iso = iso8601(at.secs());
+        let text = format!("{} {} UTC", &iso[..10], &iso[11..16]);
+        Self {
+            secs: at.secs(),
+            iso,
+            text,
+        }
+    }
+}
+
+/// `Title (2013)`, or the title alone for a show with no year.
+pub fn heading(title: &str, year: Option<u16>) -> String {
+    match year {
+        Some(year) => format!("{title} ({year})"),
+        None => title.to_owned(),
+    }
+}
+
+/// How a resolution filter reads in a table.
+pub fn resolution_label(filter: ResolutionFilter) -> String {
+    match filter {
+        ResolutionFilter::Any => "Any".to_owned(),
+        ResolutionFilter::Only(resolution) => resolution.to_string(),
+    }
+}
+
+/// One row of the list of shows.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Line {
+    pub id: SeriesId,
+    pub heading: String,
+    pub network: String,
+    pub status: String,
+    pub had: u32,
+    pub aired: u32,
+    pub next: Option<When>,
+}
+
+impl Line {
+    pub fn of(show: ShowSummary) -> Self {
+        Self {
+            id: show.id,
+            heading: heading(&show.title, show.year),
+            network: show.network.unwrap_or_default(),
+            status: show.status,
+            had: show.had,
+            aired: show.aired,
+            next: show.next_air.map(When::of),
+        }
+    }
+}
+
+/// How many shows are watched, as the list's count line says it.
+pub fn count_text(shows: usize) -> String {
+    format!("{shows} series")
+}
+
+/// One choice of a select: the value a form posts and what the person reads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Choice {
+    pub value: &'static str,
+    pub label: &'static str,
+}
+
+/// The resolutions a show can be wanted in, in the order the select lists them. `Any` is first
+/// and the default.
+pub const RESOLUTIONS: [Choice; 6] = [
+    Choice {
+        value: "any",
+        label: "Any",
+    },
+    Choice {
+        value: "2160p",
+        label: "2160p",
+    },
+    Choice {
+        value: "1080p",
+        label: "1080p",
+    },
+    Choice {
+        value: "720p",
+        label: "720p",
+    },
+    Choice {
+        value: "576p",
+        label: "576p",
+    },
+    Choice {
+        value: "480p",
+        label: "480p",
+    },
+];
+
+/// Which episodes a new show monitors, in the order the select lists them. `All` is the default.
+pub const MONITORS: [Choice; 3] = [
+    Choice {
+        value: "all",
+        label: "All",
+    },
+    Choice {
+        value: "future",
+        label: "Future",
+    },
+    Choice {
+        value: "none",
+        label: "None",
+    },
+];
+
+/// The filter a form's `resolution` names: one of [`RESOLUTIONS`], nothing else (`unknown` is a
+/// resolution to the filter, and no choice of the select).
+pub fn resolution(value: &str) -> Option<ResolutionFilter> {
+    RESOLUTIONS
+        .iter()
+        .any(|choice| choice.value == value)
+        .then(|| value.parse().ok())
+        .flatten()
+}
+
+/// What a form's `monitor` names: one of [`MONITORS`].
+pub fn monitor(value: &str) -> Option<Monitor> {
+    match value {
+        "all" => Some(Monitor::All),
+        "future" => Some(Monitor::Future),
+        "none" => Some(Monitor::None),
+        _ => None,
+    }
+}
+
+/// One row of the results of a search of TVmaze.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Hit {
+    pub tvmaze: u32,
+    pub title: String,
+    pub year: String,
+    pub network: String,
+    pub status: String,
+    /// The show's page on TVmaze.
+    pub link: String,
+}
+
+impl Hit {
+    pub fn of(hit: ShowHit) -> Self {
+        let show = hit.show;
+        Self {
+            tvmaze: show.id,
+            title: show.name,
+            year: show
+                .premiered
+                .map(|date| date.year().to_string())
+                .unwrap_or_default(),
+            network: show.network.unwrap_or_default(),
+            status: show.status.unwrap_or_default(),
+            link: format!("{TVMAZE_SHOW}{}", show.id),
+        }
+    }
+}
+
+/// What an episode is, as its cell says it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct State {
+    /// The word: `Unaired`, `Unmonitored`, `Wanted`, `Grabbed` or `Have`.
+    pub word: &'static str,
+    /// The class of the word, which sets its colour.
+    pub look: &'static str,
+    /// Where a grabbed episode's job is: the queue while it runs, history after, at its row.
+    pub job: Option<String>,
+    /// What a file the episode has is.
+    pub quality: Option<String>,
+}
+
+impl State {
+    /// Whether the row asks again for its state: a grab ends, and the row then says what the
+    /// episode is.
+    pub fn is_grabbed(&self) -> bool {
+        self.job.is_some()
+    }
+
+    fn of(state: &EpisodeState, finished: &HashSet<NzoId>) -> Self {
+        let (word, look) = match state {
+            EpisodeState::Unaired => ("Unaired", "unaired"),
+            EpisodeState::Unmonitored => ("Unmonitored", "off"),
+            EpisodeState::Wanted => ("Wanted", "wanted"),
+            EpisodeState::Grabbed(_) => ("Grabbed", "grabbed"),
+            EpisodeState::Have(_) => ("Have", "have"),
+        };
+        Self {
+            word,
+            look,
+            job: match state {
+                EpisodeState::Grabbed(job) => Some(format!(
+                    "{}#job-{job}",
+                    if finished.contains(job) {
+                        "/history"
+                    } else {
+                        "/queue"
+                    }
+                )),
+                _ => None,
+            },
+            quality: match state {
+                EpisodeState::Have(quality) => Some(quality.to_string()),
+                _ => None,
+            },
+        }
+    }
+}
+
+/// One row of a season's table.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Episode {
+    pub id: EpisodeId,
+    pub show: SeriesId,
+    pub number: u16,
+    pub title: String,
+    /// What a button of the row says it is for: `S01E02 Pilot`.
+    pub name: String,
+    pub aired: Option<When>,
+    pub monitored: bool,
+    pub state: State,
+}
+
+impl Episode {
+    fn of(show: SeriesId, view: EpisodeView, finished: &HashSet<NzoId>) -> Self {
+        Self {
+            id: view.id,
+            show,
+            number: view.number,
+            name: format!("S{:02}E{:02} {}", view.season, view.number, view.title)
+                .trim_end()
+                .to_owned(),
+            title: view.title,
+            aired: view.aired.map(When::of),
+            monitored: view.monitored,
+            state: State::of(&view.state, finished),
+        }
+    }
+}
+
+/// A season: its heading with what it has, and its episodes.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Season {
+    pub show: SeriesId,
+    pub number: u16,
+    /// `Season 3`, or `Specials` for season 0.
+    pub name: String,
+    /// How many of its episodes have a file.
+    pub had: usize,
+    /// How many have aired and are monitored, or have a file.
+    pub aired: usize,
+    /// Whether every episode of it is monitored.
+    pub monitored: bool,
+    pub episodes: Vec<Episode>,
+}
+
+impl Season {
+    fn of(show: SeriesId, rows: SeasonRows, now: Timestamp, finished: &HashSet<NzoId>) -> Self {
+        let had = rows.had();
+        let monitored = rows.monitored();
+        let aired = rows
+            .episodes
+            .iter()
+            .filter(|episode| {
+                matches!(episode.state, EpisodeState::Have(_))
+                    || (episode.monitored && has_aired(episode.aired, now))
+            })
+            .count();
+        Self {
+            show,
+            number: rows.number,
+            name: match rows.number {
+                0 => "Specials".to_owned(),
+                number => format!("Season {number}"),
+            },
+            had,
+            aired,
+            monitored,
+            episodes: rows
+                .episodes
+                .into_iter()
+                .map(|view| Episode::of(show, view, finished))
+                .collect(),
+        }
+    }
+
+    /// The count the heading shows: `3/10`.
+    pub fn count(&self) -> String {
+        format!("{}/{}", self.had, self.aired)
+    }
+}
+
+/// A show with its seasons.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Show {
+    pub id: SeriesId,
+    pub title: String,
+    pub heading: String,
+    pub network: String,
+    pub status: String,
+    pub resolution: String,
+    pub monitored: bool,
+    pub had: usize,
+    pub aired: usize,
+    /// The show's page on TVmaze.
+    pub link: String,
+    pub tvmaze: u32,
+    pub seasons: Vec<Season>,
+}
+
+impl Show {
+    /// `finished` holds the jobs that are in history, which a grabbed episode links to there and
+    /// not in the queue.
+    pub fn of(detail: ShowDetail, now: Timestamp, finished: &HashSet<NzoId>) -> Self {
+        let show = detail.show;
+        let seasons: Vec<Season> = detail
+            .seasons
+            .into_iter()
+            .map(|rows| Season::of(show.id, rows, now, finished))
+            .collect();
+        Self {
+            id: show.id,
+            heading: heading(&show.title, show.year),
+            title: show.title,
+            network: show.network.unwrap_or_default(),
+            status: show.status,
+            resolution: resolution_label(show.resolution),
+            monitored: show.monitored,
+            had: seasons.iter().map(|season| season.had).sum(),
+            aired: seasons.iter().map(|season| season.aired).sum(),
+            link: format!("{TVMAZE_SHOW}{}", show.tvmaze),
+            tvmaze: show.tvmaze,
+            seasons,
+        }
+    }
+
+    /// The count the facts show: `3/10`.
+    pub fn count(&self) -> String {
+        format!("{}/{}", self.had, self.aired)
+    }
+
+    /// The season with this number.
+    pub fn season(&self, number: u16) -> Option<&Season> {
+        self.seasons.iter().find(|season| season.number == number)
+    }
+
+    /// The episode with this id, and the season it is in.
+    pub fn episode(&self, id: EpisodeId) -> Option<(&Season, &Episode)> {
+        self.seasons.iter().find_map(|season| {
+            season
+                .episodes
+                .iter()
+                .find(|episode| episode.id == id)
+                .map(|episode| (season, episode))
+        })
+    }
+}
+
+/// The jobs that grabbed episodes of `detail`, each once: the ones to ask the store about.
+pub fn grabs(detail: &ShowDetail) -> Vec<NzoId> {
+    let mut seen = HashSet::new();
+    let mut jobs = Vec::new();
+    for season in &detail.seasons {
+        for episode in &season.episodes {
+            if let EpisodeState::Grabbed(job) = &episode.state
+                && seen.insert(job.clone())
+            {
+                jobs.push(job.clone());
+            }
+        }
+    }
+    jobs
+}
+
+#[cfg(test)]
+mod tests {
+    use fusenet_tv::{Quality, Resolution, Source};
+
+    use super::*;
+    use crate::store::SeriesRow;
+
+    const NOW: Timestamp = Timestamp::from_secs(1_000_000);
+
+    fn job(id: &str) -> NzoId {
+        NzoId::parse(id).unwrap()
+    }
+
+    fn row() -> SeriesRow {
+        SeriesRow {
+            id: SeriesId::new(3),
+            tvmaze: 526,
+            tvdb: None,
+            imdb: None,
+            title: "The Office".to_owned(),
+            year: Some(2005),
+            status: "Ended".to_owned(),
+            network: Some("NBC".to_owned()),
+            folder: "The Office (2005)".to_owned(),
+            resolution: ResolutionFilter::Only(Resolution::R1080),
+            monitored: true,
+            added: Timestamp::from_secs(0),
+            refreshed: None,
+        }
+    }
+
+    fn view(
+        id: i64,
+        season: u16,
+        number: u16,
+        state: EpisodeState,
+        monitored: bool,
+    ) -> EpisodeView {
+        EpisodeView {
+            id: EpisodeId::new(id),
+            season,
+            number,
+            title: format!("Episode {number}"),
+            aired: Some(Timestamp::from_secs(NOW.secs() - 100)),
+            monitored,
+            state,
+        }
+    }
+
+    fn detail(seasons: Vec<SeasonRows>) -> ShowDetail {
+        ShowDetail {
+            show: row(),
+            seasons,
+        }
+    }
+
+    #[test]
+    fn a_title_has_its_year_when_it_has_one() {
+        assert_eq!(heading("Severance", Some(2022)), "Severance (2022)");
+        assert_eq!(heading("Severance", None), "Severance");
+    }
+
+    #[test]
+    fn a_time_is_written_in_utc_to_the_minute() {
+        let when = When::of(Timestamp::from_secs(1_700_000_000));
+        assert_eq!(when.iso, "2023-11-14T22:13:20Z");
+        assert_eq!(when.text, "2023-11-14 22:13 UTC");
+        assert_eq!(when.secs, 1_700_000_000);
+    }
+
+    #[test]
+    fn the_count_of_the_list_says_how_many_shows_there_are() {
+        assert_eq!(count_text(0), "0 series");
+        assert_eq!(count_text(1), "1 series");
+        assert_eq!(count_text(12), "12 series");
+    }
+
+    #[test]
+    fn a_form_names_one_of_the_resolutions_on_offer_and_nothing_else() {
+        assert_eq!(resolution("any"), Some(ResolutionFilter::Any));
+        assert_eq!(
+            resolution("1080p"),
+            Some(ResolutionFilter::Only(Resolution::R1080))
+        );
+        for value in RESOLUTIONS {
+            assert!(resolution(value.value).is_some(), "{}", value.value);
+        }
+        for value in ["", "unknown", "1080", "Any", "4k", "1080p "] {
+            assert_eq!(resolution(value), None, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn a_form_names_one_of_the_monitors_on_offer_and_nothing_else() {
+        assert_eq!(monitor("all"), Some(Monitor::All));
+        assert_eq!(monitor("future"), Some(Monitor::Future));
+        assert_eq!(monitor("none"), Some(Monitor::None));
+        for value in MONITORS {
+            assert!(monitor(value.value).is_some(), "{}", value.value);
+        }
+        for value in ["", "All", "everything", "some"] {
+            assert_eq!(monitor(value), None, "{value:?}");
+        }
+    }
+
+    #[test]
+    fn a_season_counts_what_it_has_of_what_has_aired() {
+        let quality = Quality {
+            resolution: Resolution::R1080,
+            source: Source::WebDl,
+        };
+        let aired = Some(Timestamp::from_secs(NOW.secs() - 100));
+        let mut unaired = view(5, 1, 5, EpisodeState::Unaired, true);
+        unaired.aired = Some(Timestamp::from_secs(NOW.secs() + 100));
+        let rows = SeasonRows {
+            number: 1,
+            episodes: vec![
+                view(1, 1, 1, EpisodeState::Have(quality), true),
+                view(2, 1, 2, EpisodeState::Wanted, true),
+                view(3, 1, 3, EpisodeState::Unmonitored, false),
+                view(
+                    4,
+                    1,
+                    4,
+                    EpisodeState::Grabbed(job("SABnzbd_nzo_aaaaaaaa")),
+                    true,
+                ),
+                unaired,
+                EpisodeView {
+                    aired,
+                    ..view(6, 1, 6, EpisodeState::Have(quality), false)
+                },
+            ],
+        };
+        let season = Season::of(SeriesId::new(3), rows, NOW, &HashSet::new());
+        assert_eq!(season.had, 2);
+        assert_eq!(
+            season.aired, 4,
+            "two files, a wanted episode and a grabbed one"
+        );
+        assert_eq!(season.count(), "2/4");
+        assert!(!season.monitored, "one episode is not monitored");
+        assert_eq!(season.name, "Season 1");
+    }
+
+    #[test]
+    fn season_zero_is_the_specials() {
+        let rows = SeasonRows {
+            number: 0,
+            episodes: vec![view(1, 0, 1, EpisodeState::Wanted, true)],
+        };
+        let season = Season::of(SeriesId::new(3), rows, NOW, &HashSet::new());
+        assert_eq!(season.name, "Specials");
+    }
+
+    #[test]
+    fn a_grabbed_episode_links_to_its_job_in_the_queue_or_in_history() {
+        let running = job("SABnzbd_nzo_aaaaaaaa");
+        let done = job("SABnzbd_nzo_bbbbbbbb");
+        let finished = HashSet::from([done.clone()]);
+        let at = |state: EpisodeState| State::of(&state, &finished);
+        assert_eq!(
+            at(EpisodeState::Grabbed(running)).job.as_deref(),
+            Some("/queue#job-SABnzbd_nzo_aaaaaaaa")
+        );
+        assert_eq!(
+            at(EpisodeState::Grabbed(done)).job.as_deref(),
+            Some("/history#job-SABnzbd_nzo_bbbbbbbb")
+        );
+        for state in [
+            EpisodeState::Unaired,
+            EpisodeState::Unmonitored,
+            EpisodeState::Wanted,
+        ] {
+            assert_eq!(at(state).job, None);
+        }
+    }
+
+    #[test]
+    fn a_state_says_its_word_and_a_file_its_quality() {
+        let finished = HashSet::new();
+        let quality = Quality {
+            resolution: Resolution::R1080,
+            source: Source::WebDl,
+        };
+        let have = State::of(&EpisodeState::Have(quality), &finished);
+        assert_eq!((have.word, have.look), ("Have", "have"));
+        assert_eq!(have.quality.as_deref(), Some("1080p WEB-DL"));
+        for (state, word) in [
+            (EpisodeState::Unaired, "Unaired"),
+            (EpisodeState::Unmonitored, "Unmonitored"),
+            (EpisodeState::Wanted, "Wanted"),
+        ] {
+            let seen = State::of(&state, &finished);
+            assert_eq!(seen.word, word);
+            assert_eq!(seen.quality, None);
+            assert!(!seen.is_grabbed());
+        }
+        assert!(
+            State::of(
+                &EpisodeState::Grabbed(job("SABnzbd_nzo_aaaaaaaa")),
+                &finished
+            )
+            .is_grabbed()
+        );
+    }
+
+    #[test]
+    fn a_show_finds_its_seasons_and_episodes_and_counts_all_of_them() {
+        let detail = detail(vec![
+            SeasonRows {
+                number: 1,
+                episodes: vec![
+                    view(1, 1, 1, EpisodeState::Wanted, true),
+                    view(2, 1, 2, EpisodeState::Wanted, true),
+                ],
+            },
+            SeasonRows {
+                number: 2,
+                episodes: vec![view(3, 2, 1, EpisodeState::Wanted, true)],
+            },
+        ]);
+        let show = Show::of(detail, NOW, &HashSet::new());
+        assert_eq!(show.heading, "The Office (2005)");
+        assert_eq!(show.resolution, "1080p");
+        assert_eq!(show.link, "https://www.tvmaze.com/shows/526");
+        assert_eq!(show.count(), "0/3");
+        assert_eq!(show.season(2).map(|season| season.number), Some(2));
+        assert!(show.season(3).is_none());
+        let (season, episode) = show.episode(EpisodeId::new(3)).unwrap();
+        assert_eq!((season.number, episode.number), (2, 1));
+        assert_eq!(episode.name, "S02E01 Episode 1");
+        assert!(show.episode(EpisodeId::new(9)).is_none());
+    }
+
+    #[test]
+    fn the_jobs_of_a_show_are_each_listed_once() {
+        let pack = job("SABnzbd_nzo_aaaaaaaa");
+        let other = job("SABnzbd_nzo_bbbbbbbb");
+        let detail = detail(vec![SeasonRows {
+            number: 1,
+            episodes: vec![
+                view(1, 1, 1, EpisodeState::Grabbed(pack.clone()), true),
+                view(2, 1, 2, EpisodeState::Grabbed(pack.clone()), true),
+                view(3, 1, 3, EpisodeState::Wanted, true),
+                view(4, 1, 4, EpisodeState::Grabbed(other.clone()), true),
+            ],
+        }]);
+        assert_eq!(grabs(&detail), [pack, other]);
+    }
+}

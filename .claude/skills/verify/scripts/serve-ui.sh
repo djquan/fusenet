@@ -2,7 +2,7 @@
 # Journey: the UI of `fusenet serve` in a real browser, against the real binary and a real news
 # server (feature: serve-ui, plan M8). Headless Chrome, driven over the DevTools protocol by
 # crates/fusenet-cli/tests/browser/drive.mjs (Node 22, no packages):
-#   - the login form signs in and lands on the Queue page, which has the five-entry navigation and
+#   - the login form signs in and lands on the Queue page, which has the six-entry navigation and
 #     no CSP violation or script error;
 #   - four jobs added through the SABnzbd API show as rows in the API's order, one of them named
 #     `<img src=x onerror="window.__xss=1">`, which is text in the DOM: no img, no inline script,
@@ -80,8 +80,8 @@ expect "the stylesheet applies to it (the login column is 24rem wide)" \
 b_eval "document.querySelector('#password').value = '$password'; document.querySelector('form').requestSubmit(); true" > /dev/null
 expect "the right password lands on the Queue page" b_wait "location.pathname === '/' && document.querySelector('h1').textContent === 'Queue'" 15
 expect "its title is Queue - fusenet" test "$(b_eval 'document.title')" = 'Queue - fusenet'
-expect "the navigation has Queue, Search, History, Settings and System, Queue marked" \
-  test "$(b_eval "Array.from(document.querySelectorAll('.nav a')).map((a) => a.textContent + (a.getAttribute('aria-current') ? '*' : '')).join(' ')")" = 'Queue* Search History Settings System'
+expect "the navigation has Queue, Search, Series, History, Settings and System, Queue marked" \
+  test "$(b_eval "Array.from(document.querySelectorAll('.nav a')).map((a) => a.textContent + (a.getAttribute('aria-current') ? '*' : '')).join(' ')")" = 'Queue* Search Series History Settings System'
 
 # --- four jobs
 a=$(add 'Paper.Comets.S06E03.1080p.WEB-DL.DDP5.1.H.264-FUSE' a tv 0)

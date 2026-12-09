@@ -1,0 +1,93 @@
+//! The Series pages as markup: askama templates over the lines, hits and shows of `model`. Every
+//! value is printed by askama and so escaped: a show's title, its network and an episode's title
+//! come from TVmaze.
+
+use askama::Template;
+
+use super::model::{Choice, Episode, Hit, Line, MONITORS, RESOLUTIONS, Season, Show, TVMAZE};
+use crate::http::ui::Chrome;
+
+/// `/series`: the library folder and the watched shows.
+#[derive(Template)]
+#[template(path = "series.html")]
+pub struct ListPage<'a> {
+    pub chrome: &'a Chrome,
+    /// The folder the episodes are filed in, once one is set.
+    pub library: Option<String>,
+    /// What the folder field holds: the folder, or what a refused form was sent with.
+    pub typed: String,
+    /// Why the folder was refused.
+    pub error: Option<String>,
+    pub shows: Vec<Line>,
+    /// The count line.
+    pub count: String,
+}
+
+/// `/series/add`: a search of TVmaze and its results.
+#[derive(Template)]
+#[template(path = "series_add.html")]
+pub struct AddPage<'a> {
+    pub chrome: &'a Chrome,
+    pub q: String,
+    /// The results, once there was something to look for.
+    pub hits: Option<Vec<Hit>>,
+    /// Why TVmaze gave none.
+    pub error: Option<String>,
+    pub resolutions: [Choice; 6],
+    pub monitors: [Choice; 3],
+    /// TVmaze's own address, which the credit its data asks for links to.
+    pub credit: &'static str,
+}
+
+impl<'a> AddPage<'a> {
+    pub fn new(
+        chrome: &'a Chrome,
+        q: String,
+        hits: Option<Vec<Hit>>,
+        error: Option<String>,
+    ) -> Self {
+        Self {
+            chrome,
+            q,
+            hits,
+            error,
+            resolutions: RESOLUTIONS,
+            monitors: MONITORS,
+            credit: TVMAZE,
+        }
+    }
+}
+
+/// `/series/{id}`.
+#[derive(Template)]
+#[template(path = "series_show.html")]
+pub struct ShowPage<'a> {
+    pub chrome: &'a Chrome,
+    pub show: &'a Show,
+}
+
+/// The show, as the answer to its own Monitored button.
+#[derive(Template)]
+#[template(path = "series_show_fragment.html")]
+pub struct ShowFragment<'a> {
+    pub base: &'a str,
+    pub show: &'a Show,
+}
+
+/// A season, as the answer to its own Monitored button.
+#[derive(Template)]
+#[template(path = "series_season_fragment.html")]
+pub struct SeasonFragment<'a> {
+    pub base: &'a str,
+    pub season: &'a Season,
+}
+
+/// An episode's row, with its season's heading out of band: the answer to its own Monitored
+/// button and to the poll of a grabbed row.
+#[derive(Template)]
+#[template(path = "series_episode_fragment.html")]
+pub struct EpisodeFragment<'a> {
+    pub base: &'a str,
+    pub season: &'a Season,
+    pub episode: &'a Episode,
+}

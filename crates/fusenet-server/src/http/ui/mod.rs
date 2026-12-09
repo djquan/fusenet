@@ -26,6 +26,7 @@ pub mod notice;
 mod pages;
 mod queue;
 mod search;
+mod series;
 mod settings;
 mod system;
 
@@ -203,6 +204,8 @@ enum Button {
     Queue(queue::Action),
     History(history::Action),
     Search(search::Action),
+    Series(series::Action),
+    SeriesLibrary,
     Indexers(indexers::Action),
     Settings(settings::Action),
     Import(settings::import::Action),
@@ -214,6 +217,8 @@ fn button(path: &str) -> Option<Button> {
         .map(Button::Queue)
         .or_else(|| history::parse(path).map(Button::History))
         .or_else(|| search::parse(path).map(Button::Search))
+        .or_else(|| series::is_library(path).then_some(Button::SeriesLibrary))
+        .or_else(|| series::parse(path).map(Button::Series))
         .or_else(|| indexers::parse(path).map(Button::Indexers))
         .or_else(|| settings::import::parse(path).map(Button::Import))
         .or_else(|| settings::parse(path).map(Button::Settings))
@@ -240,6 +245,11 @@ async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
         }
         Button::History(action) => history::run(&visit, action, &fields).await,
         Button::Search(action) => search::run(&visit, action, &fields).await,
+        Button::Series(action) => series::run(&visit, action, &fields).await,
+        Button::SeriesLibrary => {
+            let chrome = frame(&ctx, &entry, Some(Nav::Series)).await;
+            series::save_library(&visit, &chrome, &fields).await
+        }
         Button::Indexers(action) => indexers::run(&visit, action, &fields).await,
         Button::Settings(action) => {
             let chrome = frame(&ctx, &entry, Some(Nav::Settings)).await;
@@ -277,6 +287,24 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
             search::page(&Visit::of(&ctx), &chrome).await
         }
         Page::SearchState(release) => search::state(&Visit::of(&ctx), release).await,
+        Page::Series(series::Place::Episode(show, episode)) => {
+            series::episode_row(&Visit::of(&ctx), show, episode).await
+        }
+        Page::Series(series::Place::List) => {
+            let chrome = frame(&ctx, &entry, Some(Nav::Series)).await;
+            series::page(&Visit::of(&ctx), &chrome).await
+        }
+        Page::Series(series::Place::Add) => {
+            let chrome = frame(&ctx, &entry, Some(Nav::Series)).await;
+            series::add_page(&Visit::of(&ctx), &chrome).await
+        }
+        Page::Series(series::Place::Show(id)) => {
+            let chrome = frame(&ctx, &entry, Some(Nav::Series)).await;
+            match series::show_page(&Visit::of(&ctx), &chrome, id).await {
+                Some(page) => page,
+                None => show(StatusCode::NOT_FOUND, &NotFoundPage { chrome: &chrome }),
+            }
+        }
         Page::Settings(which) => {
             let chrome = frame(&ctx, &entry, Some(Nav::Settings)).await;
             settings::page(which, &Visit::of(&ctx), &chrome).await

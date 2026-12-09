@@ -25,6 +25,7 @@
 /search?q=Show title: TV
 /search?q=nothing+has+this empty: No releases found.
 /search?q=nothing+has+this p: Searching N indexer…
+/series p: N series
 /settings/apps hint: Empty: Lidarr.
 /settings/apps hint: Empty: Radarr.
 /settings/apps hint: Empty: Sonarr.

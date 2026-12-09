@@ -5,6 +5,7 @@ use askama::Template;
 
 use super::chrome::{Chrome, Nav};
 use super::search;
+use super::series::{self, Place};
 use super::settings::Which;
 
 /// What a path of row 15 shows.
@@ -19,6 +20,8 @@ pub enum Page {
     /// The state of one release's row on the Search page, which the row asks for until its job is
     /// done.
     SearchState(i64),
+    /// The watched shows, the search that adds one, a show, and a row of its seasons.
+    Series(Place),
     /// A page of Settings.
     Settings(Which),
     /// The System page.
@@ -66,6 +69,7 @@ pub fn of(path: &str) -> Page {
         "/" | "/queue" => Page::Queue,
         "/history" => Page::History,
         "/search" => Page::Search,
+        "/series" => Page::Series(Place::List),
         "/settings" => Page::Redirect("/settings/servers"),
         "/system" => Page::Redirect("/system/status"),
         other => match other
@@ -75,6 +79,7 @@ pub fn of(path: &str) -> Page {
             Some(("search", rest)) => {
                 search::fragment(rest).map_or(Page::NotFound, Page::SearchState)
             }
+            Some(("series", rest)) => series::place(rest).map_or(Page::NotFound, Page::Series),
             Some(("settings", name)) => sub_page(Nav::Settings, name),
             Some(("system", name)) => sub_page(Nav::System, name),
             _ => Page::NotFound,
@@ -91,9 +96,13 @@ pub fn moved(path: &str) -> Option<&'static str> {
 }
 
 /// Whether `path` is somewhere a signed-in visitor can be sent to: a page, or an address that goes
-/// to one. A fragment of a page (a search row's state) and an address that is nothing are not.
+/// to one. A fragment of a page (a search row's state, an episode's row) and an address that is
+/// nothing are not.
 pub fn is_a_place(path: &str) -> bool {
-    !matches!(of(path), Page::NotFound | Page::SearchState(_))
+    !matches!(
+        of(path),
+        Page::NotFound | Page::SearchState(_) | Page::Series(Place::Episode(..))
+    )
 }
 
 /// Whether `path` is under one of the sections the navigation lists, or is the home page. A
@@ -121,10 +130,10 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_rail_lists_five_sections_and_the_indexers_are_a_page_of_settings() {
+    fn the_rail_lists_six_sections_and_the_indexers_are_a_page_of_settings() {
         assert_eq!(
             Nav::ALL.map(Nav::label).as_slice(),
-            ["Queue", "Search", "History", "Settings", "System"]
+            ["Queue", "Search", "Series", "History", "Settings", "System"]
         );
         assert!(
             matches!(of("/settings/indexers"), Page::Settings(which) if which.name() == "indexers"),
@@ -148,6 +157,7 @@ mod tests {
                 (Nav::Queue, Page::Queue)
                 | (Nav::History, Page::History)
                 | (Nav::Search, Page::Search)
+                | (Nav::Series, Page::Series(Place::List))
                 | (Nav::Settings, Page::Settings(_))
                 | (Nav::System, Page::System) => {}
                 (_, other) => panic!("{} is {other:?}", nav.path()),
@@ -188,6 +198,9 @@ mod tests {
             "/",
             "/queue",
             "/history",
+            "/series",
+            "/series/add",
+            "/series/3",
             "/settings",
             "/system",
             "/settings/apps",
@@ -198,6 +211,9 @@ mod tests {
             "/nothing",
             "/settings/nope",
             "/search/state/3",
+            "/series/3/episode/9",
+            "/series/nope",
+            "/series/library",
             "/native/v1/status",
             "/logout",
         ] {
