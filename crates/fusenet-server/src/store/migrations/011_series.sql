@@ -12,6 +12,7 @@ CREATE TABLE series (
   year         INTEGER,
   status       TEXT NOT NULL,        -- TVmaze's: Running, Ended, To Be Determined, In Development
   network      TEXT,
+  country      TEXT,                 -- the network's country, ISO 3166 (US, GB), for release names that add it
   folder       TEXT NOT NULL,        -- "Show (Year)", made safe once at add, never renamed
   resolution   TEXT NOT NULL,        -- any, or one resolution: 480p, 576p, 720p, 1080p, 2160p, unknown
   monitored    INTEGER NOT NULL CHECK (monitored IN (0, 1)),  -- the show is watched: no episode is wanted while 0
