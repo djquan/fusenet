@@ -17,7 +17,9 @@ use fusenet_server::outbound::{
 };
 use fusenet_server::redact::Redactor;
 use fusenet_testserver::{IndexerConfig, IndexerServer};
-use outbound_support::{Answer, Origin, client, indexer, nzb_key, ok, origin_saying, refusal};
+use outbound_support::{
+    Answer, Origin, client, indexer, metadata, nzb_key, ok, origin_saying, refusal,
+};
 
 // ---------------------------------------------------------------------------------------------
 // What an `addurl` with the NZB key may reach
@@ -79,6 +81,9 @@ async fn the_unspecified_address_is_never_reachable_though_it_connects_to_this_m
             },
             Purpose::AddUrlFullKey,
             Purpose::Indexer {
+                allow_private: true,
+            },
+            Purpose::Metadata {
                 allow_private: true,
             },
             Purpose::App,
@@ -143,6 +148,12 @@ async fn metadata_and_other_never_addresses_are_refused_for_every_purpose_withou
             Purpose::Indexer {
                 allow_private: false,
             },
+            Purpose::Metadata {
+                allow_private: true,
+            },
+            Purpose::Metadata {
+                allow_private: false,
+            },
             Purpose::App,
         ] {
             // A connection to an address that does not answer waits out the 120 s connect clock.
@@ -184,8 +195,14 @@ async fn a_refusal_names_the_setting_that_would_open_the_address() {
         "{refused}"
     );
 
+    let refused = refusal(metadata(false).get(&url, BodyCap::Metadata).await);
+    assert_eq!(refused.setting(), Some(Setting::MetadataUrl));
+    assert!(refused.to_string().contains("metadata_url"), "{refused}");
+    assert!(refused.to_string().contains("127.0.0.1"), "{refused}");
+
     assert_eq!(Setting::IndexerAllowPrivate.name(), "allow_private");
     assert_eq!(Setting::AddUrlAllowedHosts.name(), "addurl_allowed_hosts");
+    assert_eq!(Setting::MetadataUrl.name(), "metadata_url");
     assert!(origin.untouched());
 }
 
@@ -216,6 +233,25 @@ async fn private_addresses_are_reachable_only_where_the_opt_in_table_says() {
         b"NZB"
     );
 
+    // The metadata source: only with a `metadata_url` of the user's own.
+    for url in [&by_literal, &by_name] {
+        assert!(matches!(
+            metadata(false).get(url, BodyCap::Metadata).await,
+            Err(Error::Refused(Refusal::Private {
+                setting: Setting::MetadataUrl,
+                ..
+            }))
+        ));
+    }
+    assert_eq!(
+        ok(metadata(true).get(&by_literal, BodyCap::Metadata).await).body,
+        b"NZB"
+    );
+    assert_eq!(
+        ok(metadata(true).get(&by_name, BodyCap::Metadata).await).body,
+        b"NZB"
+    );
+
     // An app and `addurl` with the full key: always.
     let app = client(Purpose::App);
     assert_eq!(ok(app.get(&by_literal, BodyCap::Caps).await).body, b"NZB");
@@ -223,7 +259,7 @@ async fn private_addresses_are_reachable_only_where_the_opt_in_table_says() {
     let full = client(Purpose::AddUrlFullKey);
     assert_eq!(ok(full.get(&by_literal, BodyCap::Nzb).await).body, b"NZB");
     assert_eq!(ok(full.get(&by_name, BodyCap::Nzb).await).body, b"NZB");
-    assert_eq!(origin.seen().len(), 6);
+    assert_eq!(origin.seen().len(), 8);
 }
 
 #[tokio::test]
@@ -398,6 +434,28 @@ async fn a_redirect_is_held_to_the_same_opt_in_as_the_first_request() {
         Err(Error::Refused(_))
     ));
     assert_eq!(first.seen().len(), 1);
+}
+
+#[tokio::test]
+async fn a_metadata_call_follows_a_redirect_as_far_as_its_opt_in_lets_it() {
+    let second = origin_saying("SECOND");
+    let to = second.url("/shows/7");
+    let first = Origin::start(move |_| Answer::redirect(301, &to));
+    let reply = ok(metadata(true)
+        .get(first.url("/lookup/shows"), BodyCap::Metadata)
+        .await);
+    assert_eq!(reply.body, b"SECOND");
+    assert_eq!(second.seen().len(), 1);
+    assert_eq!(second.seen()[0].path(), "/shows/7");
+
+    let refused = refusal(
+        metadata(false)
+            .get(first.url("/lookup/shows"), BodyCap::Metadata)
+            .await,
+    );
+    assert_eq!(refused.setting(), Some(Setting::MetadataUrl));
+    assert_eq!(first.seen().len(), 1, "the refused call sent nothing");
+    assert_eq!(second.seen().len(), 1);
 }
 
 #[tokio::test]
