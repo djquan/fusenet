@@ -1,27 +1,37 @@
-//! What fusenet knows of each news server's health, in the words the UI uses.
+//! What fusenet knows of each news server's health, in the words the UI uses, and so which servers
+//! the engine logs in to.
 //!
 //! ```text
 //!   Test (Setup, Servers) ─────────► probe ──┬─► the answer the page shows
 //!   start, a server saved ─────────► probe ──┤
 //!   a failing server, every 2 min ─► probe ──┤
+//!   a probe of a held queue ─────────────────┤
 //!   engine events (follow.rs) ───────────────┴─► ServerStatus ──► Servers row, System, Queue, `servererror`
+//!   the settings (Live) ─► the servers now ──────►     │
+//!                                                     └─► Engine::set_servers: all but the refused
 //! ```
 //!
 //! One [`probe`] connects and logs in as a job's connections do, and every page that tests a
 //! server shows its [`Probe`]: green with the time it took, or red with a [`Problem`] in the words
 //! of [`crate::plain`]. The raw text goes to a muted line of the Test result and nowhere else.
-//! [`ServerStatus`] keeps the last outcome of each server and when it was seen.
+//! [`ServerStatus`] keeps the last outcome of each server and when it was seen, under a digest of
+//! the login it was made with. It is the one place a refused login is kept: some providers lock an
+//! account after repeated bad logins, so a server whose login was refused, as it is now, is left
+//! out of the engine's list, of the probes of a held queue and of the two-minute recheck, until a
+//! save changes its login or a Test of it passes. An outcome made with a login the server no
+//! longer has says nothing of it and is not kept.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
-use fusenet::{Credentials, ServerConfig, ServerFailure, TlsMode, Tuning};
+use fusenet::{ConfigError, Credentials, ServerConfig, ServerFailure, TlsMode, Tuning};
 use sha2::{Digest, Sha256};
+use tokio::sync::watch;
 
 use crate::domain::Timestamp;
 use crate::plain::Phrase;
-use crate::settings::Snapshot;
+use crate::settings::{EngineSlot, Snapshot};
 
 /// How long a probe waits for a server before it says nothing answers.
 pub const PROBE_TIME: Duration = Duration::from_secs(15);
@@ -51,8 +61,8 @@ pub struct Problem {
     pub detail: String,
     /// Whether the server was reached and refused the login, as against not being reached.
     pub login: bool,
-    /// Whether trying the login again can lock the account ([`locks_out`]). The recheck timer
-    /// leaves such a server alone.
+    /// Whether trying the login again can lock the account ([`locks_out`]): the outcome is a
+    /// refused login, which [`ServerStatus`] keeps the server out of every login for.
     pub lockout: bool,
 }
 
@@ -218,7 +228,6 @@ pub fn problem_of(failure: &ServerFailure, target: &Target, waited: Duration) ->
 
 /// Whether trying the login again after `failure` can lock the account: the server refused the
 /// user name or password. A server full of connections, or one that cannot be reached, is not.
-/// Both the recheck timer and the probe of a queue held for the servers leave such a server alone.
 pub fn locks_out(failure: &ServerFailure) -> bool {
     matches!(failure, ServerFailure::AuthFailed(_))
 }
@@ -232,37 +241,173 @@ pub struct Checked {
     pub probe: Probe,
 }
 
+/// A news server as the settings give it now: its name, a digest of what logging in to it is made
+/// of ([`login_of`]), and what the engine connects to it with.
+#[derive(Debug, Clone)]
+pub struct NewsServer {
+    /// `[[server]] name`.
+    pub name: String,
+    /// The digest of its host, port, TLS, user name and password.
+    pub login: [u8; 32],
+    /// What the engine connects with.
+    pub config: ServerConfig,
+}
+
+impl NewsServer {
+    /// The server called `name` that the engine connects to with `config`.
+    pub fn new(name: String, config: ServerConfig) -> Self {
+        Self {
+            name,
+            login: login_of(&config),
+            config,
+        }
+    }
+
+    /// What a probe of it asks.
+    pub fn target(&self) -> Target {
+        target_of(&self.config)
+    }
+}
+
+/// What a probe of the server the engine connects to with `config` asks.
+pub fn target_of(config: &ServerConfig) -> Target {
+    Target {
+        host: config.host.clone(),
+        port: config.port,
+        tls: !matches!(config.tls, TlsMode::None),
+        login: config
+            .credentials
+            .as_ref()
+            .map(|login| (login.username.clone(), login.password.clone())),
+    }
+}
+
+/// The digest of what logging in to the server `config` describes is made of: two outcomes made
+/// with the same digest are about the same login.
+pub fn login_of(config: &ServerConfig) -> [u8; 32] {
+    digest_of(&target_of(config))
+}
+
 #[derive(Debug)]
 struct Entry {
     checked: Checked,
-    /// A digest of what was probed, so the same server is not probed again for nothing.
+    /// A digest of the login the outcome was made with.
     made_from: [u8; 32],
 }
 
-/// The last outcome of each news server, by name. Cloning shares it.
-#[derive(Debug, Clone, Default)]
+/// The servers as the settings give them now, and the last outcome of each.
+#[derive(Debug, Default)]
+struct Known {
+    /// The enabled servers, in the order of the settings.
+    servers: Vec<NewsServer>,
+    entries: BTreeMap<String, Entry>,
+}
+
+impl Known {
+    /// Whether an outcome made with `made_from` is about the server `name` as it is now.
+    fn current(&self, name: &str, made_from: [u8; 32]) -> bool {
+        self.servers
+            .iter()
+            .any(|server| server.name == name && server.login == made_from)
+    }
+
+    /// Whether `server`, as it is now, refused the login.
+    fn refused(&self, server: &NewsServer) -> bool {
+        self.entries.get(&server.name).is_some_and(|entry| {
+            entry.made_from == server.login
+                && matches!(&entry.checked.probe, Probe::Failed(problem) if problem.lockout)
+        })
+    }
+
+    /// The names of the servers that refused the login.
+    fn refusals(&self) -> BTreeSet<String> {
+        self.servers
+            .iter()
+            .filter(|server| self.refused(server))
+            .map(|server| server.name.clone())
+            .collect()
+    }
+
+    /// The servers that did not refuse the login, in the order of the settings.
+    fn usable(&self) -> Vec<NewsServer> {
+        self.servers
+            .iter()
+            .filter(|server| !self.refused(server))
+            .cloned()
+            .collect()
+    }
+}
+
+/// The last outcome of each news server, by name, and the servers the engine is given: every
+/// enabled server of the settings but those whose login was refused. Cloning shares it.
+#[derive(Debug, Clone)]
 pub struct ServerStatus {
-    inner: Arc<Mutex<BTreeMap<String, Entry>>>,
+    known: Arc<Mutex<Known>>,
     /// The servers a probe is out for: a refresh while it waits does not send another.
     probing: Arc<Mutex<BTreeSet<Probing>>>,
+    /// The engine whose server list follows the refusals.
+    engine: EngineSlot,
+    /// Counts the refusals that ended: a Test that logged in, a save that changed the login.
+    returned: Arc<watch::Sender<u64>>,
+}
+
+impl Default for ServerStatus {
+    fn default() -> Self {
+        Self::new(EngineSlot::default())
+    }
 }
 
 /// A server a probe is out for: its name and what the probe is made from.
 type Probing = (String, [u8; 32]);
 
 impl ServerStatus {
-    fn entries(&self) -> std::sync::MutexGuard<'_, BTreeMap<String, Entry>> {
-        self.inner.lock().unwrap_or_else(PoisonError::into_inner)
+    /// A status that knows no server yet, and gives the engine of `engine`, once there is one,
+    /// the servers that did not refuse the login.
+    pub fn new(engine: EngineSlot) -> Self {
+        Self {
+            known: Arc::default(),
+            probing: Arc::default(),
+            engine,
+            returned: Arc::new(watch::Sender::new(0)),
+        }
+    }
+
+    fn known(&self) -> MutexGuard<'_, Known> {
+        self.known.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Takes `servers` as the enabled servers of the settings, forgets the outcomes of the servers
+    /// they no longer have, and gives the engine those that did not refuse the login. A server
+    /// whose login changed is no longer refused: the refusal was of the old login. An error is
+    /// the engine refusing the list, which keeps the one it had.
+    pub fn follow(&self, servers: Vec<NewsServer>) -> Result<(), ConfigError> {
+        let mut known = self.known();
+        let before = known.refusals();
+        known
+            .entries
+            .retain(|name, _| servers.iter().any(|server| &server.name == name));
+        known.servers = servers;
+        self.settle(&known, &before, true)
     }
 
     /// The last outcome of the server called `name`.
     pub fn get(&self, name: &str) -> Option<Checked> {
-        self.entries().get(name).map(|entry| entry.checked.clone())
+        self.known()
+            .entries
+            .get(name)
+            .map(|entry| entry.checked.clone())
     }
 
-    /// Notes what a probe or the engine found of the server `name`.
+    /// Notes what a probe or the engine found of the server `name`, logged in to with the login
+    /// `made_from` digests. An outcome of a login the server no longer has, or of a server the
+    /// settings no longer have, is not noted.
     pub fn record(&self, name: &str, made_from: [u8; 32], probe: Probe) {
-        self.entries().insert(
+        let mut known = self.known();
+        if !known.current(name, made_from) {
+            return;
+        }
+        let before = known.refusals();
+        known.entries.insert(
             name.to_owned(),
             Entry {
                 checked: Checked {
@@ -272,41 +417,98 @@ impl ServerStatus {
                 made_from,
             },
         );
+        self.settled(&known, &before);
     }
 
-    /// Notes a failure the engine reported while it ran a job, keeping what a probe made the
-    /// server out of.
-    pub fn note_failure(&self, name: &str, problem: Problem) {
-        let mut entries = self.entries();
-        let made_from = entries.get(name).map_or([0; 32], |entry| entry.made_from);
-        entries.insert(
-            name.to_owned(),
-            Entry {
-                checked: Checked {
-                    at: Timestamp::now(),
-                    probe: Probe::Failed(problem),
-                },
-                made_from,
-            },
-        );
-    }
-
-    /// Notes that the server `name` delivered articles while the engine ran a job: a failure it
-    /// had is over. A server with no failure is left as its probe found it.
-    pub fn note_working(&self, name: &str) {
-        if let Some(entry) = self.entries().get_mut(name)
+    /// Notes that the server `name`, logged in to with the login `made_from` digests, delivered an
+    /// article or said it does not have one: a failure it had is over. A server with no failure
+    /// is left as its probe found it.
+    pub fn note_working(&self, name: &str, made_from: [u8; 32]) {
+        let mut known = self.known();
+        if !known.current(name, made_from) {
+            return;
+        }
+        let before = known.refusals();
+        if let Some(entry) = known.entries.get_mut(name)
             && matches!(entry.checked.probe, Probe::Failed(_))
         {
-            entry.checked = Checked {
-                at: Timestamp::now(),
-                probe: Probe::Ok { ms: 0 },
+            *entry = Entry {
+                checked: Checked {
+                    at: Timestamp::now(),
+                    probe: Probe::Ok { ms: 0 },
+                },
+                made_from,
             };
         }
+        self.settled(&known, &before);
+    }
+
+    /// [`settle`](Self::settle) after an outcome, which the engine refusing the list does not
+    /// undo.
+    fn settled(&self, known: &Known, before: &BTreeSet<String>) {
+        if let Err(error) = self.settle(known, before, false) {
+            tracing::warn!(%error, "the downloader refused the servers that did not refuse the login");
+        }
+    }
+
+    /// When the refusals changed since `before`, or `always`, gives the engine the servers that
+    /// did not refuse the login, and says a refusal that ended to whoever waits for one. When
+    /// every server refused, the engine keeps its list: an engine always has a server, and the
+    /// dispatcher gives it no job then. Settings with no server give the engine none, which it
+    /// refuses, as it refuses any list it cannot use.
+    fn settle(
+        &self,
+        known: &Known,
+        before: &BTreeSet<String>,
+        always: bool,
+    ) -> Result<(), ConfigError> {
+        let after = known.refusals();
+        if !before.is_subset(&after) {
+            self.returned
+                .send_modify(|count| *count = count.wrapping_add(1));
+        }
+        if !always && *before == after {
+            return Ok(());
+        }
+        let usable: Vec<ServerConfig> = known
+            .usable()
+            .into_iter()
+            .map(|server| server.config)
+            .collect();
+        match self.engine.get() {
+            Some(engine) if !usable.is_empty() || known.servers.is_empty() => {
+                engine.set_servers(usable)
+            }
+            _ => Ok(()),
+        }
+    }
+
+    /// The servers that did not refuse the login, as the settings give them now: those a job and
+    /// a probe of a held queue log in to.
+    pub fn usable(&self) -> Vec<NewsServer> {
+        self.known().usable()
+    }
+
+    /// Every enabled server, as the settings give it now.
+    pub fn servers(&self) -> Vec<NewsServer> {
+        self.known().servers.clone()
+    }
+
+    /// Whether the settings have a server and every one of them refused the login.
+    pub fn every_refused(&self) -> bool {
+        let known = self.known();
+        !known.servers.is_empty() && known.usable().is_empty()
+    }
+
+    /// A receiver that wakes each time a refusal ends.
+    pub fn returned(&self) -> watch::Receiver<u64> {
+        self.returned.subscribe()
     }
 
     /// Every server whose last outcome is a failure, with it.
     pub fn failing(&self) -> Vec<(String, Problem, Timestamp)> {
-        self.entries()
+        self.known()
+            .entries
             .iter()
             .filter_map(|(name, entry)| match &entry.checked.probe {
                 Probe::Failed(problem) => Some((name.clone(), problem.clone(), entry.checked.at)),
@@ -315,41 +517,37 @@ impl ServerStatus {
             .collect()
     }
 
-    /// Probes each enabled server of `snap` that was not probed as it is now, in the background,
-    /// and forgets the servers `snap` no longer has or has turned off.
-    pub fn refresh(&self, snap: &Snapshot) {
-        self.probe_where(snap, |_| false);
+    /// Probes each server that was not probed with the login it has now, in the background.
+    pub fn refresh(&self) {
+        self.probe_where(|_| false);
     }
 
     /// [`refresh`](Self::refresh), and probes again each server whose last outcome is a failure,
     /// whether a probe or a job found it: a failure ends when the server answers, with no job to
-    /// show it. A refused login is not tried again, as some providers lock an account after
-    /// repeated bad logins; a change to the server, a Test or a job ends it.
-    pub fn recheck(&self, snap: &Snapshot) {
+    /// show it. A refused login is not tried again; a save of another login or a Test ends it.
+    pub fn recheck(&self) {
         self.probe_where(
-            snap,
             |entry| matches!(&entry.checked.probe, Probe::Failed(problem) if !problem.lockout),
         );
     }
 
-    /// Probes in the background each enabled server of `snap` that has no outcome, was probed as
-    /// it was before, or for which `again` holds, and forgets the rest.
-    fn probe_where(&self, snap: &Snapshot, again: impl Fn(&Entry) -> bool) {
-        let wanted = targets(snap);
-        self.entries()
-            .retain(|name, _| wanted.iter().any(|(kept, _, _)| kept == name));
-        for (name, made_from, target) in wanted {
+    /// Probes in the background each server that has no outcome, was probed with another login,
+    /// or for which `again` holds.
+    fn probe_where(&self, again: impl Fn(&Entry) -> bool) {
+        let servers = self.known().servers.clone();
+        for server in servers {
             let current = self
-                .entries()
-                .get(&name)
-                .is_some_and(|entry| entry.made_from == made_from && !again(entry));
+                .known()
+                .entries
+                .get(&server.name)
+                .is_some_and(|entry| entry.made_from == server.login && !again(entry));
             if current {
                 continue;
             }
             let Ok(runtime) = tokio::runtime::Handle::try_current() else {
                 continue;
             };
-            let key = (name.clone(), made_from);
+            let key = (server.name.clone(), server.login);
             if !self
                 .probing
                 .lock()
@@ -360,8 +558,8 @@ impl ServerStatus {
             }
             let status = self.clone();
             runtime.spawn(async move {
-                let found = probe(&target).await;
-                status.record(&name, made_from, found);
+                let found = probe(&server.target()).await;
+                status.record(&server.name, server.login, found);
                 status
                     .probing
                     .lock()
@@ -372,35 +570,15 @@ impl ServerStatus {
     }
 
     /// Notes what a Test of the server at `index` found, when the Test was of the server as it is
-    /// stored: a Test of a form with other values says nothing of the server. Gives the server's
-    /// name when it noted it.
-    pub fn tested(
-        &self,
-        snap: &Snapshot,
-        index: usize,
-        target: &Target,
-        found: &Probe,
-    ) -> Option<String> {
-        let (name, made_from, stored) = stored_target(snap, index)?;
-        if digest_of(target) != digest_of(&stored) {
-            return None;
+    /// stored: a Test of a form with other values says nothing of the server.
+    pub fn tested(&self, snap: &Snapshot, index: usize, target: &Target, found: &Probe) {
+        let Some((name, made_from, stored)) = stored_target(snap, index) else {
+            return;
+        };
+        if digest_of(target) == digest_of(&stored) {
+            self.record(&name, made_from, found.clone());
         }
-        self.record(&name, made_from, found.clone());
-        Some(name)
     }
-}
-
-/// The enabled servers of `snap` as probes are made of them: name, digest and target.
-fn targets(snap: &Snapshot) -> Vec<(String, [u8; 32], Target)> {
-    (0..snap.settings.servers.len())
-        .filter_map(|index| stored_target(snap, index))
-        .filter(|(name, _, _)| {
-            snap.settings
-                .servers
-                .iter()
-                .any(|server| server.enabled && &server.name == name)
-        })
-        .collect()
 }
 
 /// The server at `index` as a probe target, with its name and digest.
@@ -540,19 +718,33 @@ mod tests {
         );
     }
 
+    /// A server the engine connects to at `host`, logging in with `password`.
+    fn server(name: &str, host: &str, password: &str) -> NewsServer {
+        let mut config = ServerConfig::new(host, 119);
+        config.tls = TlsMode::None;
+        config.credentials = Some(Credentials::new("user", password));
+        NewsServer::new(name.to_owned(), config)
+    }
+
+    fn refused_login(server: &NewsServer) -> Probe {
+        Probe::Failed(problem_of(
+            &ServerFailure::AuthFailed("481".into()),
+            &server.target(),
+            Duration::ZERO,
+        ))
+    }
+
+    fn names(servers: &[NewsServer]) -> Vec<&str> {
+        servers.iter().map(|server| server.name.as_str()).collect()
+    }
+
     #[test]
     fn the_status_keeps_the_last_outcome_by_name_and_lists_the_failing() {
         let status = ServerStatus::default();
-        status.record("a", [1; 32], Probe::Ok { ms: 5 });
-        status.record(
-            "b",
-            [2; 32],
-            Probe::Failed(problem_of(
-                &ServerFailure::AuthFailed("481".into()),
-                &target("b", 119, false),
-                Duration::ZERO,
-            )),
-        );
+        let (a, b) = (server("a", "a.example", "p"), server("b", "b.example", "p"));
+        status.follow(vec![a.clone(), b.clone()]).unwrap();
+        status.record("a", a.login, Probe::Ok { ms: 5 });
+        status.record("b", b.login, refused_login(&b));
         assert_eq!(status.get("a").unwrap().probe, Probe::Ok { ms: 5 });
         let failing = status.failing();
         assert_eq!(failing.len(), 1);
@@ -563,23 +755,97 @@ mod tests {
     #[test]
     fn a_failure_the_engine_noted_is_over_once_the_server_delivers_and_keeps_what_was_probed() {
         let status = ServerStatus::default();
-        status.record("a", [7; 32], Probe::Ok { ms: 5 });
+        let a = server("a", "a.example", "p");
+        status.follow(vec![a.clone()]).unwrap();
+        status.record("a", a.login, Probe::Ok { ms: 5 });
         let lost = problem_of(
             &ServerFailure::Unreachable("connection refused".into()),
-            &target("a", 119, false),
+            &a.target(),
             Duration::ZERO,
         );
-        status.note_failure("a", lost.clone());
+        status.record("a", a.login, Probe::Failed(lost.clone()));
         assert_eq!(
             status.failing(),
             [("a".to_owned(), lost, status.get("a").unwrap().at)]
         );
-        status.note_working("a");
+        status.note_working("a", a.login);
         assert!(status.failing().is_empty());
         assert!(matches!(status.get("a").unwrap().probe, Probe::Ok { .. }));
-        assert_eq!(status.entries().get("a").unwrap().made_from, [7; 32]);
-        status.note_working("never-probed");
+        assert_eq!(status.known().entries.get("a").unwrap().made_from, a.login);
+        status.note_working("never-probed", a.login);
         assert!(status.get("never-probed").is_none());
+    }
+
+    #[test]
+    fn an_outcome_of_a_login_the_server_no_longer_has_is_not_kept() {
+        // A probe out with the old password comes back after a save of the right one.
+        let status = ServerStatus::default();
+        let old = server("news", "news.example", "wrong");
+        let new = server("news", "news.example", "right");
+        status.follow(vec![old.clone()]).unwrap();
+        status.follow(vec![new.clone()]).unwrap();
+        status.record("news", old.login, refused_login(&old));
+        assert!(status.get("news").is_none());
+        assert_eq!(names(&status.usable()), ["news"]);
+        status.note_working("news", old.login);
+        status.record("gone", old.login, Probe::Ok { ms: 1 });
+        assert!(
+            status.get("gone").is_none(),
+            "a server the settings do not have"
+        );
+    }
+
+    #[test]
+    fn a_refused_login_keeps_the_server_out_until_its_login_changes_or_it_logs_in() {
+        let status = ServerStatus::default();
+        let mut returned = status.returned();
+        let (a, b) = (server("a", "a.example", "p"), server("b", "b.example", "p"));
+        status.follow(vec![a.clone(), b.clone()]).unwrap();
+        status.record("a", a.login, refused_login(&a));
+        assert_eq!(names(&status.usable()), ["b"]);
+        assert!(!status.every_refused());
+        assert!(!returned.has_changed().unwrap());
+
+        // A full server or one that cannot be reached is no refused login.
+        let full = Probe::Failed(problem_of(
+            &ServerFailure::ConnectionLimit("502".into()),
+            &b.target(),
+            Duration::ZERO,
+        ));
+        status.record("b", b.login, full);
+        assert_eq!(names(&status.usable()), ["b"]);
+        status.record("b", b.login, refused_login(&b));
+        assert!(status.usable().is_empty());
+        assert!(status.every_refused());
+
+        // A save of b's connections keeps its login, and a's refusal with it.
+        let mut more = b.config.clone();
+        more.max_connections = 9;
+        status
+            .follow(vec![a.clone(), NewsServer::new("b".to_owned(), more)])
+            .unwrap();
+        assert!(status.every_refused());
+        assert!(!returned.has_changed().unwrap());
+
+        // A Test of a that logs in ends its refusal, and says so.
+        status.record("a", a.login, Probe::Ok { ms: 3 });
+        assert_eq!(names(&status.usable()), ["a"]);
+        assert!(returned.has_changed().unwrap());
+        returned.mark_unchanged();
+
+        // A save of b's password ends b's: the refusal was of the old one.
+        status
+            .follow(vec![a.clone(), server("b", "b.example", "q")])
+            .unwrap();
+        assert_eq!(names(&status.usable()), ["a", "b"]);
+        assert!(returned.has_changed().unwrap());
+    }
+
+    #[test]
+    fn with_no_server_none_refused() {
+        let status = ServerStatus::default();
+        assert!(!status.every_refused());
+        assert!(status.usable().is_empty());
     }
 
     #[test]

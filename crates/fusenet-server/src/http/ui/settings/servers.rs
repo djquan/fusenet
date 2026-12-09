@@ -950,16 +950,11 @@ async fn test(
         }),
         Ok((change, stored)) => {
             let (asked, found) = probe(&change, stored).await;
-            if let Target::Index(index) = target
-                && let Some(name) =
-                    visit
-                        .app
-                        .server_status()
-                        .tested(&visit.snap, index, &asked, &found)
-                && matches!(found, Probe::Ok { .. })
-                && let Err(error) = visit.app.dispatcher().login_works(name).await
-            {
-                tracing::warn!(%error, "could not ask the held queue of the servers again");
+            if let Target::Index(index) = target {
+                visit
+                    .app
+                    .server_status()
+                    .tested(&visit.snap, index, &asked, &found);
             }
             found
         }

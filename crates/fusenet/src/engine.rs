@@ -479,35 +479,34 @@ impl Engine {
         found
     }
 
-    /// Connects to every configured server at once but those in `skip`, logs in, and fetches
-    /// one article's body, which it throws away. A server that lets a client in and then cannot
-    /// deliver, which [`check_servers`](Self::check_servers) does not see, fails here. Nothing
-    /// is stored, and no job is started or disturbed: the check opens connections of its own,
-    /// with the job's credentials and timeouts. Connecting and logging in have what a job's
-    /// connection has for them, and a body that takes longer than
-    /// [`Tuning::article_deadline_floor`] is a failure. A server in `skip` is not connected to
-    /// and has no result: a caller leaves out a server that refused the login, since some
-    /// providers lock an account after repeated bad logins.
+    /// Connects to each of `servers` at once, logs in, and fetches one article's body, which it
+    /// throws away. A server that lets a client in and then cannot deliver, which
+    /// [`check_servers`](Self::check_servers) does not see, fails here. The servers need not be
+    /// the engine's own: a caller names the ones it wants asked, and leaves out one that refused
+    /// the login, since some providers lock an account after repeated bad logins. Nothing is
+    /// stored, and no job is started or disturbed: the check opens connections of its own, with
+    /// the engine's timeouts. Connecting and logging in have what a job's connection has for
+    /// them, and a body that takes longer than [`Tuning::article_deadline_floor`] is a failure.
+    /// A list [`Engine::new`] would refuse is refused here the same way.
     ///
     /// `message_id` is the id as the NZB gives it, without the angle brackets. An id that
     /// cannot be sent to a server, because it is empty, longer than 248 bytes, or holds a
     /// space, a control character, a non-ASCII character or a bracket, is asked of no server,
-    /// and the result is empty. An engine always has a server, so an empty result with nothing
-    /// skipped means that.
+    /// and the result is empty.
     ///
-    /// The results are in the order of the configuration.
-    pub async fn check_article(&self, message_id: &str, skip: &[ServerId]) -> Vec<ArticleCheck> {
+    /// The results are in the order of `servers`, and each one's [`ServerId`] is its place there.
+    pub async fn check_article(
+        &self,
+        servers: Vec<ServerConfig>,
+        message_id: &str,
+    ) -> Result<Vec<ArticleCheck>, ConfigError> {
         let Some(article) = ArticleId::parse(message_id) else {
-            return Vec::new();
+            return Ok(Vec::new());
         };
         let deadline = self.inner.tuning.article_deadline_floor;
-        let servers = self.servers();
+        let servers = ServerList::new(servers, &self.inner.tuning)?;
         let mut checks = JoinSet::new();
-        for server in servers
-            .runtimes
-            .iter()
-            .filter(|server| !skip.contains(&server.id))
-        {
+        for server in &servers.runtimes {
             let (id, connector, article) =
                 (server.id, Arc::clone(&server.connector), article.clone());
             checks.spawn(async move {
@@ -527,7 +526,7 @@ impl Engine {
             }
         }
         found.sort_by_key(|check| check.server);
-        found
+        Ok(found)
     }
 
     /// Stops every job, keeping their work directories, and waits until they have stopped. Jobs

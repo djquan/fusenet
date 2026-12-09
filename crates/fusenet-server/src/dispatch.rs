@@ -50,7 +50,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use fusenet::{Engine, JobControl, JobHandle, JobId, ServerFailure, ServerId};
+use fusenet::{Engine, JobControl, JobHandle, JobId, ServerFailure};
 use fusenet_config::HistoryRetention;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::{JoinError, JoinHandle};
@@ -69,7 +69,7 @@ pub use timing::Timing;
 
 use crate::domain::dispatch::{
     Cause, Ended, Failing, Next, Refused, Running, Settled, Stopped, Suspend, Wait, World,
-    downloading, next, on_ended, on_refused, pause_over, paused_in_place, settle,
+    downloading, next, on_ended, on_refused, pause_over, paused_in_place, refused_logins, settle,
 };
 use crate::domain::{
     FailKind, Failure, Hold, HoldKind, JobRow, NzoId, PauseState, Phase, PhaseKind, PostInput,
@@ -79,7 +79,7 @@ use crate::domain::{
 use crate::follow::{Follow, Followed, follow};
 use crate::live::Board;
 use crate::post::{PostError, Step, engine_options};
-use crate::server_status::{ServerStatus, locks_out};
+use crate::server_status::ServerStatus;
 use crate::settings::EngineSlot;
 use crate::store::{Removed, Store, StoreError};
 use owed::{Owing, Then};
@@ -270,63 +270,28 @@ impl Questions {
     }
 }
 
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Probed {
     /// A server delivered the article, or said it does not have it.
     Answered,
-    /// No server did either. Those in `refused` refused the login, and `every` says that every
-    /// server asked did, or that every server was left out, so none is left to ask.
-    Silent { refused: Vec<ServerId>, every: bool },
-    /// There was nothing to ask: the NZB has no article, or no server is configured.
+    /// No server did either, or none was left to ask because every one refused the login.
+    Silent,
+    /// There was nothing to ask: the NZB has no article, or one no server can be asked for.
     Unknown,
 }
 
 impl Probed {
-    /// What the outcome of each server asked says, when some servers were `skipped` or none.
-    fn of<'a>(
-        outcomes: impl IntoIterator<Item = (ServerId, &'a Result<bool, ServerFailure>)>,
-        skipped: bool,
-    ) -> Self {
-        let mut asked = 0;
-        let mut refused = Vec::new();
-        for (server, outcome) in outcomes {
-            asked += 1;
-            match outcome {
-                Ok(_) => return Self::Answered,
-                Err(failure) if locks_out(failure) => refused.push(server),
-                Err(_) => {}
+    /// What the outcome of each server asked says. None is nothing asked: the article id is one
+    /// no server can be asked for.
+    fn of<'a>(outcomes: impl IntoIterator<Item = &'a Result<bool, ServerFailure>>) -> Self {
+        let mut asked = false;
+        for outcome in outcomes {
+            if outcome.is_ok() {
+                return Self::Answered;
             }
+            asked = true;
         }
-        if asked == 0 && !skipped {
-            return Self::Unknown;
-        }
-        Self::Silent {
-            every: refused.len() == asked,
-            refused,
-        }
-    }
-}
-
-/// The servers whose login a probe saw refused while the queue is held for the servers (HP20).
-/// No probe logs in to them again, as some providers lock an account after repeated bad logins.
-/// Once every server has, nothing is left to ask: the held queue waits for the servers to change,
-/// an ask, or a Test of one that logs in.
-#[derive(Debug, Default)]
-struct RefusedLogins {
-    servers: Vec<ServerId>,
-    every: bool,
-}
-
-impl RefusedLogins {
-    fn add(&mut self, servers: &[ServerId], every: bool) {
-        self.servers.extend_from_slice(servers);
-        self.every |= every;
-    }
-
-    /// The server logged in after all.
-    fn forgive(&mut self, server: ServerId) {
-        self.servers.retain(|refused| *refused != server);
-        self.every = false;
+        if asked { Self::Silent } else { Self::Unknown }
     }
 }
 
@@ -345,6 +310,8 @@ enum Event {
     Wake,
     Engine,
     Servers,
+    /// A server's refused login ended: a Test logged in, or a save changed its login.
+    Returned,
     Timer,
 }
 
@@ -354,10 +321,13 @@ struct Actor {
     engine_changes: watch::Receiver<Option<Engine>>,
     /// Changes when the settings give the engine other servers.
     servers_changes: watch::Receiver<u64>,
+    /// Changes when a server's refused login ends.
+    returned: watch::Receiver<u64>,
     rules: Rules,
     timing: Timing,
     board: Board,
-    /// What each news server's health is, which the followers write from the engine's events.
+    /// What each news server's health is, which the followers write from the engine's events and
+    /// the probes from what they meet, and which says the servers a probe may log in to.
     status: ServerStatus,
     wake: Arc<Notify>,
     commands: mpsc::Receiver<Command>,
@@ -366,11 +336,12 @@ struct Actor {
     questions: Questions,
     /// Probes of the held servers that found no answer since they were last released.
     failed_probes: usize,
-    /// The logins the probes of the hold saw refused.
-    refused: RefusedLogins,
-    /// The engine has other servers since the held ones were last asked, so they are asked at
-    /// once, with the new list.
+    /// The engine has other servers since the held ones were last asked, or a refused login
+    /// ended, so they are asked at once.
     probe_now: bool,
+    /// `unblock_server` asked: the next probe of the held queue asks the servers that refused
+    /// the login too.
+    ask_refused: bool,
     /// The engine has other servers since the job that downloads was submitted, so it is
     /// submitted again with them.
     servers_changed: bool,
@@ -410,6 +381,7 @@ impl Actor {
                 () = self.wake.notified() => Event::Wake,
                 _ = self.engine_changes.changed() => Event::Engine,
                 _ = self.servers_changes.changed() => Event::Servers,
+                _ = self.returned.changed() => Event::Returned,
                 () = nap(self.deadline) => Event::Timer,
             };
             if matches!(event, Event::Wake) {
@@ -435,6 +407,11 @@ impl Actor {
                     self.servers_replaced();
                     Ok(())
                 }
+                Event::Returned => {
+                    self.probe_now = true;
+                    self.failed_probes = 0;
+                    Ok(())
+                }
                 Event::Wake | Event::Engine | Event::Timer => Ok(()),
             };
             if let Err(error) = handled {
@@ -454,7 +431,6 @@ impl Actor {
     /// held queue is probed again at once, and the job that downloads is submitted again.
     fn servers_replaced(&mut self) {
         self.servers_changed = true;
-        self.refused = RefusedLogins::default();
         if let Some(probe) = self
             .questions
             .asking
@@ -577,7 +553,11 @@ impl Actor {
                     else {
                         return Ok(None);
                     };
-                    self.submit(row, engine).await?;
+                    if self.status.every_refused() && downloads_next(row) {
+                        self.stop_row(row, refused_logins(), row.bytes_done).await?;
+                    } else {
+                        self.submit(row, engine).await?;
+                    }
                 }
                 Next::Suspend(why) => {
                     self.servers_changed = false;
@@ -1203,7 +1183,8 @@ impl Actor {
         let task = tokio::spawn(hold::ask_servers(
             engine,
             self.store.nzb_path(&judging.content),
-            self.refused.servers.clone(),
+            self.status.usable(),
+            self.status.clone(),
         ));
         self.questions.asking = Some(Probe {
             why: Why::Judge(judging),
@@ -1230,15 +1211,8 @@ impl Actor {
         let answer = joined.unwrap_or(Probed::Unknown);
         match probe.why {
             Why::Held(nzo) => match answer {
-                Probed::Silent { refused, every } => {
-                    self.refused.add(&refused, every);
+                Probed::Silent => {
                     self.failed_probes += 1;
-                    if self.refused.every {
-                        tracing::info!(
-                            "every news server refused the login; the held jobs wait for a change to the servers or a Test"
-                        );
-                        return Ok(());
-                    }
                     self.reprobe(&nzo).await
                 }
                 Probed::Answered | Probed::Unknown => {
@@ -1269,8 +1243,7 @@ impl Actor {
                 ) {
                     return Ok(());
                 }
-                if let Probed::Silent { refused, every } = answer {
-                    self.refused.add(&refused, every);
+                if answer == Probed::Silent {
                     return self.stop_row(&row, stopped, bytes_now).await;
                 }
                 let before = Progress {
@@ -1361,6 +1334,19 @@ async fn nap(deadline: Option<Instant>) {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
         None => std::future::pending().await,
     }
+}
+
+/// Whether the engine would download for the row: it waits, or it was given to the engine and its
+/// download is not over. A row past its download is submitted again to post-process whatever the
+/// servers say.
+fn downloads_next(row: &JobRow) -> bool {
+    matches!(
+        row.phase,
+        Phase::Queued {
+            state: QueueState::Waiting | QueueState::Active { post: None },
+            ..
+        }
+    )
 }
 
 /// Whether the hold is for this cause. Kept next to the rule that releases holds by cause.

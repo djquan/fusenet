@@ -105,6 +105,7 @@ async fn a_job_the_engine_fails_has_its_outcome_in_history_when_the_board_lets_i
         engine: slot,
         rules,
         timing: Timing::quick(),
+        status: crate::server_status::ServerStatus::default(),
     })
     .await
     .unwrap();
@@ -255,6 +256,7 @@ async fn a_cancel_of_post_processing_stops_the_job_fails_it_cancelled_and_a_retr
         engine: slot,
         rules,
         timing: Timing::quick(),
+        status: crate::server_status::ServerStatus::default(),
     })
     .await
     .unwrap();
@@ -455,6 +457,7 @@ async fn a_delete_after_a_cancel_of_post_processing_takes_the_folder_of_a_job_th
         engine: slot,
         rules,
         timing: Timing::quick(),
+        status: crate::server_status::ServerStatus::default(),
     })
     .await
     .unwrap();
@@ -566,6 +569,7 @@ async fn a_burst_of_adds_is_read_a_few_times_and_not_once_for_each() {
     let dispatcher = Dispatcher::start(Inputs {
         store: store.clone(),
         engine: EngineSlot::default(),
+        status: crate::server_status::ServerStatus::default(),
         rules,
         timing: Timing {
             disk_recheck: hour,
@@ -754,52 +758,47 @@ async fn the_orphans_among_many_work_directories_are_found_in_one_read_of_the_st
     store.shutdown().await.unwrap();
 }
 
-/// What a probe of the held servers says: a server that answers ends the hold, a refused login is
-/// named so that no probe tries it again, and none left to ask is every server refusing, not
-/// nothing to ask.
+/// What a probe of the held servers says: a server that answers, with the article or a 430, ends
+/// the hold, and a server that fails, a refused login included, does not. Nothing asked is not
+/// knowing, which releases the hold.
 #[test]
-fn a_probe_names_the_refused_logins_and_says_when_every_server_asked_refused() {
+fn a_probe_is_answered_by_one_server_that_answers_and_unknown_when_nothing_was_asked() {
     use super::Probed;
-    use fusenet::{ServerFailure, ServerId};
+    use fusenet::ServerFailure;
 
     let refused = Err(ServerFailure::AuthFailed("481".into()));
-    let full = Err(ServerFailure::ConnectionLimit("502".into()));
     let away = Err(ServerFailure::Unreachable("reset".into()));
-    let (first, second) = (ServerId::new(0), ServerId::new(1));
     assert_eq!(
-        Probed::of([(first, &refused), (second, &Ok(false))], false),
+        Probed::of([&refused, &Ok(false)]),
         Probed::Answered,
         "a 430 is an answer"
     );
-    assert_eq!(
-        Probed::of([(first, &refused), (second, &away)], false),
-        Probed::Silent {
-            refused: vec![first],
-            every: false
-        }
-    );
-    assert_eq!(
-        Probed::of([(first, &full)], true),
-        Probed::Silent {
-            refused: Vec::new(),
-            every: false
-        },
-        "a full server is no refused login and is asked again"
-    );
-    assert_eq!(
-        Probed::of([(second, &refused)], true),
-        Probed::Silent {
-            refused: vec![second],
-            every: true
-        }
-    );
-    assert_eq!(
-        Probed::of([], true),
-        Probed::Silent {
-            refused: Vec::new(),
-            every: true
-        },
-        "every server was left out"
-    );
-    assert_eq!(Probed::of([], false), Probed::Unknown);
+    assert_eq!(Probed::of([&refused, &away]), Probed::Silent);
+    assert_eq!(Probed::of([]), Probed::Unknown);
+}
+
+/// L1 of the review of the refused logins: a probe that asks no server because there is nothing to
+/// ask for (here, an NZB that is gone) is not knowing, which releases the hold, where no server
+/// left to ask, every one having refused the login, is silence, which keeps it. The engine's own
+/// test says an id no server can be asked for comes back as no answer at all, which is the same
+/// not knowing; fusenet-nzb drops such an id before it gets here.
+#[tokio::test]
+async fn nothing_to_ask_for_is_not_every_server_refusing() {
+    let dir = TempDir::new("nothing-to-ask");
+    // Nothing listens on the port: a server that were asked would fail, which is silence.
+    let unused = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = unused.local_addr().unwrap().port();
+    drop(unused);
+    let mut config = ServerConfig::new("127.0.0.1", port);
+    config.tls = TlsMode::None;
+    let engine = Engine::new(Config::new(vec![config.clone()], dir.path().join("work"))).unwrap();
+    let status = crate::server_status::ServerStatus::default();
+    let news = crate::server_status::NewsServer::new("news".to_owned(), config);
+    status.follow(vec![news.clone()]).unwrap();
+    let gone = dir.path().join("gone.nzb");
+
+    let asked = super::hold::ask_servers(engine.clone(), gone.clone(), vec![news], status.clone());
+    assert_eq!(asked.await, super::Probed::Unknown);
+    let none_left = super::hold::ask_servers(engine, gone, Vec::new(), status);
+    assert_eq!(none_left.await, super::Probed::Silent);
 }

@@ -2,9 +2,9 @@
 # Journey: outages and a full disk hold jobs in the queue instead of failing them, and the jobs go
 # on under the same ids when the cause is gone (feature: serve-hold, plan HP17 and HP20). The
 # client's configuration is what breaks, never the test server's behaviour:
-#   (a) the news server's password in the server's config file is wrong: once a probe has met the
-#       refused login nothing connects to the server again, since some providers lock an account
-#       after repeated bad logins, and the jobs wait for the right password;
+#   (a) the news server's password in the server's config file is wrong: once the refused login is
+#       known nothing connects to the server again, neither a job nor a probe, since some providers
+#       lock an account after repeated bad logins, and the jobs wait for the right password;
 #   (b) its port is one nothing listens on;
 #   (c) the file has no [[server]] at all (the jobs are added before any news server exists);
 #   (d) the work and complete folders are on a small disk, which a filler file takes a part of: a
@@ -114,7 +114,7 @@ hold_round() {
   expect "$tag: history holds the rows it held before, no failed row" test "$(history_count)" = "$before_rows"
   expect "$tag: the server was asked for no article meanwhile" test "$(counter bodies)" = "$before_bodies"
   if [ "$tag" = refused-login ]; then
-    expect "$tag: once a probe met the refused login, nothing connects to the server for 3 s" \
+    expect "$tag: once the refused login is known, nothing connects to the server for 3 s" \
       stats_quiet 3 "$RUN/stats" connections_opened
   fi
   if [ -n "$warning" ]; then
@@ -147,7 +147,7 @@ fix_by_restart() { restart_on_edit put_right; }
 fix_by_reload() { reload_on_edit put_right; }
 
 expect "the server starts with its news server" test "$(status_json | jq -c '[.engine.running, .engine.servers]')" = '[true,["127.0.0.1"]]'
-hold_round refused-login "$held_servers" 'authentication failed' 0 spoil_password fix_by_reload
+hold_round refused-login "$held_servers" 'is held until one does' 0 spoil_password fix_by_reload
 hold_round dead-port "$held_servers" 'Connection refused' 0 spoil_port fix_by_restart
 hold_round no-server "$held_none" '' 1 drop_servers fix_by_reload
 

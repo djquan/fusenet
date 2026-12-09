@@ -11,12 +11,12 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use fusenet::{Engine, JobError, JobId, ServerId};
+use fusenet::{Engine, JobError, JobId};
 
 use super::handle::{Command, Reply};
 use super::owed::Then;
 use super::remove::in_server_step;
-use super::{Actor, DispatchError, Dispatcher, Done, Files, RefusedLogins, Run, held_for};
+use super::{Actor, DispatchError, Dispatcher, Done, Files, Run, held_for};
 use crate::domain::dispatch::{Failing, Gone};
 use crate::domain::{FailKind, HoldKind, NzoId, Outcome, Phase, PhaseKind};
 use crate::follow::Followed;
@@ -69,10 +69,6 @@ pub(super) enum Surface {
         reply: Reply<Option<PathBuf>>,
     },
     UnblockServers {
-        reply: Reply<bool>,
-    },
-    LoginWorks {
-        name: String,
         reply: Reply<bool>,
     },
     CancelPost {
@@ -130,14 +126,6 @@ impl Dispatcher {
         self.ask(|reply| Command::Surface(Surface::UnblockServers { reply }))
             .await
     }
-
-    /// A Test of the news server called `name`, as it is stored, logged in: the probes of a queue
-    /// held for the servers ask it again although it refused the login, and the queue is asked at
-    /// once. Says whether a job was held for the servers.
-    pub async fn login_works(&self, name: String) -> Result<bool, DispatchError> {
-        self.ask(|reply| Command::Surface(Surface::LoginWorks { name, reply }))
-            .await
-    }
 }
 
 impl Dispatcher {
@@ -181,19 +169,6 @@ impl Actor {
                 self.cancels.close(owed, done);
             }
             Surface::UnblockServers { reply } => {
-                self.refused = RefusedLogins::default();
-                let done = self.unblock_servers().await;
-                self.tick().await;
-                let _ = reply.send(done.map_err(DispatchError::from));
-            }
-            Surface::LoginWorks { name, reply } => {
-                let at = (self.rules)()
-                    .servers
-                    .iter()
-                    .position(|label| label.name == name);
-                if let Some(server) = at.and_then(|at| u32::try_from(at).ok()) {
-                    self.refused.forgive(ServerId::new(server));
-                }
                 let done = self.unblock_servers().await;
                 self.tick().await;
                 let _ = reply.send(done.map_err(DispatchError::from));
@@ -266,8 +241,8 @@ impl Actor {
 }
 
 impl Actor {
-    /// A queue held for the servers is probed at the next pass, and the delays of the probes that
-    /// failed start from the first again.
+    /// A queue held for the servers is probed at the next pass, the servers that refused the
+    /// login included, and the delays of the probes that failed start from the first again.
     async fn unblock_servers(&mut self) -> Result<bool, StoreError> {
         let held = self
             .store
@@ -277,6 +252,7 @@ impl Actor {
             .any(|row| held_for(row, HoldKind::Servers).is_some());
         if held {
             self.probe_now = true;
+            self.ask_refused = true;
             self.failed_probes = 0;
         }
         Ok(held)

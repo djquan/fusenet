@@ -24,7 +24,7 @@ use std::time::Duration;
 
 use fusenet::{
     Engine, JobError, JobEvent, JobHandle, JobState, JobWarning, Progress, ServerArticles,
-    ServerConfig, ServerFailure, ServerId, TlsMode, Tuning,
+    ServerConfig, ServerFailure, ServerId, Tuning,
 };
 use tokio::sync::Notify;
 use tokio::time::{Instant, MissedTickBehavior};
@@ -126,8 +126,9 @@ impl Notes {
 /// each lost, and how many articles each had delivered when the job last reported.
 struct Health {
     status: ServerStatus,
-    /// Each of the job's servers by its place: the name the settings give it, and its address for
-    /// the words of a problem. `None` for a server the settings no longer name.
+    /// Each of the job's servers by its place: the name the settings give it, and what the job
+    /// logs in to it with, whose digest says which login an outcome is of. `None` for a server
+    /// the settings no longer name.
     servers: Vec<Option<(String, server_status::Target)>>,
     lost: Vec<Option<ServerFailure>>,
     delivered: Vec<u32>,
@@ -144,15 +145,10 @@ impl Health {
             .iter()
             .zip(names)
             .map(|(server, name)| {
-                labels.iter().any(|label| &label.name == name).then(|| {
-                    let target = server_status::Target {
-                        host: server.host.clone(),
-                        port: server.port,
-                        tls: !matches!(server.tls, TlsMode::None),
-                        login: None,
-                    };
-                    (name.clone(), target)
-                })
+                labels
+                    .iter()
+                    .any(|label| &label.name == name)
+                    .then(|| (name.clone(), server_status::target_of(server)))
             })
             .collect();
         Self {
@@ -187,7 +183,11 @@ impl Health {
             failure.unwrap_or_else(|| ServerFailure::Unreachable("nothing arrived".to_owned()));
         let problem =
             server_status::problem_of(&failure, target, Tuning::default().connect_timeout);
-        self.status.note_failure(name, problem);
+        self.status.record(
+            name,
+            server_status::digest_of(target),
+            server_status::Probe::Failed(problem),
+        );
     }
 
     /// A server that delivered an article since the last report works.
@@ -198,8 +198,9 @@ impl Health {
             };
             if articles.fetched > *delivered {
                 *delivered = articles.fetched;
-                if let Some(Some((name, _))) = self.servers.get(place) {
-                    self.status.note_working(name);
+                if let Some(Some((name, target))) = self.servers.get(place) {
+                    self.status
+                        .note_working(name, server_status::digest_of(target));
                 }
             }
         }
@@ -443,6 +444,12 @@ mod tests {
             engine_server("a.example", 563),
             engine_server("gone.example", 119),
         ];
+        status
+            .follow(vec![server_status::NewsServer::new(
+                "primary".to_owned(),
+                servers[0].clone(),
+            )])
+            .unwrap();
         let labels = [label("a.example", 563, "primary")];
         let names = names_of(&servers, &labels);
         let mut health = Health::new(status.clone(), &servers, &names, &labels);
@@ -472,6 +479,35 @@ mod tests {
             1,
             "a server the settings no longer name is not one the pages list"
         );
+    }
+
+    #[test]
+    fn a_refused_login_of_a_job_that_ran_with_a_password_since_replaced_is_not_noted() {
+        // The job was given the server before the right password was saved; its connections'
+        // refusals say nothing of the new password.
+        let status = ServerStatus::default();
+        let with = |password: &str| {
+            let mut server = engine_server("a.example", 563);
+            server.credentials = Some(fusenet::Credentials::new("user", password));
+            server
+        };
+        let (old, new) = (with("wrong"), with("right"));
+        status
+            .follow(vec![server_status::NewsServer::new(
+                "primary".to_owned(),
+                new,
+            )])
+            .unwrap();
+        let labels = [label("a.example", 563, "primary")];
+        let servers = [old];
+        let names = names_of(&servers, &labels);
+        let mut health = Health::new(status.clone(), &servers, &names, &labels);
+        health.see(&JobEvent::ServerUnavailable {
+            server: ServerId::new(0),
+            reason: ServerFailure::AuthFailed("481".into()),
+        });
+        assert!(status.failing().is_empty(), "{:?}", status.failing());
+        assert_eq!(status.usable().len(), 1);
     }
 
     #[test]

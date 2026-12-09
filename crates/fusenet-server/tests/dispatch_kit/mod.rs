@@ -14,6 +14,7 @@ use fusenet_server::dispatch::{
     Dispatcher, DownloadRules, Inputs, Rules, ScriptRules, ServerLabel, Timing, begin_run,
 };
 use fusenet_server::domain::{JobRow, NzoId, Outcome, Phase, QueueState, Source, Target};
+use fusenet_server::server_status::{NewsServer, ServerStatus};
 use fusenet_server::settings::EngineSlot;
 use fusenet_server::store::{NewJob, Store};
 use fusenet_testserver::{
@@ -176,6 +177,8 @@ pub struct Rig {
     pub source: ArticleSource,
     pub slot: EngineSlot,
     pub engine: Engine,
+    /// What the news server's health is, as `fusenet serve` keeps it: it knows the one server.
+    pub status: ServerStatus,
     pub dispatcher: Dispatcher,
     pub work: PathBuf,
     pub complete: PathBuf,
@@ -247,13 +250,17 @@ impl Rig {
         server_config.credentials = Some(Credentials::new(USER, PASSWORD));
         server_config.tls = TlsMode::None;
         server_config.max_connections = 4;
-        let mut config = Config::new(vec![server_config], &work);
+        let mut config = Config::new(vec![server_config.clone()], &work);
         config.tuning = setup.tuning.clone();
         let engine = Engine::new(config).unwrap();
         let slot = EngineSlot::default();
         if setup.engine {
             assert!(slot.fill(engine.clone()));
         }
+        let status = ServerStatus::new(slot.clone());
+        status
+            .follow(vec![NewsServer::new(SERVER.into(), server_config)])
+            .unwrap();
         let rules = Arc::new(Mutex::new(DownloadRules {
             complete_dir: complete.clone(),
             category_dirs: Vec::new(),
@@ -270,7 +277,7 @@ impl Rig {
                 timeout: std::time::Duration::from_secs(60),
             },
         }));
-        let dispatcher = Self::dispatcher(&store, &slot, &rules, &setup).await;
+        let dispatcher = Self::dispatcher(&store, &slot, &status, &rules, &setup).await;
         Self {
             rules,
             data,
@@ -280,6 +287,7 @@ impl Rig {
             source,
             slot,
             engine,
+            status,
             dispatcher,
             work,
             complete,
@@ -290,6 +298,7 @@ impl Rig {
     async fn dispatcher(
         store: &Store,
         slot: &EngineSlot,
+        status: &ServerStatus,
         rules: &Arc<Mutex<DownloadRules>>,
         setup: &Setup,
     ) -> Dispatcher {
@@ -300,6 +309,7 @@ impl Rig {
             engine: slot.clone(),
             rules,
             timing: setup.timing.clone(),
+            status: status.clone(),
         })
         .await
         .unwrap()
@@ -353,6 +363,15 @@ impl Rig {
         self.store.add_job(job).await.unwrap();
         self.dispatcher.wake();
         nzo(n)
+    }
+
+    /// Saves `server` as the one news server's new settings, as `Live` applies a save: the status
+    /// takes them, and through it the engine, and the dispatcher is told the servers changed.
+    pub fn save_servers(&self, server: ServerConfig) {
+        self.status
+            .follow(vec![NewsServer::new(SERVER.into(), server)])
+            .unwrap();
+        self.slot.servers_changed();
     }
 
     /// Edits `history_retention` as a user edits the settings file.

@@ -6,7 +6,9 @@
 //!        │                      │
 //!        │                      └─► Redactor: every secret value
 //!        ├─ an enabled server ──► Engine::new ──► EngineSlot (once, for the process's life)
-//!        └─ a changed server list or rate_limit ──► Engine::set_servers, set_rate_limit
+//!        ├─ a changed server list ──► ServerStatus::follow ──► Engine::set_servers, all but the
+//!        │                                                     servers that refused the login
+//!        └─ a changed rate_limit ──► Engine::set_rate_limit
 //! ```
 //!
 //! The security keys of `[web]` apply at once, because a request reads the snapshot, and so do the
@@ -24,7 +26,7 @@ use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use fusenet::{ByteRate, Engine};
 use fusenet_config::toml_edit::{Array, ArrayOfTables, DocumentMut, Item, Table, value};
-use fusenet_config::{ConfigError, ConfigFile, Secret, Settings};
+use fusenet_config::{ConfigError, ConfigFile, EngineConfig, Secret, Settings};
 use sha2::{Digest, Sha256};
 use tokio::sync::watch;
 
@@ -33,6 +35,7 @@ use crate::domain::appsync;
 use crate::http::auth::Keys;
 use crate::http::auth::host::HostPolicy;
 use crate::redact::Redactor;
+use crate::server_status::{NewsServer, ServerStatus};
 
 /// The address a first run listens on, and the server when the file names none.
 pub const DEFAULT_LISTEN: SocketAddr = SocketAddr::new(IpAddr::V4(Ipv4Addr::UNSPECIFIED), 7272);
@@ -434,12 +437,14 @@ pub struct Applied {
     pub apps: bool,
 }
 
-/// The live settings: the snapshot, the redactor it feeds, and the engine slot.
+/// The live settings: the snapshot, the redactor it feeds, the engine slot, and the status of the
+/// news servers, which gives the engine its servers.
 #[derive(Debug)]
 pub struct Live {
     snapshot: RwLock<Arc<Snapshot>>,
     redactor: Redactor,
     engine: EngineSlot,
+    status: ServerStatus,
     engine_error: Mutex<Option<String>>,
     /// A digest of the servers the engine has: what it was built with or last given.
     servers_with: Mutex<Option<[u8; 32]>>,
@@ -459,10 +464,12 @@ impl Live {
     /// secrets go to `redactor` before this returns, so no line logged afterwards can show them.
     pub fn start(file: &ConfigFile, redactor: Redactor) -> Result<Self, ConfigError> {
         let snapshot = Arc::new(Snapshot::read(file)?);
+        let engine = EngineSlot::default();
         let live = Self {
             snapshot: RwLock::new(snapshot),
             redactor,
-            engine: EngineSlot::default(),
+            status: ServerStatus::new(engine.clone()),
+            engine,
             engine_error: Mutex::new(None),
             servers_with: Mutex::new(None),
             restart_causes: Mutex::new(Vec::new()),
@@ -472,6 +479,9 @@ impl Live {
         };
         live.redactor.replace(secret_values(file));
         live.fill_engine(file);
+        if let Err(error) = live.give_servers(file) {
+            tracing::warn!(%error, "the servers in the settings cannot be used");
+        }
         Ok(live)
     }
 
@@ -512,6 +522,11 @@ impl Live {
     /// The engine slot.
     pub fn engine(&self) -> &EngineSlot {
         &self.engine
+    }
+
+    /// What each news server's health is, which decides the servers the engine logs in to.
+    pub fn server_status(&self) -> &ServerStatus {
+        &self.status
     }
 
     /// Why the engine could not be built from the settings, if that is why it is empty, or why the
@@ -559,8 +574,13 @@ impl Live {
             Arc::clone(&next),
         );
         let engine_started = self.fill_engine(file);
-        if !engine_started && let Some(engine) = self.engine.get() {
-            self.follow(file, &engine, generation);
+        match self.engine.get() {
+            Some(engine) if !engine_started => self.follow(file, &engine, generation),
+            _ => {
+                if let Err(error) = self.give_servers(file) {
+                    tracing::debug!(%error, "the servers in the settings cannot be used yet");
+                }
+            }
         }
         Ok(Applied {
             credentials_changed: previous.credentials != next.credentials,
@@ -630,13 +650,13 @@ impl Live {
             engine.set_rate_limit(limit);
         }
         match (file.engine_config(), servers_digest(file)) {
-            (Ok(config), Ok(digest)) => {
+            (Ok(built), Ok(digest)) => {
                 let mut have = self
                     .servers_with
                     .lock()
                     .unwrap_or_else(PoisonError::into_inner);
                 if *have != Some(digest) {
-                    match engine.set_servers(config.config.servers) {
+                    match self.status.follow(news_servers(file, built)) {
                         Ok(()) => {
                             *have = Some(digest);
                             self.engine.servers_changed();
@@ -670,6 +690,31 @@ impl Live {
         }
         *had = causes;
     }
+}
+
+impl Live {
+    /// Gives the status of the news servers the enabled servers of `file`, and through it the
+    /// engine those whose login was not refused. An error, in words, is a server the engine
+    /// cannot use, which keeps the list it had.
+    fn give_servers(&self, file: &ConfigFile) -> Result<(), String> {
+        let built = file.engine_config().map_err(|error| error.to_string())?;
+        self.status
+            .follow(news_servers(file, built))
+            .map_err(|error| error.to_string())
+    }
+}
+
+/// The enabled servers of `file` as the engine connects to them, each under its name.
+fn news_servers(file: &ConfigFile, built: EngineConfig) -> Vec<NewsServer> {
+    built
+        .servers
+        .iter()
+        .zip(built.config.servers)
+        .filter_map(|(position, config)| {
+            let name = file.settings().servers.get(*position)?.name.clone();
+            Some(NewsServer::new(name, config))
+        })
+        .collect()
 }
 
 /// Every secret value in the file, resolved: what the redactor must never let through.

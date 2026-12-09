@@ -5,14 +5,15 @@ use std::io;
 use std::path::Path;
 use std::time::Duration;
 
-use fusenet::{Engine, JobId, ServerId, human_size};
+use fusenet::{Engine, JobId, human_size};
 
-use super::{Actor, Probe, Probed, RefusedLogins, Why, held_for};
+use super::{Actor, Probe, Probed, Why, held_for};
 use crate::domain::dispatch::{Cause, Stopped, due};
 use crate::domain::watchdog::{self, Move};
 use crate::domain::{
     Hold, HoldKind, JobRow, NzoId, PauseReason, PauseState, Phase, Progress, QueueState, Timestamp,
 };
+use crate::server_status::{self, NewsServer, ServerStatus, locks_out, problem_of};
 use crate::store::{Store, StoreError};
 
 /// The jobs held back, and why.
@@ -106,14 +107,21 @@ async fn has_room(
     .unwrap_or(true)
 }
 
-/// Asks the servers but those that refused the login for the first article of the NZB's largest
-/// file, which is what `check_article` does on a connection of its own: it sees a server that lets
-/// a client in and then cannot deliver, which logging in does not.
+/// Asks `servers` for the first article of the NZB's largest file, which is what `check_article`
+/// does on a connection of its own: it sees a server that lets a client in and then cannot
+/// deliver, which logging in does not. What each server's login came to goes to `status` under
+/// the login it was asked with: a refused one keeps the server out of the next jobs and probes,
+/// and one that worked ends a refusal. With no server to ask, since every one refused the login,
+/// nothing is connected to.
 pub(super) async fn ask_servers(
     engine: Engine,
     nzb: std::path::PathBuf,
-    refused: Vec<ServerId>,
+    servers: Vec<NewsServer>,
+    status: ServerStatus,
 ) -> Probed {
+    if servers.is_empty() {
+        return Probed::Silent;
+    }
     let article = tokio::task::spawn_blocking(move || {
         let bytes = std::fs::read(nzb).ok()?;
         let parsed = fusenet::nzb::parse(&bytes).ok()?;
@@ -125,11 +133,32 @@ pub(super) async fn ask_servers(
     let Some(article) = article else {
         return Probed::Unknown;
     };
-    let checks = engine.check_article(&article, &refused).await;
-    Probed::of(
-        checks.iter().map(|check| (check.server, &check.outcome)),
-        !refused.is_empty(),
-    )
+    let configs = servers.iter().map(|server| server.config.clone()).collect();
+    let checks = match engine.check_article(configs, &article).await {
+        Ok(checks) => checks,
+        Err(error) => {
+            tracing::warn!(%error, "the servers could not be asked for an article");
+            return Probed::Unknown;
+        }
+    };
+    for check in &checks {
+        let Some(server) = usize::try_from(check.server.get())
+            .ok()
+            .and_then(|at| servers.get(at))
+        else {
+            continue;
+        };
+        match &check.outcome {
+            Ok(_) => status.note_working(&server.name, server.login),
+            Err(failure) if locks_out(failure) => status.record(
+                &server.name,
+                server.login,
+                server_status::Probe::Failed(problem_of(failure, &server.target(), check.elapsed)),
+            ),
+            Err(_) => {}
+        }
+    }
+    Probed::of(checks.iter().map(|check| &check.outcome))
 }
 
 fn seconds(later: Timestamp, now: Timestamp) -> Duration {
@@ -176,25 +205,33 @@ impl Actor {
             .find_map(|row| held_for(row, HoldKind::Servers).map(|hold| (row, hold)));
         if held.is_none() {
             self.probe_now = false;
-            self.refused = RefusedLogins::default();
+            self.ask_refused = false;
         }
         if self.questions.idle()
-            && !self.refused.every
             && let Some(engine) = engine
             && let Some((row, hold)) = held
             && (self.probe_now || due(hold, now))
             && let Some(nzb) = row.nzb()
         {
-            let task = tokio::spawn(ask_servers(
-                engine.clone(),
-                self.store.nzb_path(&nzb.content),
-                self.refused.servers.clone(),
-            ));
-            self.questions.asking = Some(Probe {
-                why: Why::Held(row.nzo_id.clone()),
-                task,
-            });
+            let servers = if self.ask_refused {
+                self.status.servers()
+            } else {
+                self.status.usable()
+            };
             self.probe_now = false;
+            self.ask_refused = false;
+            if !servers.is_empty() {
+                let task = tokio::spawn(ask_servers(
+                    engine.clone(),
+                    self.store.nzb_path(&nzb.content),
+                    servers,
+                    self.status.clone(),
+                ));
+                self.questions.asking = Some(Probe {
+                    why: Why::Held(row.nzo_id.clone()),
+                    task,
+                });
+            }
         }
         Ok(released)
     }
@@ -314,7 +351,7 @@ impl Actor {
                 Hold::Servers { next_probe, .. } => {
                     if !std::mem::replace(&mut servers_seen, true)
                         && self.questions.idle()
-                        && !self.refused.every
+                        && !self.status.usable().is_empty()
                     {
                         soon(seconds(*next_probe, now));
                     }

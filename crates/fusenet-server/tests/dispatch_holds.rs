@@ -37,11 +37,13 @@ async fn warned(rig: &Rig, kind: &str) -> bool {
 }
 
 /// Three jobs queued behind a fault that stops the servers: all stay in the queue under their ids,
-/// nothing reaches history, and the servers are probed. A first job whose download ends with its
+/// nothing reaches history, and the servers are probed, unless the fault is a refused login, which
+/// the status keeps and no probe tries again. A first job whose download ends with its
 /// articles lost, and whose post-processing then fails for the servers, has left its download
 /// first: the dispatcher may have given the second job to the engine meanwhile (M13), and that
 /// one is held in turn. Nothing is submitted behind a held job.
 async fn held_queue(faults: Faults) -> (Rig, [fusenet_server::domain::NzoId; 3]) {
+    let refused = faults.auth_fail;
     let rig = Rig::with(Setup {
         faults,
         tuning: hurried(),
@@ -62,11 +64,18 @@ async fn held_queue(faults: Faults) -> (Rig, [fusenet_server::domain::NzoId; 3])
     let second = rig.row(&ids[1]).await;
     assert!(!second.is_finished(), "{second:?}");
     assert!(is_waiting(&rig.row(&ids[2]).await));
-    let attempts = rig.server.stats().connections_opened;
-    rig.eventually("the held queue probes the servers again", async || {
-        rig.server.stats().connections_opened > attempts
-    })
-    .await;
+    if refused {
+        assert!(
+            rig.status.every_refused(),
+            "the job's refused login is kept"
+        );
+    } else {
+        let attempts = rig.server.stats().connections_opened;
+        rig.eventually("the held queue probes the servers again", async || {
+            rig.server.stats().connections_opened > attempts
+        })
+        .await;
+    }
     for id in &ids {
         let row = rig.row(id).await;
         assert!(
@@ -413,8 +422,7 @@ async fn a_queue_held_for_the_servers_is_probed_at_once_with_the_new_list_when_t
     config.credentials = Some(Credentials::new(USER, PASSWORD));
     config.tls = TlsMode::None;
     config.max_connections = 4;
-    rig.engine.set_servers(vec![config]).unwrap();
-    rig.slot.servers_changed();
+    rig.save_servers(config);
 
     rig.completed(&id).await;
     rig.assert_delivered(1, 0);

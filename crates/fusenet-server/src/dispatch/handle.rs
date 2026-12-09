@@ -80,6 +80,9 @@ pub struct Inputs {
     pub rules: Rules,
     /// The clocks of holds and probes.
     pub timing: Timing,
+    /// What each news server's health is: which servers a job and a probe may log in to, and
+    /// where the followers and the probes write what they find.
+    pub status: ServerStatus,
 }
 
 /// Why a command did not run.
@@ -164,6 +167,7 @@ impl Dispatcher {
             engine: slot,
             rules,
             timing,
+            status,
         } = inputs;
         let mut power_loss_owed = store.meta(MetaKey::PowerLoss).await?.is_some();
         if let Some(engine) = slot.get() {
@@ -177,7 +181,6 @@ impl Dispatcher {
         }
         reconcile::lose_nzbs(&store).await?;
         let board = Board::new();
-        let status = ServerStatus::default();
         let wake = Arc::new(Notify::new());
         let (commands, inbox) = mpsc::channel(64);
         let (stopped_tx, stopped) = watch::channel(false);
@@ -186,6 +189,7 @@ impl Dispatcher {
             store,
             engine_changes: slot.subscribe(),
             servers_changes: slot.subscribe_servers(),
+            returned: status.returned(),
             slot,
             rules,
             timing,
@@ -196,8 +200,8 @@ impl Dispatcher {
             runs: Vec::new(),
             questions: super::Questions::default(),
             failed_probes: 0,
-            refused: super::RefusedLogins::default(),
             probe_now: false,
+            ask_refused: false,
             servers_changed: false,
             deadline: None,
             woken: None,
@@ -239,8 +243,8 @@ impl Dispatcher {
         &self.shared.board
     }
 
-    /// What each news server's health is: the last probe of it, and what the engine said of it
-    /// while it ran a job.
+    /// What each news server's health is: the last probe of it, what the engine said of it while
+    /// it ran a job, and whether it refused the login.
     pub fn server_status(&self) -> &ServerStatus {
         &self.shared.status
     }

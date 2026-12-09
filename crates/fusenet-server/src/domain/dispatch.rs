@@ -503,6 +503,21 @@ pub fn on_ended(error: &JobError, left: u64) -> Ended {
 const ENOSPC: i32 = 28;
 const EIO: i32 = 5;
 
+/// Every news server refused the login, so the job is held for the servers before it is given to
+/// the engine: no login is tried, which some providers lock an account for, and no strike is
+/// counted, since nothing ran.
+pub fn refused_logins() -> Stopped {
+    Stopped {
+        cause: Cause::Servers,
+        strike: false,
+        warn: true,
+        failing: Failing::new(
+            FailKind::ServerFailure,
+            "every news server refused the login",
+        ),
+    }
+}
+
 fn servers_down(failing: Failing) -> Stopped {
     Stopped {
         cause: Cause::Servers,
