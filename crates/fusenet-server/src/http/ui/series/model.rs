@@ -180,6 +180,40 @@ impl Hit {
     }
 }
 
+/// Where a job is listed: the queue while it runs, history after.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Listed {
+    Queue,
+    History,
+}
+
+impl Listed {
+    /// Where the job of `job` is, by the jobs that are in history.
+    pub fn of(job: &NzoId, finished: &HashSet<NzoId>) -> Self {
+        if finished.contains(job) {
+            Self::History
+        } else {
+            Self::Queue
+        }
+    }
+
+    /// The page that lists it.
+    pub fn page(self) -> &'static str {
+        match self {
+            Self::Queue => "/queue",
+            Self::History => "/history",
+        }
+    }
+
+    /// The word a poller's address names it by.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Queue => "queue",
+            Self::History => "history",
+        }
+    }
+}
+
 /// What an episode is, as its cell says it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct State {
@@ -189,17 +223,13 @@ pub struct State {
     pub look: &'static str,
     /// Where a grabbed episode's job is: the queue while it runs, history after, at its row.
     pub job: Option<String>,
+    /// Where the job of a grabbed episode is listed, which the page's poller asks about.
+    pub grab: Option<Listed>,
     /// What a file the episode has is.
     pub quality: Option<String>,
 }
 
 impl State {
-    /// Whether the row asks again for its state: a grab ends, and the row then says what the
-    /// episode is.
-    pub fn is_grabbed(&self) -> bool {
-        self.job.is_some()
-    }
-
     fn of(state: &EpisodeState, finished: &HashSet<NzoId>) -> Self {
         let (word, look) = match state {
             EpisodeState::Unaired => ("Unaired", "unaired"),
@@ -208,20 +238,15 @@ impl State {
             EpisodeState::Grabbed(_) => ("Grabbed", "grabbed"),
             EpisodeState::Have(_) => ("Have", "have"),
         };
+        let grab = match state {
+            EpisodeState::Grabbed(job) => Some((job, Listed::of(job, finished))),
+            _ => None,
+        };
         Self {
             word,
             look,
-            job: match state {
-                EpisodeState::Grabbed(job) => Some(format!(
-                    "{}#job-{job}",
-                    if finished.contains(job) {
-                        "/history"
-                    } else {
-                        "/queue"
-                    }
-                )),
-                _ => None,
-            },
+            job: grab.map(|(job, listed)| format!("{}#job-{job}", listed.page())),
+            grab: grab.map(|(_, listed)| listed),
             quality: match state {
                 EpisodeState::Have(quality) => Some(quality.to_string()),
                 _ => None,
@@ -399,6 +424,30 @@ impl Show {
     /// The count the facts show: `3/10`.
     pub fn count(&self) -> String {
         format!("{}/{}", self.had, self.aired)
+    }
+
+    /// Where the page's poller asks, while an episode is grabbed: the grabbed rows, by where
+    /// their jobs are listed (`/series/7/grabbed?queue=12,13&history=14`). `None` while none is.
+    pub fn poll(&self) -> Option<String> {
+        let lists: Vec<String> = [Listed::Queue, Listed::History]
+            .into_iter()
+            .filter_map(|listed| {
+                let ids: Vec<String> = self
+                    .episodes()
+                    .filter(|episode| episode.state.grab == Some(listed))
+                    .map(|episode| episode.id.to_string())
+                    .collect();
+                (!ids.is_empty()).then(|| format!("{}={}", listed.key(), ids.join(",")))
+            })
+            .collect();
+        (!lists.is_empty()).then(|| format!("/series/{}/grabbed?{}", self.id, lists.join("&")))
+    }
+
+    /// Every episode, season by season.
+    pub fn episodes(&self) -> impl Iterator<Item = &Episode> {
+        self.seasons
+            .iter()
+            .flat_map(|season| season.episodes.iter())
     }
 
     /// The season with this number.
@@ -726,15 +775,44 @@ mod tests {
             let seen = State::of(&state, &finished);
             assert_eq!(seen.word, word);
             assert_eq!(seen.quality, None);
-            assert!(!seen.is_grabbed());
+            assert_eq!(seen.grab, None);
         }
-        assert!(
+        assert_eq!(
             State::of(
                 &EpisodeState::Grabbed(job("SABnzbd_nzo_aaaaaaaa")),
                 &finished
             )
-            .is_grabbed()
+            .grab,
+            Some(Listed::Queue)
         );
+    }
+
+    #[test]
+    fn the_poller_names_the_grabbed_rows_by_where_their_jobs_are_and_nothing_else() {
+        let running = job("SABnzbd_nzo_aaaaaaaa");
+        let done = job("SABnzbd_nzo_bbbbbbbb");
+        let finished = HashSet::from([done.clone()]);
+        let show = Show::of(
+            detail(vec![
+                view(1, 1, 1, EpisodeState::Grabbed(running.clone()), true),
+                view(2, 1, 2, EpisodeState::Wanted, true),
+                view(3, 2, 1, EpisodeState::Grabbed(done), true),
+                view(4, 2, 2, EpisodeState::Grabbed(running), true),
+            ]),
+            NOW,
+            &finished,
+        );
+        assert_eq!(
+            show.poll().as_deref(),
+            Some("/series/3/grabbed?queue=4,1&history=3"),
+            "the newest season's rows first, as the page has them"
+        );
+        let idle = Show::of(
+            detail(vec![view(1, 1, 1, EpisodeState::Wanted, true)]),
+            NOW,
+            &finished,
+        );
+        assert_eq!(idle.poll(), None);
     }
 
     #[test]

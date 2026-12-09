@@ -99,10 +99,11 @@ pub fn moved(path: &str) -> Option<&'static str> {
 /// to one. A fragment of a page (a search row's state, an episode's row) and an address that is
 /// nothing are not.
 pub fn is_a_place(path: &str) -> bool {
-    !matches!(
-        of(path),
-        Page::NotFound | Page::SearchState(_) | Page::Series(Place::Episode(..))
-    )
+    match of(path) {
+        Page::NotFound | Page::SearchState(_) => false,
+        Page::Series(place) => place.is_page(),
+        _ => true,
+    }
 }
 
 /// Whether `path` is under one of the sections the navigation lists, or is the home page. A
@@ -212,6 +213,7 @@ mod tests {
             "/settings/nope",
             "/search/state/3",
             "/series/3/episode/9",
+            "/series/3/grabbed",
             "/series/nope",
             "/series/library",
             "/native/v1/status",

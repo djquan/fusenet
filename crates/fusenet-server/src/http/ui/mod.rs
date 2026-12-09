@@ -287,9 +287,7 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
             search::page(&Visit::of(&ctx), &chrome).await
         }
         Page::SearchState(release) => search::state(&Visit::of(&ctx), release).await,
-        Page::Series(series::Place::Episode(show, episode)) => {
-            series::episode_row(&Visit::of(&ctx), show, episode).await
-        }
+        Page::Series(series::Place::Grabbed(show)) => series::grabbed(&Visit::of(&ctx), show).await,
         Page::Series(series::Place::List) => {
             let chrome = frame(&ctx, &entry, Some(Nav::Series)).await;
             series::page(&Visit::of(&ctx), &chrome).await

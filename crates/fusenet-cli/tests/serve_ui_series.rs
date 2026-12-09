@@ -1061,7 +1061,7 @@ async fn the_newest_season_is_first_the_specials_last_and_a_season_with_nothing_
 /// The page's one poller: where it asks, and how often. `None` when the page asks for nothing.
 fn poller(html: &str) -> Option<(String, String)> {
     let tag = between(html, "<div id=\"show-poll\"", ">")?;
-    let url = between(tag, "hx-get=\"", "\"")?.replace("&amp;", "&");
+    let url = between(tag, "hx-get=\"", "\"")?.replace("&#38;", "&");
     let every = between(tag, "hx-trigger=\"", "\"")?.to_owned();
     Some((url, every))
 }
@@ -1172,13 +1172,16 @@ async fn the_poller_answers_a_row_that_is_gone_and_a_show_that_is_gone() {
     assert_eq!(
         rows(&answer).iter().map(|row| row.id).collect::<Vec<_>>(),
         [pilot],
-        "a row of another show is not this show's, and one that is not there is taken away"
+        "the row the page has as grabbed is wanted, which it says now"
     );
-    assert!(
-        answer.contains("<tr id=\"episode-999\" hx-swap-oob=\"delete\"></tr>"),
-        "{answer}"
-    );
-    assert!(!answer.contains(&format!("episode-{theirs}\"")));
+    for gone in [theirs, 999] {
+        assert!(
+            answer.contains(&format!(
+                "<tr id=\"episode-{gone}\" hx-swap-oob=\"delete\"></tr>"
+            )),
+            "a row that is not this show's is taken away: {answer}"
+        );
+    }
     world.htmx(&format!("/series/{id}/remove"), &[]).await;
     let gone = world
         .htmx_get(&format!("/series/{id}/grabbed?queue={pilot}"))

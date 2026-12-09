@@ -10,10 +10,9 @@
 {%- if let Some(quality) = s.quality -%}<span class="state-quality">{{ quality }}</span>{%- endif -%}
 {%- endmacro -%}
 
-{#- A row of a season. While the episode is grabbed the row asks for itself every two seconds,
-    and the answer, which has no `hx-trigger` once the grab is over, replaces it. -#}
-{%- macro episode_row(base, e) -%}
-<tr class="episode" id="episode-{{ e.id }}"{% if e.state.is_grabbed() %} hx-get="{{ base }}/series/{{ e.show }}/episode/{{ e.id }}" hx-trigger="every 2s"{% endif %}>
+{#- A row of a season. The answer of the page's poller sends it out of band once it changed. -#}
+{%- macro episode_row(base, e, oob) -%}
+<tr class="episode" id="episode-{{ e.id }}"{% if oob %} hx-swap-oob="true"{% endif %}>
 <td class="col-number" data-label="Episode">{% if let Some(number) = e.number %}{{ number }}{% endif %}</td>
 <td class="col-title"><span class="episode-title">{{ e.title }}</span></td>
 <td class="col-aired" data-label="Air date">{% if let Some(when) = e.aired %}<time datetime="{{ when.iso }}" data-ts="{{ when.secs }}">{{ when.text }}</time>{% endif %}</td>
@@ -42,7 +41,7 @@
     open as the visitor left it. -#}
 {%- macro season_rows(base, season) -%}
 <tbody id="season-{{ season.number }}-rows" hx-target="closest tr" hx-swap="outerHTML">
-{% for episode in season.episodes %}{% call episode_row(base, episode) %}{% endcall %}
+{% for episode in season.episodes %}{% call episode_row(base, episode, false) %}{% endcall %}
 {% endfor %}</tbody>
 {%- endmacro -%}
 
@@ -68,6 +67,14 @@
 </dl>
 {%- endmacro -%}
 
+{#- The page's one poller. While an episode is grabbed it asks every two seconds about the grabbed
+    rows, and its answer is nothing until one of them changed: then the rows that did, their
+    seasons' headings, the show's facts and the poller again, out of band. Once nothing is
+    grabbed it is an empty element that asks nothing. -#}
+{%- macro poller(base, show, oob) -%}
+<div id="show-poll"{% if oob %} hx-swap-oob="true"{% endif %} hidden{% if let Some(poll) = show.poll() %} hx-get="{{ base }}{{ poll }}" hx-trigger="every 2s" hx-swap="none"{% endif %}></div>
+{%- endmacro -%}
+
 {%- macro show_body(base, show) -%}
 <div id="show" class="show">
 <header class="show-head">
@@ -79,6 +86,7 @@
 <button class="btn btn--quiet btn--danger" type="button" hx-post="{{ base }}/series/{{ show.id }}/remove" hx-swap="none" hx-confirm="Remove {{ show.title }}? Its files stay.">Remove</button>
 </div>
 </header>
+{% call poller(base, show, false) %}{% endcall %}
 {% for season in show.seasons %}{% call season_section(base, season) %}{% endcall %}
 {% endfor %}</div>
 {%- endmacro -%}

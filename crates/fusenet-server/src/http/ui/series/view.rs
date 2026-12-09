@@ -6,7 +6,7 @@ use askama::Template;
 use fusenet_tv::choose::ResolutionFilter;
 
 use super::model::{Choice, Episode, Hit, Line, MONITORS, RESOLUTIONS, Season, Show, TVMAZE};
-use crate::domain::Monitor;
+use crate::domain::{EpisodeId, Monitor};
 use crate::http::ui::Chrome;
 
 /// `/series`: the library folder and the watched shows.
@@ -86,7 +86,7 @@ pub struct SeasonFragment<'a> {
 }
 
 /// An episode's row, with its season's heading and the show's facts out of band: the answer to
-/// its own Monitored button and to the poll of a grabbed row.
+/// its own Monitored button.
 #[derive(Template)]
 #[template(path = "series_episode_fragment.html")]
 pub struct EpisodeFragment<'a> {
@@ -94,4 +94,17 @@ pub struct EpisodeFragment<'a> {
     pub show: &'a Show,
     pub season: &'a Season,
     pub episode: &'a Episode,
+}
+
+/// The answer of a show's poller once a grabbed row changed: the rows that changed, the rows
+/// that are gone, their seasons' headings, the show's facts and the poller, all out of band.
+/// With no show, the poller stops.
+#[derive(Template)]
+#[template(path = "series_grabbed.html")]
+pub struct GrabbedAnswer<'a> {
+    pub base: &'a str,
+    pub show: Option<&'a Show>,
+    pub rows: Vec<&'a Episode>,
+    pub gone: Vec<EpisodeId>,
+    pub heads: Vec<&'a Season>,
 }

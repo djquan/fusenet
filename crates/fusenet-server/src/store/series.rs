@@ -144,6 +144,18 @@ pub enum SeriesAdded {
     Existing(SeriesId),
 }
 
+/// What a page that shows an episode as grabbed asks of it again: whether it has a file now, and
+/// the live grab that holds it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EpisodeGrab {
+    /// The episode.
+    pub id: EpisodeId,
+    /// Whether it has a file.
+    pub has_file: bool,
+    /// The job of the newest live grab that holds it.
+    pub live: Option<NzoId>,
+}
+
 /// A show with the counts the list of shows gives.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SeriesCounts {
@@ -167,9 +179,20 @@ pub struct SeriesEpisodes {
     pub episodes: Vec<EpisodeRow>,
     /// Its specials with no number, by air date.
     pub specials: Vec<SpecialRow>,
-    /// For each episode a live grab holds, the grab's job.
+    /// For each episode a live grab holds, the job of the newest such grab.
     pub grabs: HashMap<EpisodeId, NzoId>,
 }
+
+/// The episodes named in the JSON list `?2` that are the show `?1`'s, each with whether it has
+/// a file and its newest live grab. `CROSS JOIN` keeps the order: each named row is found by its
+/// id, and not the show's every row by the show.
+const EPISODE_GRABS: &str = "SELECT e.id, e.file IS NOT NULL, \
+       (SELECT g.nzo_id FROM series_grab_episode ge \
+          CROSS JOIN series_grab g ON g.nzo_id = ge.nzo_id \
+         WHERE ge.episode = e.id AND g.settled IS NULL \
+         ORDER BY g.grabbed DESC, g.nzo_id DESC LIMIT 1) \
+     FROM json_each(?2) named CROSS JOIN episode e ON e.id = named.value \
+     WHERE e.series = ?1";
 
 const SERIES_COLUMNS: &str = "id, tvmaze, tvdb, imdb, title, year, status, network, country, \
                               folder, resolution, monitored, monitor_new, added, refreshed";
@@ -302,7 +325,8 @@ impl Store {
                 let mut statement = tx.prepare(
                     "SELECT g.episode, g.nzo_id FROM series_grab_episode g \
                      JOIN series_grab s ON s.nzo_id = g.nzo_id \
-                     WHERE s.series = ?1 AND s.settled IS NULL",
+                     WHERE s.series = ?1 AND s.settled IS NULL \
+                     ORDER BY s.grabbed, s.nzo_id",
                 )?;
                 let grabs = statement
                     .query_map([id.get()], |row| {
@@ -315,6 +339,35 @@ impl Store {
                     specials,
                     grabs,
                 }))
+            })
+            .await
+    }
+
+    /// Of `episodes`, those of the show `series`, each with whether it has a file and its live
+    /// grab: the read a page's poller makes every two seconds, by the rows' ids and the grabs'
+    /// index, which costs the episodes asked for and not the show.
+    pub async fn series_episode_grabs(
+        &self,
+        series: SeriesId,
+        episodes: Vec<EpisodeId>,
+    ) -> Result<Vec<EpisodeGrab>, StoreError> {
+        let ids = serde_json::Value::from(episodes.iter().map(|id| id.get()).collect::<Vec<_>>())
+            .to_string();
+        self.inner
+            .readers
+            .read(move |conn| {
+                let mut statement = conn.prepare(EPISODE_GRABS)?;
+                let rows = statement.query_map(params![series.get(), ids], |row| {
+                    Ok(EpisodeGrab {
+                        id: EpisodeId::new(row.get(0)?),
+                        has_file: row.get(1)?,
+                        live: match row.get::<_, Option<String>>(2)? {
+                            Some(_) => Some(nzo_id(row, 2)?),
+                            None => None,
+                        },
+                    })
+                })?;
+                Ok(rows.collect::<Result<_, _>>()?)
             })
             .await
     }
@@ -545,4 +598,51 @@ fn column_error(
     error: impl std::error::Error + Send + Sync + 'static,
 ) -> rusqlite::Error {
     rusqlite::Error::FromSqlConversionFailure(index, kind, Box::new(error))
+}
+
+#[cfg(test)]
+mod tests {
+    use rusqlite::Connection;
+
+    use super::EPISODE_GRABS;
+    use crate::store::testing::TempDir;
+
+    /// The poller of a page asks every two seconds: its read finds each row it names by its id,
+    /// whatever the planner knows of the tables.
+    #[test]
+    fn the_read_of_a_pollers_rows_finds_each_by_its_id() {
+        let dir = TempDir::new("episode-grabs-plan");
+        let mut conn = Connection::open_in_memory().unwrap();
+        crate::store::migrate::migrate(
+            &mut conn,
+            crate::store::migrate::MIGRATIONS,
+            &dir.path().join("backups"),
+        )
+        .unwrap();
+        for analyzed in [false, true] {
+            if analyzed {
+                conn.execute_batch("ANALYZE").unwrap();
+            }
+            let mut plan = conn
+                .prepare(&format!("EXPLAIN QUERY PLAN {EPISODE_GRABS}"))
+                .unwrap();
+            let steps: Vec<String> = plan
+                .query_map(rusqlite::params![1, "[1,2]"], |row| row.get(3))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert!(
+                steps
+                    .iter()
+                    .any(|step| step == "SEARCH e USING INTEGER PRIMARY KEY (rowid=?)"),
+                "{steps:?}"
+            );
+            assert!(
+                steps.iter().all(|step| !step.starts_with("SCAN")
+                    || step.contains("json_each")
+                    || step.starts_with("SCAN named")),
+                "analyzed {analyzed}: {steps:?}"
+            );
+        }
+    }
 }

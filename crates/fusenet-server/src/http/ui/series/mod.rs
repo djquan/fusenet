@@ -5,7 +5,7 @@
 //!   GET  /series                         the library folder, or the shows
 //!   GET  /series/add?q=                  Series::lookup ──► a table of hits, each with its Add
 //!   GET  /series/{id}                    Series::detail ──► seasons, episodes, the state of each
-//!   GET  /series/{id}/episode/{eid}      one row of a season, which a grabbed row asks for again
+//!   GET  /series/{id}/grabbed?queue=&history=   the page's poller: the grabbed rows that changed
 //!   POST /series/library                 Series::set_library
 //!   POST /series/add/{tvmaze}            Series::add ──► /series/{id}
 //!   POST /series/{id}/remove | search | monitor | unmonitor
@@ -21,7 +21,7 @@
 pub mod model;
 pub mod view;
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
 use axum::body::Body;
@@ -29,12 +29,13 @@ use axum::http::{HeaderValue, Response, StatusCode};
 
 use super::notice::{Kind, with_notice};
 use super::{Chrome, Visit};
-use crate::domain::{AddHow, EpisodeId, SeriesId, SeriesTarget};
+use crate::domain::{AddHow, EpisodeId, NzoId, SeriesId, SeriesTarget};
 use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
 use crate::series::{SeriesError, TvmazeError};
-use model::{Hit, Line, Show, count_text};
+use crate::store::EpisodeGrab;
+use model::{Hit, Line, Listed, Show, count_text};
 
 /// A page or a fragment of the section, by its path below `/series/`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -45,8 +46,15 @@ pub enum Place {
     Add,
     /// `/series/{id}`.
     Show(SeriesId),
-    /// `/series/{id}/episode/{eid}`: a row of a season, not a page.
-    Episode(SeriesId, EpisodeId),
+    /// `/series/{id}/grabbed`: what the poller of a show's page asks, not a page.
+    Grabbed(SeriesId),
+}
+
+impl Place {
+    /// Whether it is a page a visitor can be sent to, and not a piece of one.
+    pub fn is_page(self) -> bool {
+        matches!(self, Self::List | Self::Add | Self::Show(_))
+    }
 }
 
 /// What `rest`, the path below `/series/`, is.
@@ -55,7 +63,7 @@ pub fn place(rest: &str) -> Option<Place> {
     match parts.as_slice() {
         ["add"] => Some(Place::Add),
         [id] => show_id(id).map(Place::Show),
-        [id, "episode", episode] => Some(Place::Episode(show_id(id)?, episode_id(episode)?)),
+        [id, "grabbed"] => show_id(id).map(Place::Grabbed),
         _ => None,
     }
 }
@@ -289,26 +297,119 @@ pub async fn show_page(visit: &Visit, chrome: &Chrome, id: SeriesId) -> Option<R
     }
 }
 
-/// A row of a season, as a grabbed row asks for it again. A row that is gone, because the show
-/// or the episode is, is answered with nothing, which takes it away and ends the asking.
-pub async fn episode_row(visit: &Visit, show: SeriesId, id: EpisodeId) -> Response<Body> {
+/// The most rows one ask of a poller names that are read: a page names its grabbed rows, and an
+/// address is no longer than a request line may be.
+const POLLED_ROWS: usize = 2_000;
+
+/// What the poller of a show's page asks: the rows it shows as grabbed, by where their jobs are
+/// listed. While each is grabbed still, by a job listed where it was, the answer is 204 and
+/// nothing changes. Once one is not, the answer sends the rows that changed, those that are
+/// gone, their seasons' headings, the show's facts and the poller, out of band. The read is of
+/// the rows named, and the whole show is read only once something changed.
+pub async fn grabbed(visit: &Visit, show: SeriesId) -> Response<Body> {
+    let named: Vec<(EpisodeId, Listed)> = [Listed::Queue, Listed::History]
+        .into_iter()
+        .flat_map(|listed| {
+            visit
+                .params
+                .list(listed.key())
+                .filter_map(episode_id)
+                .map(move |id| (id, listed))
+        })
+        .take(POLLED_ROWS)
+        .collect();
+    if named.is_empty() {
+        return reply::empty(StatusCode::NO_CONTENT);
+    }
+    let changed = match changed(visit, show, &named).await {
+        Ok(changed) => changed,
+        Err(error) => return read_failed(&error),
+    };
+    if changed.is_empty() {
+        return reply::empty(StatusCode::NO_CONTENT);
+    }
     let found = match load(visit, show).await {
         Ok(found) => found,
         Err(error) => return read_failed(&error),
     };
-    let row = found
-        .as_ref()
-        .and_then(|show| Some((show, show.episode(id)?)));
-    match row {
-        Some((show, (season, episode))) => fragment(&view::EpisodeFragment {
-            base: &visit.base,
-            show,
-            season,
-            episode,
-        }),
-        None if visit.htmx => reply::html(StatusCode::OK, String::new()),
-        None => reply::message(StatusCode::NOT_FOUND, SeriesError::NotFound.to_string()),
+    let base = visit.base.as_str();
+    let Some(show) = found else {
+        return fragment(&view::GrabbedAnswer {
+            base,
+            show: None,
+            rows: Vec::new(),
+            gone: Vec::new(),
+            heads: Vec::new(),
+        });
+    };
+    let mut rows = Vec::new();
+    let mut gone = Vec::new();
+    let mut heads: Vec<&model::Season> = Vec::new();
+    for id in changed {
+        match show.episode(id) {
+            Some((season, episode)) => {
+                rows.push(episode);
+                if !heads.iter().any(|head| head.number == season.number) {
+                    heads.push(season);
+                }
+            }
+            None => gone.push(id),
+        }
     }
+    fragment(&view::GrabbedAnswer {
+        base,
+        show: Some(&show),
+        rows,
+        gone,
+        heads,
+    })
+}
+
+/// Of the rows a poller `named`, the ones that are no longer grabbed by a job listed where the
+/// page said, in the order named.
+async fn changed(
+    visit: &Visit,
+    show: SeriesId,
+    named: &[(EpisodeId, Listed)],
+) -> Result<Vec<EpisodeId>, SeriesError> {
+    let store = visit.app.store();
+    let now: HashMap<EpisodeId, EpisodeGrab> = store
+        .series_episode_grabs(show, named.iter().map(|(id, _)| *id).collect())
+        .await?
+        .into_iter()
+        .map(|grab| (grab.id, grab))
+        .collect();
+    let mut places: HashMap<NzoId, Listed> = HashMap::new();
+    let mut changed = Vec::new();
+    for &(id, was) in named {
+        let still = match now.get(&id) {
+            Some(EpisodeGrab {
+                has_file: false,
+                live: Some(job),
+                ..
+            }) => {
+                let listed = match places.get(job) {
+                    Some(listed) => *listed,
+                    None => {
+                        let in_history = store.job(job).await?.is_some_and(|row| row.in_history());
+                        let listed = if in_history {
+                            Listed::History
+                        } else {
+                            Listed::Queue
+                        };
+                        places.insert(job.clone(), listed);
+                        listed
+                    }
+                };
+                listed == was
+            }
+            _ => false,
+        };
+        if !still {
+            changed.push(id);
+        }
+    }
+    Ok(changed)
 }
 
 fn fragment(template: &impl askama::Template) -> Response<Body> {
@@ -475,10 +576,7 @@ mod tests {
     fn a_path_below_series_is_a_page_or_a_row_and_nothing_else() {
         assert_eq!(place("add"), Some(Place::Add));
         assert_eq!(place("7"), Some(Place::Show(SeriesId::new(7))));
-        assert_eq!(
-            place("7/episode/12"),
-            Some(Place::Episode(SeriesId::new(7), EpisodeId::new(12)))
-        );
+        assert_eq!(place("7/grabbed"), Some(Place::Grabbed(SeriesId::new(7))));
         for rest in [
             "",
             "0",
@@ -493,7 +591,10 @@ mod tests {
             "7/episode/",
             "7/episode/0",
             "7/episode/x",
+            "7/episode/12",
             "7/episodes/1",
+            "0/grabbed",
+            "7/grabbed/1",
             "7/season/1",
             "7/episode/1/search",
             "99999999999999999999",
