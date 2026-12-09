@@ -122,24 +122,29 @@ When the native loop works, a follow-up plan can add a thin `/api/v3` map over t
 
 ## Reuse map
 
+From a pass over the current tree:
+
 | Need | Existing surface |
 | --- | --- |
-| TV search | `Indexers` aggregate `tvsearch` ([`indexers/aggregate/find.rs`](../../crates/fusenet-server/src/indexers/aggregate/find.rs)), UI form already reads `SxxExx` ([`http/ui/search/form.rs`](../../crates/fusenet-server/src/http/ui/search/form.rs)) |
-| Grab → job | `Indexers::take` ([`indexers/grab.rs`](../../crates/fusenet-server/src/indexers/grab.rs)) into the add path |
+| TV search | Aggregate `Indexers::search` ([`indexers/aggregate/find.rs`](../../crates/fusenet-server/src/indexers/aggregate/find.rs)); Newznab `Request` / `Function::TvSearch` and `Ids` (tvdb, tmdb, …) in [`fusenet-newznab`](../../crates/fusenet-newznab/src/request.rs); UI form already lifts `SxxExx` ([`http/ui/search/form.rs`](../../crates/fusenet-server/src/http/ui/search/form.rs)) |
+| Grab → job | [`release.rs`](../../crates/fusenet-server/src/release.rs) `Grab` / `grab` / `grab_first` → `Indexers::take` ([`indexers/grab.rs`](../../crates/fusenet-server/src/indexers/grab.rs)) → add path; extend `GrabOrigin` in [`domain/job.rs`](../../crates/fusenet-server/src/domain/job.rs) with a media origin |
 | Download | Engine + dispatcher unchanged |
-| Finished folder today | Category `dir` under complete; history `storage` |
-| Nav shell | [`http/ui/chrome.rs`](../../crates/fusenet-server/src/http/ui/chrome.rs) `Nav` enum; extend with Series / Calendar / Wanted |
-| Store migrations | [`store/migrate.rs`](../../crates/fusenet-server/src/store/migrate.rs) next file `011_*.sql` |
-| Outbound HTTP | `Outbound` + purpose (Apps already use `Purpose::App`) |
+| Finished folder today | `job` row with `phase = finished` ([`store/history.rs`](../../crates/fusenet-server/src/store/history.rs)); `storage` is `output_dir/folder` from category `dir` under `complete_dir` ([`add/choice.rs`](../../crates/fusenet-server/src/add/choice.rs)). External Sonarr still imports that path until MM7 takes TV imports in-process |
+| Nav shell | [`http/ui/chrome.rs`](../../crates/fusenet-server/src/http/ui/chrome.rs) `Nav`; [`pages.rs`](../../crates/fusenet-server/src/http/ui/pages.rs) `Page` / `of`; templates extend `app.html`. New sentences go in `ui_prose.txt` |
+| Store | Migrations through `010_*.sql` (version 10). Next is `011_*.sql` plus `store/media*.rs` on the writer. Do not edit a shipped migration. `release` stays a search cache, not the library |
+| Config | New keys need `Raw*` + `deny_unknown_fields` in [`fusenet-config`](../../crates/fusenet-config/src/raw.rs); edits through `ConfigWriter` then `Live::apply`. Root folders follow the Categories form pattern |
+| Outbound HTTP | `Outbound` + purpose (Apps use `Purpose::App`) |
 | Fake indexer | `fusenet-testserver` Newznab server for live journeys |
 | Proof harness | `.claude/skills/verify` + new feature docs under `features/` |
+
+`series_key` ([`domain/dupes.rs`](../../crates/fusenet-server/src/domain/dupes.rs)) stays for SABnzbd `duplicate_key` only. Media matching uses TMDB episode ids and MM3 scoring. `no_series_dupes` stays unset (`0` in the SABnzbd config table) unless a later PR defines series-dupe policy against the library.
 
 ## PR checklist
 
 ### MM0. Design record
 
 - [ ] Depends on: operator go on this plan
-- [ ] Files: `docs/media/build.md` (this file), pointer from `docs/web-server/build.md` and `AGENTS.md` docs map, short note in `crates/fusenet-server/README.md`
+- [ ] Files: `docs/media/build.md` (this file), pointer from `docs/web-server/plan.md` and `AGENTS.md` docs map, short note in `crates/fusenet-server/README.md`
 - [ ] Change: the product decision and PR graph are in-tree; web-server non-goal row for "RSS / sorting live only in *arr" gains a pointer that TV monitoring moves here
 - [ ] Result: a reader of either plan sees one story
 - [ ] Verification
@@ -258,6 +263,7 @@ When the native loop works, a follow-up plan can add a thin `/api/v3` map over t
 - Anime absolute numbering (second slice)
 - Importing an existing Sonarr Postgres library (possible later via `fusenet import`)
 - Notifications, profiles beyond quality, delay profiles
+- Auto-retry of the next-best release after a failed grab (named as deferred in the web-server plan); MM9 grabs once per wanted item while a `MediaGrab` is in flight, and leaves multi-release retry for a later PR
 
 ## Perf summary
 
