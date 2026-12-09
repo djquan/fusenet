@@ -11,6 +11,7 @@ This plan is built on branch `series-watch` and lands on `main` through one pull
 - [The loop](#the-loop)
 - [Data model](#data-model)
 - [Crates and modules](#crates-and-modules)
+- [The service](#the-service)
 - [Parsing a release title](#parsing-a-release-title)
 - [Choosing a release](#choosing-a-release)
 - [The watcher](#the-watcher)
@@ -72,11 +73,11 @@ flowchart LR
 
 ## Data model
 
-Migration `011_series.sql` adds four tables.
+Migration `011_series.sql` adds six tables. The statements below are abridged: the file has the `CHECK`s, the keys and every index.
 
 ```sql
 CREATE TABLE series (
-  id          INTEGER PRIMARY KEY,
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,  -- never reused: a link to a removed show finds nothing
   tvmaze      INTEGER NOT NULL UNIQUE,
   tvdb        INTEGER,
   imdb        TEXT,
@@ -85,14 +86,15 @@ CREATE TABLE series (
   status      TEXT NOT NULL,            -- TVmaze: Running, Ended, To Be Determined, In Development
   network     TEXT,
   folder      TEXT NOT NULL,            -- "Show (Year)", made safe once at add, never renamed
-  resolution  TEXT NOT NULL,            -- any, 480p, 720p, 1080p, 2160p
+  resolution  TEXT NOT NULL,            -- any, 480p, 576p, 720p, 1080p, 2160p, unknown
   monitored   INTEGER NOT NULL,         -- new episodes are monitored when this is 1
   added       INTEGER NOT NULL,
   refreshed   INTEGER                   -- last good TVmaze read
 );
+-- UNIQUE INDEX series_folder (folder COLLATE NOCASE): two shows never share a folder
 
 CREATE TABLE episode (
-  id          INTEGER PRIMARY KEY,
+  id          INTEGER PRIMARY KEY AUTOINCREMENT,
   series      INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
   tvmaze      INTEGER NOT NULL UNIQUE,
   season      INTEGER NOT NULL,
@@ -130,7 +132,20 @@ CREATE TABLE series_block (
   blocked     INTEGER NOT NULL,
   PRIMARY KEY (series, title)
 );
+
+CREATE TABLE series_search (            -- a durable queue of searches
+  id          INTEGER PRIMARY KEY,
+  series      INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+  season      INTEGER,                  -- NULL and episode NULL: the whole show
+  episode     INTEGER REFERENCES episode(id) ON DELETE CASCADE,
+  asked       INTEGER NOT NULL,
+  CHECK (episode IS NULL OR season IS NULL)
+);
+-- UNIQUE INDEX series_search_once (series, COALESCE(season, -1), COALESCE(episode, -1)):
+-- a search that is asked again while it waits is one row
 ```
+
+A search is a row until the watcher has run it: the watcher reads the queue (`queued_series_searches`) and takes a row out (`finish_series_search`) after the search ran, so a search that was running when the process stopped runs again. A block of a release's title and the searches for the episodes it left without a file are written in the same commit as the settling of its grab (`settle_series_grab`), so a step that runs again after a crash finds nothing to settle.
 
 An episode's state is a function of the row, its live grab and the time:
 
@@ -144,6 +159,8 @@ pub enum EpisodeState {
 }
 ```
 
+The first of these that holds decides it: a file (`Have`), then a live grab (`Grabbed`, even before the air time), then no air date or one after now (`Unaired`), then not monitored (`Unmonitored`), else `Wanted`. `domain::episode_state` is that one function.
+
 A grab is live while `settled` is NULL. The watcher settles it when the job row reaches history.
 
 ## Crates and modules
@@ -153,11 +170,30 @@ A grab is live while `settled` is NULL. The watcher settles it when the job row 
 | `crates/fusenet-tv` (new, no IO) | `release::parse`, `title::key`, `tvmaze::{read_search, read_show}`, `choose::choose`, `AirDate`, `Quality` |
 | `crates/fusenet-testserver/src/tvmaze.rs` | A fake TVmaze: a real HTTP server with shows and episodes set by the test, a request log, and 429 and 500 faults |
 | `crates/fusenet-config` | `[series]`: `library`, `category`, `rss_every`, `metadata_url` |
-| `crates/fusenet-server/src/store/series.rs` | The tables above, their reads and writes |
-| `crates/fusenet-server/src/series/` | `tvmaze.rs` (the client through `Outbound`), `add.rs` (add, refresh), `watch.rs` (the task), `hunt.rs` (search and RSS into `choose` and `release::grab`), `import.rs` |
+| `crates/fusenet-server/src/store/series.rs` | The tables above, their reads and writes: `series.rs` (a show and its episodes), `series/refresh.rs` (bringing the episodes in step with TVmaze), `series/grabs.rs` (grabs, blocks, the queue of searches) |
+| `crates/fusenet-server/src/domain/series.rs` | `SeriesId`, `EpisodeId`, `SearchId`, `Monitor`, `AddHow`, `SeriesTarget` and `episode_state` |
+| `crates/fusenet-server/src/series/` | `mod.rs` (`Series`, the service), `tvmaze.rs` (the client through `Outbound`), `add.rs` (lookup, add, refresh), `model.rs` (what the pages and the watcher read), `error.rs`; then `watch.rs` (the task), `hunt.rs` (search and RSS into `choose` and `release::grab`) and `import.rs` |
 | `crates/fusenet-server/src/http/ui/series/` | The Series pages |
 
 `fusenet-tv` depends on `serde`, `serde_json` and `thiserror`, all in the workspace already. No new crate from crates.io is needed.
+
+## The service
+
+`series::Series` is what the pages and the watcher are built on. It is built with the store, the live settings, the config writer and an `indexers::Clock`, held by `AppState` (`app.series()`), and it reads TVmaze through `Outbound` with `Purpose::Metadata`: a public host unless `metadata_url` is not the default, redirects followed, answers capped at 8 MiB. Every call returns `SeriesError`.
+
+| Call | Does |
+| --- | --- |
+| `lookup(q)` | A TVmaze search: `Vec<ShowHit>`, best first. A blank search asks nothing |
+| `add(tvmaze, AddHow { resolution, monitor })` | Refused with `NoLibrary` before TVmaze is asked, and with `Already(id)` for a watched show. Reads the show with its episodes, makes the `[series] category` if the file lacks it, stores the show (`All`: every episode monitored and a search of the whole show queued, the watcher woken; `Future`: the episodes with no date or after now; `None`: none). The folder is `Title (Year)` through `folder_name` |
+| `refresh(id)`, `refresh_due(now)` | Reads the show again. A new episode takes the show's monitor flag, a changed title or date is taken, an episode TVmaze dropped is deleted unless it has a file. `refresh_due` reads the shows not read for 12 hours, at most 10 a call, and leaves a show whose read failed alone for 15 minutes |
+| `remove(id)` | Deletes the rows of the show; the files stay |
+| `set_monitored(target, on)` | A show, a season or an episode. Searches for nothing |
+| `ask_search(target)` | A row of the queue of searches, and a notification on `wake()` |
+| `set_library(path)` | Probes the folder as a category's is probed, then writes `[series] library` |
+| `list()`, `detail(id)` | What the Series pages read: a count line for each show, and a show with its seasons and the state of each episode |
+| `hunt(id)`, `wants(id)`, `choose_show(id)` | What the watcher reads of a show: the episodes it wants and the facts of each season, the show as `choose` reads it, the row of each episode by season and number, and the blocked titles |
+
+A target is `SeriesTarget::{Show(SeriesId), Season(SeriesId, u16), Episode(EpisodeId)}`. What the watcher writes it writes through the store: `record_series_grab`, `settle_series_grab` (the files of a finished job, or a block that queues the searches again), `block_series_title`, `queued_series_searches` and `finish_series_search`.
 
 ## Parsing a release title
 
