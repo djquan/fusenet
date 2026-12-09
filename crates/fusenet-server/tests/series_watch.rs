@@ -7,7 +7,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use crate::series_kit::{DAY, OFFICE, office};
-use crate::series_watch_kit::{Spec, World, pack, release};
+use crate::series_watch_kit::{SearchRow, Spec, World, pack, release};
 
 use fusenet_server::domain::{EpisodeState, Monitor, SeriesTarget};
 use fusenet_testserver::{ErrorReply, FakeShow, IndexerFaults};
@@ -762,5 +762,76 @@ async fn a_release_that_cannot_be_had_is_left_out_and_the_next_best_is_grabbed_i
     assert!(
         w.blocks(id).is_empty(),
         "a release that could not be had is not blocked: the indexer may have it again"
+    );
+}
+
+#[tokio::test]
+async fn a_search_that_ran_keeps_what_it_grabbed_and_why_it_grabbed_nothing_for_a_week() {
+    let mut w = World::start(spec()).await;
+    w.tvmaze.set_shows(vec![two_seasons(w.now())]);
+    w.indexer.set_releases(vec![
+        release(E1, Some(TVDB), 1, 1, w.nzb(0)),
+        release(E2, Some(TVDB), 1, 2, w.nzb(1)),
+    ]);
+    let id = w.add_all(OFFICE).await;
+    let started = w.now();
+    w.step().await;
+
+    let mut titles = w.live_titles().await;
+    titles.sort();
+    assert_eq!(titles, [E1, E2]);
+    assert_eq!(w.queued().await, 0, "nothing waits");
+    assert_eq!(
+        w.searches(id),
+        [
+            SearchRow::done("show", started, 0, Some("by season")),
+            SearchRow::done("season 1", started, 2, None),
+            SearchRow::done("season 2", started, 0, Some("nothing found")),
+        ],
+        "each search that ran is kept with what it came to"
+    );
+
+    let e1 = w.episode(id, 1, 1).await.id;
+    let asked = SearchRow::done(
+        &format!("episode {}", e1.get()),
+        started + 60,
+        0,
+        Some("nothing wanted"),
+    );
+    w.app
+        .series()
+        .ask_search(SeriesTarget::Episode(id, e1))
+        .await
+        .unwrap();
+    w.advance(60);
+    w.step().await;
+    assert_eq!(
+        w.searches(id).last(),
+        Some(&asked),
+        "the episode has its grab, so the search wants nothing"
+    );
+
+    // A week and a second on, the search that finishes next takes the week's results with it.
+    w.advance(7 * DAY + 1);
+    w.app
+        .series()
+        .ask_search(SeriesTarget::Episode(id, e1))
+        .await
+        .unwrap();
+    w.step().await;
+    let kept = w.searches(id);
+    assert!(
+        kept.iter()
+            .all(|row| row.finished.is_some_and(|at| at > started + 60)),
+        "{kept:?}"
+    );
+    assert!(
+        kept.contains(&SearchRow::done(
+            &asked.scope,
+            w.now(),
+            0,
+            Some("nothing wanted")
+        )),
+        "{kept:?}"
     );
 }

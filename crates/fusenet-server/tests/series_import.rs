@@ -101,6 +101,10 @@ async fn imported_one(beside: bool) {
     );
     let settled = w.grab(&grab.nzo_id).await;
     assert!(settled.settled.is_some());
+    assert_eq!(
+        w.grab_end(&grab.nzo_id),
+        (Some("imported".to_owned()), 0, None)
+    );
     assert!(w.live_grabs().await.is_empty());
     assert!(
         !folder.exists(),
@@ -249,6 +253,11 @@ async fn a_failed_job_blocks_its_release_and_the_next_search_grabs_another() {
     );
     assert!(w.grab(&first.nzo_id).await.settled.is_some());
     assert_eq!(
+        w.grab_end(&first.nzo_id).0.as_deref(),
+        Some(blocks[0].1.as_str()),
+        "the grab ended as its release was blocked"
+    );
+    assert_eq!(
         w.live_titles().await,
         [next],
         "the search that the failure queued found the release that is left"
@@ -338,6 +347,7 @@ async fn a_job_the_user_deleted_blocks_its_release_and_wants_its_episode_again()
 
     assert_eq!(w.blocks(id), [(best.to_owned(), "removed".to_owned())]);
     assert!(w.grab(&first.nzo_id).await.settled.is_some());
+    assert_eq!(w.grab_end(&first.nzo_id).0.as_deref(), Some("removed"));
     assert_eq!(w.live_titles().await, [next]);
     assert!(w.library_files().is_empty(), "nothing was imported");
 }
@@ -495,6 +505,10 @@ async fn a_job_with_no_video_blocks_its_release_and_the_episode_is_wanted_again(
         [(E1.to_owned(), "no video for S01E01".to_owned())]
     );
     assert!(w.grab(&grab.nzo_id).await.settled.is_some());
+    assert_eq!(
+        w.grab_end(&grab.nzo_id).0.as_deref(),
+        Some("no video for S01E01")
+    );
     assert_eq!(w.state(id, 1, 1).await, EpisodeState::Wanted);
     assert!(w.library_files().is_empty());
     assert!(
