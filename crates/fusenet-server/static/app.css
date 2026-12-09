@@ -3769,8 +3769,6 @@ a.state:hover {
 .state-note {
   color: var(--ink-soft);
   font-size: 0.8125rem;
-  overflow-wrap: anywhere;
-  white-space: normal;
 }
 
 .state-note::before {
@@ -3896,6 +3894,23 @@ a.state-note:hover {
 
   .episodes .state-note::before {
     content: none;
+  }
+
+  .state-note {
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  /* An episode across shows: its show and code, its title, its air date, then its state with
+     its Search at the right. */
+  .across > tbody > tr > .col-aired {
+    flex: 1 1 100%;
+  }
+
+  .across > tbody > tr > .col-state {
+    flex: 1 1 0;
+    min-width: 0;
+    white-space: normal;
   }
 
   .series-table .btn,
