@@ -3267,6 +3267,13 @@ async fn the_library_is_set_a_show_is_added_and_its_episodes_are_listed_and_foll
     );
     assert_eq!(
         browser
+            .eval("document.querySelector('#show-facts div:nth-last-child(2) dd').textContent")
+            .await,
+        "2/2",
+        "the show's count follows its episode"
+    );
+    assert_eq!(
+        browser
             .eval("document.getElementById('monitor-show').getAttribute('aria-pressed')")
             .await,
         "true"

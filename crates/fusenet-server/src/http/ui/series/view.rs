@@ -76,20 +76,22 @@ pub struct ShowFragment<'a> {
     pub show: &'a Show,
 }
 
-/// A season, as the answer to its own Monitored button.
+/// A season, with the show's facts out of band: the answer to its own Monitored button.
 #[derive(Template)]
 #[template(path = "series_season_fragment.html")]
 pub struct SeasonFragment<'a> {
     pub base: &'a str,
+    pub show: &'a Show,
     pub season: &'a Season,
 }
 
-/// An episode's row, with its season's heading out of band: the answer to its own Monitored
-/// button and to the poll of a grabbed row.
+/// An episode's row, with its season's heading and the show's facts out of band: the answer to
+/// its own Monitored button and to the poll of a grabbed row.
 #[derive(Template)]
 #[template(path = "series_episode_fragment.html")]
 pub struct EpisodeFragment<'a> {
     pub base: &'a str,
+    pub show: &'a Show,
     pub season: &'a Season,
     pub episode: &'a Episode,
 }

@@ -292,17 +292,22 @@ pub async fn show_page(visit: &Visit, chrome: &Chrome, id: SeriesId) -> Option<R
 /// A row of a season, as a grabbed row asks for it again. A row that is gone, because the show
 /// or the episode is, is answered with nothing, which takes it away and ends the asking.
 pub async fn episode_row(visit: &Visit, show: SeriesId, id: EpisodeId) -> Response<Body> {
-    match load(visit, show).await {
-        Ok(found) => match found.as_ref().and_then(|show| show.episode(id)) {
-            Some((season, episode)) => fragment(&view::EpisodeFragment {
-                base: &visit.base,
-                season,
-                episode,
-            }),
-            None if visit.htmx => reply::html(StatusCode::OK, String::new()),
-            None => reply::message(StatusCode::NOT_FOUND, SeriesError::NotFound.to_string()),
-        },
-        Err(error) => read_failed(&error),
+    let found = match load(visit, show).await {
+        Ok(found) => found,
+        Err(error) => return read_failed(&error),
+    };
+    let row = found
+        .as_ref()
+        .and_then(|show| Some((show, show.episode(id)?)));
+    match row {
+        Some((show, (season, episode))) => fragment(&view::EpisodeFragment {
+            base: &visit.base,
+            show,
+            season,
+            episode,
+        }),
+        None if visit.htmx => reply::html(StatusCode::OK, String::new()),
+        None => reply::message(StatusCode::NOT_FOUND, SeriesError::NotFound.to_string()),
     }
 }
 
@@ -443,12 +448,17 @@ async fn monitor(visit: &Visit, target: SeriesTarget, on: bool) -> Response<Body
     match target {
         SeriesTarget::Show(_) => fragment(&view::ShowFragment { base, show: &show }),
         SeriesTarget::Season(_, number) => match show.season(number) {
-            Some(season) => fragment(&view::SeasonFragment { base, season }),
+            Some(season) => fragment(&view::SeasonFragment {
+                base,
+                show: &show,
+                season,
+            }),
             None => refused(&SeriesError::NotFound),
         },
         SeriesTarget::Episode(_, id) => match show.episode(id) {
             Some((season, episode)) => fragment(&view::EpisodeFragment {
                 base,
+                show: &show,
                 season,
                 episode,
             }),
