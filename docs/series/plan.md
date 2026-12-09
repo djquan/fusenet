@@ -302,14 +302,14 @@ No mocks. Every test that needs TVmaze starts the fake from `fusenet-testserver`
 
 ## Milestones
 
-| # | Unit | Ends when |
-| --- | --- | --- |
-| S1 | `fusenet-tv`: parse, key, TVmaze reader, choose, fuzz targets | Its tests and `cargo +nightly fuzz build` pass |
-| S2 | Fake TVmaze in `fusenet-testserver`; `[series]` in `fusenet-config` | Their tests pass |
-| S3 | Store migration and `store/series.rs`; TVmaze client; add and refresh | Server tests add and refresh a show against the fake |
-| S4 | The watcher: search, feed, grab, settle, import, block | Server tests run the whole loop against the fakes (built) |
-| S5 | The Series pages | CLI UI tests and the browser test pass, no fixed sentence added |
-| S6 | verify journey, READMEs, `AGENTS.md` layout row | `scripts/ci-local/run.sh` and the journey pass |
+| # | Unit | Ends when | Built |
+| --- | --- | --- | --- |
+| S1 | `fusenet-tv`: parse, key, TVmaze reader, choose, fuzz targets | Its tests and `cargo +nightly fuzz build` pass | `506be8a0` |
+| S2 | Fake TVmaze in `fusenet-testserver`; `[series]` in `fusenet-config` | Their tests pass | `721a62b3` |
+| S3 | Store migration and `store/series.rs`; TVmaze client; add and refresh | Server tests add and refresh a show against the fake | `d45f579a` |
+| S4 | The watcher: search, feed, grab, settle, import, block | Server tests run the whole loop against the fakes | `1fa6e381` |
+| S5 | The Series pages | CLI UI tests and the browser test pass, no fixed sentence added | `e4dfc2d9` |
+| S6 | verify journey, READMEs, `AGENTS.md` layout row | `scripts/ci-local/run.sh` and the journey pass | the merge of `series-s6-journey`; `series.sh` and `serve-tvmaze` |
 
 ## Later
 
@@ -318,3 +318,5 @@ No mocks. Every test that needs TVmaze starts the fake from `fusenet-testserver`
 - A Sonarr `/api/v3` subset so Overseerr and Jellyseerr can add shows.
 - Importing a library that is already on disk.
 - Alternate titles from TVmaze's `akas` for matching.
+- A show with no TheTVDB id is searched by its TVmaze id, so only on indexers whose caps list `tvmazeid`; an indexer that takes neither is read through the feed only, so an episode of such a show waits for its release to be among an indexer's newest.
+- A job's end is read by the watcher's step, which runs every minute, so an episode reaches the library up to a minute after its job completes. A hook that wakes the watcher when a job finishes would end the wait.

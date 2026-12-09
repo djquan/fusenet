@@ -28,5 +28,9 @@ tokio = { workspace = true, features = ["rt-multi-thread"] }
 name = "serve-indexer"
 test = true
 
+[[example]]
+name = "serve-tvmaze"
+test = true
+
 [lints]
 workspace = true

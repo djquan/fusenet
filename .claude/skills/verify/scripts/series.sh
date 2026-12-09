@@ -1,0 +1,155 @@
+#!/usr/bin/env bash
+# Journey: a watched series, the whole loop, on the real binary (feature: series). A person signs in,
+# sets the library folder, searches TVmaze for the show and adds it with every episode monitored. The
+# watcher searches the indexer for the episode that has aired, grabs its release, the engine downloads
+# the post from the news server, and the watcher files the video in
+#   <library>/Show (2013)/Season 01/Show (2013) - S01E01 - Episode 1 [1080p WEB-DL].mkv
+# byte for byte as it was posted, and the show page says Have. The episode that has not aired is never
+# asked for and never downloaded, though the indexer lists a release for it. Removing the show keeps the
+# file. Needs:
+#   PAYLOAD="Show.S01E01.1080p.WEB.h264-FUSE.mkv:300000" scripts/launch.sh --serve --serve-news --serve-indexer --serve-tvmaze
+# Writes evidence/series-*/ in the run directory.
+#
+# usage: scripts/series.sh [run-dir]
+set -uo pipefail
+here=$(dirname "$0")
+. "$here/common.sh"
+use_run "${1:-}"
+begin series
+
+"$here/doctor.sh" "$RUN" > "$RUN/evidence/doctor-before-series.txt" 2>&1
+expect "doctor passes before driving" test $? -eq 0
+[ "${TVMAZE_PORT:-0}" != 0 ] && [ "${INDEXER_PORT:-0}" != 0 ] || { echo "launch with --serve --serve-news --serve-indexer --serve-tvmaze" >&2; exit 2; }
+
+d=$RUN/evidence/series
+mkdir -p "$d"
+config=$WEB_DIR/config.toml
+library=$RUN/library
+mkdir -p "$library"
+episode=$library/'Show (2013)'/'Season 01'/'Show (2013) - S01E01 - Episode 1 [1080p WEB-DL].mkv'
+posted=Show.S01E01.1080p.WEB.h264-FUSE.mkv
+
+password=journey-password-series
+printf '%s\n' "$password" | "$FUSENET" auth set-password --config "$config" > "$d/set-password.txt" 2>&1
+expect "auth set-password sets the password of the running server" grep -q 'running server reloaded' "$d/set-password.txt"
+session=$(curl -si -m 20 -H "Origin: $WEB_URL" --data-urlencode "password=$password" "$WEB_URL/login" |
+  sed -n 's/^set-cookie: *fusenet_session=\([0-9a-f]*\);.*/\1/Ip' | head -1)
+expect "a session signs in" test -n "$session"
+page() { curl -s -m 30 -b "fusenet_session=$session" "$WEB_URL$1"; }
+token() { page /series | sed -n 's/.*name="csrf" value="\([0-9a-f]*\)".*/\1/p' | head -1; }
+post() { # PATH field=value...: a form post of the browser's, with its token and origin; prints "status redirect"
+  local path=$1 args=() field
+  shift
+  for field in "$@"; do args+=(--data-urlencode "$field"); done
+  curl -s -m 60 -o /dev/null -w '%{http_code} %{redirect_url}' -b "fusenet_session=$session" -H "Origin: $WEB_URL" \
+    --data-urlencode "csrf=$(token)" "${args[@]}" "$WEB_URL$path"
+}
+status_of() { curl -s -m 30 -o /dev/null -w '%{http_code} %{redirect_url}' -b "fusenet_session=$session" "$WEB_URL$1"; }
+# episode_states HTML: one line for each episode of a show page, "<number> <state word>".
+episode_states() {
+  python3 -I -c 'import re, sys
+html = sys.stdin.read()
+for row in re.findall(r"<tr class=\"episode\".*?</tr>", html, re.S):
+    number = re.search(r"col-number[^>]*>(\d+)<", row).group(1)
+    word = re.search(r"class=\"state state--(\w+)\"", row).group(1)
+    print(number, word)'
+}
+
+# --- no library: a show cannot be added
+page /series > "$d/series-no-library.html"
+expect "the Series page has the form for the library and no count" \
+  sh -c "grep -q 'name=\"library\"' '$d/series-no-library.html' && ! grep -q 'data-f=\"total\"' '$d/series-no-library.html'"
+expect "the Add page sends a visitor to /series while there is no library" test "$(status_of /series/add)" = "303 $WEB_URL/series"
+
+# --- the library is a folder the UI sets and fusenet writes to config.toml
+expect "a library that is not an absolute path is refused with 422 and nothing is written" \
+  sh -c "[ \"\$(curl -s -m 30 -o /dev/null -w '%{http_code}' -b 'fusenet_session=$session' -H 'Origin: $WEB_URL' --data-urlencode 'csrf=$(token)' --data-urlencode 'library=relative/folder' '$WEB_URL/series/library')\" = 422 ] && ! grep -q '^library' '$config'"
+expect "the library form saves the folder and goes back to /series" test "$(post /series/library "library=$library")" = "303 $WEB_URL/series"
+expect "config.toml says it under [series], beside the metadata_url the launch wrote" \
+  sh -c "awk '/^\[/ { in_series = (\$0 == \"[series]\") } in_series' '$config' | grep -qxF 'library = \"$library\"' && grep -q '^metadata_url = \"$TVMAZE_URL\"' '$config'"
+page /series > "$d/series-empty.html"
+expect "the page counts 0 series and offers Add" \
+  sh -c "grep -q 'data-f=\"total\">0 series<' '$d/series-empty.html' && grep -q 'href=\"/series/add\"' '$d/series-empty.html'"
+
+# --- search TVmaze, then add
+page "/series/add?q=Show" > "$d/add-results.html"
+expect "the search lists the show, with its TVmaze id and year" \
+  sh -c "grep -q 'id=\"hit-1001\"' '$d/add-results.html' && grep -q 'col-year[^>]*>2013<' '$d/add-results.html'"
+expect "the show is added at 1080p with every episode monitored, and the page goes to it" \
+  test "$(post /series/add/1001 resolution=1080p monitor=all)" = "303 $WEB_URL/series/1"
+expect "its row is Show (2013), one season of two episodes, both monitored, no file" \
+  test "$(db "SELECT title, year, folder, tvdb, resolution, monitored, (SELECT COUNT(*) FROM episode WHERE series = 1), (SELECT SUM(monitored) FROM episode WHERE series = 1) FROM series")" = 'Show|2013|Show (2013)|81189|1080p|1|2|2'
+indexer_synced "$TVMAZE_URL" "$TVMAZE_REQUESTS"
+cp "$TVMAZE_REQUESTS" "$d/tvmaze-requests.txt"
+expect "TVmaze was asked for the search by the show's name, then for the show with its episodes" \
+  test "$(grep -vE '^/(fence-|search/shows\?q=show$)' "$d/tvmaze-requests.txt" | tr '\n' ' ')" = '/search/shows?q=Show /shows/1001?embed=episodes '
+expect "adding it again goes to the same show and changes nothing" \
+  test "$(post /series/add/1001 resolution=any monitor=none) $(db 'SELECT COUNT(*) FROM series') $(db 'SELECT resolution FROM series')" = "303 $WEB_URL/series/1 1 1080p"
+
+# --- the watcher searches, grabs, downloads and files the episode
+wait_until 180 test -f "$episode"
+expect "the episode's video is in the library at its fixed name" test -f "$episode"
+(cd "$library" && find . -type f | LC_ALL=C sort) > "$d/library-tree.txt"
+expect "it is byte for byte the file that was posted" cmp -s "$episode" "$RUN/payload/$posted"
+expect "and it is the only file in the library" test "$(cat "$d/library-tree.txt")" = "./Show (2013)/Season 01/Show (2013) - S01E01 - Episode 1 [1080p WEB-DL].mkv"
+{ cd "$library" && shasum -a 256 'Show (2013)/Season 01/Show (2013) - S01E01 - Episode 1 [1080p WEB-DL].mkv'; } > "$d/library-sha256.txt"
+expect "its hash is the one the server was given" test "$(cut -d' ' -f1 "$d/library-sha256.txt")" = "$(grep "  $posted\$" "$RUN/expected.sha256" | cut -d' ' -f1)"
+
+shows_have() { page /series/1 | grep -q 'state--have'; }
+wait_until 60 shows_have
+page /series/1 > "$d/show.html"
+episode_states < "$d/show.html" > "$d/show-states.txt"
+expect "the show page says Have for episode 1, with its quality, and Unaired for episode 2" \
+  sh -c "[ \"\$(cat '$d/show-states.txt')\" = \"\$(printf '1 have\n2 unaired')\" ] && grep -q 'state-quality\">1080p WEB-DL<' '$d/show.html'"
+page /series > "$d/series-list.html"
+expect "the list says 1 series, with 1 of 1 aired episodes had" \
+  sh -c "grep -q 'data-f=\"total\">1 series<' '$d/series-list.html' && grep -q 'col-count[^>]*>1/1<' '$d/series-list.html'"
+
+# --- what the grab was
+db "SELECT nzo_id FROM series_grab" > "$d/grab-jobs.txt"
+id=$(head -1 "$d/grab-jobs.txt")
+expect "one job was grabbed for the show" test "$(lines_of "$d/grab-jobs.txt")" = 1
+slot_of "$id" > "$d/slot.json"
+expect "it is in history as Completed, in the category series, named for the release" \
+  jq -e '.status == "Completed" and .category == "series" and .name == "Show.S01E01.1080p.WEB.h264-FUSE"' "$d/slot.json"
+expect "its row says it came from the indexer's release, through the series watcher" \
+  test "$(db "SELECT release_indexer, release_title, source, grab_origin, outcome FROM job WHERE nzo_id = '$id'")" = 'Fake|Show.S01E01.1080p.WEB.h264-FUSE|grab|series|completed'
+expect "the grab is settled, for episode 1 of the show, at 1080p WEB-DL" \
+  test "$(db "SELECT g.quality, g.settled IS NOT NULL, e.season, e.number FROM series_grab g JOIN series_grab_episode ge ON ge.nzo_id = g.nzo_id JOIN episode e ON e.id = ge.episode")" = '1080p WEB-DL|1|1|1'
+expect "the episode row holds the file under the library" \
+  test "$(db "SELECT file FROM episode WHERE number = 1")" = 'Show (2013)/Season 01/Show (2013) - S01E01 - Episode 1 [1080p WEB-DL].mkv'
+expect "the finished folder of the job is gone: the video moved out of it" \
+  sh -c "[ -z \"\$(find '$WEB_COMPLETE/series' -mindepth 1 2> /dev/null)\" ]"
+
+# --- the episode that has not aired is left alone, though the indexer lists a release for it
+expect "the indexer lists a release for episode 2" \
+  test "$(curl -s -m 10 "$INDEXER_URL/api?t=tvsearch&apikey=$INDEXER_KEY&tvdbid=81189&season=1&ep=2&o=json" | grep -c 'S01E02')" -ge 1
+# What the watcher asked: the requests of the indexer, less the fences and the search made just above.
+watcher_requests() { indexer_synced && grep -vE '^other |o=json' "$INDEXER_REQUESTS" > "$1"; }
+watcher_requests "$d/indexer-requests.txt"
+expect "the watcher searched the indexer for episode 1 of season 1 by its TheTVDB id, in the TV category" \
+  test "$(grep -c -E '^search tvsearch /api\?t=tvsearch&cat=5000&tvdbid=81189&season=1&ep=1&' "$d/indexer-requests.txt")" = 1
+expect "it asked for no other episode" \
+  test "$(grep '^search tvsearch' "$d/indexer-requests.txt" | grep -c -E '[?&]ep=([02-9]|1[0-9])(&|$)')" = 0
+expect "the only NZB it fetched is the release of episode 1, once" \
+  test "$(grep '^download ' "$d/indexer-requests.txt" | cut -d' ' -f2 | tr '\n' ' ')" = 'tvdb81189s1e1 '
+expect "Search on episode 2 is taken" test "$(post /series/1/episode/2/search | cut -d' ' -f1)" = 303
+searched_for_nothing() { [ "$(db 'SELECT COUNT(*) FROM series_search')" = 0 ]; }
+wait_until 120 searched_for_nothing
+expect "the watcher worked that search off" searched_for_nothing
+watcher_requests "$d/indexer-requests-after-search.txt"
+expect "and it asked the indexer for nothing and fetched no NZB: the episode has not aired" \
+  cmp -s "$d/indexer-requests.txt" "$d/indexer-requests-after-search.txt"
+expect "no other job was ever made, and the queue holds none" \
+  test "$(db 'SELECT COUNT(*) FROM job') $(sab mode=queue | jq '.queue.slots | length')" = '1 0'
+
+# --- removing the show keeps its files
+expect "Remove stops watching the show and goes to /series" test "$(post /series/1/remove)" = "303 $WEB_URL/series"
+expect "no show, episode or grab row is left" \
+  test "$(db 'SELECT (SELECT COUNT(*) FROM series), (SELECT COUNT(*) FROM episode), (SELECT COUNT(*) FROM series_grab)')" = '0|0|0'
+expect "the file is still in the library, as it was" cmp -s "$episode" "$RUN/payload/$posted"
+expect "the show's page is gone: 404" test "$(curl -s -m 30 -o /dev/null -w '%{http_code}' -b "fusenet_session=$session" "$WEB_URL/series/1")" = 404
+
+expect "no indexer key is in a log, an output or a database page of the server" \
+  sh -c "! grep -rqF '$INDEXER_KEY' '$WEB_DIR/fusenet.db'* '$WEB_DIR/logs' '$RUN/web.out' '$RUN/web.err'"
+finish
