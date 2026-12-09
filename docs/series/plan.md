@@ -1,0 +1,285 @@
+# Watched series: build plan
+
+`fusenet serve` watches TV series the way Sonarr does. A user adds a show, fusenet learns its episodes from TVmaze, finds each aired episode it wants on the indexers, downloads it, and files the video in a library folder. Sonarr needs a downloader and an indexer manager beside it. fusenet already is both, so a watched series needs no download client, no category handoff and no import from another program's folder.
+
+This plan is built on branch `series-watch` and lands on `main` through one pull request.
+
+## Contents
+
+- [Goals and non-goals](#goals-and-non-goals)
+- [Decisions](#decisions)
+- [The loop](#the-loop)
+- [Data model](#data-model)
+- [Crates and modules](#crates-and-modules)
+- [Parsing a release title](#parsing-a-release-title)
+- [Choosing a release](#choosing-a-release)
+- [The watcher](#the-watcher)
+- [Import](#import)
+- [Config](#config)
+- [UI](#ui)
+- [Testing](#testing)
+- [Milestones](#milestones)
+- [Later](#later)
+
+## Goals and non-goals
+
+### Goals
+
+- Add a show by searching TVmaze. Choose to want every episode, only future episodes, or none.
+- Keep each show's episode list current: new episodes, changed titles and air dates.
+- Find every wanted, aired episode: by a search when the show is added or a button is pressed, and by reading each indexer's newest TV releases every 15 minutes.
+- Grab the best release for the show's resolution, and never grab a release that failed before.
+- When the job completes, move each episode's video into `<library>/<Show (Year)>/Season NN/` under a fixed name. When the job fails, block that release and look again.
+- Show the shows, their seasons and episodes, and each episode's state on a Series page.
+
+### Non-goals for this branch
+
+- Upgrades. Once an episode has a file, fusenet does not look for a better one.
+- Anime absolute numbering and daily shows by date. A daily show is listed and its episodes are shown, but its releases are not matched (see [Later](#later)).
+- A Sonarr-compatible `/api/v3` for Overseerr or Jellyseerr.
+- Renaming or importing files that are already on disk.
+- Posters. The CSP allows no outside images, and a proxy for them is not needed for the loop.
+
+## Decisions
+
+| # | Decision | Why |
+| --- | --- | --- |
+| S-D1 | TVmaze is the only metadata source. | No key, at least 20 calls per 10 seconds, data under CC BY-SA 4.0, which asks for a credit link. TVDB and TMDB need a key ([plan Q38](../web-server/plan.md#other-questions)). Its shows carry `thetvdb` and `imdb` ids, so a search can still ask an indexer by `tvdbid`. |
+| S-D2 | Parsing, the TVmaze reader and the choice of release live in a new crate, `fusenet-tv`, with no IO. | The same split as `fusenet-newznab`: the hostile input is parsed in a crate that can be fuzzed and unit-tested without a server. |
+| S-D3 | The watcher learns a job's end by reading the job row, not from a hook. | Nothing announces the end of a job today (`post.rs`, `dispatch.rs`). Reading state converges after a crash or a restart, and post-processing needs no change. |
+| S-D4 | Series grabs go to their own category, `series` by default, created on first use. | A connected Sonarr lists every job in `tv` and tries to import it ([plan, One-click grab](../web-server/plan.md#one-click-grab)). fusenet moves the file away, so the two would race for it. |
+| S-D5 | An episode's state is derived from three stored facts: the air date, a file, and a live grab. | A stored state field would have to be kept in step with the job and the clock. Derived, it cannot disagree with them. |
+| S-D6 | Every request to an indexer goes through `Indexers::search` and `release::grab`. | Limits, backoff, the cache, the release rows and the grab's fallback across copies apply as for any other search. |
+| S-D7 | The UI adds no fixed sentence. A line made from data, such as a count, may raise the prose ceiling by exactly its lines. | The operator allowed raising the ceiling for dynamic text on 2026-12-08; a fixed sentence still needs the operator by name (`AGENTS.md`). The TVmaze credit is a link in the table header. |
+
+## The loop
+
+```mermaid
+flowchart LR
+  A[Add show] -->|TVmaze show + episodes| S[(series, episode)]
+  R[Refresh every 12 h] -->|TVmaze| S
+  S --> W{Wanted: monitored, aired, no file, no live grab}
+  W -->|on add, on a button| Q[tvsearch per season or episode]
+  T[Every 15 min] --> F[Each indexer's newest TV releases]
+  Q --> C[choose: parse, match show, episodes wanted, resolution, not blocked]
+  F --> C
+  C -->|release::grab, category series| J[Job]
+  J -->|row Completed| I[Import: move videos into the library]
+  J -->|row Failed| B[Block the release, want the episodes again]
+  I --> S
+  B --> W
+```
+
+## Data model
+
+Migration `011_series.sql` adds four tables.
+
+```sql
+CREATE TABLE series (
+  id          INTEGER PRIMARY KEY,
+  tvmaze      INTEGER NOT NULL UNIQUE,
+  tvdb        INTEGER,
+  imdb        TEXT,
+  title       TEXT NOT NULL,
+  year        INTEGER,
+  status      TEXT NOT NULL,            -- TVmaze: Running, Ended, To Be Determined, In Development
+  network     TEXT,
+  folder      TEXT NOT NULL,            -- "Show (Year)", made safe once at add, never renamed
+  resolution  TEXT NOT NULL,            -- any, 480p, 720p, 1080p, 2160p
+  monitored   INTEGER NOT NULL,         -- new episodes are monitored when this is 1
+  added       INTEGER NOT NULL,
+  refreshed   INTEGER                   -- last good TVmaze read
+);
+
+CREATE TABLE episode (
+  id          INTEGER PRIMARY KEY,
+  series      INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+  tvmaze      INTEGER NOT NULL UNIQUE,
+  season      INTEGER NOT NULL,
+  number      INTEGER NOT NULL,
+  title       TEXT NOT NULL,
+  aired       INTEGER,                  -- unix seconds of the airstamp, NULL when unknown
+  monitored   INTEGER NOT NULL,
+  file        TEXT,                     -- path below the library once imported
+  file_size   INTEGER,
+  file_quality TEXT,
+  UNIQUE (series, season, number)
+);
+
+CREATE TABLE series_grab (
+  nzo_id      TEXT PRIMARY KEY,         -- the job; the job row is the truth about its state
+  series      INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+  indexer     INTEGER NOT NULL,
+  guid        TEXT NOT NULL,
+  title       TEXT NOT NULL,
+  quality     TEXT NOT NULL,
+  grabbed     INTEGER NOT NULL,
+  settled     INTEGER                   -- set once imported or blocked; the row stays as history
+);
+
+CREATE TABLE series_grab_episode (
+  nzo_id      TEXT NOT NULL REFERENCES series_grab(nzo_id) ON DELETE CASCADE,
+  episode     INTEGER NOT NULL REFERENCES episode(id) ON DELETE CASCADE,
+  PRIMARY KEY (nzo_id, episode)
+);
+
+CREATE TABLE series_block (
+  series      INTEGER NOT NULL REFERENCES series(id) ON DELETE CASCADE,
+  title       TEXT NOT NULL,            -- a release is blocked by its title on every indexer
+  reason      TEXT NOT NULL,
+  blocked     INTEGER NOT NULL,
+  PRIMARY KEY (series, title)
+);
+```
+
+An episode's state is a function of the row, its live grab and the time:
+
+```rust
+pub enum EpisodeState {
+    Unaired,                 // aired is NULL or later than now
+    Unmonitored,             // aired, not monitored, no file
+    Wanted,                  // aired, monitored, no file, no live grab
+    Grabbed(NzoId),          // a series_grab with settled NULL names it
+    Have(Quality),           // file is set
+}
+```
+
+A grab is live while `settled` is NULL. The watcher settles it when the job row reaches history.
+
+## Crates and modules
+
+| Where | What |
+| --- | --- |
+| `crates/fusenet-tv` (new, no IO) | `release::parse`, `title::key`, `tvmaze::{read_search, read_show}`, `choose::choose`, `AirDate`, `Quality` |
+| `crates/fusenet-testserver/src/tvmaze.rs` | A fake TVmaze: a real HTTP server with shows and episodes set by the test, a request log, and 429 and 500 faults |
+| `crates/fusenet-config` | `[series]`: `library`, `category`, `rss_every`, `metadata_url` |
+| `crates/fusenet-server/src/store/series.rs` | The tables above, their reads and writes |
+| `crates/fusenet-server/src/series/` | `tvmaze.rs` (the client through `Outbound`), `add.rs` (add, refresh), `watch.rs` (the task), `hunt.rs` (search and RSS into `choose` and `release::grab`), `import.rs` |
+| `crates/fusenet-server/src/http/ui/series/` | The Series pages |
+
+`fusenet-tv` depends on `serde`, `serde_json` and `thiserror`, all in the workspace already. No new crate from crates.io is needed.
+
+## Parsing a release title
+
+`release::parse(title: &str) -> Option<Release>` reads a scene or P2P name.
+
+```rust
+pub struct Release {
+    pub show: String,                    // the words before the numbering, as written
+    pub numbering: Numbering,
+    pub quality: Quality,
+    pub revision: u8,                    // 1, or 2 for PROPER or REPACK, 3 for REAL.PROPER
+}
+
+pub enum Numbering {
+    Episodes { season: u16, episodes: Vec<u16> },   // S01E02, S01E02E03, S01E02-E04, 1x02, S01.E02
+    Season { season: u16 },                         // S01, Season 1, S01.COMPLETE
+    Daily { year: u16, month: u8, day: u8 },        // 2024.01.15, parsed, not matched yet
+}
+
+pub struct Quality { pub resolution: Resolution, pub source: Source }
+pub enum Resolution { Unknown, R480, R576, R720, R1080, R2160 }
+pub enum Source { Unknown, Tv, WebRip, WebDl, Bluray, Remux }
+```
+
+`title::key(name) -> String` makes the key two titles are compared by: lowercase, `&` read as `and`, every run of non-alphanumerics dropped, a trailing year dropped. `"Marvel's Agents of S.H.I.E.L.D. (2013)"` and `"Marvels.Agents.of.S.H.I.E.L.D"` both give `marvelsagentsofshield`.
+
+Hostile input: a title is at most 1,024 bytes (longer gives `None`), and an episode list holds at most 50 numbers. A fuzz target, `release_title`, runs `parse` on anything.
+
+## Choosing a release
+
+`choose::choose(show: &Show, wants: &Wants, offers: &[Offer]) -> Vec<Pick>` is pure.
+
+- `Show` is the show's title keys (its title, and its title without a year), its `tvdb` and `tvmaze` ids, and its resolution.
+- `Wants` is the episodes the show wants now, keyed by `(season, number)`, with each season's count of monitored episodes and whether the season has fully aired.
+- `Offer` is one release from a search or a feed: indexer, guid, title, size, the `ids` and `attrs` of the item, and whether its title is blocked.
+
+An offer is accepted when every rule holds:
+
+1. Its title parses, and its numbering is `Episodes` or `Season`.
+2. It is this show: the item's `tvdbid` or `tvmazeid` equals the show's, or, when the item has neither, the parsed show's key is one of the show's keys.
+3. Every episode it covers is wanted. A season pack also needs its season fully aired and every monitored episode of it wanted.
+4. Its resolution is the show's, or the show's is `any`.
+5. Its title is not blocked.
+
+The accepted offers are ranked, best first, by: revision, then resolution for `any` (1080p, 720p, 2160p, 576p, 480p, unknown), then source (remux, Blu-ray, WEB-DL, WEBRip, TV, unknown), then the number of wanted episodes covered, then the indexer's priority, then the oldest post. The picks never overlap: walking the ranked list, an offer is picked only when none of its episodes is in an earlier pick.
+
+## The watcher
+
+`series::Watch` is one task, spawned in `serve.rs` beside the indexers' upkeep. It takes an `indexers::Clock` and has a stepped form for tests, as `Watcher` has. Each step runs these in order and is safe to rerun after a crash:
+
+1. **Settle.** For each live grab, read its job row. Completed: import, then settle. Failed: block the release's title, settle, and queue a search for its episodes. In the queue or held: nothing.
+2. **Refresh.** Each show read from TVmaze more than 12 hours ago is read again: episodes are upserted by TVmaze id, a new episode takes the show's `monitored`, and an episode TVmaze dropped is deleted unless it has a file.
+3. **Search.** The queue of searches (from an add, a button, or a failed grab) is worked: per season, one `tvsearch` with `season` when the season pack rule could pass, else one `tvsearch` per wanted episode with `season` and `ep`. A search asks by `tvdbid` and `tvmazeid` when the show has them, and by `q` with the title otherwise. At most 20 searches per step, the rest wait for the next step.
+4. **Feed.** Every `rss_every` (15 minutes by default), one `tvsearch` with only the TV category per enabled indexer. The items go to `choose` for every show.
+
+Each pick is grabbed with `release::grab`, category `[series] category`, origin `GrabOrigin::Series`, and its `series_grab` row is written in the same step. A grab that fails on every copy blocks nothing; the episode stays wanted and the next feed or search tries again.
+
+A step runs every minute, and at once when the UI asks (an add, a button), through a `Notify` the way `ScanNow` wakes the watched folder.
+
+## Import
+
+When a grab's job is Completed, its row gives the published folder.
+
+1. List the folder, recursively, for videos: `mkv`, `mp4`, `m4v`, `avi`, `ts`, `wmv`. Skip a file whose name has a `sample` word and that is under 300 MB.
+2. Match each video to the grab's episodes: parse its file name; when that gives no numbering and the grab has one episode and the folder one video, the video is that episode.
+3. Move each matched video to `<library>/<folder>/Season NN/<Show (Year)> - SxxEyy - <Episode title> [<quality>].<ext>`. A multi-episode file is named `SxxEyy-Ezz`. Every part made from TVmaze text goes through `fusenet::folder_name`. The move is a rename; across filesystems it is a copy, an fsync and a remove. An existing file at the target is replaced only if it is the same size (a rerun after a crash).
+4. Record the file on each episode, then settle the grab.
+5. Remove the job's folder when every video in it was imported.
+
+An episode of the grab with no video found stays wanted, and the import is still settled: the release is blocked with the reason "no video for S01E02".
+
+## Config
+
+```toml
+[series]
+library = "/media/tv"           # required before a show can be added
+category = "series"             # created on first add if missing
+rss_every = "15m"               # 5m to 24h
+# metadata_url = "https://api.tvmaze.com"   # tests point this at the fake
+```
+
+`library` is written from the Series page by a signed-in session only, and probed to exist and be writable, as a category's absolute dir is (`category_dir.rs`). `metadata_url` is read from the file only, never from the UI. A `metadata_url` that is not the default may be a private address.
+
+## UI
+
+The rail gains **Series** between Search and History.
+
+| Page | Path | Shows | Actions |
+| --- | --- | --- | --- |
+| Series | `/series` | A count, `N series`, as History shows its count. A table: title, network, status, episodes had of aired, next air date. With no library, the library form instead | Save the library folder, open a show |
+| Add | `/series/add` | A search field labelled Show, results as a table: title, year, network, status, a TVmaze link | Add, with the resolution and Monitor (all, future, none) |
+| Show | `/series/{id}` | A table per season: number, title, air date, state (Unaired, Wanted, Grabbed with a link to the job, Have with its quality) | Search the show, a season or an episode. Monitor or unmonitor a season or an episode. Remove the show (files stay) |
+
+Every button posts with the CSRF header and answers htmx with the changed fragment, and a plain form with a redirect, as History does. A grabbed episode's state cell polls every 2 seconds while it is Grabbed, as a search row's state does.
+
+## Testing
+
+No mocks. Every test that needs TVmaze starts the fake from `fusenet-testserver`; every test that needs an indexer starts the fake Newznab indexer; every test that downloads starts the NNTP test server.
+
+| Layer | Holds |
+| --- | --- |
+| `fusenet-tv` unit tests | A table of at least 60 real-world release titles with their parse; `title::key` pairs; every rule of `choose`, each with a test that fails when the rule is removed; the TVmaze reader on captured JSON |
+| Fuzz | `release_title` and `tvmaze_show` |
+| `fusenet-server` tests (`series_*.rs`) | Add and refresh against the fake TVmaze; a search grabs the wanted episode and not an unaired or had one; the feed grabs a new episode; a failed job blocks the release and the next search grabs another; a completed job's video lands at its library path; a crash between import and settle converges on the next step; a show's removal leaves the files |
+| `fusenet-cli` tests | The Series pages in the empty and full states, the rail, the prose test (only data lines added, the ceiling raised by them), and one browser test that adds a show and sees an episode reach Have |
+| verify journey | `series.sh`: serve, set the library, add a show from the fake TVmaze, watch the episode download and land in the library |
+
+## Milestones
+
+| # | Unit | Ends when |
+| --- | --- | --- |
+| S1 | `fusenet-tv`: parse, key, TVmaze reader, choose, fuzz targets | Its tests and `cargo +nightly fuzz build` pass |
+| S2 | Fake TVmaze in `fusenet-testserver`; `[series]` in `fusenet-config` | Their tests pass |
+| S3 | Store migration and `store/series.rs`; TVmaze client; add and refresh | Server tests add and refresh a show against the fake |
+| S4 | The watcher: search, feed, grab, settle, import, block | Server tests run the whole loop against the fakes |
+| S5 | The Series pages | CLI UI tests and the browser test pass, no fixed sentence added |
+| S6 | verify journey, READMEs, `AGENTS.md` layout row | `scripts/ci-local/run.sh` and the journey pass |
+
+## Later
+
+- Upgrades to a better resolution until a cutoff.
+- Daily shows matched by air date, and anime by absolute number.
+- A Sonarr `/api/v3` subset so Overseerr and Jellyseerr can add shows.
+- Importing a library that is already on disk.
+- Alternate titles from TVmaze's `akas` for matching.
