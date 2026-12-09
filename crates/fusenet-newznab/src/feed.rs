@@ -78,7 +78,8 @@ pub struct Item {
     /// `password`: 0 for none, 1 for a passworded archive, 2 for an archive that holds one.
     pub password: Option<u8>,
     /// The ids the indexer matched: `tvdbid`, `rageid`, `tvmazeid`, `imdb`, `tmdbid`, `traktid`
-    /// and `doubanid`.
+    /// and `doubanid`. An id of 0, which an indexer writes for no match, is none, and stays in
+    /// `attrs`.
     pub ids: Ids,
     /// Every other `newznab:attr`, name and value in document order, and any of the above that
     /// repeated or could not be read.
@@ -632,13 +633,13 @@ fn lift_attrs(item: &mut Item, attrs: Vec<(String, String)>) -> Lifted {
                 &mut item.password,
                 parse_number(&value).and_then(|n| u8::try_from(n).ok()),
             ),
-            "tvdbid" => lift(&mut item.ids.tvdb, parse_number(&value)),
-            "rageid" => lift(&mut item.ids.tvrage, parse_number(&value)),
-            "tvmazeid" => lift(&mut item.ids.tvmaze, parse_number(&value)),
-            "imdb" => lift(&mut item.ids.imdb, parse_imdb(&value)),
-            "tmdbid" => lift(&mut item.ids.tmdb, parse_number(&value)),
-            "traktid" => lift(&mut item.ids.trakt, parse_number(&value)),
-            "doubanid" => lift(&mut item.ids.douban, parse_number(&value)),
+            "tvdbid" => lift(&mut item.ids.tvdb, site_id(parse_number(&value))),
+            "rageid" => lift(&mut item.ids.tvrage, site_id(parse_number(&value))),
+            "tvmazeid" => lift(&mut item.ids.tvmaze, site_id(parse_number(&value))),
+            "imdb" => lift(&mut item.ids.imdb, site_id(parse_imdb(&value))),
+            "tmdbid" => lift(&mut item.ids.tmdb, site_id(parse_number(&value))),
+            "traktid" => lift(&mut item.ids.trakt, site_id(parse_number(&value))),
+            "doubanid" => lift(&mut item.ids.douban, site_id(parse_number(&value))),
             _ => false,
         };
         if !taken {
@@ -646,6 +647,12 @@ fn lift_attrs(item: &mut Item, attrs: Vec<(String, String)>) -> Lifted {
         }
     }
     lifted
+}
+
+/// An id of an item that names something: indexers write `0` for a release they matched to
+/// nothing, and a client reads it as no id.
+fn site_id(id: Option<u32>) -> Option<u32> {
+    id.filter(|&id| id > 0)
 }
 
 /// Adds a category number unless it is there or the list is full. Says whether the number is in
