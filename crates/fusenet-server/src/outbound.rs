@@ -47,6 +47,13 @@ pub enum Purpose {
         /// The indexer's `allow_private`.
         allow_private: bool,
     },
+    /// A call to the source of a show's metadata, TVmaze. Private addresses only when `[series]
+    /// metadata_url` is not the default, which only the file sets: a TVmaze of the operator's own.
+    /// Redirects are followed, as TVmaze's lookups answer with one.
+    Metadata {
+        /// Whether `metadata_url` is something other than the default.
+        allow_private: bool,
+    },
     /// A call to an `[[app]]`: the operator typed its URL, so private addresses are allowed, and
     /// no redirect is followed.
     App,
@@ -215,7 +222,10 @@ impl Outbound {
         let access = Access::new(&purpose);
         let redirects = match purpose {
             Purpose::App => Policy::none(),
-            Purpose::Indexer { .. } | Purpose::AddUrlFullKey | Purpose::AddUrlNzbKey { .. } => {
+            Purpose::Indexer { .. }
+            | Purpose::Metadata { .. }
+            | Purpose::AddUrlFullKey
+            | Purpose::AddUrlNzbKey { .. } => {
                 let access = access.clone();
                 Policy::custom(move |attempt| {
                     if attempt.previous().len() > MAX_REDIRECTS {
