@@ -11,12 +11,14 @@ fn check(show: &Show) {
     let mut numbers = HashSet::new();
     for episode in &show.episodes {
         assert!(ids.insert(episode.id), "episode id {} twice", episode.id);
-        assert!(
-            numbers.insert((episode.season, episode.number)),
-            "S{}E{} twice",
-            episode.season,
-            episode.number
-        );
+        // A special with no number may share its season with others; a number is listed once.
+        if let Some(number) = episode.number {
+            assert!(
+                numbers.insert((episode.season, number)),
+                "S{}E{number} twice",
+                episode.season
+            );
+        }
     }
 }
 
