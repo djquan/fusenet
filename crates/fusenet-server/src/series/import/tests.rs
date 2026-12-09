@@ -424,9 +424,12 @@ fn a_copy_larger_than_the_room_on_the_target_is_not_begun() {
     let (from, to) = (tmp.path().join("job/a.mkv"), tmp.path().join("lib/b.mkv"));
     fs::create_dir_all(from.parent().unwrap()).unwrap();
     fs::create_dir_all(to.parent().unwrap()).unwrap();
-    // A file with no data in it that says it is larger than any disk: nothing is read to make it.
+    // A file with no data in it, twice the room the target has: nothing is read to make it.
+    // Under 16 TiB, the largest file ext4 holds, so any filesystem the tests run on can make it.
+    let room = fs4::available_space(to.parent().unwrap()).unwrap();
     let huge = File::create(&from).unwrap();
-    huge.set_len(1 << 60).unwrap();
+    huge.set_len(room.saturating_mul(2).min((1 << 44) - 1).max(room + 1))
+        .unwrap();
     let error = copy_over(&from, &to).unwrap_err();
     assert_eq!(error.kind(), io::ErrorKind::StorageFull);
     let left: Vec<String> = fs::read_dir(to.parent().unwrap())
