@@ -69,10 +69,30 @@ pub fn score(
     want_episode: u32,
     release: &ReleaseCandidate,
 ) -> ScoreOutcome {
-    let _ = (profile, want_season, want_episode, release);
-    ScoreOutcome::Reject {
-        reason: RejectReason::UnknownQuality,
+    if is_sample(&release.title) {
+        return ScoreOutcome::Reject {
+            reason: RejectReason::Sample,
+        };
     }
+    if wrong_episode(release, want_season, want_episode) {
+        return ScoreOutcome::Reject {
+            reason: RejectReason::WrongEpisode,
+        };
+    }
+    let Some(quality) = release
+        .quality
+        .or_else(|| Quality::from_title(&release.title))
+    else {
+        return ScoreOutcome::Reject {
+            reason: RejectReason::UnknownQuality,
+        };
+    };
+    let Some(score) = allowed_score(profile, quality) else {
+        return ScoreOutcome::Reject {
+            reason: RejectReason::NotAllowed,
+        };
+    };
+    ScoreOutcome::Accept { quality, score }
 }
 
 /// The best accepted release, as its index and outcome, or `None` when none are accepted.
@@ -89,8 +109,135 @@ pub fn pick(
     want_episode: u32,
     releases: &[ReleaseCandidate],
 ) -> Option<(usize, ScoreOutcome)> {
-    let _ = (profile, want_season, want_episode, releases);
+    let mut best: Option<Ranked> = None;
+    for (index, release) in releases.iter().enumerate() {
+        let outcome = score(profile, want_season, want_episode, release);
+        let ScoreOutcome::Accept { score, .. } = outcome else {
+            continue;
+        };
+        let size = release.size.unwrap_or(0);
+        let wins = best
+            .as_ref()
+            .is_none_or(|best| (score, size) > (best.score, best.size));
+        if wins {
+            best = Some(Ranked {
+                index,
+                outcome,
+                score,
+                size,
+            });
+        }
+    }
+    best.map(|ranked| (ranked.index, ranked.outcome))
+}
+
+struct Ranked {
+    index: usize,
+    outcome: ScoreOutcome,
+    score: i32,
+    size: u64,
+}
+
+fn allowed_score(profile: &QualityProfile, quality: Quality) -> Option<i32> {
+    let index = profile
+        .items
+        .iter()
+        .position(|item| item.allowed && item.quality == quality)?;
+    i32::try_from(index).ok()
+}
+
+fn is_sample(title: &str) -> bool {
+    title
+        .as_bytes()
+        .split(|byte| !byte.is_ascii_alphanumeric())
+        .any(|word| word.eq_ignore_ascii_case(b"sample"))
+}
+
+fn wrong_episode(release: &ReleaseCandidate, want_season: u32, want_episode: u32) -> bool {
+    if let Some((season, episodes)) = named_episodes(&release.title) {
+        return season != want_season || !episodes.contains(&want_episode);
+    }
+    release.season.is_some_and(|season| season != want_season)
+        || release
+            .episode
+            .is_some_and(|episode| episode != want_episode)
+}
+
+/// The first `SxxExx` that stands alone in `title`, including `S01E02E03` and `S01.E02`.
+///
+/// The season is 1 to 3 digits and each episode is 1 to 4, with one separator allowed
+/// before `E`, which is how `series_key` reads a release name. A mark glued to a word
+/// does not count. Further episodes (`E03`, `-E03`) are part of the same mark.
+fn named_episodes(title: &str) -> Option<(u32, Vec<u32>)> {
+    let bytes = title.as_bytes();
+    let mut at = 0;
+    while at < bytes.len() {
+        if bytes[at].eq_ignore_ascii_case(&b's')
+            && left_edge(bytes, at)
+            && let Some(found) = mark_at(bytes, at)
+        {
+            return Some(found);
+        }
+        at += 1;
+    }
     None
+}
+
+fn left_edge(bytes: &[u8], at: usize) -> bool {
+    at == 0 || !bytes[at - 1].is_ascii_alphanumeric()
+}
+
+fn mark_at(bytes: &[u8], start: usize) -> Option<(u32, Vec<u32>)> {
+    let mut at = start + 1;
+    let (season, used) = take_digits(bytes, at, 1, 3)?;
+    at += used;
+    if bytes.get(at).copied().is_some_and(is_separator) {
+        at += 1;
+    }
+    if !bytes.get(at).copied().is_some_and(is_e) {
+        return None;
+    }
+    at += 1;
+    let (episode, used) = take_digits(bytes, at, 1, 4)?;
+    at += used;
+    let mut episodes = vec![episode];
+    loop {
+        let mut look = at;
+        if bytes.get(look).copied().is_some_and(is_separator) {
+            look += 1;
+        }
+        if !bytes.get(look).copied().is_some_and(is_e) {
+            break;
+        }
+        let Some((extra, used)) = take_digits(bytes, look + 1, 1, 4) else {
+            break;
+        };
+        episodes.push(extra);
+        at = look + 1 + used;
+    }
+    if bytes.get(at).is_some_and(u8::is_ascii_alphanumeric) {
+        return None;
+    }
+    Some((season, episodes))
+}
+
+fn is_e(byte: u8) -> bool {
+    byte.eq_ignore_ascii_case(&b'e')
+}
+
+/// The separators `series_key` allows inside a release name.
+fn is_separator(byte: u8) -> bool {
+    matches!(byte, b' ' | b'.' | b'_' | b'-' | b'+')
+}
+
+fn take_digits(bytes: &[u8], at: usize, least: usize, most: usize) -> Option<(u32, usize)> {
+    let rest = bytes.get(at..)?;
+    let len = rest.iter().take_while(|byte| byte.is_ascii_digit()).count();
+    if !(least..=most).contains(&len) {
+        return None;
+    }
+    let value = std::str::from_utf8(&rest[..len]).ok()?.parse().ok()?;
+    Some((value, len))
 }
 
 #[cfg(test)]
@@ -402,7 +549,7 @@ mod tests {
             None
         );
         assert_eq!(
-            pick(&profile, 1, 3, &[hdtv.clone()]),
+            pick(&profile, 1, 3, std::slice::from_ref(&hdtv)),
             Some((0, accept(Quality::Hdtv720, 0))),
             "below the cutoff is grabbed when nothing meets it"
         );

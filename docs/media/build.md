@@ -55,7 +55,7 @@ flowchart TD
 | MM0 | none | `docs/media/`, `docs/web-server/build.md` (pointer + non-goal note), `AGENTS.md` docs map, `crates/fusenet-server/README.md` pointer | Design record lands; web-server plan points here |
 | MM1 | MM0 | `crates/fusenet-server/src/domain/media/`, `store/migrations/011_*.sql`, `store/media*.rs` | Series, season, episode, profile, root folder tables and types |
 | MM2 | MM1 + TMDB gate | `crates/fusenet-server/src/media/tmdb.rs`, `fusenet-config` secrets/settings for the key, `outbound` Purpose | Lookup and refresh of series metadata |
-| MM3 | MM1 | `crates/fusenet-server/src/domain/media/quality.rs`, `score.rs` | Profiles and pure scoring of a Newznab release against an episode |
+| MM3 | MM1 | `crates/fusenet-server/src/domain/media/score.rs`, `Quality::from_title` in `domain/media/mod.rs` | Pure scoring of a release against a profile and an episode |
 | MM4 | MM2, MM3 | `http/ui/` nav and pages, `pages.rs`, `chrome.rs`, settings root folders | Series library UI + root folder settings |
 | MM5 | MM4 | media store + Wanted page | Monitor flags and missing/cutoff wanted lists |
 | MM6 | MM5, MM3 | media search task → `indexers` | Manual episode search and grab into the existing add path |
@@ -178,14 +178,14 @@ From a pass over the current tree:
 
 ### MM3. Quality profiles and scoring
 
-- [ ] Depends on: MM1
-- [ ] Files: `domain/media/quality.rs`, `score.rs`; pure functions over Newznab item fields + profile
-- [ ] Change: given releases and a profile, pick a winner or none (below cutoff, wrong season, sample)
-- [ ] Result: table-driven tests pin accept / reject / upgrade
-- [ ] Verification
-  - [ ] Unit: every row of the accept/reject table
-  - [ ] Live: n/a (pure)
-  - [ ] Perf: score 1,000 synthetic releases under 5 ms
+- [x] Depends on: MM1
+- [x] Files: `domain/media/score.rs`, `Quality::from_title` in `domain/media/mod.rs`
+- [x] Change: given releases and a profile, pick a winner or none (below cutoff, wrong season, sample)
+- [x] Result: table-driven tests pin accept / reject / upgrade
+- [x] Verification
+  - [x] Unit: every row of the accept/reject table (`cargo test -p fusenet-server --lib media::score`)
+  - [x] Live: n/a (pure)
+  - [ ] Perf: score 1,000 synthetic releases under 5 ms. Left open. `a_better_slot_later_in_a_long_list_beats_a_larger_file` scores 1,000 releases and checks the winner. It does not compare a duration. `scripts/check-test-timing.sh` fails a timed bound a slow machine can miss.
 
 ### MM4. Series library UI
 

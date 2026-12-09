@@ -129,9 +129,143 @@ impl Quality {
     /// keeps the pair that ends later. `HDTV` at 2160p is not a quality here, so another pair
     /// in the title can still match.
     pub fn from_title(title: &str) -> Option<Self> {
-        let _ = title;
-        None
+        let found = title_marks(title.as_bytes());
+        let mut best: Option<(usize, usize, Self)> = None;
+        for source in &found {
+            let TitleMark::Source(source_kind) = source.mark else {
+                continue;
+            };
+            for resolution in &found {
+                let TitleMark::Resolution(resolution_kind) = resolution.mark else {
+                    continue;
+                };
+                let Some(quality) = quality_of(source_kind, resolution_kind) else {
+                    continue;
+                };
+                let gap = mark_gap(source, resolution);
+                let end = source.end.max(resolution.end);
+                let wins = best.is_none_or(|(best_gap, best_end, _)| {
+                    gap < best_gap || (gap == best_gap && end > best_end)
+                });
+                if wins {
+                    best = Some((gap, end, quality));
+                }
+            }
+        }
+        best.map(|(_, _, quality)| quality)
     }
+}
+
+/// A source word in a release title.
+#[derive(Clone, Copy)]
+enum VideoSource {
+    Hdtv,
+    Web,
+    Bluray,
+}
+
+/// A resolution word in a release title.
+#[derive(Clone, Copy)]
+enum Resolution {
+    P720,
+    P1080,
+    P2160,
+}
+
+/// One source or resolution found in a title.
+#[derive(Clone, Copy)]
+enum TitleMark {
+    Source(VideoSource),
+    Resolution(Resolution),
+}
+
+/// Where a [`TitleMark`] sits in the title bytes.
+#[derive(Clone, Copy)]
+struct MarkAt {
+    start: usize,
+    end: usize,
+    mark: TitleMark,
+}
+
+const TITLE_MARKS: &[(&[u8], TitleMark)] = &[
+    (b"web-dl", TitleMark::Source(VideoSource::Web)),
+    (b"webdl", TitleMark::Source(VideoSource::Web)),
+    (b"web-rip", TitleMark::Source(VideoSource::Web)),
+    (b"webrip", TitleMark::Source(VideoSource::Web)),
+    (b"blu-ray", TitleMark::Source(VideoSource::Bluray)),
+    (b"bluray", TitleMark::Source(VideoSource::Bluray)),
+    (b"bdrip", TitleMark::Source(VideoSource::Bluray)),
+    (b"hdtv", TitleMark::Source(VideoSource::Hdtv)),
+    (b"web", TitleMark::Source(VideoSource::Web)),
+    (b"2160p", TitleMark::Resolution(Resolution::P2160)),
+    (b"1080p", TitleMark::Resolution(Resolution::P1080)),
+    (b"720p", TitleMark::Resolution(Resolution::P720)),
+    (b"4k", TitleMark::Resolution(Resolution::P2160)),
+];
+
+fn quality_of(source: VideoSource, resolution: Resolution) -> Option<Quality> {
+    match (source, resolution) {
+        (VideoSource::Hdtv, Resolution::P720) => Some(Quality::Hdtv720),
+        (VideoSource::Hdtv, Resolution::P1080) => Some(Quality::Hdtv1080),
+        (VideoSource::Hdtv, Resolution::P2160) => None,
+        (VideoSource::Web, Resolution::P720) => Some(Quality::Web720),
+        (VideoSource::Web, Resolution::P1080) => Some(Quality::Web1080),
+        (VideoSource::Web, Resolution::P2160) => Some(Quality::Web2160),
+        (VideoSource::Bluray, Resolution::P720) => Some(Quality::Bluray720),
+        (VideoSource::Bluray, Resolution::P1080) => Some(Quality::Bluray1080),
+        (VideoSource::Bluray, Resolution::P2160) => Some(Quality::Bluray2160),
+    }
+}
+
+fn title_marks(title: &[u8]) -> Vec<MarkAt> {
+    let mut found = Vec::new();
+    let mut at = 0;
+    while at < title.len() {
+        if let Some(hit) = longest_mark(title, at) {
+            at = hit.end;
+            found.push(hit);
+        } else {
+            at += 1;
+        }
+    }
+    found
+}
+
+fn longest_mark(title: &[u8], at: usize) -> Option<MarkAt> {
+    if at > 0 && title[at - 1].is_ascii_alphanumeric() {
+        return None;
+    }
+    let mut best: Option<MarkAt> = None;
+    for &(pattern, mark) in TITLE_MARKS {
+        let end = at + pattern.len();
+        let Some(slice) = title.get(at..end) else {
+            continue;
+        };
+        if !slice.eq_ignore_ascii_case(pattern) {
+            continue;
+        }
+        if title.get(end).is_some_and(u8::is_ascii_alphanumeric) {
+            continue;
+        }
+        let longer = best.is_none_or(|hit| pattern.len() > hit.end - hit.start);
+        if longer {
+            best = Some(MarkAt {
+                start: at,
+                end,
+                mark,
+            });
+        }
+    }
+    best
+}
+
+fn mark_gap(left: &MarkAt, right: &MarkAt) -> usize {
+    let (earlier, later) = if left.start <= right.start {
+        (left, right)
+    } else {
+        (right, left)
+    };
+    later.start.saturating_sub(earlier.end)
 }
 
 /// How a series monitors its episodes.
