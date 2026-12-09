@@ -133,10 +133,10 @@ expect "it asked for no other episode" \
   test "$(grep '^search tvsearch' "$d/indexer-requests.txt" | grep -c -E '[?&]ep=([02-9]|1[0-9])(&|$)')" = 0
 expect "the only NZB it fetched is the release of episode 1, once" \
   test "$(grep '^download ' "$d/indexer-requests.txt" | cut -d' ' -f2 | tr '\n' ' ')" = 'tvdb81189s1e1 '
-expect "Search on episode 2 is taken" test "$(post /series/1/episode/2/search | cut -d' ' -f1)" = 303
-searched_for_nothing() { [ "$(db 'SELECT COUNT(*) FROM series_search')" = 0 ]; }
-wait_until 120 searched_for_nothing
-expect "the watcher worked that search off" searched_for_nothing
+expect "Search on episode 2 is refused, 404: an episode that has not aired has no Search" \
+  test "$(post /series/1/episode/2/search | cut -d' ' -f1)" = 404
+expect "and no search waits for it" \
+  test "$(db 'SELECT COUNT(*) FROM series_search WHERE finished IS NULL')" = 0
 watcher_requests "$d/indexer-requests-after-search.txt"
 expect "and it asked the indexer for nothing and fetched no NZB: the episode has not aired" \
   cmp -s "$d/indexer-requests.txt" "$d/indexer-requests-after-search.txt"
