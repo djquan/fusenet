@@ -36,12 +36,12 @@ async fn warned(rig: &Rig, kind: &str) -> bool {
         .any(|warning| warning.kind == kind)
 }
 
-/// Three jobs queued behind a fault that stops the servers: all stay in the queue under their ids
-/// and nothing reaches history, and when the fault clears all three complete. A first job whose
-/// download ends with its articles lost, and whose post-processing then fails for the servers,
-/// has left its download first: the dispatcher may have given the second job to the engine
-/// meanwhile (M13), and that one is held in turn. Nothing is submitted behind a held job.
-async fn the_queue_survives(faults: Faults) {
+/// Three jobs queued behind a fault that stops the servers: all stay in the queue under their ids,
+/// nothing reaches history, and the servers are probed. A first job whose download ends with its
+/// articles lost, and whose post-processing then fails for the servers, has left its download
+/// first: the dispatcher may have given the second job to the engine meanwhile (M13), and that
+/// one is held in turn. Nothing is submitted behind a held job.
+async fn held_queue(faults: Faults) -> (Rig, [fusenet_server::domain::NzoId; 3]) {
     let rig = Rig::with(Setup {
         faults,
         tuning: hurried(),
@@ -92,20 +92,36 @@ async fn the_queue_survives(faults: Faults) {
         warned(&rig, "servers").await,
         "System says the servers are down"
     );
-    rig.server.set_faults(Faults::default());
+    (rig, ids)
+}
+
+async fn all_complete(rig: &Rig, ids: &[fusenet_server::domain::NzoId]) {
     for (position, id) in ids.iter().enumerate() {
         rig.completed(id).await;
         rig.assert_delivered(u32::try_from(position).unwrap() + 1, position);
     }
 }
 
+/// [`held_queue`], and when the fault clears all three complete.
+async fn the_queue_survives(faults: Faults) {
+    let (rig, ids) = held_queue(faults).await;
+    rig.server.set_faults(Faults::default());
+    all_complete(&rig, &ids).await;
+}
+
 #[tokio::test]
-async fn refused_logins_hold_every_queued_job_and_the_probe_releases_them_when_the_fault_clears() {
-    the_queue_survives(Faults {
+async fn refused_logins_hold_every_queued_job_and_an_ask_of_the_servers_releases_them_once_the_login_works()
+ {
+    // The probe does not try a refused login again, as some providers lock an account after
+    // repeated bad logins: the operator's ask does.
+    let (rig, ids) = held_queue(Faults {
         auth_fail: true,
         ..Faults::default()
     })
     .await;
+    rig.server.set_faults(Faults::default());
+    assert!(rig.dispatcher.unblock_servers().await.unwrap());
+    all_complete(&rig, &ids).await;
 }
 
 #[tokio::test]

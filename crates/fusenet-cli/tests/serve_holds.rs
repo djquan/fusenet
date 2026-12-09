@@ -1,6 +1,7 @@
 //! Outages, a full disk and a power loss through the running binary: HP20's two outage shapes (a
 //! server that refuses the login, one that logs in and drops every body, and one that closes
-//! every session), HP17's disk hold and its release, and HP2's power-loss rule. The library-level
+//! every session), a refused login that the probe does not try again and that a save or a Test
+//! of the server ends, HP17's disk hold and its release, and HP2's power-loss rule. The library-level
 //! versions are `fusenet-server/tests/dispatch_holds.rs` and `dispatch_restart.rs`; these go
 //! through the router, the SABnzbd API and a real process that is killed and started again.
 //!
@@ -18,13 +19,17 @@ use crate::support;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use fusenet_testserver::{DiskFiller, Faults};
+use fusenet_testserver::{DiskFiller, Faults, ServerConfig, TestServer};
 use rusqlite::Connection;
 use support::sab::nzb as bogus_nzb;
-use support::stack::{Make, Stack};
+use support::serve::Req;
+use support::stack::{Make, Stack, server_table};
 use support::tree_hashes;
+use support::ui::{Visit, set_password};
+use support::{PASSWORD, USER};
 
 const FILES: [(&str, usize); 3] = [("a.bin", 200_000), ("b.bin", 200_000), ("c.bin", 200_000)];
+const NAMES: [&str; 3] = ["Held.One", "Held.Two", "Held.Three"];
 
 fn quick() -> Vec<(String, String)> {
     vec![("FUSENET_TEST_TUNING".into(), "quick".into())]
@@ -63,9 +68,8 @@ use sha2::Digest;
 async fn the_queue_survives(name: &str, faults: impl FnOnce(&Stack) -> Faults) {
     let stack = Stack::start(name, make(Faults::default())).await;
     stack.news.set_faults(faults(&stack));
-    let names = ["Held.One", "Held.Two", "Held.Three"];
     let mut ids = Vec::new();
-    for (file, name) in names.iter().enumerate() {
+    for (file, name) in NAMES.iter().enumerate() {
         ids.push(stack.add_nzb(name, &stack.nzb_of(file), "").await);
     }
     let first = stack
@@ -112,7 +116,7 @@ async fn the_queue_survives(name: &str, faults: impl FnOnce(&Stack) -> Faults) {
     );
 
     stack.news.set_faults(Faults::default());
-    for (file, (id, name)) in ids.iter().zip(names).enumerate() {
+    for (file, (id, name)) in ids.iter().zip(NAMES).enumerate() {
         let slot = stack.completed(id).await;
         assert_eq!(
             slot.get("nzo_id").str(),
@@ -142,13 +146,203 @@ async fn the_queue_survives(name: &str, faults: impl FnOnce(&Stack) -> Faults) {
     );
 }
 
-#[tokio::test(flavor = "multi_thread")]
-async fn refused_logins_hold_every_queued_job_and_the_probe_releases_them_when_the_fault_clears() {
-    the_queue_survives("hold-auth", |_| Faults {
-        auth_fail: true,
-        ..Faults::default()
+/// A stack whose news server, `news`, refuses every login, beside a second, `drops`, that logs in
+/// and drops every body: the held queue's probes keep asking `drops`, and its `BODY` requests
+/// count them, since a check of a login (Servers, System) asks for no article.
+async fn beside_a_server_that_drops_every_body(name: &str) -> (Stack, TestServer) {
+    let stack = Stack::start(
+        name,
+        make(Faults {
+            auth_fail: true,
+            ..Faults::default()
+        }),
+    )
+    .await;
+    set_password(&stack);
+    let drops = TestServer::start(ServerConfig {
+        credentials: Some((USER.into(), PASSWORD.into())),
+        faults: Faults {
+            disconnect_mid_body: all_ids(&stack).into_iter().collect(),
+            ..Faults::default()
+        },
+        ..ServerConfig::new(stack.source.clone())
+    })
+    .await
+    .unwrap();
+    let text = std::fs::read_to_string(&stack.serve.config).unwrap();
+    let table = server_table(drops.addr().port()).replace("\"news\"", "\"drops\"");
+    std::fs::write(&stack.serve.config, format!("{text}\n{table}")).unwrap();
+    let reloaded = stack.serve.reload().await;
+    assert_eq!(reloaded.status, 200, "{}", reloaded.text());
+    (stack, drops)
+}
+
+/// Adds a job of each file, waits until the first is held and none is in the engine, so that a
+/// `BODY` `drops` is asked for is a probe's, and then for two probes: the first may log in to
+/// `news`, and the second begins only once the first has ended.
+async fn held_and_probed(stack: &Stack, drops: &TestServer) -> Vec<String> {
+    let mut ids = Vec::new();
+    for (file, name) in NAMES.iter().enumerate() {
+        ids.push(stack.add_nzb(name, &stack.nzb_of(file), "").await);
+    }
+    stack
+        .until(&ids[0], "held", |list, slot| {
+            list == "queue" && Stack::labels(slot).iter().any(|l| l.starts_with("HELD:"))
+        })
+        .await;
+    for id in &ids {
+        stack
+            .until(id, "out of the engine", |list, slot| {
+                list == "queue" && slot.get("status").str() == "Queued"
+            })
+            .await;
+    }
+    let asked = drops.stats().bodies_read;
+    support::eventually("two probes of the held servers", || {
+        drops.stats().bodies_read >= asked + 2
     })
     .await;
+    ids
+}
+
+/// Waits for two more probes of the held servers, and says that `news` saw no login meanwhile.
+async fn probed_twice_with_no_login(stack: &Stack, drops: &TestServer) {
+    let logins = stack.news.stats().auth_attempts;
+    let asked = drops.stats().bodies_read;
+    support::eventually("two more probes of the held servers", || {
+        drops.stats().bodies_read >= asked + 2
+    })
+    .await;
+    assert_eq!(
+        stack.news.stats().auth_attempts,
+        logins,
+        "the server that refused the login was asked to log in again"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_refused_the_login_is_not_probed_again_while_one_that_drops_every_body_is() {
+    // Some providers lock an account after repeated bad logins.
+    let (stack, drops) = beside_a_server_that_drops_every_body("hold-auth-schedule").await;
+    let ids = held_and_probed(&stack, &drops).await;
+    probed_twice_with_no_login(&stack, &drops).await;
+    probed_twice_with_no_login(&stack, &drops).await;
+    for id in &ids {
+        let (list, _) = stack.find(id).await.unwrap();
+        assert_eq!(list, "queue", "a held queue writes no failed row");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn refused_logins_hold_every_queued_job_until_a_test_of_the_server_passes() {
+    let (stack, drops) = beside_a_server_that_drops_every_body("hold-auth").await;
+    let ids = held_and_probed(&stack, &drops).await;
+    probed_twice_with_no_login(&stack, &drops).await;
+
+    // The login works again, and nothing tries it: the jobs wait for the operator.
+    stack.news.set_faults(Faults::default());
+    probed_twice_with_no_login(&stack, &drops).await;
+    let (list, first) = stack.find(&ids[0]).await.unwrap();
+    assert_eq!(list, "queue");
+    assert!(
+        Stack::labels(&first)
+            .iter()
+            .any(|label| label == "HELD: no news server delivers articles"),
+        "{first:?}"
+    );
+
+    let visit = Visit::of(&stack).await;
+    let tested = stack
+        .serve
+        .send(
+            &visit
+                .htmx(&stack, "/settings/servers/0/test")
+                .form(&[("where", "row")]),
+        )
+        .await;
+    assert_eq!(tested.status, 200);
+    assert!(
+        tested.text().contains("Connected and logged in ("),
+        "{}",
+        tested.text()
+    );
+    for (file, (id, name)) in ids.iter().zip(NAMES).enumerate() {
+        let slot = stack.completed(id).await;
+        assert_eq!(slot.get("nzo_id").str(), id.as_str());
+        delivered(&stack, name, file);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_save_of_the_right_password_releases_the_jobs_a_refused_login_held_and_the_queue_says_so()
+{
+    let stack = Stack::start("hold-auth-save", make(Faults::default())).await;
+    set_password(&stack);
+    let text = std::fs::read_to_string(&stack.serve.config).unwrap();
+    let right = format!("password = \"{PASSWORD}\"");
+    assert!(text.contains(&right), "{text}");
+    std::fs::write(
+        &stack.serve.config,
+        text.replace(&right, "password = \"not-the-password\""),
+    )
+    .unwrap();
+    let reloaded = stack.serve.reload().await;
+    assert_eq!(reloaded.status, 200, "{}", reloaded.text());
+    let names = ["Held.One", "Held.Two"];
+    let mut ids = Vec::new();
+    for (file, name) in names.iter().enumerate() {
+        ids.push(stack.add_nzb(name, &stack.nzb_of(file), "").await);
+    }
+    stack
+        .until(&ids[0], "held", |list, slot| {
+            list == "queue" && Stack::labels(slot).iter().any(|l| l.starts_with("HELD:"))
+        })
+        .await;
+
+    // The Queue and System say that the login was refused, and lead to the server's form.
+    let visit = Visit::of(&stack).await;
+    let refused = "news cannot log in. Wrong user name or password.";
+    let queue = stack.serve.send(&visit.get("/queue")).await.text();
+    let after = queue
+        .split(refused)
+        .nth(1)
+        .unwrap_or_else(|| panic!("{queue}"));
+    assert!(
+        after
+            .trim_start()
+            .starts_with("<a class=\"btn\" href=\"/settings/servers#server-0\">Edit server</a>"),
+        "{queue}"
+    );
+    let system = stack.serve.send(&visit.get("/system/status")).await.text();
+    assert!(system.contains(refused), "{system}");
+
+    let port = stack.news.addr().port().to_string();
+    let saved = stack
+        .serve
+        .send(
+            &Req::post("/settings/servers/0/save")
+                .cookie(&visit.session)
+                .header("Origin", &format!("http://{}", stack.serve.addr))
+                .form(&[
+                    ("csrf", visit.token.as_str()),
+                    ("was", "news"),
+                    ("name", "news"),
+                    ("host", "127.0.0.1"),
+                    ("port", &port),
+                    ("username", USER),
+                    ("password", PASSWORD),
+                    ("connections", "4"),
+                    ("priority", "0"),
+                    ("enabled", "on"),
+                ]),
+        )
+        .await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    for (file, (id, name)) in ids.iter().zip(names).enumerate() {
+        let slot = stack.completed(id).await;
+        assert_eq!(slot.get("nzo_id").str(), id.as_str());
+        delivered(&stack, name, file);
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
