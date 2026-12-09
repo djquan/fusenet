@@ -192,6 +192,16 @@ echo '--rate-limit 30' > /tmp/faults    # now every request is a 429
 
 Run it with an unknown flag to list the options.
 
+## Standalone TVmaze
+
+`examples/serve-tvmaze.rs` runs a `TvmazeServer` on its own so a journey can point `[series] metadata_url` of `fusenet serve` at it. It knows one show (`--show`, `--id`, `--tvdb` with 0 for none, `--premiered`) with `--aired` episodes of season 1 from the premiere on and `--upcoming` more that air from 30 days from now, prints `listening <addr>`, and serves until it is killed. `--requests-file FILE` gets the path and query of each request, within 100 ms. Run it with an unknown flag to list the options.
+
+```sh
+cargo run -p fusenet-testserver --example serve-tvmaze -- --aired 3 --upcoming 2 &
+```
+
+The flag parsing and the date of the premiere have unit tests in the example.
+
 ## Tests
 
 `tests/protocol.rs` speaks NNTP to the server by hand over a plain socket and holds it to RFC 3977, RFC 4643 and its faults. It uses no client crate.

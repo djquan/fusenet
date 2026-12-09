@@ -1,0 +1,251 @@
+//! Runs a [`TvmazeServer`] on its own so a person, an agent or a journey can point
+//! `[series] metadata_url` of `fusenet serve` at it, or `curl` at TVmaze's own JSON. It knows
+//! one show with a season of aired episodes and a season's worth of episodes still to come,
+//! prints `listening <addr>` on stdout and serves until it is killed.
+//!
+//! ```text
+//! cargo run -p fusenet-testserver --example serve-tvmaze -- [options]
+//! ```
+
+use std::convert::Infallible;
+use std::io::Write;
+use std::path::PathBuf;
+use std::process::ExitCode;
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use fusenet_testserver::{FakeShow, TvmazeConfig, TvmazeServer};
+
+const USAGE: &str = "\
+usage: serve-tvmaze [options]
+
+  --show NAME            the show's name (default Show)
+  --id ID                its TVmaze id (default 1001)
+  --tvdb ID              its TheTVDB id, 0 for none (default 81189)
+  --premiered DATE       the date it premiered, like 2013-09-24 (default 2013-09-24)
+  --aired N              how many episodes of season 1 have aired, each a day after the one
+                         before and the first on the premiere date (default 1)
+  --upcoming N           how many more episodes follow them, the first 30 days from now and
+                         each a day after the one before (default 1)
+  --requests-file FILE   write one line for each request the server gets, as it gets it:
+                         the path and query";
+
+const SECONDS_PER_DAY: i64 = 86_400;
+const UPCOMING_AFTER: i64 = 30 * SECONDS_PER_DAY;
+
+struct Options {
+    show: String,
+    id: u32,
+    tvdb: u32,
+    premiered: String,
+    aired: u32,
+    upcoming: u32,
+    requests_file: Option<PathBuf>,
+}
+
+fn number<T: std::str::FromStr>(flag: &str, text: &str) -> Result<T, String> {
+    text.parse()
+        .map_err(|_| format!("{flag} needs a number, not {text}"))
+}
+
+fn parse(mut raw: impl Iterator<Item = String>) -> Result<Options, String> {
+    let mut options = Options {
+        show: "Show".to_owned(),
+        id: 1001,
+        tvdb: 81189,
+        premiered: "2013-09-24".to_owned(),
+        aired: 1,
+        upcoming: 1,
+        requests_file: None,
+    };
+    while let Some(flag) = raw.next() {
+        let mut value = || raw.next().ok_or(format!("{flag} needs a value"));
+        match flag.as_str() {
+            "--show" => options.show = value()?,
+            "--id" => options.id = number(&flag, &value()?)?,
+            "--tvdb" => options.tvdb = number(&flag, &value()?)?,
+            "--premiered" => options.premiered = value()?,
+            "--aired" => options.aired = number(&flag, &value()?)?,
+            "--upcoming" => options.upcoming = number(&flag, &value()?)?,
+            "--requests-file" => options.requests_file = Some(value()?.into()),
+            other => return Err(format!("unknown option {other}")),
+        }
+    }
+    Ok(options)
+}
+
+/// Midnight UTC of a `YYYY-MM-DD` date, in seconds since 1970.
+fn midnight(date: &str) -> Result<i64, String> {
+    let bad = || format!("--premiered needs a date like 2013-09-24, not {date}");
+    let mut parts = date.splitn(3, '-');
+    let mut next = || -> Result<i64, String> {
+        parts
+            .next()
+            .and_then(|part| part.parse().ok())
+            .ok_or_else(bad)
+    };
+    let (year, month, day) = (next()?, next()?, next()?);
+    if !(1..=12).contains(&month) || !(1..=31).contains(&day) {
+        return Err(bad());
+    }
+    let year = if month <= 2 { year - 1 } else { year };
+    let era = year.div_euclid(400);
+    let year_of_era = year - era * 400;
+    let day_of_year = (153 * ((month + 9) % 12) + 2) / 5 + day - 1;
+    let day_of_era = year_of_era * 365 + year_of_era / 4 - year_of_era / 100 + day_of_year;
+    Ok((era * 146_097 + day_of_era - 719_468) * SECONDS_PER_DAY)
+}
+
+/// The show: `aired` episodes from the premiere on, then `upcoming` ones from `now` plus 30 days.
+fn show_of(options: &Options, now: i64) -> Result<FakeShow, String> {
+    let premiere = midnight(&options.premiered)?;
+    let mut show = FakeShow::new(options.id, &options.show, Some(&options.premiered));
+    if options.tvdb != 0 {
+        show = show.tvdb(options.tvdb);
+    }
+    for index in 0..options.aired {
+        show = show.episode(
+            1,
+            index + 1,
+            format!("Episode {}", index + 1),
+            Some(premiere + i64::from(index) * SECONDS_PER_DAY),
+        );
+    }
+    for index in 0..options.upcoming {
+        let number = options.aired + index + 1;
+        show = show.episode(
+            1,
+            number,
+            format!("Episode {number}"),
+            Some(now + UPCOMING_AFTER + i64::from(index) * SECONDS_PER_DAY),
+        );
+    }
+    Ok(show)
+}
+
+/// Appends a line for each request to `path`, and says how many it wrote.
+fn append_requests(path: &std::path::Path, seen: &[String]) -> usize {
+    if seen.is_empty() {
+        return 0;
+    }
+    let text: String = seen.iter().map(|request| format!("{request}\n")).collect();
+    let wrote = std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(path)
+        .and_then(|mut file| file.write_all(text.as_bytes()));
+    match wrote {
+        Ok(()) => seen.len(),
+        Err(error) => {
+            eprintln!("serve-tvmaze: {}: {error}", path.display());
+            0
+        }
+    }
+}
+
+fn run() -> Result<Infallible, String> {
+    let options = parse(std::env::args().skip(1))?;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_err(|e| e.to_string())
+        .and_then(|elapsed| i64::try_from(elapsed.as_secs()).map_err(|e| e.to_string()))?;
+    let show = show_of(&options, now)?;
+    let runtime = tokio::runtime::Builder::new_current_thread()
+        .enable_all()
+        .build()
+        .map_err(|e| e.to_string())?;
+    runtime.block_on(async {
+        let server = TvmazeServer::start(TvmazeConfig::new(vec![show]))
+            .await
+            .map_err(|e| format!("cannot start the server: {e}"))?;
+        println!("listening {}", server.addr());
+        std::io::stdout().flush().map_err(|e| e.to_string())?;
+        let mut written = 0;
+        let mut tick = tokio::time::interval(Duration::from_millis(100));
+        loop {
+            tick.tick().await;
+            if let Some(path) = &options.requests_file {
+                written += append_requests(path, &server.requests()[written..]);
+            }
+        }
+    })
+}
+
+fn main() -> ExitCode {
+    let Err(message) = run();
+    eprintln!("serve-tvmaze: {message}\n\n{USAGE}");
+    ExitCode::from(2)
+}
+
+#[cfg(test)]
+mod tests {
+    #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+    use super::*;
+
+    fn parsed(args: &[&str]) -> Result<Options, String> {
+        parse(args.iter().map(|arg| (*arg).to_owned()))
+    }
+
+    #[test]
+    fn the_flags_set_the_show() {
+        let options = parsed(&[
+            "--show",
+            "Other",
+            "--id",
+            "7",
+            "--tvdb",
+            "0",
+            "--premiered",
+            "2020-02-29",
+            "--aired",
+            "3",
+            "--upcoming",
+            "2",
+            "--requests-file",
+            "/tmp/requests",
+        ])
+        .unwrap();
+        assert_eq!(
+            (
+                options.show.as_str(),
+                options.id,
+                options.tvdb,
+                options.premiered.as_str(),
+                options.aired,
+                options.upcoming,
+                options.requests_file,
+            ),
+            (
+                "Other",
+                7,
+                0,
+                "2020-02-29",
+                3,
+                2,
+                Some(PathBuf::from("/tmp/requests"))
+            )
+        );
+    }
+
+    #[test]
+    fn a_flag_that_is_not_one_or_has_no_value_or_no_number_is_refused() {
+        assert_eq!(parsed(&["--nope"]).err().unwrap(), "unknown option --nope");
+        assert_eq!(
+            parsed(&["--id"]).err().unwrap(),
+            "--id needs a value".to_owned()
+        );
+        assert_eq!(
+            parsed(&["--aired", "many"]).err().unwrap(),
+            "--aired needs a number, not many"
+        );
+    }
+
+    #[test]
+    fn a_date_is_midnight_utc() {
+        assert_eq!(midnight("1970-01-01").unwrap(), 0);
+        assert_eq!(midnight("2013-09-24").unwrap(), 1_379_980_800);
+        assert_eq!(midnight("2020-02-29").unwrap(), 1_582_934_400);
+        assert!(midnight("2013-13-01").is_err());
+        assert!(midnight("yesterday").is_err());
+    }
+}
