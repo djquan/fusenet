@@ -11,12 +11,12 @@
 use std::collections::HashSet;
 use std::path::PathBuf;
 
-use fusenet::{Engine, JobError, JobId};
+use fusenet::{Engine, JobError, JobId, ServerId};
 
 use super::handle::{Command, Reply};
 use super::owed::Then;
 use super::remove::in_server_step;
-use super::{Actor, DispatchError, Dispatcher, Done, Files, Run, held_for};
+use super::{Actor, DispatchError, Dispatcher, Done, Files, RefusedLogins, Run, held_for};
 use crate::domain::dispatch::{Failing, Gone};
 use crate::domain::{FailKind, HoldKind, NzoId, Outcome, Phase, PhaseKind};
 use crate::follow::Followed;
@@ -71,6 +71,10 @@ pub(super) enum Surface {
     UnblockServers {
         reply: Reply<bool>,
     },
+    LoginWorks {
+        name: String,
+        reply: Reply<bool>,
+    },
     CancelPost {
         ids: Vec<NzoId>,
         reply: Reply<Vec<(NzoId, PostCancel)>>,
@@ -119,10 +123,19 @@ impl Dispatcher {
 
 impl Dispatcher {
     /// Asks the servers at once about the queue that is held because none of them logs in, and
-    /// does not wait for the next probe, which comes later each time. Says whether a job was
-    /// held for the servers: when none was, there is nothing to ask and nothing changes.
+    /// does not wait for the next probe, which comes later each time. A server that refused the
+    /// login is asked again too. Says whether a job was held for the servers: when none was,
+    /// there is nothing to ask and nothing changes.
     pub async fn unblock_servers(&self) -> Result<bool, DispatchError> {
         self.ask(|reply| Command::Surface(Surface::UnblockServers { reply }))
+            .await
+    }
+
+    /// A Test of the news server called `name`, as it is stored, logged in: the probes of a queue
+    /// held for the servers ask it again although it refused the login, and the queue is asked at
+    /// once. Says whether a job was held for the servers.
+    pub async fn login_works(&self, name: String) -> Result<bool, DispatchError> {
+        self.ask(|reply| Command::Surface(Surface::LoginWorks { name, reply }))
             .await
     }
 }
@@ -168,6 +181,19 @@ impl Actor {
                 self.cancels.close(owed, done);
             }
             Surface::UnblockServers { reply } => {
+                self.refused = RefusedLogins::default();
+                let done = self.unblock_servers().await;
+                self.tick().await;
+                let _ = reply.send(done.map_err(DispatchError::from));
+            }
+            Surface::LoginWorks { name, reply } => {
+                let at = (self.rules)()
+                    .servers
+                    .iter()
+                    .position(|label| label.name == name);
+                if let Some(server) = at.and_then(|at| u32::try_from(at).ok()) {
+                    self.refused.forgive(ServerId::new(server));
+                }
                 let done = self.unblock_servers().await;
                 self.tick().await;
                 let _ = reply.send(done.map_err(DispatchError::from));

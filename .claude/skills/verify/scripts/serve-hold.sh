@@ -2,7 +2,9 @@
 # Journey: outages and a full disk hold jobs in the queue instead of failing them, and the jobs go
 # on under the same ids when the cause is gone (feature: serve-hold, plan HP17 and HP20). The
 # client's configuration is what breaks, never the test server's behaviour:
-#   (a) the news server's password in the server's config file is wrong;
+#   (a) the news server's password in the server's config file is wrong: once a probe has met the
+#       refused login nothing connects to the server again, since some providers lock an account
+#       after repeated bad logins, and the jobs wait for the right password;
 #   (b) its port is one nothing listens on;
 #   (c) the file has no [[server]] at all (the jobs are added before any news server exists);
 #   (d) the work and complete folders are on a small disk, which a filler file takes a part of: a
@@ -13,10 +15,10 @@
 #       unless it takes or gives back more than half the filler.
 # For (a) to (c), two jobs are added, both show Queued with the label that says why while the
 # queue's own `paused` stays false, history stays as it was, and the ids stay the same; the file is
-# put right and both complete under the same ids, byte for byte. In M3 a [[server]] edit applies at
-# a restart (plan HP15), so (a) and (b) break and repair by restarting the server on the edited
-# file; (c) is repaired by reloading the file (POST /native/v1/reload with the full key), which
-# builds the engine in the running process, and asserts the pid did not change. (d) restarts the
+# put right and both complete under the same ids, byte for byte. Each break is made by restarting the
+# server on the edited file. (a) and (c) are repaired by reloading the file (POST /native/v1/reload with
+# the full key), which gives the running engine the right password or builds it, and probes the held
+# queue at once, and assert the pid did not change; (b) is repaired by a restart. (d) restarts the
 # server on a tmpfs directory under /dev/shm (and says SKIP when there is none). The filler and the
 # directory are removed on every exit.
 # Needs the second build, for the quick probe clock (FUSENET_TEST_TUNING=quick: a probe of held
@@ -111,6 +113,10 @@ hold_round() {
     test "$(jq -c '.queue.paused' "$d/queue-held.json")" = false
   expect "$tag: history holds the rows it held before, no failed row" test "$(history_count)" = "$before_rows"
   expect "$tag: the server was asked for no article meanwhile" test "$(counter bodies)" = "$before_bodies"
+  if [ "$tag" = refused-login ]; then
+    expect "$tag: once a probe met the refused login, nothing connects to the server for 3 s" \
+      stats_quiet 3 "$RUN/stats" connections_opened
+  fi
   if [ -n "$warning" ]; then
     expect "$tag: fullstatus has a warning that says why: '$warning'" \
       test "$(jq --arg w "$warning" '[.status.warnings[]? | select(.text | test($w))] | length' "$d/fullstatus-held.json")" -ge 1
@@ -141,7 +147,7 @@ fix_by_restart() { restart_on_edit put_right; }
 fix_by_reload() { reload_on_edit put_right; }
 
 expect "the server starts with its news server" test "$(status_json | jq -c '[.engine.running, .engine.servers]')" = '[true,["127.0.0.1"]]'
-hold_round refused-login "$held_servers" 'authentication failed' 0 spoil_password fix_by_restart
+hold_round refused-login "$held_servers" 'authentication failed' 0 spoil_password fix_by_reload
 hold_round dead-port "$held_servers" 'Connection refused' 0 spoil_port fix_by_restart
 hold_round no-server "$held_none" '' 1 drop_servers fix_by_reload
 

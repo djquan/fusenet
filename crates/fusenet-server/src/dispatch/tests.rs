@@ -753,3 +753,53 @@ async fn the_orphans_among_many_work_directories_are_found_in_one_read_of_the_st
     assert_eq!(reads.load(std::sync::atomic::Ordering::SeqCst), 1);
     store.shutdown().await.unwrap();
 }
+
+/// What a probe of the held servers says: a server that answers ends the hold, a refused login is
+/// named so that no probe tries it again, and none left to ask is every server refusing, not
+/// nothing to ask.
+#[test]
+fn a_probe_names_the_refused_logins_and_says_when_every_server_asked_refused() {
+    use super::Probed;
+    use fusenet::{ServerFailure, ServerId};
+
+    let refused = Err(ServerFailure::AuthFailed("481".into()));
+    let full = Err(ServerFailure::ConnectionLimit("502".into()));
+    let away = Err(ServerFailure::Unreachable("reset".into()));
+    let (first, second) = (ServerId::new(0), ServerId::new(1));
+    assert_eq!(
+        Probed::of([(first, &refused), (second, &Ok(false))], false),
+        Probed::Answered,
+        "a 430 is an answer"
+    );
+    assert_eq!(
+        Probed::of([(first, &refused), (second, &away)], false),
+        Probed::Silent {
+            refused: vec![first],
+            every: false
+        }
+    );
+    assert_eq!(
+        Probed::of([(first, &full)], true),
+        Probed::Silent {
+            refused: Vec::new(),
+            every: false
+        },
+        "a full server is no refused login and is asked again"
+    );
+    assert_eq!(
+        Probed::of([(second, &refused)], true),
+        Probed::Silent {
+            refused: vec![second],
+            every: true
+        }
+    );
+    assert_eq!(
+        Probed::of([], true),
+        Probed::Silent {
+            refused: Vec::new(),
+            every: true
+        },
+        "every server was left out"
+    );
+    assert_eq!(Probed::of([], false), Probed::Unknown);
+}

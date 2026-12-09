@@ -196,6 +196,7 @@ fn servers_down(status: &ServerStatus, settings: &Settings) -> Option<ServersDow
             index,
             name: server.name.clone(),
             problem: problem.text.clone(),
+            login: problem.login,
         });
     }
     first

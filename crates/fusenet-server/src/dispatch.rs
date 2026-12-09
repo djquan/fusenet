@@ -50,7 +50,7 @@ use std::sync::Arc;
 use std::sync::atomic::AtomicBool;
 use std::time::Duration;
 
-use fusenet::{Engine, JobControl, JobHandle, JobId};
+use fusenet::{Engine, JobControl, JobHandle, JobId, ServerFailure, ServerId};
 use fusenet_config::HistoryRetention;
 use tokio::sync::{Notify, mpsc, watch};
 use tokio::task::{JoinError, JoinHandle};
@@ -79,7 +79,7 @@ use crate::domain::{
 use crate::follow::{Follow, Followed, follow};
 use crate::live::Board;
 use crate::post::{PostError, Step, engine_options};
-use crate::server_status::ServerStatus;
+use crate::server_status::{ServerStatus, locks_out};
 use crate::settings::EngineSlot;
 use crate::store::{Removed, Store, StoreError};
 use owed::{Owing, Then};
@@ -270,14 +270,64 @@ impl Questions {
     }
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 enum Probed {
     /// A server delivered the article, or said it does not have it.
     Answered,
-    /// No server did either.
-    Silent,
+    /// No server did either. Those in `refused` refused the login, and `every` says that every
+    /// server asked did, or that every server was left out, so none is left to ask.
+    Silent { refused: Vec<ServerId>, every: bool },
     /// There was nothing to ask: the NZB has no article, or no server is configured.
     Unknown,
+}
+
+impl Probed {
+    /// What the outcome of each server asked says, when some servers were `skipped` or none.
+    fn of<'a>(
+        outcomes: impl IntoIterator<Item = (ServerId, &'a Result<bool, ServerFailure>)>,
+        skipped: bool,
+    ) -> Self {
+        let mut asked = 0;
+        let mut refused = Vec::new();
+        for (server, outcome) in outcomes {
+            asked += 1;
+            match outcome {
+                Ok(_) => return Self::Answered,
+                Err(failure) if locks_out(failure) => refused.push(server),
+                Err(_) => {}
+            }
+        }
+        if asked == 0 && !skipped {
+            return Self::Unknown;
+        }
+        Self::Silent {
+            every: refused.len() == asked,
+            refused,
+        }
+    }
+}
+
+/// The servers whose login a probe saw refused while the queue is held for the servers (HP20).
+/// No probe logs in to them again, as some providers lock an account after repeated bad logins.
+/// Once every server has, nothing is left to ask: the held queue waits for the servers to change,
+/// an ask, or a Test of one that logs in.
+#[derive(Debug, Default)]
+struct RefusedLogins {
+    servers: Vec<ServerId>,
+    every: bool,
+}
+
+impl RefusedLogins {
+    fn add(&mut self, servers: &[ServerId], every: bool) {
+        self.servers.extend_from_slice(servers);
+        self.every |= every;
+    }
+
+    /// The server logged in after all.
+    fn forgive(&mut self, server: ServerId) {
+        self.servers.retain(|refused| *refused != server);
+        self.every = false;
+    }
 }
 
 async fn probed(probe: &mut Option<Probe>) -> Result<Probed, JoinError> {
@@ -316,6 +366,8 @@ struct Actor {
     questions: Questions,
     /// Probes of the held servers that found no answer since they were last released.
     failed_probes: usize,
+    /// The logins the probes of the hold saw refused.
+    refused: RefusedLogins,
     /// The engine has other servers since the held ones were last asked, so they are asked at
     /// once, with the new list.
     probe_now: bool,
@@ -402,6 +454,7 @@ impl Actor {
     /// held queue is probed again at once, and the job that downloads is submitted again.
     fn servers_replaced(&mut self) {
         self.servers_changed = true;
+        self.refused = RefusedLogins::default();
         if let Some(probe) = self
             .questions
             .asking
@@ -1150,6 +1203,7 @@ impl Actor {
         let task = tokio::spawn(hold::ask_servers(
             engine,
             self.store.nzb_path(&judging.content),
+            self.refused.servers.clone(),
         ));
         self.questions.asking = Some(Probe {
             why: Why::Judge(judging),
@@ -1176,8 +1230,15 @@ impl Actor {
         let answer = joined.unwrap_or(Probed::Unknown);
         match probe.why {
             Why::Held(nzo) => match answer {
-                Probed::Silent => {
+                Probed::Silent { refused, every } => {
+                    self.refused.add(&refused, every);
                     self.failed_probes += 1;
+                    if self.refused.every {
+                        tracing::info!(
+                            "every news server refused the login; the held jobs wait for a change to the servers or a Test"
+                        );
+                        return Ok(());
+                    }
                     self.reprobe(&nzo).await
                 }
                 Probed::Answered | Probed::Unknown => {
@@ -1208,7 +1269,8 @@ impl Actor {
                 ) {
                     return Ok(());
                 }
-                if answer == Probed::Silent {
+                if let Probed::Silent { refused, every } = answer {
+                    self.refused.add(&refused, every);
                     return self.stop_row(&row, stopped, bytes_now).await;
                 }
                 let before = Progress {

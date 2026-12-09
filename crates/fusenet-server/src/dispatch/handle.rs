@@ -196,6 +196,7 @@ impl Dispatcher {
             runs: Vec::new(),
             questions: super::Questions::default(),
             failed_probes: 0,
+            refused: super::RefusedLogins::default(),
             probe_now: false,
             servers_changed: false,
             deadline: None,

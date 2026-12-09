@@ -51,8 +51,8 @@ pub struct Problem {
     pub detail: String,
     /// Whether the server was reached and refused the login, as against not being reached.
     pub login: bool,
-    /// Whether trying the login again can lock the account: the server refused the user name or
-    /// password. The recheck timer leaves such a server alone.
+    /// Whether trying the login again can lock the account ([`locks_out`]). The recheck timer
+    /// leaves such a server alone.
     pub lockout: bool,
 }
 
@@ -212,8 +212,15 @@ pub fn problem_of(failure: &ServerFailure, target: &Target, waited: Duration) ->
         next,
         detail: failure.to_string(),
         login,
-        lockout: matches!(failure, ServerFailure::AuthFailed(_)),
+        lockout: locks_out(failure),
     }
+}
+
+/// Whether trying the login again after `failure` can lock the account: the server refused the
+/// user name or password. A server full of connections, or one that cannot be reached, is not.
+/// Both the recheck timer and the probe of a queue held for the servers leave such a server alone.
+pub fn locks_out(failure: &ServerFailure) -> bool {
+    matches!(failure, ServerFailure::AuthFailed(_))
 }
 
 /// The last outcome of a probe of a server and when it was made.
@@ -365,14 +372,21 @@ impl ServerStatus {
     }
 
     /// Notes what a Test of the server at `index` found, when the Test was of the server as it is
-    /// stored: a Test of a form with other values says nothing of the server.
-    pub fn tested(&self, snap: &Snapshot, index: usize, target: &Target, found: &Probe) {
-        let Some((name, made_from, stored)) = stored_target(snap, index) else {
-            return;
-        };
-        if digest_of(target) == digest_of(&stored) {
-            self.record(&name, made_from, found.clone());
+    /// stored: a Test of a form with other values says nothing of the server. Gives the server's
+    /// name when it noted it.
+    pub fn tested(
+        &self,
+        snap: &Snapshot,
+        index: usize,
+        target: &Target,
+        found: &Probe,
+    ) -> Option<String> {
+        let (name, made_from, stored) = stored_target(snap, index)?;
+        if digest_of(target) != digest_of(&stored) {
+            return None;
         }
+        self.record(&name, made_from, found.clone());
+        Some(name)
     }
 }
 

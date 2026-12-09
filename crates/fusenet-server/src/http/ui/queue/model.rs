@@ -292,6 +292,8 @@ pub struct ServersDown {
     pub name: String,
     /// What is wrong, in the words of a probe.
     pub problem: String,
+    /// Whether the server was reached and refused the login, which the alert says as System does.
+    pub login: bool,
 }
 
 /// Why the disk watchdog paused downloading: the disk it judged with the least room, and the
@@ -1411,6 +1413,7 @@ mod tests {
             index: 1,
             name: "news".to_owned(),
             problem: "Nothing answers at news.example.com:563.".to_owned(),
+            login: false,
         };
         let rows = [active(1, 10_000)];
         let mut view = running(1, 2_500, 500);
