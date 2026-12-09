@@ -14,6 +14,7 @@ fn show() -> Show {
         keys: vec![key("Show Name")],
         tvdb: Some(TVDB),
         tvmaze: Some(TVMAZE),
+        year: None,
         resolution: ResolutionFilter::Any,
     }
 }

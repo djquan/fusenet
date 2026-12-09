@@ -61,6 +61,8 @@ pub struct Show {
     pub tvdb: Option<u32>,
     /// TVmaze id.
     pub tvmaze: Option<u32>,
+    /// The year of the show's first episode, from TVmaze's premiere date.
+    pub year: Option<u16>,
     /// The resolution wanted.
     pub resolution: ResolutionFilter,
 }

@@ -18,7 +18,7 @@ The hostile input here is a release name from an indexer and a JSON answer from 
 | `choose::Wants::{in_season, season_pack}` | The episodes wanted in a season, and the episodes a pack of the whole season would give, when it has fully aired and every monitored episode of it is wanted. `choose` reads the season pack rule from it, and so does the watcher when it plans a search |
 | `AirDate`, `parse_rfc3339` | A calendar date from year 1 to 9999 and its unix second; an RFC 3339 time with its offset to unix seconds, by hand |
 
-`tvmaze::Show` is what TVmaze says, and `choose::Show` is what the choice needs (title keys, ids, and the resolution wanted); the two are different types in different modules.
+`tvmaze::Show` is what TVmaze says, and `choose::Show` is what the choice needs (title keys, ids, the year of its first episode, and the resolution wanted); the two are different types in different modules.
 
 ## What the readers do with what they are sent
 
@@ -119,6 +119,7 @@ fn main() {
         keys: vec![key("The Office")],
         tvdb: Some(73244),
         tvmaze: Some(526),
+        year: Some(2005),
         resolution: ResolutionFilter::Any,
     };
     let mut wants = Wants::default();
