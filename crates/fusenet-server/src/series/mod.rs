@@ -37,7 +37,7 @@ use tokio::sync::Notify;
 
 pub use add::{REFRESH_EVERY_SECS, REFRESH_PER_CALL, RefreshReport};
 pub use error::SeriesError;
-pub use model::{EpisodeView, Hunt, ShowDetail, ShowSummary};
+pub use model::{EpisodeView, Hunt, ShowDetail, ShowSummary, SpecialView};
 pub use tvmaze::{Tvmaze, TvmazeError};
 pub use watch::{Stepped, Watch};
 
@@ -199,6 +199,7 @@ impl Series {
         };
         Ok(Some(ShowDetail {
             episodes: model::views(&rows, now),
+            specials: model::special_views(&rows, now),
             show: rows.series,
         }))
     }

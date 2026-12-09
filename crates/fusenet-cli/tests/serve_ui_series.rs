@@ -927,7 +927,9 @@ async fn a_show_page_has_a_table_for_each_season_and_the_state_of_each_episode()
 /// The section of the season `name` (`Season 4`, `Specials`): its heading to its table's end.
 fn section<'a>(html: &'a str, name: &str) -> &'a str {
     let heading = format!("<h2>{name}</h2>");
-    let at = html.find(&heading).unwrap_or_else(|| panic!("no {name}: {html}"));
+    let at = html
+        .find(&heading)
+        .unwrap_or_else(|| panic!("no {name}: {html}"));
     let end = html[at..].find("</table>").unwrap();
     &html[at..at + end]
 }

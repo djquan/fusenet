@@ -71,7 +71,8 @@ pub struct Show {
     pub tvdb: Option<u32>,
     /// IMDb id, with its `tt`.
     pub imdb: Option<String>,
-    /// The episodes that have a number. Specials have none and are left out.
+    /// The episodes, in TVmaze's order, with the specials TVmaze gives no number that count
+    /// (`significant_special`).
     pub episodes: Vec<Episode>,
 }
 
@@ -82,8 +83,8 @@ pub struct Episode {
     pub id: u32,
     /// The season.
     pub season: u16,
-    /// The number in the season.
-    pub number: u16,
+    /// The number in the season. `None` for a special TVmaze gives no number.
+    pub number: Option<u16>,
     /// The title.
     pub name: String,
     /// When it airs or aired, in unix seconds. Without a time, the start of its day in UTC.
@@ -110,9 +111,10 @@ pub fn read_search(bytes: &[u8]) -> Result<Vec<ShowHit>, ReadError> {
 /// Reads the answer of `GET /shows/{id}?embed=episodes`.
 ///
 /// Fails when the answer is over [`MAX_BYTES`], lists more than [`MAX_EPISODES`] episodes
-/// (counting the specials), or has no show `id` and `name`. An episode that has no number, a
-/// season or number outside 0 to 65535, or an id or season and number an earlier one has, is
-/// left out. An episode's `aired` is its `airstamp`, else the start of its `airdate` in UTC.
+/// (counting the specials), or has no show `id` and `name`. An episode with no season, a season
+/// or number outside 0 to 65535, no number unless TVmaze calls it a `significant_special`, or an
+/// id or a season and number an earlier one has, is left out. An episode's `aired` is its
+/// `airstamp`, else the start of its `airdate` in UTC.
 pub fn read_show(bytes: &[u8]) -> Result<Show, ReadError> {
     check_size(bytes)?;
     let raw: RawShow = serde_json::from_slice(bytes)?;
@@ -191,6 +193,8 @@ struct RawEpisode {
     id: u32,
     season: Option<i64>,
     number: Option<i64>,
+    #[serde(rename = "type")]
+    kind: Option<String>,
     name: Option<String>,
     airdate: Option<String>,
     airstamp: Option<String>,
@@ -226,13 +230,15 @@ fn episodes(raw: Vec<RawEpisode>) -> Vec<Episode> {
     let mut numbers = HashSet::new();
     let mut kept = Vec::with_capacity(raw.len());
     for e in raw {
-        let (Some(season), Some(number)) = (e.season, e.number) else {
+        let Some(Ok(season)) = e.season.map(u16::try_from) else {
             continue;
         };
-        let (Ok(season), Ok(number)) = (u16::try_from(season), u16::try_from(number)) else {
-            continue;
+        let number = match e.number.map(u16::try_from) {
+            Some(Ok(number)) => Some(number),
+            None if e.kind.as_deref() == Some("significant_special") => None,
+            _ => continue,
         };
-        if !ids.insert(e.id) || !numbers.insert((season, number)) {
+        if !ids.insert(e.id) || number.is_some_and(|number| !numbers.insert((season, number))) {
             continue;
         }
         let aired = e.airstamp.as_deref().and_then(parse_rfc3339).or_else(|| {

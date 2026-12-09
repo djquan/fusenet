@@ -28,7 +28,7 @@ fn episode(id: u32, season: u16, number: u16, name: &str, aired: Option<i64>) ->
     Episode {
         id,
         season,
-        number,
+        number: Some(number),
         name: name.to_owned(),
         aired,
     }
@@ -147,7 +147,8 @@ fn an_ended_show_on_a_network_with_every_episode() {
         episode(711_203, 9, 25, "Finale (2)", Some(1_368_754_200))
     );
     assert!(show.episodes.iter().all(|e| e.aired.is_some()));
-    let mut seen: Vec<(u16, u16)> = show.episodes.iter().map(|e| (e.season, e.number)).collect();
+    let mut seen: Vec<(u16, Option<u16>)> =
+        show.episodes.iter().map(|e| (e.season, e.number)).collect();
     let in_document_order = seen.clone();
     seen.sort_unstable();
     assert_eq!(
@@ -193,6 +194,15 @@ fn a_significant_special_is_kept_with_no_number_and_the_others_are_left_out() {
     assert_eq!(read.episodes.len(), 13);
     let names: Vec<&str> = read.episodes.iter().map(|e| e.name.as_str()).collect();
     assert!(names.contains(&"The Abominable Bride"), "{names:?}");
+    let bride = read
+        .episodes
+        .iter()
+        .find(|e| e.name == "The Abominable Bride")
+        .unwrap();
+    assert_eq!(
+        (bride.id, bride.season, bride.number, bride.aired),
+        (401_163, 4, None, Some(1_451_682_000))
+    );
     for left_out in [
         "Unaired Pilot",
         "Unlocking Sherlock",
@@ -224,14 +234,18 @@ fn an_episode_with_no_number_is_kept_only_when_tvmaze_calls_it_a_significant_spe
            {"id":6,"season":null,"number":null,"type":"significant_special"},
            {"id":1,"season":2,"number":null,"type":"significant_special","name":"same id"}"#,
     );
-    let names: Vec<(u32, &str)> = shown
+    let names: Vec<(u32, Option<u16>, &str)> = shown
         .episodes
         .iter()
-        .map(|e| (e.id, e.name.as_str()))
+        .map(|e| (e.id, e.number, e.name.as_str()))
         .collect();
     assert_eq!(
         names,
-        [(1, "kept"), (2, "also kept"), (5, "no number at all")],
+        [
+            (1, None, "kept"),
+            (2, None, "also kept"),
+            (5, None, "no number at all")
+        ],
         "two specials with no number share a season, and an id is still kept once"
     );
 }
@@ -496,12 +510,12 @@ fn season_zero_and_episode_zero_are_kept() {
     let shown = episode_json(
         r#"{"id":1,"season":0,"number":1},{"id":2,"season":1,"number":0},{"id":3,"season":65535,"number":65535}"#,
     );
-    let numbers: Vec<(u16, u16)> = shown
+    let numbers: Vec<(u16, Option<u16>)> = shown
         .episodes
         .iter()
         .map(|e| (e.season, e.number))
         .collect();
-    assert_eq!(numbers, [(0, 1), (1, 0), (65535, 65535)]);
+    assert_eq!(numbers, [(0, Some(1)), (1, Some(0)), (65535, Some(65535))]);
 }
 
 #[test]

@@ -9,7 +9,7 @@
 //!   Series::detail ──► Show ─► Season ─► Episode  /series/{id}, a season, one row of it
 //! ```
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use fusenet_tv::Resolution;
 use fusenet_tv::choose::ResolutionFilter;
@@ -19,7 +19,7 @@ use crate::domain::{
     EpisodeId, EpisodeState, Monitor, NzoId, SeriesId, Timestamp, counts_as_aired,
 };
 use crate::http::date::iso8601;
-use crate::series::{EpisodeView, ShowDetail, ShowSummary};
+use crate::series::{EpisodeView, ShowDetail, ShowSummary, SpecialView};
 
 /// Where a show is on TVmaze, by its id there.
 const TVMAZE_SHOW: &str = "https://www.tvmaze.com/shows/";
@@ -234,27 +234,48 @@ impl State {
 pub struct Episode {
     pub id: EpisodeId,
     pub show: SeriesId,
-    pub number: u16,
+    /// `None` for a special TVmaze gives no number, which has no button: it is never wanted.
+    pub number: Option<u16>,
     pub title: String,
     /// What a button of the row says it is for: `S01E02 Pilot`.
     pub name: String,
     pub aired: Option<When>,
     pub monitored: bool,
     pub state: State,
+    /// Whether it counts among the aired of its season (see `counts_as_aired`).
+    counted: bool,
 }
 
 impl Episode {
-    fn of(show: SeriesId, view: EpisodeView, finished: &HashSet<NzoId>) -> Self {
+    fn of(show: SeriesId, view: EpisodeView, now: Timestamp, finished: &HashSet<NzoId>) -> Self {
+        let has = matches!(view.state, EpisodeState::Have(_));
         Self {
             id: view.id,
             show,
-            number: view.number,
+            number: Some(view.number),
             name: format!("S{:02}E{:02} {}", view.season, view.number, view.title)
                 .trim_end()
                 .to_owned(),
+            counted: counts_as_aired(view.aired, view.monitored, has, now),
             title: view.title,
             aired: view.aired.map(When::of),
             monitored: view.monitored,
+            state: State::of(&view.state, finished),
+        }
+    }
+
+    fn special(show: SeriesId, view: SpecialView, finished: &HashSet<NzoId>) -> Self {
+        Self {
+            id: view.id,
+            show,
+            number: None,
+            name: format!("S{:02} {}", view.season, view.title)
+                .trim_end()
+                .to_owned(),
+            counted: matches!(view.state, EpisodeState::Have(_)),
+            title: view.title,
+            aired: view.aired.map(When::of),
+            monitored: false,
             state: State::of(&view.state, finished),
         }
     }
@@ -271,21 +292,18 @@ pub struct Season {
     pub had: usize,
     /// How many have aired and are monitored, or have a file.
     pub aired: usize,
-    /// Whether every episode of it is monitored.
+    /// Whether every episode of it that has a number is monitored.
     pub monitored: bool,
+    /// Whether it has an episode with a number, which its buttons act on. The specials can be
+    /// only specials with none.
+    pub numbered: bool,
     pub episodes: Vec<Episode>,
 }
 
 impl Season {
     /// The season `number` of `show`, of its episodes in order.
-    fn of(
-        show: SeriesId,
-        number: u16,
-        episodes: Vec<EpisodeView>,
-        now: Timestamp,
-        finished: &HashSet<NzoId>,
-    ) -> Self {
-        let has = |episode: &EpisodeView| matches!(episode.state, EpisodeState::Have(_));
+    fn of(show: SeriesId, number: u16, episodes: Vec<Episode>) -> Self {
+        let numbered = || episodes.iter().filter(|episode| episode.number.is_some());
         Self {
             show,
             number,
@@ -293,18 +311,14 @@ impl Season {
                 0 => "Specials".to_owned(),
                 number => format!("Season {number}"),
             },
-            had: episodes.iter().filter(|episode| has(episode)).count(),
-            aired: episodes
+            had: episodes
                 .iter()
-                .filter(|episode| {
-                    counts_as_aired(episode.aired, episode.monitored, has(episode), now)
-                })
+                .filter(|episode| episode.state.word == "Have")
                 .count(),
-            monitored: episodes.iter().all(|episode| episode.monitored),
-            episodes: episodes
-                .into_iter()
-                .map(|view| Episode::of(show, view, finished))
-                .collect(),
+            aired: episodes.iter().filter(|episode| episode.counted).count(),
+            monitored: numbered().all(|episode| episode.monitored),
+            numbered: numbered().next().is_some(),
+            episodes,
         }
     }
 
@@ -337,9 +351,17 @@ impl Show {
     /// not in the queue.
     pub fn of(detail: ShowDetail, now: Timestamp, finished: &HashSet<NzoId>) -> Self {
         let show = detail.show;
-        let seasons: Vec<Season> = by_season(detail.episodes)
+        let episodes = detail
+            .episodes
             .into_iter()
-            .map(|(number, episodes)| Season::of(show.id, number, episodes, now, finished))
+            .map(|view| (view.season, Episode::of(show.id, view, now, finished)));
+        let specials = detail
+            .specials
+            .into_iter()
+            .map(|view| (0, Episode::special(show.id, view, finished)));
+        let seasons: Vec<Season> = by_season(episodes.chain(specials))
+            .into_iter()
+            .map(|(number, episodes)| Season::of(show.id, number, episodes))
             .collect();
         Self {
             id: show.id,
@@ -379,17 +401,13 @@ impl Show {
     }
 }
 
-/// The episodes in seasons, which are in the order of their numbers when the episodes are in
-/// the order of theirs.
-fn by_season(episodes: Vec<EpisodeView>) -> Vec<(u16, Vec<EpisodeView>)> {
-    let mut seasons: Vec<(u16, Vec<EpisodeView>)> = Vec::new();
-    for episode in episodes {
-        match seasons.last_mut() {
-            Some((number, episodes)) if *number == episode.season => episodes.push(episode),
-            _ => seasons.push((episode.season, vec![episode])),
-        }
+/// The episodes in seasons by number, each season's in the order they come in.
+fn by_season(episodes: impl Iterator<Item = (u16, Episode)>) -> Vec<(u16, Vec<Episode>)> {
+    let mut seasons: BTreeMap<u16, Vec<Episode>> = BTreeMap::new();
+    for (season, episode) in episodes {
+        seasons.entry(season).or_default().push(episode);
     }
-    seasons
+    seasons.into_iter().collect()
 }
 
 /// The jobs that grabbed episodes of `detail`, each once: the ones to ask the store about.
@@ -459,6 +477,17 @@ mod tests {
         ShowDetail {
             show: row(),
             episodes,
+            specials: Vec::new(),
+        }
+    }
+
+    fn special(id: i64, season: u16, title: &str, state: EpisodeState) -> SpecialView {
+        SpecialView {
+            id: EpisodeId::new(id),
+            season,
+            title: title.to_owned(),
+            aired: Some(Timestamp::from_secs(NOW.secs() - 100)),
+            state,
         }
     }
 
@@ -543,7 +572,8 @@ mod tests {
                 ..view(6, 1, 6, EpisodeState::Have(quality), false)
             },
         ];
-        let season = Season::of(SeriesId::new(3), 1, episodes, NOW, &HashSet::new());
+        let show = Show::of(detail(episodes), NOW, &HashSet::new());
+        let season = show.season(1).unwrap();
         assert_eq!(season.had, 2);
         assert_eq!(
             season.aired, 4,
@@ -556,9 +586,49 @@ mod tests {
 
     #[test]
     fn season_zero_is_the_specials() {
-        let episodes = vec![view(1, 0, 1, EpisodeState::Wanted, true)];
-        let season = Season::of(SeriesId::new(3), 0, episodes, NOW, &HashSet::new());
-        assert_eq!(season.name, "Specials");
+        let show = Show::of(
+            detail(vec![view(1, 0, 1, EpisodeState::Wanted, true)]),
+            NOW,
+            &HashSet::new(),
+        );
+        assert_eq!(show.seasons[0].name, "Specials");
+        assert!(show.seasons[0].numbered);
+    }
+
+    #[test]
+    fn a_special_with_no_number_is_among_the_specials_and_counts_only_with_a_file() {
+        let quality = Quality {
+            resolution: Resolution::R1080,
+            source: Source::WebDl,
+        };
+        let mut shown = detail(vec![view(1, 4, 1, EpisodeState::Wanted, true)]);
+        shown.specials = vec![
+            special(2, 4, "The Abominable Bride", EpisodeState::Unmonitored),
+            special(3, 2, "Kept", EpisodeState::Have(quality)),
+        ];
+        let show = Show::of(shown, NOW, &HashSet::new());
+        let names: Vec<&str> = show.seasons.iter().map(|s| s.name.as_str()).collect();
+        assert_eq!(names, ["Specials", "Season 4"]);
+        let specials = &show.seasons[0];
+        assert!(
+            !specials.numbered,
+            "no button acts on season 0, which has none"
+        );
+        assert_eq!(
+            specials
+                .episodes
+                .iter()
+                .map(|e| (e.number, e.name.as_str()))
+                .collect::<Vec<_>>(),
+            [(None, "S04 The Abominable Bride"), (None, "S02 Kept")]
+        );
+        assert_eq!(
+            specials.count(),
+            "1/1",
+            "the file counts, the unmonitored one not"
+        );
+        assert_eq!(show.season(4).unwrap().count(), "0/1");
+        assert_eq!(show.count(), "1/2");
     }
 
     #[test]
@@ -640,7 +710,7 @@ mod tests {
         assert_eq!(show.season(2).map(|season| season.number), Some(2));
         assert!(show.season(3).is_none());
         let (season, episode) = show.episode(EpisodeId::new(3)).unwrap();
-        assert_eq!((season.number, episode.number), (2, 1));
+        assert_eq!((season.number, episode.number), (2, Some(1)));
         assert_eq!(episode.name, "S02E01 Episode 1");
         assert!(show.episode(EpisodeId::new(9)).is_none());
     }

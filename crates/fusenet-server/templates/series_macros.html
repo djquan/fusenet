@@ -14,12 +14,12 @@
     and the answer, which has no `hx-trigger` once the grab is over, replaces it. -#}
 {%- macro episode_row(base, e) -%}
 <tr class="episode" id="episode-{{ e.id }}"{% if e.state.is_grabbed() %} hx-get="{{ base }}/series/{{ e.show }}/episode/{{ e.id }}" hx-trigger="every 2s"{% endif %}>
-<td class="col-number" data-label="Episode">{{ e.number }}</td>
+<td class="col-number" data-label="Episode">{% if let Some(number) = e.number %}{{ number }}{% endif %}</td>
 <td class="col-title"><span class="episode-title">{{ e.title }}</span></td>
 <td class="col-aired" data-label="Air date">{% if let Some(when) = e.aired %}<time datetime="{{ when.iso }}" data-ts="{{ when.secs }}">{{ when.text }}</time>{% endif %}</td>
 <td class="col-state">{% call state(base, e.state) %}{% endcall %}</td>
-<td class="col-monitor"><button id="monitor-{{ e.id }}" class="btn btn--quiet toggle" type="button" aria-pressed="{{ e.monitored }}" hx-post="{{ base }}/series/{{ e.show }}/episode/{{ e.id }}/{% if e.monitored %}unmonitor{% else %}monitor{% endif %}"><span class="sr-only">Monitored {{ e.name }}</span></button></td>
-<td class="col-search"><button class="btn btn--quiet" type="button" hx-post="{{ base }}/series/{{ e.show }}/episode/{{ e.id }}/search" hx-swap="none" aria-label="Search {{ e.name }}">Search</button></td>
+<td class="col-monitor">{% if e.number.is_some() %}<button id="monitor-{{ e.id }}" class="btn btn--quiet toggle" type="button" aria-pressed="{{ e.monitored }}" hx-post="{{ base }}/series/{{ e.show }}/episode/{{ e.id }}/{% if e.monitored %}unmonitor{% else %}monitor{% endif %}"><span class="sr-only">Monitored {{ e.name }}</span></button>{% endif %}</td>
+<td class="col-search">{% if e.number.is_some() %}<button class="btn btn--quiet" type="button" hx-post="{{ base }}/series/{{ e.show }}/episode/{{ e.id }}/search" hx-swap="none" aria-label="Search {{ e.name }}">Search</button>{% endif %}</td>
 </tr>
 {%- endmacro -%}
 
@@ -29,10 +29,11 @@
 <header class="season-head" id="season-{{ season.number }}-head"{% if oob %} hx-swap-oob="true"{% endif %}>
 <h2>{{ season.name }}</h2>
 <span class="season-count">{{ season.count() }}</span>
-<span class="season-actions">
+{% if season.numbered %}<span class="season-actions">
 <button class="btn btn--quiet" type="button" hx-post="{{ base }}/series/{{ season.show }}/season/{{ season.number }}/search" hx-swap="none" aria-label="Search {{ season.name }}">Search</button>
 <button id="monitor-season-{{ season.number }}" class="btn btn--quiet toggle" type="button" aria-pressed="{{ season.monitored }}" hx-post="{{ base }}/series/{{ season.show }}/season/{{ season.number }}/{% if season.monitored %}unmonitor{% else %}monitor{% endif %}" hx-target="#season-{{ season.number }}" hx-swap="outerHTML">Monitored<span class="sr-only"> {{ season.name }}</span></button>
 </span>
+{% endif %}
 </header>
 {%- endmacro -%}
 

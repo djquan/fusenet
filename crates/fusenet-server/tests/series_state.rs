@@ -165,7 +165,7 @@ async fn a_special_with_no_number_is_listed_and_never_wanted() {
     let id = rig.add_all(OFFICE).await;
     let special = |detail: &fusenet_server::series::ShowDetail| {
         detail
-            .episodes
+            .specials
             .iter()
             .find(|e| e.title == "Behind the Scenes")
             .cloned()

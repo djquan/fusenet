@@ -115,6 +115,39 @@ async fn a_refresh_takes_a_changed_title_and_air_date_and_keeps_the_folder() {
 }
 
 #[tokio::test]
+async fn a_refresh_adds_a_new_special_with_no_number_and_drops_one_tvmaze_dropped() {
+    let rig = Rig::start(Vec::new()).await;
+    let now = rig.now();
+    rig.tvmaze.set_shows(vec![office(now)]);
+    let id = rig.add_all(OFFICE).await;
+    rig.tvmaze
+        .set_shows(vec![office(now).special(2, "Gag Reel", Some(now - DAY))]);
+    assert_eq!(rig.series.refresh(id).await.unwrap(), counts(1, 0, 0));
+    let titles = |detail: &fusenet_server::series::ShowDetail| -> Vec<(u16, String)> {
+        detail
+            .specials
+            .iter()
+            .map(|e| (e.season, e.title.clone()))
+            .collect()
+    };
+    let detail = rig.series.detail(id).await.unwrap().unwrap();
+    assert_eq!(
+        titles(&detail),
+        [
+            (1, "Behind the Scenes".to_owned()),
+            (2, "Gag Reel".to_owned())
+        ],
+        "by air date"
+    );
+    assert_eq!(detail.episodes.len(), 5);
+
+    rig.tvmaze.set_shows(vec![office(now)]);
+    assert_eq!(rig.series.refresh(id).await.unwrap(), counts(0, 0, 1));
+    let detail = rig.series.detail(id).await.unwrap().unwrap();
+    assert_eq!(titles(&detail), [(1, "Behind the Scenes".to_owned())]);
+}
+
+#[tokio::test]
 async fn a_refresh_drops_an_episode_tvmaze_dropped_and_keeps_one_that_has_a_file() {
     let rig = Rig::start(Vec::new()).await;
     let now = rig.now();
@@ -199,7 +232,11 @@ async fn a_show_that_is_gone_from_tvmaze_or_from_the_store_is_not_found() {
         rig.series.refresh(SeriesId::new(99)).await,
         Err(SeriesError::NotFound)
     ));
-    assert_eq!(rig.rows("episode"), 5, "nothing was dropped for it");
+    assert_eq!(
+        rig.rows("episode"),
+        6,
+        "nothing was dropped for it, the special with no number among them"
+    );
 }
 
 #[tokio::test]

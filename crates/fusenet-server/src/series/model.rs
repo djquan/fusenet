@@ -65,6 +65,8 @@ pub struct ShowDetail {
     pub show: SeriesRow,
     /// Its episodes by season and number, each with what it is now.
     pub episodes: Vec<EpisodeView>,
+    /// Its specials with no number, by air date, each with what it is now.
+    pub specials: Vec<SpecialView>,
 }
 
 /// What the watcher needs to look for the episodes of one show, read together.
@@ -122,6 +124,42 @@ pub struct EpisodeView {
     pub monitored: bool,
     /// What it is now. See [`episode_state`].
     pub state: EpisodeState,
+}
+
+/// A special with no number, with what it is now: never wanted, so `Unaired`, `Unmonitored` or
+/// `Have`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecialView {
+    /// The episode's number, which the pages' links carry.
+    pub id: EpisodeId,
+    /// The season TVmaze lists it in.
+    pub season: u16,
+    /// The title.
+    pub title: String,
+    /// When it airs or aired, if TVmaze says.
+    pub aired: Option<Timestamp>,
+    /// What it is now. See [`episode_state`].
+    pub state: EpisodeState,
+}
+
+/// The specials of a show with the state of each at `now`, in the order of the rows.
+pub(super) fn special_views(rows: &SeriesEpisodes, now: Timestamp) -> Vec<SpecialView> {
+    rows.specials
+        .iter()
+        .map(|special| SpecialView {
+            id: special.id,
+            season: special.season,
+            title: special.title.clone(),
+            aired: special.aired,
+            state: episode_state(
+                special.aired,
+                false,
+                special.file.as_ref().map(|file| file.quality),
+                rows.grabs.get(&special.id),
+                now,
+            ),
+        })
+        .collect()
 }
 
 /// The episodes of a show with the state of each at `now`, in the order of the rows.
@@ -252,6 +290,7 @@ mod tests {
         SeriesEpisodes {
             series: series(),
             episodes,
+            specials: Vec::new(),
             grabs: grabs
                 .iter()
                 .map(|(episode, nzo)| (EpisodeId::new(*episode), NzoId::parse(nzo).unwrap()))

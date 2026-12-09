@@ -67,7 +67,7 @@ pub struct EpisodeRow {
     pub series: SeriesId,
     /// TVmaze's id of the episode.
     pub tvmaze: u32,
-    /// The season. Specials have no number and are not stored.
+    /// The season: 0 for the specials TVmaze numbers.
     pub season: u16,
     /// The number in the season.
     pub number: u16,
@@ -78,6 +78,24 @@ pub struct EpisodeRow {
     /// Whether the watcher looks for it.
     pub monitored: bool,
     /// The file the import placed, once it did.
+    pub file: Option<EpisodeFile>,
+}
+
+/// A special TVmaze gives no number. It is listed with its show and never wanted, so no grab
+/// holds it and the watcher never reads it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SpecialRow {
+    /// The row's number.
+    pub id: EpisodeId,
+    /// TVmaze's id of the episode.
+    pub tvmaze: u32,
+    /// The season TVmaze lists it in.
+    pub season: u16,
+    /// The title as TVmaze last said it.
+    pub title: String,
+    /// When it airs or aired. `None` while TVmaze gives no date.
+    pub aired: Option<Timestamp>,
+    /// The file it has, which only an episode that lost its number keeps.
     pub file: Option<EpisodeFile>,
 }
 
@@ -139,6 +157,8 @@ pub struct SeriesEpisodes {
     pub series: SeriesRow,
     /// Its episodes, by season and number.
     pub episodes: Vec<EpisodeRow>,
+    /// Its specials with no number, by air date.
+    pub specials: Vec<SpecialRow>,
     /// For each episode a live grab holds, the grab's job.
     pub grabs: HashMap<EpisodeId, NzoId>,
 }
@@ -225,7 +245,8 @@ impl Store {
                        (SELECT COUNT(*) FROM episode e \
                          WHERE e.series = s.id AND e.file IS NOT NULL), \
                        (SELECT COUNT(*) FROM episode e WHERE e.series = s.id \
-                         AND ((e.aired <= ?1 AND e.monitored = 1) OR e.file IS NOT NULL)), \
+                         AND ((e.aired <= ?1 AND e.monitored = 1 AND e.number IS NOT NULL) \
+                           OR e.file IS NOT NULL)), \
                        (SELECT MIN(e.aired) FROM episode e WHERE e.series = s.id AND e.aired > ?1) \
                      FROM series s ORDER BY s.title COLLATE NOCASE, s.id",
                     columns = prefixed(SERIES_COLUMNS, "s."),
@@ -256,11 +277,18 @@ impl Store {
                     return Ok(None);
                 };
                 let mut statement = tx.prepare(&format!(
-                    "SELECT {EPISODE_COLUMNS} FROM episode WHERE series = ?1 \
-                     ORDER BY season, number"
+                    "SELECT {EPISODE_COLUMNS} FROM episode \
+                     WHERE series = ?1 AND number IS NOT NULL ORDER BY season, number"
                 ))?;
                 let episodes = statement
                     .query_map([id.get()], episode_row)?
+                    .collect::<Result<_, _>>()?;
+                let mut statement = tx.prepare(
+                    "SELECT id, tvmaze, season, title, aired, file, file_size, file_quality \
+                     FROM episode WHERE series = ?1 AND number IS NULL ORDER BY aired, id",
+                )?;
+                let specials = statement
+                    .query_map([id.get()], special_row)?
                     .collect::<Result<_, _>>()?;
                 let mut statement = tx.prepare(
                     "SELECT g.episode, g.nzo_id FROM series_grab_episode g \
@@ -275,6 +303,7 @@ impl Store {
                 Ok(Some(SeriesEpisodes {
                     series,
                     episodes,
+                    specials,
                     grabs,
                 }))
             })
@@ -428,21 +457,6 @@ fn series_row(row: &Row<'_>) -> rusqlite::Result<SeriesRow> {
 }
 
 fn episode_row(row: &Row<'_>) -> rusqlite::Result<EpisodeRow> {
-    let path: Option<String> = row.get(8)?;
-    let file = match path {
-        Some(path) => {
-            let size: i64 = row.get::<_, Option<i64>>(9)?.unwrap_or_default();
-            Some(EpisodeFile {
-                path: PathBuf::from(path),
-                size: u64::try_from(size).map_err(|e| column_error(9, Type::Integer, e))?,
-                quality: match row.get::<_, Option<String>>(10)? {
-                    Some(text) => parse_at::<Quality>(10, &text)?,
-                    None => Quality::default(),
-                },
-            })
-        }
-        None => None,
-    };
     Ok(EpisodeRow {
         id: EpisodeId::new(row.get(0)?),
         series: SeriesId::new(row.get(1)?),
@@ -452,8 +466,35 @@ fn episode_row(row: &Row<'_>) -> rusqlite::Result<EpisodeRow> {
         title: row.get(5)?,
         aired: time_opt(row, 6)?,
         monitored: row.get(7)?,
-        file,
+        file: file_at(row, 8)?,
     })
+}
+
+fn special_row(row: &Row<'_>) -> rusqlite::Result<SpecialRow> {
+    Ok(SpecialRow {
+        id: EpisodeId::new(row.get(0)?),
+        tvmaze: row.get(1)?,
+        season: row.get(2)?,
+        title: row.get(3)?,
+        aired: time_opt(row, 4)?,
+        file: file_at(row, 5)?,
+    })
+}
+
+/// The file of the columns `file`, `file_size` and `file_quality` from `at`.
+fn file_at(row: &Row<'_>, at: usize) -> rusqlite::Result<Option<EpisodeFile>> {
+    let Some(path) = row.get::<_, Option<String>>(at)? else {
+        return Ok(None);
+    };
+    let size: i64 = row.get::<_, Option<i64>>(at + 1)?.unwrap_or_default();
+    Ok(Some(EpisodeFile {
+        path: PathBuf::from(path),
+        size: u64::try_from(size).map_err(|e| column_error(at + 1, Type::Integer, e))?,
+        quality: match row.get::<_, Option<String>>(at + 2)? {
+            Some(text) => parse_at::<Quality>(at + 2, &text)?,
+            None => Quality::default(),
+        },
+    }))
 }
 
 fn time(row: &Row<'_>, index: usize) -> rusqlite::Result<Timestamp> {

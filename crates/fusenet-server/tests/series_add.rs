@@ -76,7 +76,7 @@ async fn what_is_typed_in_a_search_reaches_tvmaze_as_one_value() {
 }
 
 #[tokio::test]
-async fn adding_a_show_stores_it_with_its_numbered_episodes_and_a_folder_of_its_name_and_year() {
+async fn adding_a_show_stores_it_with_its_episodes_and_a_folder_of_its_name_and_year() {
     let rig = rig().await;
     let id = rig
         .series
@@ -116,14 +116,33 @@ async fn adding_a_show_stores_it_with_its_numbered_episodes_and_a_folder_of_its_
             (1, 3, "Health Care"),
             (2, 1, "The Dundies"),
             (2, 2, "Sexual Harassment"),
-        ],
-        "the special has no number and is not stored"
+        ]
+    );
+    let specials: Vec<(u16, &str)> = detail
+        .specials
+        .iter()
+        .map(|e| (e.season, e.title.as_str()))
+        .collect();
+    assert_eq!(
+        specials,
+        [(1, "Behind the Scenes")],
+        "the special has no number, in the season TVmaze gives it"
     );
     assert_eq!(
         rig.tvmaze.requests(),
         [format!("/shows/{OFFICE}?embed=episodes")]
     );
-    assert_eq!(rig.rows("episode"), 5);
+    assert_eq!(rig.rows("episode"), 6);
+    assert_eq!(
+        rig.sql(|db| db
+            .query_row(
+                "SELECT count(*) FROM episode WHERE number IS NULL",
+                [],
+                |row| row.get::<_, i64>(0)
+            )
+            .unwrap()),
+        1
+    );
 }
 
 #[tokio::test]
