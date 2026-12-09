@@ -1,7 +1,8 @@
 //! Runs an [`IndexerServer`] on its own so a person, an agent or a journey can point a real
 //! Newznab client at it with curl. It lists episodes of one show, every one of which downloads
-//! the same NZB, prints `listening <addr>` on stdout and serves until it is killed. Faults are
-//! set by flags and, while it runs, by editing `--faults-file`.
+//! the same NZB, or the releases of a `--catalog` file, prints `listening <addr>` on stdout and
+//! serves until it is killed. Faults are set by flags and, while it runs, by editing
+//! `--faults-file`.
 //!
 //! ```text
 //! cargo run -p fusenet-testserver --example serve-indexer -- [options]
@@ -9,7 +10,7 @@
 
 use std::convert::Infallible;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::time::Duration;
@@ -19,6 +20,7 @@ use fusenet_testserver::{
     ArticleSource, ErrorReply, IndexerConfig, IndexerFaults, IndexerServer, LinkKey, Malformed,
     Release, SeenKind, SeenRequest, Takedown, dated_episodes,
 };
+use serde_json::Value;
 
 const USAGE: &str = "\
 usage: serve-indexer [options]
@@ -29,6 +31,10 @@ usage: serve-indexer [options]
                          localhost, and start links with https://
   --nzb FILE             the NZB every release downloads (default: an NZB of one 100000 byte
                          file that no news server serves)
+  --catalog FILE         list the releases of this JSON file instead of the episodes of --show:
+                         an array of objects with title, guid, posted (seconds since 1970),
+                         size, nzb (a file, relative to the catalog's folder), and optionally
+                         categories (default [5000, 5040]), tvdb, season and episode
   --show NAME            the show whose episodes are listed (default Show)
   --tvdb ID              its TVDB id (default 81189)
   --releases N           how many episodes (default 25)
@@ -70,6 +76,7 @@ struct Options {
     api_path: String,
     tls: bool,
     nzb: Option<PathBuf>,
+    catalog: Option<PathBuf>,
     show: String,
     tvdb: u32,
     releases: usize,
@@ -205,6 +212,7 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Options, String> {
         api_path: "/api".to_owned(),
         tls: false,
         nzb: None,
+        catalog: None,
         show: "Show".to_owned(),
         tvdb: 81189,
         releases: 25,
@@ -227,6 +235,7 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Options, String> {
             "--api-path" => options.api_path = value()?,
             "--tls" => options.tls = true,
             "--nzb" => options.nzb = Some(value()?.into()),
+            "--catalog" => options.catalog = Some(value()?.into()),
             "--show" => options.show = value()?,
             "--tvdb" => options.tvdb = number(&flag, &value()?)?,
             "--releases" => options.releases = number(&flag, &value()?)?,
@@ -247,6 +256,83 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Options, String> {
 fn description(title: &str, bytes: usize) -> String {
     let line = format!("{title}: video 1920x1080 h264, audio English AAC 2.0, subtitles English. ");
     line.chars().cycle().take(bytes).collect()
+}
+
+/// The releases of the catalog file at `path`, each with the NZB its `nzb` names.
+fn catalog(path: &Path) -> Result<Vec<Release>, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let entries: Vec<Value> =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    let folder = path.parent().unwrap_or(Path::new("."));
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            release_of(entry, folder)
+                .map_err(|e| format!("{}: release {index}: {e}", path.display()))
+        })
+        .collect()
+}
+
+/// One release of a catalog, its NZB read from `folder` unless its path is absolute.
+fn release_of(entry: &Value, folder: &Path) -> Result<Release, String> {
+    let text = |name: &str| {
+        entry
+            .get(name)
+            .and_then(Value::as_str)
+            .ok_or(format!("{name} needs a string"))
+    };
+    let number = |name: &str| -> Result<Option<u64>, String> {
+        match entry.get(name) {
+            None | Some(Value::Null) => Ok(None),
+            Some(value) => value
+                .as_u64()
+                .map(Some)
+                .ok_or(format!("{name} needs a number")),
+        }
+    };
+    let small = |name: &str| -> Result<Option<u32>, String> {
+        number(name)?
+            .map(|value| u32::try_from(value).map_err(|_| format!("{name} is too large")))
+            .transpose()
+    };
+    let posted = entry
+        .get("posted")
+        .and_then(Value::as_i64)
+        .ok_or("posted needs a number")?;
+    let size = number("size")?.ok_or("size needs a number")?;
+    let nzb_path = folder.join(text("nzb")?);
+    let nzb =
+        std::fs::read(&nzb_path).map_err(|e| format!("cannot read {}: {e}", nzb_path.display()))?;
+    let mut release = Release::new(text("title")?, text("guid")?, posted, size, nzb);
+    if let Some(categories) = entry.get("categories") {
+        release.item.categories = categories
+            .as_array()
+            .ok_or("categories needs an array")?
+            .iter()
+            .map(|category| {
+                category
+                    .as_u64()
+                    .and_then(|number| u32::try_from(number).ok())
+                    .ok_or("categories needs numbers")
+            })
+            .collect::<Result<_, _>>()?;
+    }
+    release.item.ids.tvdb = small("tvdb")?;
+    if let Some(season) = small("season")? {
+        release
+            .item
+            .attrs
+            .push(("season".to_owned(), format!("S{season:02}")));
+    }
+    if let Some(episode) = small("episode")? {
+        release
+            .item
+            .attrs
+            .push(("episode".to_owned(), format!("E{episode:02}")));
+    }
+    Ok(release)
 }
 
 /// Appends a line for each request to `path`, and says how many it wrote.
@@ -292,14 +378,17 @@ fn run() -> Result<Infallible, String> {
         .nzb("news.verify")
         .into_bytes(),
     };
-    let mut releases = dated_episodes(
-        &options.show,
-        options.tvdb,
-        options.releases,
-        options.newest,
-        options.step_seconds,
-        &nzb,
-    );
+    let mut releases = match &options.catalog {
+        Some(path) => catalog(path)?,
+        None => dated_episodes(
+            &options.show,
+            options.tvdb,
+            options.releases,
+            options.newest,
+            options.step_seconds,
+            &nzb,
+        ),
+    };
     for number in 0..options.movies {
         releases.push(Release::movie(
             &format!("{}", number + 1),
@@ -468,6 +557,8 @@ mod tests {
             "3000",
             "--faults-file",
             "f",
+            "--catalog",
+            "c.json",
         ])
         .unwrap();
         assert_eq!(options.api_key, "k");
@@ -480,6 +571,110 @@ mod tests {
         assert_eq!((options.newest, options.step_seconds), (10, 2));
         assert_eq!(options.description_bytes, 3000);
         assert_eq!(options.faults_file, Some(PathBuf::from("f")));
+        assert_eq!(options.catalog, Some(PathBuf::from("c.json")));
+    }
+
+    /// A folder of its own under the system's temporary folder, empty.
+    fn scratch(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("serve-indexer-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(dir.join("nzb")).unwrap();
+        dir
+    }
+
+    #[test]
+    fn a_catalog_lists_its_releases_each_with_the_nzb_it_names() {
+        let dir = scratch("catalog");
+        std::fs::write(dir.join("nzb/e1.nzb"), b"episode").unwrap();
+        std::fs::write(dir.join("nzb/pack.nzb"), b"pack").unwrap();
+        let movie = dir.join("movie.nzb");
+        std::fs::write(&movie, b"movie").unwrap();
+        let text = format!(
+            r#"[
+              {{"title": "Show.S01E02.1080p.WEB.h264-FUSE", "guid": "tvdb81189s1e2", "posted": 1700000000,
+                "size": 1500000000, "tvdb": 81189, "season": 1, "episode": 2, "nzb": "nzb/e1.nzb"}},
+              {{"title": "Show.S02.1080p.BluRay.x264-FUSE", "guid": "pack", "posted": 1690000000,
+                "size": 9000000000, "season": 2, "nzb": "nzb/pack.nzb"}},
+              {{"title": "Movie.2019.1080p.BluRay.x264-FUSE", "guid": "movie", "posted": 1600000000,
+                "size": 4000000000, "categories": [2000, 2040], "nzb": {movie:?}}}
+            ]"#
+        );
+        std::fs::write(dir.join("catalog.json"), text).unwrap();
+        let releases = catalog(&dir.join("catalog.json")).unwrap();
+
+        let episode = Release::episode("Show", 81189, 1, 2, 1_700_000_000, b"episode".as_slice());
+        assert_eq!(releases[0].item, episode.item);
+        assert_eq!(&*releases[0].nzb, b"episode");
+
+        let pack = &releases[1];
+        assert_eq!(pack.item.title, "Show.S02.1080p.BluRay.x264-FUSE");
+        assert_eq!(pack.item.categories, vec![5000, 5040]);
+        assert_eq!(pack.item.ids.tvdb, None);
+        assert_eq!(
+            pack.item.attrs,
+            vec![("season".to_owned(), "S02".to_owned())]
+        );
+        assert_eq!(
+            (pack.item.size, &*pack.nzb),
+            (Some(9_000_000_000), b"pack".as_slice())
+        );
+
+        let film = &releases[2];
+        assert_eq!(film.item.categories, vec![2000, 2040]);
+        assert!(film.item.attrs.is_empty());
+        assert_eq!(
+            (film.item.posted, &*film.nzb),
+            (Some(1_600_000_000), b"movie".as_slice())
+        );
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn a_catalog_entry_that_does_not_fit_is_an_error_that_names_it() {
+        let dir = scratch("refused");
+        std::fs::write(dir.join("nzb/a.nzb"), b"a").unwrap();
+        let good = r#""title": "T", "guid": "g", "posted": 1, "size": 2, "nzb": "nzb/a.nzb""#;
+        for (entry, says) in [
+            (
+                r#"{"guid": "g", "posted": 1, "size": 2, "nzb": "nzb/a.nzb"}"#.to_owned(),
+                "title needs a string",
+            ),
+            (
+                r#"{"title": "T", "guid": "g", "posted": 1, "size": "big", "nzb": "nzb/a.nzb"}"#
+                    .to_owned(),
+                "size needs a number",
+            ),
+            (
+                r#"{"title": "T", "guid": "g", "posted": 1, "size": 2, "nzb": "nzb/none.nzb"}"#
+                    .to_owned(),
+                "cannot read",
+            ),
+            (
+                format!("{{{good}, \"categories\": 5000}}"),
+                "categories needs an array",
+            ),
+            (
+                format!("{{{good}, \"season\": 5000000000}}"),
+                "season is too large",
+            ),
+        ] {
+            std::fs::write(
+                dir.join("catalog.json"),
+                format!(
+                    "[{good_entry}, {entry}]",
+                    good_entry = format_args!("{{{good}}}")
+                ),
+            )
+            .unwrap();
+            let error = catalog(&dir.join("catalog.json")).err().unwrap();
+            assert!(
+                error.contains("release 1: ") && error.contains(says),
+                "{error}"
+            );
+        }
+        std::fs::write(dir.join("catalog.json"), "{}").unwrap();
+        assert!(catalog(&dir.join("catalog.json")).is_err(), "not an array");
+        std::fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

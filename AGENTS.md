@@ -33,7 +33,8 @@ Other top-level directories:
 | `bench/run.py` | The benchmark suite against SABnzbd and NZBGet. `docs/benchmarks.md` has its results |
 | `scripts/ci-local/run.sh` | Runs the CI jobs the way the GitHub runner does |
 | `docs/` | `benchmarks.md`, and `web-server/`, the plan for `fusenet serve`, which is built milestone by milestone |
-| `.claude/skills/` | Project skills: `verify`, `par2-gf`, `yenc-roundtrip` |
+| `scripts/demo/` | The demo on fw13: `up.sh`, `down.sh`, `status.sh`, `check.sh`, and `seed.py`, its content |
+| `.claude/skills/` | Project skills: `verify`, `demo`, `par2-gf`, `yenc-roundtrip` |
 
 ## Toolchain
 
@@ -103,6 +104,7 @@ Nine tests are `#[ignore]`d because they take minutes or need extra tools. Each 
 | Skill | Use it when |
 | --- | --- |
 | `.claude/skills/verify` | A change touches `fusenet-cli`, `fusenet-server`, `fusenet-import`, the engine's download or post-processing path, config, exit codes, `--json` events, TLS or interrupts, or you claim something about what `fusenet` or `fusenet serve` does. It drives the real binary against a standalone test server and records proof under `target/verify-evidence/`. `features/README.md` lists what it covers and what it does not. |
+| `.claude/skills/demo` | A work stream is finished (merged into its feature branch, or a PR opened): run `scripts/demo/up.sh` from that branch and give the operator the URL and the password `test` |
 | `.claude/skills/par2-gf` | A change touches `crates/fusenet-par2/src/gf.rs`, `gf/kernel.rs` or the Kani harnesses in `gf/proofs.rs` |
 | `.claude/skills/yenc-roundtrip` | A change touches `crates/fusenet-yenc/src/encode.rs`, `decode.rs`, `header.rs`, `crc.rs` or the Kani harnesses in `decode/proofs.rs` |
 

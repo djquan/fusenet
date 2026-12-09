@@ -1,7 +1,8 @@
 //! Runs a [`TvmazeServer`] on its own so a person, an agent or a journey can point
 //! `[series] metadata_url` of `fusenet serve` at it, or `curl` at TVmaze's own JSON. It knows
-//! one show with a season of aired episodes and a season's worth of episodes still to come,
-//! prints `listening <addr>` on stdout and serves until it is killed.
+//! one show with a season of aired episodes and a season's worth of episodes still to come, or
+//! the shows of a `--catalog` file, prints `listening <addr>` on stdout and serves until it is
+//! killed.
 //!
 //! ```text
 //! cargo run -p fusenet-testserver --example serve-tvmaze -- [options]
@@ -9,11 +10,12 @@
 
 use std::convert::Infallible;
 use std::io::Write;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fusenet_testserver::{FakeShow, TvmazeConfig, TvmazeServer};
+use serde_json::Value;
 
 const USAGE: &str = "\
 usage: serve-tvmaze [options]
@@ -26,6 +28,11 @@ usage: serve-tvmaze [options]
                          before and the first on the premiere date (default 1)
   --upcoming N           how many more episodes follow them, the first 30 days from now and
                          each a day after the one before (default 1)
+  --catalog FILE         know the shows of this JSON file instead of the one above: an array
+                         of objects with id, name, and optionally premiered, ended, status,
+                         network, web_channel, country (null for none, US if left out), tvdb,
+                         updated and episodes, each with season, title, number (none for a
+                         special) and airstamp (seconds since 1970, none for no date)
   --requests-file FILE   write one line for each request the server gets, as it gets it:
                          the path and query";
 
@@ -39,6 +46,7 @@ struct Options {
     premiered: String,
     aired: u32,
     upcoming: u32,
+    catalog: Option<PathBuf>,
     requests_file: Option<PathBuf>,
 }
 
@@ -55,6 +63,7 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Options, String> {
         premiered: "2013-09-24".to_owned(),
         aired: 1,
         upcoming: 1,
+        catalog: None,
         requests_file: None,
     };
     while let Some(flag) = raw.next() {
@@ -66,6 +75,7 @@ fn parse(mut raw: impl Iterator<Item = String>) -> Result<Options, String> {
             "--premiered" => options.premiered = value()?,
             "--aired" => options.aired = number(&flag, &value()?)?,
             "--upcoming" => options.upcoming = number(&flag, &value()?)?,
+            "--catalog" => options.catalog = Some(value()?.into()),
             "--requests-file" => options.requests_file = Some(value()?.into()),
             other => return Err(format!("unknown option {other}")),
         }
@@ -122,6 +132,90 @@ fn show_of(options: &Options, now: i64) -> Result<FakeShow, String> {
     Ok(show)
 }
 
+/// The shows of the catalog file at `path`.
+fn catalog(path: &Path) -> Result<Vec<FakeShow>, String> {
+    let text = std::fs::read_to_string(path)
+        .map_err(|e| format!("cannot read {}: {e}", path.display()))?;
+    let entries: Vec<Value> =
+        serde_json::from_str(&text).map_err(|e| format!("{}: {e}", path.display()))?;
+    entries
+        .iter()
+        .enumerate()
+        .map(|(index, entry)| {
+            show_from(entry).map_err(|e| format!("{}: show {index}: {e}", path.display()))
+        })
+        .collect()
+}
+
+/// The text of `name` in `entry`, `None` when it is left out or null.
+fn text<'a>(entry: &'a Value, name: &str) -> Result<Option<&'a str>, String> {
+    match entry.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_str()
+            .map(Some)
+            .ok_or(format!("{name} needs a string")),
+    }
+}
+
+/// The number of `name` in `entry`, `None` when it is left out or null.
+fn whole<T: TryFrom<i64>>(entry: &Value, name: &str) -> Result<Option<T>, String> {
+    match entry.get(name) {
+        None | Some(Value::Null) => Ok(None),
+        Some(value) => value
+            .as_i64()
+            .and_then(|number| T::try_from(number).ok())
+            .map(Some)
+            .ok_or(format!("{name} needs a number that fits")),
+    }
+}
+
+fn show_from(entry: &Value) -> Result<FakeShow, String> {
+    let id = whole(entry, "id")?.ok_or("id needs a number")?;
+    let name = text(entry, "name")?.ok_or("name needs a string")?;
+    let mut show = FakeShow::new(id, name, text(entry, "premiered")?);
+    if let Some(ended) = text(entry, "ended")? {
+        show = show.ended(ended);
+    }
+    if let Some(status) = text(entry, "status")? {
+        show = show.status(status);
+    }
+    if let Some(network) = text(entry, "network")? {
+        show = show.network(network);
+    }
+    if let Some(channel) = text(entry, "web_channel")? {
+        show = show.web_channel(channel);
+    }
+    if entry.get("country").is_some() {
+        show = show.country(text(entry, "country")?);
+    }
+    if let Some(tvdb) = whole(entry, "tvdb")? {
+        show = show.tvdb(tvdb);
+    }
+    if let Some(updated) = whole(entry, "updated")? {
+        show = show.updated(updated);
+    }
+    let episodes = match entry.get("episodes") {
+        None => &Vec::new(),
+        Some(list) => list.as_array().ok_or("episodes needs an array")?,
+    };
+    for (index, episode) in episodes.iter().enumerate() {
+        let wrong = |e: String| format!("episode {index}: {e}");
+        let season = whole(episode, "season")
+            .map_err(wrong)?
+            .ok_or_else(|| wrong("season needs a number".to_owned()))?;
+        let title = text(episode, "title")
+            .map_err(wrong)?
+            .ok_or_else(|| wrong("title needs a string".to_owned()))?;
+        let airstamp = whole(episode, "airstamp").map_err(wrong)?;
+        show = match whole(episode, "number").map_err(wrong)? {
+            Some(number) => show.episode(season, number, title, airstamp),
+            None => show.special(season, title, airstamp),
+        };
+    }
+    Ok(show)
+}
+
 /// Appends a line for each request to `path`, and says how many it wrote.
 fn append_requests(path: &std::path::Path, seen: &[String]) -> usize {
     if seen.is_empty() {
@@ -148,13 +242,16 @@ fn run() -> Result<Infallible, String> {
         .duration_since(UNIX_EPOCH)
         .map_err(|e| e.to_string())
         .and_then(|elapsed| i64::try_from(elapsed.as_secs()).map_err(|e| e.to_string()))?;
-    let show = show_of(&options, now)?;
+    let shows = match &options.catalog {
+        Some(path) => catalog(path)?,
+        None => vec![show_of(&options, now)?],
+    };
     let runtime = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()
         .map_err(|e| e.to_string())?;
     runtime.block_on(async {
-        let server = TvmazeServer::start(TvmazeConfig::new(vec![show]))
+        let server = TvmazeServer::start(TvmazeConfig::new(shows))
             .await
             .map_err(|e| format!("cannot start the server: {e}"))?;
         println!("listening {}", server.addr());
@@ -203,6 +300,8 @@ mod tests {
             "2",
             "--requests-file",
             "/tmp/requests",
+            "--catalog",
+            "/tmp/shows.json",
         ])
         .unwrap();
         assert_eq!(
@@ -225,6 +324,79 @@ mod tests {
                 Some(PathBuf::from("/tmp/requests"))
             )
         );
+        assert_eq!(options.catalog, Some(PathBuf::from("/tmp/shows.json")));
+    }
+
+    fn written(name: &str, text: &str) -> PathBuf {
+        let path =
+            std::env::temp_dir().join(format!("serve-tvmaze-{name}-{}.json", std::process::id()));
+        std::fs::write(&path, text).unwrap();
+        path
+    }
+
+    #[test]
+    fn a_catalog_holds_shows_with_their_episodes_and_specials() {
+        let path = written(
+            "catalog",
+            r#"[
+              {"id": 7, "name": "Copper and Ash", "premiered": "2024-01-02", "ended": "2025-03-04",
+               "status": "Ended", "network": "Bramble", "web_channel": "Stream", "country": "GB",
+               "tvdb": 99, "updated": 5,
+               "episodes": [
+                 {"season": 1, "number": 1, "title": "One", "airstamp": 1704153600},
+                 {"season": 1, "title": "A Christmas", "airstamp": 1704240000},
+                 {"season": 2, "number": 1, "title": "Later"}
+               ]},
+              {"id": 8, "name": "Plain", "country": null}
+            ]"#,
+        );
+        let shows = catalog(&path).unwrap();
+        std::fs::remove_file(path).unwrap();
+        let full = FakeShow::new(7, "Copper and Ash", Some("2024-01-02"))
+            .ended("2025-03-04")
+            .status("Ended")
+            .network("Bramble")
+            .web_channel("Stream")
+            .country(Some("GB"))
+            .tvdb(99)
+            .updated(5)
+            .episode(1, 1, "One", Some(1_704_153_600))
+            .special(1, "A Christmas", Some(1_704_240_000))
+            .episode(2, 1, "Later", None);
+        let plain = FakeShow::new(8, "Plain", None).country(None);
+        assert_eq!(format!("{:?}", shows), format!("{:?}", [full, plain]));
+    }
+
+    #[test]
+    fn a_catalog_show_that_does_not_fit_is_an_error_that_names_it() {
+        for (entry, says) in [
+            (r#"{"name": "N"}"#, "show 1: id needs a number"),
+            (r#"{"id": 1}"#, "show 1: name needs a string"),
+            (
+                r#"{"id": -1, "name": "N"}"#,
+                "show 1: id needs a number that fits",
+            ),
+            (
+                r#"{"id": 1, "name": "N", "episodes": {}}"#,
+                "show 1: episodes needs an array",
+            ),
+            (
+                r#"{"id": 1, "name": "N", "episodes": [{"season": 1, "number": 1}]}"#,
+                "show 1: episode 0: title needs a string",
+            ),
+            (
+                r#"{"id": 1, "name": "N", "episodes": [{"season": 1, "title": "T", "airstamp": "soon"}]}"#,
+                "show 1: episode 0: airstamp needs a number that fits",
+            ),
+        ] {
+            let path = written(
+                "refused",
+                &format!(r#"[{{"id": 1, "name": "Fine"}}, {entry}]"#),
+            );
+            let error = catalog(&path).err().unwrap();
+            std::fs::remove_file(path).unwrap();
+            assert!(error.ends_with(says), "{error}");
+        }
     }
 
     #[test]
