@@ -336,6 +336,46 @@ impl Default for Downloads {
     }
 }
 
+/// The default `[series] category`.
+pub const DEFAULT_SERIES_CATEGORY: &str = "series";
+
+/// The default `[series] metadata_url`.
+pub const DEFAULT_METADATA_URL: &str = "https://api.tvmaze.com";
+
+/// How often the feeds are read for new episodes when the file does not say.
+pub const DEFAULT_RSS_EVERY: Duration = Duration::from_secs(15 * 60);
+
+/// The shortest `rss_every` the file may set.
+pub const MIN_RSS_EVERY: Duration = Duration::from_secs(5 * 60);
+
+/// The longest `rss_every` the file may set.
+pub const MAX_RSS_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
+
+/// `[series]`: where watched series are kept and how they are found.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Series {
+    /// The folder the episodes are imported into, an absolute path. A show cannot be added
+    /// while it is not set.
+    pub library: Option<PathBuf>,
+    /// The category a series' downloads go in, `series` by default.
+    pub category: String,
+    /// How often the indexers' feeds are read for new episodes, 5m to 24h.
+    pub rss_every: Duration,
+    /// Where TVmaze is, without a `/` at the end. Only the file sets it.
+    pub metadata_url: String,
+}
+
+impl Default for Series {
+    fn default() -> Self {
+        Self {
+            library: None,
+            category: DEFAULT_SERIES_CATEGORY.to_owned(),
+            rss_every: DEFAULT_RSS_EVERY,
+            metadata_url: DEFAULT_METADATA_URL.to_owned(),
+        }
+    }
+}
+
 /// One `[[category]]`.
 #[derive(Debug, Clone)]
 pub struct Category {
@@ -442,6 +482,8 @@ pub struct Settings {
     pub web: Web,
     /// `[downloads]`.
     pub downloads: Downloads,
+    /// `[series]`.
+    pub series: Series,
     /// The categories, in the file's order.
     pub categories: Vec<Category>,
     /// The indexers, in the file's order.

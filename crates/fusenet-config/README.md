@@ -7,7 +7,7 @@ The one settings file of fusenet, read by `fusenet download` and `fusenet serve`
 | Item | Role |
 | --- | --- |
 | `Settings::parse(&str) -> Result<Settings, ConfigError>` | Parses and checks text. Reads no file and no environment. An unknown key is an error |
-| `Settings` | `work_dir`, `rate_limit`, `servers`, `web`, `downloads`, `categories`, `indexers`, `apps`. Every table but `[[server]]` is optional |
+| `Settings` | `work_dir`, `rate_limit`, `servers`, `web`, `downloads`, `series`, `categories`, `indexers`, `apps`. Every table but `[[server]]` is optional |
 | `Env` | Where the file is and what `~` means: `Env::from_process()`, or `Env::fixed(..)` for a test. `Env::config_path(flag)` is the path rule: `--config`, then `FUSENET_CONFIG`, then `$XDG_CONFIG_HOME/fusenet/config.toml`, then `~/.config/fusenet/config.toml` |
 | `ConfigFile::open(path, env)` | Reads the file and `<data_dir>/secrets.toml`, checks them, and remembers what it read |
 | `ConfigFile::text()` | The text of the file as last read or written, which the importer plans its edits on |
@@ -66,6 +66,11 @@ Every key is optional unless it says required. `x`, `x_env` and `x_file` are one
 | `script_timeout` | `1h` | A duration from `1s` to `24h`: how long a job's script may run before it is killed |
 | `local_roots` | empty | Absolute paths |
 | `addurl_allowed_hosts` | empty | Names, as `allowed_hosts` |
+| `[series]` | | |
+| `library` | none | An absolute path with no `.` or `..`. A show cannot be added without it |
+| `category` | `series` | The rule of a category's `name`: 1 to 64 characters, no `/`, `\`, control character or space at either end |
+| `rss_every` | `15m` | A duration from `5m` to `24h`: how often the indexers' feeds are read for new episodes |
+| `metadata_url` | `https://api.tvmaze.com` | `http` or `https` with no query. A trailing `/` is dropped. Tests point it at the fake TVmaze |
 | `[[category]]` | none | |
 | `name` | required | 1 to 64 characters, no `/`, `\`, control character or space at either end. Unique, ignoring case. `*` is the default category |
 | `dir` | the name, or empty for `*` | Relative folder names with no `.` or `..`, or an absolute path |

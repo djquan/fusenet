@@ -854,6 +854,7 @@ dependencies = [
  "fusenet-nzb",
  "fusenet-yenc",
  "rustls",
+ "serde_json",
  "serde_urlencoded",
  "sha2",
  "tokio",

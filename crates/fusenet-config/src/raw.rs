@@ -15,8 +15,8 @@ use crate::error::{ConfigError, Invalid, ValueError};
 use crate::secret::{Secret, SecretSource, WebSecret, check_password_hash};
 use crate::settings::{
     App, AppKind, AuthMode, Category, DownloadMode, Downloads, HistoryRetention, Indexer,
-    IndexerId, LimitsUnit, MAX_SCRIPT_TIMEOUT, NoDupes, Pp, Priority, Server, Settings, SyncMode,
-    Web, WebTls,
+    IndexerId, LimitsUnit, MAX_RSS_EVERY, MAX_SCRIPT_TIMEOUT, MIN_RSS_EVERY, NoDupes, Pp, Priority,
+    Series, Server, Settings, SyncMode, Web, WebTls,
 };
 use crate::units::{parse_duration, parse_rate, parse_size};
 use crate::values::{Cidr, FileMode, HostPattern, HttpUrl, UrlBase, parse_listen};
@@ -65,6 +65,8 @@ struct Raw {
     web: RawWeb,
     #[serde(default)]
     downloads: RawDownloads,
+    #[serde(default)]
+    series: RawSeries,
     #[serde(default, rename = "category")]
     categories: Vec<RawCategory>,
     #[serde(default, rename = "indexer")]
@@ -148,6 +150,15 @@ struct RawDownloads {
     addurl_allowed_hosts: Vec<String>,
     scripts_dir: Option<String>,
     script_timeout: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawSeries {
+    library: Option<String>,
+    category: Option<String>,
+    rss_every: Option<String>,
+    metadata_url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -256,6 +267,7 @@ pub(crate) fn parse(text: &str) -> Result<Settings, ConfigError> {
         servers: servers_of(raw.servers)?,
         web: web_of(raw.web)?,
         downloads: downloads_of(raw.downloads)?,
+        series: series_of(raw.series)?,
         categories: categories_of(raw.categories)?,
         indexers: indexers_of(raw.indexers)?,
         apps: apps_of(raw.apps)?,
@@ -659,6 +671,67 @@ fn downloads_of(raw: RawDownloads) -> Result<Downloads, ConfigError> {
     })
 }
 
+fn series_of(raw: RawSeries) -> Result<Series, ConfigError> {
+    const TABLE: &str = "[series]";
+    let defaults = Series::default();
+    let library = match set(raw.library) {
+        Some(text) => {
+            let path = PathBuf::from(&text);
+            if !path.is_absolute() {
+                return refuse(
+                    TABLE,
+                    format!("`library` is `{text}`; it is not an absolute path"),
+                );
+            }
+            if path
+                .components()
+                .any(|part| matches!(part, Component::CurDir | Component::ParentDir))
+            {
+                return refuse(
+                    TABLE,
+                    format!(
+                        "`library` is `{text}`; it must be an absolute path with no `.` or `..`"
+                    ),
+                );
+            }
+            Some(path)
+        }
+        None => None,
+    };
+    let category = match set(raw.category) {
+        Some(name) => {
+            category_name("category", &name).or_else(|message| refuse(TABLE, message))?;
+            name
+        }
+        None => defaults.category,
+    };
+    let rss_every = match set(raw.rss_every) {
+        Some(text) => {
+            let every = value(TABLE, "rss_every", parse_duration(&text))?;
+            if every < MIN_RSS_EVERY || every > MAX_RSS_EVERY {
+                return refuse(
+                    TABLE,
+                    format!("`rss_every` is `{text}`; it must be 5m to 24h"),
+                );
+            }
+            every
+        }
+        None => defaults.rss_every,
+    };
+    let metadata_url = match set(raw.metadata_url) {
+        Some(text) => value(TABLE, "metadata_url", text.parse::<HttpUrl>())?
+            .as_str()
+            .to_owned(),
+        None => defaults.metadata_url,
+    };
+    Ok(Series {
+        library,
+        category,
+        rss_every,
+        metadata_url,
+    })
+}
+
 fn pp_of(table: &str, key: &str, level: i64) -> Result<Pp, ConfigError> {
     let number: u8 = number(table, key, level, 0, 3)?;
     Pp::from_number(number).map_or_else(|| refuse(table, format!("`{key}` is {level}")), Ok)
@@ -689,7 +762,7 @@ fn categories_of(raw: Vec<RawCategory>) -> Result<Vec<Category>, ConfigError> {
     let mut names = Vec::new();
     for (position, category) in raw.into_iter().enumerate() {
         let table = format!("[[category]] number {}", position + 1);
-        category_name(&category.name).or_else(|message| refuse(&table, message))?;
+        category_name("name", &category.name).or_else(|message| refuse(&table, message))?;
         let dir = match &category.dir {
             Some(dir) => {
                 category_dir(dir, &category.name).or_else(|message| refuse(&table, message))?
@@ -739,21 +812,21 @@ fn categories_of(raw: Vec<RawCategory>) -> Result<Vec<Category>, ConfigError> {
     Ok(categories)
 }
 
-fn category_name(name: &str) -> Result<(), String> {
+fn category_name(key: &str, name: &str) -> Result<(), String> {
     let bad = if name.is_empty() {
-        "`name` is empty"
+        "is empty"
     } else if name.chars().count() > 64 {
-        "`name` is longer than 64 characters"
+        "is longer than 64 characters"
     } else if name.trim() != name {
-        "`name` starts or ends with a space"
+        "starts or ends with a space"
     } else if name == "." || name == ".." {
-        "`name` cannot be . or .."
+        "cannot be . or .."
     } else if name.contains(['/', '\\']) || name.chars().any(char::is_control) {
-        "`name` cannot hold `/`, `\\` or a control character"
+        "cannot hold `/`, `\\` or a control character"
     } else {
         return Ok(());
     };
-    Err(bad.to_owned())
+    Err(format!("`{key}` {bad}"))
 }
 
 /// A category's folder: relative with normal components only, or absolute with no `..`.

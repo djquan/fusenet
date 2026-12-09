@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use fusenet_config::{
     AppKind, AuthMode, Cidr, ConfigError, DownloadMode, HistoryRetention, HostPattern, IndexerId,
-    LimitsUnit, MASK, NoDupes, Pp, Priority, RESERVED_URL_BASES, SecretSource, Settings, SyncMode,
-    WebTls,
+    LimitsUnit, MASK, NoDupes, Pp, Priority, RESERVED_URL_BASES, SecretSource, Series, Settings,
+    SyncMode, WebTls,
 };
 
 fn parse(text: &str) -> Settings {
@@ -649,6 +649,73 @@ fn each_refusal_names_the_table_and_the_key() {
             &["script_timeout", "not a duration like 15s"],
         ),
         (
+            "a series category with a slash",
+            "[series]\ncategory = \"tv/shows\"\n".into(),
+            &["in [series]:", "`category` cannot hold"],
+        ),
+        (
+            "a series category with a space at its end",
+            "[series]\ncategory = \"tv \"\n".into(),
+            &["in [series]:", "`category` starts or ends with a space"],
+        ),
+        (
+            "a series category that is dots",
+            "[series]\ncategory = \"..\"\n".into(),
+            &["in [series]:", "`category` cannot be . or .."],
+        ),
+        (
+            "a series category too long",
+            format!("[series]\ncategory = \"{}\"\n", "a".repeat(65)),
+            &["in [series]:", "`category` is longer than 64 characters"],
+        ),
+        (
+            "a relative series library",
+            "[series]\nlibrary = \"tv\"\n".into(),
+            &["in [series]:", "`library` is `tv`", "not an absolute path"],
+        ),
+        (
+            "a series library with a dot dot",
+            "[series]\nlibrary = \"/media/../tv\"\n".into(),
+            &[
+                "in [series]:",
+                "`library` is `/media/../tv`",
+                "no `.` or `..`",
+            ],
+        ),
+        (
+            "a series feed interval under five minutes",
+            "[series]\nrss_every = \"299s\"\n".into(),
+            &[
+                "in [series]:",
+                "`rss_every` is `299s`; it must be 5m to 24h",
+            ],
+        ),
+        (
+            "a series feed interval past a day",
+            "[series]\nrss_every = \"25h\"\n".into(),
+            &["in [series]:", "`rss_every` is `25h`; it must be 5m to 24h"],
+        ),
+        (
+            "a series feed interval with no unit",
+            "[series]\nrss_every = \"15\"\n".into(),
+            &["in [series], rss_every:", "not a duration like 15s"],
+        ),
+        (
+            "a series metadata url that is not http",
+            "[series]\nmetadata_url = \"ftp://tvmaze.test\"\n".into(),
+            &["in [series], metadata_url:", "not an http or https URL"],
+        ),
+        (
+            "a series metadata url with a query",
+            "[series]\nmetadata_url = \"http://127.0.0.1:1?key=x\"\n".into(),
+            &["in [series], metadata_url:", "query or a fragment"],
+        ),
+        (
+            "an unknown series key",
+            "[series]\nlibary = \"/media/tv\"\n".into(),
+            &["unknown field `libary`"],
+        ),
+        (
             "a relative local root",
             "[downloads]\nlocal_roots = [\"media\"]\n".into(),
             &["`local_roots` holds `media`", "not an absolute path"],
@@ -999,4 +1066,171 @@ fn a_script_may_run_an_hour_unless_the_file_says_otherwise_from_a_second_to_a_da
         Duration::from_secs(3_600),
         "an empty value is the default"
     );
+}
+
+#[test]
+fn a_file_without_a_series_table_watches_nothing_and_has_the_defaults() {
+    let defaults = Series::default();
+    for settings in [parse(""), parse("[series]\n")] {
+        assert_eq!(settings.series.library, None);
+        assert_eq!(settings.series.category, "series");
+        assert_eq!(settings.series.rss_every, Duration::from_secs(15 * 60));
+        assert_eq!(settings.series.metadata_url, "https://api.tvmaze.com");
+        assert_eq!(settings.series, defaults);
+    }
+    assert_eq!(defaults.library, None);
+    assert_eq!(defaults.category, "series");
+    assert_eq!(defaults.rss_every, Duration::from_secs(900));
+    assert_eq!(defaults.metadata_url, "https://api.tvmaze.com");
+}
+
+#[test]
+fn the_series_table_from_the_plan_parses_into_the_values_it_shows() {
+    let settings = parse(
+        r#"
+[series]
+library = "/media/tv"
+category = "series"
+rss_every = "15m"
+metadata_url = "https://api.tvmaze.com"
+"#,
+    );
+    assert_eq!(settings.series.library, Some(PathBuf::from("/media/tv")));
+    assert_eq!(settings.series.category, "series");
+    assert_eq!(settings.series.rss_every, Duration::from_secs(900));
+    assert_eq!(settings.series.metadata_url, "https://api.tvmaze.com");
+}
+
+#[test]
+fn a_series_table_beside_the_other_tables_changes_nothing_else() {
+    let settings = parse(&format!(
+        "{SERVER}[downloads]\nscript_timeout = \"2h\"\n[series]\ncategory = \"tv\"\n"
+    ));
+    assert_eq!(settings.series.category, "tv");
+    assert_eq!(
+        settings.downloads.script_timeout,
+        Duration::from_secs(7_200)
+    );
+    assert_eq!(settings.servers.len(), 1);
+}
+
+#[test]
+fn the_series_feed_interval_runs_from_five_minutes_to_a_day() {
+    for (text, secs) in [
+        ("5m", 300),
+        ("300s", 300),
+        ("301s", 301),
+        ("1h", 3_600),
+        ("24h", 86_400),
+        ("1440m", 86_400),
+    ] {
+        let settings = parse(&format!("[series]\nrss_every = \"{text}\"\n"));
+        assert_eq!(
+            settings.series.rss_every,
+            Duration::from_secs(secs),
+            "{text}"
+        );
+    }
+    for text in ["299s", "4m", "1s", "86401s", "1441m", "25h"] {
+        let message = refusal(&format!("[series]\nrss_every = \"{text}\"\n"));
+        assert!(
+            message.contains(&format!("`rss_every` is `{text}`; it must be 5m to 24h")),
+            "{text}: {message}"
+        );
+    }
+    assert_eq!(
+        parse("[series]\nrss_every = \"\"\n").series.rss_every,
+        Duration::from_secs(900),
+        "an empty value is the default"
+    );
+}
+
+#[test]
+fn the_series_category_follows_the_rule_of_a_categorys_name() {
+    for name in ["series", "tv", "TV Shows", "a.b", &"a".repeat(64)] {
+        assert_eq!(
+            parse(&format!("[series]\ncategory = \"{name}\"\n"))
+                .series
+                .category,
+            *name
+        );
+    }
+    assert_eq!(
+        parse("[series]\ncategory = \"\"\n").series.category,
+        "series",
+        "an empty value is the default"
+    );
+    for (name, why) in [
+        ("a\\\\b", "cannot hold"),
+        (" tv", "starts or ends with a space"),
+        (".", "cannot be . or .."),
+        ("a\\u0007b", "cannot hold"),
+    ] {
+        let message = refusal(&format!("[series]\ncategory = \"{name}\"\n"));
+        assert!(message.contains(why), "{name:?}: {message}");
+    }
+}
+
+#[test]
+fn the_series_library_is_an_absolute_path_and_an_empty_one_is_none() {
+    assert_eq!(
+        parse("[series]\nlibrary = \"/media/tv\"\n").series.library,
+        Some(PathBuf::from("/media/tv"))
+    );
+    assert_eq!(
+        parse("[series]\nlibrary = \"/media/tv/\"\n").series.library,
+        Some(PathBuf::from("/media/tv"))
+    );
+    assert_eq!(parse("[series]\nlibrary = \"\"\n").series.library, None);
+    for text in ["tv", "./tv", "~/tv", "../tv"] {
+        let message = refusal(&format!("[series]\nlibrary = \"{text}\"\n"));
+        assert!(
+            message.contains(&format!("`library` is `{text}`")),
+            "{text}: {message}"
+        );
+    }
+}
+
+#[test]
+fn the_series_metadata_url_is_http_or_https_and_keeps_no_trailing_slash() {
+    for (text, kept) in [
+        ("http://127.0.0.1:4242", "http://127.0.0.1:4242"),
+        ("http://127.0.0.1:4242/", "http://127.0.0.1:4242"),
+        ("HTTPS://api.tvmaze.com//", "https://api.tvmaze.com"),
+        (
+            "https://proxy.example/tvmaze/",
+            "https://proxy.example/tvmaze",
+        ),
+    ] {
+        assert_eq!(
+            parse(&format!("[series]\nmetadata_url = \"{text}\"\n"))
+                .series
+                .metadata_url,
+            kept,
+            "{text}"
+        );
+    }
+    assert_eq!(
+        parse("[series]\nmetadata_url = \"\"\n").series.metadata_url,
+        "https://api.tvmaze.com",
+        "an empty value is the default"
+    );
+    for text in [
+        "api.tvmaze.com",
+        "file:///tmp/x",
+        "http://",
+        "http://u:p@host",
+    ] {
+        let message = refusal(&format!("[series]\nmetadata_url = \"{text}\"\n"));
+        assert!(
+            message.contains("in [series], metadata_url:"),
+            "{text}: {message}"
+        );
+    }
+}
+
+#[test]
+fn a_refused_series_url_does_not_quote_a_password() {
+    let message = refusal("[series]\nmetadata_url = \"http://user:hunter2@host\"\n");
+    assert!(!message.contains("hunter2"), "{message}");
 }
