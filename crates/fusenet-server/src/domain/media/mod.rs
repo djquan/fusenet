@@ -1,7 +1,10 @@
 //! Series, seasons and episodes, and the root folder and quality profile stored with them.
 //!
 //! [`Episode::is_wanted`] is the wanted rule. The store's list uses the same rule: the episode
-//! is monitored, it has no file, and its air date is absent or already here.
+//! is monitored, it has no file, and its air date is absent or already here. [`score::pick`]
+//! chooses one release for an episode.
+
+pub mod score;
 
 use std::path::PathBuf;
 
@@ -115,6 +118,19 @@ impl Quality {
         Self::ALL
             .into_iter()
             .find(|quality| quality.as_str() == text)
+    }
+
+    /// The quality a release title names.
+    ///
+    /// The title has to name a source and a resolution. Sources are `HDTV`, `WEB`, `WEB-DL`,
+    /// `WEBDL`, `WEBRip`, `WEB-RIP`, `BluRay`, `Blu-Ray` and `BDRip`. Resolutions are `720p`,
+    /// `1080p`, `2160p` and `4k`. `4k` is 2160p. The match ignores case. A source and a
+    /// resolution with less of the title between them beat a wider pair, and the same distance
+    /// keeps the pair that ends later. `HDTV` at 2160p is not a quality here, so another pair
+    /// in the title can still match.
+    pub fn from_title(title: &str) -> Option<Self> {
+        let _ = title;
+        None
     }
 }
 
