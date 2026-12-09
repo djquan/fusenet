@@ -13,3 +13,8 @@ pub mod tvmaze;
 
 pub use date::{AirDate, parse_rfc3339};
 pub use quality::{Quality, Resolution, Source};
+
+/// The README's examples, compiled and run as doctests.
+#[cfg(doctest)]
+#[doc = include_str!("../README.md")]
+struct ReadmeDoctests;

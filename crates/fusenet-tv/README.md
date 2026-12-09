@@ -1,0 +1,147 @@
+# fusenet-tv
+
+Watched series for fusenet, with no IO: it takes text and returns values. `fusenet serve` uses it to read what TVmaze says about a show, to read the name of a release, and to choose which of the releases that indexers offer to grab. It does not fetch, store or move anything; `fusenet-server` does that.
+
+The hostile input here is a release name from an indexer and a JSON answer from TVmaze. Both are read with limits that are checked before anything is built.
+
+## Entry points
+
+| Item | Role |
+| --- | --- |
+| `release::parse` -> `Release` | A scene or P2P name, or a file name: the `show` as written (before the numbering), the `numbering`, the `quality` and the `revision` (1, 2 for `PROPER`, `REPACK` and `RERIP`, 3 for `REAL.PROPER`) |
+| `release::Numbering` | `Episodes { season, episodes }` for `S01E02`, `S01E02E03`, `S01E02-E04`, `S01E02-04`, `S01E01-S01E03`, `1x02`, `S01.E02` and `Season 1 Episode 2`; `Season { season }` for `S01`, `S01.COMPLETE` and `Season 1`; `Daily(AirDate)` for `2024.01.15` and `2024-01-15` |
+| `Quality`, `Resolution`, `Source` | `480p`, `576p`, `720p`, `1080p` (and `1080i`), `2160p` (`4K`, `UHD`); `HDTV` (and `PDTV`, `SDTV`) as `Tv`, `WEBRip`, `WEB-DL` (and `WEB`), `BluRay` (and `BDRip`, `BRRip`) and `REMUX`. Read from the words after the numbering, the first of each |
+| `title::key` | The key two spellings of a title share: lowercase, `&` read as `and`, every run of other characters dropped, a last word that is a year (1900 to 2099) dropped when a word comes before it |
+| `tvmaze::read_search` -> `ShowHit` | `GET /search/shows?q=`: the score and the `Show` of each hit |
+| `tvmaze::read_show` -> `Show` | `GET /shows/{id}?embed=episodes`: id, name, page, premiere (`AirDate`), status, network (the web channel when there is none), `thetvdb` and `imdb` ids, and the numbered `Episode`s with their air time in unix seconds |
+| `choose::choose` -> `Pick` | The offers to grab, from a `choose::Show`, the `Wants` and the `Offer`s: five rules, then a ranking, then no two picks that share an episode |
+| `AirDate`, `parse_rfc3339` | A calendar date from year 1 to 9999 and its unix second; an RFC 3339 time with its offset to unix seconds, by hand |
+
+`tvmaze::Show` is what TVmaze says, and `choose::Show` is what the choice needs (title keys, ids, and the resolution wanted); the two are different types in different modules.
+
+## What the readers do with what they are sent
+
+- **Release names:** a name longer than `MAX_TITLE_BYTES` (1,024) or one that names more than `MAX_EPISODES` (50) distinct episodes is `None`. So is a name with no numbering (a movie, an anime name that numbers its episodes with a bare `- 05`), a pack of several seasons (`S01-S03`, `Seasons 1-3`), and a range that runs backwards or into another season. The show is empty for a file named `S01E02.mkv`.
+- **The numbering is the first of the strongest kind.** `S01E02`, `S01` and `Season 1` come before `1x02`, which comes before a date, so `Show.24x7.S01E01` is season 1 and `9-1-1` is no date. `PROPER` and the picture are read after the numbering only, so a show called `The Proper Show` has revision 1.
+- **TVmaze answers** over `tvmaze::MAX_BYTES` (8 MiB) are refused before they are parsed, and a list of more than `MAX_EPISODES` (10,000) episodes or `MAX_HITS` (1,000) hits is `ReadError::TooMany`. The list is read through a visitor that keeps the first of them and skips the rest without building them. Unknown fields are ignored. A show needs an `id` and a `name`.
+- **Specials** have no `number` and are left out, as are an episode whose season or number does not fit 0 to 65535 and one that repeats an earlier id or season and number, so that no answer can break a store's unique keys.
+- **An episode's `aired`** is its `airstamp`, else the start of its `airdate` in UTC, else `None`.
+
+## Choosing
+
+`choose::choose(show, wants, offers)` accepts an offer when its title parses to episodes or a season, it is this show (the item's `tvdb` or `tvmaze` id, or when it has neither the title's key), every episode it covers is wanted (a season pack also needs its season fully aired and every monitored episode of it wanted), its resolution is the show's, and its title is not blocked. The accepted offers are ranked by revision, resolution (1080p, 720p, 2160p, 576p, 480p, none stated), source (remux, Blu-ray, WEB-DL, WEBRip, TV, none stated), the wanted episodes covered, the indexer's priority and the oldest post; walking that order, an offer is picked only when none of its episodes is in an earlier pick. A better revision of one episode therefore keeps a season pack that holds it from being picked.
+
+## Examples
+
+```rust
+use fusenet_tv::release::{Numbering, parse};
+use fusenet_tv::{Resolution, Source};
+
+fn main() {
+    let release = parse("The.Show.S02E05E06.PROPER.1080p.WEB-DL.DDP5.1-GRP").unwrap();
+    assert_eq!(release.show, "The.Show");
+    assert_eq!(
+        release.numbering,
+        Numbering::Episodes { season: 2, episodes: vec![5, 6] }
+    );
+    assert_eq!(release.quality.resolution, Resolution::R1080);
+    assert_eq!(release.quality.source, Source::WebDl);
+    assert_eq!(release.revision, 2);
+
+    assert_eq!(parse("Show Name Season 3").unwrap().numbering, Numbering::Season { season: 3 });
+    assert!(parse("Movie.Name.2019.1080p.BluRay.x264-GRP").is_none());
+    assert!(parse("Show.Name.S01-S03.COMPLETE.720p").is_none());
+}
+```
+
+Two spellings of a title have one key:
+
+```rust
+use fusenet_tv::title::key;
+
+fn main() {
+    assert_eq!(key("Marvel's Agents of S.H.I.E.L.D. (2013)"), "marvelsagentsofshield");
+    assert_eq!(key("Marvels.Agents.of.S.H.I.E.L.D"), "marvelsagentsofshield");
+    assert_eq!(key("Law & Order"), key("Law.and.Order"));
+}
+```
+
+A show from TVmaze, with an episode that has no number (a special) left out:
+
+```rust
+use fusenet_tv::tvmaze::{ReadError, read_show};
+use fusenet_tv::AirDate;
+
+fn main() -> Result<(), ReadError> {
+    let json = br#"{
+        "id": 526, "name": "The Office", "premiered": "2005-03-24", "status": "Ended",
+        "network": {"name": "NBC"}, "externals": {"thetvdb": 73244, "imdb": "tt0386676"},
+        "_embedded": {"episodes": [
+            {"id": 47640, "season": 1, "number": 1, "name": "Pilot",
+             "airstamp": "2005-03-25T02:30:00+00:00"},
+            {"id": 99, "season": 1, "number": null, "name": "A special"}
+        ]}
+    }"#;
+    let show = read_show(json)?;
+    assert_eq!(show.premiered, AirDate::new(2005, 3, 24));
+    assert_eq!(show.network.as_deref(), Some("NBC"));
+    assert_eq!(show.tvdb, Some(73244));
+    assert_eq!(show.episodes.len(), 1);
+    assert_eq!(show.episodes[0].aired, Some(1_111_717_800));
+    Ok(())
+}
+```
+
+Two indexers offer the wanted episode; the better release is picked, and the offer that is the same episode in a worse picture is not:
+
+```rust
+use fusenet_tv::choose::{Offer, ResolutionFilter, SeasonFacts, Show, Wants, choose};
+use fusenet_tv::title::key;
+
+fn offer(indexer: u16, title: &str) -> Offer {
+    Offer {
+        indexer,
+        priority: 25,
+        guid: format!("{indexer}-{title}"),
+        title: title.to_owned(),
+        size: 1_000_000_000,
+        posted: Some(1_700_000_000),
+        tvdb: None,
+        tvmaze: None,
+        blocked: false,
+    }
+}
+
+fn main() {
+    let show = Show {
+        keys: vec![key("The Office")],
+        tvdb: Some(73244),
+        tvmaze: Some(526),
+        resolution: ResolutionFilter::Any,
+    };
+    let mut wants = Wants::default();
+    wants.episodes.insert((1, 2));
+    wants.seasons.insert(1, SeasonFacts { monitored: 1, aired: true });
+
+    let offers = [
+        offer(1, "The.Office.S01E02.720p.HDTV.x264-GRP"),
+        offer(2, "The.Office.S01E02.1080p.WEB-DL.DD5.1.H.264-GRP"),
+        offer(1, "The.Office.S01E03.1080p.WEB-DL.DD5.1.H.264-GRP"),
+    ];
+    let picks = choose(&show, &wants, &offers);
+    assert_eq!(picks.len(), 1);
+    assert_eq!(picks[0].offer, 1);
+    assert_eq!(picks[0].episodes, [(1, 2)]);
+}
+```
+
+These examples run as doctests (`cargo test -p fusenet-tv --doc`).
+
+## Tests
+
+- `tests/release.rs` holds `release::parse` to a table of over a hundred release names, file names and names that must give nothing, and checks that dots, spaces and underscores, upper and lower case, and every cut of every name say the same thing or nothing.
+- `tests/title.rs` has the pairs of titles that share a key and the ones that do not.
+- `tests/tvmaze.rs` reads the answers of [`fixtures/tv/`](../../fixtures/tv/) (captured from TVmaze; `fixtures/README.md` has each command and the licence) and hand-written hostile ones: the limits, nesting, duplicates and text that is not JSON.
+- `tests/choose.rs` has each rule of the choice with a test that fails when the rule is removed, each step of the ranking, the overlap rule, and a generated run that checks what every pick must be.
+- `tests/dates.rs` holds the calendar to known instants and to a walk over every day from year 1 to year 9999.
+- The `release_title` and `tvmaze_show` fuzz targets ([`fuzz/README.md`](../../fuzz/README.md)) read arbitrary bytes.
