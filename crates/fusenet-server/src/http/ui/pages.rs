@@ -124,7 +124,7 @@ mod tests {
     fn the_rail_lists_five_sections_and_the_indexers_are_a_page_of_settings() {
         assert_eq!(
             Nav::ALL.map(Nav::label).as_slice(),
-            ["Queue", "History", "Search", "Settings", "System"]
+            ["Queue", "Search", "History", "Settings", "System"]
         );
         assert!(
             matches!(of("/settings/indexers"), Page::Settings(which) if which.name() == "indexers"),
