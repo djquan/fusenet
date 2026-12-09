@@ -547,9 +547,14 @@ impl ServerStatus {
                 continue;
             }
             let status = self.clone();
+            let begun = self.mark();
             runtime.spawn(async move {
-                let found = probe(&server.target()).await;
-                status.record(&server.name, server.login, found);
+                match probe(&server.target()).await {
+                    found @ Probe::Ok { .. } => {
+                        status.record_since(&server.name, server.login, found, begun);
+                    }
+                    found @ Probe::Failed(_) => status.record(&server.name, server.login, found),
+                }
                 status
                     .probing
                     .lock()
