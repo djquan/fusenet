@@ -41,18 +41,13 @@ fn filler(prefix: Vec<u8>, suffix: Vec<u8>, total: u64) -> impl FnMut(u64, usize
     }
 }
 
-async fn run(
-    body: BodyLimits,
-    target: &str,
-    total: u64,
-    prefix: &str,
-    suffix: &str,
-) -> Option<u16> {
+async fn run(body: BodyLimits, target: &str, total: u64, prefix: &str, suffix: &str) -> Uploaded {
     let server = start_with(Options {
         body,
         ..Options::default()
     })
     .await;
+    let started = peak_rss_kib();
     let head = multipart_head(server.addr, target, B, total);
     let up = upload(
         server.addr,
@@ -66,7 +61,17 @@ async fn run(
     )
     .await;
     tokio::time::sleep(Duration::from_millis(200)).await;
-    up.response.map(|r| r.status)
+    Uploaded {
+        status: up.response.map(|r| r.status),
+        started,
+    }
+}
+
+/// What a [`run`] answered, and the peak once its server had started, so that what the body
+/// costs is measured apart from what the server costs to start.
+struct Uploaded {
+    status: Option<u16>,
+    started: u64,
 }
 
 const CHILD_ENV: &str = "FUSENET_MEMORY_CHILD";
@@ -94,12 +99,13 @@ async fn child_measures_the_body_rule() {
     let total = 50 * MIB;
     let target = format!("/api?mode=addfile&apikey={FULL_KEY}");
     let end = format!("\r\n--{B}--\r\n");
-    let base = peak_rss_kib();
     let file_part = format!(
         "--{B}\r\nContent-Disposition: form-data; name=\"name\"; filename=\"a.nzb\"\r\n\r\n"
     );
-    let status = run(BodyLimits::default(), &target, total, &file_part, &end).await;
+    let Uploaded { status, started } =
+        run(BodyLimits::default(), &target, total, &file_part, &end).await;
     assert_eq!(status, Some(200));
+    let base = started;
     let after_file = peak_rss_kib();
     println!("memory: 50 MiB file part with a key: peak RSS {base} KiB -> {after_file} KiB");
     assert!(
@@ -115,7 +121,7 @@ async fn child_measures_the_body_rule() {
         ..BodyLimits::default()
     };
     let field_part = format!("--{B}\r\nContent-Disposition: form-data; name=\"junk\"\r\n\r\n");
-    let status = run(wide, &target, total, &field_part, &end).await;
+    let Uploaded { status, .. } = run(wide, &target, total, &field_part, &end).await;
     let after_field = peak_rss_kib();
     println!("memory: 50 MiB field with a key (status {status:?}): peak RSS -> {after_field} KiB");
     assert!(
