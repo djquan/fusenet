@@ -26,9 +26,9 @@ Jellyseerr / Overseerr need Sonarr's HTTP API. That surface is **tabled** for th
 
 ## Hard gates
 
-- [ ] Operator signs off this plan (go to start MM0).
-- [ ] Operator signs off TMDB as the metadata provider (host, API key shape, rate limits) before MM2 links any outbound call.
-- [ ] Any new crate still needs dependency sign-off per [`docs/web-server/build.md`](../web-server/build.md#dependency-sign-off). This plan starts with **no** new crate.
+- [x] Operator signs off this plan (go 2026-12-08, America/Los_Angeles): build on feature branches, not `main`.
+- [x] Operator signs off TMDB as the metadata provider (personal API key in secrets; no SkyHook in v1).
+- [ ] Any new crate still needs dependency sign-off per [`docs/web-server/plan.md`](../web-server/plan.md#dependency-sign-off). This plan starts with **no** new crate.
 
 ## Landing order and dependency graph
 
@@ -144,15 +144,15 @@ From a pass over the current tree:
 
 ### MM0. Design record
 
-- [ ] Depends on: operator go on this plan
-- [ ] Files: `docs/media/build.md` (this file), pointer from `docs/web-server/plan.md` and `AGENTS.md` docs map, short note in `crates/fusenet-server/README.md`
-- [ ] Change: the product decision and PR graph are in-tree; web-server non-goal row for "RSS / sorting live only in *arr" gains a pointer that TV monitoring moves here
-- [ ] Result: a reader of either plan sees one story
-- [ ] Verification
-  - [ ] Unit: n/a (docs)
-  - [ ] Live: n/a
-  - [ ] Perf: n/a
-  - [ ] Review: operator reads and says go for MM1
+- [x] Depends on: operator go on this plan
+- [x] Files: `docs/media/build.md` (this file), pointer from `docs/web-server/plan.md` and `AGENTS.md` docs map, short note in `crates/fusenet-server/README.md`
+- [x] Change: the product decision and PR graph are in-tree; web-server non-goal row for "RSS / sorting live only in *arr" gains a pointer that TV monitoring moves here
+- [x] Result: a reader of either plan sees one story
+- [x] Verification
+  - [x] Unit: n/a (docs)
+  - [x] Live: n/a
+  - [x] Perf: n/a
+  - [x] Review: operator go 2026-12-08; build continues on feature branches
 
 ### MM1. Domain and store
 

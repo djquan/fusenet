@@ -163,6 +163,7 @@ The prefixes in use are `Tests:`, `Benchmarks:`, `Docs:` and `Journeys:` (the `v
 | [`crates/fusenet-server/docs/sabnzbd-tier2.md`](crates/fusenet-server/docs/sabnzbd-tier2.md) | The SABnzbd Tier 2 modes of `fusenet serve` (M9): what each answers, what the plan left open, and the tests that hold it |
 | [`docs/benchmarks.md`](docs/benchmarks.md) | How to run the benchmark suite, the current baseline, the history |
 | [`docs/web-server/plan.md`](docs/web-server/plan.md) | The build plan for `fusenet serve`, a SABnzbd- and Prowlarr-compatible server. Built milestone by milestone; `crates/fusenet-server/README.md` says what exists. `spikes.md`, `research/` and `reviews/` are its evidence |
+| [`docs/media/build.md`](docs/media/build.md) | TV media management inside `fusenet serve` (series library, wanted, quality, calendar, auto grab). Replaces Sonarr for usenet TV. Built as MM0–MM9 on feature branches |
 | [`fixtures/README.md`](fixtures/README.md) | Every fixture's provenance and how to regenerate it |
 | [`fuzz/README.md`](fuzz/README.md) | Fuzz targets, seeds and the last long run |
 | [`.claude/skills/verify/features/README.md`](.claude/skills/verify/features/README.md) | What the CLI does today, feature by feature, with the journey that proves it |

@@ -1,6 +1,6 @@
 # fusenet-server
 
-`fusenet serve`: one process that downloads like SABnzbd, searches usenet indexers like Prowlarr, and speaks both of their APIs. The build plan is [`docs/web-server/plan.md`](../../docs/web-server/plan.md). This crate is being built milestone by milestone, so this file lists only what exists:
+`fusenet serve`: one process that downloads like SABnzbd, searches usenet indexers like Prowlarr, and speaks both of their APIs. The download and indexer build plan is [`docs/web-server/plan.md`](../../docs/web-server/plan.md). TV series management (library, wanted, quality, calendar, auto grab) is [`docs/media/build.md`](../../docs/media/build.md). This crate is being built milestone by milestone, so this file lists only what exists:
 
 - M2: the skeleton.
 - M3: the first usable slice.
