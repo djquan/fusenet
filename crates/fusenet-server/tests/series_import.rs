@@ -13,7 +13,7 @@ use crate::series_watch_kit::{Spec, World, files_below, pack, release};
 use std::fs;
 
 use fusenet_config::HistoryRetention;
-use fusenet_server::domain::{EpisodeState, SeriesId, Timestamp};
+use fusenet_server::domain::{EpisodeState, SeriesId, SeriesTarget, Timestamp};
 use fusenet_server::retry::{Retried, Retrier};
 use fusenet_server::store::{Removal, SeriesGrab};
 use fusenet_testserver::{ErrorReply, FakeShow, Faults, IndexerFaults};
@@ -517,7 +517,7 @@ async fn a_show_that_was_removed_gets_nothing_imported_from_its_grabs() {
 }
 
 #[tokio::test]
-async fn a_job_with_no_video_blocks_its_release_and_the_episode_is_wanted_again() {
+async fn a_job_with_no_video_blocks_its_release_goes_and_the_episode_is_wanted_again() {
     let (mut w, id) = pilot(Spec::new(&[("The.Office.S01E01.nfo", 5_000)])).await;
     let (grab, folder) = grabbed_and_completed(&mut w).await;
 
@@ -535,8 +535,8 @@ async fn a_job_with_no_video_blocks_its_release_and_the_episode_is_wanted_again(
     assert_eq!(w.state(id, 1, 1).await, EpisodeState::Wanted);
     assert!(w.library_files().is_empty());
     assert!(
-        folder.join("The.Office.S01E01.nfo").is_file(),
-        "a folder with no video imported is left"
+        !folder.exists(),
+        "a folder that gave no video is removed, so that releases with nothing in them do not fill the disk"
     );
     assert_eq!(w.queued().await, 0, "the search it queued has run");
     assert_eq!(
@@ -758,4 +758,85 @@ async fn a_failed_job_retried_from_history_is_imported_and_its_release_is_not_bl
     assert_eq!(w.grab_end(&job), (Some("imported".to_owned()), 0, None));
     assert!(w.blocks(id).is_empty());
     assert_eq!(w.downloaded(), [E1], "no other release was fetched");
+}
+
+/// Six releases of the pilot, none of which holds a video, as a spammer posts them.
+#[tokio::test]
+async fn an_episode_blocked_five_times_in_a_week_is_grabbed_again_only_when_it_is_searched_for() {
+    let groups = ["A", "B", "C", "D", "E", "F"];
+    let files = [
+        ("The.Office.S01E01.A.nfo", 5_000),
+        ("The.Office.S01E01.B.nfo", 5_000),
+        ("The.Office.S01E01.C.nfo", 5_000),
+        ("The.Office.S01E01.D.nfo", 5_000),
+        ("The.Office.S01E01.E.nfo", 5_000),
+        ("The.Office.S01E01.F.nfo", 5_000),
+    ];
+    let mut w = World::start(Spec::new(&files)).await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(w.now() - DAY)),
+    ]);
+    let titles: Vec<String> = groups
+        .iter()
+        .map(|group| format!("The.Office.S01E01.1080p.WEB.h264-{group}"))
+        .collect();
+    w.indexer.set_releases(
+        titles
+            .iter()
+            .enumerate()
+            .map(|(file, title)| release(title, Some(TVDB), 1, 1, w.nzb(file)))
+            .collect(),
+    );
+    let id = w.add_all(OFFICE).await;
+    w.step().await;
+
+    let mut folders = Vec::new();
+    for _ in 0..5 {
+        let grab = w.live_grabs().await.remove(0);
+        let row = w.completed(&grab.nzo_id).await;
+        folders.push(w.folder_of(&row));
+        w.advance(60);
+        w.step().await;
+    }
+
+    assert_eq!(w.blocks(id).len(), 5);
+    assert!(
+        w.live_grabs().await.is_empty(),
+        "the sixth release is not grabbed after the fifth block"
+    );
+    assert_eq!(w.state(id, 1, 1).await, EpisodeState::Wanted);
+    for folder in &folders {
+        assert!(!folder.exists(), "{}", folder.display());
+    }
+    let said: Vec<String> = w
+        .store
+        .recent_warnings(10)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|warning| warning.kind == "series" && warning.text.contains("S01E01"))
+        .map(|warning| warning.text)
+        .collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+
+    // The feed and the searches the schedule makes pass it by for days.
+    for _ in 0..6 {
+        w.advance(DAY);
+        w.step().await;
+    }
+    assert_eq!(w.downloaded().len(), 5);
+    assert!(w.live_grabs().await.is_empty());
+
+    // The user searches for the episode.
+    let pilot = w.episode(id, 1, 1).await.id;
+    w.app
+        .series()
+        .ask_search(SeriesTarget::Episode(id, pilot))
+        .await
+        .unwrap();
+    w.step().await;
+    assert_eq!(w.downloaded().len(), 6);
+    assert_eq!(w.live_grabs().await.len(), 1);
 }
