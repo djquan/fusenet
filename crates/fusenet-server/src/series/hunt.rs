@@ -27,7 +27,7 @@ use crate::app::AppState;
 use crate::domain::{EpisodeId, GrabOrigin, SeriesId, SeriesTarget, Timestamp};
 use crate::indexers::Who;
 use crate::indexers::aggregate::{Post, Scope, Search};
-use crate::release::{self, GrabError};
+use crate::release;
 use crate::settings::Snapshot;
 use crate::store::{NewSeriesGrab, SearchScope, SeriesSearch};
 
@@ -467,11 +467,7 @@ impl<'a> Hunter<'a> {
         let grabbed = match grabbed {
             Ok(grabbed) => grabbed,
             Err(error) => {
-                let why = match &error {
-                    GrabError::Failed(refused) => refused.to_string(),
-                    other => other.to_string(),
-                };
-                tracing::warn!(show = %hunt.title, release = %post.best().item.title, %why, "a release of a show could not be grabbed");
+                tracing::warn!(show = %hunt.title, release = %post.best().item.title, %error, "a release of a show could not be grabbed");
                 return Ok(false);
             }
         };
