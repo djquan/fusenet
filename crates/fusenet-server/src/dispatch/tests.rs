@@ -22,7 +22,6 @@ use crate::settings::EngineSlot;
 use crate::store::testing::TempDir;
 use crate::store::{DataDirLock, NewJob, Removal, Store};
 
-/// What the API handler reads of the board for a request.
 /// A status that has `server` as the one news server, called `news`, with nothing known of it.
 fn status_of(server: &ServerConfig) -> ServerStatus {
     let status = ServerStatus::default();
@@ -30,6 +29,7 @@ fn status_of(server: &ServerConfig) -> ServerStatus {
     status
 }
 
+/// What the API handler reads of the board for a request.
 fn live_of(board: &Board) -> LiveProgress {
     let view = board.view();
     LiveProgress {

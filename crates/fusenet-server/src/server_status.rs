@@ -862,7 +862,6 @@ mod tests {
         assert_eq!(names(&status.usable()), ["b"]);
         status.record("b", b.login, refused_login(&b));
         assert!(status.usable().is_empty());
-        assert!(status.usable().is_empty());
 
         // A save of b's connections keeps its login, and a's refusal with it.
         let mut more = b.config.clone();

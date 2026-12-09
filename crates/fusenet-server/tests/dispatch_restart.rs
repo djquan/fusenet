@@ -88,8 +88,11 @@ async fn a_graceful_stop_leaves_the_active_job_active_and_the_next_start_resumes
 
 #[tokio::test]
 async fn an_active_job_a_start_finds_while_every_server_refused_the_login_is_held_with_no_login() {
-    // Some providers lock an account after repeated bad logins. The start's probe met the
-    // refusal before the dispatcher gives the job that was downloading its engine job again.
+    // Some providers lock an account after repeated bad logins. The rig's status has every
+    // server refused before the dispatcher gives the job that was downloading its engine job
+    // again, which `launch` meets within one process when a judged job is kept and relaunched.
+    // The binary's start never has this order: it starts the dispatcher before the probes, and
+    // a refusal is kept in memory only.
     let rig = Rig::with(Setup {
         faults: slow(),
         part_size: 20_000,

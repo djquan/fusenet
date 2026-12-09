@@ -157,8 +157,8 @@ pub struct Setup {
     pub download_free: Option<u64>,
     /// `[downloads] history_retention`.
     pub history_retention: HistoryRetention,
-    /// The status keeps the server's login as refused before the dispatcher starts, as a probe at
-    /// the start that met the refusal leaves it.
+    /// The status keeps the server's login as refused before the dispatcher starts, as a refusal
+    /// met earlier in the same process leaves it.
     pub refused: bool,
 }
 
