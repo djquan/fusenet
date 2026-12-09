@@ -597,7 +597,7 @@ fn show_of_episodes(count: usize) -> String {
 
 #[test]
 fn a_show_lists_at_most_the_episode_limit() {
-    assert_eq!(MAX_EPISODES, 10_000);
+    assert_eq!(MAX_EPISODES, 20_000);
     assert_eq!(
         read(&show_of_episodes(MAX_EPISODES)).episodes.len(),
         MAX_EPISODES
@@ -688,7 +688,7 @@ fn the_errors_say_what_went_wrong() {
         .unwrap_err()
         .to_string();
     assert!(
-        too_many.contains("episodes") && too_many.contains("10000"),
+        too_many.contains("episodes") && too_many.contains("20000"),
         "{too_many}"
     );
     let json = read_show(b"{").unwrap_err().to_string();

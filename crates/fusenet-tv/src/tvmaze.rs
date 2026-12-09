@@ -12,8 +12,9 @@ use crate::{AirDate, parse_rfc3339};
 /// The largest answer read, in bytes.
 pub const MAX_BYTES: usize = 8 << 20;
 
-/// The most episodes read from one show.
-pub const MAX_EPISODES: usize = 10_000;
+/// The most episodes read from one show: twice Days of Our Lives, the longest show TVmaze lists
+/// (10,307 in 2026). [`MAX_BYTES`] is what bounds the memory an answer takes.
+pub const MAX_EPISODES: usize = 20_000;
 
 /// The most hits read from one search.
 pub const MAX_HITS: usize = 1_000;
