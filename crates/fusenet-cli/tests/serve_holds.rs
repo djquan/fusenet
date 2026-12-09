@@ -1,7 +1,7 @@
 //! Outages, a full disk and a power loss through the running binary: HP20's two outage shapes (a
 //! server that refuses the login, one that logs in and drops every body, and one that closes
 //! every session), a refused login that neither a job nor a probe tries again, that a save or a
-//! Test of the server ends, and that a probe's answer about the old password does not bring back,
+//! Test of the server ends, also while the probe that judges a job's end is out,
 //! HP17's disk hold and its release, and HP2's power-loss rule. The library-level
 //! versions are `fusenet-server/tests/dispatch_holds.rs` and `dispatch_restart.rs`; these go
 //! through the router, the SABnzbd API and a real process that is killed and started again.
@@ -434,13 +434,16 @@ async fn a_save_of_another_server_costs_the_server_that_refused_the_login_no_log
 }
 
 #[tokio::test(flavor = "multi_thread")]
-async fn a_refused_login_the_judging_probe_meets_after_a_save_of_the_right_password_does_not_hold_the_queue()
- {
-    // A job ends for its servers, and the probe that judges its end is held on `drops` while the
-    // right password for `news` is saved. When the probe comes back, what it says of the old
-    // password must not keep `news` out: the queue goes on with it, and nothing says it refuses.
-    // The engine's own clocks, not the quick ones: a held answer outlasts their 400 ms read
-    // timeout only under the 30 s one, and nothing here waits for a probe's timer.
+async fn a_save_of_the_right_password_while_the_judging_probe_is_out_lets_the_queue_go_on() {
+    // `news` refused the login before the job, so the probe that judges the job's end asks
+    // `drops` alone, and is held there while the right password for `news` is saved. When the
+    // probe comes back with nothing, the job is held, and the save, which came while no row was
+    // held, has the held queue asked at once: `news` answers, and nothing says it refuses. The
+    // engine's own clocks, not the quick ones: a held answer outlasts their 400 ms read timeout
+    // only under the 30 s one. Nothing here waits for a probe's timer, whose first is 30 s away.
+    // A refusal the probe meets under the old password is dropped: dispatch_holds'
+    // a_refusal_the_judging_probe_meets_under_a_login_saved_over_meanwhile_is_dropped_and_the_queue_is_probed_at_once
+    // holds that, on clocks it can set apart.
     let stack = Stack::start(
         "hold-auth-race",
         Make {

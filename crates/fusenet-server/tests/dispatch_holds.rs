@@ -13,6 +13,7 @@ use dispatch_kit::*;
 use fusenet::{Credentials, JobOptions, PostProcess, ServerConfig, TlsMode};
 use fusenet_server::dispatch::{Files, Timing};
 use fusenet_server::domain::{FailKind, Hold, Outcome, Phase, QueueState};
+use fusenet_server::server_status::{NewsServer, Probe};
 use fusenet_testserver::{DiskFiller, Faults, ServerConfig as ServerSetup, TestServer};
 
 const FILES: [(&str, usize); 3] = [("a.bin", 200_000), ("b.bin", 200_000), ("c.bin", 200_000)];
@@ -478,4 +479,101 @@ async fn a_job_that_ends_on_refused_logins_leaves_every_refusal_kept_every_time(
         rig.stop().await;
         other.shutdown().await;
     }
+}
+
+#[tokio::test]
+async fn a_refusal_the_judging_probe_meets_under_a_login_saved_over_meanwhile_is_dropped_and_the_queue_is_probed_at_once()
+ {
+    // A job ends for its servers, and the probe that judges its end asks `news`, whose provider
+    // has just begun refusing the login, and `drops`, which holds the answer. The login of `news`
+    // is saved over while the probe is out. When the probe comes back with nothing, the job is
+    // held, but its refusal of the old login says nothing of `news` now: the held queue is asked
+    // at once, the new `news` answers, and the job completes. The hold's own probe is an hour
+    // away, and the tuning outlasts every hold, so no clock decides anything here.
+    let rig = Rig::with(Setup {
+        part_size: 60_000,
+        tuning: patient(),
+        timing: Timing {
+            probes: vec![Duration::from_secs(3_600)],
+            ..Timing::quick()
+        },
+        ..Setup::new(&[("a.bin", 120_000)])
+    })
+    .await;
+    let (asked, other) = (rig.source.message_id(0, 1), rig.source.message_id(0, 2));
+    let lacking = Faults {
+        missing: [asked.clone(), other.clone()].into(),
+        ..Faults::default()
+    };
+    rig.server.set_faults(lacking.clone());
+    let drops = TestServer::start(ServerSetup {
+        credentials: Some((USER.into(), PASSWORD.into())),
+        faults: Faults {
+            hold: [other.clone()].into(),
+            ..Faults::default()
+        },
+        ..ServerSetup::new(rig.source.clone())
+    })
+    .await
+    .unwrap();
+    rig.add_server("drops", &drops);
+
+    // `drops` delivers the article the probe asks for and holds the other, so the job cannot end
+    // yet. Then it drops the other and holds the probe's: the job ends for its servers, and the
+    // probe that judges its end waits on the hold.
+    let id = rig.add(1, 0).await;
+    rig.eventually(
+        "the job fetched one article and waits on the other",
+        async || {
+            let stats = drops.stats();
+            stats.body_count(&asked) >= 1 && stats.body_count(&other) >= 1
+        },
+    )
+    .await;
+    let refused = rig.server.stats().auth_attempts;
+    rig.server.set_faults(Faults {
+        auth_fail: true,
+        ..lacking
+    });
+    drops.set_faults(Faults {
+        hold: [asked.clone()].into(),
+        disconnect_mid_body: [other.clone()].into(),
+        ..Faults::default()
+    });
+    rig.eventually(
+        "the probe that judges the job's end asked both",
+        async || {
+            drops.stats().body_count(&asked) >= 2 && rig.server.stats().auth_attempts > refused
+        },
+    )
+    .await;
+
+    let right = TestServer::start(ServerSetup {
+        credentials: Some((USER.into(), PASSWORD.into())),
+        ..ServerSetup::new(rig.source.clone())
+    })
+    .await
+    .unwrap();
+    rig.status
+        .follow(vec![
+            NewsServer::new(SERVER.into(), engine_server(&right)),
+            NewsServer::new("drops".into(), engine_server(&drops)),
+        ])
+        .unwrap();
+    rig.slot.servers_changed();
+    drops.set_faults(Faults {
+        disconnect_mid_body: [asked, other].into(),
+        ..Faults::default()
+    });
+
+    rig.completed(&id).await;
+    assert!(right.stats().total_bodies() > 0, "the new news delivered");
+    assert!(
+        matches!(
+            rig.status.get(SERVER).map(|checked| checked.probe),
+            Some(Probe::Ok { .. })
+        ),
+        "{:?}",
+        rig.status.get(SERVER)
+    );
 }
