@@ -82,6 +82,7 @@ async fn the_unspecified_address_is_never_reachable_though_it_connects_to_this_m
                 allow_private: true,
             },
             Purpose::App,
+            Purpose::Media,
         ] {
             let refused = refusal(client(purpose).get(&url, BodyCap::Nzb).await);
             assert!(
@@ -144,6 +145,7 @@ async fn metadata_and_other_never_addresses_are_refused_for_every_purpose_withou
                 allow_private: false,
             },
             Purpose::App,
+            Purpose::Media,
         ] {
             // A connection to an address that does not answer waits out the 120 s connect clock.
             let client = Outbound::with_timeouts(

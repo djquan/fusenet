@@ -1,0 +1,31 @@
+{
+  "page": 1,
+  "total_results": 2,
+  "total_pages": 1,
+  "results": [
+    {
+      "id": 424242,
+      "name": "The Fixture",
+      "original_name": "The Fixture",
+      "first_air_date": "2011-04-17",
+      "overview": "A series that exists only in this file.",
+      "origin_country": ["US"],
+      "original_language": "en",
+      "popularity": 1.5,
+      "vote_average": 0,
+      "adult": false
+    },
+    {
+      "id": 424243,
+      "name": "Fixture Nights",
+      "original_name": "Fixture Nights",
+      "first_air_date": "",
+      "overview": "",
+      "origin_country": [],
+      "original_language": "en",
+      "popularity": 0.2,
+      "vote_average": 0,
+      "adult": false
+    }
+  ]
+}

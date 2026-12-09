@@ -11,8 +11,8 @@ use fusenet_config::HostPattern;
 use reqwest::Url;
 use reqwest::dns::{Addrs, Name, Resolve, Resolving};
 
-use super::Purpose;
 use super::address::{Class, classify, host_address};
+use super::{Purpose, TMDB_HOST};
 use crate::plain::Phrase;
 
 /// The setting that would let a call reach a private address.
@@ -58,6 +58,22 @@ pub enum Refusal {
         /// The setting that would allow it.
         setting: Setting,
     },
+    /// The call reaches only one host, and this is not it. No setting changes that.
+    OnlyHost {
+        /// The host of the URL, without brackets.
+        host: String,
+        /// The only host the call reaches.
+        allowed: &'static str,
+    },
+    /// The allowed host resolved to a private address. No setting opens it.
+    Closed {
+        /// The host of the URL, without brackets.
+        host: String,
+        /// The address it resolved to.
+        address: IpAddr,
+    },
+    /// The allowed host was named with `http`.
+    NotHttps,
 }
 
 impl Refusal {
@@ -82,6 +98,14 @@ impl Refusal {
             } => Phrase::PrivateForNzbKey {
                 subject: subject(host, *address),
             },
+            Self::OnlyHost { host, allowed } => Phrase::OnlyHost {
+                host: host.clone(),
+                allowed,
+            },
+            Self::Closed { host, address } => Phrase::ClosedNetwork {
+                subject: subject(host, *address),
+            },
+            Self::NotHttps => Phrase::NotHttps,
         }
     }
 
@@ -89,7 +113,11 @@ impl Refusal {
     pub fn setting(&self) -> Option<Setting> {
         match self {
             Self::Private { setting, .. } => Some(*setting),
-            Self::Scheme { .. } | Self::Never { .. } => None,
+            Self::Scheme { .. }
+            | Self::Never { .. }
+            | Self::OnlyHost { .. }
+            | Self::Closed { .. }
+            | Self::NotHttps => None,
         }
     }
 }
@@ -128,6 +156,18 @@ impl fmt::Display for Refusal {
                  to fetch from it with the NZB key",
                 subject(host, *address)
             ),
+            Self::OnlyHost { host, allowed } => {
+                write!(
+                    f,
+                    "{host} is not {allowed}, the only host this call reaches"
+                )
+            }
+            Self::Closed { host, address } => write!(
+                f,
+                "{} is a private address, and this call does not reach one",
+                subject(host, *address)
+            ),
+            Self::NotHttps => f.write_str("metadata is fetched only over https"),
         }
     }
 }
@@ -169,6 +209,8 @@ pub(super) enum Access {
     Allow,
     /// Those of a host the list names, which is `addurl_allowed_hosts`.
     AllowListed(Arc<[HostPattern]>),
+    /// [`TMDB_HOST`] over https, and only a public address that name resolves to.
+    Tmdb,
 }
 
 impl Access {
@@ -185,6 +227,7 @@ impl Access {
             Purpose::AddUrlNzbKey { allowed_hosts } => {
                 Self::AllowListed(allowed_hosts.as_slice().into())
             }
+            Purpose::Media => Self::Tmdb,
         }
     }
 
@@ -213,8 +256,46 @@ impl Access {
                 }
                 Self::AllowListed(_) => private(Setting::AddUrlAllowedHosts),
                 Self::Deny(setting) => private(*setting),
+                Self::Tmdb => Err(Refusal::Closed {
+                    host: host.to_owned(),
+                    address,
+                }),
             },
         }
+    }
+
+    /// Whether `host` is [`TMDB_HOST`], ignoring case and one trailing dot.
+    fn is_tmdb(host: &str) -> bool {
+        host.trim_end_matches('.').eq_ignore_ascii_case(TMDB_HOST)
+    }
+
+    fn only_host(host: &str) -> Refusal {
+        Refusal::OnlyHost {
+            host: host.trim_end_matches('.').to_owned(),
+            allowed: TMDB_HOST,
+        }
+    }
+
+    /// [`Purpose::Media`]: a never-address is still never, any other address is the wrong host,
+    /// and a name is the one host over https or it is refused before a lookup.
+    fn check_tmdb_url(&self, url: &Url) -> Result<(), Refusal> {
+        if let Some(address) = host_address(url) {
+            return match classify(address) {
+                Class::Never => Err(Refusal::Never {
+                    host: address.to_string(),
+                    address,
+                }),
+                Class::Private | Class::Public => Err(Self::only_host(&address.to_string())),
+            };
+        }
+        let host = url.host_str().unwrap_or("");
+        if !Self::is_tmdb(host) {
+            return Err(Self::only_host(host));
+        }
+        if url.scheme() != "https" {
+            return Err(Refusal::NotHttps);
+        }
+        Ok(())
     }
 
     /// What can be known about `url` without resolving anything: its scheme, and its host when
@@ -224,6 +305,9 @@ impl Access {
             return Err(Refusal::Scheme {
                 scheme: url.scheme().to_owned(),
             });
+        }
+        if matches!(self, Self::Tmdb) {
+            return self.check_tmdb_url(url);
         }
         match host_address(url) {
             Some(address) => self.judge(&address.to_string(), address),
@@ -239,6 +323,9 @@ impl Access {
         host: &str,
         found: Vec<SocketAddr>,
     ) -> Result<Vec<SocketAddr>, Refusal> {
+        if matches!(self, Self::Tmdb) && !Self::is_tmdb(host) {
+            return Err(Self::only_host(host));
+        }
         let mut first_refusal = None;
         let reachable: Vec<SocketAddr> = found
             .into_iter()
@@ -485,5 +572,77 @@ mod tests {
             indexer(true).check_url(&url("ftp://example.com/")),
             Err(Refusal::Scheme { scheme }) if scheme == "ftp"
         ));
+    }
+
+    fn media() -> Access {
+        Access::new(&Purpose::Media)
+    }
+
+    #[test]
+    fn metadata_reaches_only_the_movie_database_over_https() {
+        let url = |text: &str| Url::parse(text).unwrap();
+        let access = media();
+        assert_eq!(
+            access.check_url(&url("https://api.themoviedb.org/3/tv/1")),
+            Ok(())
+        );
+        assert_eq!(
+            access.check_url(&url("https://API.THEMOVIEDB.ORG./3/tv/1")),
+            Ok(())
+        );
+        assert!(matches!(
+            access.check_url(&url("http://api.themoviedb.org/3/tv/1")),
+            Err(Refusal::NotHttps)
+        ));
+        for host in [
+            "https://example.com/3/tv/1",
+            "https://api.themoviedb.org.evil.example/3/tv/1",
+            "https://not-api.themoviedb.org/3/tv/1",
+            "http://127.0.0.1/3/tv/1",
+            "https://8.8.8.8/3/tv/1",
+        ] {
+            assert!(
+                matches!(access.check_url(&url(host)), Err(Refusal::OnlyHost { .. })),
+                "{host}"
+            );
+        }
+        assert!(matches!(
+            access.check_url(&url("http://169.254.169.254/")),
+            Err(Refusal::Never { .. })
+        ));
+        let public = sockets(&["8.8.8.8"]);
+        assert_eq!(
+            access.check_resolved("api.themoviedb.org", public.clone()),
+            Ok(public)
+        );
+        assert!(matches!(
+            access.check_resolved("api.themoviedb.org", sockets(&["10.0.0.5"])),
+            Err(Refusal::Closed { .. })
+        ));
+        assert!(matches!(
+            access.check_resolved("example.com", sockets(&["93.184.216.34"])),
+            Err(Refusal::OnlyHost { host, .. }) if host == "example.com"
+        ));
+        assert!(matches!(
+            access.check_resolved("example.com", Vec::new()),
+            Err(Refusal::OnlyHost { .. })
+        ));
+        assert_eq!(
+            access.check_resolved("api.themoviedb.org.", Vec::new()),
+            Ok(Vec::new())
+        );
+        let refusal = access
+            .check_url(&url(
+                "https://example.com/3/search/tv?api_key=tmdb-secret-key-value",
+            ))
+            .unwrap_err();
+        assert_eq!(refusal.setting(), None);
+        assert!(!refusal.to_string().contains("tmdb-secret-key-value"));
+        assert!(
+            !refusal
+                .plain()
+                .to_string()
+                .contains("tmdb-secret-key-value")
+        );
     }
 }

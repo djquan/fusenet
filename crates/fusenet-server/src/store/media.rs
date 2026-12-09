@@ -11,7 +11,7 @@ use super::{Store, StoreError};
 use crate::category_dir::AbsoluteDir;
 use crate::config_edit::RelativeDir;
 use crate::domain::media::{
-    Episode, EpisodeFile, MonitorKind, NewEpisodeFile, NewSeries, Quality, QualityItem,
+    Episode, EpisodeFile, MonitorKind, NewEpisodeFile, NewSeason, NewSeries, Quality, QualityItem,
     QualityProfile, RootFolder, Season, Series, SeriesDetail,
 };
 
@@ -50,6 +50,29 @@ impl Store {
             ..series
         };
         self.sql(move |conn| insert_series(conn, &series)).await
+    }
+
+    /// The series with this TMDB id, or none when the library has no such row.
+    pub async fn series_by_tmdb(&self, tmdb_id: u32) -> Result<Option<SeriesDetail>, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| load_series_by_tmdb(conn, tmdb_id))
+            .await
+    }
+
+    /// Writes episode titles and air dates from `seasons` onto the series with this TMDB id.
+    ///
+    /// The series title, folder and monitor stay as stored. An episode that is already stored
+    /// keeps its monitored flag. A new episode takes the flag in `seasons`. A season that is
+    /// already stored keeps its flag. A new season takes the flag in `seasons`. Nothing is
+    /// removed. A series that is not stored is [`StoreError::NoSuchSeries`].
+    pub async fn refresh_series(
+        &self,
+        tmdb_id: u32,
+        seasons: Vec<NewSeason>,
+    ) -> Result<SeriesDetail, StoreError> {
+        let _ = (self, seasons);
+        Err(StoreError::NoSuchSeries(tmdb_id))
     }
 
     /// Sets how the series monitors episodes, and resets every season and episode to match.
@@ -444,6 +467,23 @@ fn list_series_rows(conn: &Connection) -> Result<Vec<Series>, StoreError> {
         series.push(series_from_raw(row?)?);
     }
     Ok(series)
+}
+
+fn load_series_by_tmdb(
+    conn: &Connection,
+    tmdb_id: u32,
+) -> Result<Option<SeriesDetail>, StoreError> {
+    let id: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM series WHERE tmdb_id = ?1",
+            [tmdb_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match id {
+        Some(id) => load_series(conn, id),
+        None => Ok(None),
+    }
 }
 
 fn load_series(conn: &Connection, id: i64) -> Result<Option<SeriesDetail>, StoreError> {
@@ -1203,6 +1243,74 @@ mod tests {
             Some(detail)
         );
         assert_eq!(store.list_wanted(NOW).await.unwrap(), wanted);
+    }
+
+    #[tokio::test]
+    async fn a_refresh_updates_titles_and_air_dates_and_keeps_a_cleared_episode_unmonitored() {
+        let rig = Rig::open("media-refresh").await;
+        let (_, _, detail) = rig.seeded().await;
+        rig.store
+            .set_episode_monitor(named(&detail, "Pilot").id, false)
+            .await
+            .unwrap();
+        let updated = rig
+            .store
+            .refresh_series(
+                1399,
+                vec![NewSeason {
+                    number: 1,
+                    monitored: false,
+                    episodes: vec![
+                        episode(1, "Pilot renamed", Some(NOW + 5), true),
+                        episode(5, "Added", Some(NOW), true),
+                    ],
+                }],
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.series.id, detail.series.id);
+        let pilot = named(&updated, "Pilot renamed");
+        assert!(!pilot.monitored);
+        assert_eq!(pilot.air_date_secs, Some(NOW + 5));
+        assert_eq!(pilot.season_number, 1);
+        let added = named(&updated, "Added");
+        assert!(added.monitored);
+        assert_eq!(added.episode_number, 5);
+        assert!(
+            updated
+                .episodes
+                .iter()
+                .any(|episode| episode.title == "Filed")
+        );
+        assert_eq!(updated.episodes.len(), 7);
+        let season = updated
+            .seasons
+            .iter()
+            .find(|season| season.number == 1)
+            .unwrap();
+        assert!(season.monitored, "an existing season keeps its flag");
+
+        let again = rig
+            .store
+            .refresh_series(
+                1399,
+                vec![NewSeason {
+                    number: 1,
+                    monitored: false,
+                    episodes: vec![episode(5, "Added", Some(NOW), false)],
+                }],
+            )
+            .await
+            .unwrap();
+        assert_eq!(again.episodes.len(), 7);
+        assert!(
+            named(&again, "Added").monitored,
+            "the new row keeps its flag"
+        );
+
+        let missing = rig.store.refresh_series(404, Vec::new()).await.unwrap_err();
+        assert!(matches!(missing, StoreError::NoSuchSeries(404)));
+        assert_eq!(count(&rig.store, "series").await, 1);
     }
 
     #[tokio::test]

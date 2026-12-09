@@ -15,8 +15,8 @@ use crate::error::{ConfigError, Invalid, ValueError};
 use crate::secret::{Secret, SecretSource, WebSecret, check_password_hash};
 use crate::settings::{
     App, AppKind, AuthMode, Category, DownloadMode, Downloads, HistoryRetention, Indexer,
-    IndexerId, LimitsUnit, MAX_SCRIPT_TIMEOUT, NoDupes, Pp, Priority, Server, Settings, SyncMode,
-    Web, WebTls,
+    IndexerId, LimitsUnit, MAX_SCRIPT_TIMEOUT, Media, NoDupes, Pp, Priority, Server, Settings,
+    SyncMode, Web, WebTls,
 };
 use crate::units::{parse_duration, parse_rate, parse_size};
 use crate::values::{Cidr, FileMode, HostPattern, HttpUrl, UrlBase, parse_listen};
@@ -52,6 +52,7 @@ quoted_keys!(
     quoted_feed_key = "feed_key",
     quoted_prowlarr_api_key = "prowlarr_api_key",
     quoted_password_hash = "password_hash",
+    quoted_tmdb_api_key = "tmdb_api_key",
 );
 
 #[derive(Deserialize)]
@@ -63,6 +64,8 @@ struct Raw {
     servers: Vec<RawServer>,
     #[serde(default)]
     web: RawWeb,
+    #[serde(default)]
+    media: RawMedia,
     #[serde(default)]
     downloads: RawDownloads,
     #[serde(default, rename = "category")]
@@ -199,12 +202,32 @@ struct RawApp {
     sync: Option<String>,
 }
 
-/// `<data_dir>/secrets.toml`: the `[web]` secrets that could not live in `config.toml`.
+/// `[media]`: where series metadata comes from. Every key is optional.
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawMedia {
+    #[serde(default, deserialize_with = "quoted_tmdb_api_key")]
+    tmdb_api_key: Option<String>,
+    tmdb_api_key_env: Option<String>,
+    tmdb_api_key_file: Option<String>,
+}
+
+/// `<data_dir>/secrets.toml`: `[web]` secrets that could not live in `config.toml`, and the
+/// `[media]` key when it is kept there.
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct RawSecrets {
     #[serde(default)]
     web: RawSecretsWeb,
+    #[serde(default)]
+    media: RawSecretsMedia,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawSecretsMedia {
+    #[serde(default, deserialize_with = "quoted_tmdb_api_key")]
+    tmdb_api_key: Option<String>,
 }
 
 #[derive(Deserialize, Default)]
@@ -255,6 +278,7 @@ pub(crate) fn parse(text: &str) -> Result<Settings, ConfigError> {
         rate_limit,
         servers: servers_of(raw.servers)?,
         web: web_of(raw.web)?,
+        media: media_of(raw.media)?,
         downloads: downloads_of(raw.downloads)?,
         categories: categories_of(raw.categories)?,
         indexers: indexers_of(raw.indexers)?,
@@ -262,25 +286,53 @@ pub(crate) fn parse(text: &str) -> Result<Settings, ConfigError> {
     })
 }
 
-pub(crate) fn parse_secrets(text: &str) -> Result<BTreeMap<WebSecret, Secret>, ConfigError> {
-    let web = read::<RawSecrets>(text)?.web;
-    let mut secrets = BTreeMap::new();
+/// What `<data_dir>/secrets.toml` holds after it has been checked.
+pub(crate) struct ParsedSecrets {
+    /// The `[web]` secrets.
+    pub web: BTreeMap<WebSecret, Secret>,
+    /// `[media] tmdb_api_key`, when the file holds one.
+    pub tmdb_api_key: Option<Secret>,
+}
+
+pub(crate) fn parse_secrets(text: &str) -> Result<ParsedSecrets, ConfigError> {
+    let raw = read::<RawSecrets>(text)?;
+    let mut web = BTreeMap::new();
     for (which, value) in [
-        (WebSecret::ApiKey, web.api_key),
-        (WebSecret::NzbKey, web.nzb_key),
-        (WebSecret::FeedKey, web.feed_key),
-        (WebSecret::ProwlarrApiKey, web.prowlarr_api_key),
-        (WebSecret::PasswordHash, web.password_hash),
+        (WebSecret::ApiKey, raw.web.api_key),
+        (WebSecret::NzbKey, raw.web.nzb_key),
+        (WebSecret::FeedKey, raw.web.feed_key),
+        (WebSecret::ProwlarrApiKey, raw.web.prowlarr_api_key),
+        (WebSecret::PasswordHash, raw.web.password_hash),
     ] {
         if let Some(value) = value.filter(|value| !value.is_empty()) {
             if which == WebSecret::PasswordHash {
                 check_password_hash(&value)
                     .map_err(|message| ConfigError::invalid("[web]", message))?;
             }
-            secrets.insert(which, Secret::new(value));
+            web.insert(which, Secret::new(value));
         }
     }
-    Ok(secrets)
+    let tmdb_api_key = raw
+        .media
+        .tmdb_api_key
+        .filter(|value| !value.is_empty())
+        .map(Secret::new);
+    if let Some(secret) = &tmdb_api_key {
+        no_control(secret)?;
+    }
+    Ok(ParsedSecrets { web, tmdb_api_key })
+}
+
+/// A key that holds a newline would break the query it is sent in.
+fn no_control(secret: &Secret) -> Result<(), ConfigError> {
+    if secret.expose().chars().any(char::is_control) {
+        Err(ConfigError::invalid(
+            "[media]",
+            "`tmdb_api_key` holds a control character, such as a newline",
+        ))
+    } else {
+        Ok(())
+    }
 }
 
 /// A refusal of the value of `key` in `table`, from a parser of text.
@@ -585,6 +637,21 @@ fn web_of(raw: RawWeb) -> Result<Web, ConfigError> {
         trusted_proxies,
         allowed_hosts,
     })
+}
+
+fn media_of(raw: RawMedia) -> Result<Media, ConfigError> {
+    const TABLE: &str = "[media]";
+    let tmdb_api_key = source(
+        TABLE,
+        "tmdb_api_key",
+        set(raw.tmdb_api_key),
+        raw.tmdb_api_key_env,
+        raw.tmdb_api_key_file,
+    )?;
+    if let Some(SecretSource::Inline(secret)) = &tmdb_api_key {
+        no_control(secret)?;
+    }
+    Ok(Media { tmdb_api_key })
 }
 
 fn absolute_roots(table: &str, entries: Vec<String>) -> Result<Vec<PathBuf>, ConfigError> {

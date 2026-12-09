@@ -697,6 +697,9 @@ fn secret_values(file: &ConfigFile) -> Vec<String> {
             values.push(secret.expose().to_owned());
         }
     }
+    if let Ok(Some(secret)) = file.tmdb_api_key() {
+        values.push(secret.expose().to_owned());
+    }
     values
 }
 

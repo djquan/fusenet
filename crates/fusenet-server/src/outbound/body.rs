@@ -21,6 +21,8 @@ pub enum BodyCap {
     /// What an app lists: its indexers and download clients as JSON, whose entries weigh 8 KB
     /// each in Sonarr, so a hundred of them pass 1 MiB: 16 MiB.
     App,
+    /// One answer from The Movie Database: a search page, a series, or one season. 8 MiB.
+    Metadata,
 }
 
 impl BodyCap {
@@ -31,6 +33,7 @@ impl BodyCap {
             Self::Rss => 16 << 20,
             Self::Caps => 1 << 20,
             Self::App => 16 << 20,
+            Self::Metadata => 8 << 20,
         }
     }
 
@@ -40,6 +43,7 @@ impl BodyCap {
             Self::Rss => "RSS",
             Self::Caps => "caps",
             Self::App => "app",
+            Self::Metadata => "metadata",
         }
     }
 }

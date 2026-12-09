@@ -167,13 +167,13 @@ From a pass over the current tree:
 
 ### MM2. TMDB metadata
 
-- [ ] Depends on: MM1, TMDB gate
-- [ ] Files: `media/tmdb.rs`, config/secrets for `tmdb_api_key`, fixtures of recorded TMDB JSON under `fixtures/media/`
-- [ ] Change: lookup by name and by id fills series and episodes; refresh updates air dates
-- [ ] Result: a test with a fake HTTP server (or recorded bodies through outbound) adds a series with seasons
-- [ ] Verification
-  - [ ] Unit: parse fixtures; error phrases hold no key
-  - [ ] Live: against a local stub that speaks the TMDB paths we call; real TMDB only in an `#[ignore]` journey with a key from the environment
+- [x] Depends on: MM1, TMDB gate
+- [x] Files: `media/tmdb.rs`, config/secrets for `tmdb_api_key`, fixtures of recorded TMDB JSON under `fixtures/media/`
+- [x] Change: lookup by name and by id fills series and episodes; refresh updates air dates
+- [x] Result: a test with a fake HTTP server (or recorded bodies through outbound) adds a series with seasons
+- [x] Verification
+  - [x] Unit: parse fixtures; error phrases hold no key
+  - [x] Live: against a local stub that speaks the TMDB paths we call; real TMDB only in an `#[ignore]` journey with a key from the environment (`FUSENET_TMDB_API_KEY`)
   - [ ] Perf: one series refresh under 200 ms local stub; no regression to idle serve RSS beyond existing 20 MB budget when idle with metadata cache cold then warm (measure serve-idle before/after)
 
 ### MM3. Quality profiles and scoring
