@@ -370,24 +370,13 @@ impl<'a> Hunter<'a> {
                 if *asked >= SEARCHES_PER_STEP {
                     return Ok(Ran::Wait);
                 }
-                let (series, episodes) = (hunt.id, hunt.episodes.clone());
                 let (grabbed, cut) = match self.ask(hunt, holds, ask, asked).await? {
                     Answer::Heard { grabbed, cut } => (grabbed, cut),
                     Answer::Postponed | Answer::Silence => return Ok(Ran::Wait),
                 };
                 match ask {
                     Ask::Season(season) if cut => {
-                        let Looked::Watched(again) = self.look(series, Holds::Kept).await? else {
-                            return Ok(Ran::Wait);
-                        };
-                        let each = again
-                            .wants
-                            .in_season(season)
-                            .iter()
-                            .filter_map(|key| episodes.get(key))
-                            .map(|&episode| SeriesTarget::Episode(series, episode))
-                            .collect();
-                        if !self.queue(each).await? {
+                        if !self.each_episode(search.series, season).await? {
                             return Ok(Ran::Wait);
                         }
                         if grabbed > 0 {
@@ -402,6 +391,23 @@ impl<'a> Hunter<'a> {
             }
         };
         self.over(&search, end).await
+    }
+
+    /// Queues a search of each episode of `season` the show still wants, after a search of the
+    /// season whose pages ran out. `false` when the show could not be read or a search could not
+    /// be queued.
+    async fn each_episode(&self, series: SeriesId, season: u16) -> Result<bool, Stopped> {
+        let Looked::Watched(hunt) = self.look(series, Holds::Kept).await? else {
+            return Ok(false);
+        };
+        let each = hunt
+            .wants
+            .in_season(season)
+            .iter()
+            .filter_map(|key| hunt.episodes.get(key))
+            .map(|&episode| SeriesTarget::Episode(series, episode))
+            .collect();
+        self.queue(each).await
     }
 
     /// Queues a search of each target. `false` when one could not be queued.
