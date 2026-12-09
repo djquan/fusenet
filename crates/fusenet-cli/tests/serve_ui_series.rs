@@ -208,13 +208,49 @@ impl World {
             .unwrap();
     }
 
-    /// A live grab of the episode, as the watcher records one.
+    /// A job in the queue that stays there: paused, so that nothing finishes it, and in the
+    /// queue, so that the watcher has nothing to settle.
+    pub(crate) async fn paused_job(&self, name: &str) -> String {
+        self.stack
+            .add_nzb(name, self.stack.nzb.as_bytes(), "&priority=-2")
+            .await
+    }
+
+    /// A job that finished, and that the watcher cannot import: its finished folder is a file,
+    /// which it cannot read. The grab of it stays live, and the page links it to the history.
+    async fn unimportable_job(&self, name: &str) -> String {
+        let job = self.stack.add(name).await;
+        let slot = self.stack.completed(&job).await;
+        let storage = PathBuf::from(slot.get("storage").str());
+        std::fs::remove_dir_all(&storage).unwrap();
+        std::fs::write(&storage, b"not a folder").unwrap();
+        job
+    }
+
+    /// A live grab of the episode by the job of the queue or the history, as the watcher records
+    /// one. A job that is not there is a job the user took away, which the watcher settles.
     pub(crate) fn grab(&self, series: i64, episode: i64, job: &str) {
+        self.insert_grab(series, episode, job, "Release", 1);
+        assert_eq!(
+            self.count_where("job", "nzo_id", job),
+            1,
+            "a grab of a job that is not there is settled by the watcher"
+        );
+    }
+
+    /// A live grab of a job that is not there, made after every other grab: a step of the watcher
+    /// settles the grabs in the order they were made, so this one is settled when the step has
+    /// dealt with the others.
+    fn grab_of_a_job_that_is_gone(&self, series: i64, episode: i64, job: &str, title: &str) {
+        self.insert_grab(series, episode, job, title, 2);
+    }
+
+    fn insert_grab(&self, series: i64, episode: i64, job: &str, title: &str, grabbed: i64) {
         let db = self.db();
         db.execute(
             "INSERT INTO series_grab (nzo_id, series, indexer, guid, title, quality, grabbed) \
-             VALUES (?1, ?2, 1, 'guid', 'Release', '1080p', 1)",
-            params![job, series],
+             VALUES (?1, ?2, 1, 'guid', ?3, '1080p', ?4)",
+            params![job, series, title, grabbed],
         )
         .unwrap();
         db.execute(
@@ -224,6 +260,38 @@ impl World {
         .unwrap();
     }
 
+    fn count_where(&self, table: &str, column: &str, value: &str) -> i64 {
+        self.db()
+            .query_row(
+                &format!("SELECT count(*) FROM {table} WHERE {column} = ?1"),
+                params![value],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    fn is_settled(&self, job: &str) -> bool {
+        self.db()
+            .query_row(
+                "SELECT settled IS NOT NULL FROM series_grab WHERE nzo_id = ?1",
+                params![job],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// Why the release `title` of the show is blocked, if it is.
+    fn block_reason(&self, series: i64, title: &str) -> Option<String> {
+        self.db()
+            .query_row(
+                "SELECT reason FROM series_block WHERE series = ?1 AND title = ?2",
+                params![series, title],
+                |row| row.get(0),
+            )
+            .ok()
+    }
+
+    /// The grab is over, as the watcher leaves it once the episode has its file (`give_file`).
     pub(crate) fn settle(&self, job: &str) {
         self.db()
             .execute(
@@ -854,12 +922,8 @@ async fn a_show_page_has_a_table_for_each_season_and_the_state_of_each_episode()
 async fn an_episode_that_has_a_file_or_a_grab_says_so_and_a_grabbed_one_asks_again() {
     let world = World::with_news("series-states").await;
     let id = world.add(526, "any", "all").await;
-    let done = world.stack.add("Finished.Job").await;
-    world.stack.completed(&done).await;
-    let running = world
-        .stack
-        .add_nzb("Waiting.Job", world.stack.nzb.as_bytes(), "&priority=-2")
-        .await;
+    let done = world.unimportable_job("Finished.Job").await;
+    let running = world.paused_job("Waiting.Job").await;
     let (pilot, diversity, dundies) = (
         world.episode(id, 1, 1),
         world.episode(id, 1, 2),
@@ -916,6 +980,40 @@ async fn an_episode_that_has_a_file_or_a_grab_says_so_and_a_grabbed_one_asks_aga
     assert_eq!((row.state.as_str(), row.quality.as_str()), ("Have", "720p"));
     assert!(!row.polls, "the row stops asking once the grab is over");
     assert_eq!(season_count(&poll, 1), "2/2");
+}
+
+#[tokio::test]
+async fn a_grab_of_a_job_in_the_queue_is_grabbed_after_a_step_of_the_watcher() {
+    let world = World::start("series-watcher-step").await;
+    let id = world.add(526, "any", "all").await;
+    let (pilot, diversity, dundies) = (
+        world.episode(id, 1, 1),
+        world.episode(id, 1, 2),
+        world.episode(id, 2, 1),
+    );
+    let waiting = world.paused_job("Waiting.Job").await;
+    world.grab(id, diversity, &waiting);
+    world.grab_of_a_job_that_is_gone(id, dundies, "SABnzbd_nzo_deadbeef", "Gone");
+
+    let asked = world
+        .htmx(&format!("/series/{id}/episode/{pilot}/search"), &[])
+        .await;
+    assert_eq!(asked.status, 200, "{}", asked.text());
+    support::eventually("the watcher settles the grab of a job that is gone", || {
+        world.is_settled("SABnzbd_nzo_deadbeef")
+    })
+    .await;
+
+    assert_eq!(
+        world.block_reason(id, "Gone").as_deref(),
+        Some("removed"),
+        "the step ran: the release of a job that is gone is blocked"
+    );
+    assert!(!world.is_settled(&waiting), "the job is in the queue");
+    assert_eq!(world.block_reason(id, "Release"), None);
+    let html = world.get(&format!("/series/{id}")).await.text();
+    assert_eq!(states(&html), ["Wanted", "Grabbed", "Wanted", "Unaired"]);
+    assert_eq!(rows(&html)[1].link, format!("/queue#job-{waiting}"));
 }
 
 #[tokio::test]
