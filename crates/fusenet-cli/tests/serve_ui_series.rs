@@ -30,7 +30,8 @@ fn now() -> i64 {
 }
 
 /// What TVmaze knows: a show with two seasons, one episode of which has not aired, a show of the
-/// same name and a country, and a show whose every word is hostile.
+/// same name and a country, a show whose every word is hostile, and a show with a special TVmaze
+/// gives no number.
 fn shows() -> Vec<FakeShow> {
     let now = now();
     vec![
@@ -48,6 +49,11 @@ fn shows() -> Vec<FakeShow> {
         FakeShow::new(900, HOSTILE, Some("2020-01-01"))
             .web_channel("<b>Net</b>")
             .episode(1, 1, HOSTILE, Some(now - DAY)),
+        FakeShow::new(335, "Sherlock", Some("2010-07-25"))
+            .network("BBC One")
+            .status("Ended")
+            .special(4, "The Abominable Bride", Some(now - 60 * DAY))
+            .episode(4, 1, "The Six Thatchers", Some(now - 30 * DAY)),
     ]
 }
 
@@ -916,6 +922,43 @@ async fn a_show_page_has_a_table_for_each_season_and_the_state_of_each_episode()
     assert_eq!(states(&page), ["Unmonitored"]);
     assert!(!pressed(&page, "monitor-show"));
     assert!(!pressed(&page, "monitor-season-1"));
+}
+
+/// The section of the season `name` (`Season 4`, `Specials`): its heading to its table's end.
+fn section<'a>(html: &'a str, name: &str) -> &'a str {
+    let heading = format!("<h2>{name}</h2>");
+    let at = html.find(&heading).unwrap_or_else(|| panic!("no {name}: {html}"));
+    let end = html[at..].find("</table>").unwrap();
+    &html[at..at + end]
+}
+
+#[tokio::test]
+async fn a_special_with_no_number_is_listed_under_the_specials_and_has_no_button() {
+    let world = World::start("series-special").await;
+    let id = world.add(335, "any", "all").await;
+    let html = world.get(&format!("/series/{id}")).await.text();
+    assert_no_prose(&html, "a show with a special");
+    let specials = rows(section(&html, "Specials"));
+    assert_eq!(specials.len(), 1, "{html}");
+    let special = &specials[0];
+    assert_eq!(
+        (special.title.as_str(), special.number.as_str()),
+        ("The Abominable Bride", ""),
+        "it has no number to show"
+    );
+    assert_eq!(special.state, "Unmonitored", "it is never wanted");
+    let markup = between(&html, &format!("id=\"episode-{}\"", special.id), "</tr>").unwrap();
+    assert!(
+        !markup.contains("<button"),
+        "nothing can be searched for or monitored: {markup}"
+    );
+    assert_eq!(titles(section(&html, "Season 4")), ["The Six Thatchers"]);
+    assert_eq!(
+        world.count_where("episode", "title", "The Abominable Bride"),
+        1,
+        "it is stored"
+    );
+    assert!(html.contains("<dt>Episodes</dt><dd>0/1</dd>"), "{html}");
 }
 
 #[tokio::test]

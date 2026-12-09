@@ -174,8 +174,11 @@ fn a_show_with_four_seasons_of_three() {
     );
 }
 
+/// Sherlock has one special that counts (The Abominable Bride, a film between seasons 3 and 4)
+/// and five that do not (a pilot that never aired, making-of films): TVmaze gives none of them a
+/// number, and calls the first `significant_special` and the others `insignificant_special`.
 #[test]
-fn specials_have_no_number_and_are_left_out() {
+fn a_significant_special_is_kept_with_no_number_and_the_others_are_left_out() {
     let plain = show("show-sherlock");
     let with_specials = fixture("show-sherlock-specials", "episodes.json");
     let episodes: serde_json::Value = serde_json::from_slice(&with_specials).unwrap();
@@ -187,12 +190,49 @@ fn specials_have_no_number_and_are_left_out() {
         serde_json::from_slice(&fixture("show-sherlock", "show.json")).unwrap();
     document["_embedded"]["episodes"] = episodes;
     let read = read_show(document.to_string().as_bytes()).unwrap();
-    assert_eq!(read.episodes.len(), 12);
-    assert_eq!(read, plain);
-    assert!(
-        read.episodes
-            .iter()
-            .all(|e| e.name != "The Abominable Bride")
+    assert_eq!(read.episodes.len(), 13);
+    let names: Vec<&str> = read.episodes.iter().map(|e| e.name.as_str()).collect();
+    assert!(names.contains(&"The Abominable Bride"), "{names:?}");
+    for left_out in [
+        "Unaired Pilot",
+        "Unlocking Sherlock",
+        "Sherlock Uncovered",
+        "Many Happy Returns",
+    ] {
+        assert!(!names.contains(&left_out), "{left_out}");
+    }
+    let numbered: Vec<&Episode> = read
+        .episodes
+        .iter()
+        .filter(|e| e.name != "The Abominable Bride")
+        .collect();
+    assert_eq!(
+        numbered,
+        plain.episodes.iter().collect::<Vec<_>>(),
+        "the numbered episodes are the same"
+    );
+}
+
+#[test]
+fn an_episode_with_no_number_is_kept_only_when_tvmaze_calls_it_a_significant_special() {
+    let shown = episode_json(
+        r#"{"id":1,"season":2,"number":null,"type":"significant_special","name":"kept"},
+           {"id":2,"season":2,"number":null,"type":"significant_special","name":"also kept"},
+           {"id":3,"season":2,"number":null,"type":"insignificant_special"},
+           {"id":4,"season":2,"number":null,"type":"regular"},
+           {"id":5,"season":2,"type":"significant_special","name":"no number at all"},
+           {"id":6,"season":null,"number":null,"type":"significant_special"},
+           {"id":1,"season":2,"number":null,"type":"significant_special","name":"same id"}"#,
+    );
+    let names: Vec<(u32, &str)> = shown
+        .episodes
+        .iter()
+        .map(|e| (e.id, e.name.as_str()))
+        .collect();
+    assert_eq!(
+        names,
+        [(1, "kept"), (2, "also kept"), (5, "no number at all")],
+        "two specials with no number share a season, and an id is still kept once"
     );
 }
 

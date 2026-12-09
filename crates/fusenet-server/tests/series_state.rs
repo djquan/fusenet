@@ -157,6 +157,49 @@ async fn the_detail_gives_the_state_of_each_episode_now() {
     assert_eq!(episode(&rig, id, 2, 2).await.state, EpisodeState::Unaired);
 }
 
+/// The Office of the kit has a special TVmaze gives no number, in season 1, that aired five days
+/// ago: it is listed, with what it is, and never wanted, whatever is monitored.
+#[tokio::test]
+async fn a_special_with_no_number_is_listed_and_never_wanted() {
+    let rig = rig().await;
+    let id = rig.add_all(OFFICE).await;
+    let special = |detail: &fusenet_server::series::ShowDetail| {
+        detail
+            .episodes
+            .iter()
+            .find(|e| e.title == "Behind the Scenes")
+            .cloned()
+            .expect("the special is listed")
+    };
+    let detail = rig.series.detail(id).await.unwrap().unwrap();
+    assert_eq!(special(&detail).state, EpisodeState::Unmonitored);
+    rig.series
+        .set_monitored(SeriesTarget::Episode(id, special(&detail).id), true)
+        .await
+        .unwrap();
+    rig.series
+        .set_monitored(SeriesTarget::Season(id, 1), true)
+        .await
+        .unwrap();
+    let detail = rig.series.detail(id).await.unwrap().unwrap();
+    assert_eq!(special(&detail).state, EpisodeState::Unmonitored);
+    let hunt = rig.series.hunt(id).await.unwrap();
+    assert_eq!(
+        hunt.wants.episodes.iter().copied().collect::<Vec<_>>(),
+        [(1, 1), (1, 2), (1, 3)]
+    );
+    assert_eq!(
+        hunt.wants.seasons[&1],
+        SeasonFacts {
+            monitored: 3,
+            aired: true
+        },
+        "a season pack is chosen by its numbered episodes"
+    );
+    let list = rig.series.list().await.unwrap();
+    assert_eq!((list[0].had, list[0].aired), (0, 3));
+}
+
 #[tokio::test]
 async fn a_show_that_is_not_watched_has_no_detail_and_no_wants() {
     let rig = rig().await;
