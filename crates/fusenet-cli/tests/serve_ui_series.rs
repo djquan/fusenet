@@ -168,7 +168,7 @@ impl World {
             .unwrap()
     }
 
-    fn db(&self) -> Connection {
+    pub(crate) fn db(&self) -> Connection {
         Connection::open(self.stack.serve.data_dir().join("fusenet.db")).unwrap()
     }
 
@@ -183,6 +183,28 @@ impl World {
             .unwrap()
             .collect::<Result<_, _>>()
             .unwrap()
+    }
+
+    /// The row of the queue of searches that asks for the target.
+    pub(crate) fn search_id(&self, series: i64, season: Option<i64>, episode: Option<i64>) -> i64 {
+        self.db()
+            .query_row(
+                "SELECT id FROM series_search WHERE series = ?1 AND season IS ?2 AND episode IS ?3 \
+                 ORDER BY id DESC LIMIT 1",
+                params![series, season, episode],
+                |row| row.get(0),
+            )
+            .unwrap()
+    }
+
+    /// Finishes the search, as the watcher does once it ran it: what it grabbed, and why nothing.
+    pub(crate) fn finish_search(&self, id: i64, grabbed: i64, note: Option<&str>) {
+        self.db()
+            .execute(
+                "UPDATE series_search SET finished = 1, grabbed = ?2, note = ?3 WHERE id = ?1",
+                params![id, grabbed, note],
+            )
+            .unwrap();
     }
 
     fn count(&self, table: &str) -> i64 {
@@ -928,7 +950,9 @@ async fn a_show_page_has_a_table_for_each_season_and_the_state_of_each_episode()
     assert!(pressed(&html, "monitor-show"));
     assert!(pressed(&html, "monitor-season-1"));
     for button in [
-        format!("hx-post=\"/series/{id}/search\" hx-swap=\"none\">Search</button>"),
+        format!(
+            "hx-post=\"/series/{id}/search\" hx-target=\"this\" hx-swap=\"outerHTML\" aria-label=\"Search The Office\">Search</button>"
+        ),
         format!(
             "hx-post=\"/series/{id}/unmonitor\" hx-target=\"#show\" hx-swap=\"outerHTML\">Monitored</button>"
         ),
@@ -936,7 +960,7 @@ async fn a_show_page_has_a_table_for_each_season_and_the_state_of_each_episode()
             "hx-post=\"/series/{id}/remove\" hx-swap=\"none\" hx-confirm=\"Remove The Office? Its files stay.\">Remove</button>"
         ),
         format!(
-            "hx-post=\"/series/{id}/season/1/search\" hx-swap=\"none\" aria-label=\"Search Season 1\">Search</button>"
+            "hx-post=\"/series/{id}/season/1/search\" hx-target=\"this\" hx-swap=\"outerHTML\" aria-label=\"Search Season 1\">Search</button>"
         ),
         format!(
             "hx-post=\"/series/{id}/season/1/unmonitor\" hx-target=\"#season-1-rows\" hx-swap=\"outerHTML\">Monitored"
@@ -947,7 +971,7 @@ async fn a_show_page_has_a_table_for_each_season_and_the_state_of_each_episode()
     let first = all[0].id;
     for button in [
         format!(
-            "hx-post=\"/series/{id}/episode/{first}/search\" hx-swap=\"none\" aria-label=\"Search S01E01 Pilot\">Search</button>"
+            "hx-post=\"/series/{id}/episode/{first}/search\" hx-target=\"this\" hx-swap=\"outerHTML\" aria-label=\"Search S01E01 Pilot\">Search</button>"
         ),
         format!(
             "hx-post=\"/series/{id}/episode/{first}/unmonitor\"><span class=\"sr-only\">Monitored S01E01 Pilot</span></button>"
@@ -955,6 +979,12 @@ async fn a_show_page_has_a_table_for_each_season_and_the_state_of_each_episode()
     ] {
         assert!(html.contains(&button), "{button}\n{html}");
     }
+    let unaired = all[3].id;
+    let row = between(&html, &format!("id=\"episode-{unaired}\""), "</tr>").unwrap();
+    assert!(
+        !row.contains("/search\""),
+        "an episode that has not aired cannot be searched for: {row}"
+    );
     assert!(
         html.contains(
             "<tbody id=\"season-1-rows\" hx-target=\"closest tr\" hx-swap=\"outerHTML\">"
@@ -1573,8 +1603,20 @@ async fn a_button_for_a_part_the_show_does_not_have_changes_nothing() {
     assert_eq!(world.searches(), asked, "and nothing was asked for");
 }
 
+/// The search of a target, as its busy button asks for it: where, and the row it waits on.
+fn busy(html: &str) -> Option<String> {
+    let tag = between(html, "<button", ">Searching…</button>")?;
+    assert!(
+        tag.contains("aria-busy=\"true\"") && tag.contains("hx-trigger=\"every 2s\""),
+        "{tag}"
+    );
+    between(tag, "hx-get=\"", "\"").map(str::to_owned)
+}
+
+/// The reviewer's "Searching for Season 1." never said what the search found. A search's button is
+/// busy until the watcher has run it, and then says what came of it.
 #[tokio::test]
-async fn a_search_is_a_row_of_the_queue_and_a_notice_names_what_is_searched_for() {
+async fn a_search_is_a_row_of_the_queue_and_its_button_waits_for_it_and_says_what_it_found() {
     let world = World::start("series-search-button").await;
     let id = world.add(526, "any", "none").await;
     assert_eq!(
@@ -1584,38 +1626,91 @@ async fn a_search_is_a_row_of_the_queue_and_a_notice_names_what_is_searched_for(
     );
     let pilot = world.episode(id, 1, 1);
 
-    let show = world.htmx(&format!("/series/{id}/search"), &[]).await;
-    assert_eq!(show.status, 200, "{}", show.text());
-    assert_eq!(show.text(), "");
-    assert_eq!(
-        notice(&show),
-        serde_json::json!({"notice": {"kind": "ok", "text": "Searching for The Office."}})
-    );
     let season = world
-        .htmx(&format!("/series/{id}/season/2/search"), &[])
+        .htmx(&format!("/series/{id}/season/1/search"), &[])
         .await;
-    assert_eq!(notice(&season)["notice"]["text"], "Searching for Season 2.");
-    let episode = world
+    assert_eq!(season.status, 200, "{}", season.text());
+    assert_eq!(season.header("hx-trigger"), None, "the button says it");
+    let html = season.text();
+    let first = world.search_id(id, Some(1), None);
+    assert_eq!(
+        busy(&html).as_deref(),
+        Some(format!("/series/{id}/season/1/search?id={first}").as_str()),
+        "{html}"
+    );
+    assert!(html.contains("aria-label=\"Search Season 1\""));
+    let url = format!("/series/{id}/season/1/search?id={first}");
+    let waiting = world.htmx_get(&url).await;
+    assert_eq!((waiting.status, waiting.text().as_str()), (204, ""));
+    let page = world.get(&format!("/series/{id}")).await.text();
+    assert_eq!(
+        busy(&page).as_deref(),
+        Some(url.as_str()),
+        "a page opened while it waits shows it waiting"
+    );
+
+    world.finish_search(first, 2, None);
+    let done = world.htmx_get(&url).await;
+    assert_eq!(done.status, 200);
+    assert_eq!(
+        notice(&done),
+        serde_json::json!({"notice": {"kind": "ok", "text": "Season 1: 2 grabbed"}})
+    );
+    assert!(
+        done.text().contains(&format!(
+            "hx-post=\"/series/{id}/season/1/search\" hx-target=\"this\" hx-swap=\"outerHTML\" aria-label=\"Search Season 1\">Search</button>"
+        )),
+        "the button is the button again: {}",
+        done.text()
+    );
+    assert_eq!(
+        busy(&world.get(&format!("/series/{id}")).await.text()),
+        None
+    );
+
+    world
         .htmx(&format!("/series/{id}/episode/{pilot}/search"), &[])
         .await;
+    let asked = world.search_id(id, None, Some(pilot));
+    world.finish_search(asked, 0, Some("nothing found"));
+    let found = world
+        .htmx_get(&format!("/series/{id}/episode/{pilot}/search?id={asked}"))
+        .await;
     assert_eq!(
-        notice(&episode)["notice"]["text"],
-        "Searching for S01E01 Pilot."
-    );
-    assert_eq!(
-        world.searches(),
-        [
-            (id, None, None),
-            (id, Some(2), None),
-            (id, None, Some(pilot))
-        ]
+        notice(&found)["notice"]["text"],
+        "S01E01 Pilot: nothing found"
     );
     world.htmx(&format!("/series/{id}/search"), &[]).await;
+    let whole = world.search_id(id, None, None);
+    world.finish_search(whole, 0, None);
+    let nothing = world
+        .htmx_get(&format!("/series/{id}/search?id={whole}"))
+        .await;
     assert_eq!(
-        world.searches().len(),
-        3,
-        "a search that waits is asked once"
+        notice(&nothing)["notice"]["text"],
+        "The Office: nothing new"
     );
+
+    // A row that is gone (pruned, or the show removed) ends the wait and says nothing.
+    world
+        .htmx(&format!("/series/{id}/season/2/search"), &[])
+        .await;
+    let pruned = world.search_id(id, Some(2), None);
+    world
+        .db()
+        .execute("DELETE FROM series_search WHERE id = ?1", params![pruned])
+        .unwrap();
+    let gone = world
+        .htmx_get(&format!("/series/{id}/season/2/search?id={pruned}"))
+        .await;
+    assert_eq!(gone.status, 200);
+    assert_eq!(gone.header("hx-trigger"), None);
+    assert!(gone.text().contains(">Search</button>"));
+    // An id that is another target's says nothing of it.
+    let other = world
+        .htmx_get(&format!("/series/{id}/season/2/search?id={asked}"))
+        .await;
+    assert_eq!(other.header("hx-trigger"), None);
 
     let plain = world
         .form(&format!("/series/{id}/season/1/search"), &[])
@@ -1625,7 +1720,17 @@ async fn a_search_is_a_row_of_the_queue_and_a_notice_names_what_is_searched_for(
         plain.header("location"),
         Some(format!("/series/{id}").as_str())
     );
-    assert_eq!(world.searches().len(), 4);
+}
+
+#[tokio::test]
+async fn a_search_that_waits_is_asked_once() {
+    let world = World::start("series-search-once").await;
+    let id = world.add(526, "any", "none").await;
+    for _ in 0..2 {
+        let again = world.htmx(&format!("/series/{id}/search"), &[]).await;
+        assert!(busy(&again.text()).is_some());
+    }
+    assert_eq!(world.searches(), [(id, None, None)]);
 }
 
 #[tokio::test]
@@ -1694,14 +1799,20 @@ async fn a_show_with_a_hostile_name_is_text_on_every_page_and_in_every_answer() 
         .await
         .text();
     assert!(!row.contains("<img src=x"), "{row}");
-    let search = world
+    world
         .htmx(&format!("/series/{id}/episode/{episode}/search"), &[])
+        .await;
+    let asked = world.search_id(id, None, Some(episode));
+    world.finish_search(asked, 1, None);
+    let search = world
+        .htmx_get(&format!("/series/{id}/episode/{episode}/search?id={asked}"))
         .await;
     assert_eq!(
         notice(&search)["notice"]["text"],
-        format!("Searching for S01E01 {HOSTILE}."),
+        format!("S01E01 {HOSTILE}: 1 grabbed"),
         "a notice is text, which the page writes as text"
     );
+    assert!(!search.text().contains("<img src=x"));
 }
 
 #[tokio::test]

@@ -3536,3 +3536,37 @@ async fn a_row_says_how_its_last_grab_ended_and_links_to_its_job_in_the_browser(
         .await;
     browser.assert_clean("the outcome of a grab").await;
 }
+
+#[tokio::test]
+async fn a_search_button_waits_for_its_search_and_a_notice_says_what_it_found_in_the_browser() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-search").await;
+    let id = world.add(526, "any", "none").await;
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    let button = "document.querySelector('#season-1-head [aria-label=\"Search Season 1\"]')";
+    browser
+        .click("#season-1-head [aria-label=\"Search Season 1\"]")
+        .await;
+    browser
+        .wait_for(&format!("{button}?.textContent === 'Searching…'"), 15)
+        .await;
+    world.finish_search(world.search_id(id, Some(1), None), 2, None);
+    browser
+        .wait_for(
+            "document.getElementById('notice-text')?.textContent === 'Season 1: 2 grabbed'",
+            15,
+        )
+        .await;
+    assert_eq!(
+        browser.eval(&format!("{button}.textContent")).await,
+        "Search"
+    );
+    browser
+        .wait_for("document.getElementById('notice').hidden", 15)
+        .await;
+    browser.assert_clean("a search's button").await;
+}
