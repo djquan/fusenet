@@ -11,7 +11,7 @@ The hostile input here is a release name from an indexer and a JSON answer from 
 | `release::parse` -> `Release` | A scene or P2P name, or a file name: the `show` as written (before the numbering), the `numbering`, the `quality` and the `revision` (1, 2 for `PROPER`, `REPACK` and `RERIP`, 3 for `REAL.PROPER`) |
 | `release::Numbering` | `Episodes { season, episodes }` for `S01E02`, `S01E02E03`, `S01E02-E04`, `S01E02-04`, `S01E01-S01E03`, `1x02`, `S01.E02` and `Season 1 Episode 2`; `Season { season }` for `S01`, `S01.COMPLETE` and `Season 1`; `Daily(AirDate)` for `2024.01.15` and `2024-01-15` |
 | `Quality`, `Resolution`, `Source` | `480p`, `576p`, `720p`, `1080p` (and `1080i`), `2160p` (`4K`, `UHD`); `HDTV` (and `PDTV`, `SDTV`) as `Tv`, `WEBRip`, `WEB-DL` (and `WEB`), `BluRay` (and `BDRip`, `BRRip`) and `REMUX`. Read from the words after the numbering, the first of each. Each has one text (`1080p`, `WEB-DL`, `1080p WEB-DL`, `unknown`, and `any` or a resolution for `choose::ResolutionFilter`) that `Display` writes and `FromStr` reads in any case, which is how a store keeps them |
-| `title::key` | The key two spellings of a title share: lowercase, `&` read as `and`, every run of other characters dropped, a last word that is a year (1900 to 2099) dropped when a word comes before it |
+| `title::key` | The key two spellings of a title share: lowercase, `&` read as `and`, a Latin letter with a mark (Latin-1 Supplement and Latin Extended-A) read as the letter without it, every run of other characters dropped, a last word that is a year (1900 to 2099) dropped when a word comes before it |
 | `tvmaze::read_search` -> `ShowHit` | `GET /search/shows?q=`: the score and the `Show` of each hit |
 | `tvmaze::read_show` -> `Show` | `GET /shows/{id}?embed=episodes`: id, name, page, premiere (`AirDate`), status, network (the web channel when there is none), `thetvdb` and `imdb` ids, and the numbered `Episode`s with their air time in unix seconds |
 | `choose::choose` -> `Pick` | The offers to grab, from a `choose::Show`, the `Wants` and the `Offer`s: five rules, then a ranking, then no two picks that share an episode |
@@ -64,6 +64,7 @@ fn main() {
     assert_eq!(key("Marvel's Agents of S.H.I.E.L.D. (2013)"), "marvelsagentsofshield");
     assert_eq!(key("Marvels.Agents.of.S.H.I.E.L.D"), "marvelsagentsofshield");
     assert_eq!(key("Law & Order"), key("Law.and.Order"));
+    assert_eq!(key("Shōgun"), key("Shogun.2024"));
 }
 ```
 

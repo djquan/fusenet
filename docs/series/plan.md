@@ -218,7 +218,7 @@ pub enum Resolution { Unknown, R480, R576, R720, R1080, R2160 }
 pub enum Source { Unknown, Tv, WebRip, WebDl, Bluray, Remux }
 ```
 
-`title::key(name) -> String` makes the key two titles are compared by: lowercase, `&` read as `and`, every run of non-alphanumerics dropped, a trailing year dropped. `"Marvel's Agents of S.H.I.E.L.D. (2013)"` and `"Marvels.Agents.of.S.H.I.E.L.D"` both give `marvelsagentsofshield`.
+`title::key(name) -> String` makes the key two titles are compared by: lowercase, `&` read as `and`, a Latin letter with a mark read as the letter without it (Latin-1 Supplement and Latin Extended-A, so `ß` is `ss`), every run of non-alphanumerics dropped, a trailing year dropped. `"Marvel's Agents of S.H.I.E.L.D. (2013)"` and `"Marvels.Agents.of.S.H.I.E.L.D"` both give `marvelsagentsofshield`, and `Shōgun` and `Shogun.2024` both give `shogun`.
 
 Hostile input: a title is at most 1,024 bytes (longer gives `None`), and an episode list holds at most 50 numbers. A fuzz target, `release_title`, runs `parse` on anything.
 

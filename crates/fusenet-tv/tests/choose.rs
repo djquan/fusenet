@@ -180,6 +180,22 @@ fn rule_2_an_item_with_no_id_is_this_show_when_its_title_key_is_one_of_the_keys(
 }
 
 #[test]
+fn rule_2_a_release_written_without_the_marks_of_the_title_is_this_show() {
+    let shogun = Show {
+        keys: vec![key("Shōgun")],
+        ..show()
+    };
+    let offers = [
+        offer("Shogun.S01E01.1080p.WEB-DL"),
+        offer("SHOGUN - S01E02 - Title [1080p]"),
+        offer("Sh\u{14d}gun.S01E03.1080p.WEB-DL"),
+    ];
+    let mut picked = picks(&shogun, &wants(&[(1, 1), (1, 2), (1, 3)]), &offers);
+    picked.sort_unstable();
+    assert_eq!(picked, [0, 1, 2]);
+}
+
+#[test]
 fn rule_2_an_item_with_no_id_and_another_title_is_not_this_show() {
     let offers = [
         offer("Another.Show.S01E02.720p.HDTV"),
