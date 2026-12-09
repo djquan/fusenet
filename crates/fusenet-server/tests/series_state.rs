@@ -57,7 +57,10 @@ async fn the_list_has_each_show_with_the_counts_of_its_episodes_and_the_next_air
     assert_eq!(office.next_air, Some(at(now + 10 * DAY)));
     assert_eq!(list[0].id, quiet);
     assert_eq!((list[0].had, list[0].aired, list[0].next_air), (0, 0, None));
-    assert!(!list[0].monitored);
+    assert!(
+        list[0].monitored,
+        "a show added to monitor no episode is watched: an episode monitored later is wanted"
+    );
 
     // One episode arrives, one is unmonitored, and ten days pass.
     let first = episode(&rig, id, 1, 1).await;
@@ -364,15 +367,69 @@ async fn monitoring_a_show_a_season_or_an_episode_follows_the_target() {
         .set_monitored(SeriesTarget::Show(id), false)
         .await
         .unwrap();
-    assert_eq!(monitored().await, [false; 5]);
-    assert!(!rig.series.detail(id).await.unwrap().unwrap().show.monitored);
+    assert_eq!(
+        monitored().await,
+        [true, true, true, true, false],
+        "the show's toggle leaves each episode's own"
+    );
+    let detail = rig.series.detail(id).await.unwrap().unwrap();
+    assert!(!detail.show.monitored);
+    assert_eq!(
+        detail.episodes[0].state,
+        EpisodeState::Unmonitored,
+        "no episode of a show that is not watched is wanted"
+    );
     assert!(rig.series.hunt(id).await.unwrap().wants.episodes.is_empty());
+    assert_eq!(rig.series.list().await.unwrap()[0].aired, 0);
     rig.series
         .set_monitored(SeriesTarget::Show(id), true)
         .await
         .unwrap();
-    assert_eq!(monitored().await, [true; 5]);
+    assert_eq!(monitored().await, [true, true, true, true, false]);
     assert!(rig.series.detail(id).await.unwrap().unwrap().show.monitored);
+    assert_eq!(
+        rig.series
+            .hunt(id)
+            .await
+            .unwrap()
+            .wants
+            .episodes
+            .into_iter()
+            .collect::<Vec<_>>(),
+        [(1, 1), (1, 2), (1, 3)]
+    );
+}
+
+/// The reviewer's case: a show added for its future episodes, turned off and on again.
+#[tokio::test]
+async fn a_show_added_for_its_future_episodes_wants_none_that_aired_after_it_is_turned_off_and_on()
+{
+    let rig = rig().await;
+    let id = rig.series.add(OFFICE, how(Monitor::Future)).await.unwrap();
+    for on in [false, true] {
+        rig.series
+            .set_monitored(SeriesTarget::Show(id), on)
+            .await
+            .unwrap();
+    }
+    let detail = rig.series.detail(id).await.unwrap().unwrap();
+    assert_eq!(
+        detail
+            .episodes
+            .iter()
+            .map(|e| (e.monitored, e.state.clone()))
+            .collect::<Vec<_>>(),
+        [
+            (false, EpisodeState::Unmonitored),
+            (false, EpisodeState::Unmonitored),
+            (false, EpisodeState::Unmonitored),
+            (true, EpisodeState::Unaired),
+            (true, EpisodeState::Unaired),
+        ]
+    );
+    assert!(rig.series.hunt(id).await.unwrap().wants.episodes.is_empty());
+    rig.clock.advance(11 * DAY);
+    assert_eq!(episode(&rig, id, 2, 1).await.state, EpisodeState::Wanted);
 }
 
 #[tokio::test]

@@ -150,7 +150,7 @@ impl World {
     }
 
     /// Adds the show TVmaze knows as `tvmaze`, and says the number the page gives it.
-    async fn add(&self, tvmaze: u32, resolution: &str, monitor: &str) -> i64 {
+    pub(crate) async fn add(&self, tvmaze: u32, resolution: &str, monitor: &str) -> i64 {
         let answer = self
             .htmx(
                 &format!("/series/add/{tvmaze}"),
@@ -1193,6 +1193,63 @@ async fn monitoring_an_episode_a_season_or_the_show_answers_with_what_changed() 
         states(&world.get(&format!("/series/{id}")).await.text())[0],
         "Unmonitored"
     );
+}
+
+/// The reviewer added a show for its future episodes, turned the show off and on again, and found
+/// every episode it had aired wanted: the show's toggle had written every episode's flag.
+#[tokio::test]
+async fn the_shows_toggle_watches_the_show_and_leaves_each_episodes_own_choice() {
+    let world = World::start("series-show-toggle").await;
+    let id = world.add(526, "any", "future").await;
+    let page = || async { world.get(&format!("/series/{id}")).await.text() };
+    let toggles =
+        |html: &str| -> Vec<bool> { rows(html).iter().map(|row| row.monitored).collect() };
+    let html = page().await;
+    assert_eq!(
+        states(&html),
+        ["Unmonitored", "Unmonitored", "Unmonitored", "Unaired"]
+    );
+    assert_eq!(toggles(&html), [false, false, false, true]);
+
+    let off = world.htmx(&format!("/series/{id}/unmonitor"), &[]).await;
+    assert_eq!(off.status, 200);
+    assert!(!pressed(&off.text(), "monitor-show"));
+    assert_eq!(
+        toggles(&off.text()),
+        [false, false, false, true],
+        "each episode keeps its own toggle while the show is not watched"
+    );
+
+    let on = world.htmx(&format!("/series/{id}/monitor"), &[]).await;
+    assert!(pressed(&on.text(), "monitor-show"));
+    let html = page().await;
+    assert_eq!(
+        states(&html),
+        ["Unmonitored", "Unmonitored", "Unmonitored", "Unaired"],
+        "nothing that aired before the show was added is wanted"
+    );
+    assert_eq!(toggles(&html), [false, false, false, true]);
+
+    // An episode monitored while its show is not watched is not wanted until the show is.
+    let dundies = world.episode(id, 2, 1);
+    world
+        .htmx(&format!("/series/{id}/episode/{dundies}/monitor"), &[])
+        .await;
+    world.htmx(&format!("/series/{id}/unmonitor"), &[]).await;
+    let html = page().await;
+    assert_eq!(
+        states(&html),
+        ["Unmonitored", "Unmonitored", "Unmonitored", "Unaired"]
+    );
+    assert_eq!(toggles(&html), [false, false, true, true]);
+    assert!(html.contains("<dt>Episodes</dt><dd>0/0</dd>"), "{html}");
+    world.htmx(&format!("/series/{id}/monitor"), &[]).await;
+    let html = page().await;
+    assert_eq!(
+        states(&html),
+        ["Unmonitored", "Unmonitored", "Wanted", "Unaired"]
+    );
+    assert!(html.contains("<dt>Episodes</dt><dd>0/1</dd>"), "{html}");
 }
 
 #[tokio::test]

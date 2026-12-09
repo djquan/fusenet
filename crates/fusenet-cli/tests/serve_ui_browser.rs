@@ -3325,3 +3325,55 @@ async fn the_library_is_set_a_show_is_added_and_its_episodes_are_listed_and_foll
         .await;
     browser.assert_clean("after Remove").await;
 }
+
+/// The pressed state of each episode's toggle on the page, in order.
+const EPISODE_TOGGLES: &str = "Array.from(document.querySelectorAll('tr.episode')).map((tr) => tr.querySelector('.toggle')?.getAttribute('aria-pressed') ?? '-').join(',')";
+
+/// The word of each episode's state on the page, in order.
+const EPISODE_STATES: &str = "Array.from(document.querySelectorAll('tr.episode .state')).map((e) => e.textContent).join(',')";
+
+#[tokio::test]
+async fn the_shows_toggle_keeps_the_episodes_it_was_added_to_watch_in_the_browser() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-toggle").await;
+    let id = world.add(526, "any", "future").await;
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    assert_eq!(
+        browser.eval(EPISODE_TOGGLES).await,
+        "false,false,false,true"
+    );
+
+    browser.click("#monitor-show").await;
+    browser
+        .wait_for(
+            "document.getElementById('monitor-show').getAttribute('aria-pressed') === 'false'",
+            15,
+        )
+        .await;
+    browser.click("#monitor-show").await;
+    browser
+        .wait_for(
+            "document.getElementById('monitor-show').getAttribute('aria-pressed') === 'true'",
+            15,
+        )
+        .await;
+    assert_eq!(
+        browser.eval(EPISODE_TOGGLES).await,
+        "false,false,false,true",
+        "the show's toggle left each episode's own"
+    );
+    assert_eq!(
+        browser.eval(EPISODE_STATES).await,
+        "Unmonitored,Unmonitored,Unmonitored,Unaired"
+    );
+    browser.goto(&format!("{url}/series/{id}")).await;
+    assert_eq!(
+        browser.eval(EPISODE_TOGGLES).await,
+        "false,false,false,true"
+    );
+    browser.assert_clean("the show's toggle").await;
+}

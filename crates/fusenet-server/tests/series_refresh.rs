@@ -61,7 +61,33 @@ async fn a_refresh_adds_the_new_episode_monitored_when_the_show_is() {
 }
 
 #[tokio::test]
-async fn a_refresh_adds_the_new_episode_unmonitored_when_the_show_is_not_monitored() {
+async fn a_refresh_adds_the_new_episode_monitored_while_the_show_is_not_watched() {
+    let rig = Rig::start(Vec::new()).await;
+    let now = rig.now();
+    rig.tvmaze.set_shows(vec![office(now)]);
+    let all = rig.add_all(OFFICE).await;
+    rig.series
+        .set_monitored(SeriesTarget::Show(all), false)
+        .await
+        .unwrap();
+    rig.tvmaze.set_shows(vec![office_with_one_more(now)]);
+    rig.series.refresh(all).await.unwrap();
+    let new = episode(&rig, all, 2, 3).await;
+    assert!(new.monitored, "the show takes new episodes as it was added");
+    assert_eq!(
+        new.state,
+        EpisodeState::Unmonitored,
+        "the show is not watched"
+    );
+    rig.series
+        .set_monitored(SeriesTarget::Show(all), true)
+        .await
+        .unwrap();
+    assert_eq!(episode(&rig, all, 2, 3).await.state, EpisodeState::Wanted);
+}
+
+#[tokio::test]
+async fn a_refresh_adds_the_new_episode_unmonitored_when_the_show_was_added_to_monitor_none() {
     let rig = Rig::start(Vec::new()).await;
     let now = rig.now();
     rig.tvmaze.set_shows(vec![office(now)]);
@@ -72,11 +98,13 @@ async fn a_refresh_adds_the_new_episode_unmonitored_when_the_show_is_not_monitor
     assert!(!new.monitored);
     assert_eq!(new.state, EpisodeState::Unmonitored);
 
-    // Turning the monitor of the show on is what makes the next new episode wanted.
-    rig.series
-        .set_monitored(SeriesTarget::Show(none), true)
-        .await
-        .unwrap();
+    // The show's toggle watches the show, and does not change which new episodes it takes.
+    for on in [false, true] {
+        rig.series
+            .set_monitored(SeriesTarget::Show(none), on)
+            .await
+            .unwrap();
+    }
     rig.tvmaze.set_shows(vec![office_with_one_more(now).episode(
         2,
         4,
@@ -84,7 +112,15 @@ async fn a_refresh_adds_the_new_episode_unmonitored_when_the_show_is_not_monitor
         Some(now - DAY),
     )]);
     rig.series.refresh(none).await.unwrap();
-    assert!(episode(&rig, none, 2, 4).await.monitored);
+    assert!(!episode(&rig, none, 2, 4).await.monitored);
+
+    // An episode monitored by hand is wanted: the show is watched.
+    let new = episode(&rig, none, 2, 4).await;
+    rig.series
+        .set_monitored(SeriesTarget::Episode(none, new.id), true)
+        .await
+        .unwrap();
+    assert_eq!(episode(&rig, none, 2, 4).await.state, EpisodeState::Wanted);
 }
 
 #[tokio::test]
