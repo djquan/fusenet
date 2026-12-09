@@ -110,15 +110,16 @@ Reuse [`series_key`](../../crates/fusenet-server/src/domain/dupes.rs) only for S
 
 ## Sonarr API (tabled)
 
-**Verdict: complex.** Keep it out of this plan.
+**Verdict: complex.** Keep it out of this plan. SABnzbd and Prowlarr were large on the wire and small in domain (jobs and indexers fusenet already is). A Sonarr API is a library. Speaking the other two does not shrink that.
 
 Evidence:
 
-- fusenet already maintains SABnzbd Tier 1–3 and Prowlarr Tier 1–2 shapes, fixtures, and client corpora ([`docs/web-server/build.md`](../web-server/build.md), [`crates/fusenet-server/docs/sabnzbd-tier3.md`](../../crates/fusenet-server/docs/sabnzbd-tier3.md)).
-- Outbound Apps sync only touches Sonarr's `system/status`, `indexer`, and `downloadclient` ([`crates/fusenet-server/src/apps/arr.rs`](../../crates/fusenet-server/src/apps/arr.rs)). That is a client, not an emulator.
-- A useful inbound Sonarr surface for Jellyseerr needs series CRUD, root folders, quality profiles, commands (`SeriesSearch`, `EpisodeSearch`), calendar, wanted, and queue/history bridging. That is another multi-milestone API with its own conformance corpus.
+- fusenet already maintains SABnzbd Tier 1–3 and Prowlarr Tier 1–2 shapes, fixtures, and client corpora ([`docs/web-server/plan.md`](../web-server/plan.md), [`crates/fusenet-server/docs/sabnzbd-tier3.md`](../../crates/fusenet-server/docs/sabnzbd-tier3.md)).
+- Outbound Apps sync only touches Sonarr's `system/status`, `indexer`, and `downloadclient` ([`crates/fusenet-server/src/apps/arr.rs`](../../crates/fusenet-server/src/apps/arr.rs)). That is a client, not an emulator. It never calls `series`, `episode`, `queue`, `command`, `qualityprofile`, or `rootfolder`.
+- Jellyseerr / Overseerr talk to Sonarr, not to SABnzbd or Prowlarr. A connection test alone needs `system/status`, one `qualityprofile`, and `rootfolder`. Real add-and-progress needs `series/lookup`, `POST/GET series`, `episode`, `episodefile`, `queue`, and `command` (`SeriesSearch` / `EpisodeSearch`). Those routes only work after metadata seasons, a library row, and episode-file progress exist. A stub that returns green status and zero episodes is worse than nothing.
+- Starting from the wire before the domain is the wrong shape. SABnzbd Tier 1 worked as a shim because the rows were jobs fusenet already ran. Put `/api/v3` on top of this plan's domain later, if Seerr users need it. Store `tvdbId` on `Series` when that follow-up starts (Seerr posts by TVDB; Newznab `Ids` already carry both).
 
-When the native loop works, a follow-up plan can add a thin `/api/v3` map over the same domain. Until then, "replace Sonarr" means replace it for operators who use fusenet's UI (and later a fusenet-native API), not yet for Overseerr-driven stacks.
+Until then, "replace Sonarr" means replace it for operators who use fusenet's UI (and later a fusenet-native API), not yet for Overseerr-driven stacks.
 
 ## Reuse map
 
@@ -280,7 +281,7 @@ Every code PR measures against trunk before claiming a number. Fail the PR when:
 
 - Whether TMDB alone is enough for anime and non-English naming (assumed enough for v1 English TV).
 - Whether folder naming should match Sonarr's `{Series Title}` scheme exactly (MM7 review decides from a short sample).
-- Whether Jellyseerr users will accept a fusenet-native API later, or will force the tabled Sonarr shim sooner.
+- Whether Jellyseerr users will wait for a fusenet-native API, or force the tabled `/api/v3` map once MM1–MM7 exist (the route list is short; the library under it is not).
 - Real-world indexer title parsing quality of MM3 scoring (fixtures first; widen from verify failures).
 
 ## Operator go
