@@ -835,7 +835,7 @@ async fn setting_the_library_writes_the_file_and_opens_the_page_to_adding() {
     let world = World::without_library("series-set-library").await;
     let folder = world.library();
     let saved = world
-        .form("/series/library", &[("library", folder.to_str().unwrap())])
+        .form("/series", &[("library", folder.to_str().unwrap())])
         .await;
     assert_eq!(saved.status, 303, "{}", saved.text());
     assert_eq!(saved.header("location"), Some("/series"));
@@ -864,12 +864,31 @@ async fn setting_the_library_writes_the_file_and_opens_the_page_to_adding() {
     let other = world.library.root.join("other");
     std::fs::create_dir_all(&other).unwrap();
     let again = world
-        .form("/series/library", &[("library", other.to_str().unwrap())])
+        .form("/series", &[("library", other.to_str().unwrap())])
         .await;
     assert_eq!(again.status, 303);
     let config = std::fs::read_to_string(&world.stack.serve.config).unwrap();
     assert!(config.contains(&format!("library = \"{}\"", other.display())));
     assert!(!config.contains(&format!("library = \"{}\"", folder.display())));
+}
+
+/// The reviewer's refused library left the address at /series/library, which a reload found
+/// nowhere. The form posts to the page it is on.
+#[tokio::test]
+async fn the_library_form_posts_to_the_series_page_so_a_refusal_keeps_its_address() {
+    let world = World::without_library("series-library-address").await;
+    let html = world.get("/series").await.text();
+    assert!(
+        html.contains("<form class=\"library\" method=\"post\" action=\"/series\">"),
+        "{html}"
+    );
+    let refused = world.form("/series", &[("library", "relative")]).await;
+    assert_eq!(refused.status, 422);
+    assert!(refused.text().contains("<h1>Series</h1>"));
+    let old = world
+        .form("/series/library", &[("library", "relative")])
+        .await;
+    assert_eq!(old.status, 404, "the form has one address");
 }
 
 #[tokio::test]
@@ -899,7 +918,7 @@ async fn a_library_that_is_refused_says_why_on_its_field_and_nothing_is_written(
         (inside.to_str().unwrap(), " is in fusenet&#39;s own "),
         (HOSTILE, "The library is a full path"),
     ] {
-        let refused = world.form("/series/library", &[("library", typed)]).await;
+        let refused = world.form("/series", &[("library", typed)]).await;
         assert_eq!(refused.status, 422, "{typed:?}");
         let html = refused.text();
         let error = between(&html, "<span class=\"field-error\"", "</span>").unwrap();
@@ -923,14 +942,11 @@ async fn a_library_that_is_refused_says_why_on_its_field_and_nothing_is_written(
     );
 
     let set = world
-        .form(
-            "/series/library",
-            &[("library", world.library().to_str().unwrap())],
-        )
+        .form("/series", &[("library", world.library().to_str().unwrap())])
         .await;
     assert_eq!(set.status, 303);
     let refused = world
-        .form("/series/library", &[("library", file.to_str().unwrap())])
+        .form("/series", &[("library", file.to_str().unwrap())])
         .await;
     assert_eq!(refused.status, 422);
     assert!(
@@ -2138,7 +2154,7 @@ async fn every_button_is_refused_without_the_token_from_another_site_and_without
     let id = world.add(526, "any", "all").await;
     let pilot = world.episode(id, 1, 1);
     let paths = [
-        "/series/library".to_owned(),
+        "/series".to_owned(),
         "/series/add/527".to_owned(),
         format!("/series/{id}/search"),
         format!("/series/{id}/unmonitor"),
@@ -2319,7 +2335,7 @@ async fn the_pages_keep_every_address_they_write_under_the_url_base() {
         .text();
     assert!(list.contains("<a href=\"/fusenet/series/1\">"));
     assert!(list.contains("href=\"/fusenet/series/add\""));
-    assert!(list.contains("action=\"/fusenet/series/library\""));
+    assert!(list.contains("<form class=\"library\" method=\"post\" action=\"/fusenet/series\">"));
     let found = serve
         .send(&Req::get("/fusenet/series/add?q=office").cookie(&session))
         .await

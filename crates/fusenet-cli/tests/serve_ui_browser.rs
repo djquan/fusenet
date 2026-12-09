@@ -3632,3 +3632,71 @@ async fn the_shows_sort_by_a_header_and_the_tabs_list_what_is_wanted_and_upcomin
     );
     browser.assert_clean("the tabs of Series").await;
 }
+
+/// What the rows of a show's page look like on a phone: for each, its buttons' sizes, and how far
+/// its state, toggle and Search are from one line.
+const PHONE_ROWS: &str = r"(() => {
+  const middle = (e) => { const r = e.getBoundingClientRect(); return r.top + r.height / 2; };
+  const rows = [];
+  for (const tr of document.querySelectorAll('tr.episode')) {
+    const state = tr.querySelector('.col-state .state');
+    const buttons = Array.from(tr.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
+    const off = Array.from(tr.querySelectorAll('button')).map((b) => Math.abs(middle(b) - middle(state)));
+    rows.push({
+      id: tr.id,
+      small: buttons.filter((r) => r.height < 44 || r.width < 44).length,
+      apart: off.length ? Math.max(...off) : 0,
+    });
+  }
+  return rows;
+})()";
+
+#[tokio::test]
+async fn on_a_phone_each_row_keeps_its_state_and_buttons_on_one_line_and_every_button_is_a_finger_wide()
+ {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-phone").await;
+    let id = world.add(526, "any", "all").await;
+    let (pilot, diversity, dundies) = (
+        world.episode(id, 1, 1),
+        world.episode(id, 1, 2),
+        world.episode(id, 2, 1),
+    );
+    world.give_file(pilot, "1080p WEB-DL");
+    let waiting = world.paused_job("Waiting.Job").await;
+    world.grab(id, diversity, &waiting);
+    world.settled_grab(id, dundies, "SABnzbd_nzo_deadbeef", "no video for S02E01");
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser
+        .call(json!({"cmd": "viewport", "width": 390, "height": 844, "scale": 2, "mobile": true}))
+        .await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    let rows = browser.eval(PHONE_ROWS).await;
+    let rows = rows.as_array().unwrap();
+    assert_eq!(rows.len(), 4);
+    for row in rows {
+        assert_eq!(row["small"], 0, "a button smaller than a finger: {row}");
+        assert!(
+            row["apart"].as_f64().unwrap() <= 2.0,
+            "a row's state and buttons are on one line: {row}"
+        );
+    }
+    assert_eq!(
+        browser
+            .eval("Array.from(document.querySelectorAll('.show-actions button, .season-head button')).filter((b) => b.getBoundingClientRect().height < 44).length")
+            .await,
+        0,
+        "the show's and the seasons' buttons too"
+    );
+    assert_eq!(
+        browser
+            .eval("document.documentElement.scrollWidth <= innerWidth")
+            .await,
+        true,
+        "nothing is wider than the phone"
+    );
+    browser.assert_clean("a show on a phone").await;
+}
