@@ -8,7 +8,7 @@
 //! ```text
 //!   Series pages ──► add, remove, set_monitored, ask_search, set_library ──┐
 //!                    list, detail                                          │
-//!   watcher ───────► refresh_due, wants, choose_show, the store's grabs ───┤
+//!   watcher ───────► refresh_due, hunt, the store's grabs ─────────────────┤
 //!        ▲                                                                 ▼
 //!        └── wake() ◄── ask_search, add of a whole show        Series ──► Store, ConfigWriter
 //!                                                                  └────► Tvmaze ──► Outbound
@@ -33,7 +33,6 @@ use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
-use fusenet_tv::choose;
 use tokio::sync::Notify;
 
 pub use add::{REFRESH_EVERY_SECS, REFRESH_PER_CALL, RefreshReport};
@@ -204,23 +203,9 @@ impl Series {
         }))
     }
 
-    /// What the show wants now (see `choose::Wants`): the episodes that have aired, are
-    /// monitored, have no file and no live grab, and the facts of each season for the choice of a
-    /// season pack.
-    pub async fn wants(&self, id: SeriesId) -> Result<choose::Wants, SeriesError> {
-        let now = self.inner.clock.now();
-        let rows = self
-            .inner
-            .store
-            .series_episodes(id)
-            .await?
-            .ok_or(SeriesError::NotFound)?;
-        Ok(model::wants(&model::views(&rows, now), now))
-    }
-
-    /// What the watcher needs to look for the episodes of the show, from one read of the store:
-    /// [`wants`](Self::wants), [`choose_show`](Self::choose_show), the row of each episode by
-    /// season and number, and the release titles that are blocked.
+    /// What the watcher needs to look for the episodes of the show (see [`Hunt`]): what it wants
+    /// now, the show as the choice of a release reads it, the row of each episode by season and
+    /// number, and the release titles that are blocked.
     pub async fn hunt(&self, id: SeriesId) -> Result<Hunt, SeriesError> {
         let now = self.inner.clock.now();
         let rows = self
@@ -231,17 +216,5 @@ impl Series {
             .ok_or(SeriesError::NotFound)?;
         let blocked = self.inner.store.blocked_series_titles(id).await?;
         Ok(Hunt::of(&rows, blocked, now))
-    }
-
-    /// The show as the choice of a release reads it: the key of its title, its ids, and the
-    /// resolution it is wanted in.
-    pub async fn choose_show(&self, id: SeriesId) -> Result<choose::Show, SeriesError> {
-        let row = self
-            .inner
-            .store
-            .series(id)
-            .await?
-            .ok_or(SeriesError::NotFound)?;
-        Ok(model::choose_show(&row))
     }
 }

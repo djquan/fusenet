@@ -195,7 +195,7 @@ async fn a_show_added_with_no_monitor_wants_nothing_and_its_new_episodes_stay_un
             .unwrap()
             .is_empty()
     );
-    assert!(rig.series.wants(id).await.unwrap().episodes.is_empty());
+    assert!(rig.series.hunt(id).await.unwrap().wants.episodes.is_empty());
 }
 
 #[tokio::test]

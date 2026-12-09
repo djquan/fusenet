@@ -54,7 +54,7 @@ async fn a_refresh_adds_the_new_episode_monitored_when_the_show_is() {
     assert!(new.monitored);
     assert_eq!(new.state, EpisodeState::Wanted, "it aired three days ago");
     assert_eq!(
-        rig.series.wants(all).await.unwrap().episodes.len(),
+        rig.series.hunt(all).await.unwrap().wants.episodes.len(),
         4,
         "three of the first season, and this one"
     );

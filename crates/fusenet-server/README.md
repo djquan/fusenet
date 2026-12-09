@@ -945,7 +945,7 @@ Settings, Apps connects Sonarr, Radarr and Lidarr in one step: fusenet becomes t
 | `set_monitored(SeriesTarget, bool)`, `ask_search(SeriesTarget)` | A show, a season or an episode. `ask_search` writes a row of the queue, which the watcher reads with `Store::queued_series_searches` and removes with `finish_series_search`, and notifies `wake()` |
 | `set_library(path)` | The probe of a category's full path (`category_dir::AbsoluteDir::probe`), then `[series] library` through the config writer. `library()` reads it |
 | `list()`, `detail(id)` | For the pages. The counts of a show: `had` is the episodes with a file; `aired` is the episodes that have aired and are monitored plus those with a file, so it is never less than `had` |
-| `hunt(id)`, `wants(id)`, `choose_show(id)` | For the watcher: `Hunt` is the wants, the show as `choose` reads it, the row of each episode by season and number, and the blocked titles, from one read |
+| `hunt(id)` | For the watcher: `Hunt` is the wants, the show as `choose` reads it, the row of each episode by season and number, and the blocked titles, from one read |
 
 Decisions the plan left open:
 
