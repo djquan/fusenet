@@ -50,8 +50,12 @@ pub struct SeriesRow {
     pub folder: String,
     /// The resolutions the show is wanted in.
     pub resolution: ResolutionFilter,
-    /// Whether an episode that TVmaze adds is monitored.
+    /// Whether the show is watched. While it is not, none of its episodes is wanted, and each
+    /// keeps its own `monitored` for when it is again.
     pub monitored: bool,
+    /// Whether an episode that TVmaze adds is monitored: the rule the show was added with
+    /// (`Monitor::All` and `Monitor::Future` take new episodes, `Monitor::None` does not).
+    pub monitor_new: bool,
     /// When the show was added.
     pub added: Timestamp,
     /// The last good read of TVmaze.
@@ -120,7 +124,8 @@ pub struct NewSeries {
     pub folder: String,
     /// The resolutions it is wanted in.
     pub resolution: ResolutionFilter,
-    /// Which of its episodes are monitored. `All` also queues a search of the whole show.
+    /// Which of its episodes are monitored, and whether the ones TVmaze adds later are. `All`
+    /// also queues a search of the whole show. The show is watched whatever this is.
     pub monitor: Monitor,
     /// Now: the show's `added`, its first `refreshed`, and what `Monitor::Future` compares air
     /// dates with.
@@ -164,7 +169,7 @@ pub struct SeriesEpisodes {
 }
 
 const SERIES_COLUMNS: &str = "id, tvmaze, tvdb, imdb, title, year, status, network, folder, \
-                              resolution, monitored, added, refreshed";
+                              resolution, monitored, monitor_new, added, refreshed";
 
 const EPISODE_COLUMNS: &str = "id, series, tvmaze, season, number, title, aired, monitored, \
                                file, file_size, file_quality";
@@ -200,9 +205,9 @@ impl Store {
         .await
     }
 
-    /// Monitors or stops monitoring what `target` names: a show (its episodes, and the ones
-    /// TVmaze adds to it), a season, or an episode. `false` when nothing is named: no such show,
-    /// no episode in that season, no such episode.
+    /// Monitors or stops monitoring what `target` names: a show (whether it is watched, which
+    /// leaves each episode's own flag as it is), every episode of a season, or an episode. `false`
+    /// when nothing is named: no such show, no episode in that season, no such episode.
     pub async fn set_series_monitored(
         &self,
         target: SeriesTarget,
@@ -245,7 +250,8 @@ impl Store {
                        (SELECT COUNT(*) FROM episode e \
                          WHERE e.series = s.id AND e.file IS NOT NULL), \
                        (SELECT COUNT(*) FROM episode e WHERE e.series = s.id \
-                         AND ((e.aired <= ?1 AND e.monitored = 1 AND e.number IS NOT NULL) \
+                         AND ((e.aired <= ?1 AND s.monitored = 1 AND e.monitored = 1 \
+                               AND e.number IS NOT NULL) \
                            OR e.file IS NOT NULL)), \
                        (SELECT MIN(e.aired) FROM episode e WHERE e.series = s.id AND e.aired > ?1) \
                      FROM series s ORDER BY s.title COLLATE NOCASE, s.id",
@@ -254,9 +260,9 @@ impl Store {
                 let rows = statement.query_map([now.secs()], |row| {
                     Ok(SeriesCounts {
                         series: series_row(row)?,
-                        had: row.get(13)?,
-                        aired: row.get(14)?,
-                        next_air: time_opt(row, 15)?,
+                        had: row.get(14)?,
+                        aired: row.get(15)?,
+                        next_air: time_opt(row, 16)?,
                     })
                 })?;
                 Ok(rows.collect::<Result<_, _>>()?)
@@ -351,8 +357,8 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
     let id: i64 = conn
         .prepare(
             "INSERT INTO series (tvmaze, tvdb, imdb, title, year, status, network, folder, \
-             resolution, monitored, added, refreshed) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11) RETURNING id",
+             resolution, monitored, monitor_new, added, refreshed) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, 1, ?10, ?11, ?11) RETURNING id",
         )?
         .query_row(
             params![
@@ -411,14 +417,9 @@ fn free_folder(conn: &Connection, wanted: &str, tvmaze: u32) -> Result<String, S
 
 fn set_monitored(conn: &Connection, target: SeriesTarget, on: bool) -> Result<bool, StoreError> {
     let changed = match target {
-        SeriesTarget::Show(id) => {
-            let found = conn
-                .prepare("UPDATE series SET monitored = ?2 WHERE id = ?1")?
-                .execute(params![id.get(), on])?;
-            conn.prepare("UPDATE episode SET monitored = ?2 WHERE series = ?1")?
-                .execute(params![id.get(), on])?;
-            found
-        }
+        SeriesTarget::Show(id) => conn
+            .prepare("UPDATE series SET monitored = ?2 WHERE id = ?1")?
+            .execute(params![id.get(), on])?,
         SeriesTarget::Season(id, season) => conn
             .prepare("UPDATE episode SET monitored = ?3 WHERE series = ?1 AND season = ?2")?
             .execute(params![id.get(), season, on])?,
@@ -451,8 +452,9 @@ fn series_row(row: &Row<'_>) -> rusqlite::Result<SeriesRow> {
         folder: row.get(8)?,
         resolution: parsed(row, 9)?,
         monitored: row.get(10)?,
-        added: time(row, 11)?,
-        refreshed: time_opt(row, 12)?,
+        monitor_new: row.get(11)?,
+        added: time(row, 12)?,
+        refreshed: time_opt(row, 13)?,
     })
 }
 

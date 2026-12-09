@@ -68,7 +68,8 @@ pub enum Monitor {
     /// The episodes that have not aired yet, those with no date included. A new episode of the
     /// show is monitored too.
     Future,
-    /// None. A new episode of the show is not monitored either.
+    /// None. A new episode of the show is not monitored either. The show is watched, so an
+    /// episode monitored later is wanted.
     None,
 }
 
@@ -102,15 +103,16 @@ impl SeriesTarget {
     }
 }
 
-/// What an episode is, now. It is worked out from the air date, the monitor flag, the file and a
-/// live grab, so it cannot disagree with the job or the clock.
+/// What an episode is, now. It is worked out from the air date, whether it is looked for (its
+/// show is watched and it is monitored), the file and a live grab, so it cannot disagree with the
+/// job or the clock.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum EpisodeState {
     /// It has not aired: its air date is unknown or later than now.
     Unaired,
-    /// It aired, is not monitored and has no file.
+    /// It aired, is not looked for and has no file.
     Unmonitored,
-    /// It aired, is monitored, has no file and no live grab: the watcher looks for it.
+    /// It aired, is looked for, has no file and no live grab: the watcher looks for it.
     Wanted,
     /// A grab that is not settled holds it, and this is its job.
     Grabbed(NzoId),
@@ -124,11 +126,12 @@ pub enum EpisodeState {
 /// 2. A live grab holds it: [`EpisodeState::Grabbed`], though it has not aired by the clock
 ///    (a release posted before the air time of a time zone is still being fetched).
 /// 3. Its air date is unknown or after `now`: [`EpisodeState::Unaired`].
-/// 4. It is not monitored: [`EpisodeState::Unmonitored`].
+/// 4. It is not looked for: [`EpisodeState::Unmonitored`]. An episode is looked for when its show
+///    is watched and it is monitored itself, and a special with no number never is.
 /// 5. [`EpisodeState::Wanted`].
 pub fn episode_state(
     aired: Option<Timestamp>,
-    monitored: bool,
+    looked_for: bool,
     have: Option<Quality>,
     live_grab: Option<&NzoId>,
     now: Timestamp,
@@ -142,7 +145,7 @@ pub fn episode_state(
     if !has_aired(aired, now) {
         return EpisodeState::Unaired;
     }
-    if monitored {
+    if looked_for {
         EpisodeState::Wanted
     } else {
         EpisodeState::Unmonitored
@@ -155,15 +158,15 @@ pub fn has_aired(aired: Option<Timestamp>, now: Timestamp) -> bool {
 }
 
 /// Whether an episode counts among the aired of its show and its season, which the pages show
-/// as `had/aired`: it has a file, or it has aired and is monitored. An episode with a file is
-/// always counted, so the aired are never fewer than the had.
+/// as `had/aired`: it has a file, or it has aired and is looked for (see [`episode_state`]). An
+/// episode with a file is always counted, so the aired are never fewer than the had.
 pub fn counts_as_aired(
     aired: Option<Timestamp>,
-    monitored: bool,
+    looked_for: bool,
     has_file: bool,
     now: Timestamp,
 ) -> bool {
-    has_file || (monitored && has_aired(aired, now))
+    has_file || (looked_for && has_aired(aired, now))
 }
 
 #[cfg(test)]

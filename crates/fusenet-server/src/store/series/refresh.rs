@@ -4,7 +4,7 @@
 //! its season and number are the same as a stored episode's that TVmaze no longer lists (a
 //! special with no number is found by its id only). What
 //! is left of the stored ones is deleted unless it has a file, and what is left of TVmaze's is
-//! inserted, taking the show's `monitored`. `UNIQUE (series, season, number)` is checked as each
+//! inserted, monitored when the show takes new episodes (`monitor_new`). `UNIQUE (series, season, number)` is checked as each
 //! row is written, so an episode that TVmaze renumbers is first moved out of the way (to season
 //! -1, number -id), which no episode can be, and then written with its new place.
 
@@ -104,7 +104,7 @@ pub(super) fn refresh(
             new.number,
             new.name,
             new.aired,
-            series.monitored,
+            series.monitor_new,
         ])?;
         counts.added += 1;
     }

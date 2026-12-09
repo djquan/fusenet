@@ -197,7 +197,8 @@ async fn a_show_added_with_no_monitor_wants_nothing_and_its_new_episodes_stay_un
     let rig = rig().await;
     let id = rig.series.add(OFFICE, how(Monitor::None)).await.unwrap();
     let detail = rig.series.detail(id).await.unwrap().unwrap();
-    assert!(!detail.show.monitored);
+    assert!(detail.show.monitored, "the show is watched");
+    assert!(!detail.show.monitor_new);
     assert!(detail.episodes.iter().all(|e| !e.monitored));
     assert!(
         rig.store

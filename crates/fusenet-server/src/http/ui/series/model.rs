@@ -20,6 +20,7 @@ use crate::domain::{
 };
 use crate::http::date::iso8601;
 use crate::series::{EpisodeView, ShowDetail, ShowSummary, SpecialView};
+use crate::store::SeriesRow;
 
 /// Where a show is on TVmaze, by its id there.
 const TVMAZE_SHOW: &str = "https://www.tvmaze.com/shows/";
@@ -247,16 +248,19 @@ pub struct Episode {
 }
 
 impl Episode {
-    fn of(show: SeriesId, view: EpisodeView, now: Timestamp, finished: &HashSet<NzoId>) -> Self {
+    /// `watched` is whether the show is: an episode is looked for when its show is watched and it
+    /// is monitored itself.
+    fn of(show: &SeriesRow, view: EpisodeView, now: Timestamp, finished: &HashSet<NzoId>) -> Self {
         let has = matches!(view.state, EpisodeState::Have(_));
+        let looked_for = show.monitored && view.monitored;
         Self {
             id: view.id,
-            show,
+            show: show.id,
             number: Some(view.number),
             name: format!("S{:02}E{:02} {}", view.season, view.number, view.title)
                 .trim_end()
                 .to_owned(),
-            counted: counts_as_aired(view.aired, view.monitored, has, now),
+            counted: counts_as_aired(view.aired, looked_for, has, now),
             title: view.title,
             aired: view.aired.map(When::of),
             monitored: view.monitored,
@@ -354,7 +358,7 @@ impl Show {
         let episodes = detail
             .episodes
             .into_iter()
-            .map(|view| (view.season, Episode::of(show.id, view, now, finished)));
+            .map(|view| (view.season, Episode::of(&show, view, now, finished)));
         let specials = detail
             .specials
             .into_iter()
@@ -429,7 +433,6 @@ mod tests {
     use fusenet_tv::{Quality, Resolution, Source};
 
     use super::*;
-    use crate::store::SeriesRow;
 
     const NOW: Timestamp = Timestamp::from_secs(1_000_000);
 
@@ -450,6 +453,7 @@ mod tests {
             folder: "The Office (2005)".to_owned(),
             resolution: ResolutionFilter::Only(Resolution::R1080),
             monitored: true,
+            monitor_new: true,
             added: Timestamp::from_secs(0),
             refreshed: None,
         }

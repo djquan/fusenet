@@ -25,7 +25,7 @@ pub struct ShowSummary {
     pub network: Option<String>,
     /// TVmaze's status: `Running`, `Ended`, `To Be Determined` or `In Development`.
     pub status: String,
-    /// Whether the show is monitored (an episode TVmaze adds is).
+    /// Whether the show is watched: while it is not, none of its episodes is wanted.
     pub monitored: bool,
     /// The episodes that have a file.
     pub had: u32,
@@ -120,7 +120,7 @@ pub struct EpisodeView {
     pub title: String,
     /// When it airs or aired, if TVmaze says.
     pub aired: Option<Timestamp>,
-    /// Whether the watcher looks for it.
+    /// Whether it is monitored itself. The watcher looks for it when its show is watched too.
     pub monitored: bool,
     /// What it is now. See [`episode_state`].
     pub state: EpisodeState,
@@ -175,7 +175,7 @@ pub(super) fn views(rows: &SeriesEpisodes, now: Timestamp) -> Vec<EpisodeView> {
             monitored: episode.monitored,
             state: episode_state(
                 episode.aired,
-                episode.monitored,
+                rows.series.monitored && episode.monitored,
                 episode.file.as_ref().map(|file| file.quality),
                 rows.grabs.get(&episode.id),
                 now,
@@ -250,6 +250,7 @@ mod tests {
             folder: "The Office (2005)".to_owned(),
             resolution: ResolutionFilter::Only(Resolution::R1080),
             monitored: true,
+            monitor_new: true,
             added: Timestamp::from_secs(1),
             refreshed: None,
         }

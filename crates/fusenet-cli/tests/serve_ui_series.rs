@@ -920,7 +920,10 @@ async fn a_show_page_has_a_table_for_each_season_and_the_state_of_each_episode()
     let unmonitored = world.add(527, "any", "none").await;
     let page = world.get(&format!("/series/{unmonitored}")).await.text();
     assert_eq!(states(&page), ["Unmonitored"]);
-    assert!(!pressed(&page, "monitor-show"));
+    assert!(
+        pressed(&page, "monitor-show"),
+        "a show added to monitor no episode is watched"
+    );
     assert!(!pressed(&page, "monitor-season-1"));
 }
 

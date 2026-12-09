@@ -119,9 +119,10 @@ impl Series {
         }
     }
 
-    /// Monitors or stops monitoring a show, a season or an episode. Monitoring a show or a
-    /// season takes in each of its episodes, and a show's new episodes. It searches for
-    /// nothing: [`ask_search`](Self::ask_search) does.
+    /// Monitors or stops monitoring a show, a season or an episode. A show's toggle watches the
+    /// show or stops, and leaves each episode's own flag as it is: an episode is wanted when both
+    /// are on. A season's sets each of its episodes. It searches for nothing:
+    /// [`ask_search`](Self::ask_search) does.
     pub async fn set_monitored(&self, target: SeriesTarget, on: bool) -> Result<(), SeriesError> {
         if self.inner.store.set_series_monitored(target, on).await? {
             Ok(())

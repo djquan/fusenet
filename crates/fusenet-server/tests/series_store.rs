@@ -108,7 +108,8 @@ async fn a_show_is_stored_with_its_episodes_and_the_monitor_it_was_added_with() 
         let monitored: Vec<bool> = rig.episodes(id).await.iter().map(|e| e.3).collect();
         assert_eq!(monitored, expected, "{monitor:?}");
         let row = rig.store.series(id).await.unwrap().unwrap();
-        assert_eq!(row.monitored, monitor != Monitor::None, "{monitor:?}");
+        assert!(row.monitored, "{monitor:?}: the show is watched");
+        assert_eq!(row.monitor_new, monitor != Monitor::None, "{monitor:?}");
         assert_eq!(row.refreshed, Some(at(1_000)), "it was just read");
         assert_eq!(row.added, at(1_000));
     }
@@ -655,10 +656,16 @@ async fn monitoring_follows_the_target_and_names_nothing_that_is_not_there() {
     assert!(set(SeriesTarget::Episode(id, episodes[0].4), true).await);
     assert_eq!(monitored().await, [true, false, true]);
     assert!(set(SeriesTarget::Show(id), false).await);
-    assert_eq!(monitored().await, [false, false, false]);
-    assert!(!rig.store.series(id).await.unwrap().unwrap().monitored);
+    assert_eq!(
+        monitored().await,
+        [true, false, true],
+        "the show's flag is its own"
+    );
+    let show = rig.store.series(id).await.unwrap().unwrap();
+    assert!(!show.monitored);
+    assert!(show.monitor_new, "the rule for new episodes stays");
     assert!(set(SeriesTarget::Show(id), true).await);
-    assert_eq!(monitored().await, [true, true, true]);
+    assert_eq!(monitored().await, [true, false, true]);
     assert!(rig.store.series(id).await.unwrap().unwrap().monitored);
 
     assert!(!set(SeriesTarget::Show(SeriesId::new(99)), true).await);
