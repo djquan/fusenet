@@ -3229,7 +3229,8 @@ async fn the_library_is_set_a_show_is_added_and_its_episodes_are_listed_and_foll
         world.episode(1, 2, 1),
     );
     world.give_file(pilot, "1080p WEB-DL");
-    world.grab(1, diversity, "SABnzbd_nzo_abcd1234");
+    let release = world.paused_job("Release").await;
+    world.grab(1, diversity, &release);
     browser.goto(&format!("{url}/series/1")).await;
     assert_eq!(browser.eval(&state(pilot)).await, "Have");
     assert_eq!(browser.eval(&state(diversity)).await, "Grabbed");
@@ -3238,7 +3239,7 @@ async fn the_library_is_set_a_show_is_added_and_its_episodes_are_listed_and_foll
     photograph_series_on_a_phone(&browser, "show").await;
 
     world.give_file(diversity, "720p");
-    world.settle("SABnzbd_nzo_abcd1234");
+    world.settle(&release);
     browser
         .wait_for(&format!("{} === 'Have'", state(diversity)), 20)
         .await;
