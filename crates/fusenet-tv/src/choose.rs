@@ -164,11 +164,12 @@ pub struct Pick {
 /// 4. Its resolution is the show's, or the show's is any.
 /// 5. Its title is not blocked.
 ///
-/// The accepted offers are ranked, best first, by: revision, resolution (1080p, 720p, 2160p,
-/// 576p, 480p, none stated), source (remux, Blu-ray, WEB-DL, WEBRip, TV, none stated), the
-/// number of wanted episodes covered, the indexer's priority (lower first), and the oldest post
-/// (an unknown time last). What those leave equal keeps the order of `offers`. Walking that
-/// order, an offer is picked only when none of its episodes is in an earlier pick.
+/// The accepted offers are ranked, best first, by: resolution (1080p, 720p, 2160p, 576p, 480p,
+/// none stated), source (remux, Blu-ray, WEB-DL, WEBRip, TV, none stated), revision, the number
+/// of wanted episodes covered, the indexer's priority (lower first), and the oldest post (an
+/// unknown time last). The picture comes before the revision, as in Sonarr: a `PROPER` 480p is
+/// not a 1080p WEB-DL. What those leave equal keeps the order of `offers`. Walking that order,
+/// an offer is picked only when none of its episodes is in an earlier pick.
 pub fn choose(show: &Show, wants: &Wants, offers: &[Offer]) -> Vec<Pick> {
     let mut candidates: Vec<Candidate> = offers
         .iter()
@@ -232,9 +233,9 @@ impl Candidate {
     /// Smaller is better.
     fn rank(&self) -> impl Ord + use<> {
         (
-            Reverse(self.revision),
             resolution_rank(self.quality.resolution),
             source_rank(self.quality.source),
+            Reverse(self.revision),
             Reverse(self.episodes.len()),
             self.priority,
             self.posted.unwrap_or(i64::MAX),

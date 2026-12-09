@@ -238,7 +238,7 @@ An offer is accepted when every rule holds:
 4. Its resolution is the show's, or the show's is `any`.
 5. Its title is not blocked.
 
-The accepted offers are ranked, best first, by: revision, then resolution for `any` (1080p, 720p, 2160p, 576p, 480p, unknown), then source (remux, Blu-ray, WEB-DL, WEBRip, TV, unknown), then the number of wanted episodes covered, then the indexer's priority, then the oldest post. The picks never overlap: walking the ranked list, an offer is picked only when none of its episodes is in an earlier pick.
+The accepted offers are ranked, best first, by: resolution for `any` (1080p, 720p, 2160p, 576p, 480p, unknown), then source (remux, Blu-ray, WEB-DL, WEBRip, TV, unknown), then revision, then the number of wanted episodes covered, then the indexer's priority, then the oldest post. The picture comes before the revision, as in Sonarr: a `PROPER` 480p is not a 1080p WEB-DL, and a `PROPER` replaces a release of its own picture and source only. The picks never overlap: walking the ranked list, an offer is picked only when none of its episodes is in an earlier pick.
 
 ## The watcher
 
