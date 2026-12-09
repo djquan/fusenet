@@ -33,12 +33,8 @@ impl Reply {
     }
 
     fn json(&self) -> Value {
-        serde_json::from_slice(&self.body).unwrap_or_else(|error| {
-            panic!(
-                "{error}: {:?}",
-                String::from_utf8_lossy(&self.body)
-            )
-        })
+        serde_json::from_slice(&self.body)
+            .unwrap_or_else(|error| panic!("{error}: {:?}", String::from_utf8_lossy(&self.body)))
     }
 }
 
@@ -91,11 +87,9 @@ fn decode_chunks(body: &[u8], head: &str) -> Vec<u8> {
     let mut rest = body;
     loop {
         let line_end = rest.windows(2).position(|w| w == b"\r\n").unwrap();
-        let size = usize::from_str_radix(
-            std::str::from_utf8(&rest[..line_end]).unwrap().trim(),
-            16,
-        )
-        .unwrap();
+        let size =
+            usize::from_str_radix(std::str::from_utf8(&rest[..line_end]).unwrap().trim(), 16)
+                .unwrap();
         rest = &rest[line_end + 2..];
         if size == 0 {
             return out;
@@ -179,7 +173,11 @@ async fn a_search_finds_the_shows_whose_name_has_every_word_in_any_case() {
     let plus = get(&server, "/search/shows?q=squad+alpha").await.json();
     assert_eq!(names(&plus), ["Alpha Squad"]);
     let half = get(&server, "/search/shows?q=alp").await.json();
-    assert_eq!(names(&half).len(), 3, "a word is part of a name, as a substring");
+    assert_eq!(
+        names(&half).len(),
+        3,
+        "a word is part of a name, as a substring"
+    );
     server.shutdown().await;
 }
 
@@ -192,9 +190,18 @@ async fn a_search_answers_scored_hits_best_first_and_nothing_for_no_match() {
         assert_eq!(keys(hit), BTreeSet::from(["score", "show"]));
         assert!(hit["score"].is_f64(), "{hit}");
     }
-    assert_eq!(hits[0]["show"]["name"], "Alpha", "the exact name scores best");
-    let scores: Vec<f64> = hits.iter().map(|hit| hit["score"].as_f64().unwrap()).collect();
-    assert!(scores.windows(2).all(|pair| pair[0] >= pair[1]), "{scores:?}");
+    assert_eq!(
+        hits[0]["show"]["name"], "Alpha",
+        "the exact name scores best"
+    );
+    let scores: Vec<f64> = hits
+        .iter()
+        .map(|hit| hit["score"].as_f64().unwrap())
+        .collect();
+    assert!(
+        scores.windows(2).all(|pair| pair[0] >= pair[1]),
+        "{scores:?}"
+    );
     assert!(scores[0] > scores[2], "{scores:?}");
 
     assert_eq!(
@@ -222,8 +229,20 @@ async fn a_show_has_the_fields_tvmaze_gives_it() {
     let server = start().await;
     let show = get(&server, "/shows/1001").await.json();
     for key in [
-        "id", "url", "name", "type", "language", "status", "premiered", "ended", "network",
-        "webChannel", "externals", "image", "summary", "updated",
+        "id",
+        "url",
+        "name",
+        "type",
+        "language",
+        "status",
+        "premiered",
+        "ended",
+        "network",
+        "webChannel",
+        "externals",
+        "image",
+        "summary",
+        "updated",
     ] {
         assert!(show.get(key).is_some(), "no `{key}` in {show}");
     }
@@ -240,7 +259,10 @@ async fn a_show_has_the_fields_tvmaze_gives_it() {
     assert_eq!(show["status"], "Running");
     assert_eq!(show["premiered"], "2013-09-24");
     assert_eq!(show["ended"], Value::Null);
-    assert_eq!(keys(&show["network"]), BTreeSet::from(["country", "id", "name", "officialSite"]));
+    assert_eq!(
+        keys(&show["network"]),
+        BTreeSet::from(["country", "id", "name", "officialSite"])
+    );
     assert_eq!(show["network"]["name"], "NBC");
     assert_eq!(
         keys(&show["network"]["country"]),
@@ -255,7 +277,10 @@ async fn a_show_has_the_fields_tvmaze_gives_it() {
     assert_eq!(show["image"], Value::Null);
     assert!(show["summary"].is_string());
     assert!(show["updated"].is_i64());
-    assert!(show.get("_embedded").is_none(), "episodes come only when asked for");
+    assert!(
+        show.get("_embedded").is_none(),
+        "episodes come only when asked for"
+    );
     server.shutdown().await;
 }
 
@@ -292,7 +317,10 @@ async fn a_show_embeds_its_episodes_with_tvmazes_field_names() {
     }
     let pilot = &episodes[0];
     assert_eq!(pilot["name"], "Pilot");
-    assert_eq!((pilot["season"].as_u64(), pilot["number"].as_u64()), (Some(1), Some(1)));
+    assert_eq!(
+        (pilot["season"].as_u64(), pilot["number"].as_u64()),
+        (Some(1), Some(1))
+    );
     assert_eq!(pilot["type"], "regular");
     assert_eq!(pilot["airdate"], "2013-09-25");
     assert_eq!(pilot["airtime"], "00:00");
@@ -362,7 +390,9 @@ async fn every_episode_has_an_id_no_other_episode_of_any_show_has() {
     let mut ids = BTreeSet::new();
     let mut count = 0;
     for id in [1001, 1002, 1003, 1004] {
-        let show = get(&server, &format!("/shows/{id}?embed=episodes")).await.json();
+        let show = get(&server, &format!("/shows/{id}?embed=episodes"))
+            .await
+            .json();
         for episode in show["_embedded"]["episodes"].as_array().unwrap() {
             ids.insert(episode["id"].as_u64().unwrap());
             count += 1;
@@ -447,7 +477,10 @@ async fn the_requests_seen_are_the_paths_and_queries_in_order_whatever_they_were
 #[tokio::test]
 async fn the_catalog_can_change_while_the_server_runs() {
     let server = start().await;
-    assert_eq!(get(&server, "/shows/1001").await.json()["status"], "Running");
+    assert_eq!(
+        get(&server, "/shows/1001").await.json()["status"],
+        "Running"
+    );
     server.set_shows(vec![
         FakeShow::new(1001, "Alpha", Some("2013-09-24"))
             .status("Ended")
@@ -459,7 +492,10 @@ async fn the_catalog_can_change_while_the_server_runs() {
     let changed = get(&server, "/shows/1001?embed=episodes").await.json();
     assert_eq!(changed["status"], "Ended");
     assert_eq!(changed["updated"], 1_800_000_000);
-    assert_eq!(changed["_embedded"]["episodes"].as_array().unwrap().len(), 2);
+    assert_eq!(
+        changed["_embedded"]["episodes"].as_array().unwrap().len(),
+        2
+    );
     assert_eq!(get(&server, "/shows/1002").await.status, 404);
     assert_eq!(
         names(&get(&server, "/search/shows?q=gamma").await.json()),
@@ -479,7 +515,11 @@ async fn too_many_makes_the_next_n_requests_429_and_then_none() {
     }
     assert_eq!(get(&server, "/shows/1001").await.status, 200);
     assert_eq!(get(&server, "/search/shows?q=alpha").await.status, 200);
-    assert_eq!(server.requests().len(), 4, "a refused request is still seen");
+    assert_eq!(
+        server.requests().len(),
+        4,
+        "a refused request is still seen"
+    );
 
     server.set_faults(faults(|f| f.too_many = 1));
     assert_eq!(get(&server, "/search/shows?q=alpha").await.status, 429);
@@ -491,7 +531,11 @@ async fn too_many_makes_the_next_n_requests_429_and_then_none() {
 async fn an_error_fault_answers_500_until_it_is_cleared() {
     let server = start().await;
     server.set_faults(faults(|f| f.error = true));
-    for target in ["/shows/1001", "/search/shows?q=alpha", "/lookup/shows?thetvdb=81189"] {
+    for target in [
+        "/shows/1001",
+        "/search/shows?q=alpha",
+        "/lookup/shows?thetvdb=81189",
+    ] {
         assert_eq!(get(&server, target).await.status, 500, "{target}");
     }
     server.set_faults(TvmazeFaults::default());
@@ -576,7 +620,8 @@ async fn two_servers_run_at_once_on_their_own_ports_with_their_own_shows() {
     assert_eq!(get(&first, "/shows/5").await.status, 404);
     assert_eq!(get(&second, "/shows/5").await.status, 200);
     assert_eq!(get(&second, "/shows/1001").await.status, 404);
-    assert!(second.requests().iter().all(|path| path != "/shows/1001/x"));
+    assert_eq!(second.requests(), ["/shows/5", "/shows/1001"]);
+    assert_eq!(first.requests(), ["/shows/5"]);
     first.shutdown().await;
     second.shutdown().await;
 }

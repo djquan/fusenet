@@ -19,7 +19,7 @@ The workspace is every directory under `crates/` (`Cargo.toml`). `fuzz/` is a se
 | `fusenet-par2` | PAR2 scan, verify, rename by hash, repair. Sync and CPU-bound | Fetching recovery volumes |
 | `fusenet-rar` | RAR4 and RAR5 container reading, decompression, RAR5 decryption | 7z, zip, RAR 4 encryption |
 | `fusenet-import` | What `fusenet import` does, for the CLI and for the Import page of `fusenet serve`: reading a SABnzbd `sabnzbd.ini` and a Prowlarr backup (zip and SQLite), comparing with the config file, writing through `fusenet-config` | Terminal output and exit codes (`fusenet-cli`), the config file's format (`fusenet-config`) |
-| `fusenet-testserver` | A real NNTP server and a fake Newznab indexer (a real HTTP server), both with fault injection, for tests, benchmarks and journeys. `publish = false` | Anything a user runs |
+| `fusenet-testserver` | A real NNTP server, a fake Newznab indexer and a fake TVmaze (each a real HTTP server), all with fault injection, for tests, benchmarks and journeys. `publish = false` | Anything a user runs |
 
 `fusenet-cli` depends on `fusenet`, `fusenet-config`, `fusenet-import` and `fusenet-server`. `fusenet-import` depends on `fusenet-config` (and on `fusenet-server` in its tests, for the web UI's real password rules). `fusenet-server` depends on `fusenet`, `fusenet-config`, `fusenet-import` and `fusenet-newznab`. `fusenet-config` depends on `fusenet` for the engine's `Config`, and `fusenet` depends on the five protocol and format crates. `fusenet-newznab` depends on no other crate of the workspace. `fusenet-testserver` depends on `fusenet-yenc` and `fusenet-newznab` and is a dev-dependency of the crates that talk to a server. Each crate's `README.md` gives its entry points and how it is tested.
 
