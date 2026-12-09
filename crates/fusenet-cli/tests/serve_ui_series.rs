@@ -298,6 +298,25 @@ impl World {
             .ok()
     }
 
+    /// A grab of the episode by `job` that the watcher settled with `outcome`: `imported`, or why
+    /// its release was blocked. The job need not be there.
+    pub(crate) fn settled_grab(&self, series: i64, episode: i64, job: &str, outcome: &str) {
+        self.insert_grab(series, episode, job, &format!("Release.{job}"), 1);
+        self.db()
+            .execute(
+                "UPDATE series_grab SET settled = 2, outcome = ?2 WHERE nzo_id = ?1",
+                params![job, outcome],
+            )
+            .unwrap();
+    }
+
+    /// A job that finished and is in history.
+    pub(crate) async fn finished_job(&self, name: &str) -> String {
+        let job = self.stack.add(name).await;
+        self.stack.completed(&job).await;
+        job
+    }
+
     /// The grab is over, as the watcher leaves it once the episode has its file (`give_file`).
     pub(crate) fn settle(&self, job: &str) {
         self.db()
@@ -1199,6 +1218,65 @@ async fn the_poller_answers_a_row_that_is_gone_and_a_show_that_is_gone() {
         let answer = world.htmx_get(&path).await;
         assert_eq!(answer.status, 204, "{path}: nothing to answer");
     }
+}
+
+/// The state cell of the row `episode`: its words, each link as `text -> href`.
+fn state_cell(html: &str, episode: i64) -> String {
+    let row = between(html, &format!("id=\"episode-{episode}\""), "</tr>").unwrap();
+    let cell = between(row, "<td class=\"col-state\">", "</td>").unwrap();
+    let mut said = Vec::new();
+    for part in cell.split('<').filter(|part| !part.starts_with('/')) {
+        let (tag, text) = part.split_once('>').unwrap_or((part, ""));
+        if text.is_empty() {
+            continue;
+        }
+        match between(tag, "href=\"", "\"") {
+            Some(href) => said.push(format!("{text} -> {href}")),
+            None => said.push(text.to_owned()),
+        }
+    }
+    said.join(" | ")
+}
+
+/// The reviewer's grab failed (a pack with no video for one episode) and the episode went back to
+/// Wanted saying nothing of it. A Have row said nothing of where its file came from either.
+#[tokio::test]
+async fn a_row_says_how_its_last_grab_ended_and_where_its_file_is() {
+    let world = World::with_news("series-outcomes").await;
+    let id = world.add(526, "any", "all").await;
+    let (pilot, diversity, dundies) = (
+        world.episode(id, 1, 1),
+        world.episode(id, 1, 2),
+        world.episode(id, 2, 1),
+    );
+    let imported = world.finished_job("Imported.Job").await;
+    let failed = world.finished_job("Failed.Job").await;
+    world.give_file(pilot, "1080p WEB-DL");
+    world.settled_grab(id, pilot, &imported, "imported");
+    world.settled_grab(id, diversity, &failed, "no video for S01E02");
+    world.settled_grab(id, dundies, "SABnzbd_nzo_deadbeef", "removed");
+
+    let html = world.get(&format!("/series/{id}")).await.text();
+    assert_no_prose(&html, "a show with outcomes");
+    assert_eq!(
+        state_cell(&html, pilot),
+        format!("Have -> /history#job-{imported} | 1080p WEB-DL")
+    );
+    assert!(
+        between(&html, &format!("id=\"episode-{pilot}\""), "</tr>")
+            .unwrap()
+            .contains("<span class=\"episode-file\">Season 01/a.mkv</span>"),
+        "the file's path below the library"
+    );
+    assert_eq!(
+        state_cell(&html, diversity),
+        format!("Wanted | no video for S01E02 -> /history#job-{failed}")
+    );
+    assert_eq!(
+        state_cell(&html, dundies),
+        "Wanted | removed",
+        "a job that is gone has no row to link to"
+    );
 }
 
 #[tokio::test]

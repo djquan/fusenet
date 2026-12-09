@@ -3492,3 +3492,38 @@ async fn one_poller_follows_every_grabbed_row_of_a_show_in_the_browser() {
     );
     browser.assert_clean("the poller of a show").await;
 }
+
+#[tokio::test]
+async fn a_row_says_how_its_last_grab_ended_and_links_to_its_job_in_the_browser() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::with_news("browser-series-outcome").await;
+    let id = world.add(526, "any", "all").await;
+    let diversity = world.episode(id, 1, 2);
+    let failed = world.finished_job("Failed.Job").await;
+    world.settled_grab(id, diversity, &failed, "no video for S01E02");
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    assert_eq!(
+        browser
+            .eval(&format!(
+                "document.querySelector('#episode-{diversity} .col-state').innerText"
+            ))
+            .await,
+        "Wanted · no video for S01E02"
+    );
+    browser
+        .click(&format!("#episode-{diversity} .state-note"))
+        .await;
+    browser
+        .wait_for(
+            &format!(
+                "location.pathname === '/history' && document.getElementById('job-{failed}') !== null"
+            ),
+            15,
+        )
+        .await;
+    browser.assert_clean("the outcome of a grab").await;
+}
