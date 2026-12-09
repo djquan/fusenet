@@ -641,6 +641,30 @@ fn a_library_that_is_not_there_is_not_made_and_nothing_moves() {
 }
 
 #[test]
+fn a_file_an_earlier_import_put_there_has_the_quality_its_name_says() {
+    let tmp = TempDir::new("import-adopt-quality");
+    let plan = plan(&tmp, parts()[..1].to_vec());
+    let had = PathBuf::from("Show (2005)/Season 01/Show (2005) - S01E01 - Title 1 [720p HDTV].mkv");
+    write(&plan.library.join(&had), b"old");
+    let imported = import(&plan).unwrap();
+    assert_eq!(
+        imported.files,
+        [(
+            EpisodeId::new(1),
+            EpisodeFile {
+                path: had,
+                size: 3,
+                quality: Quality {
+                    resolution: Resolution::R720,
+                    source: Source::Tv,
+                },
+            }
+        )],
+        "not the quality of the release that was grabbed"
+    );
+}
+
+#[test]
 fn what_an_earlier_import_put_in_a_season_folder_is_found_by_its_number() {
     let tmp = TempDir::new("import-adopt");
     let dir = tmp.path().join("Season 01");
