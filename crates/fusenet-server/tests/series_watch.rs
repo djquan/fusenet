@@ -51,6 +51,14 @@ fn episode_searches(w: &World) -> Vec<fusenet_testserver::SeenRequest> {
         .collect()
 }
 
+/// How many times the feed was read: a search of the TV category that names no season.
+fn feeds(w: &World) -> usize {
+    w.tv_searches()
+        .iter()
+        .filter(|seen| seen.param("season").is_none())
+        .count()
+}
+
 /// The searches for a season or an episode of one: the feed names no season.
 fn season_searches(w: &World) -> Vec<fusenet_testserver::SeenRequest> {
     w.tv_searches()
@@ -482,7 +490,8 @@ async fn the_feed_grabs_an_episode_that_airs_after_the_show_was_added() {
         w.indexer.requests()
     );
 
-    w.advance(3 * DAY);
+    // Half an hour after it airs, before a search would ask for it.
+    w.advance(2 * DAY + 30 * 60);
     w.step().await;
     assert_eq!(w.live_titles().await, [E1]);
     assert_eq!(
@@ -516,20 +525,16 @@ async fn the_feed_is_read_every_fifteen_minutes_and_not_between() {
     w.advance(2 * DAY);
 
     w.step().await;
-    assert_eq!(
-        w.tv_searches().len(),
-        1,
-        "read when the show wants something"
-    );
+    assert_eq!(feeds(&w), 1, "read when the show wants something");
     assert_eq!(w.live_titles().await, [E1]);
 
     w.advance(14 * 60);
     w.step().await;
-    assert_eq!(w.tv_searches().len(), 1, "fourteen minutes later");
+    assert_eq!(feeds(&w), 1, "fourteen minutes later");
 
     w.advance(60);
     w.step().await;
-    assert_eq!(w.tv_searches().len(), 2, "fifteen minutes later");
+    assert_eq!(feeds(&w), 2, "fifteen minutes later");
 
     w.indexer.set_releases(vec![
         release(E1, Some(TVDB), 1, 1, w.nzb(0)),
@@ -537,7 +542,7 @@ async fn the_feed_is_read_every_fifteen_minutes_and_not_between() {
     ]);
     w.advance(15 * 60);
     w.step().await;
-    assert_eq!(w.tv_searches().len(), 3);
+    assert_eq!(feeds(&w), 3);
     assert_eq!(w.live_titles().await, [E1, E2]);
     assert_eq!(w.downloaded(), [E1, E2], "the first was not fetched again");
     assert!(matches!(w.state(id, 1, 2).await, EpisodeState::Grabbed(_)));
@@ -556,13 +561,13 @@ async fn the_feed_interval_is_the_one_the_settings_say() {
     w.add(OFFICE, ResolutionFilter::Any, Monitor::Future).await;
     w.advance(2 * DAY);
     w.step().await;
-    assert_eq!(w.tv_searches().len(), 1);
+    assert_eq!(feeds(&w), 1);
     w.advance(30 * 60 - 1);
     w.step().await;
-    assert_eq!(w.tv_searches().len(), 1);
+    assert_eq!(feeds(&w), 1);
     w.advance(1);
     w.step().await;
-    assert_eq!(w.tv_searches().len(), 2);
+    assert_eq!(feeds(&w), 2);
 }
 
 #[tokio::test]
@@ -1008,4 +1013,142 @@ async fn a_search_that_ran_keeps_what_it_grabbed_and_why_it_grabbed_nothing_for_
         )),
         "{kept:?}"
     );
+}
+
+const HOUR: i64 = 3_600;
+
+#[tokio::test]
+async fn an_episode_the_feed_missed_is_searched_for_an_hour_after_it_airs() {
+    let mut w = World::start(spec()).await;
+    let airs = w.now() + 2 * DAY;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(w.now() - 10 * DAY))
+            .episode(1, 2, "Diversity Day", Some(airs)),
+    ]);
+    // The feed's newest hundred are another show's, posted after the episode's release.
+    let mut releases: Vec<Release> = (1..=100)
+        .map(|number| {
+            let title = format!("Other.Show.S01E{number:02}.1080p.WEB.h264-FUSE");
+            let mut other = release(&title, Some(1), 1, number, w.nzb(4));
+            other.item.posted = Some(1_800_000_000 - i64::from(number));
+            other
+        })
+        .collect();
+    releases.push(release(E2, Some(TVDB), 1, 2, w.nzb(1)));
+    w.indexer.set_releases(releases);
+    let id = w.add(OFFICE, ResolutionFilter::Any, Monitor::Future).await;
+
+    w.advance(airs + HOUR / 2 - w.now());
+    w.step().await;
+    assert!(
+        w.live_grabs().await.is_empty(),
+        "the feed's newest hundred do not have it"
+    );
+    assert!(episode_searches(&w).is_empty(), "and nothing searched yet");
+    assert_eq!(w.state(id, 1, 2).await, EpisodeState::Wanted);
+
+    w.advance(HOUR / 2);
+    w.step().await;
+    assert_eq!(w.live_titles().await, [E2]);
+    assert_eq!(
+        episode_searches(&w).iter().map(asked).collect::<Vec<_>>(),
+        [(
+            "tvsearch".to_owned(),
+            Some(TVDB.to_string()),
+            Some("1".to_owned()),
+            Some("2".to_owned())
+        )]
+    );
+    assert_eq!(w.searched(id, 1, 2).await, Some(airs + HOUR));
+}
+
+#[tokio::test]
+async fn a_wanted_episode_is_searched_an_hour_a_day_a_week_and_a_month_after_it_airs_then_monthly()
+{
+    let mut w = World::start(spec()).await;
+    let airs = w.now() + DAY;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(airs)),
+    ]);
+    w.indexer.set_releases(Vec::new());
+    let id = w.add(OFFICE, ResolutionFilter::Any, Monitor::Future).await;
+
+    let mut seen = Vec::new();
+    for after in [
+        HOUR - 1,
+        HOUR,
+        DAY - 1,
+        DAY,
+        7 * DAY - 1,
+        7 * DAY,
+        30 * DAY - 1,
+        30 * DAY,
+        60 * DAY - 1,
+        60 * DAY,
+        90 * DAY,
+    ] {
+        w.advance(airs + after - w.now());
+        w.step().await;
+        seen.push((after, episode_searches(&w).len()));
+    }
+    assert_eq!(
+        seen,
+        [
+            (HOUR - 1, 0),
+            (HOUR, 1),
+            (DAY - 1, 1),
+            (DAY, 2),
+            (7 * DAY - 1, 2),
+            (7 * DAY, 3),
+            (30 * DAY - 1, 3),
+            (30 * DAY, 4),
+            (60 * DAY - 1, 4),
+            (60 * DAY, 5),
+            (90 * DAY, 6),
+        ]
+    );
+    assert_eq!(w.searched(id, 1, 1).await, Some(airs + 90 * DAY));
+    assert_eq!(w.state(id, 1, 1).await, EpisodeState::Wanted);
+}
+
+#[tokio::test]
+async fn a_search_marks_the_episodes_it_asked_for_and_they_are_asked_for_again_a_month_later() {
+    let mut w = World::start(spec()).await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(w.now() - 300 * DAY))
+            .episode(1, 2, "Diversity Day", Some(w.now() - 290 * DAY)),
+    ]);
+    w.indexer.set_releases(Vec::new());
+    let id = w.add_all(OFFICE).await;
+    let added = w.now();
+
+    w.step().await;
+    assert_eq!(season_searches(&w).len(), 1);
+    assert_eq!(w.searched(id, 1, 1).await, Some(added));
+    assert_eq!(w.searched(id, 1, 2).await, Some(added));
+
+    w.advance(30 * DAY - 1);
+    w.step().await;
+    assert_eq!(season_searches(&w).len(), 1, "not before a month");
+
+    w.advance(1);
+    w.step().await;
+    let season = (
+        "tvsearch".to_owned(),
+        Some(TVDB.to_string()),
+        Some("1".to_owned()),
+        None,
+    );
+    assert_eq!(
+        season_searches(&w).iter().map(asked).collect::<Vec<_>>(),
+        [season.clone(), season],
+        "the two episodes due at once are one search of their season"
+    );
+    assert_eq!(w.searched(id, 1, 1).await, Some(added + 30 * DAY));
 }
