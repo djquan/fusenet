@@ -410,11 +410,21 @@ fn place(from: &Path, to: &Path, size: u64) -> io::Result<()> {
     }
 }
 
+/// The copy of [`place`] across filesystems. It is not begun when the target's filesystem has
+/// less room than the file needs: `ErrorKind::StorageFull`, and nothing is written.
 fn copy_over(from: &Path, to: &Path) -> io::Result<()> {
     let part = to.with_file_name(PART_NAME);
     match fs::remove_file(&part) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
         _ => {}
+    }
+    let size = fs::metadata(from)?.len();
+    let room = fs4::available_space(to.parent().unwrap_or(to))?;
+    if room < size {
+        return Err(io::Error::new(
+            io::ErrorKind::StorageFull,
+            format!("{size} bytes do not fit in the {room} bytes free there"),
+        ));
     }
     let placed = fs::copy(from, &part)
         .and_then(|_| File::open(&part)?.sync_all())

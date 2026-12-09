@@ -22,7 +22,7 @@ use tokio::task::JoinHandle;
 
 use super::SeriesError;
 use super::hunt::Hunter;
-use super::import::{self, ImportError, Part, Plan};
+use super::import::{self, Part, Plan};
 use crate::app::AppState;
 use crate::domain::{Outcome, Phase, SeriesTarget, Timestamp};
 use crate::store::{SeriesGrab, Settlement, StoreError};
@@ -32,6 +32,10 @@ const TICK: Duration = Duration::from_secs(60);
 
 /// The longest reason a block of a release is given, in characters.
 const MAX_REASON_CHARS: usize = 200;
+
+/// How long the watcher waits before it tries an import again after the first failure, the
+/// second and so on, in seconds. The last wait is kept for every failure after.
+const IMPORT_WAITS: [i64; 5] = [60, 300, 900, 3_600, 21_600];
 
 /// The store has closed: the server is stopping, and so does the watcher.
 #[derive(Debug)]
@@ -144,8 +148,9 @@ impl Watch {
         Ok(())
     }
 
-    /// Deals with each live grab whose job has ended: imports a job that completed, blocks the
-    /// release of one that failed or that the user took away.
+    /// Deals with each live grab whose job has ended: imports a job that completed, unless an
+    /// import of it failed and its wait is not over, and blocks the release of one that failed or
+    /// that the user took away.
     async fn settle(&self, state: &mut State) -> Result<(), Stopped> {
         let store = self.app.store();
         let Some(grabs) = store
@@ -155,12 +160,15 @@ impl Watch {
         else {
             return Ok(());
         };
+        let now = self.app.series().clock().now();
         for grab in grabs {
             let Some(row) = store.job(&grab.nzo_id).await.reached("read a job")? else {
                 continue;
             };
             match row.map(|row| row.phase) {
                 None => self.block(&grab, "removed").await?,
+                Some(Phase::Finished(Outcome::Completed { .. }))
+                    if grab.next_try.is_some_and(|at| at > now) => {}
                 Some(Phase::Finished(Outcome::Completed { nzb, storage, .. })) => {
                     self.import(state, &grab, &storage, &nzb.target.output_dir)
                         .await?;
@@ -243,10 +251,7 @@ impl Watch {
         let imported = match tokio::task::spawn_blocking(move || import::import(&plan)).await {
             Ok(Ok(imported)) => imported,
             Ok(Err(error)) => return self.failed_import(state, grab, &error).await,
-            Err(error) => {
-                tracing::warn!(%error, release = %grab.title, "the import of a release did not finish");
-                return Ok(());
-            }
+            Err(error) => return self.failed_import(state, grab, &error).await,
         };
         let block = (!imported.missing.is_empty()).then(|| {
             let codes: Vec<String> = imported
@@ -294,13 +299,21 @@ impl Watch {
         Ok(())
     }
 
-    /// An import that could not be made: the grab stays live and the next step makes it again.
+    /// An import that could not be made: the grab stays live, and is imported again once the
+    /// wait that [`IMPORT_WAITS`] gives its count of failures is over.
     async fn failed_import(
         &self,
         state: &mut State,
         grab: &SeriesGrab,
-        error: &ImportError,
+        error: &(dyn std::fmt::Display + Sync),
     ) -> Result<(), Stopped> {
+        let wait = import_wait(grab.tries);
+        let next_try = Timestamp::from_secs(self.app.series().clock().now().secs() + wait);
+        self.app
+            .store()
+            .defer_series_import(&grab.nzo_id, next_try)
+            .await
+            .reached("put off an import")?;
         self.say(
             state,
             &format!("The release {} could not be imported: {error}", grab.title),
@@ -345,6 +358,12 @@ impl Watch {
     }
 }
 
+/// How long to wait after an import of a grab that had failed `tries` times before failed again.
+fn import_wait(tries: u32) -> i64 {
+    let last = IMPORT_WAITS.len() - 1;
+    IMPORT_WAITS[usize::try_from(tries).map_or(last, |tries| tries.min(last))]
+}
+
 /// `every` in whole seconds, as the clock counts.
 fn secs(every: Duration) -> i64 {
     i64::try_from(every.as_secs()).unwrap_or(i64::MAX)
@@ -378,6 +397,13 @@ mod tests {
             shortened(&"x".repeat(MAX_REASON_CHARS)).len(),
             MAX_REASON_CHARS
         );
+    }
+
+    #[test]
+    fn an_import_waits_a_minute_then_five_fifteen_sixty_minutes_and_six_hours_for_good() {
+        let waits: Vec<i64> = (0..8).map(import_wait).collect();
+        assert_eq!(waits, [60, 300, 900, 3_600, 21_600, 21_600, 21_600, 21_600]);
+        assert_eq!(import_wait(u32::MAX), 21_600);
     }
 
     #[test]

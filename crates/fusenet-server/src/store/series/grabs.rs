@@ -56,6 +56,10 @@ pub struct SeriesGrab {
     pub settled: Option<Timestamp>,
     /// How it ended: `imported`, or the reason its release was blocked. `None` while it is live.
     pub outcome: Option<String>,
+    /// How many imports of its job failed.
+    pub tries: u32,
+    /// No import of its job is made before this time, after one failed.
+    pub next_try: Option<Timestamp>,
     /// The episodes it holds that are still stored, by id.
     pub episodes: Vec<EpisodeId>,
 }
@@ -132,6 +136,26 @@ impl Store {
         let nzo_id = nzo_id.clone();
         self.sql(move |conn| settle(conn, &nzo_id, now, settlement))
             .await
+    }
+
+    /// Counts a failed import of the live grab of `nzo_id`, and makes the next wait until
+    /// `next_try`. `false` when no live grab has this job.
+    pub async fn defer_series_import(
+        &self,
+        nzo_id: &NzoId,
+        next_try: Timestamp,
+    ) -> Result<bool, StoreError> {
+        let nzo_id = nzo_id.clone();
+        self.sql(move |conn| {
+            Ok(conn
+                .prepare(
+                    "UPDATE series_grab SET tries = tries + 1, next_try = ?2 \
+                     WHERE nzo_id = ?1 AND settled IS NULL",
+                )?
+                .execute(params![nzo_id.as_str(), next_try.secs()])?
+                > 0)
+        })
+        .await
     }
 
     /// Blocks a release title for a show: no release with this title is chosen for it again.
@@ -516,8 +540,8 @@ fn grabs_where(
 ) -> Result<Vec<SeriesGrab>, StoreError> {
     let tx = conn.unchecked_transaction()?;
     let mut statement = tx.prepare(&format!(
-        "SELECT nzo_id, series, indexer, guid, title, quality, grabbed, settled, outcome \
-         FROM series_grab {condition} ORDER BY grabbed, nzo_id"
+        "SELECT nzo_id, series, indexer, guid, title, quality, grabbed, settled, outcome, \
+         tries, next_try FROM series_grab {condition} ORDER BY grabbed, nzo_id"
     ))?;
     let mut grabs: Vec<SeriesGrab> = statement
         .query_map(values, |row| {
@@ -531,6 +555,8 @@ fn grabs_where(
                 grabbed: time(row, 6)?,
                 settled: time_opt(row, 7)?,
                 outcome: row.get(8)?,
+                tries: row.get(9)?,
+                next_try: time_opt(row, 10)?,
                 episodes: Vec::new(),
             })
         })?

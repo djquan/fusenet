@@ -391,6 +391,25 @@ fn a_copy_across_filesystems_never_leaves_half_a_file_at_the_target() {
 }
 
 #[test]
+fn a_copy_larger_than_the_room_on_the_target_is_not_begun() {
+    let tmp = TempDir::new("import-copy-room");
+    let (from, to) = (tmp.path().join("job/a.mkv"), tmp.path().join("lib/b.mkv"));
+    fs::create_dir_all(from.parent().unwrap()).unwrap();
+    fs::create_dir_all(to.parent().unwrap()).unwrap();
+    // A file with no data in it that says it is larger than any disk: nothing is read to make it.
+    let huge = File::create(&from).unwrap();
+    huge.set_len(1 << 60).unwrap();
+    let error = copy_over(&from, &to).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::StorageFull);
+    let left: Vec<String> = fs::read_dir(to.parent().unwrap())
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+        .collect();
+    assert!(left.is_empty(), "nothing is written: {left:?}");
+    assert!(from.is_file(), "the original stays");
+}
+
+#[test]
 fn a_copy_to_a_name_as_long_as_a_name_may_be_is_made() {
     let tmp = TempDir::new("import-copy-long");
     let name = format!("{}.mkv", "x".repeat(MAX_NAME_BYTES - ".mkv".len()));
