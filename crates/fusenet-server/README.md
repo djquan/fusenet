@@ -996,7 +996,7 @@ Decisions the plan left open:
 - **The job's folder goes** when the listing looked at all of it and every video it lists was placed (now, or by a run a crash cut short) with an episode filed, or when nothing was placed and an episode got no video, and only if it is a direct child of the job's output folder and outside the library.
 - **A failed import is a `series` warning, written once**, and waits before the next try: a minute, then 5, 15 and 60 minutes, then 6 hours each time.
 - **An episode blocked five times in a week is held.** The feed, the schedule, the searches a settlement queues and the searches of its season and show leave it out; a search of the episode, which only the user asks for, grabs it. The hold ends when the first of the five blocks is a week old.
-- **A retried job keeps its grab.** A retry is a new job; its transaction moves the grab of the old one to it, and deletes the block and the waiting searches the failure's settling wrote.
+- **A retried job keeps its grab.** A retry is a new job, or the same job when its script runs again (`run_script_again`); its transaction moves the grab to it when the id changed, makes the grab live again, and deletes the block and the waiting searches the failure's settling wrote.
 
 ### The Series pages
 
