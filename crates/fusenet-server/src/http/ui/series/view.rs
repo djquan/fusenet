@@ -82,6 +82,15 @@ pub struct AddPage<'a> {
     pub credit: &'static str,
 }
 
+impl AddPage<'_> {
+    /// The count line of the results.
+    pub fn count(&self) -> Option<String> {
+        self.hits
+            .as_ref()
+            .map(|hits| super::model::hits_count(hits.len()))
+    }
+}
+
 impl<'a> AddPage<'a> {
     pub fn new(
         chrome: &'a Chrome,

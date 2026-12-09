@@ -2324,8 +2324,9 @@ async fn the_pages_keep_every_address_they_write_under_the_url_base() {
         .send(&Req::get("/fusenet/series/add?q=office").cookie(&session))
         .await
         .text();
-    assert!(found.contains("action=\"/fusenet/series/add/526\""));
-    assert!(found.contains("hx-post=\"/fusenet/series/add/526\""));
+    assert!(found.contains("<a class=\"btn\" href=\"/fusenet/series/1\">Added</a>"));
+    assert!(found.contains("action=\"/fusenet/series/add/527\""));
+    assert!(found.contains("hx-post=\"/fusenet/series/add/527\""));
     assert!(found.contains("hx-get=\"/fusenet/series/add\""));
     let show = serve
         .send(&Req::get("/fusenet/series/1").cookie(&session))

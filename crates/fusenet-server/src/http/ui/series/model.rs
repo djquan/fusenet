@@ -347,12 +347,24 @@ pub struct Hit {
     pub status: String,
     /// The show's page on TVmaze.
     pub link: String,
+    /// The show's number here, when it is watched already: its row links to it.
+    pub watched: Option<SeriesId>,
+}
+
+/// How many shows a search found, as the results' count line says it.
+pub fn hits_count(hits: usize) -> String {
+    match hits {
+        1 => "1 show".to_owned(),
+        hits => format!("{hits} shows"),
+    }
 }
 
 impl Hit {
-    pub fn of(hit: ShowHit) -> Self {
+    /// `watched` is the show's number here, if it is watched already.
+    pub fn of(hit: ShowHit, watched: Option<SeriesId>) -> Self {
         let show = hit.show;
         Self {
+            watched,
             tvmaze: show.id,
             title: show.name,
             year: show
@@ -971,6 +983,13 @@ mod tests {
                 aria: "descending"
             }
         );
+    }
+
+    #[test]
+    fn the_count_of_a_search_says_how_many_shows_it_found() {
+        assert_eq!(hits_count(0), "0 shows");
+        assert_eq!(hits_count(1), "1 show");
+        assert_eq!(hits_count(10), "10 shows");
     }
 
     #[test]

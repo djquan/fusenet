@@ -389,7 +389,17 @@ pub async fn add_page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         (None, None)
     } else {
         match series.lookup(&q).await {
-            Ok(hits) => (Some(hits.into_iter().map(Hit::of).collect()), None),
+            Ok(found) => {
+                let mut hits = Vec::with_capacity(found.len());
+                for hit in found {
+                    let watched = match visit.app.store().series_by_tvmaze(hit.show.id).await {
+                        Ok(watched) => watched.map(|row| row.id),
+                        Err(error) => return read_failed(&error.into()),
+                    };
+                    hits.push(Hit::of(hit, watched));
+                }
+                (Some(hits), None)
+            }
             Err(error) => (None, Some(words(&error))),
         }
     };
