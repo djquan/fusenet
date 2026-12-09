@@ -959,7 +959,7 @@ Decisions the plan left open:
 
 ### The watcher
 
-`Watch::new(app).spawn()` is one task. It steps at once, then every minute or when `Series::wake` says so, and ends when the store closes. Between steps, while a grab is live, it reads `Store::job_changes` every 2 seconds and settles alone when the count moved. `Watch::stepped()` has no clock: a test calls `step()` and moves the `indexers::Clock` that the service, the indexer client and the watcher all read.
+`Watch::new(app).spawn()` is one task. It steps at once, then every minute or when `Series::wake` says so, and ends when the store closes. Between steps it reads `Store::job_changes` every 2 seconds and settles alone when the count moved. `Watch::stepped()` has no clock: a test calls `step()` and moves the `indexers::Clock` that the service, the indexer client and the watcher all read.
 
 ```mermaid
 flowchart LR
@@ -971,7 +971,7 @@ flowchart LR
   searches --> grab["choose, then release::grab_first"]
   feed --> grab
   grab --> rec["the job and its series_grab, in one commit"]
-  changes["job_changes moved, a grab live"] --> settle
+  changes["job_changes moved"] --> settle
 ```
 
 | Part | Does |
