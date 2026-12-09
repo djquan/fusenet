@@ -20,7 +20,9 @@ use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::{Store, StoreError};
-use crate::domain::{EpisodeId, Monitor, NzoId, SeriesId, SeriesTarget, Timestamp, has_aired};
+use crate::domain::{
+    EpisodeId, GrabOutcome, Monitor, NzoId, SeriesId, SeriesTarget, Timestamp, has_aired,
+};
 
 use grabs::queue_whole_show_search;
 pub(super) use grabs::record as record_grab;
@@ -181,6 +183,19 @@ pub struct SeriesEpisodes {
     pub specials: Vec<SpecialRow>,
     /// For each episode a live grab holds, the job of the newest such grab.
     pub grabs: HashMap<EpisodeId, NzoId>,
+    /// For each episode a settled grab held, the one settled last with its outcome written.
+    pub settled: HashMap<EpisodeId, SettledGrab>,
+}
+
+/// A grab the watcher settled, and how.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SettledGrab {
+    /// Its job.
+    pub nzo_id: NzoId,
+    /// How it ended.
+    pub outcome: GrabOutcome,
+    /// Whether its job is in history still, where a link can find it.
+    pub in_history: bool,
 }
 
 /// The episodes named in the JSON list `?2` that are the show `?1`'s, each with whether it has
@@ -333,11 +348,33 @@ impl Store {
                         Ok((EpisodeId::new(row.get(0)?), nzo_id(row, 1)?))
                     })?
                     .collect::<Result<_, _>>()?;
+                let mut statement = tx.prepare(
+                    "SELECT ge.episode, g.nzo_id, g.outcome, \
+                       EXISTS (SELECT 1 FROM job j \
+                                WHERE j.nzo_id = g.nzo_id AND j.phase = 'finished') \
+                     FROM series_grab g CROSS JOIN series_grab_episode ge ON ge.nzo_id = g.nzo_id \
+                     WHERE g.series = ?1 AND g.settled IS NOT NULL AND g.outcome IS NOT NULL \
+                     ORDER BY g.settled, g.grabbed, g.nzo_id",
+                )?;
+                let settled = statement
+                    .query_map([id.get()], |row| {
+                        let outcome: String = row.get(2)?;
+                        Ok((
+                            EpisodeId::new(row.get(0)?),
+                            SettledGrab {
+                                nzo_id: nzo_id(row, 1)?,
+                                outcome: GrabOutcome::of(&outcome),
+                                in_history: row.get(3)?,
+                            },
+                        ))
+                    })?
+                    .collect::<Result<_, _>>()?;
                 Ok(Some(SeriesEpisodes {
                     series,
                     episodes,
                     specials,
                     grabs,
+                    settled,
                 }))
             })
             .await

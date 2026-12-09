@@ -3742,6 +3742,34 @@ a.state:hover {
   font-size: 0.8125rem;
 }
 
+.state-note {
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+  overflow-wrap: anywhere;
+  white-space: normal;
+}
+
+.state-note::before {
+  content: " \00B7  ";
+  color: var(--ink-soft);
+}
+
+a.state-note {
+  text-decoration: none;
+}
+
+a.state-note:hover {
+  text-decoration: underline;
+}
+
+.episode-file {
+  display: block;
+  color: var(--ink-soft);
+  font-size: 0.8125rem;
+  font-weight: 400;
+  overflow-wrap: anywhere;
+}
+
 @media (max-width: 47.5rem) {
   .series-table,
   .series-table > thead,

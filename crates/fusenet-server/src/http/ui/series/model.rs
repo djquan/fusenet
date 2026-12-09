@@ -16,11 +16,11 @@ use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::ShowHit;
 
 use crate::domain::{
-    EpisodeId, EpisodeState, Monitor, NzoId, SeriesId, Timestamp, counts_as_aired,
+    EpisodeId, EpisodeState, GrabOutcome, Monitor, NzoId, SeriesId, Timestamp, counts_as_aired,
 };
 use crate::http::date::iso8601;
 use crate::series::{EpisodeView, ShowDetail, ShowSummary, SpecialView};
-use crate::store::SeriesRow;
+use crate::store::{SeriesRow, SettledGrab};
 
 /// Where a show is on TVmaze, by its id there.
 const TVMAZE_SHOW: &str = "https://www.tvmaze.com/shows/";
@@ -227,10 +227,29 @@ pub struct State {
     pub grab: Option<Listed>,
     /// What a file the episode has is.
     pub quality: Option<String>,
+    /// Why the last grab of a wanted episode was blocked.
+    pub note: Option<Note>,
+}
+
+/// Why the last grab of an episode that is wanted again was blocked, and where its job is.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Note {
+    /// The reason the watcher wrote: `no video for S01E08`, `removed`, `failed: …`.
+    pub text: String,
+    /// The job's row in History, while it is there.
+    pub href: Option<String>,
+}
+
+/// The row in History of a settled grab's job, while it is there.
+fn history_row(last: &SettledGrab) -> Option<String> {
+    last.in_history
+        .then(|| format!("/history#job-{}", last.nzo_id))
 }
 
 impl State {
-    fn of(state: &EpisodeState, finished: &HashSet<NzoId>) -> Self {
+    /// `last` is the grab the watcher settled last: what a Have row links to, and why a Wanted
+    /// row is wanted again.
+    fn of(state: &EpisodeState, finished: &HashSet<NzoId>, last: Option<&SettledGrab>) -> Self {
         let (word, look) = match state {
             EpisodeState::Unaired => ("Unaired", "unaired"),
             EpisodeState::Unmonitored => ("Unmonitored", "off"),
@@ -242,10 +261,30 @@ impl State {
             EpisodeState::Grabbed(job) => Some((job, Listed::of(job, finished))),
             _ => None,
         };
+        let job = match state {
+            EpisodeState::Have(_) => last.and_then(history_row),
+            _ => grab.map(|(job, listed)| format!("{}#job-{job}", listed.page())),
+        };
+        let note = match (state, last) {
+            (
+                EpisodeState::Wanted,
+                Some(
+                    last @ SettledGrab {
+                        outcome: GrabOutcome::Blocked(reason),
+                        ..
+                    },
+                ),
+            ) => Some(Note {
+                text: reason.clone(),
+                href: history_row(last),
+            }),
+            _ => None,
+        };
         Self {
             word,
             look,
-            job: grab.map(|(job, listed)| format!("{}#job-{job}", listed.page())),
+            job,
+            note,
             grab: grab.map(|(_, listed)| listed),
             quality: match state {
                 EpisodeState::Have(quality) => Some(quality.to_string()),
@@ -268,6 +307,8 @@ pub struct Episode {
     pub aired: Option<When>,
     pub monitored: bool,
     pub state: State,
+    /// Where its file is, below the library.
+    pub file: Option<String>,
     /// Whether it counts among the aired of its season (see `counts_as_aired`).
     counted: bool,
     /// Whether there is nothing to do for it: it is had, or it aired and is not looked for.
@@ -292,7 +333,8 @@ impl Episode {
             title: view.title,
             aired: view.aired.map(When::of),
             monitored: view.monitored,
-            state: State::of(&view.state, finished),
+            state: State::of(&view.state, finished, view.last.as_ref()),
+            file: view.file.map(|path| path.display().to_string()),
         }
     }
 
@@ -309,7 +351,8 @@ impl Episode {
             title: view.title,
             aired: view.aired.map(When::of),
             monitored: false,
-            state: State::of(&view.state, finished),
+            state: State::of(&view.state, finished, None),
+            file: None,
         }
     }
 }
@@ -539,6 +582,8 @@ mod tests {
             aired: Some(Timestamp::from_secs(NOW.secs() - 100)),
             monitored,
             state,
+            last: None,
+            file: None,
         }
     }
 
@@ -739,7 +784,7 @@ mod tests {
         let running = job("SABnzbd_nzo_aaaaaaaa");
         let done = job("SABnzbd_nzo_bbbbbbbb");
         let finished = HashSet::from([done.clone()]);
-        let at = |state: EpisodeState| State::of(&state, &finished);
+        let at = |state: EpisodeState| State::of(&state, &finished, None);
         assert_eq!(
             at(EpisodeState::Grabbed(running)).job.as_deref(),
             Some("/queue#job-SABnzbd_nzo_aaaaaaaa")
@@ -764,7 +809,7 @@ mod tests {
             resolution: Resolution::R1080,
             source: Source::WebDl,
         };
-        let have = State::of(&EpisodeState::Have(quality), &finished);
+        let have = State::of(&EpisodeState::Have(quality), &finished, None);
         assert_eq!((have.word, have.look), ("Have", "have"));
         assert_eq!(have.quality.as_deref(), Some("1080p WEB-DL"));
         for (state, word) in [
@@ -772,7 +817,7 @@ mod tests {
             (EpisodeState::Unmonitored, "Unmonitored"),
             (EpisodeState::Wanted, "Wanted"),
         ] {
-            let seen = State::of(&state, &finished);
+            let seen = State::of(&state, &finished, None);
             assert_eq!(seen.word, word);
             assert_eq!(seen.quality, None);
             assert_eq!(seen.grab, None);
@@ -780,11 +825,70 @@ mod tests {
         assert_eq!(
             State::of(
                 &EpisodeState::Grabbed(job("SABnzbd_nzo_aaaaaaaa")),
-                &finished
+                &finished,
+                None
             )
             .grab,
             Some(Listed::Queue)
         );
+    }
+
+    #[test]
+    fn a_wanted_row_says_why_its_last_grab_was_blocked_and_a_have_row_links_to_its_job() {
+        let finished = HashSet::new();
+        let quality = Quality {
+            resolution: Resolution::R720,
+            source: Source::Tv,
+        };
+        let settled = |outcome: GrabOutcome, in_history: bool| SettledGrab {
+            nzo_id: job("SABnzbd_nzo_cccccccc"),
+            outcome,
+            in_history,
+        };
+        let blocked = settled(GrabOutcome::Blocked("no video for S01E08".to_owned()), true);
+        let wanted = State::of(&EpisodeState::Wanted, &finished, Some(&blocked));
+        assert_eq!(
+            wanted.note,
+            Some(Note {
+                text: "no video for S01E08".to_owned(),
+                href: Some("/history#job-SABnzbd_nzo_cccccccc".to_owned())
+            })
+        );
+        assert_eq!(wanted.job, None);
+        let gone = settled(GrabOutcome::Blocked("removed".to_owned()), false);
+        assert_eq!(
+            State::of(&EpisodeState::Wanted, &finished, Some(&gone)).note,
+            Some(Note {
+                text: "removed".to_owned(),
+                href: None
+            })
+        );
+        let imported = settled(GrabOutcome::Imported, true);
+        assert_eq!(
+            State::of(&EpisodeState::Wanted, &finished, Some(&imported)).note,
+            None,
+            "an imported grab is no reason"
+        );
+        let have = State::of(&EpisodeState::Have(quality), &finished, Some(&imported));
+        assert_eq!(
+            have.job.as_deref(),
+            Some("/history#job-SABnzbd_nzo_cccccccc")
+        );
+        assert_eq!(have.note, None);
+        assert_eq!(
+            State::of(
+                &EpisodeState::Have(quality),
+                &finished,
+                Some(&settled(GrabOutcome::Imported, false))
+            )
+            .job,
+            None,
+            "a job no longer in history has no row to link to"
+        );
+        for other in [EpisodeState::Unmonitored, EpisodeState::Unaired] {
+            let seen = State::of(&other, &finished, Some(&blocked));
+            assert_eq!((seen.note, seen.job), (None, None), "{other:?}");
+        }
     }
 
     #[test]

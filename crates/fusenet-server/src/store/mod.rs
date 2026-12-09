@@ -72,7 +72,7 @@ pub use nzb::StagedNzb;
 pub use series::{
     EpisodeFile, EpisodeGrab, EpisodeRow, NewSeries, NewSeriesGrab, Refreshed, SearchScope,
     SeriesAdded, SeriesCounts, SeriesEpisodes, SeriesGrab, SeriesPick, SeriesRow, SeriesSearch,
-    Settlement, SpecialRow,
+    SettledGrab, Settlement, SpecialRow,
 };
 pub use session::{SessionRow, WarningRow};
 

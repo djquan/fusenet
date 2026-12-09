@@ -3506,13 +3506,22 @@ async fn a_row_says_how_its_last_grab_ended_and_links_to_its_job_in_the_browser(
     let url = base(&world.stack);
     browser.sign_in(&url, &world.visit.session).await;
     browser.goto(&format!("{url}/series/{id}")).await;
+    let cell = |part: &str| {
+        format!("document.querySelector('#episode-{diversity} .col-state {part}')?.textContent")
+    };
+    assert_eq!(browser.eval(&cell(".state")).await, "Wanted");
+    assert_eq!(
+        browser.eval(&cell(".state-note")).await,
+        "no video for S01E02"
+    );
     assert_eq!(
         browser
             .eval(&format!(
-                "document.querySelector('#episode-{diversity} .col-state').innerText"
+                "getComputedStyle(document.querySelector('#episode-{diversity} .state-note'), '::before').content"
             ))
             .await,
-        "Wanted · no video for S01E02"
+        "\" · \"",
+        "the reason follows the word after a dot"
     );
     browser
         .click(&format!("#episode-{diversity} .state-note"))

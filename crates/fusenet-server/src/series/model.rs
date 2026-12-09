@@ -3,12 +3,13 @@
 //! the clock, in functions that read nothing else.
 
 use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::path::PathBuf;
 
 use fusenet_tv::choose::{SeasonFacts, Show, Wants};
 use fusenet_tv::title::key;
 
 use crate::domain::{EpisodeId, EpisodeState, SeriesId, Timestamp, episode_state, has_aired};
-use crate::store::{SeriesCounts, SeriesEpisodes, SeriesRow};
+use crate::store::{SeriesCounts, SeriesEpisodes, SeriesRow, SettledGrab};
 
 /// One line of the list of shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +125,10 @@ pub struct EpisodeView {
     pub monitored: bool,
     /// What it is now. See [`episode_state`].
     pub state: EpisodeState,
+    /// The grab of it the watcher settled last, and how it ended.
+    pub last: Option<SettledGrab>,
+    /// Where its file is, below the library.
+    pub file: Option<PathBuf>,
 }
 
 /// A special with no number, with what it is now: never wanted, so `Unaired`, `Unmonitored` or
@@ -173,6 +178,8 @@ pub(super) fn views(rows: &SeriesEpisodes, now: Timestamp) -> Vec<EpisodeView> {
             title: episode.title.clone(),
             aired: episode.aired,
             monitored: episode.monitored,
+            last: rows.settled.get(&episode.id).cloned(),
+            file: episode.file.as_ref().map(|file| file.path.clone()),
             state: episode_state(
                 episode.aired,
                 rows.series.monitored && episode.monitored,
@@ -295,6 +302,7 @@ mod tests {
             series: series(),
             episodes,
             specials: Vec::new(),
+            settled: HashMap::new(),
             grabs: grabs
                 .iter()
                 .map(|(episode, nzo)| (EpisodeId::new(*episode), NzoId::parse(nzo).unwrap()))

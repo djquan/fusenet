@@ -103,6 +103,26 @@ impl SeriesTarget {
     }
 }
 
+/// How a settled grab ended, as the watcher wrote it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum GrabOutcome {
+    /// Its job was imported.
+    Imported,
+    /// Its release was blocked, for this reason: `removed`, `failed: …`, `no video for S01E08`.
+    Blocked(String),
+}
+
+impl GrabOutcome {
+    /// The outcome `series_grab.outcome` holds: `imported`, or the reason.
+    pub fn of(text: &str) -> Self {
+        if text == "imported" {
+            Self::Imported
+        } else {
+            Self::Blocked(text.to_owned())
+        }
+    }
+}
+
 /// What an episode is, now. It is worked out from the air date, whether it is looked for (its
 /// show is watched and it is monitored), the file and a live grab, so it cannot disagree with the
 /// job or the clock.
