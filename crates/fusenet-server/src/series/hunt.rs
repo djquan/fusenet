@@ -170,10 +170,35 @@ pub(super) fn offers(posts: &[Post], is_blocked: impl Fn(&str) -> bool) -> Vec<O
 
 /// What the indexers said to a search.
 enum Answer {
-    /// Some indexer answered.
-    Heard,
+    /// Some indexer answered, and this many releases were grabbed of what they listed.
+    Heard(u32),
     /// None did.
     Silence,
+}
+
+/// What a search that ran came to, which the store keeps on its row for a week.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum End {
+    /// It grabbed this many releases.
+    Grabbed(u32),
+    /// The show wanted nothing the search names.
+    NothingWanted,
+    /// It became a search of each season that wants something.
+    BySeason,
+    /// The indexers answered, and nothing they listed was grabbed.
+    NothingFound,
+}
+
+impl End {
+    /// The releases it grabbed, and the note of why it grabbed none.
+    fn columns(self) -> (u32, Option<&'static str>) {
+        match self {
+            Self::Grabbed(count) => (count, None),
+            Self::NothingWanted => (0, Some("nothing wanted")),
+            Self::BySeason => (0, Some("by season")),
+            Self::NothingFound => (0, Some("nothing found")),
+        }
+    }
 }
 
 /// A show as the watcher reads it.
@@ -274,11 +299,11 @@ impl<'a> Hunter<'a> {
         let series = self.app.series();
         let hunt = match self.look(search.series).await? {
             Looked::Watched(hunt) => hunt,
-            Looked::Gone => return self.over(&search).await,
+            Looked::Gone => return self.over(&search, End::NothingWanted).await,
             Looked::Unreadable => return Ok(Ran::Wait),
         };
-        match plan(search.scope, &hunt) {
-            Plan::Nothing => {}
+        let end = match plan(search.scope, &hunt) {
+            Plan::Nothing => End::NothingWanted,
             Plan::Split(targets) => {
                 let now = series.clock().now();
                 for target in targets {
@@ -287,25 +312,40 @@ impl<'a> Hunter<'a> {
                         return Ok(Ran::Wait);
                     }
                 }
+                End::BySeason
             }
             Plan::Ask(asks) => {
                 if *asked + asks.len() > SEARCHES_PER_STEP {
                     return Ok(Ran::Wait);
                 }
+                let mut grabbed = 0;
                 for ask in asks {
                     *asked += 1;
-                    if let Answer::Silence = self.ask(search.series, ask).await? {
-                        return Ok(Ran::Wait);
+                    match self.ask(search.series, ask).await? {
+                        Answer::Heard(count) => grabbed += count,
+                        Answer::Silence => return Ok(Ran::Wait),
                     }
                 }
+                if grabbed > 0 {
+                    End::Grabbed(grabbed)
+                } else {
+                    End::NothingFound
+                }
             }
-        }
-        self.over(&search).await
+        };
+        self.over(&search, end).await
     }
 
-    /// Takes the search out of the queue.
-    async fn over(&self, search: &SeriesSearch) -> Result<Ran, Stopped> {
-        let finished = self.app.store().finish_series_search(search.id).await;
+    /// Takes the search out of the queue, with what it came to. A search whose row is gone, of
+    /// a show that was removed, is over all the same.
+    async fn over(&self, search: &SeriesSearch, end: End) -> Result<Ran, Stopped> {
+        let (grabbed, note) = end.columns();
+        let now = self.app.series().clock().now();
+        let finished = self
+            .app
+            .store()
+            .finish_series_search(search.id, now, grabbed, note)
+            .await;
         Ok(match finished.reached("finish a search")? {
             Some(_) => Ran::Over,
             None => Ran::Wait,
@@ -316,7 +356,7 @@ impl<'a> Hunter<'a> {
     async fn ask(&mut self, series: SeriesId, ask: Ask) -> Result<Answer, Stopped> {
         let hunt = match self.look(series).await? {
             Looked::Watched(hunt) => hunt,
-            Looked::Gone => return Ok(Answer::Heard),
+            Looked::Gone => return Ok(Answer::Heard(0)),
             Looked::Unreadable => return Ok(Answer::Silence),
         };
         let still_wanted = match ask {
@@ -324,7 +364,7 @@ impl<'a> Hunter<'a> {
             Ask::Episode(season, number) => hunt.wants.episodes.contains(&(season, number)),
         };
         if !still_wanted {
-            return Ok(Answer::Heard);
+            return Ok(Answer::Heard(0));
         }
         let request = request(&hunt.show, &hunt.title, ask);
         let searched = self
@@ -338,10 +378,7 @@ impl<'a> Hunter<'a> {
             })
             .await;
         match searched.found {
-            Ok(found) => {
-                self.grab_best(hunt, &found.posts).await?;
-                Ok(Answer::Heard)
-            }
+            Ok(found) => Ok(Answer::Heard(self.grab_best(hunt, &found.posts).await?)),
             Err(failure) => {
                 tracing::debug!(show = %hunt.title, status = failure.status, "no indexer answered a search");
                 Ok(Answer::Silence)
@@ -410,32 +447,36 @@ impl<'a> Hunter<'a> {
     /// or season, as `choose` picks them. A release that none of its copies could be had of is
     /// left out and the rest chosen again, so that the next best is tried in the same step. The
     /// picks of one choice hold no episode twice, each grab is recorded with its job, and the
-    /// show is read again before the next choice, so an episode is never grabbed twice.
-    async fn grab_best(&mut self, mut hunt: Box<Hunt>, posts: &[Post]) -> Result<(), Stopped> {
+    /// show is read again before the next choice, so an episode is never grabbed twice. Says how
+    /// many releases were grabbed.
+    async fn grab_best(&mut self, mut hunt: Box<Hunt>, posts: &[Post]) -> Result<u32, Stopped> {
         let mut failed: HashSet<String> = HashSet::new();
+        let mut grabbed = 0;
         loop {
             let offers = offers(posts, |title| {
                 hunt.blocked.contains(title) || self.taken.contains(title) || failed.contains(title)
             });
             let picks = choose::choose(&hunt.show, &hunt.wants, &offers);
             if picks.is_empty() {
-                return Ok(());
+                return Ok(grabbed);
             }
             let mut unhad = 0;
             for pick in &picks {
                 let Some(post) = posts.get(pick.offer) else {
                     continue;
                 };
-                if !self.grab(&hunt, post, pick).await? {
+                if self.grab(&hunt, post, pick).await? {
+                    grabbed += 1;
+                } else {
                     failed.extend(post.copies().map(|copy| copy.item.title.clone()));
                     unhad += 1;
                 }
             }
             if unhad == 0 {
-                return Ok(());
+                return Ok(grabbed);
             }
             let Looked::Watched(again) = self.look(hunt.id).await? else {
-                return Ok(());
+                return Ok(grabbed);
             };
             hunt = again;
         }

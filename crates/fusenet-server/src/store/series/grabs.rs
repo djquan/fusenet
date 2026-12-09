@@ -54,6 +54,8 @@ pub struct SeriesGrab {
     pub grabbed: Timestamp,
     /// When it was settled, which is when its job's end was dealt with.
     pub settled: Option<Timestamp>,
+    /// How it ended: `imported`, or the reason its release was blocked. `None` while it is live.
+    pub outcome: Option<String>,
     /// The episodes it holds that are still stored, by id.
     pub episodes: Vec<EpisodeId>,
 }
@@ -78,6 +80,9 @@ pub enum SearchScope {
     /// This episode.
     Episode(EpisodeId),
 }
+
+/// How long the row of a search that ran is kept, in seconds: a week.
+const SEARCH_KEPT_SECS: i64 = 7 * 86_400;
 
 /// A search that waits to run.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -206,7 +211,7 @@ impl Store {
         self.sql(move |conn| queue_search(conn, target, now)).await
     }
 
-    /// The searches that wait, the oldest first, at most `limit`. They stay until
+    /// The searches that wait, the oldest first, at most `limit`. They wait until
     /// [`Store::finish_series_search`], so a search that was being run when the process stopped
     /// is run again.
     pub async fn queued_series_searches(
@@ -218,7 +223,7 @@ impl Store {
             .read(move |conn| {
                 let mut statement = conn.prepare(
                     "SELECT id, series, season, episode, asked FROM series_search \
-                     ORDER BY id LIMIT ?1",
+                     WHERE finished IS NULL ORDER BY id LIMIT ?1",
                 )?;
                 let searches = statement
                     .query_map([limit], |row| {
@@ -241,17 +246,35 @@ impl Store {
             .await
     }
 
-    /// Takes a search out of the queue, once it was run. `false` when it is not there.
-    pub async fn finish_series_search(&self, id: SearchId) -> Result<bool, StoreError> {
+    /// Takes a search out of the queue once it ran, and keeps what it came to on its row: the
+    /// releases it grabbed, and a note of why it grabbed none. The rows of searches that finished
+    /// more than a week before `now` go in the same commit. `false` when no waiting search has
+    /// this id.
+    pub async fn finish_series_search(
+        &self,
+        id: SearchId,
+        now: Timestamp,
+        grabbed: u32,
+        note: Option<&'static str>,
+    ) -> Result<bool, StoreError> {
         self.sql(move |conn| {
-            Ok(conn
-                .prepare("DELETE FROM series_search WHERE id = ?1")?
-                .execute([id.get()])?
-                > 0)
+            let finished = conn
+                .prepare(
+                    "UPDATE series_search SET finished = ?2, grabbed = ?3, note = ?4 \
+                     WHERE id = ?1 AND finished IS NULL",
+                )?
+                .execute(params![id.get(), now.secs(), grabbed, note])?
+                > 0;
+            conn.prepare("DELETE FROM series_search WHERE finished < ?1")?
+                .execute([now.secs().saturating_sub(SEARCH_KEPT_SECS)])?;
+            Ok(finished)
         })
         .await
     }
 }
+
+/// The outcome of a grab whose job was imported with nothing missing.
+const IMPORTED: &str = "imported";
 
 /// Writes the grab of the job `nzo` and the episodes it holds.
 pub(in crate::store) fn record(
@@ -391,8 +414,12 @@ fn settle(
         )?
         .execute(params![nzo.as_str(), series.get(), now.secs()])?;
     }
-    conn.prepare("UPDATE series_grab SET settled = ?2 WHERE nzo_id = ?1")?
-        .execute(params![nzo.as_str(), now.secs()])?;
+    conn.prepare("UPDATE series_grab SET settled = ?2, outcome = ?3 WHERE nzo_id = ?1")?
+        .execute(params![
+            nzo.as_str(),
+            now.secs(),
+            settlement.block.as_deref().unwrap_or(IMPORTED)
+        ])?;
     Ok(true)
 }
 
@@ -404,7 +431,7 @@ fn grabs_where(
 ) -> Result<Vec<SeriesGrab>, StoreError> {
     let tx = conn.unchecked_transaction()?;
     let mut statement = tx.prepare(&format!(
-        "SELECT nzo_id, series, indexer, guid, title, quality, grabbed, settled \
+        "SELECT nzo_id, series, indexer, guid, title, quality, grabbed, settled, outcome \
          FROM series_grab {condition} ORDER BY grabbed, nzo_id"
     ))?;
     let mut grabs: Vec<SeriesGrab> = statement
@@ -418,6 +445,7 @@ fn grabs_where(
                 quality: parsed(row, 5)?,
                 grabbed: time(row, 6)?,
                 settled: time_opt(row, 7)?,
+                outcome: row.get(8)?,
                 episodes: Vec::new(),
             })
         })?

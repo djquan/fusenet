@@ -1155,15 +1155,30 @@ async fn a_search_that_waits_is_asked_once_and_stays_until_it_is_finished() {
         "a limit of none"
     );
 
-    assert!(rig.store.finish_series_search(waiting[0].id).await.unwrap());
-    assert!(!rig.store.finish_series_search(waiting[0].id).await.unwrap());
-    assert!(
-        !rig.store
-            .finish_series_search(SearchId::new(9_999))
-            .await
-            .unwrap()
-    );
+    let finish = |id, now| {
+        let store = rig.store.clone();
+        async move {
+            store
+                .finish_series_search(id, at(now), 1, None)
+                .await
+                .unwrap()
+        }
+    };
+    assert!(finish(waiting[0].id, 75).await);
+    assert!(!finish(waiting[0].id, 76).await, "a search finishes once");
+    assert!(!finish(SearchId::new(9_999), 77).await);
     assert_eq!(rig.store.queued_series_searches(10).await.unwrap().len(), 3);
+    assert_eq!(
+        rig.sql(|conn| conn
+            .query_row(
+                "SELECT finished, grabbed, note FROM series_search WHERE id = ?1",
+                [waiting[0].id.get()],
+                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            )
+            .unwrap()),
+        (75_i64, 1_i64, None::<String>),
+        "the row keeps what the search came to"
+    );
     assert!(
         ask(SeriesTarget::Show(id), 80).await,
         "a search that ran can be asked again"
