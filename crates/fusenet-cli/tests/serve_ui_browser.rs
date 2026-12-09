@@ -3571,3 +3571,64 @@ async fn a_search_button_waits_for_its_search_and_a_notice_says_what_it_found_in
         .await;
     browser.assert_clean("a search's button").await;
 }
+
+#[tokio::test]
+async fn the_shows_sort_by_a_header_and_the_tabs_list_what_is_wanted_and_upcoming_in_the_browser() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-tabs").await;
+    world.add(335, "any", "all").await;
+    let office = world.add(526, "any", "all").await;
+    world.add(44933, "any", "all").await;
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series")).await;
+    let titles = "Array.from(document.querySelectorAll('#shows tbody .col-title a')).map((a) => a.textContent).join('|')";
+    assert_eq!(
+        browser.eval(titles).await,
+        "The Office (2005)|Severance (2022)|Sherlock (2010)"
+    );
+    browser.click("#shows thead .col-aired a").await;
+    browser
+        .wait_for("location.search === '?sort=next'", 15)
+        .await;
+    assert_eq!(
+        browser.eval(titles).await,
+        "Severance (2022)|The Office (2005)|Sherlock (2010)"
+    );
+
+    browser.click("nav.tabs a[href='/series/wanted']").await;
+    browser
+        .wait_for("location.pathname === '/series/wanted'", 15)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('[data-f=total]').textContent")
+            .await,
+        "5 wanted"
+    );
+    let pilot = world.episode(office, 1, 1);
+    let button = format!("#wanted button[hx-post='/series/{office}/episode/{pilot}/search']");
+    browser.click(&button).await;
+    browser
+        .wait_for(
+            &format!(
+                "document.querySelector('#wanted [hx-get^=\"/series/{office}/episode/{pilot}/search\"]')?.textContent === 'Searching…'"
+            ),
+            15,
+        )
+        .await;
+
+    browser.click("nav.tabs a[href='/series/upcoming']").await;
+    browser
+        .wait_for("location.pathname === '/series/upcoming'", 15)
+        .await;
+    assert_eq!(
+        browser
+            .eval("Array.from(document.querySelectorAll('#upcoming tbody .col-title')).map((td) => td.textContent).join('|')")
+            .await,
+        "Goodbye, Mrs. Selvig|Who Is Alive?"
+    );
+    browser.assert_clean("the tabs of Series").await;
+}

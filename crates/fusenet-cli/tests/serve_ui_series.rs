@@ -30,8 +30,8 @@ fn now() -> i64 {
 }
 
 /// What TVmaze knows: a show with two seasons, one episode of which has not aired, a show of the
-/// same name and a country, a show whose every word is hostile, and a show with a special TVmaze
-/// gives no number.
+/// same name and a country, a show whose every word is hostile, a show with a special TVmaze
+/// gives no number, and a show airing now.
 fn shows() -> Vec<FakeShow> {
     let now = now();
     vec![
@@ -55,6 +55,13 @@ fn shows() -> Vec<FakeShow> {
             .status("Ended")
             .special(4, "The Abominable Bride", Some(now - 60 * DAY))
             .episode(4, 1, "The Six Thatchers", Some(now - 30 * DAY)),
+        FakeShow::new(44933, "Severance", Some("2022-02-18"))
+            .web_channel("Apple TV")
+            .country(None)
+            .episode(2, 1, "Hello, Ms. Cobel", Some(now - 7 * DAY))
+            .episode(2, 2, "Goodbye, Mrs. Selvig", Some(now + 3 * DAY))
+            .episode(2, 3, "Who Is Alive?", Some(now + 10 * DAY))
+            .episode(2, 4, "Woe's Hollow", Some(now + 17 * DAY)),
     ]
 }
 
@@ -488,6 +495,295 @@ fn pressed(html: &str, id: &str) -> bool {
 
 fn notice(response: &Resp) -> serde_json::Value {
     serde_json::from_str(response.header("hx-trigger").unwrap()).unwrap()
+}
+
+/// The titles of a table of shows, in the page's order.
+fn show_titles(html: &str) -> Vec<String> {
+    html.split("<tr class=\"show-row\">")
+        .skip(1)
+        .map(|row| {
+            let cell = between(row, "<td class=\"col-title\">", "</td>").unwrap();
+            between(cell, "\">", "</a>").unwrap().to_owned()
+        })
+        .collect()
+}
+
+/// The links of the Series pages' tabs: each one's label, address and whether it is the page's.
+fn tabs(html: &str) -> Vec<(String, String, bool)> {
+    let nav = between(
+        html,
+        "<nav class=\"tabs\" aria-label=\"Series pages\">",
+        "</nav>",
+    )
+    .unwrap_or_else(|| panic!("no tabs: {html}"));
+    nav.split("<a href=\"")
+        .skip(1)
+        .map(|link| {
+            let (href, rest) = link.split_once('"').unwrap();
+            let label = between(rest, ">", "</a>").unwrap();
+            (
+                label.to_owned(),
+                href.to_owned(),
+                rest.starts_with(" aria-current=\"page\""),
+            )
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn the_series_pages_are_the_shows_the_wanted_episodes_and_the_upcoming_ones() {
+    let world = World::start("series-tabs").await;
+    for (path, current) in [
+        ("/series", "Shows"),
+        ("/series/wanted", "Wanted"),
+        ("/series/upcoming", "Upcoming"),
+    ] {
+        let page = world.get(path).await;
+        assert_eq!(page.status, 200, "{path}");
+        let html = page.text();
+        assert_eq!(
+            tabs(&html),
+            [
+                ("Shows".to_owned(), "/series".to_owned(), current == "Shows"),
+                (
+                    "Wanted".to_owned(),
+                    "/series/wanted".to_owned(),
+                    current == "Wanted"
+                ),
+                (
+                    "Upcoming".to_owned(),
+                    "/series/upcoming".to_owned(),
+                    current == "Upcoming"
+                ),
+            ],
+            "{path}"
+        );
+        assert_no_prose(&html, path);
+    }
+}
+
+/// The reviewer's list was by title with The counted, so The Office sat among the Ts.
+#[tokio::test]
+async fn the_shows_are_by_title_without_its_article_and_each_header_sorts_them() {
+    let world = World::start("series-sort").await;
+    world.add(335, "any", "future").await;
+    world.add(526, "any", "all").await;
+    world.add(527, "any", "all").await;
+    let html = world.get("/series").await.text();
+    assert_eq!(
+        show_titles(&html),
+        [
+            "The Office (2005)",
+            "The Office (UK) (2001)",
+            "Sherlock (2010)"
+        ]
+    );
+    let head = between(&html, "<thead>", "</thead>").unwrap();
+    assert!(
+        head.contains(
+            "<th scope=\"col\" class=\"col-title\" aria-sort=\"ascending\"><a href=\"/series?sort=-title\">Title</a></th>"
+        ),
+        "{head}"
+    );
+    for (column, href) in [
+        ("col-status", "/series?sort=status"),
+        ("col-count", "/series?sort=-missing"),
+        ("col-aired", "/series?sort=next"),
+    ] {
+        let th = between(head, &format!("class=\"{column}\""), "</th>").unwrap();
+        assert!(
+            th.contains(&format!("<a href=\"{href}\">")),
+            "{column}: {th}"
+        );
+        assert!(!th.contains("aria-sort"), "{column}");
+    }
+    let sorted = |query: &str| {
+        let world = &world;
+        let query = query.to_owned();
+        async move { show_titles(&world.get(&format!("/series?sort={query}")).await.text()) }
+    };
+    assert_eq!(
+        sorted("-title").await,
+        [
+            "Sherlock (2010)",
+            "The Office (UK) (2001)",
+            "The Office (2005)"
+        ]
+    );
+    assert_eq!(
+        sorted("next").await,
+        [
+            "The Office (2005)",
+            "The Office (UK) (2001)",
+            "Sherlock (2010)"
+        ],
+        "the one that airs next first, those with nothing to come by title"
+    );
+    assert_eq!(
+        sorted("-missing").await,
+        [
+            "The Office (2005)",
+            "The Office (UK) (2001)",
+            "Sherlock (2010)"
+        ],
+        "three episodes missing, one, none"
+    );
+    assert_eq!(
+        sorted("missing").await,
+        [
+            "Sherlock (2010)",
+            "The Office (UK) (2001)",
+            "The Office (2005)"
+        ]
+    );
+    assert_eq!(
+        sorted("nonsense").await,
+        sorted("title").await,
+        "a sort it does not know is by title"
+    );
+    let by_next = world.get("/series?sort=next").await.text();
+    assert!(by_next.contains(
+        "<th scope=\"col\" class=\"col-aired\" aria-sort=\"ascending\"><a href=\"/series?sort=-next\">Next air</a></th>"
+    ));
+}
+
+/// The cells of the rows of a table of episodes across shows: show, episode, title, state.
+fn wanted_rows(html: &str) -> Vec<[String; 4]> {
+    html.split("<tr class=\"episode-across\"")
+        .skip(1)
+        .map(|row| {
+            let row = row.split("</tr>").next().unwrap();
+            let show = between(row, "<td class=\"col-show\">", "</td>").unwrap();
+            [
+                between(show, "\">", "</a>").unwrap().to_owned(),
+                between(row, "data-label=\"Episode\">", "</td>")
+                    .unwrap()
+                    .to_owned(),
+                between(row, "<td class=\"col-title\">", "</td>")
+                    .unwrap()
+                    .to_owned(),
+                between(row, "class=\"state state--", "</")
+                    .map(|rest| rest.split_once('>').unwrap().1.to_owned())
+                    .unwrap(),
+            ]
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn wanted_lists_every_shows_aired_episodes_that_have_no_file_newest_first() {
+    let world = World::start("series-wanted").await;
+    let office = world.add(526, "any", "all").await;
+    let uk = world.add(527, "any", "all").await;
+    world.add(335, "any", "future").await;
+    let empty_count = |html: &str| {
+        between(html, "<p class=\"count\" data-f=\"total\">", "</p>").map(str::to_owned)
+    };
+    let html = world.get("/series/wanted").await.text();
+    assert_no_prose(&html, "wanted");
+    assert_eq!(empty_count(&html).as_deref(), Some("4 wanted"));
+    let row = |show: &str, code: &str, title: &str, state: &str| {
+        [
+            show.to_owned(),
+            code.to_owned(),
+            title.to_owned(),
+            state.to_owned(),
+        ]
+    };
+    assert_eq!(
+        wanted_rows(&html),
+        [
+            row("The Office (2005)", "S02E01", "The Dundies", "Wanted"),
+            row("The Office (2005)", "S01E02", "Diversity Day", "Wanted"),
+            row("The Office (2005)", "S01E01", "Pilot", "Wanted"),
+            row("The Office (UK) (2001)", "S01E01", "Downsize", "Wanted"),
+        ]
+    );
+    assert!(html.contains(&format!(
+        "<a href=\"/series/{office}\">The Office (2005)</a>"
+    )));
+    let pilot = world.episode(office, 1, 1);
+    assert!(
+        html.contains(&format!(
+            "hx-post=\"/series/{office}/episode/{pilot}/search\" hx-target=\"this\" hx-swap=\"outerHTML\" aria-label=\"Search S01E01 Pilot\">Search</button>"
+        )),
+        "{html}"
+    );
+
+    let waiting = world.paused_job("Waiting.Job").await;
+    world.grab(office, world.episode(office, 1, 2), &waiting);
+    world.settled_grab(office, pilot, "SABnzbd_nzo_deadbeef", "removed");
+    world.htmx(&format!("/series/{uk}/unmonitor"), &[]).await;
+    let html = world.get("/series/wanted").await.text();
+    assert_eq!(
+        empty_count(&html).as_deref(),
+        Some("3 wanted"),
+        "a show that is not watched wants nothing"
+    );
+    assert_eq!(
+        wanted_rows(&html)
+            .iter()
+            .map(|cells| cells[3].as_str())
+            .collect::<Vec<_>>(),
+        ["Wanted", "Grabbed", "Wanted"]
+    );
+    assert!(
+        html.contains("<span class=\"state-note\">removed</span>"),
+        "{html}"
+    );
+
+    world
+        .htmx(&format!("/series/{office}/unmonitor"), &[])
+        .await;
+    let html = world.get("/series/wanted").await.text();
+    assert_eq!(empty_count(&html).as_deref(), Some("0 wanted"));
+    assert!(!html.contains("<table"), "an empty list is its count");
+}
+
+#[tokio::test]
+async fn upcoming_lists_the_monitored_episodes_that_air_in_the_next_fourteen_days_soonest_first() {
+    let world = World::start("series-upcoming").await;
+    let severance = world.add(44933, "any", "all").await;
+    world.add(526, "any", "all").await;
+    let html = world.get("/series/upcoming").await.text();
+    assert_no_prose(&html, "upcoming");
+    assert_eq!(
+        between(&html, "<p class=\"count\" data-f=\"total\">", "</p>"),
+        Some("2 upcoming"),
+        "the third airs in 17 days, and The Office's next in 20"
+    );
+    let rows: Vec<(String, String)> = html
+        .split("<tr class=\"episode-across\"")
+        .skip(1)
+        .map(|row| {
+            (
+                between(row, "data-label=\"Episode\">", "</td>")
+                    .unwrap()
+                    .to_owned(),
+                between(row, "<td class=\"col-title\">", "</td>")
+                    .unwrap()
+                    .to_owned(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        rows,
+        [
+            ("S02E02".to_owned(), "Goodbye, Mrs. Selvig".to_owned()),
+            ("S02E03".to_owned(), "Who Is Alive?".to_owned()),
+        ]
+    );
+    assert!(html.contains("<time datetime=\""), "each has its air time");
+    let who = world.episode(severance, 2, 3);
+    world
+        .htmx(&format!("/series/{severance}/episode/{who}/unmonitor"), &[])
+        .await;
+    let html = world.get("/series/upcoming").await.text();
+    assert_eq!(
+        between(&html, "<p class=\"count\" data-f=\"total\">", "</p>"),
+        Some("1 upcoming"),
+        "an unmonitored episode is not fetched when it airs"
+    );
 }
 
 #[tokio::test]
