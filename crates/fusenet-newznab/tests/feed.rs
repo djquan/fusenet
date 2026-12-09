@@ -571,6 +571,104 @@ fn the_item_reader_takes_the_first_of_a_repeated_field_and_keeps_the_rest_of_the
     );
 }
 
+/// What an indexer writes for a release it matched to no show: every id is there, and each is 0.
+const UNMATCHED_ITEM: &str = r#"<item>
+  <title>Show.Name.S01E02.720p.HDTV.x264-GRP</title>
+  <guid isPermaLink="true">https://indexer.example.invalid/details/9f8e7d6c</guid>
+  <link>https://indexer.example.invalid/getnzb/9f8e7d6c.nzb&amp;i=11&amp;r=KEY</link>
+  <pubDate>Sat, 14 Mar 2015 17:10:42 +0000</pubDate>
+  <category>TV &gt; HD</category>
+  <newznab:attr name="category" value="5000"/>
+  <newznab:attr name="category" value="5040"/>
+  <newznab:attr name="size" value="1610612736"/>
+  <newznab:attr name="tvdbid" value="0"/>
+  <newznab:attr name="rageid" value="0"/>
+  <newznab:attr name="tvmazeid" value="0"/>
+  <newznab:attr name="imdb" value="0"/>
+  <newznab:attr name="tmdbid" value="0"/>
+  <newznab:attr name="traktid" value="0"/>
+  <newznab:attr name="doubanid" value="0"/>
+</item>"#;
+
+fn feed_of(items: &str) -> Feed {
+    let doc = format!(
+        "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n<rss version=\"2.0\" \
+         xmlns:newznab=\"http://www.newznab.com/DTD/2010/feeds/attributes/\">\
+         <channel><title>Example Indexer</title>{items}</channel></rss>"
+    );
+    read_feed(doc.as_bytes()).unwrap()
+}
+
+#[test]
+fn an_id_of_zero_is_no_id() {
+    let feed = feed_of(UNMATCHED_ITEM);
+    let item = &feed.items[0];
+    assert_eq!(item.ids, Ids::default(), "{:?}", item.ids);
+    assert_eq!(item.size, Some(1_610_612_736));
+    assert_eq!(item.categories, [5000, 5040]);
+    assert!(feed.problems.is_empty());
+}
+
+#[test]
+fn an_id_of_zero_stays_among_the_attributes_so_the_item_is_written_as_it_came() {
+    let item = feed_of(UNMATCHED_ITEM).items.remove(0);
+    let names: Vec<&str> = item.attrs.iter().map(|(name, _)| name.as_str()).collect();
+    assert_eq!(
+        names,
+        [
+            "tvdbid", "rageid", "tvmazeid", "imdb", "tmdbid", "traktid", "doubanid"
+        ]
+    );
+    assert!(item.attrs.iter().all(|(_, value)| value == "0"));
+    let written = write_feed(&Feed {
+        items: vec![item],
+        ..Feed::default()
+    });
+    assert!(
+        written.contains("<newznab:attr name=\"tvdbid\" value=\"0\"/>"),
+        "{written}"
+    );
+}
+
+#[test]
+fn an_id_of_zero_leaves_the_ids_that_are_there() {
+    let item = feed_of(
+        r#"<item><title>t</title><link>http://h/1</link>
+          <newznab:attr name="tvdbid" value="0"/>
+          <newznab:attr name="tvmazeid" value="526"/>
+          <newznab:attr name="imdb" value="tt0000000"/>
+          <newznab:attr name="tmdbid" value="0"/>
+          <newznab:attr name="tmdbid" value="2316"/>
+        </item>"#,
+    )
+    .items
+    .remove(0);
+    assert_eq!(
+        item.ids,
+        Ids {
+            tvmaze: Some(526),
+            tmdb: Some(2316),
+            ..Ids::default()
+        }
+    );
+}
+
+#[test]
+fn an_id_below_zero_or_that_is_not_a_number_is_no_id() {
+    let item = feed_of(
+        r#"<item><title>t</title><link>http://h/1</link>
+          <newznab:attr name="tvdbid" value="-1"/>
+          <newznab:attr name="tvmazeid" value="00"/>
+          <newznab:attr name="imdb" value="tt"/>
+          <newznab:attr name="tmdbid" value="none"/>
+        </item>"#,
+    )
+    .items
+    .remove(0);
+    assert_eq!(item.ids, Ids::default());
+    assert_eq!(item.attrs.len(), 4);
+}
+
 #[test]
 fn text_inside_an_item_but_outside_its_fields_is_ignored() {
     let doc = br#"<rss><channel>
