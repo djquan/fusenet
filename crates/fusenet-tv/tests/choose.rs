@@ -787,3 +787,53 @@ fn whatever_is_offered_the_picks_are_wanted_unblocked_and_never_overlap() {
         assert_eq!(offered.len(), picked.len(), "round {round}: an offer twice");
     }
 }
+
+// `Wants`, which both `choose` and a search read the season pack rule from.
+
+#[test]
+fn the_episodes_wanted_in_a_season_are_those_of_that_season_in_order() {
+    let wants = wants(&[(1, 3), (2, 1), (1, 1), (0, 1), (1, 2)]);
+    assert_eq!(wants.in_season(1), [(1, 1), (1, 2), (1, 3)]);
+    assert_eq!(wants.in_season(0), [(0, 1)]);
+    assert_eq!(wants.in_season(2), [(2, 1)]);
+    assert!(wants.in_season(3).is_empty());
+}
+
+#[test]
+fn a_pack_of_a_season_is_possible_when_it_has_aired_and_every_monitored_episode_is_wanted() {
+    let mut wants = wants(&[(1, 1), (1, 2), (1, 3)]);
+    assert_eq!(wants.season_pack(1), Some(vec![(1, 1), (1, 2), (1, 3)]));
+
+    wants.seasons.get_mut(&1).unwrap().aired = false;
+    assert_eq!(
+        wants.season_pack(1),
+        None,
+        "a season with an episode to come has no pack"
+    );
+    wants.seasons.get_mut(&1).unwrap().aired = true;
+
+    wants.seasons.get_mut(&1).unwrap().monitored = 4;
+    assert_eq!(
+        wants.season_pack(1),
+        None,
+        "a monitored episode that is had or being fetched takes the pack away"
+    );
+    wants.seasons.get_mut(&1).unwrap().monitored = 3;
+
+    wants.episodes.remove(&(1, 2));
+    assert_eq!(wants.season_pack(1), None, "two wanted of three monitored");
+}
+
+#[test]
+fn a_pack_needs_a_season_the_show_has_and_an_episode_wanted_in_it() {
+    let mut wants = wants(&[(1, 1)]);
+    assert_eq!(wants.season_pack(2), None, "no such season");
+    wants.seasons.insert(
+        2,
+        SeasonFacts {
+            monitored: 0,
+            aired: true,
+        },
+    );
+    assert_eq!(wants.season_pack(2), None, "nothing wanted in it");
+}
