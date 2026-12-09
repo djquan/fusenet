@@ -391,6 +391,110 @@ async fn a_backup_that_refused_the_login_is_left_out_of_jobs_until_a_test_of_it_
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_backup_that_refuses_the_login_while_a_session_still_delivers_is_refused_once_across_jobs()
+ {
+    // Some providers lock an account after repeated bad logins. The primary lacks two articles
+    // of the first job and one of each later job, which only the backup has. The provider starts
+    // refusing the backup's login while the first job has a session open to it on each: the
+    // session that reconnects is refused, and the other then delivers the article it was asked
+    // for. That article says nothing of the login: no later job, nor the first one's next run,
+    // logs in to the backup again, and its Servers row says it refuses. The engine's own clocks:
+    // a held article outlasts the quick ones' 400 ms read timeout only under the 30 s one.
+    let files = vec![("a.bin", 60_000), ("b.bin", 40_000), ("c.bin", 40_000)];
+    let stack = Stack::start(
+        "servers-backup-turns",
+        Make {
+            files: files.clone(),
+            part_size: 20_000,
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    let (kept, dropped) = (stack.source.message_id(0, 1), stack.source.message_id(0, 2));
+    let mut lacking = vec![kept.clone(), dropped.clone()];
+    lacking.extend((1..files.len()).map(|file| stack.source.message_id(file, 2)));
+    stack.news.set_faults(Faults {
+        missing: lacking.iter().cloned().collect(),
+        ..Faults::default()
+    });
+    let backup = TestServer::start(ServerConfig {
+        credentials: Some((USER.into(), PASSWORD.into())),
+        faults: Faults {
+            hold: [kept.clone(), dropped.clone()].into(),
+            ..Faults::default()
+        },
+        ..ServerConfig::new(stack.source.clone())
+    })
+    .await
+    .unwrap();
+    let text = std::fs::read_to_string(&stack.serve.config).unwrap();
+    let table = support::stack::server_table(backup.addr().port())
+        .replace("\"news\"", "\"backup\"")
+        .replace(
+            "connections = 4\n",
+            "connections = 2\npriority = 1\npipeline_depth = 1\n",
+        );
+    std::fs::write(&stack.serve.config, format!("{text}\n{table}")).unwrap();
+    let reloaded = stack.serve.reload().await;
+    assert_eq!(reloaded.status, 200, "{}", reloaded.text());
+    support::eventually("the status probe of the backup", || {
+        backup.stats().auth_successes >= 1
+    })
+    .await;
+
+    let first = stack.add_nzb("Turns", &stack.nzb_of(0), "").await;
+    support::eventually("the job asked the backup on two sessions", || {
+        let stats = backup.stats();
+        stats.body_count(&kept) >= 1 && stats.body_count(&dropped) >= 1
+    })
+    .await;
+    backup.set_faults(Faults {
+        hold: [kept.clone()].into(),
+        auth_fail: true,
+        drop_first_bodies: [(dropped.clone(), 1)].into(),
+        ..Faults::default()
+    });
+    stack.refused("backup").await;
+    let finished = backup.stats().bodies_finished;
+    backup.set_faults(Faults {
+        auth_fail: true,
+        ..Faults::default()
+    });
+    support::eventually("the backup delivered the held article", || {
+        backup.stats().bodies_finished > finished
+    })
+    .await;
+
+    let later = [
+        stack.add_nzb("Turns.Two", &stack.nzb_of(1), "").await,
+        stack.add_nzb("Turns.Three", &stack.nzb_of(2), "").await,
+    ];
+    for id in std::iter::once(&first).chain(&later) {
+        stack
+            .until(id, "ended", |list, slot| {
+                list == "history" && matches!(slot.get("status").str(), "Completed" | "Failed")
+            })
+            .await;
+    }
+    let stats = backup.stats();
+    assert_eq!(
+        stats.auth_attempts - stats.auth_successes,
+        1,
+        "the backup's login was refused more than once: {} attempts, {} accepted",
+        stats.auth_attempts,
+        stats.auth_successes
+    );
+    let visit = Visit::of(&stack).await;
+    let page = stack
+        .serve
+        .send(&visit.get("/settings/servers"))
+        .await
+        .text();
+    assert!(page.contains("Wrong user name or password."), "{page}");
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_server_saved_while_a_job_downloads_takes_the_job_over_with_no_restart() {
     // The first server holds every article of the job: the job downloads from it and gets
     // nothing until the settings name the second.

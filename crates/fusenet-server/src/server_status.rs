@@ -777,6 +777,19 @@ mod tests {
     }
 
     #[test]
+    fn an_article_a_job_delivers_after_the_login_was_refused_does_not_end_the_refusal() {
+        // A session that logged in before the provider began refusing still delivers: that says
+        // nothing of the login, which a new session would be refused.
+        let status = ServerStatus::default();
+        let a = server("a", "a.example", "p");
+        status.follow(vec![a.clone()]).unwrap();
+        status.record("a", a.login, refused_login(&a));
+        status.note_working("a", a.login);
+        assert!(status.every_refused(), "{:?}", status.get("a"));
+        assert_eq!(status.failing().len(), 1);
+    }
+
+    #[test]
     fn an_outcome_of_a_login_the_server_no_longer_has_is_not_kept() {
         // A probe out with the old password comes back after a save of the right one.
         let status = ServerStatus::default();

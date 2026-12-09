@@ -99,6 +99,16 @@ pub fn sha256(bytes: &[u8]) -> [u8; 32] {
     Sha256::digest(bytes).into()
 }
 
+/// How the engine connects to the test server `server`: the rig's login, no TLS, four
+/// connections.
+pub fn engine_server(server: &TestServer) -> ServerConfig {
+    let mut config = ServerConfig::new("127.0.0.1", server.addr().port());
+    config.credentials = Some(Credentials::new(USER, PASSWORD));
+    config.tls = TlsMode::None;
+    config.max_connections = 4;
+    config
+}
+
 /// A tuning that gives a server that fails every article up in a second or two.
 pub fn hurried() -> Tuning {
     let mut tuning = Tuning::quick();
@@ -246,10 +256,7 @@ impl Rig {
         .unwrap();
         let work = places.path().join("work");
         let complete = places.path().join("complete");
-        let mut server_config = ServerConfig::new("127.0.0.1", server.addr().port());
-        server_config.credentials = Some(Credentials::new(USER, PASSWORD));
-        server_config.tls = TlsMode::None;
-        server_config.max_connections = 4;
+        let server_config = engine_server(&server);
         let mut config = Config::new(vec![server_config.clone()], &work);
         config.tuning = setup.tuning.clone();
         let engine = Engine::new(config).unwrap();
@@ -372,6 +379,22 @@ impl Rig {
             .follow(vec![NewsServer::new(SERVER.into(), server)])
             .unwrap();
         self.slot.servers_changed();
+    }
+
+    /// Adds `server` to the settings as a second news server called `name`, after the rig's own,
+    /// as `Live` applies a save before any job: the status takes both.
+    pub fn add_server(&self, name: &str, server: &TestServer) {
+        self.status
+            .follow(vec![
+                NewsServer::new(SERVER.into(), engine_server(&self.server)),
+                NewsServer::new(name.into(), engine_server(server)),
+            ])
+            .unwrap();
+        self.rules.lock().unwrap().servers.push(ServerLabel {
+            host: "127.0.0.1".into(),
+            port: server.addr().port(),
+            name: name.into(),
+        });
     }
 
     /// Edits `history_retention` as a user edits the settings file.

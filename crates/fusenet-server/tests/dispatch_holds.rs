@@ -432,3 +432,50 @@ async fn a_queue_held_for_the_servers_is_probed_at_once_with_the_new_list_when_t
     );
     assert_eq!(rig.server.stats().total_bodies(), 0);
 }
+
+/// How many jobs [`a_job_that_ends_on_refused_logins_leaves_every_refusal_kept_every_time`] runs:
+/// a follower that read the job's end before its last event would lose the last refusal in about
+/// half of them, so all of them pass by chance once in 2^16.
+const ROUNDS: usize = 16;
+
+#[tokio::test]
+async fn a_job_that_ends_on_refused_logins_leaves_every_refusal_kept_every_time() {
+    // Both servers refuse the login. The first refusal costs the follower a warning row, and
+    // while it writes it the second refusal comes, and with it the job's end, since no server is
+    // left: the two reach the follower together. No probe of the held queue is due within the
+    // test, so a refusal is kept only if the follower read it from the job.
+    let refusing = Faults {
+        auth_fail: true,
+        ..Faults::default()
+    };
+    for round in 0..ROUNDS {
+        let rig = Rig::with(Setup {
+            faults: refusing.clone(),
+            tuning: hurried(),
+            timing: Timing {
+                probes: vec![Duration::from_secs(3_600)],
+                ..Timing::quick()
+            },
+            ..Setup::new(&FILES[..1])
+        })
+        .await;
+        let other = TestServer::start(ServerSetup {
+            credentials: Some((USER.into(), PASSWORD.into())),
+            faults: refusing.clone(),
+            ..ServerSetup::new(rig.source.clone())
+        })
+        .await
+        .unwrap();
+        rig.add_server("other", &other);
+        let id = rig.add(1, 0).await;
+        rig.until(&id, "held", is_held).await;
+        assert!(
+            rig.status.every_refused(),
+            "job {round} ended on two refused logins and the status does not keep both: {:?} {:?}",
+            rig.status.get(SERVER),
+            rig.status.get("other")
+        );
+        rig.stop().await;
+        other.shutdown().await;
+    }
+}
