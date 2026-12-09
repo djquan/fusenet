@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Starts the demo of this checkout: `fusenet serve` on 0.0.0.0:8099 with the fake news server,
+# Starts the demo of this checkout: `fusenet serve` on fw13's tailnet address, port 8099, with the fake news server,
 # indexer and TVmaze of fusenet-testserver behind it, and demo content in them (scripts/demo/seed.py).
 # Each process is a transient user unit (fusenet-demo-news, -indexer, -tvmaze, -web), so the demo
 # outlives this shell; their logs are in `journalctl --user -u 'fusenet-demo-*'`. A second run stops
@@ -95,7 +95,7 @@ tvmaze_port=$(port_of tvmaze)
   echo "work_dir = \"$STATE/work\""
   echo
   echo "[web]"
-  echo "listen = \"0.0.0.0:$PORT\""
+  echo "listen = \"$LISTEN_IP:$PORT\""
   echo 'allowed_hosts = ["fw13", "fw13.taild6e7b.ts.net", "100.112.153.99", "localhost", "127.0.0.1"]'
   # The hash of the demo's password, in the form fusenet stores it. `fusenet auth set-password`
   # takes 8 characters at least, and the demo's password is shorter.
@@ -127,7 +127,7 @@ tvmaze_port=$(port_of tvmaze)
 chmod 600 "$web/config.toml"
 
 start web -p Restart=on-failure -p LimitNOFILE=65536 "$BIN/fusenet" serve --config "$web/config.toml"
-local_url=http://127.0.0.1:$PORT
+local_url=http://$LISTEN_IP:$PORT
 for _ in $(seq 200); do
   curl -fs -m 2 "$local_url/ping" > /dev/null 2>&1 && break
   sleep 0.1

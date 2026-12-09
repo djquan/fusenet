@@ -49,7 +49,7 @@ Each release downloads small files from the news server. The files are named lik
 - `crates/fusenet-testserver/examples/serve.rs` serves `state/payload/` and writes `state/catalog/post.nzb`.
 - `seed.py catalogs` splits that NZB into one NZB per release, and writes `state/catalog/indexer.json` and `state/catalog/tvmaze.json`.
 - `serve-indexer --catalog` and `serve-tvmaze --catalog` serve those two files.
-- `state/web/config.toml` sets `[web] listen = "0.0.0.0:8099"`, the `allowed_hosts`, one news server, one indexer with `allow_private`, the library and the `metadata_url` of the fake TVmaze.
+- `state/web/config.toml` sets `[web] listen = "100.112.153.99:8099"` (the tailnet address of fw13, so the LAN does not reach the weak password), the `allowed_hosts`, one news server, one indexer with `allow_private`, the library and the `metadata_url` of the fake TVmaze.
 - The config holds the PBKDF2 hash of `test` in `password_hash`. `fusenet auth set-password` refuses a password shorter than 8 characters, so `up.sh` writes the hash itself in the same stored form.
 
 The fakes listen on ports that the system picks, so `up.sh` writes the config again on every run. `--keep` carries the keys of `[web]` over.
