@@ -208,7 +208,7 @@ pub struct Release {
 }
 
 pub enum Numbering {
-    Episodes { season: u16, episodes: Vec<u16> },   // S01E02, S01E02E03, S01E02-E04, 1x02, S01.E02
+    Episodes { season: u16, episodes: Vec<u16> },   // S01E02, S01E02E03, S01E02-E04, 1x02, S01.E02, S01.EP02
     Season { season: u16 },                         // S01, Season 1, S01.COMPLETE
     Daily { year: u16, month: u8, day: u8 },        // 2024.01.15, parsed, not matched yet
 }
@@ -219,6 +219,8 @@ pub enum Source { Unknown, Tv, WebRip, WebDl, Bluray, Remux }
 ```
 
 `title::key(name) -> String` makes the key two titles are compared by: lowercase, `&` read as `and`, a Latin letter with a mark read as the letter without it (Latin-1 Supplement and Latin Extended-A, so `ß` is `ss`), every run of non-alphanumerics dropped, a trailing year dropped. `"Marvel's Agents of S.H.I.E.L.D. (2013)"` and `"Marvels.Agents.of.S.H.I.E.L.D"` both give `marvelsagentsofshield`, and `Shōgun` and `Shogun.2024` both give `shogun`. `title::Name::new(name)` reads a name as its `key`, the `year` the key leaves out (`Battlestar.Galactica.1978` has year 1978), which is how a release is told from another show of the same title, and its key `without_country`, when the name ends in `us`, `uk`, `au`, `nz` or `ca` after another word.
+
+A season number alone is the whole season only. When the word after it is `Vol`, `Volume`, `Part`, `Pt`, `Disc`, `Disk`, `Extras`, `Bonus`, `Special`, `Specials` or `Featurettes` (with or without a number), the release is a part of a season and gives `None`, so `Stranger.Things.S04.Part.1` is never taken for the whole of season 4. When it is `Episode`, `Ep` or `E` and a number (`Show.Name.S01.EP01`), the release is that episode, and a list or a range of them (`S01.EP01-EP03`) gives `None`.
 
 Hostile input: a title is at most 1,024 bytes (longer gives `None`), and an episode list holds at most 50 numbers. A fuzz target, `release_title`, runs `parse` on anything.
 
