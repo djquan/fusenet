@@ -113,9 +113,7 @@
 <button class="btn" type="button" data-act="test-all" data-busy="Testing…" hx-post="{{ base }}/settings/indexers/test-all" hx-target="#indexers-panel" hx-swap="outerHTML">Test all</button>
 {%- endif -%}
 </div>
-{%- if p.rows.is_empty() -%}
-<p class="empty">No indexer yet.</p>
-{%- else -%}
+{%- if !p.rows.is_empty() -%}
 <ul id="indexers" class="indexers">
 {%- for r in p.rows -%}{% call indexer_row(base, csrf, r) %}{% endcall %}{%- endfor -%}
 </ul>

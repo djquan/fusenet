@@ -19,10 +19,6 @@ pub struct Page<'a> {
     pub categories: Vec<&'a str>,
     /// The most a file may be, which the script checks before it sends one.
     pub upload_cap: u64,
-    /// Whether nothing has ever been in the queue or history, so that the page says what to do first.
-    pub welcome: bool,
-    pub has_indexers: bool,
-    pub has_apps: bool,
 }
 
 #[derive(Template)]

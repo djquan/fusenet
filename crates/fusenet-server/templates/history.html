@@ -16,7 +16,7 @@
 <div id="history-results">
 <i hx-get="{{ refresh }}" hx-trigger="sse:history" hx-target="#history-results" hx-select="#history-results" hx-select-oob="#history-tabs" hx-swap="outerHTML" hidden></i>
 {% if !filter.archived && (failed_total > 0 || completed_total > 0) %}<div class="bulkline">{% if failed_total > 0 %}<button class="btn btn--quiet btn--danger" type="button" data-bulk="failed" hx-post="{{ chrome.base }}/history/bulk/failed" hx-swap="none" hx-confirm="{{ self.failed_question() }}" data-busy="Deleting…">Delete all failed ({{ failed_total }})…</button>{% endif %}{% if completed_total > 0 %}<button class="btn btn--quiet btn--danger" type="button" data-bulk="completed" hx-post="{{ chrome.base }}/history/bulk/completed" hx-swap="none" hx-confirm="{{ self.completed_question() }}" data-busy="Removing…">Remove completed ({{ completed_total }})…</button>{% endif %}</div>{% endif %}
-{% if listing.entries.is_empty() %}<p class="empty" id="history-empty">{{ self.empty_text() }}</p>{% else %}<p class="count" data-f="total">{{ self.count_text() }}{% if let Some(sizes) = sizes %} · Today {{ sizes[0] }} · This week {{ sizes[1] }} · This month {{ sizes[2] }}{% endif %}</p>
+<p class="count" data-f="total">{{ self.count_text() }}{% if let Some(sizes) = sizes %}{% if listing.total > 0 %} · Today {{ sizes[0] }} · This week {{ sizes[1] }} · This month {{ sizes[2] }}{% endif %}{% endif %}</p>
 {% include "history_pager.html" %}
 <ol id="history" class="entries">{% for entry in listing.entries %}<li class="entry entry--{{ entry.look() }}" id="job-{{ entry.id }}" data-path="{{ entry.path() }}">
 <div class="entry-id">
@@ -39,7 +39,6 @@
 </div>
 </details>
 </li>{% endfor %}</ol>
-{% endif %}
 {% include "history_pager.html" %}
 </div>
 <div id="row-menu" class="menu-items row-menu" role="menu" data-area="history" hidden>

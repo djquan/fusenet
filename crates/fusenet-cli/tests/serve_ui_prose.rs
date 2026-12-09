@@ -21,6 +21,10 @@ use support::ui::{Visit, set_password, stack};
 
 const GOLDEN: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/ui_prose.txt");
 
+/// The most sentences the UI may say. Blessing does not raise it: lower it when a sentence goes,
+/// and raise it only when the operator asks for that sentence by name.
+const CEILING: usize = 66;
+
 const HEADER: &str = "\
 # Every sentence the UI shows a reader, page by page: `<page> <kind>: <text>`, where the kind is
 # the element's class, its tag, `placeholder` or `title`. Digits are N and the data folder <dir>.
@@ -304,6 +308,12 @@ async fn read_the_ui() -> BTreeSet<String> {
 #[tokio::test]
 async fn every_sentence_the_ui_says_is_in_the_reviewed_list() {
     let lines = read_the_ui().await;
+    assert!(
+        lines.len() <= CEILING,
+        "the UI says {} sentences, over the ceiling of {CEILING}. The operator wants no hint, \
+         empty state or next step the page already makes obvious: cut a sentence, don't bless it.",
+        lines.len()
+    );
     if std::env::var_os("FUSENET_BLESS").is_some() {
         let body: String = lines.iter().map(|line| format!("{line}\n")).collect();
         std::fs::write(GOLDEN, format!("{HEADER}{body}")).unwrap();
@@ -339,7 +349,7 @@ fn the_text_of_an_element_ends_at_its_end_or_at_an_element_of_its_own() {
         "Run fusenet now."
     );
     assert_eq!(
-        text_of("<p>The queue is empty.</p></div>", "div"),
+        text_of("<p>Two jobs.</p></div>", "div"),
         "",
         "the paragraph inside is read as a paragraph"
     );

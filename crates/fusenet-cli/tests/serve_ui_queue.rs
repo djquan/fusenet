@@ -151,12 +151,13 @@ async fn the_page_lists_the_queue_in_the_order_of_the_api_with_its_state_as_esca
 }
 
 #[tokio::test]
-async fn an_empty_queue_says_what_to_do() {
+async fn an_empty_queue_shows_its_count_and_no_sentence() {
     let stack = stack("queue-empty", false, "").await;
     let visit = Visit::of(&stack).await;
     let html = stack.serve.send(&visit.get("/queue")).await.text();
     assert!(rows(&html).is_empty());
-    assert!(html.contains("The queue is empty"), "{html}");
+    assert!(html.contains(">0 jobs<"), "{html}");
+    assert!(!html.contains("class=\"empty\""), "{html}");
 }
 
 #[tokio::test]
@@ -1713,27 +1714,22 @@ async fn a_row_names_its_buttons_and_its_bar_for_a_screen_reader_and_the_free_sp
 }
 
 #[tokio::test]
-async fn an_empty_instance_says_what_to_do_next_and_a_queue_with_no_server_says_so_with_a_button() {
+async fn an_empty_instance_lists_no_next_steps_and_a_queue_with_no_server_says_so_with_a_button() {
     let stack = stack("queue-welcome", true, "").await;
     let visit = Visit::of(&stack).await;
     let page = stack.serve.send(&visit.get("/queue")).await.text();
-    assert!(page.contains("Next steps"), "{page}");
+    assert!(!page.contains("Next steps"), "{page}");
     for link in ["/settings/indexers", "/settings/apps", "/settings/import"] {
-        assert!(page.contains(&format!("href=\"{link}\"")), "{link}: {page}");
+        assert!(
+            !page.contains(&format!("href=\"{link}\"")),
+            "{link}: {page}"
+        );
     }
     assert!(page.contains("Add server"), "{page}");
     assert!(page.contains("href=\"/settings/servers\""), "{page}");
-    assert!(
-        !page.contains("class=\"done\""),
-        "nothing is done yet: {page}"
-    );
 
     add(&stack, "Not.Empty", "notempty").await;
     let busy = stack.serve.send(&visit.get("/queue")).await.text();
-    assert!(
-        !busy.contains("Next steps"),
-        "a queue with a job needs no welcome: {busy}"
-    );
     assert!(busy.contains("Add server"), "{busy}");
 }
 

@@ -67,16 +67,6 @@
 <button class="btn btn--quiet" type="button" data-bulk="clear">Clear</button>
 </div>
 <ol id="queue" class="jobs">{% for row in state.rows %}{% call q::job(row, chrome.base, false) %}{% endcall %}{% endfor %}</ol>
-<div class="empty"><p>The queue is empty.</p>
-{%- if welcome %}
-<h2>Next steps</h2>
-<ul class="welcome">
-<li{% if has_indexers %} class="done"{% endif %}><a href="{{ chrome.base }}/settings/indexers">Add an indexer</a></li>
-<li{% if has_apps %} class="done"{% endif %}><a href="{{ chrome.base }}/settings/apps">Connect an app</a></li>
-<li><a href="{{ chrome.base }}/settings/import">Import from SABnzbd</a></li>
-</ul>
-{%- endif %}
-</div>
 <div id="row-menu" class="menu-items row-menu" role="menu" data-area="queue" hidden>
 <p class="menu-title" data-move>Priority</p>
 <button class="btn btn--quiet" type="button" role="menuitemradio" data-move data-act="priority/2" data-group="priority" data-value="2">Force <small>starts now, even when paused</small></button>
