@@ -433,9 +433,12 @@ fn parts() -> Vec<Part> {
         .collect()
 }
 
+/// The plan of an import into a library that is there.
 fn plan(tmp: &TempDir, parts: Vec<Part>) -> Plan {
+    let library = tmp.path().join("library");
+    fs::create_dir_all(&library).unwrap();
     Plan {
-        library: tmp.path().join("library"),
+        library,
         folder: "Show (2005)".to_owned(),
         storage: tmp.path().join("complete/Show.S01.1080p.WEB-GRP"),
         quality: WEB_1080,
@@ -595,8 +598,9 @@ fn a_job_with_no_folder_and_no_video_has_nothing_to_import() {
     assert!(imported.files.is_empty());
     assert_eq!(imported.missing, [(1, 1), (1, 2), (1, 3)]);
     assert!(!imported.leftover);
-    assert!(
-        !plan.library.exists(),
+    assert_eq!(
+        fs::read_dir(&plan.library).unwrap().count(),
+        0,
         "nothing is made in the library for nothing"
     );
 }
@@ -614,11 +618,11 @@ fn a_show_whose_folder_is_no_folder_name_is_not_imported() {
 #[test]
 fn a_library_that_cannot_be_written_is_an_error_to_try_again() {
     let tmp = TempDir::new("import-readonly");
-    let mut plan = plan(&tmp, parts());
+    let plan = plan(&tmp, parts());
     write(&plan.storage.join("Show.S01E01.mkv"), b"one");
-    write(&tmp.path().join("library"), b"a file, not a folder");
-    plan.library = tmp.path().join("library");
-    assert!(matches!(import(&plan), Err(ImportError::Io { .. })));
+    fs::remove_dir(&plan.library).unwrap();
+    write(&plan.library, b"a file, not a folder");
+    assert!(matches!(import(&plan), Err(ImportError::Library(_))));
     assert!(plan.storage.join("Show.S01E01.mkv").is_file());
 }
 
@@ -626,8 +630,12 @@ fn a_library_that_cannot_be_written_is_an_error_to_try_again() {
 fn a_library_that_is_not_there_is_not_made_and_nothing_moves() {
     let tmp = TempDir::new("import-no-library");
     let plan = plan(&tmp, parts());
+    fs::remove_dir(&plan.library).unwrap();
     write(&plan.storage.join("Show.S01E01.mkv"), b"one");
-    assert!(import(&plan).is_err(), "a library that is not mounted waits");
+    assert!(
+        matches!(import(&plan), Err(ImportError::Library(_))),
+        "a library that is not mounted waits"
+    );
     assert!(!plan.library.exists(), "and is not made");
     assert!(plan.storage.join("Show.S01E01.mkv").is_file());
 }

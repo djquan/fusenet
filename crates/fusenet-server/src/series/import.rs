@@ -93,6 +93,9 @@ pub(super) enum ImportError {
     /// The show's folder is not a folder name.
     #[error("the show's folder {0:?} is not a folder name")]
     Folder(String),
+    /// The library is not a folder that is there: the disk it is on may not be mounted.
+    #[error("the library {} is not a folder that is there", .0.display())]
+    Library(PathBuf),
     /// A file or a folder could not be read, made or moved.
     #[error("{what} {}: {source}", .path.display())]
     Io {
@@ -110,10 +113,18 @@ fn io_error(what: &'static str, path: &Path) -> impl FnOnce(io::Error) -> Import
     }
 }
 
-/// Moves the videos of `plan.storage` that are episodes of the job into the library.
+/// Moves the videos of `plan.storage` that are episodes of the job into the library, which must
+/// be a folder that is there: the import makes the show's folders in it, never the library.
 pub(super) fn import(plan: &Plan) -> Result<Imported, ImportError> {
     let folder = fusenet::folder_name(&plan.folder)
         .ok_or_else(|| ImportError::Folder(plan.folder.clone()))?;
+    match fs::metadata(&plan.library) {
+        Ok(library) if library.is_dir() => {}
+        Err(error) if error.kind() != io::ErrorKind::NotFound => {
+            return Err(io_error("cannot read the library", &plan.library)(error));
+        }
+        _ => return Err(ImportError::Library(plan.library.clone())),
+    }
     let videos = list_videos(&plan.storage)
         .map_err(io_error("cannot read the finished folder", &plan.storage))?;
     let mut imported = Imported::default();
