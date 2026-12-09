@@ -538,6 +538,76 @@ async fn two_accounts_at_one_address_are_told_apart_by_their_login_when_the_firs
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn two_servers_with_one_login_are_told_apart_when_the_first_stays_refused() {
+    // One account entered twice: the same host, port, TLS, user and password under two names.
+    // Both refused the login, and then a Test of the second passes, so the job's one server is
+    // the second, and what it sends is counted under its name.
+    let stack = Stack::start(
+        "servers-one-login-twice",
+        Make {
+            files: vec![("a.bin", 40_000)],
+            part_size: 20_000,
+            faults: Faults {
+                auth_fail: true,
+                ..Faults::default()
+            },
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    let text = std::fs::read_to_string(&stack.serve.config).unwrap();
+    let ours = support::stack::server_table(stack.news.addr().port());
+    let theirs = ours.replace("\"news\"", "\"other\"");
+    assert!(text.contains(&ours), "{text}");
+    std::fs::write(
+        &stack.serve.config,
+        text.replace(&ours, &format!("{theirs}\n{ours}")),
+    )
+    .unwrap();
+    let reloaded = stack.serve.reload().await;
+    assert_eq!(reloaded.status, 200, "{}", reloaded.text());
+    stack.refused("other").await;
+    stack.refused("news").await;
+
+    stack.news.set_faults(Faults::default());
+    let visit = Visit::of(&stack).await;
+    let tested = stack
+        .serve
+        .send(
+            &visit
+                .htmx(&stack, "/settings/servers/1/test")
+                .form(&[("where", "row")]),
+        )
+        .await;
+    assert_eq!(tested.status, 200);
+    assert!(
+        tested.text().contains("Connected and logged in ("),
+        "{}",
+        tested.text()
+    );
+
+    let id = stack.add("One.Login.Twice").await;
+    stack.completed(&id).await;
+    let stats = stack.call("mode=server_stats").await;
+    let total = stats.get("total").num();
+    assert!(total > 0.0, "{stats:?}");
+    assert_eq!(
+        stats.get("servers").get("news").get("total").num(),
+        total,
+        "what news sent is counted under news: {stats:?}"
+    );
+    let errors = stack.server_errors().await;
+    assert!(
+        errors
+            .iter()
+            .any(|(server, error)| server == "other"
+                && error.contains("Wrong user name or password")),
+        "other is still refused: {errors:?}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_server_saved_while_a_job_downloads_takes_the_job_over_with_no_restart() {
     // The first server holds every article of the job: the job downloads from it and gets
     // nothing until the settings name the second.
