@@ -8,13 +8,13 @@ use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
-use fusenet::{Config, Credentials, Engine, ServerConfig, TlsMode, Tuning};
+use fusenet::{Config, Credentials, Engine, ServerConfig, ServerFailure, TlsMode, Tuning};
 use fusenet_config::HistoryRetention;
 use fusenet_server::dispatch::{
     Dispatcher, DownloadRules, Inputs, Rules, ScriptRules, Timing, begin_run,
 };
 use fusenet_server::domain::{JobRow, NzoId, Outcome, Phase, QueueState, Source, Target};
-use fusenet_server::server_status::{NewsServer, ServerStatus};
+use fusenet_server::server_status::{NewsServer, Probe, ServerStatus, problem_of};
 use fusenet_server::settings::EngineSlot;
 use fusenet_server::store::{NewJob, Store};
 use fusenet_testserver::{
@@ -157,6 +157,9 @@ pub struct Setup {
     pub download_free: Option<u64>,
     /// `[downloads] history_retention`.
     pub history_retention: HistoryRetention,
+    /// The status keeps the server's login as refused before the dispatcher starts, as a probe at
+    /// the start that met the refusal leaves it.
+    pub refused: bool,
 }
 
 impl Setup {
@@ -173,6 +176,7 @@ impl Setup {
             permissions: None,
             download_free: None,
             history_retention: HistoryRetention::All,
+            refused: false,
         }
     }
 }
@@ -265,9 +269,16 @@ impl Rig {
             assert!(slot.fill(engine.clone()));
         }
         let status = ServerStatus::new(slot.clone());
-        status
-            .follow(vec![NewsServer::new(SERVER.into(), server_config)])
-            .unwrap();
+        let news = NewsServer::new(SERVER.into(), server_config);
+        status.follow(vec![news.clone()]).unwrap();
+        if setup.refused {
+            let refused = problem_of(
+                &ServerFailure::AuthFailed("481 Authentication failed".into()),
+                &news.target(),
+                Duration::ZERO,
+            );
+            status.record(SERVER, news.login, Probe::Failed(refused));
+        }
         let rules = Arc::new(Mutex::new(DownloadRules {
             complete_dir: complete.clone(),
             category_dirs: Vec::new(),
