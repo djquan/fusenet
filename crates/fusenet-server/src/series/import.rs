@@ -175,14 +175,14 @@ pub(super) fn import(plan: &Plan) -> Result<Imported, ImportError> {
         match adopt(&season_dir, &folder, part.season, part.number)
             .map_err(io_error("cannot read the folder", &season_dir))?
         {
-            Some((name, size)) => imported.files.push((
+            Some((name, size, quality)) => imported.files.push((
                 part.id,
                 EpisodeFile {
                     path: Path::new(&folder)
                         .join(season_folder(part.season))
                         .join(name),
                     size,
-                    quality: plan.quality,
+                    quality,
                 },
             )),
             None => imported.missing.push((part.season, part.number)),
@@ -458,21 +458,22 @@ fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// The file an earlier import of this episode put in `season_dir`, if one is there: a file of
-/// this show's name whose number includes the episode. That is what an import finds when it ran
-/// again after the move and before the grab was settled.
+/// this show's name whose number includes the episode, with its size and the quality its name
+/// says. That is what an import finds when it ran again after the move and before the grab was
+/// settled, or after another release of the episode was imported.
 fn adopt(
     season_dir: &Path,
     folder: &str,
     season: u16,
     number: u16,
-) -> io::Result<Option<(String, u64)>> {
+) -> io::Result<Option<(String, u64, Quality)>> {
     let entries = match fs::read_dir(season_dir) {
         Ok(entries) => entries,
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
     let prefix = format!("{folder} - ");
-    let mut found: Vec<(String, u64)> = Vec::new();
+    let mut found: Vec<(String, u64, Quality)> = Vec::new();
     for entry in entries {
         let entry = entry?;
         if !entry.file_type()?.is_file() {
@@ -485,17 +486,26 @@ fn adopt(
         let Some(stem) = Path::new(rest).file_stem().and_then(|stem| stem.to_str()) else {
             continue;
         };
-        if video_extension(Path::new(&name)).is_some()
-            && matches!(
-                parse(stem).map(|release| release.numbering),
-                Some(Numbering::Episodes { season: s, episodes }) if s == season && episodes.contains(&number)
-            )
+        if video_extension(Path::new(&name)).is_none() {
+            continue;
+        }
+        let Some(read) = parse(stem) else {
+            continue;
+        };
+        if matches!(&read.numbering, Numbering::Episodes { season: s, episodes } if *s == season && episodes.contains(&number))
         {
-            found.push((name, entry.metadata()?.len()));
+            let quality = named_quality(stem).unwrap_or(read.quality);
+            found.push((name, entry.metadata()?.len(), quality));
         }
     }
-    found.sort();
-    Ok(found.into_iter().next())
+    Ok(found.into_iter().min_by(|a, b| a.0.cmp(&b.0)))
+}
+
+/// The quality in the brackets that end a name [`target_name`] gave: `720p HDTV` of
+/// `Show - S01E01 - Pilot [720p HDTV]`.
+fn named_quality(stem: &str) -> Option<Quality> {
+    let (_, quality) = stem.strip_suffix(']')?.rsplit_once(" [")?;
+    quality.parse().ok()
 }
 
 /// Removes the finished folder of a job whose videos were all imported. It does so only for a

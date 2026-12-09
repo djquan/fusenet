@@ -676,16 +676,37 @@ fn what_an_earlier_import_put_in_a_season_folder_is_found_by_its_number() {
     write(&dir.join("Show - S01E04 - Four [720p].nfo"), b"text");
     write(&dir.join("Other - S01E05 - Five [720p].mkv"), b"5");
     write(&dir.join("S01E06.mkv"), b"6");
+    write(
+        &dir.join("Show - S01E07 - The Web [1080p BluRay].mkv"),
+        b"7",
+    );
+    write(&dir.join("Show - S01E08 - Eight.480p.HDTV.mkv"), b"8");
     let found = |number| adopt(&dir, "Show", 1, number).unwrap();
+    let quality = |resolution, source| Quality { resolution, source };
+    let p720 = quality(Resolution::R720, Source::Unknown);
     assert_eq!(
         found(1),
-        Some(("Show - S01E01 - One [720p].mkv".to_owned(), 1))
+        Some(("Show - S01E01 - One [720p].mkv".to_owned(), 1, p720))
     );
     assert_eq!(
         found(3),
-        Some(("Show - S01E02-E03 - Two + Three [720p].mkv".to_owned(), 3))
+        Some((
+            "Show - S01E02-E03 - Two + Three [720p].mkv".to_owned(),
+            3,
+            p720
+        ))
     );
-    for none in [4, 5, 6, 7] {
+    assert_eq!(
+        found(7).map(|(_, _, quality)| quality),
+        Some(quality(Resolution::R1080, Source::Bluray)),
+        "the brackets the import wrote, not a word of the title"
+    );
+    assert_eq!(
+        found(8).map(|(_, _, quality)| quality),
+        Some(quality(Resolution::R480, Source::Tv)),
+        "a name with no brackets is read as a release's"
+    );
+    for none in [4, 5, 6, 9] {
         assert_eq!(found(none), None, "{none}");
     }
     assert_eq!(adopt(&dir, "Show", 2, 1).unwrap(), None, "another season");
