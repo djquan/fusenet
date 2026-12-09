@@ -448,9 +448,10 @@ impl ServerStatus {
     }
 
     /// The servers that did not refuse the login, as the settings give them now: those a job and
-    /// a probe of a held queue log in to. Empty when every one refused, since an engine exists
-    /// only for settings with a server. Read it once for a decision and what it acts on, as a
-    /// submit does, so a refusal that lands between the two cannot reach either.
+    /// a probe of a held queue log in to. Empty when every one refused once there is an engine,
+    /// since the settings give the status its servers before they build the engine. Read it once
+    /// for a decision and what it acts on, as a submit does, so a refusal that lands between the
+    /// two cannot reach either.
     pub fn usable(&self) -> Vec<NewsServer> {
         self.known().usable()
     }

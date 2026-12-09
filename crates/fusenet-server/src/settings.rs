@@ -477,10 +477,10 @@ impl Live {
             grab_notes: Mutex::default(),
         };
         live.redactor.replace(secret_values(file));
-        live.fill_engine(file);
         if let Err(error) = live.give_servers(file) {
             tracing::warn!(%error, "the servers in the settings cannot be used");
         }
+        live.fill_engine(file);
         Ok(live)
     }
 
@@ -572,14 +572,16 @@ impl Live {
                 .unwrap_or_else(PoisonError::into_inner),
             Arc::clone(&next),
         );
+        // The status has its servers before the slot is filled: a dispatcher that finds an
+        // engine reads an empty status as every server having refused the login.
+        if self.engine.get().is_none()
+            && let Err(error) = self.give_servers(file)
+        {
+            tracing::debug!(%error, "the servers in the settings cannot be used yet");
+        }
         let engine_started = self.fill_engine(file);
-        match self.engine.get() {
-            Some(engine) if !engine_started => self.follow(file, &engine, generation),
-            _ => {
-                if let Err(error) = self.give_servers(file) {
-                    tracing::debug!(%error, "the servers in the settings cannot be used yet");
-                }
-            }
+        if !engine_started && let Some(engine) = self.engine.get() {
+            self.follow(file, &engine, generation);
         }
         Ok(Applied {
             credentials_changed: previous.credentials != next.credentials,
