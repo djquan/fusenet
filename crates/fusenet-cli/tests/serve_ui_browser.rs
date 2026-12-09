@@ -26,6 +26,8 @@ use support::serve::{Opts, Req, Serve};
 use support::stack::{Make, Stack};
 use support::ui::{Visit, set_password, stack};
 
+use crate::serve_ui_series::World;
+
 /// Every kind of hostile text a name can hold: an element with a handler, a script, markup that
 /// closes the page's own, and entities that must stay as typed.
 ///
@@ -114,6 +116,7 @@ async fn every_page_loads_with_no_csp_violation_and_no_script_error_in_light_and
             ("/queue", "Queue"),
             ("/history", "History"),
             ("/search", "Search"),
+            ("/series", "Series"),
             ("/settings/indexers", "Settings"),
             ("/settings/servers", "Settings"),
             ("/system/status", "System"),
@@ -135,7 +138,7 @@ async fn every_page_loads_with_no_csp_violation_and_no_script_error_in_light_and
                 seen["shell"], "grid",
                 "{path}: the stylesheet applies: {seen}"
             );
-            assert_eq!(seen["nav"], 5, "{path}");
+            assert_eq!(seen["nav"], 6, "{path}");
             assert_eq!(
                 seen["current"],
                 u32::from(path != "/settings/nothing"),
@@ -3088,4 +3091,236 @@ async fn the_selection_is_what_the_filters_show_and_the_filters_live_in_the_addr
         "harbor|tv|1 of 5 jobs"
     );
     browser.assert_clean("the selection and the filters").await;
+}
+
+/// Where the photographs of the Series pages go: `target/verify-evidence/series-s5/`.
+fn series_evidence() -> std::path::PathBuf {
+    let dir = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../target/verify-evidence/series-s5");
+    std::fs::create_dir_all(&dir).unwrap();
+    dir
+}
+
+/// The page as it is at a desktop's size, at twice the pixels.
+async fn photograph_series(browser: &Browser, name: &str) {
+    browser
+        .call(json!({"cmd": "viewport", "width": 1280, "height": 900, "scale": 2, "mobile": false}))
+        .await;
+    browser
+        .call(json!({"cmd": "screenshot", "path": series_evidence().join(format!("{name}.png"))}))
+        .await;
+}
+
+/// The page on a phone, at twice the pixels. The window goes back to a desktop's size.
+async fn photograph_series_on_a_phone(browser: &Browser, name: &str) {
+    browser
+        .call(json!({"cmd": "viewport", "width": 390, "height": 844, "scale": 2, "mobile": true}))
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.documentElement.scrollWidth <= innerWidth")
+            .await,
+        true,
+        "{name}: nothing is wider than the phone"
+    );
+    browser
+        .call(json!({"cmd": "screenshot", "path": series_evidence().join(format!("{name}-phone.png"))}))
+        .await;
+    browser
+        .call(json!({"cmd": "viewport", "width": 1280, "height": 900, "scale": 1, "mobile": false}))
+        .await;
+}
+
+#[tokio::test]
+async fn the_library_is_set_a_show_is_added_and_its_episodes_are_listed_and_followed_in_the_browser()
+ {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::without_library("browser-series").await;
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+
+    browser.goto(&format!("{url}/series")).await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('h1').textContent")
+            .await,
+        "Series"
+    );
+    assert_eq!(
+        browser
+            .eval("Array.from(document.querySelectorAll('.nav a')).map((a) => a.firstChild.textContent).join(',')")
+            .await,
+        "Queue,Search,Series,History,Settings,System"
+    );
+    photograph_series(&browser, "library-form").await;
+    browser
+        .assert_clean("the Series page with no library")
+        .await;
+
+    let folder = json!(world.library().display().to_string());
+    browser
+        .eval(&format!(
+            "document.getElementById('series-library').value = {folder}"
+        ))
+        .await;
+    browser.click("form.library button[type=submit]").await;
+    browser
+        .wait_for(
+            "document.querySelector('[data-f=total]')?.textContent === '0 series'",
+            15,
+        )
+        .await;
+    browser.assert_clean("the Series page with a library").await;
+
+    browser.click("a[href=\"/series/add\"]").await;
+    browser
+        .wait_for("location.pathname === '/series/add'", 15)
+        .await;
+    browser
+        .eval("document.getElementById('series-q').value = 'office'")
+        .await;
+    browser.click("#series-search button[type=submit]").await;
+    browser
+        .wait_for("document.querySelectorAll('#hits tr.hit').length === 2", 15)
+        .await;
+    assert_eq!(
+        browser.eval("location.pathname + location.search").await,
+        "/series/add?q=office",
+        "a search changes the list and the address in place"
+    );
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#hits thead a').href")
+            .await,
+        "https://www.tvmaze.com/"
+    );
+    photograph_series(&browser, "add-results").await;
+    photograph_series_on_a_phone(&browser, "add-results").await;
+    browser
+        .eval("document.querySelector('#hit-526 select[name=resolution]').value = '720p'")
+        .await;
+    browser.click("#add-526 button").await;
+    browser
+        .wait_for(
+            "location.pathname === '/series/1' && document.querySelector('h1')?.textContent === 'The Office (2005)'",
+            20,
+        )
+        .await;
+    browser.assert_clean("after Add").await;
+    assert_eq!(
+        browser
+            .eval("Array.from(document.querySelectorAll('#show .show-facts dd')).map((e) => e.textContent).join('|')")
+            .await,
+        "NBC|Ended|720p|0/3|526"
+    );
+    assert_eq!(
+        browser
+            .eval("Array.from(document.querySelectorAll('.season h2')).map((e) => e.textContent).join(',')")
+            .await,
+        "Season 1,Season 2"
+    );
+    let state = |id: i64| format!("document.querySelector('#episode-{id} .state')?.textContent");
+
+    let (pilot, diversity, dundies) = (
+        world.episode(1, 1, 1),
+        world.episode(1, 1, 2),
+        world.episode(1, 2, 1),
+    );
+    world.give_file(pilot, "1080p WEB-DL");
+    world.grab(1, diversity, "SABnzbd_nzo_abcd1234");
+    browser.goto(&format!("{url}/series/1")).await;
+    assert_eq!(browser.eval(&state(pilot)).await, "Have");
+    assert_eq!(browser.eval(&state(diversity)).await, "Grabbed");
+    assert_eq!(browser.eval(&state(dundies)).await, "Wanted");
+    photograph_series(&browser, "show").await;
+    photograph_series_on_a_phone(&browser, "show").await;
+
+    world.give_file(diversity, "720p");
+    world.settle("SABnzbd_nzo_abcd1234");
+    browser
+        .wait_for(&format!("{} === 'Have'", state(diversity)), 20)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#season-1-head .season-count').textContent")
+            .await,
+        "2/2",
+        "the heading of the season follows the row that stopped asking"
+    );
+    browser
+        .assert_clean("after the poll of a grabbed row")
+        .await;
+
+    browser.click(&format!("#monitor-{dundies}")).await;
+    browser
+        .wait_for(&format!("{} === 'Unmonitored'", state(dundies)), 15)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('monitor-season-2').getAttribute('aria-pressed')")
+            .await,
+        "false",
+        "the season's toggle follows its episode"
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('monitor-show').getAttribute('aria-pressed')")
+            .await,
+        "true"
+    );
+    browser.click("#monitor-season-2").await;
+    browser
+        .wait_for(&format!("{} === 'Wanted'", state(dundies)), 15)
+        .await;
+    browser.click("#monitor-show").await;
+    browser
+        .wait_for(
+            "document.getElementById('monitor-show').getAttribute('aria-pressed') === 'false'",
+            15,
+        )
+        .await;
+    assert_eq!(browser.eval(&state(dundies)).await, "Unmonitored");
+    assert_eq!(browser.eval(&state(pilot)).await, "Have", "a file stays");
+    browser.click("#monitor-show").await;
+    browser
+        .wait_for(&format!("{} === 'Wanted'", state(dundies)), 15)
+        .await;
+
+    browser
+        .click(&format!("#episode-{dundies} button[hx-post$=\"/search\"]"))
+        .await;
+    browser
+        .wait_for(
+            "document.getElementById('notice-text')?.textContent === 'Searching for S02E01 The Dundies.'",
+            15,
+        )
+        .await;
+    browser.assert_clean("the buttons of a show").await;
+
+    browser.goto(&format!("{url}/series")).await;
+    assert_eq!(
+        browser
+            .eval("Array.from(document.querySelectorAll('#shows tbody tr:first-child td')).map((td) => td.textContent.trim()).slice(0, 4).join('|')")
+            .await,
+        "The Office (2005)|NBC|Ended|2/3"
+    );
+    photograph_series(&browser, "list").await;
+    photograph_series_on_a_phone(&browser, "list").await;
+
+    browser.goto(&format!("{url}/series/1")).await;
+    browser.click("button[hx-post$=\"/remove\"]").await;
+    assert_eq!(
+        browser.question().await,
+        "Remove The Office? Its files stay."
+    );
+    browser.confirm().await;
+    browser
+        .wait_for(
+            "location.pathname === '/series' && document.querySelector('[data-f=total]')?.textContent === '0 series'",
+            15,
+        )
+        .await;
+    browser.assert_clean("after Remove").await;
 }

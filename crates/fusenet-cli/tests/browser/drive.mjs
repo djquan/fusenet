@@ -21,7 +21,7 @@
 //   permit origin permissions     lets the page of this origin use these browser permissions, such
 //                                 as clipboardReadWrite and clipboardSanitizedWrite, and makes the
 //                                 page count as focused (the clipboard is refused to one that is not)
-//   viewport width height [mobile]
+//   viewport width height [mobile] [scale]   scale is the device pixel ratio, 1 by default
 //   scheme light|dark             prefers-color-scheme
 //   throttle rate                 CPU throttling, 1 for none
 //   trace                         starts a DevTools trace
@@ -137,7 +137,7 @@ const commands = {
     return true;
   },
   cookie: ({ name, value, url }) => send('Network.setCookie', { name, value, url }).then(() => true),
-  viewport: ({ width, height, mobile }) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: Boolean(mobile) }).then(() => true),
+  viewport: ({ width, height, mobile, scale = 1 }) => send('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: scale, mobile: Boolean(mobile) }).then(() => true),
   scheme: ({ value }) => send('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-color-scheme', value }] }).then(() => true),
   throttle: ({ rate }) => send('Emulation.setCPUThrottlingRate', { rate }).then(() => true),
   async trace() {
