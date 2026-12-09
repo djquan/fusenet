@@ -219,6 +219,8 @@ pub(super) fn choose_show(series: &SeriesRow) -> Show {
         keys: keys(&series.title),
         tvdb: series.tvdb,
         tvmaze: Some(series.tvmaze),
+        year: series.year,
+        country: None,
         resolution: series.resolution,
     }
 }

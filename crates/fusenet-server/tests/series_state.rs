@@ -11,7 +11,7 @@ use fusenet_server::series::SeriesError;
 use fusenet_server::store::{SearchScope, Settlement};
 use fusenet_testserver::FakeShow;
 use fusenet_tv::Resolution;
-use fusenet_tv::choose::{ResolutionFilter, SeasonFacts};
+use fusenet_tv::choose::{Offer, ResolutionFilter, SeasonFacts, choose};
 use futures_util::FutureExt;
 use series_kit::{DAY, OFFICE, Rig, at, episode, file, grab, how, import, office, quality};
 
@@ -285,6 +285,45 @@ async fn the_choice_reads_the_show_by_the_key_of_its_title_its_ids_and_its_resol
     assert_eq!(shown.tvdb, Some(73244));
     assert_eq!(shown.tvmaze, Some(OFFICE));
     assert_eq!(shown.resolution, ResolutionFilter::Only(Resolution::R720));
+}
+
+/// What TVmaze says of the show's network names its country, and a release that adds a country
+/// to the show's title is this show only when it names that one.
+#[tokio::test]
+async fn the_choice_reads_the_show_with_its_year_and_the_country_of_its_network() {
+    let rig = rig().await;
+    let id = rig.add_all(OFFICE).await;
+    let hunt = rig.series.hunt(id).await.unwrap();
+    assert_eq!(hunt.show.year, Some(2005));
+    assert_eq!(hunt.show.country.as_deref(), Some("US"));
+    let offer = |title: &str| Offer {
+        indexer: 1,
+        priority: 25,
+        guid: title.to_owned(),
+        title: title.to_owned(),
+        size: 1_000_000_000,
+        posted: None,
+        tvdb: None,
+        tvmaze: None,
+        blocked: false,
+    };
+    let offers = [
+        offer("The.Office.UK.S01E01.1080p.WEB-DL-GRP"),
+        offer("The.Office.US.S01E02.1080p.WEB-DL-GRP"),
+        offer("The.Office.2005.S01E03.1080p.WEB-DL-GRP"),
+        offer("The.Office.2001.S01E03.720p.WEB-DL-GRP"),
+    ];
+    let picked: Vec<&str> = choose(&hunt.show, &hunt.wants, &offers)
+        .iter()
+        .map(|pick| offers[pick.offer].title.as_str())
+        .collect();
+    assert_eq!(
+        picked,
+        [
+            "The.Office.US.S01E02.1080p.WEB-DL-GRP",
+            "The.Office.2005.S01E03.1080p.WEB-DL-GRP"
+        ]
+    );
 }
 
 #[tokio::test]
