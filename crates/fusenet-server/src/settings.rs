@@ -88,6 +88,16 @@ pub fn ensure_category(document: &mut DocumentMut, name: &str, newznab: u32) {
     categories.push(table);
 }
 
+/// Sets `[series] library` to `library`, which the series service has looked at.
+pub fn set_series_library(document: &mut DocumentMut, library: &str) {
+    let series = document
+        .entry("series")
+        .or_insert_with(|| Item::Table(Table::new()));
+    if let Some(series) = series.as_table_like_mut() {
+        series.insert("library", value(library));
+    }
+}
+
 /// A rate as a person writes it and `parse_rate` reads it back to the same bytes: in the largest
 /// unit that divides it exactly (`2MiB/s`, `5MB/s`), and plain bytes when no unit does.
 pub fn rate_text(rate: ByteRate) -> String {

@@ -1,0 +1,918 @@
+//! What the watcher does when a job ends: it files the videos of a completed job in the library,
+//! blocks the release of one that failed or was taken away, and looks again. Everything is real:
+//! a job is downloaded from an NNTP server by the engine, the watcher steps on the real store, and
+//! a test waits for the job's row and never for a time. The library is on another filesystem than
+//! the finished folders where the machine has `/dev/shm`, so an import is a copy, and beside them
+//! in the test that says so, so that it is a rename.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use crate::dispatch_kit::PATIENCE;
+use crate::series_kit::{DAY, OFFICE};
+use crate::series_watch_kit::{Spec, World, files_below, pack, release};
+
+use std::fs;
+use std::time::{Duration, Instant};
+
+use fusenet_config::HistoryRetention;
+use fusenet_server::domain::{EpisodeState, SeriesId, SeriesTarget, Timestamp};
+use fusenet_server::retry::{Retried, Retrier};
+use fusenet_server::series::Watch;
+use fusenet_server::store::{Removal, SeriesGrab};
+use fusenet_testserver::{ErrorReply, FakeShow, Faults, IndexerFaults};
+use fusenet_tv::{Quality, Resolution, Source};
+
+const TVDB: u32 = 73_244;
+const E1: &str = "The.Office.S01E01.1080p.WEB.h264-FUSE";
+
+/// Where an episode of the show goes in the library.
+const PILOT: &str =
+    "The Office (2005)/Season 01/The Office (2005) - S01E01 - Pilot [1080p WEB-DL].mkv";
+
+fn web_1080() -> Quality {
+    Quality {
+        resolution: Resolution::R1080,
+        source: Source::WebDl,
+    }
+}
+
+/// A show that has three episodes of its first season out.
+fn show(now: i64) -> FakeShow {
+    FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+        .tvdb(TVDB)
+        .episode(1, 1, "Pilot", Some(now - 30 * DAY))
+        .episode(1, 2, "Diversity Day", Some(now - 20 * DAY))
+        .episode(1, 3, "Health Care", Some(now - 10 * DAY))
+}
+
+/// A world with one video, the pilot, on a release of the show, and the show added.
+async fn pilot(spec: Spec) -> (World, SeriesId) {
+    let w = World::start(spec).await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(w.now() - DAY)),
+    ]);
+    w.indexer
+        .set_releases(vec![release(E1, Some(TVDB), 1, 1, w.nzb(0))]);
+    let id = w.add_all(OFFICE).await;
+    (w, id)
+}
+
+/// The grab of the one release, the job's end waited for, and the row of its history.
+async fn grabbed_and_completed(w: &mut World) -> (SeriesGrab, std::path::PathBuf) {
+    w.step().await;
+    let grab = w.live_grabs().await.remove(0);
+    let row = w.completed(&grab.nzo_id).await;
+    let folder = w.folder_of(&row);
+    (grab, folder)
+}
+
+/// What the store holds of the file of an episode: its path below the library, and its size.
+async fn file_of(w: &World, id: SeriesId, season: u16, number: u16) -> Option<(String, u64)> {
+    let rows = w.store.series_episodes(id).await.unwrap().unwrap();
+    let episode = rows
+        .episodes
+        .iter()
+        .find(|e| (e.season, e.number) == (season, number))
+        .unwrap();
+    episode
+        .file
+        .as_ref()
+        .map(|file| (file.path.display().to_string(), file.size))
+}
+
+async fn imported_one(beside: bool) {
+    let mut spec = Spec::new(&[("The.Office.S01E01.mkv", 30_000)]);
+    spec.library_beside_complete = beside;
+    let (mut w, id) = pilot(spec).await;
+    let (grab, folder) = grabbed_and_completed(&mut w).await;
+    assert!(folder.join("The.Office.S01E01.mkv").is_file());
+    assert!(w.library_files().is_empty(), "nothing before the step");
+
+    w.step().await;
+
+    assert_eq!(w.library_files(), [PILOT]);
+    assert_eq!(fs::read(w.library.join(PILOT)).unwrap(), w.video(0));
+    assert_eq!(
+        w.state(id, 1, 1).await,
+        EpisodeState::Have(web_1080()),
+        "the quality the release's name said"
+    );
+    assert_eq!(
+        file_of(&w, id, 1, 1).await,
+        Some((PILOT.to_owned(), 30_000))
+    );
+    let settled = w.grab(&grab.nzo_id).await;
+    assert!(settled.settled.is_some());
+    assert_eq!(
+        w.grab_end(&grab.nzo_id),
+        (Some("imported".to_owned()), 0, None)
+    );
+    assert!(w.live_grabs().await.is_empty());
+    assert!(
+        !folder.exists(),
+        "every video of the job's folder was imported, so the folder goes"
+    );
+    assert!(w.blocks(id).is_empty());
+    assert_eq!(w.queued().await, 0);
+
+    // The step again, and a day on: nothing moves, nothing is settled twice.
+    w.step().await;
+    w.advance(DAY);
+    w.step().await;
+    assert_eq!(w.grab(&grab.nzo_id).await, settled);
+    assert_eq!(w.library_files(), [PILOT]);
+    assert_eq!(w.downloaded(), [E1]);
+}
+
+#[tokio::test]
+async fn a_completed_jobs_video_lands_at_its_exact_library_path_and_the_episode_is_had() {
+    imported_one(false).await;
+}
+
+#[tokio::test]
+async fn an_import_on_the_filesystem_of_the_finished_folders_is_the_same() {
+    imported_one(true).await;
+}
+
+#[tokio::test]
+async fn a_season_pack_is_filed_episode_by_episode_and_a_sample_is_left_out() {
+    let mut w = World::start(Spec::new(&[
+        ("The.Office.S01E01.1080p.WEB-FUSE.mkv", 10_000),
+        ("The.Office.S01E02.1080p.WEB-FUSE.mkv", 11_000),
+        ("The.Office.S01E03.1080p.WEB-FUSE.mkv", 12_000),
+        ("the.office.sample.mkv", 2_000),
+        ("the.office.s01.nfo", 500),
+    ]))
+    .await;
+    w.tvmaze.set_shows(vec![show(w.now())]);
+    let season = "The.Office.S01.1080p.WEB.h264-FUSE";
+    w.indexer
+        .set_releases(vec![pack(season, Some(TVDB), 1, w.nzb_all())]);
+    let id = w.add_all(OFFICE).await;
+    w.step().await;
+    let grab = w.live_grabs().await.remove(0);
+    assert_eq!(grab.title, season);
+    let row = w.completed(&grab.nzo_id).await;
+    let folder = w.folder_of(&row);
+
+    w.step().await;
+
+    let season_dir = "The Office (2005)/Season 01";
+    assert_eq!(
+        w.library_files(),
+        [
+            format!("{season_dir}/The Office (2005) - S01E01 - Pilot [1080p WEB-DL].mkv"),
+            format!("{season_dir}/The Office (2005) - S01E02 - Diversity Day [1080p WEB-DL].mkv"),
+            format!("{season_dir}/The Office (2005) - S01E03 - Health Care [1080p WEB-DL].mkv"),
+        ]
+    );
+    for (number, file) in [(1, 0), (2, 1), (3, 2)] {
+        assert_eq!(w.state(id, 1, number).await, EpisodeState::Have(web_1080()));
+        let path = w
+            .library_files()
+            .into_iter()
+            .find(|path| path.contains(&format!("S01E0{number}")))
+            .unwrap();
+        assert_eq!(fs::read(w.library.join(path)).unwrap(), w.video(file));
+    }
+    assert!(w.live_grabs().await.is_empty());
+    assert!(w.blocks(id).is_empty());
+    assert!(
+        !folder.exists(),
+        "the videos are imported, and the sample is no video to keep"
+    );
+}
+
+#[tokio::test]
+async fn a_sample_is_never_the_episode_however_large() {
+    let (mut w, id) = pilot(Spec::new(&[
+        ("The.Office.S01E01.mkv", 2_000),
+        ("The.Office.S01E01.sample.mkv", 30_000),
+    ]))
+    .await;
+    w.indexer
+        .set_releases(vec![release(E1, Some(TVDB), 1, 1, w.nzb_all())]);
+    let (_, _folder) = grabbed_and_completed(&mut w).await;
+    w.step().await;
+    assert_eq!(w.library_files(), [PILOT]);
+    assert_eq!(
+        file_of(&w, id, 1, 1).await,
+        Some((PILOT.to_owned(), 2_000)),
+        "the episode, not the larger sample"
+    );
+}
+
+#[tokio::test]
+async fn a_failed_job_blocks_its_release_and_the_next_search_grabs_another() {
+    let best = "The.Office.S01E01.1080p.BluRay.x264-FUSE";
+    let next = "The.Office.S01E01.720p.WEB.h264-FUSE";
+    let mut w = World::start(Spec::new(&[
+        ("The.Office.S01E01.1080p.BluRay.mkv", 20_000),
+        ("The.Office.S01E01.720p.WEB.mkv", 20_000),
+    ]))
+    .await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(w.now() - DAY)),
+    ]);
+    w.indexer.set_releases(vec![
+        release(best, Some(TVDB), 1, 1, w.nzb(0)),
+        release(next, Some(TVDB), 1, 1, w.nzb(1)),
+    ]);
+    w.lose(0);
+    let id = w.add_all(OFFICE).await;
+
+    w.step().await;
+    let first = w.live_grabs().await.remove(0);
+    assert_eq!(first.title, best);
+    let row = w.failed(&first.nzo_id).await;
+    let fusenet_server::domain::Phase::Finished(fusenet_server::domain::Outcome::Failed {
+        message,
+        ..
+    }) = &row.phase
+    else {
+        panic!("{row:?}");
+    };
+
+    w.step().await;
+
+    let blocks = w.blocks(id);
+    assert_eq!(blocks.len(), 1, "{blocks:?}");
+    assert_eq!(blocks[0].0, best);
+    assert!(
+        blocks[0].1.starts_with("failed: 1 of 1 segment is missing"),
+        "{}",
+        blocks[0].1
+    );
+    assert!(
+        message.starts_with(&blocks[0].1["failed: ".len()..blocks[0].1.len().min(100)]),
+        "the reason is the job's own words"
+    );
+    assert!(
+        blocks[0].1.chars().count() <= "failed: ".len() + 203,
+        "cut to a line"
+    );
+    assert!(w.grab(&first.nzo_id).await.settled.is_some());
+    assert_eq!(
+        w.grab_end(&first.nzo_id).0.as_deref(),
+        Some(blocks[0].1.as_str()),
+        "the grab ended as its release was blocked"
+    );
+    assert_eq!(
+        w.live_titles().await,
+        [next],
+        "the search that the failure queued found the release that is left"
+    );
+    assert_eq!(w.downloaded(), [best, next]);
+    let second = w.live_grabs().await.remove(0);
+    assert_eq!(
+        w.state(id, 1, 1).await,
+        EpisodeState::Grabbed(second.nzo_id.clone())
+    );
+
+    // The second release comes in, and the episode has the quality of the one that did.
+    w.completed(&second.nzo_id).await;
+    w.step().await;
+    assert_eq!(
+        w.state(id, 1, 1).await,
+        EpisodeState::Have(Quality {
+            resolution: Resolution::R720,
+            source: Source::WebDl
+        })
+    );
+    assert_eq!(
+        w.library_files(),
+        ["The Office (2005)/Season 01/The Office (2005) - S01E01 - Pilot [720p WEB-DL].mkv"]
+    );
+    assert_eq!(w.blocks(id).len(), 1);
+}
+
+#[tokio::test]
+async fn a_block_keeps_the_release_out_for_good() {
+    let (mut w, id) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 20_000)])).await;
+    w.lose(0);
+    w.step().await;
+    let grab = w.live_grabs().await.remove(0);
+    w.failed(&grab.nzo_id).await;
+    w.step().await;
+    assert!(
+        w.live_grabs().await.is_empty(),
+        "the only release is blocked"
+    );
+    assert_eq!(w.state(id, 1, 1).await, EpisodeState::Wanted);
+
+    // Every later look finds the release and passes it by.
+    for _ in 0..3 {
+        w.advance(DAY);
+        w.step().await;
+    }
+    assert!(w.live_grabs().await.is_empty());
+    assert_eq!(w.downloaded(), [E1], "never fetched again");
+    assert_eq!(w.blocks(id).len(), 1);
+}
+
+#[tokio::test]
+async fn a_job_the_user_deleted_blocks_its_release_and_wants_its_episode_again() {
+    let best = "The.Office.S01E01.1080p.BluRay.x264-FUSE";
+    let next = "The.Office.S01E01.720p.WEB.h264-FUSE";
+    let mut w = World::start(Spec::new(&[
+        ("The.Office.S01E01.1080p.BluRay.mkv", 20_000),
+        ("The.Office.S01E01.720p.WEB.mkv", 20_000),
+    ]))
+    .await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(w.now() - DAY)),
+    ]);
+    w.indexer.set_releases(vec![
+        release(best, Some(TVDB), 1, 1, w.nzb(0)),
+        release(next, Some(TVDB), 1, 1, w.nzb(1)),
+    ]);
+    let id = w.add_all(OFFICE).await;
+    w.step().await;
+    let first = w.live_grabs().await.remove(0);
+    assert_eq!(first.title, best);
+    w.completed(&first.nzo_id).await;
+    w.dispatcher
+        .delete_history(
+            vec![first.nzo_id.clone()],
+            Removal::Delete,
+            fusenet_server::dispatch::Files::Delete,
+        )
+        .await
+        .unwrap();
+    assert!(w.job(&first.nzo_id).await.is_none());
+
+    w.step().await;
+
+    assert_eq!(w.blocks(id), [(best.to_owned(), "removed".to_owned())]);
+    assert!(w.grab(&first.nzo_id).await.settled.is_some());
+    assert_eq!(w.grab_end(&first.nzo_id).0.as_deref(), Some("removed"));
+    assert_eq!(w.live_titles().await, [next]);
+    assert!(w.library_files().is_empty(), "nothing was imported");
+}
+
+#[tokio::test]
+async fn history_retention_keeps_the_jobs_of_shows_until_they_are_imported() {
+    let mut w = World::start(Spec::new(&[
+        ("The.Office.S01E01.mkv", 20_000),
+        ("The.Office.S01E02.mkv", 20_000),
+    ]))
+    .await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(w.now() - 2 * DAY))
+            .episode(1, 2, "Diversity Day", Some(w.now() - DAY)),
+    ]);
+    let e2 = "The.Office.S01E02.1080p.WEB.h264-FUSE";
+    w.indexer.set_releases(vec![
+        release(E1, Some(TVDB), 1, 1, w.nzb(0)),
+        release(e2, Some(TVDB), 1, 2, w.nzb(1)),
+    ]);
+    let id = w.add_all(OFFICE).await;
+    w.step().await;
+    let grabs = w.live_grabs().await;
+    assert_eq!(grabs.len(), 2, "{grabs:?}");
+    for grab in &grabs {
+        w.completed(&grab.nzo_id).await;
+    }
+    // Both jobs end before the watcher looks, and history is pruned to one job as it is after a
+    // job ends with `history_retention = "number:1"`.
+    let gone = w
+        .store
+        .retain_history(HistoryRetention::Number(1), Timestamp::now())
+        .await
+        .unwrap();
+    assert!(gone.is_empty(), "{gone:?}");
+    for grab in &grabs {
+        assert!(w.job(&grab.nzo_id).await.is_some(), "{}", grab.title);
+    }
+
+    w.step().await;
+
+    assert!(w.live_grabs().await.is_empty());
+    assert!(w.blocks(id).is_empty(), "{:?}", w.blocks(id));
+    assert_eq!(w.state(id, 1, 1).await, EpisodeState::Have(web_1080()));
+    assert_eq!(w.state(id, 1, 2).await, EpisodeState::Have(web_1080()));
+    assert_eq!(w.library_files().len(), 2);
+    // Once both are imported, history keeps one again.
+    let gone = w
+        .store
+        .retain_history(HistoryRetention::Number(1), Timestamp::now())
+        .await
+        .unwrap();
+    assert_eq!(gone.len(), 1, "{gone:?}");
+}
+
+/// What an import that stopped after the move and before the grab was settled leaves, and what
+/// the next step makes of it.
+#[tokio::test]
+async fn an_import_that_ran_again_after_the_move_converges_on_one_file_and_one_settling() {
+    let (mut w, id) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
+    let (grab, folder) = grabbed_and_completed(&mut w).await;
+    // The first step moved the video and was killed before it wrote anything else.
+    let target = w.library.join(PILOT);
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::copy(folder.join("The.Office.S01E01.mkv"), &target).unwrap();
+    fs::remove_file(folder.join("The.Office.S01E01.mkv")).unwrap();
+    assert!(w.live_grabs().await.len() == 1);
+
+    w.step().await;
+
+    assert_eq!(w.library_files(), [PILOT], "the one file, not a second");
+    assert_eq!(
+        file_of(&w, id, 1, 1).await,
+        Some((PILOT.to_owned(), 30_000))
+    );
+    assert_eq!(w.state(id, 1, 1).await, EpisodeState::Have(web_1080()));
+    let settled = w.grab(&grab.nzo_id).await;
+    assert!(settled.settled.is_some());
+    assert!(w.live_grabs().await.is_empty());
+    assert!(w.blocks(id).is_empty());
+    assert!(!folder.exists());
+    w.advance(DAY);
+    w.step().await;
+    assert_eq!(w.grab(&grab.nzo_id).await, settled, "settled once");
+    assert_eq!(w.library_files(), [PILOT]);
+}
+
+#[tokio::test]
+async fn an_import_that_stopped_after_the_copy_and_before_the_removal_is_finished_by_the_next() {
+    let (mut w, id) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
+    let (grab, folder) = grabbed_and_completed(&mut w).await;
+    let target = w.library.join(PILOT);
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::copy(folder.join("The.Office.S01E01.mkv"), &target).unwrap();
+
+    w.step().await;
+
+    assert_eq!(w.library_files(), [PILOT]);
+    assert_eq!(fs::read(&target).unwrap(), w.video(0));
+    assert!(!folder.exists(), "the original is taken away");
+    assert!(w.grab(&grab.nzo_id).await.settled.is_some());
+    assert_eq!(w.state(id, 1, 1).await, EpisodeState::Have(web_1080()));
+}
+
+#[tokio::test]
+async fn a_finished_folder_with_a_video_deeper_than_the_import_looks_is_kept() {
+    let (mut w, id) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
+    let (_, folder) = grabbed_and_completed(&mut w).await;
+    let mut deep = folder.clone();
+    for level in 0..10 {
+        deep = deep.join(format!("d{level}"));
+    }
+    fs::create_dir_all(&deep).unwrap();
+    fs::write(deep.join("The.Office.Extras.mkv"), b"never seen").unwrap();
+
+    w.step().await;
+
+    assert_eq!(w.library_files(), [PILOT]);
+    assert_eq!(w.state(id, 1, 1).await, EpisodeState::Have(web_1080()));
+    assert_eq!(
+        fs::read(deep.join("The.Office.Extras.mkv")).unwrap(),
+        b"never seen",
+        "the folder holds a video the import never looked at, so it stays"
+    );
+}
+
+#[tokio::test]
+async fn a_file_somebody_else_put_at_an_episodes_name_is_kept_and_is_the_episodes_file() {
+    let (mut w, id) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
+    let (_, folder) = grabbed_and_completed(&mut w).await;
+    let target = w.library.join(PILOT);
+    fs::create_dir_all(target.parent().unwrap()).unwrap();
+    fs::write(&target, b"my own copy").unwrap();
+
+    w.step().await;
+
+    assert_eq!(fs::read(&target).unwrap(), b"my own copy", "never replaced");
+    assert_eq!(w.library_files(), [PILOT]);
+    assert_eq!(file_of(&w, id, 1, 1).await, Some((PILOT.to_owned(), 11)));
+    assert!(
+        folder.join("The.Office.S01E01.mkv").is_file(),
+        "the download stays, since it was not imported"
+    );
+}
+
+#[tokio::test]
+async fn a_show_that_was_removed_gets_nothing_imported_from_its_grabs() {
+    let (mut w, id) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
+    let (grab, folder) = grabbed_and_completed(&mut w).await;
+    w.app.series().remove(id).await.unwrap();
+
+    w.step().await;
+    w.advance(DAY);
+    w.step().await;
+
+    assert!(w.library_files().is_empty());
+    assert!(
+        folder.join("The.Office.S01E01.mkv").is_file(),
+        "the download is the user's"
+    );
+    assert!(w.store.series_grab(&grab.nzo_id).await.unwrap().is_none());
+    assert!(w.live_grabs().await.is_empty());
+    assert_eq!(w.queued().await, 0);
+}
+
+#[tokio::test]
+async fn a_job_with_no_video_blocks_its_release_goes_and_the_episode_is_wanted_again() {
+    let (mut w, id) = pilot(Spec::new(&[("The.Office.S01E01.nfo", 5_000)])).await;
+    let (grab, folder) = grabbed_and_completed(&mut w).await;
+
+    w.step().await;
+
+    assert_eq!(
+        w.blocks(id),
+        [(E1.to_owned(), "no video for S01E01".to_owned())]
+    );
+    assert!(w.grab(&grab.nzo_id).await.settled.is_some());
+    assert_eq!(
+        w.grab_end(&grab.nzo_id).0.as_deref(),
+        Some("no video for S01E01")
+    );
+    assert_eq!(w.state(id, 1, 1).await, EpisodeState::Wanted);
+    assert!(w.library_files().is_empty());
+    assert!(
+        !folder.exists(),
+        "a folder that gave no video is removed, so that releases with nothing in them do not fill the disk"
+    );
+    assert_eq!(w.queued().await, 0, "the search it queued has run");
+    assert_eq!(
+        w.downloaded(),
+        [E1],
+        "and the blocked release was passed by"
+    );
+}
+
+#[tokio::test]
+async fn a_pack_with_a_video_missing_imports_the_rest_and_wants_the_one_it_lacks() {
+    let mut w = World::start(Spec::new(&[
+        ("The.Office.S01E01.1080p.WEB-FUSE.mkv", 10_000),
+        ("The.Office.S01E03.1080p.WEB-FUSE.mkv", 12_000),
+    ]))
+    .await;
+    w.tvmaze.set_shows(vec![show(w.now())]);
+    let season = "The.Office.S01.1080p.WEB.h264-FUSE";
+    w.indexer
+        .set_releases(vec![pack(season, Some(TVDB), 1, w.nzb_all())]);
+    let id = w.add_all(OFFICE).await;
+    let (grab, folder) = grabbed_and_completed(&mut w).await;
+    assert_eq!(grab.episodes.len(), 3);
+
+    w.step().await;
+
+    assert_eq!(w.state(id, 1, 1).await, EpisodeState::Have(web_1080()));
+    assert_eq!(w.state(id, 1, 2).await, EpisodeState::Wanted);
+    assert_eq!(w.state(id, 1, 3).await, EpisodeState::Have(web_1080()));
+    assert_eq!(
+        w.blocks(id),
+        [(season.to_owned(), "no video for S01E02".to_owned())]
+    );
+    assert_eq!(w.library_files().len(), 2);
+    assert!(!folder.exists(), "both videos in it were imported");
+}
+
+#[tokio::test]
+async fn a_finished_job_waits_for_a_library_and_says_so_once() {
+    let (mut w, id) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
+    let (grab, folder) = grabbed_and_completed(&mut w).await;
+    w.app
+        .writer()
+        .edit(|document| {
+            document.remove("series");
+        })
+        .await
+        .unwrap();
+    assert!(w.app.series().library().is_none());
+
+    w.step().await;
+    w.step().await;
+    w.advance(DAY);
+    w.step().await;
+
+    assert_eq!(w.live_grabs().await.len(), 1, "it is not settled");
+    assert!(w.library_files().is_empty());
+    assert!(folder.join("The.Office.S01E01.mkv").is_file());
+    let warnings = w.store.recent_warnings(10).await.unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert_eq!(warnings[0].kind, "series");
+
+    w.app.series().set_library(w.library.clone()).await.unwrap();
+    w.step().await;
+    assert_eq!(w.library_files(), [PILOT]);
+    assert!(w.grab(&grab.nzo_id).await.settled.is_some());
+    assert_eq!(w.state(id, 1, 1).await, EpisodeState::Have(web_1080()));
+}
+
+#[tokio::test]
+async fn an_import_that_cannot_be_made_is_tried_again_by_the_next_step() {
+    let (mut w, id) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
+    let (grab, folder) = grabbed_and_completed(&mut w).await;
+    // The library is not a folder now.
+    fs::remove_dir_all(&w.library).unwrap();
+    fs::write(&w.library, b"not a folder").unwrap();
+
+    w.step().await;
+
+    assert_eq!(w.live_grabs().await.len(), 1, "still live");
+    assert!(folder.join("The.Office.S01E01.mkv").is_file());
+    assert!(
+        w.blocks(id).is_empty(),
+        "a library that is broken blocks no release"
+    );
+    let warnings = w.store.recent_warnings(10).await.unwrap();
+    assert_eq!(warnings.len(), 1, "{warnings:?}");
+    assert!(
+        warnings[0].text.contains(E1) && warnings[0].text.contains("could not be imported"),
+        "{warnings:?}"
+    );
+
+    fs::remove_file(&w.library).unwrap();
+    fs::create_dir(&w.library).unwrap();
+    w.advance(60);
+    w.step().await;
+    assert_eq!(w.library_files(), [PILOT]);
+    assert!(w.grab(&grab.nzo_id).await.settled.is_some());
+    assert_eq!(files_below(&w.library), [PILOT]);
+}
+
+#[tokio::test]
+async fn an_import_that_fails_is_tried_again_a_minute_then_five_fifteen_an_hour_and_six_hours_later()
+ {
+    let (mut w, _) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
+    let (grab, folder) = grabbed_and_completed(&mut w).await;
+    fs::remove_dir_all(&w.library).unwrap();
+    fs::write(&w.library, b"not a folder").unwrap();
+
+    for (tries, wait) in [
+        (1, 60),
+        (2, 300),
+        (3, 900),
+        (4, 3_600),
+        (5, 21_600),
+        (6, 21_600),
+    ] {
+        w.step().await;
+        assert_eq!(
+            w.grab_end(&grab.nzo_id),
+            (None, tries, Some(w.now() + wait)),
+            "try {tries}"
+        );
+        w.advance(wait - 1);
+        w.step().await;
+        assert_eq!(
+            w.grab_end(&grab.nzo_id).1,
+            tries,
+            "nothing is tried before the wait is over"
+        );
+        w.advance(1);
+    }
+    assert!(folder.join("The.Office.S01E01.mkv").is_file());
+    let warnings = w.store.recent_warnings(10).await.unwrap();
+    assert_eq!(warnings.len(), 1, "said once: {warnings:?}");
+
+    fs::remove_file(&w.library).unwrap();
+    fs::create_dir(&w.library).unwrap();
+    w.step().await;
+    assert_eq!(w.library_files(), [PILOT]);
+    assert_eq!(w.grab_end(&grab.nzo_id).0.as_deref(), Some("imported"));
+}
+
+#[tokio::test]
+async fn a_library_that_is_gone_is_not_made_again_and_the_import_waits_for_it() {
+    let (mut w, id) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
+    let (grab, folder) = grabbed_and_completed(&mut w).await;
+    // The disk the library is on is not mounted.
+    fs::remove_dir(&w.library).unwrap();
+
+    w.step().await;
+
+    assert!(!w.library.exists(), "the library is not made");
+    assert_eq!(w.live_grabs().await.len(), 1, "still live");
+    assert!(folder.join("The.Office.S01E01.mkv").is_file());
+    assert!(w.blocks(id).is_empty());
+
+    fs::create_dir(&w.library).unwrap();
+    w.advance(60);
+    w.step().await;
+    assert_eq!(w.library_files(), [PILOT]);
+    assert!(w.grab(&grab.nzo_id).await.settled.is_some());
+}
+
+/// A failed job retried from History: the retry is a new job, and the grab of the old one goes
+/// with it, so what it downloads is imported.
+#[tokio::test]
+async fn a_failed_job_retried_from_history_is_imported_and_its_release_is_not_blocked() {
+    let (mut w, id) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 20_000)])).await;
+    w.lose(0);
+    w.step().await;
+    let grab = w.live_grabs().await.remove(0);
+    w.failed(&grab.nzo_id).await;
+    // The indexer is down, and its answers of before are older than the cache keeps them, so the
+    // search the failure queues waits.
+    w.indexer.set_faults(IndexerFaults {
+        error: Some(ErrorReply {
+            status: 503,
+            code: 900,
+            description: "down".into(),
+        }),
+        ..IndexerFaults::default()
+    });
+    w.advance(11 * 60);
+    w.step().await;
+    assert_eq!(w.blocks(id).len(), 1, "the failure blocked the release");
+    assert_eq!(w.queued().await, 1, "and queued a search of the episode");
+    assert_eq!(w.state(id, 1, 1).await, EpisodeState::Wanted);
+
+    // The news server has the articles again, and the user retries the job from History.
+    w.news.set_faults(Faults::default());
+    w.indexer.set_faults(IndexerFaults::default());
+    let retried = Retrier::new(
+        w.app.store(),
+        w.app.live().engine(),
+        w.app.adder().grabber(),
+        w.app.dispatcher(),
+    )
+    .retry(&grab.nzo_id, None)
+    .await
+    .unwrap();
+    let Retried::Download(job) = retried else {
+        panic!("{retried:?}");
+    };
+    assert_eq!(
+        w.state(id, 1, 1).await,
+        EpisodeState::Grabbed(job.clone()),
+        "the grab follows the job"
+    );
+    assert!(w.blocks(id).is_empty(), "the release is not blocked now");
+    assert_eq!(w.queued().await, 0, "the search the failure queued is gone");
+    assert!(w.store.series_grab(&grab.nzo_id).await.unwrap().is_none());
+
+    w.completed(&job).await;
+    w.step().await;
+
+    assert_eq!(w.library_files(), [PILOT]);
+    assert_eq!(w.state(id, 1, 1).await, EpisodeState::Have(web_1080()));
+    assert_eq!(w.grab_end(&job), (Some("imported".to_owned()), 0, None));
+    assert!(w.blocks(id).is_empty());
+    assert_eq!(w.downloaded(), [E1], "no other release was fetched");
+}
+
+/// Six releases of the pilot, none of which holds a video, as a spammer posts them.
+#[tokio::test]
+async fn an_episode_blocked_five_times_in_a_week_is_grabbed_again_only_when_it_is_searched_for() {
+    let groups = ["A", "B", "C", "D", "E", "F"];
+    let files = [
+        ("The.Office.S01E01.A.nfo", 5_000),
+        ("The.Office.S01E01.B.nfo", 5_000),
+        ("The.Office.S01E01.C.nfo", 5_000),
+        ("The.Office.S01E01.D.nfo", 5_000),
+        ("The.Office.S01E01.E.nfo", 5_000),
+        ("The.Office.S01E01.F.nfo", 5_000),
+    ];
+    let mut w = World::start(Spec::new(&files)).await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(w.now() - DAY)),
+    ]);
+    let titles: Vec<String> = groups
+        .iter()
+        .map(|group| format!("The.Office.S01E01.1080p.WEB.h264-{group}"))
+        .collect();
+    w.indexer.set_releases(
+        titles
+            .iter()
+            .enumerate()
+            .map(|(file, title)| release(title, Some(TVDB), 1, 1, w.nzb(file)))
+            .collect(),
+    );
+    let id = w.add_all(OFFICE).await;
+    w.step().await;
+
+    let mut folders = Vec::new();
+    for _ in 0..5 {
+        let grab = w.live_grabs().await.remove(0);
+        let row = w.completed(&grab.nzo_id).await;
+        folders.push(w.folder_of(&row));
+        w.advance(60);
+        w.step().await;
+    }
+
+    assert_eq!(w.blocks(id).len(), 5);
+    assert!(
+        w.live_grabs().await.is_empty(),
+        "the sixth release is not grabbed after the fifth block"
+    );
+    assert_eq!(w.state(id, 1, 1).await, EpisodeState::Wanted);
+    for folder in &folders {
+        assert!(!folder.exists(), "{}", folder.display());
+    }
+    let said: Vec<String> = w
+        .store
+        .recent_warnings(10)
+        .await
+        .unwrap()
+        .into_iter()
+        .filter(|warning| warning.kind == "series" && warning.text.contains("S01E01"))
+        .map(|warning| warning.text)
+        .collect();
+    assert_eq!(said.len(), 1, "{said:?}");
+
+    // The feed and the searches the schedule makes pass it by for days.
+    for _ in 0..6 {
+        w.advance(DAY);
+        w.step().await;
+    }
+    assert_eq!(w.downloaded().len(), 5);
+    assert!(w.live_grabs().await.is_empty());
+
+    // The user searches for the episode.
+    let pilot = w.episode(id, 1, 1).await.id;
+    w.app
+        .series()
+        .ask_search(SeriesTarget::Episode(id, pilot))
+        .await
+        .unwrap();
+    w.step().await;
+    assert_eq!(w.downloaded().len(), 6);
+    assert_eq!(w.live_grabs().await.len(), 1);
+}
+
+/// The watcher as `fusenet serve` runs it, with a tick far longer than the test: what it does
+/// after its first step, it does because a job changed.
+#[tokio::test]
+async fn the_running_watcher_imports_a_job_once_it_completes_without_waiting_for_its_tick() {
+    let (w, id) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
+    // The add woke the watcher; that wake is taken, so the step after the first is the tick's.
+    w.app.series().wake().notified().await;
+    let watcher = Watch::new(w.app.clone())
+        .every(Duration::from_secs(3_600))
+        .spawn();
+    let started = Instant::now();
+    loop {
+        if matches!(w.state(id, 1, 1).await, EpisodeState::Have(_)) {
+            break;
+        }
+        assert!(
+            started.elapsed() < PATIENCE,
+            "never imported: {:?}, {:?}",
+            w.state(id, 1, 1).await,
+            w.live_grabs().await
+        );
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    watcher.abort();
+    assert_eq!(w.library_files(), [PILOT]);
+    assert_eq!(w.downloaded(), [E1]);
+}
+
+/// A job the category's script failed, retried from History: the script runs again on the same
+/// job, and the grab the watcher settled when the script failed is live again.
+#[tokio::test]
+async fn a_job_whose_script_failed_retried_from_history_is_imported() {
+    let mut spec = Spec::new(&[("The.Office.S01E01.mkv", 30_000)]);
+    spec.script = Some(
+        "#!/bin/sh\nif [ -e \"$0.ran\" ]; then exit 0; fi\n: > \"$0.ran\"\n\
+         echo 'the notifier is down'\nexit 1\n",
+    );
+    let (mut w, id) = pilot(spec).await;
+    w.step().await;
+    let grab = w.live_grabs().await.remove(0);
+    w.failed(&grab.nzo_id).await;
+    w.step().await;
+    assert_eq!(w.blocks(id).len(), 1, "the failure blocked the release");
+    assert!(w.grab(&grab.nzo_id).await.settled.is_some());
+
+    let retried = Retrier::new(
+        w.app.store(),
+        w.app.live().engine(),
+        w.app.adder().grabber(),
+        w.app.dispatcher(),
+    )
+    .retry(&grab.nzo_id, None)
+    .await
+    .unwrap();
+    assert_eq!(retried, Retried::Script(grab.nzo_id.clone()));
+    assert_eq!(
+        w.state(id, 1, 1).await,
+        EpisodeState::Grabbed(grab.nzo_id.clone()),
+        "the grab is live again"
+    );
+    assert!(w.blocks(id).is_empty());
+
+    w.completed(&grab.nzo_id).await;
+    w.step().await;
+    assert_eq!(w.library_files(), [PILOT]);
+    assert_eq!(w.state(id, 1, 1).await, EpisodeState::Have(web_1080()));
+    assert_eq!(
+        w.grab_end(&grab.nzo_id),
+        (Some("imported".to_owned()), 0, None)
+    );
+    assert_eq!(w.downloaded(), [E1]);
+}

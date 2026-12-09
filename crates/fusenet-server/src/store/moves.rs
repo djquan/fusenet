@@ -3,7 +3,7 @@
 //! `job::apply` with a method of `domain::lifecycle`.
 
 use fusenet_config::HistoryRetention;
-use rusqlite::Connection;
+use rusqlite::{Connection, params};
 
 use super::{StoreError, history, job, narrate};
 use crate::domain::{HoldKind, JobRow, NzoId, Priority, Timestamp};
@@ -45,7 +45,8 @@ pub struct Removed {
 
 /// Makes a new job of the failed `old` and removes `old`, in one transaction: no row is both
 /// there and gone. The new row is last in the queue, and a `password` goes first in its list. A
-/// taken `new` is [`StoreError::DuplicateNzoId`], and the old row is still there then.
+/// grab of a show that names `old` goes with it (see [`follow_retry`]). A taken `new` is
+/// [`StoreError::DuplicateNzoId`], and the old row is still there then.
 pub(super) fn retry(
     conn: &Connection,
     old: &NzoId,
@@ -63,8 +64,46 @@ pub(super) fn retry(
     }
     job::delete(conn, old)?;
     job::insert(conn, &fresh)?;
+    follow_retry(conn, old, &fresh.nzo_id)?;
     narrate::retried(&row, &fresh.nzo_id);
     history::touch(conn)
+}
+
+/// The grab of a show that names the job `old` now names `new`, the job that retries it, which
+/// is `old` itself when a script runs again, and is live again: the watcher settled it when `old`
+/// failed, so the settling is undone, and the block of its release title and the searches that
+/// wait for its episodes, which that settling wrote, go. Nothing is done when no grab names
+/// `old`.
+pub(super) fn follow_retry(conn: &Connection, old: &NzoId, new: &NzoId) -> Result<(), StoreError> {
+    let (old, new) = (old.as_str(), new.as_str());
+    if old != new {
+        conn.prepare(
+            "INSERT INTO series_grab (nzo_id, series, indexer, guid, title, quality, grabbed) \
+             SELECT ?2, series, indexer, guid, title, quality, grabbed FROM series_grab \
+             WHERE nzo_id = ?1",
+        )?
+        .execute(params![old, new])?;
+        conn.prepare("UPDATE series_grab_episode SET nzo_id = ?2 WHERE nzo_id = ?1")?
+            .execute(params![old, new])?;
+        conn.prepare("DELETE FROM series_grab WHERE nzo_id = ?1")?
+            .execute([old])?;
+    }
+    conn.prepare(
+        "UPDATE series_grab SET settled = NULL, outcome = NULL, tries = 0, next_try = NULL \
+         WHERE nzo_id = ?1",
+    )?
+    .execute([new])?;
+    conn.prepare(
+        "DELETE FROM series_block WHERE (series, title) IN \
+         (SELECT series, title FROM series_grab WHERE nzo_id = ?1)",
+    )?
+    .execute([new])?;
+    conn.prepare(
+        "DELETE FROM series_search WHERE finished IS NULL AND episode IN \
+         (SELECT episode FROM series_grab_episode WHERE nzo_id = ?1)",
+    )?
+    .execute([new])?;
+    Ok(())
 }
 
 /// Takes every job held for `cause` back to waiting, in the position it had, and says which.
@@ -157,32 +196,34 @@ pub(super) fn delete_queued(conn: &Connection, ids: &[NzoId]) -> Result<Vec<Remo
 
 /// Deletes the finished jobs that `retention` lets go of, archived or not, oldest first, and gives
 /// back each one. `days` lets go of those that finished before `now` less that many days, and
-/// `number` of all but the ones that finished last, ties going to the one added last.
+/// `number` of all but the ones that finished last, ties going to the one added last. A job that a
+/// grab of a show names stays until the watcher has settled the grab, because its row is how the
+/// watcher learns what became of it; it still counts as one of the `number` kept.
 pub(super) fn retain(
     conn: &Connection,
     retention: HistoryRetention,
     now: Timestamp,
 ) -> Result<Vec<Removed>, StoreError> {
-    let mut ids: Vec<String> = match retention {
+    let (sql, bound) = match retention {
         HistoryRetention::All => return Ok(Vec::new()),
-        HistoryRetention::Days(days) => {
-            let cutoff = now.secs().saturating_sub(i64::from(days) * SECONDS_PER_DAY);
-            conn.prepare(
-                "SELECT nzo_id FROM job WHERE phase = 'finished' AND finished < ?1 \
-                 ORDER BY finished DESC, id DESC",
-            )?
-            .query_map([cutoff], |row| row.get(0))?
-            .collect::<Result<_, _>>()?
-        }
-        HistoryRetention::Number(keep) => conn
-            .prepare(
-                "SELECT nzo_id FROM job WHERE phase = 'finished' \
-                 ORDER BY finished DESC, id DESC LIMIT -1 OFFSET ?1",
-            )?
-            .query_map([i64::from(keep)], |row| row.get(0))?
-            .collect::<Result<_, _>>()?,
+        HistoryRetention::Days(days) => (
+            "SELECT nzo_id, finished, id FROM job WHERE phase = 'finished' AND finished < ?1",
+            now.secs().saturating_sub(i64::from(days) * SECONDS_PER_DAY),
+        ),
+        HistoryRetention::Number(keep) => (
+            "SELECT nzo_id, finished, id FROM job WHERE phase = 'finished' \
+             ORDER BY finished DESC, id DESC LIMIT -1 OFFSET ?1",
+            i64::from(keep),
+        ),
     };
-    ids.reverse();
+    let ids: Vec<String> = conn
+        .prepare(&format!(
+            "SELECT nzo_id FROM ({sql}) AS old WHERE NOT EXISTS \
+             (SELECT 1 FROM series_grab g WHERE g.nzo_id = old.nzo_id AND g.settled IS NULL) \
+             ORDER BY finished, id"
+        ))?
+        .query_map([bound], |row| row.get(0))?
+        .collect::<Result<_, _>>()?;
     let ids: Vec<NzoId> = ids.iter().filter_map(|id| NzoId::parse(id)).collect();
     delete_history(conn, &ids, Removal::Delete)
 }

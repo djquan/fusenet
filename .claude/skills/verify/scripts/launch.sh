@@ -34,6 +34,12 @@
 #              $RUN/indexer.faults is its faults file (an empty file means none; write
 #              `--takedown tvdb81189s1e2:404` or `--rate-limit 60` to it while it runs) and
 #              $RUN/indexer.requests has a line for each request it gets.
+#   --serve-tvmaze
+#              with --serve and --serve-news: also start the fake TVmaze
+#              (crates/fusenet-testserver/examples/serve-tvmaze.rs) on a free loopback port, with
+#              the show Show (2013, TheTVDB id 81189, the id of the fake indexer's episodes): one
+#              episode of season 1 that has aired and one that airs in 30 days. The config gets
+#              [series] metadata_url at it. $RUN/tvmaze.requests has a line for each request.
 #   --serve-crash-points
 #              with --serve: run a second build of fusenet (target/crash-points, `--features
 #              crash-points`) as the server, and as $FUSENET for the run. It reads FUSENET_CRASH_AT,
@@ -46,6 +52,7 @@ cd "$ROOT"
 cargo build -p fusenet-cli
 cargo build -p fusenet-testserver --example serve
 case " $* " in *" --serve-indexer "*) cargo build -p fusenet-testserver --example serve-indexer ;; esac
+case " $* " in *" --serve-tvmaze "*) cargo build -p fusenet-testserver --example serve-tvmaze ;; esac
 crash=0
 case " $* " in *" --serve-crash-points "*) crash=1 ;; esac
 if [ "$crash" = 1 ]; then
@@ -73,6 +80,7 @@ backup=0
 web=0
 web_news=0
 web_indexer=0
+web_tvmaze=0
 serve_args=()
 while [ $# -gt 0 ]; do
   case $1 in
@@ -80,14 +88,19 @@ while [ $# -gt 0 ]; do
     --serve) web=1 ;;
     --serve-news) web_news=1 ;;
     --serve-indexer) web_indexer=1 ;;
+    --serve-tvmaze) web_tvmaze=1 ;;
     --serve-crash-points) ;;
     --part-size) part_size=$2; shift ;;
     *) serve_args+=("$1") ;;
   esac
   shift
 done
-if [ "$web" = 0 ] && [ "$web_news$web_indexer$crash" != 000 ]; then
-  echo "--serve-news, --serve-indexer and --serve-crash-points need --serve" >&2
+if [ "$web" = 0 ] && [ "$web_news$web_indexer$web_tvmaze$crash" != 0000 ]; then
+  echo "--serve-news, --serve-indexer, --serve-tvmaze and --serve-crash-points need --serve" >&2
+  exit 2
+fi
+if [ "$web_tvmaze" = 1 ] && [ "$web_news" = 0 ]; then
+  echo "--serve-tvmaze needs --serve-news" >&2
   exit 2
 fi
 if [ "$web_indexer" = 1 ] && [ "$web_news" = 0 ]; then
@@ -198,6 +211,7 @@ chmod 600 "$RUN/config.toml"
 web_port=0
 indexer_port=0
 indexer_key=
+tvmaze_port=0
 web_env=()
 if [ "$crash" = 1 ]; then web_env=(FUSENET_TEST_TUNING=quick FUSENET_BOOT_ID=boot-1); fi
 if [ "$web" = 1 ]; then
@@ -243,6 +257,19 @@ if [ "$web" = 1 ]; then
       echo "grab_limit = 3"
     } >> "$RUN/web/config.toml"
   fi
+  if [ "$web_tvmaze" = 1 ]; then
+    : > "$RUN/tvmaze.requests"
+    nohup "$TVMAZE" --requests-file "$RUN/tvmaze.requests" > "$RUN/tvmaze.out" 2> "$RUN/tvmaze.err" &
+    echo $! > "$RUN/tvmaze.pid"
+    disown
+    tvmaze_port=$(wait_listening "$RUN/tvmaze.out" "$RUN/tvmaze.err" "$RUN/tvmaze.pid") || exit 1
+    [ -n "$tvmaze_port" ] || { echo "the TVmaze never reported its address" >&2; exit 1; }
+    {
+      echo
+      echo "[series]"
+      echo "metadata_url = \"http://127.0.0.1:$tvmaze_port\""
+    } >> "$RUN/web/config.toml"
+  fi
   nohup env ${web_env[@]+"${web_env[@]}"} "$FUSENET" serve --config "$RUN/web/config.toml" --listen "127.0.0.1:$web_port" \
     > "$RUN/web.out" 2> "$RUN/web.err" &
   echo $! > "$RUN/web.pid"
@@ -277,6 +304,9 @@ export INDEXER_KEY="$indexer_key"
 export INDEXER_URL=http://127.0.0.1:$indexer_port
 export INDEXER_FAULTS="$RUN/indexer.faults"
 export INDEXER_REQUESTS="$RUN/indexer.requests"
+export TVMAZE_PORT=$tvmaze_port
+export TVMAZE_URL=http://127.0.0.1:$tvmaze_port
+export TVMAZE_REQUESTS="$RUN/tvmaze.requests"
 ENV
 ln -sfn "$RUN" "$EVIDENCE/latest"
 echo "RUN=$RUN"

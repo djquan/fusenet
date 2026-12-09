@@ -5,20 +5,22 @@ use super::assets::{Assets, File};
 use super::csrf;
 use crate::http::ctx::{Ctx, Entry};
 
-/// The five places the navigation goes, in the order it lists them.
+/// The six places the navigation goes, in the order it lists them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Nav {
     Queue,
     History,
     Search,
+    Series,
     Settings,
     System,
 }
 
 impl Nav {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Queue,
         Self::Search,
+        Self::Series,
         Self::History,
         Self::Settings,
         Self::System,
@@ -29,6 +31,7 @@ impl Nav {
             Self::Queue => "Queue",
             Self::History => "History",
             Self::Search => "Search",
+            Self::Series => "Series",
             Self::Settings => "Settings",
             Self::System => "System",
         }
@@ -41,6 +44,7 @@ impl Nav {
             Self::Queue => "/queue",
             Self::History => "/history",
             Self::Search => "/search",
+            Self::Series => "/series",
             Self::Settings => "/settings/servers",
             Self::System => "/system/status",
         }

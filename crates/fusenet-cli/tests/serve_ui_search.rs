@@ -590,6 +590,15 @@ async fn a_release_that_cannot_be_had_says_why_adds_no_job_and_keeps_its_button(
 /// with what undoes it.
 const UNDO_AFTER_VERSION_5: &[(&str, &str)] = &[
     (
+        "012_series_reads.sql",
+        "DROP INDEX episode_airs; DROP INDEX episode_missing;",
+    ),
+    (
+        "011_series.sql",
+        "DROP TABLE series_search; DROP TABLE series_block; DROP TABLE series_grab_episode; \
+         DROP TABLE series_grab; DROP TABLE episode; DROP TABLE series;",
+    ),
+    (
         "010_failed_storage_kind.sql",
         "ALTER TABLE job DROP COLUMN storage_kind;",
     ),

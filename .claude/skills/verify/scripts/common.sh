@@ -6,6 +6,7 @@ EVIDENCE=$TARGET/verify-evidence
 FUSENET=$TARGET/debug/fusenet
 SERVE=$TARGET/debug/examples/serve
 INDEXER=$TARGET/debug/examples/serve-indexer
+TVMAZE=$TARGET/debug/examples/serve-tvmaze
 CA=$ROOT/fixtures/nntp/tls/ca.pem
 USER_NAME=verify
 USER_PASSWORD=verify-pw

@@ -1,0 +1,6 @@
+{% extends "app.html" %}
+{% import "series_macros.html" as s %}
+{% block title %}{{ show.heading }} - Series - fusenet{% endblock %}
+{% block content %}
+{% call s::show_body(chrome.base, show) %}{% endcall %}
+{% endblock %}

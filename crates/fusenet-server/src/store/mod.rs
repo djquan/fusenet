@@ -32,6 +32,7 @@ mod narrate;
 mod nzb;
 mod pause;
 mod readers;
+mod series;
 mod session;
 mod stats;
 mod target;
@@ -68,6 +69,11 @@ pub use meta::MetaKey;
 pub use metrics::Scrape;
 pub use moves::{Place, Removal, Removed};
 pub use nzb::StagedNzb;
+pub use series::{
+    AcrossRow, EpisodeFile, EpisodeGrab, EpisodeRow, NewSeries, NewSeriesGrab, Refreshed,
+    SearchResult, SearchRow, SearchScope, SeriesAdded, SeriesCounts, SeriesEpisodes, SeriesGrab,
+    SeriesPick, SeriesRow, SeriesSearch, SettledGrab, Settlement, SpecialRow,
+};
 pub use session::{SessionRow, WarningRow};
 
 use crate::domain::{JobRow, NzoId, Timestamp};
@@ -166,6 +172,24 @@ impl Store {
     pub async fn add_job(&self, job: NewJob) -> Result<Added, StoreError> {
         self.write(|reply| Command::AddJob {
             job: Box::new(job),
+            grab: None,
+            reply,
+        })
+        .await
+    }
+
+    /// Adds a job as [`Store::add_job`] does, for a show, and records its grab in the same
+    /// commit: the job is never there without the grab that says which show it is for. A grab
+    /// that cannot be recorded, of a show or an episode that is not stored, fails the add, and no
+    /// job is written. [`Added::Discarded`] records no grab either.
+    pub async fn add_series_job(
+        &self,
+        job: NewJob,
+        grab: NewSeriesGrab,
+    ) -> Result<Added, StoreError> {
+        self.write(|reply| Command::AddJob {
+            job: Box::new(job),
+            grab: Some(Box::new(grab)),
             reply,
         })
         .await

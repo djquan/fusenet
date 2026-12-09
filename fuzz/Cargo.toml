@@ -16,9 +16,11 @@ fusenet-nntp = { path = "../crates/fusenet-nntp" }
 fusenet-nzb = { path = "../crates/fusenet-nzb" }
 fusenet-par2 = { path = "../crates/fusenet-par2", features = ["fuzzing"] }
 fusenet-rar = { path = "../crates/fusenet-rar", features = ["fuzzing"] }
+fusenet-tv = { path = "../crates/fusenet-tv" }
 fusenet-yenc = { path = "../crates/fusenet-yenc" }
 libfuzzer-sys = "0.4.13"
 md-5 = { version = "0.11.0", default-features = false }
+serde_json = "1.0.154"
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "time", "io-util", "macros", "test-util"] }
 
 [[bin]]
@@ -111,6 +113,20 @@ bench = false
 [[bin]]
 name = "prowlarr_backup"
 path = "fuzz_targets/prowlarr_backup.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "release_title"
+path = "fuzz_targets/release_title.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tvmaze_show"
+path = "fuzz_targets/tvmaze_show.rs"
 test = false
 doc = false
 bench = false

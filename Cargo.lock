@@ -820,6 +820,7 @@ dependencies = [
  "fusenet-import",
  "fusenet-newznab",
  "fusenet-testserver",
+ "fusenet-tv",
  "futures-util",
  "getrandom 0.4.3",
  "hmac",
@@ -854,10 +855,20 @@ dependencies = [
  "fusenet-nzb",
  "fusenet-yenc",
  "rustls",
+ "serde_json",
  "serde_urlencoded",
  "sha2",
  "tokio",
  "tokio-rustls",
+]
+
+[[package]]
+name = "fusenet-tv"
+version = "0.1.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "thiserror",
 ]
 
 [[package]]

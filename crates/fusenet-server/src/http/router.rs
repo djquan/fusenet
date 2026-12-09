@@ -254,6 +254,7 @@ const TABLE: &[Entry] = &[
     entry(&[Lit("queue")], Get, Fixed(Route::Ui)),
     entry(&[Lit("history")], Get, Fixed(Route::Ui)),
     entry(&[Lit("search")], Get, Fixed(Route::Ui)),
+    entry(&[Lit("series")], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("indexers")], Get, Fixed(Route::Ui)),
     // A section's own address, which the UI sends to its first page, and each page with a slash
     // after it, which the UI takes off.
@@ -262,6 +263,7 @@ const TABLE: &[Entry] = &[
     entry(&[Lit("queue"), Lit("")], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("history"), Lit("")], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("search"), Lit("")], GetPost, Fixed(Route::Ui)),
+    entry(&[Lit("series"), Lit("")], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("indexers"), Lit("")], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("settings"), Lit("")], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("system"), Lit("")], GetPost, Fixed(Route::Ui)),
@@ -269,6 +271,7 @@ const TABLE: &[Entry] = &[
     entry(&[Lit("queue"), Rest], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("history"), Rest], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("search"), Rest], GetPost, Fixed(Route::Ui)),
+    entry(&[Lit("series"), Rest], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("indexers"), Rest], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("settings"), Rest], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("system"), Rest], GetPost, Fixed(Route::Ui)),
@@ -685,7 +688,8 @@ mod tests {
             reserved_bases(),
             [
                 "api", "history", "indexers", "login", "logout", "metrics", "native", "newznab",
-                "ping", "queue", "sabnzbd", "search", "settings", "setup", "static", "system"
+                "ping", "queue", "sabnzbd", "search", "series", "settings", "setup", "static",
+                "system"
             ]
         );
     }

@@ -4,7 +4,8 @@
 //! serve `BODY`, `STAT`, `GROUP`, `DATE` and `AUTHINFO`, and builds its articles from an
 //! [`ArticleSource`] with `fusenet-yenc`'s encoder. [`Faults`] break it on purpose, and can be
 //! changed while it runs. Several servers can run at once. It knows nothing about the client
-//! under test.
+//! under test. [`IndexerServer`] is a fake Newznab indexer and [`TvmazeServer`] a fake TVmaze,
+//! each a real HTTP server with faults of its own.
 
 mod dead;
 mod disk;
@@ -16,6 +17,7 @@ mod source;
 mod synthetic;
 mod tamper;
 mod tls;
+mod tvmaze;
 
 pub use dead::DeadAddress;
 pub use disk::{DiskFiller, MOST_FILLED};
@@ -27,6 +29,7 @@ pub use indexer::{
 pub use server::{ServerConfig, TestServer};
 pub use source::{ArticleSource, GROUP};
 pub use tls::test_ca_der;
+pub use tvmaze::{FakeShow, TvmazeConfig, TvmazeFaults, TvmazeServer};
 
 /// The README's examples, compiled and run as doctests.
 #[cfg(doctest)]

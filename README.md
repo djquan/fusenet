@@ -7,7 +7,7 @@ fusenet is a usenet downloader written in Rust. Give it an NZB file and your new
 fusenet is at version 0.1.0.
 
 - **Usable today:** the `fusenet` command line (`download`, `inspect`, `config check` and `import`) and `fusenet serve`. Each feature below has an end-to-end test that runs the real binary against a real NNTP test server.
-- **`fusenet serve`:** one process that downloads like SABnzbd, searches indexers like Prowlarr, and speaks both APIs, so that Sonarr and Radarr can use it. Its web UI has Queue, History, Search, Settings and System pages. A first run makes the config file and its keys, `/setup` and a login set the password, and `fusenet auth` manages both. It takes jobs by upload, by link and from a watched folder, queues them by priority and category, and runs them through the engine, with a pause, a speed limit and `no_dupes`. It lists your Newznab indexers, serves their feeds and one merged feed, and grabs a release as a job. Sonarr, Radarr, Lidarr, Prowlarr and NZBHydra2 use it as a download client, and dashboards such as Home Assistant and Homepage use the SABnzbd and Prowlarr reads, `set_config` and `/metrics` of the second tier. Settings, Apps connects Sonarr, Radarr and Lidarr to it in one step. [`docs/web-server/plan.md`](docs/web-server/plan.md) is its build plan, and [`crates/fusenet-server/README.md`](crates/fusenet-server/README.md) says what exists and what is not built yet.
+- **`fusenet serve`:** one process that downloads like SABnzbd, searches indexers like Prowlarr, and speaks both APIs, so that Sonarr and Radarr can use it. Its web UI has Queue, History, Search, Series, Settings and System pages. A first run makes the config file and its keys, `/setup` and a login set the password, and `fusenet auth` manages both. It takes jobs by upload, by link and from a watched folder, queues them by priority and category, and runs them through the engine, with a pause, a speed limit and `no_dupes`. It lists your Newznab indexers, serves their feeds and one merged feed, and grabs a release as a job. Sonarr, Radarr, Lidarr, Prowlarr and NZBHydra2 use it as a download client, and dashboards such as Home Assistant and Homepage use the SABnzbd and Prowlarr reads, `set_config` and `/metrics` of the second tier. Settings, Apps connects Sonarr, Radarr and Lidarr to it in one step. It also [watches TV series](#watching-a-series) itself, with no Sonarr: it learns a show's episodes from TVmaze, finds and downloads each one that has aired, and files it in a library folder. [`docs/web-server/plan.md`](docs/web-server/plan.md) is its build plan, and [`crates/fusenet-server/README.md`](crates/fusenet-server/README.md) says what exists and what is not built yet.
 - **Platforms:** Unix only (Linux, macOS, the BSDs). CI builds and tests on Linux only. The benchmarks ran on Linux and macOS.
 - **Releases:** none yet. Build from source.
 
@@ -169,6 +169,24 @@ fusenet import prowlarr /path/to/prowlarr_backup_*.zip
 - What fusenet has no place for (RSS feeds, sorting, schedules, notifications, torrent indexers) is listed with the reason. A key or password is never printed.
 - A second import changes nothing. What the config holds with other values is left alone and listed until you pass `--replace`. A running server is asked to read the file again.
 
+### Watching a series
+
+`fusenet serve` can do what Sonarr does for a show, with no Sonarr, download client or indexer manager beside it ([the verified journey](.claude/skills/verify/features/series.md), [the plan](docs/series/plan.md)).
+
+1. Open Series and set the library folder: a full path that exists, that fusenet can write to, and that is not its work folder, finished folder or data directory. It is `[series] library` in `config.toml`.
+2. Press Add, search for the show by name, choose its resolution (Any, or one of 2160p to 480p) and which episodes to monitor (All, Future or None), and press Add on its row.
+3. fusenet reads the show and its episodes from TVmaze, then searches your indexers for each monitored episode that has aired, by TheTVDB id, and reads each indexer's newest TV releases every 15 minutes (`[series] rss_every`). It grabs the best release for the show's resolution as a job in the category `series`, and never grabs a release that failed before.
+4. When the job completes, the video moves to `<library>/Show (Year)/Season 01/Show (Year) - S01E02 - Title [1080p WEB-DL].mkv`. The show's page says Have for the episode, and Unaired, Wanted or Grabbed for the others. The Search and Monitored buttons of a show, a season and an episode work as their names say. Remove stops watching and leaves the files.
+
+```toml
+[series]
+library = "/media/tv"
+category = "series"   # apart from tv, which a connected Sonarr imports from
+rss_every = "15m"
+```
+
+It does not look for a better release of an episode it already has, match daily shows by date or anime by absolute number, answer Sonarr's own API, or import files that are already on disk. Show data comes from [TVmaze](https://www.tvmaze.com/) under CC BY-SA 4.0.
+
 ### Categories
 
 A category says where a job's finished files go. In Settings, Categories, the Folder field is a path below the finished folder (`tv`, `shows/tv`), or a full path such as `/media/books`, and the card says where the files land (`Finished jobs land in ...`). A full path has to be a folder that exists and that fusenet can write to, and not fusenet's own work folder or data directory; the page says which of these is wrong. Only a signed-in session can set one. The SABnzbd API's `set_config` takes a relative folder only, so Sonarr and the other apps, which hold a key, cannot point a category at an arbitrary path. A job takes its category's folder when it is added, so changing a category does not move a job that is already queued, and one folder in another filesystem works (files are linked when they can be and copied when they cannot). In `config.toml` it is `dir` of `[[category]]`.
@@ -279,12 +297,13 @@ These runs used loopback to `fusenet-testserver` on the same machine. Loopback h
 | [`fusenet-config`](crates/fusenet-config/README.md) | The settings file that `download` and `serve` share |
 | [`fusenet-import`](crates/fusenet-import/README.md) | `fusenet import`: a SABnzbd `sabnzbd.ini` or a Prowlarr backup into the settings file. Not published |
 | [`fusenet-newznab`](crates/fusenet-newznab/README.md) | Newznab requests, capabilities and feeds as values, with no IO |
+| [`fusenet-tv`](crates/fusenet-tv/README.md) | Release names, TVmaze answers and the choice of a release for a watched series, with no IO |
 | [`fusenet-nzb`](crates/fusenet-nzb/README.md) | NZB parser |
 | [`fusenet-nntp`](crates/fusenet-nntp/README.md) | Async NNTP client |
 | [`fusenet-yenc`](crates/fusenet-yenc/README.md) | yEnc decoder with SIMD kernels, and an encoder |
 | [`fusenet-par2`](crates/fusenet-par2/README.md) | PAR2 verify, rename by hash and repair |
 | [`fusenet-rar`](crates/fusenet-rar/README.md) | RAR4 and RAR5 reader and decompressor |
-| [`fusenet-testserver`](crates/fusenet-testserver/README.md) | NNTP server with fault injection, for tests and benchmarks |
+| [`fusenet-testserver`](crates/fusenet-testserver/README.md) | NNTP server, fake Newznab indexer and fake TVmaze with fault injection, for tests, benchmarks and journeys |
 
 ## Documentation
 
@@ -293,6 +312,7 @@ These runs used loopback to `fusenet-testserver` on the same machine. Loopback h
 - [`AGENTS.md`](AGENTS.md): how to work in this repository (layout, rules, tests, commits).
 - [`docs/benchmarks.md`](docs/benchmarks.md): benchmark method and results.
 - [`docs/web-server/plan.md`](docs/web-server/plan.md): the plan for `fusenet serve`.
+- [`docs/series/plan.md`](docs/series/plan.md): the plan for watched series.
 - [`packaging/README.md`](packaging/README.md): the Docker image, the Compose file, the systemd unit, and the test that runs the image.
 - [`fixtures/README.md`](fixtures/README.md): where every test fixture comes from.
 - [`fuzz/README.md`](fuzz/README.md): the fuzz targets.

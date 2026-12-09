@@ -1,0 +1,257 @@
+//! Looking a show up, adding it, and keeping its episodes current.
+
+use std::collections::HashMap;
+
+use fusenet_tv::tvmaze::{Show, ShowHit};
+
+use super::{Series, SeriesError, TV_NEWZNAB_CATEGORY, TvmazeError};
+use crate::domain::{AddHow, Monitor, SeriesId, Timestamp};
+use crate::settings::ensure_category;
+use crate::store::{NewSeries, Refreshed, SeriesAdded};
+
+/// A show is read from TVmaze again when it was last read this long ago.
+pub const REFRESH_EVERY_SECS: i64 = 12 * 3600;
+/// A show whose refresh failed is not tried again for this long.
+const RETRY_AFTER_SECS: i64 = 15 * 60;
+/// How many shows one [`Series::refresh_due`] reads, so TVmaze's limit of 20 calls in 10 seconds
+/// is never near.
+pub const REFRESH_PER_CALL: usize = 10;
+/// The longest a search is, in bytes, before TVmaze is asked.
+const MAX_QUERY_BYTES: usize = 200;
+
+/// What [`Series::refresh_due`] did.
+#[derive(Debug, Default)]
+pub struct RefreshReport {
+    /// The shows that were read, with what changed in each.
+    pub refreshed: Vec<(SeriesId, Refreshed)>,
+    /// The shows whose refresh failed, with why.
+    pub failed: Vec<(SeriesId, SeriesError)>,
+}
+
+impl Series {
+    /// The shows TVmaze finds for `q`, best first. A search of nothing finds nothing, without a
+    /// call.
+    pub async fn lookup(&self, q: &str) -> Result<Vec<ShowHit>, SeriesError> {
+        let q = q.trim();
+        if q.is_empty() {
+            return Ok(Vec::new());
+        }
+        let q = truncated(q, MAX_QUERY_BYTES);
+        Ok(self.inner.tvmaze.search(q).await?)
+    }
+
+    /// Watches the show TVmaze knows as `tvmaze`, as `how` says. It reads the show and all its
+    /// episodes from TVmaze, makes the category of the show's downloads if the file has none, and
+    /// stores the show in one commit. A show added with [`Monitor::All`] has a search of the
+    /// whole show queued, and the watcher woken.
+    ///
+    /// Refused with [`SeriesError::NoLibrary`] before TVmaze is asked when no library is set, and
+    /// with [`SeriesError::Already`] when the show is watched.
+    pub async fn add(&self, tvmaze: u32, how: AddHow) -> Result<SeriesId, SeriesError> {
+        let snapshot = self.inner.live.snapshot();
+        let settings = &snapshot.settings;
+        if settings.series.library.is_none() {
+            return Err(SeriesError::NoLibrary);
+        }
+        if let Some(have) = self.inner.store.series_by_tvmaze(tvmaze).await? {
+            return Err(SeriesError::Already(have.id));
+        }
+        let show = self.inner.tvmaze.show(tvmaze).await?;
+        let category = &settings.series.category;
+        if !settings
+            .categories
+            .iter()
+            .any(|have| have.name.eq_ignore_ascii_case(category))
+        {
+            let name = category.clone();
+            self.inner
+                .writer
+                .edit(move |document| ensure_category(document, &name, TV_NEWZNAB_CATEGORY))
+                .await?;
+        }
+        let new = NewSeries {
+            folder: library_folder(&show),
+            show,
+            resolution: how.resolution,
+            monitor: how.monitor,
+            now: self.inner.clock.now(),
+        };
+        match self.inner.store.add_series(new).await? {
+            SeriesAdded::Created(id) => {
+                if how.monitor == Monitor::All {
+                    self.inner.wake.notify_one();
+                }
+                Ok(id)
+            }
+            SeriesAdded::Existing(id) => Err(SeriesError::Already(id)),
+        }
+    }
+
+    /// Reads the show from TVmaze again and brings its stored episodes in step: a new episode is
+    /// added, taking the show's monitor flag, a changed title or air date is taken, and an
+    /// episode TVmaze no longer lists is dropped unless it has a file. Nothing changes when
+    /// TVmaze gives no answer.
+    pub async fn refresh(&self, id: SeriesId) -> Result<Refreshed, SeriesError> {
+        self.refresh_at(id, self.inner.clock.now()).await
+    }
+
+    /// [`refresh`](Self::refresh) for each show last read 12 hours before `now` or more, or
+    /// never: the least recently read first, at most 10 in one call. It stops at the first
+    /// failure that says TVmaze cannot be asked now (unreachable, too many requests, an error
+    /// status), and a show whose refresh failed is left alone for 15 minutes, so a watcher that
+    /// calls this every minute asks TVmaze for nothing in between.
+    pub async fn refresh_due(&self, now: Timestamp) -> RefreshReport {
+        let mut report = RefreshReport::default();
+        let by = Timestamp::from_secs(now.secs() - REFRESH_EVERY_SECS);
+        let due = match self.inner.store.series_read_by(by).await {
+            Ok(due) => due,
+            Err(error) => {
+                tracing::warn!(%error, "could not list the shows that are due for a refresh");
+                return report;
+            }
+        };
+        let due: Vec<SeriesId> = {
+            let mut tried = lock(&self.inner.tried);
+            tried.retain(|_, at| at.secs() + RETRY_AFTER_SECS > now.secs());
+            due.into_iter()
+                .filter(|id| !tried.contains_key(id))
+                .take(REFRESH_PER_CALL)
+                .collect()
+        };
+        for id in due {
+            match self.refresh_at(id, now).await {
+                Ok(refreshed) => report.refreshed.push((id, refreshed)),
+                Err(error) => {
+                    lock(&self.inner.tried).insert(id, now);
+                    let down = matches!(
+                        error,
+                        SeriesError::Tvmaze(
+                            TvmazeError::Unreachable(_)
+                                | TvmazeError::RateLimited
+                                | TvmazeError::Status(_)
+                        )
+                    );
+                    report.failed.push((id, error));
+                    if down {
+                        break;
+                    }
+                }
+            }
+        }
+        report
+    }
+
+    async fn refresh_at(&self, id: SeriesId, now: Timestamp) -> Result<Refreshed, SeriesError> {
+        let row = self
+            .inner
+            .store
+            .series(id)
+            .await?
+            .ok_or(SeriesError::NotFound)?;
+        let show = self.inner.tvmaze.show(row.tvmaze).await?;
+        let refreshed = self
+            .inner
+            .store
+            .refresh_series(id, show, now)
+            .await?
+            .ok_or(SeriesError::NotFound)?;
+        lock(&self.inner.tried).remove(&id);
+        Ok(refreshed)
+    }
+}
+
+fn lock<K, V>(mutex: &std::sync::Mutex<HashMap<K, V>>) -> std::sync::MutexGuard<'_, HashMap<K, V>> {
+    mutex
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
+}
+
+/// `q` cut to at most `max` bytes at a character boundary.
+fn truncated(q: &str, max: usize) -> &str {
+    let mut end = q.len().min(max);
+    while !q.is_char_boundary(end) {
+        end -= 1;
+    }
+    &q[..end]
+}
+
+/// The folder of the library a show is kept in: `Title (Year)`, or `Title` when TVmaze dates no
+/// premiere. It is made safe the way the engine makes a job's folder (`folder_name`), and the
+/// year is kept when the title is cut to fit. A title that leaves nothing is `Show <id>`.
+pub(super) fn library_folder(show: &Show) -> String {
+    let fallback = || format!("Show {}", show.id);
+    let year = show
+        .premiered
+        .map(|date| format!(" ({})", date.year()))
+        .unwrap_or_default();
+    let mut title = fusenet::folder_name(&show.name).unwrap_or_else(fallback);
+    while title.len() + year.len() > fusenet::MAX_FOLDER_BYTES {
+        title.pop();
+    }
+    fusenet::folder_name(&format!("{}{year}", title.trim_end())).unwrap_or_else(fallback)
+}
+
+#[cfg(test)]
+mod tests {
+    use fusenet_tv::AirDate;
+
+    use super::*;
+
+    fn show(name: &str, premiered: Option<(u16, u8, u8)>) -> Show {
+        Show {
+            id: 7,
+            name: name.to_owned(),
+            url: None,
+            premiered: premiered.and_then(|(y, m, d)| AirDate::new(y, m, d)),
+            status: None,
+            network: None,
+            country: None,
+            tvdb: None,
+            imdb: None,
+            episodes: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn the_folder_is_the_title_and_the_year_of_the_premiere() {
+        assert_eq!(
+            library_folder(&show("The Office", Some((2005, 3, 24)))),
+            "The Office (2005)"
+        );
+        assert_eq!(library_folder(&show("The Office", None)), "The Office");
+    }
+
+    #[test]
+    fn a_title_is_made_a_safe_folder_name() {
+        assert_eq!(
+            library_folder(&show("AC/DC: Live\u{7}", Some((2020, 1, 1)))),
+            "AC_DC: Live_ (2020)"
+        );
+        assert_eq!(
+            library_folder(&show("..", Some((2020, 1, 1)))),
+            "Show 7 (2020)"
+        );
+        assert_eq!(library_folder(&show("///", None)), "Show 7");
+        assert_eq!(library_folder(&show("  Padded  ", None)), "Padded");
+    }
+
+    #[test]
+    fn a_title_that_is_too_long_is_cut_and_the_year_stays() {
+        let folder = library_folder(&show(&"é".repeat(300), Some((2013, 9, 24))));
+        assert!(folder.ends_with(" (2013)"), "{folder}");
+        assert!(
+            folder.len() <= fusenet::MAX_FOLDER_BYTES,
+            "{}",
+            folder.len()
+        );
+        assert!(folder.starts_with('é'));
+    }
+
+    #[test]
+    fn a_search_is_cut_at_a_character() {
+        assert_eq!(truncated("abc", 200), "abc");
+        assert_eq!(truncated("abcdef", 3), "abc");
+        assert_eq!(truncated("aé", 2), "a", "é takes bytes 1 and 2");
+        assert_eq!(truncated("é", 0), "");
+    }
+}

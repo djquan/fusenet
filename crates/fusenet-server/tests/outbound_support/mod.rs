@@ -323,6 +323,10 @@ pub fn indexer(allow_private: bool) -> Outbound {
     client(Purpose::Indexer { allow_private })
 }
 
+pub fn metadata(allow_private: bool) -> Outbound {
+    client(Purpose::Metadata { allow_private })
+}
+
 pub fn refusal(result: Result<Reply, Error>) -> Refusal {
     match result {
         Err(Error::Refused(refusal)) => refusal,

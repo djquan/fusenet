@@ -20,7 +20,7 @@ use crate::domain::{
     Credential, FetchUrl, GrabOrigin, NzoId, ReleaseLink, Source, Target, Timestamp,
 };
 use crate::settings::{Live, Snapshot};
-use crate::store::{Added, NewGrab, NewJob, Store, StoreError};
+use crate::store::{Added, NewGrab, NewJob, NewSeriesGrab, Store, StoreError};
 use crate::unfollowed::open_regular;
 
 /// Why a job was not added.
@@ -187,7 +187,7 @@ impl Adder {
             path: path.to_owned(),
         };
         let (id, _) = self
-            .add_intake(snap, intake, None, &Wanted::default(), source)
+            .add_intake(snap, intake, None, &Wanted::default(), source, None)
             .await?;
         Ok(id)
     }
@@ -222,7 +222,7 @@ impl Adder {
     ) -> Result<NzoId, AddError> {
         let stem = without_nzb_extension(file_name);
         let (id, content) = self
-            .add_intake(snap, intake, Some(stem), wanted, source)
+            .add_intake(snap, intake, Some(stem), wanted, source, None)
             .await?;
         self.link_release(snap, &id, content).await;
         Ok(id)
@@ -230,6 +230,7 @@ impl Adder {
 
     /// Adds the NZB of a release that was grabbed from an indexer, as a waiting job named by
     /// `wanted`, else the release's title as `release` has it, and links the job to the release.
+    /// A grab of a show is recorded in the commit that adds the job.
     pub async fn grabbed(
         &self,
         snap: &Snapshot,
@@ -237,9 +238,12 @@ impl Adder {
         wanted: &Wanted,
         release: ReleaseLink,
         origin: GrabOrigin,
+        series: Option<NewSeriesGrab>,
     ) -> Result<NzoId, AddError> {
         let source = Source::Grab { origin };
-        let (id, _) = self.add_intake(snap, intake, None, wanted, source).await?;
+        let (id, _) = self
+            .add_intake(snap, intake, None, wanted, source, series)
+            .await?;
         if let Err(error) = self.store.link_release(&id, release).await {
             tracing::warn!(%error, "could not link a grabbed job to its release");
         }
@@ -255,6 +259,7 @@ impl Adder {
         stem: Option<&str>,
         wanted: &Wanted,
         source: Source,
+        series: Option<NewSeriesGrab>,
     ) -> Result<(NzoId, JobId), AddError> {
         let content = JobId::from_nzb_bytes(&intake.bytes);
         let facts = intake.facts;
@@ -297,7 +302,11 @@ impl Adder {
             nzb: staged,
         };
         let id = job.nzo_id.clone();
-        if self.store.add_job(job).await? == Added::Discarded {
+        let added = match series {
+            Some(grab) => self.store.add_series_job(job, grab).await?,
+            None => self.store.add_job(job).await?,
+        };
+        if added == Added::Discarded {
             return Err(AddError::Duplicate);
         }
         self.wake.wake();

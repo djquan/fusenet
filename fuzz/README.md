@@ -90,6 +90,17 @@ ones:
 | `sabnzbd_ini` (`-max_len=65536`) | 307,865 | 2550 | 10103 | 1584 | 0 |
 | `prowlarr_backup` (`-max_len=300000`) | 717,426 | 3632 | 12872 | 1489 | 0 |
 
+Short runs of the series targets, 2026-12-08, on the same machine (a load average of about 2 from other work), both at once
+with one worker each, 300 seconds each with `ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0`, from the corpora seeded as
+below and grown by earlier runs. `release_title` found a crash in its first minute (a range that covered an episode the
+list already had listed it twice, `S01E02E1-5`), fixed with a regression test in `crates/fusenet-tv/tests/release.rs`; the
+run below is of the fixed code. These too are smoke runs, not long ones:
+
+| Target | Execs | cov | ft | Corpus | Crashes |
+|---|---:|---:|---:|---:|---|
+| `release_title` (`-max_len=1100`) | 13,833,851 | 1028 | 4237 | 1568 | 0 |
+| `tvmaze_show` (`-max_len=200000`) | 2,116,102 | 3169 | 12992 | 2875 | 0 |
+
 ## rar_open
 
 Opens arbitrary bytes as a single RAR volume and extracts every entry, asserting that nothing
@@ -397,4 +408,81 @@ zip=$(ls fixtures/import/prowlarr/*.zip); tmp=$(mktemp -d); unzip -q "$zip" -d "
 (printf '\0'; cat "$zip") > fuzz/corpus/prowlarr_backup/zip-whole
 (printf '\1'; cat "$tmp/config.xml"; printf '\0'; cat "$tmp/prowlarr.db") > fuzz/corpus/prowlarr_backup/folder-whole
 rm -rf "$tmp"
+```
+
+## release_title
+
+Reads arbitrary text as a release name with `fusenet_tv::release::parse`. When it reads, the show is a part of the name,
+the revision is 1 to 3, an episode list has 1 to 50 numbers, and a second read gives the same release. The numbering is
+then written in its plain form (`Show.S02E05E06.720p`, `Show.S02.720p`, `Show.2024.01.15.720p`) and read again, and must
+come back equal; and the name in upper case must give the same numbering, quality and revision. That checks the list,
+range and season paths of the reader against each other (the crash it found was a range that listed an episode twice,
+which the plain form lists once). Names over 1,024 bytes are `None`, so `-max_len` is a little over that.
+
+```sh
+ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0 \
+  cargo +nightly fuzz run release_title -- -max_total_time=300 -rss_limit_mb=512 -max_len=1100
+```
+
+Seed the corpus with names of each shape (a list, a range, a pack, the packs it refuses, a date, a revision, a P2P name,
+a file name, an anime name that gives nothing, and a list over the limit):
+
+```sh
+mkdir -p fuzz/corpus/release_title
+while IFS= read -r title; do
+  printf '%s' "$title" > "fuzz/corpus/release_title/$(printf '%s' "$title" | sha1sum | cut -c1-12)"
+done <<'TITLES'
+Breaking.Bad.S05E14.Ozymandias.720p.HDTV.x264-IMMERSE
+Game.of.Thrones.S08E06.The.Iron.Throne.1080p.AMZN.WEB-DL.DDP5.1.H.264-GoT
+Show.Name.S01E02E03.720p.HDTV.x264-GRP
+Show.Name.S01E02-E04.720p.HDTV.x264-GRP
+Show.Name.S01E02-04.720p.HDTV.x264-GRP
+Show.Name.S01E01-S01E03.720p.HDTV
+Show.Name.S01.E02.E03.720p.HDTV
+Show.Name.1x02.HDTV.XviD-LOL
+Show Name - 1x02-03 - Titles
+Show.Name.S01.COMPLETE.720p.BluRay.x264-GRP
+Show Name Season 1 Complete 720p HDTV
+Show Name Season 2 Episode 5 1080p
+Show.Name.S01-S03.COMPLETE.720p.BluRay
+Show.Name.Seasons.1-3.1080p.WEB-DL
+Show.Name.2024.01.15.1080p.WEB.h264-GRP
+Show Name 2024 01 15 720p HDTV
+Show.Name.S01E02.REAL.PROPER.720p.HDTV.x264-GRP
+Show.Name.S01E02.2160p.UHD.BluRay.REMUX.HDR.HEVC-GRP
+Show.Name.S01E02.1080p.WEB-Rip.x264-GRP
+[Group] Show Name - S02E05 [WEB 1080p x265]
+Show Name (2020) - S01E02 - Title [1080p WEB-DL]
+Marvels.Agents.of.S.H.I.E.L.D.S01E01.720p.HDTV.x264-GRP
+show.name.s01e02.720p-grp.mkv
+S01E02.mkv
+[SubsPlease] Show Name - 05 (1080p) [ABCD1234].mkv
+Show.Name.S01E01-E51.720p.HDTV
+TITLES
+```
+
+## tvmaze_show
+
+Reads arbitrary bytes as one of TVmaze's answers. The first byte chooses: odd, the rest is a search (`read_search`); even,
+it is a show with its episodes (`read_show`). Nothing may panic. A search holds at most `MAX_HITS` hits, a show at most
+`MAX_EPISODES` episodes, and no two episodes of a show share an id or a season and number, which is what the server's unique
+keys need. A show that reads reads the same again, and the same document written compactly through `serde_json`'s own value
+type reads the same (a document that is not a value, such as one with a lone surrogate in a field no one reads, is not
+compared). The limits, the visitor that skips the episodes over the limit and the duplicate rule are what this target is for.
+
+```sh
+ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0 \
+  cargo +nightly fuzz run tvmaze_show -- -max_total_time=300 -rss_limit_mb=512 -max_len=200000
+```
+
+Seed the corpus from the fixtures (every show and every search, each behind its control byte):
+
+```sh
+mkdir -p fuzz/corpus/tvmaze_show
+for f in fixtures/tv/show-*/show.json; do
+  { printf '\0'; cat "$f"; } > "fuzz/corpus/tvmaze_show/$(basename "$(dirname "$f")")"
+done
+for f in fixtures/tv/search-*/search.json; do
+  { printf '\1'; cat "$f"; } > "fuzz/corpus/tvmaze_show/$(basename "$(dirname "$f")")"
+done
 ```

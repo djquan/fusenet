@@ -1,6 +1,6 @@
 # fusenet-testserver
 
-A real NNTP server and a fake Newznab indexer for tests and benchmarks, both with fault injection. It listens on a TCP socket on `127.0.0.1`, with implicit TLS if asked, and speaks enough of RFC 3977 to serve `BODY`, `STAT`, `GROUP`, `DATE` and `AUTHINFO`. It builds each article from an `ArticleSource` with the encoder of [`fusenet-yenc`](../fusenet-yenc/README.md). It knows nothing about the client under test.
+A real NNTP server, a fake Newznab indexer and a fake TVmaze for tests and benchmarks, each with fault injection. It listens on a TCP socket on `127.0.0.1`, with implicit TLS if asked, and speaks enough of RFC 3977 to serve `BODY`, `STAT`, `GROUP`, `DATE` and `AUTHINFO`. It builds each article from an `ArticleSource` with the encoder of [`fusenet-yenc`](../fusenet-yenc/README.md). It knows nothing about the client under test.
 
 The crate is `publish = false`. The project's tests use it instead of mocks: a client test talks to this server over a real socket, and a failure case sets one of its `Faults`.
 
@@ -112,6 +112,64 @@ async fn main() -> std::io::Result<()> {
 }
 ```
 
+## The fake TVmaze
+
+`TvmazeServer` is TVmaze on `127.0.0.1`: a real HTTP server (axum) that answers in TVmaze's own JSON and field names, so the client under test reads what `api.tvmaze.com` would send. A test sets `[series] metadata_url` to `url()`.
+
+| Item | Role |
+| --- | --- |
+| `TvmazeServer::start(TvmazeConfig)` | Binds a free port and serves until `shutdown()`. `addr()` and `url()` say where |
+| `TvmazeConfig::new(shows)` | The shows TVmaze knows, and the first `faults` |
+| `FakeShow::new(id, name, premiered)` | A running show. `premiered` is `Some("2013-09-24")` or `None`. Chain `tvdb(id)`, `status(..)`, `ended(date)`, `network(..)`, `web_channel(..)`, `country(Some("GB"))` (the channels' country, `US` unless set, `None` for none) and `updated(seconds)` |
+| `.episode(season, number, title, airstamp)`, `.special(season, title, airstamp)` | An episode, or a special with no number and the type `significant_special`. `airstamp` is seconds since 1970 or `None`: the episode's `airdate`, `airtime` and `airstamp` are written from it in UTC, and are `""`, `""` and `null` without one |
+| `set_shows`, `set_faults`, `requests()` | Replace the shows or the faults while it runs. `requests()` is every path and query seen, in order, whatever it was answered with |
+
+| Route | Answer |
+| --- | --- |
+| `GET /search/shows?q=` | `[{"score", "show"}]` for the shows whose name holds every word of `q`, in any case, best score first (the exact name scores 1). `[]` for nothing or an empty `q`; `400` with no `q` |
+| `GET /shows/{id}` | The show. With `?embed=episodes` it has `_embedded.episodes` too. `404` for an id it does not know |
+| `GET /lookup/shows?thetvdb=ID` | `301` to `/shows/{id}` on this server, as TVmaze does; `404` for an id no show has |
+
+| Fault | What TVmaze does |
+| --- | --- |
+| `too_many` | The next N requests are `429`, then none |
+| `error` | Every request is `500`, once `too_many` is spent |
+| `hold` | A request is recorded and then waits until `set_faults` gives a set without `hold`, or the server shuts down |
+
+```rust
+use fusenet_testserver::{FakeShow, TvmazeConfig, TvmazeFaults, TvmazeServer};
+use tokio::io::{AsyncReadExt, AsyncWriteExt};
+use tokio::net::TcpStream;
+
+async fn get(server: &TvmazeServer, target: &str) -> std::io::Result<String> {
+    let mut stream = TcpStream::connect(server.addr()).await?;
+    let request = format!("GET {target} HTTP/1.1\r\nHost: tvmaze\r\nConnection: close\r\n\r\n");
+    stream.write_all(request.as_bytes()).await?;
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).await?;
+    Ok(answer)
+}
+
+#[tokio::main]
+async fn main() -> std::io::Result<()> {
+    let alpha = FakeShow::new(1001, "Alpha", Some("2013-09-24"))
+        .tvdb(81189)
+        .episode(1, 1, "Pilot", Some(1_380_067_200));
+    let server = TvmazeServer::start(TvmazeConfig::new(vec![alpha])).await?;
+
+    let show = get(&server, "/shows/1001?embed=episodes").await?;
+    assert!(show.starts_with("HTTP/1.1 200") && show.contains("2013-09-25T00:00:00+00:00"));
+
+    server.set_faults(TvmazeFaults { too_many: 1, ..TvmazeFaults::default() });
+    assert!(get(&server, "/shows/1001").await?.starts_with("HTTP/1.1 429"));
+    assert!(get(&server, "/shows/1001").await?.starts_with("HTTP/1.1 200"));
+    assert_eq!(server.requests().len(), 3);
+
+    server.shutdown().await;
+    Ok(())
+}
+```
+
 ## Standalone server
 
 `examples/serve.rs` runs a `TestServer` on its own, so a person, an agent or the benchmark harness can point a real downloader at it. It serves files from `--dir`, or `--synthetic NAME:BYTES` files, writes the NZB, prints `listening <addr>`, and serves until it is killed:
@@ -134,10 +192,22 @@ echo '--rate-limit 30' > /tmp/faults    # now every request is a 429
 
 Run it with an unknown flag to list the options.
 
+## Standalone TVmaze
+
+`examples/serve-tvmaze.rs` runs a `TvmazeServer` on its own so a journey can point `[series] metadata_url` of `fusenet serve` at it. It knows one show (`--show`, `--id`, `--tvdb` with 0 for none, `--premiered`) with `--aired` episodes of season 1 from the premiere on and `--upcoming` more that air from 30 days from now, prints `listening <addr>`, and serves until it is killed. `--requests-file FILE` gets the path and query of each request, within 100 ms. Run it with an unknown flag to list the options.
+
+```sh
+cargo run -p fusenet-testserver --example serve-tvmaze -- --aired 3 --upcoming 2 &
+```
+
+The flag parsing and the date of the premiere have unit tests in the example.
+
 ## Tests
 
 `tests/protocol.rs` speaks NNTP to the server by hand over a plain socket and holds it to RFC 3977, RFC 4643 and its faults. It uses no client crate.
 
 `tests/disk.rs` runs `DiskFiller` on a real filesystem: what it holds, that its claim is too big with it and fits without it, that dropping it removes its file, and that a second filler waits for the first.
+
+`tests/tvmaze.rs` speaks HTTP to the fake TVmaze by hand. It holds every route and field name, the dates written from an airstamp (a leap day, the epoch), the search's words and order, the redirect of a lookup, the shows changing while the server runs, each fault, and a shutdown that does not wait for a held request.
 
 `tests/indexer.rs` speaks HTTP to the fake indexer by hand and reads its answers with `fusenet-newznab`. It covers caps, search by text, category, ids, season and episode, paging, every link style, every fault, the faults changing while the server runs, a shutdown that does not wait for a delayed answer, and a grab that downloads the NZB and then the articles it names from a `TestServer`. The flag parsing of `serve-indexer` has unit tests in the example.

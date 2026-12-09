@@ -18,6 +18,8 @@ pub enum BodyCap {
     Rss,
     /// A Newznab `t=caps` document: 1 MiB.
     Caps,
+    /// A TVmaze answer, a show with its episodes at most: 8 MiB, what `fusenet-tv` reads.
+    Metadata,
     /// What an app lists: its indexers and download clients as JSON, whose entries weigh 8 KB
     /// each in Sonarr, so a hundred of them pass 1 MiB: 16 MiB.
     App,
@@ -30,6 +32,7 @@ impl BodyCap {
             Self::Nzb => 100 << 20,
             Self::Rss => 16 << 20,
             Self::Caps => 1 << 20,
+            Self::Metadata => 8 << 20,
             Self::App => 16 << 20,
         }
     }
@@ -39,6 +42,7 @@ impl BodyCap {
             Self::Nzb => "NZB",
             Self::Rss => "RSS",
             Self::Caps => "caps",
+            Self::Metadata => "metadata",
             Self::App => "app",
         }
     }
