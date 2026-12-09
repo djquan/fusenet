@@ -357,10 +357,15 @@ async fn a_cancel_of_post_processing_stops_the_job_fails_it_cancelled_and_a_retr
         "history says where the files are"
     );
     assert!(work.is_dir(), "the work directory is kept for a retry");
-    assert!(
-        dispatcher.board().view().job(&id).is_none(),
-        "the board lets the job go"
-    );
+    // The cancel is answered before the run's end takes the job off the board.
+    let let_go = async {
+        while dispatcher.board().view().job(&id).is_some() {
+            tokio::time::sleep(Duration::from_millis(5)).await;
+        }
+    };
+    tokio::time::timeout(Duration::from_secs(60), let_go)
+        .await
+        .expect("the board lets the job go");
     assert!(
         dispatcher.orphans().await.unwrap().is_empty(),
         "a failed job's directory is its row's"
