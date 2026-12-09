@@ -162,12 +162,38 @@ fn a_name_has_its_key_and_the_year_the_key_leaves_out() {
         ("1923 (2022)", "1923", Some(2022)),
         ("", "", None),
     ] {
+        let read = Name::new(name);
+        assert_eq!((read.key.as_str(), read.year), (key, year), "{name}");
+    }
+}
+
+#[test]
+fn a_name_has_its_key_without_the_country_it_ends_with() {
+    for (name, without) in [
+        ("The Office US", Some("theoffice")),
+        ("The.Office.UK", Some("theoffice")),
+        ("The Office (AU)", Some("theoffice")),
+        ("the_office_nz", Some("theoffice")),
+        ("The Office [CA]", Some("theoffice")),
+        ("The Office US 2005", Some("theoffice")),
+        ("The Office (UK) (2001)", Some("theoffice")),
+        ("Show & Tell US", Some("showandtell")),
+        ("Café US", Some("cafe")),
+        ("The Office", None),
+        ("The Office 2005", None),
+        ("The Office US Extra", None),
+        ("The Office USA", None),
+        ("The Office GB", None),
+        ("The Office DE", None),
+        ("Us", None),
+        ("US 2005", None),
+        ("Jesus", None),
+        ("JesCA", None),
+        ("", None),
+    ] {
         assert_eq!(
-            Name::new(name),
-            Name {
-                key: key.to_owned(),
-                year
-            },
+            Name::new(name).without_country.as_deref(),
+            without,
             "{name}"
         );
     }

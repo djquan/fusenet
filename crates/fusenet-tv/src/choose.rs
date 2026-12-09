@@ -155,6 +155,10 @@ pub struct Pick {
 ///    no show's key. When the title's show ends in a year, that year must also be the show's
 ///    [`year`](Show::year): `Battlestar.Galactica.1978` is not the show of 2003, and no year is
 ///    a year of a show that has none. A title that names no year is this show by its key alone.
+///    A title's show may also end in a country word (`us`, `uk`, `au`, `nz`, `ca`) that the
+///    show's key lacks: `The.Office.US` is the show `The Office`. It is tried after the whole
+///    key, so a show whose title ends in such a word keeps it, and a show whose own title has
+///    another country is refused.
 /// 3. Every episode it covers is wanted. A season pack also needs its season fully aired and
 ///    every monitored episode of it wanted.
 /// 4. Its resolution is the show's, or the show's is any.
@@ -252,6 +256,10 @@ fn is_this_show(show: &Show, offer: &Offer, release: &Release) -> bool {
         return false;
     }
     show.keys.contains(&name.key)
+        || name
+            .without_country
+            .as_ref()
+            .is_some_and(|key| show.keys.contains(key))
 }
 
 fn wanted_episodes(wants: &Wants, numbering: &Numbering) -> Option<Vec<(u16, u16)>> {

@@ -13,8 +13,8 @@ pub fn key(name: &str) -> String {
     Name::new(name).key
 }
 
-/// A title or a release's show part, read for comparing with another: its [`key`], and the
-/// year the key leaves out.
+/// A title or a release's show part, read for comparing with another: its [`key`], the year
+/// the key leaves out, and the key without a country.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Name {
     /// The key of the name.
@@ -23,6 +23,10 @@ pub struct Name {
     /// `"Battlestar Galactica 1978"` has the key `battlestargalactica` and the year 1978, and so
     /// has `"Battlestar Galactica (1978)"`; `"1923"` has no year.
     pub year: Option<u16>,
+    /// The key without its last word, when that word is a country release names add to a title
+    /// (`us`, `uk`, `au`, `nz` or `ca`) and a word comes before it. `"The Office (US) 2005"` has
+    /// the key `theofficeus` and this key, `theoffice`; `"Us"` and `"Jesus"` have none.
+    pub without_country: Option<String>,
 }
 
 impl Name {
@@ -30,10 +34,12 @@ impl Name {
     pub fn new(name: &str) -> Name {
         let mut key = String::with_capacity(name.len());
         let mut last_word = 0;
+        let mut word_before = 0;
         let mut words = 0;
         let mut in_word = false;
         for c in name.chars() {
             if c == '&' {
+                word_before = last_word;
                 last_word = key.len();
                 key.push_str("and");
                 words += 1;
@@ -47,6 +53,7 @@ impl Name {
                         None => continue,
                     };
                     if !in_word {
+                        word_before = last_word;
                         last_word = key.len();
                         words += 1;
                         in_word = true;
@@ -64,9 +71,21 @@ impl Name {
         };
         if year.is_some() {
             key.truncate(last_word);
+            last_word = word_before;
+            words -= 1;
         }
-        Name { key, year }
+        let without_country =
+            (words > 1 && is_country(&key[last_word..])).then(|| key[..last_word].to_owned());
+        Name {
+            key,
+            year,
+            without_country,
+        }
     }
+}
+
+fn is_country(word: &str) -> bool {
+    matches!(word, "us" | "uk" | "au" | "nz" | "ca")
 }
 
 fn year_of(word: &str) -> Option<u16> {

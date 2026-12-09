@@ -218,7 +218,7 @@ pub enum Resolution { Unknown, R480, R576, R720, R1080, R2160 }
 pub enum Source { Unknown, Tv, WebRip, WebDl, Bluray, Remux }
 ```
 
-`title::key(name) -> String` makes the key two titles are compared by: lowercase, `&` read as `and`, a Latin letter with a mark read as the letter without it (Latin-1 Supplement and Latin Extended-A, so `ß` is `ss`), every run of non-alphanumerics dropped, a trailing year dropped. `"Marvel's Agents of S.H.I.E.L.D. (2013)"` and `"Marvels.Agents.of.S.H.I.E.L.D"` both give `marvelsagentsofshield`, and `Shōgun` and `Shogun.2024` both give `shogun`. `title::Name::new(name)` reads a name as its `key` and the `year` the key leaves out (`Battlestar.Galactica.1978` has year 1978), which is how a release is told from another show of the same title.
+`title::key(name) -> String` makes the key two titles are compared by: lowercase, `&` read as `and`, a Latin letter with a mark read as the letter without it (Latin-1 Supplement and Latin Extended-A, so `ß` is `ss`), every run of non-alphanumerics dropped, a trailing year dropped. `"Marvel's Agents of S.H.I.E.L.D. (2013)"` and `"Marvels.Agents.of.S.H.I.E.L.D"` both give `marvelsagentsofshield`, and `Shōgun` and `Shogun.2024` both give `shogun`. `title::Name::new(name)` reads a name as its `key`, the `year` the key leaves out (`Battlestar.Galactica.1978` has year 1978), which is how a release is told from another show of the same title, and its key `without_country`, when the name ends in `us`, `uk`, `au`, `nz` or `ca` after another word.
 
 Hostile input: a title is at most 1,024 bytes (longer gives `None`), and an episode list holds at most 50 numbers. A fuzz target, `release_title`, runs `parse` on anything.
 
@@ -233,7 +233,7 @@ Hostile input: a title is at most 1,024 bytes (longer gives `None`), and an epis
 An offer is accepted when every rule holds:
 
 1. Its title parses, and its numbering is `Episodes` or `Season`.
-2. It is this show: the item's `tvdbid` or `tvmazeid` equals the show's, or, when the item has neither, the parsed show's key is one of the show's keys. A parsed show that ends in a year (1900 to 2099, after another word) also needs that year to be the show's `year`, so `Battlestar.Galactica.1978.S01E05` is not the show of 2003; a release with no year matches by key alone, and a show with no year is no release that names one, since the year cannot be confirmed.
+2. It is this show: the item's `tvdbid` or `tvmazeid` equals the show's, or, when the item has neither, the parsed show's key is one of the show's keys. A parsed show that ends in a year (1900 to 2099, after another word) also needs that year to be the show's `year`, so `Battlestar.Galactica.1978.S01E05` is not the show of 2003; a release with no year matches by key alone, and a show with no year is no release that names one, since the year cannot be confirmed. A parsed show may also end in a country word (`us`, `uk`, `au`, `nz`, `ca`) that the show's key lacks, so `The.Office.US` is the show `The Office`; the whole key is tried first (`This.Is.Us` stays itself), and a show whose own title has another country refuses it. The show does not say which country it is of, so the item's ids and the year are what tell `The.Office.UK` from `The.Office.US`.
 3. Every episode it covers is wanted. A season pack also needs its season fully aired and every monitored episode of it wanted.
 4. Its resolution is the show's, or the show's is `any`.
 5. Its title is not blocked.

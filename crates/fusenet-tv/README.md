@@ -12,7 +12,7 @@ The hostile input here is a release name from an indexer and a JSON answer from 
 | `release::Numbering` | `Episodes { season, episodes }` for `S01E02`, `S01E02E03`, `S01E02-E04`, `S01E02-04`, `S01E01-S01E03`, `1x02`, `S01.E02` and `Season 1 Episode 2`; `Season { season }` for `S01`, `S01.COMPLETE` and `Season 1`; `Daily(AirDate)` for `2024.01.15` and `2024-01-15` |
 | `Quality`, `Resolution`, `Source` | `480p`, `576p`, `720p`, `1080p` (and `1080i`), `2160p` (`4K`, `UHD`); `HDTV` (and `PDTV`, `SDTV`) as `Tv`, `WEBRip`, `WEB-DL` (and `WEB`), `BluRay` (and `BDRip`, `BRRip`) and `REMUX`. Read from the words after the numbering, the first of each. Each has one text (`1080p`, `WEB-DL`, `1080p WEB-DL`, `unknown`, and `any` or a resolution for `choose::ResolutionFilter`) that `Display` writes and `FromStr` reads in any case, which is how a store keeps them |
 | `title::key` | The key two spellings of a title share: lowercase, `&` read as `and`, a Latin letter with a mark (Latin-1 Supplement and Latin Extended-A) read as the letter without it, every run of other characters dropped, a last word that is a year (1900 to 2099) dropped when a word comes before it |
-| `title::Name::new` | A title or a release's show part read for comparing: its `key`, and the `year` that ended it, which the key leaves out |
+| `title::Name::new` | A title or a release's show part read for comparing: its `key`, the `year` that ended it, which the key leaves out, and the key `without_country` when its last word is `us`, `uk`, `au`, `nz` or `ca` and a word comes before it |
 | `tvmaze::read_search` -> `ShowHit` | `GET /search/shows?q=`: the score and the `Show` of each hit |
 | `tvmaze::read_show` -> `Show` | `GET /shows/{id}?embed=episodes`: id, name, page, premiere (`AirDate`), status, network (the web channel when there is none), `thetvdb` and `imdb` ids, and the numbered `Episode`s with their air time in unix seconds |
 | `choose::choose` -> `Pick` | The offers to grab, from a `choose::Show`, the `Wants` and the `Offer`s: five rules, then a ranking, then no two picks that share an episode |
@@ -37,6 +37,7 @@ The hostile input here is a release name from an indexer and a JSON answer from 
 
 - The key of the release's show part is one of the show's keys.
 - When that show part ends in a year (1900 to 2099, after another word), the year is the show's `year`: `Battlestar.Galactica.1978` is not the show of 2003. A release with no year matches by key, and a show with no year is no release that names one, since the year cannot be confirmed. A show whose own title ends in a year, such as `Space: 1999`, is matched by id, or by a release that names the year of its first episode.
+- A release may end its show part in a country word, `us`, `uk`, `au`, `nz` or `ca`, that the show's key lacks: `The.Office.US` is the show `The Office`. The whole key is tried first, so `This.Is.Us` is still the show `This Is Us`, and a show whose own title has another country (`The Office UK`) refuses `The.Office.US`. A show does not say which country it is of, so `The.Office.UK` is also the show `The Office` when the item has no id and no year to tell the two apart.
 
 ## Examples
 
