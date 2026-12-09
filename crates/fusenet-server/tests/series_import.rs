@@ -644,7 +644,8 @@ async fn a_failed_job_retried_from_history_is_imported_and_its_release_is_not_bl
     w.step().await;
     let grab = w.live_grabs().await.remove(0);
     w.failed(&grab.nzo_id).await;
-    // The indexer is down, so the search the failure queues waits.
+    // The indexer is down, and its answers of before are older than the cache keeps them, so the
+    // search the failure queues waits.
     w.indexer.set_faults(IndexerFaults {
         error: Some(ErrorReply {
             status: 503,
@@ -653,6 +654,7 @@ async fn a_failed_job_retried_from_history_is_imported_and_its_release_is_not_bl
         }),
         ..IndexerFaults::default()
     });
+    w.advance(11 * 60);
     w.step().await;
     assert_eq!(w.blocks(id).len(), 1, "the failure blocked the release");
     assert_eq!(w.queued().await, 1, "and queued a search of the episode");

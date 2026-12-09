@@ -10,16 +10,18 @@
 //!                                                                  is left out, and the rest chosen again
 //! ```
 //!
-//! A search asks for one season when a pack of it could be taken and for one episode at a time
-//! otherwise, and a step asks the indexers at most [`SEARCHES_PER_STEP`] times. A search that
-//! needs more than that is cut into searches of its own, which stay in the queue, so every part
-//! of it is asked in the end and none is asked again and again.
+//! A search asks for a season that wants more than one episode, and for the episode otherwise. It
+//! reads the indexers' answer a page at a time, the newest releases first, while an episode it
+//! wants is not on the pages read and more pages are there, up to [`PAGES_PER_SEARCH`]. A season
+//! whose answer ran past that asks for each episode it still wants, in searches of their own. A
+//! step asks the indexers at most [`SEARCHES_PER_STEP`] times, a page being one ask; a search
+//! that the step's asks ran out on waits for the next step and starts again.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use fusenet_newznab::{Episode, Function, Request, Season};
-use fusenet_tv::choose::{self, Offer, Pick, Show};
+use fusenet_tv::choose::{self, Offer, Pick, Show, Wants};
 
 use super::watch::{Reach, Stopped};
 use super::{Hunt, SeriesError, TV_NEWZNAB_CATEGORY};
@@ -31,8 +33,11 @@ use crate::release;
 use crate::settings::Snapshot;
 use crate::store::{SearchScope, SeriesPick, SeriesSearch};
 
-/// How many times one step asks the indexers for a search.
+/// How many times one step asks the indexers for a search: each page of an answer is one ask.
 pub(super) const SEARCHES_PER_STEP: usize = 20;
+
+/// How many pages of an answer one search reads at most.
+const PAGES_PER_SEARCH: usize = 5;
 
 /// How many searches of the queue are read at a time.
 const QUEUE_READ: u32 = 100;
@@ -50,71 +55,65 @@ pub(super) enum Ask {
     Episode(u16, u16),
 }
 
+impl Ask {
+    /// The episodes of `wants` that the ask is for.
+    fn wanted(self, wants: &Wants) -> Vec<(u16, u16)> {
+        match self {
+            Self::Season(season) => wants.in_season(season),
+            Self::Episode(season, number) => wants
+                .episodes
+                .get(&(season, number))
+                .copied()
+                .into_iter()
+                .collect(),
+        }
+    }
+}
+
 /// What a search of the queue comes to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum Plan {
     /// The show wants nothing it names: the search is over.
     Nothing,
-    /// The indexers are asked these, one search each.
-    Ask(Vec<Ask>),
-    /// The search is these searches instead: it is more than one step may ask, or it is the
-    /// whole show.
+    /// The indexers are asked this.
+    Ask(Ask),
+    /// The search is a search of each season that wants something instead.
     Split(Vec<SeriesTarget>),
 }
 
-/// What the search `scope` of the show comes to, from what the show wants now.
+/// What the search `scope` of the show comes to, from what the show wants now: a show is a
+/// search of each season that wants something, a season that wants one episode is a search of
+/// it, and one that wants more is one search of the season.
 pub(super) fn plan(scope: SearchScope, hunt: &Hunt) -> Plan {
     let wants = &hunt.wants;
     match scope {
         SearchScope::Show => {
             let mut seasons: Vec<u16> = wants.episodes.iter().map(|(season, _)| *season).collect();
             seasons.dedup();
-            split(
-                seasons
-                    .into_iter()
-                    .map(|season| SeriesTarget::Season(hunt.id, season))
-                    .collect(),
-            )
-        }
-        SearchScope::Season(season) => {
-            let wanted = wants.in_season(season);
-            if wanted.is_empty() {
+            if seasons.is_empty() {
                 Plan::Nothing
-            } else if wants.season_pack(season).is_some() {
-                Plan::Ask(vec![Ask::Season(season)])
-            } else if wanted.len() > SEARCHES_PER_STEP {
-                split(
-                    wanted
-                        .iter()
-                        .filter_map(|key| hunt.episodes.get(key))
-                        .map(|&episode| SeriesTarget::Episode(hunt.id, episode))
-                        .collect(),
-                )
             } else {
-                Plan::Ask(
-                    wanted
+                Plan::Split(
+                    seasons
                         .into_iter()
-                        .map(|(season, number)| Ask::Episode(season, number))
+                        .map(|season| SeriesTarget::Season(hunt.id, season))
                         .collect(),
                 )
             }
         }
+        SearchScope::Season(season) => match wants.in_season(season).as_slice() {
+            [] => Plan::Nothing,
+            [(season, number)] => Plan::Ask(Ask::Episode(*season, *number)),
+            _ => Plan::Ask(Ask::Season(season)),
+        },
         SearchScope::Episode(episode) => hunt
             .episodes
             .iter()
             .find(|(_, id)| **id == episode)
             .filter(|(key, _)| wants.episodes.contains(key))
             .map_or(Plan::Nothing, |((season, number), _)| {
-                Plan::Ask(vec![Ask::Episode(*season, *number)])
+                Plan::Ask(Ask::Episode(*season, *number))
             }),
-    }
-}
-
-fn split(targets: Vec<SeriesTarget>) -> Plan {
-    if targets.is_empty() {
-        Plan::Nothing
-    } else {
-        Plan::Split(targets)
     }
 }
 
@@ -168,11 +167,15 @@ pub(super) fn offers(posts: &[Post], is_blocked: impl Fn(&str) -> bool) -> Vec<O
         .collect()
 }
 
-/// What the indexers said to a search.
+/// What came of asking the indexers.
 enum Answer {
-    /// Some indexer answered, and this many releases were grabbed of what they listed.
-    Heard(u32),
-    /// None did.
+    /// Some indexer answered, and this many releases were grabbed of what they listed. `cut`
+    /// when the pages ended before every episode asked for was on them: the search read
+    /// [`PAGES_PER_SEARCH`], or a later page had no answer.
+    Heard { grabbed: u32, cut: bool },
+    /// The step's asks ran out before the search had read what it needs. Nothing was grabbed.
+    Postponed,
+    /// No indexer answered the first page.
     Silence,
 }
 
@@ -185,6 +188,9 @@ enum End {
     NothingWanted,
     /// It became a search of each season that wants something.
     BySeason,
+    /// It read as many pages as a search reads, grabbed nothing, and became a search of each
+    /// episode it still wants.
+    ByEpisode,
     /// The indexers answered, and nothing they listed was grabbed.
     NothingFound,
 }
@@ -196,6 +202,7 @@ impl End {
             Self::Grabbed(count) => (count, None),
             Self::NothingWanted => (0, Some("nothing wanted")),
             Self::BySeason => (0, Some("by season")),
+            Self::ByEpisode => (0, Some("by episode")),
             Self::NothingFound => (0, Some("nothing found")),
         }
     }
@@ -296,7 +303,6 @@ impl<'a> Hunter<'a> {
     }
 
     async fn run(&mut self, search: SeriesSearch, asked: &mut usize) -> Result<Ran, Stopped> {
-        let series = self.app.series();
         let hunt = match self.look(search.series).await? {
             Looked::Watched(hunt) => hunt,
             Looked::Gone => return self.over(&search, End::NothingWanted).await,
@@ -305,35 +311,59 @@ impl<'a> Hunter<'a> {
         let end = match plan(search.scope, &hunt) {
             Plan::Nothing => End::NothingWanted,
             Plan::Split(targets) => {
-                let now = series.clock().now();
-                for target in targets {
-                    let queued = self.app.store().queue_series_search(target, now).await;
-                    if queued.reached("queue a search")?.is_none() {
-                        return Ok(Ran::Wait);
-                    }
+                if !self.queue(targets).await? {
+                    return Ok(Ran::Wait);
                 }
                 End::BySeason
             }
-            Plan::Ask(asks) => {
-                if *asked + asks.len() > SEARCHES_PER_STEP {
+            Plan::Ask(ask) => {
+                if *asked >= SEARCHES_PER_STEP {
                     return Ok(Ran::Wait);
                 }
-                let mut grabbed = 0;
-                for ask in asks {
-                    *asked += 1;
-                    match self.ask(search.series, ask).await? {
-                        Answer::Heard(count) => grabbed += count,
-                        Answer::Silence => return Ok(Ran::Wait),
+                let (series, episodes) = (hunt.id, hunt.episodes.clone());
+                let (grabbed, cut) = match self.ask(hunt, ask, asked).await? {
+                    Answer::Heard { grabbed, cut } => (grabbed, cut),
+                    Answer::Postponed | Answer::Silence => return Ok(Ran::Wait),
+                };
+                match ask {
+                    Ask::Season(season) if cut => {
+                        let Looked::Watched(again) = self.look(series).await? else {
+                            return Ok(Ran::Wait);
+                        };
+                        let each = again
+                            .wants
+                            .in_season(season)
+                            .iter()
+                            .filter_map(|key| episodes.get(key))
+                            .map(|&episode| SeriesTarget::Episode(series, episode))
+                            .collect();
+                        if !self.queue(each).await? {
+                            return Ok(Ran::Wait);
+                        }
+                        if grabbed > 0 {
+                            End::Grabbed(grabbed)
+                        } else {
+                            End::ByEpisode
+                        }
                     }
-                }
-                if grabbed > 0 {
-                    End::Grabbed(grabbed)
-                } else {
-                    End::NothingFound
+                    _ if grabbed > 0 => End::Grabbed(grabbed),
+                    _ => End::NothingFound,
                 }
             }
         };
         self.over(&search, end).await
+    }
+
+    /// Queues a search of each target. `false` when one could not be queued.
+    async fn queue(&self, targets: Vec<SeriesTarget>) -> Result<bool, Stopped> {
+        let now = self.app.series().clock().now();
+        for target in targets {
+            let queued = self.app.store().queue_series_search(target, now).await;
+            if queued.reached("queue a search")?.is_none() {
+                return Ok(false);
+            }
+        }
+        Ok(true)
     }
 
     /// Takes the search out of the queue, with what it came to. A search whose row is gone, of
@@ -352,38 +382,74 @@ impl<'a> Hunter<'a> {
         })
     }
 
-    /// Asks the indexers for `ask` of the show, and grabs what is chosen of the answer.
-    async fn ask(&mut self, series: SeriesId, ask: Ask) -> Result<Answer, Stopped> {
-        let hunt = match self.look(series).await? {
-            Looked::Watched(hunt) => hunt,
-            Looked::Gone => return Ok(Answer::Heard(0)),
-            Looked::Unreadable => return Ok(Answer::Silence),
-        };
-        let still_wanted = match ask {
-            Ask::Season(season) => !hunt.wants.in_season(season).is_empty(),
-            Ask::Episode(season, number) => hunt.wants.episodes.contains(&(season, number)),
-        };
-        if !still_wanted {
-            return Ok(Answer::Heard(0));
+    /// Asks the indexers for `ask` of the show as `hunt` read it, a page at a time, and grabs
+    /// what is chosen of every page read. A page is read while an episode the ask is for has no
+    /// pick on the pages before it and the indexers have more, up to [`PAGES_PER_SEARCH`], and
+    /// each page is one of the step's `asked`.
+    async fn ask(
+        &mut self,
+        hunt: Box<Hunt>,
+        ask: Ask,
+        asked: &mut usize,
+    ) -> Result<Answer, Stopped> {
+        let wanted = ask.wanted(&hunt.wants);
+        if wanted.is_empty() {
+            return Ok(Answer::Heard {
+                grabbed: 0,
+                cut: false,
+            });
         }
-        let request = request(&hunt.show, &hunt.title, ask);
-        let searched = self
-            .app
-            .indexers()
-            .search(Search {
-                snap: &self.snap,
-                request: &request,
-                scope: Scope::All,
-                who: &self.who,
-            })
-            .await;
-        match searched.found {
-            Ok(found) => Ok(Answer::Heard(self.grab_best(hunt, &found.posts).await?)),
-            Err(failure) => {
-                tracing::debug!(show = %hunt.title, status = failure.status, "no indexer answered a search");
-                Ok(Answer::Silence)
+        let mut request = request(&hunt.show, &hunt.title, ask);
+        let mut posts: Vec<Post> = Vec::new();
+        let mut cut = true;
+        for page in 0..PAGES_PER_SEARCH {
+            if *asked >= SEARCHES_PER_STEP {
+                return Ok(Answer::Postponed);
+            }
+            *asked += 1;
+            request.offset = Some(u32::try_from(posts.len()).unwrap_or(u32::MAX));
+            let searched = self
+                .app
+                .indexers()
+                .search(Search {
+                    snap: &self.snap,
+                    request: &request,
+                    scope: Scope::All,
+                    who: &self.who,
+                })
+                .await;
+            let found = match searched.found {
+                Ok(found) => found,
+                Err(failure) if page == 0 => {
+                    tracing::debug!(show = %hunt.title, status = failure.status, "no indexer answered a search");
+                    return Ok(Answer::Silence);
+                }
+                Err(failure) => {
+                    tracing::debug!(show = %hunt.title, status = failure.status, page, "no indexer answered a later page of a search");
+                    break;
+                }
+            };
+            let more = !found.complete && !found.posts.is_empty();
+            posts.extend(found.posts);
+            if !more || self.picked(&hunt, &posts, &wanted) {
+                cut = false;
+                break;
             }
         }
+        let grabbed = self.grab_best(hunt, &posts).await?;
+        Ok(Answer::Heard { grabbed, cut })
+    }
+
+    /// Whether the choice of `posts` for the show has a pick for each of `wanted`.
+    fn picked(&self, hunt: &Hunt, posts: &[Post], wanted: &[(u16, u16)]) -> bool {
+        let offers = offers(posts, |title| {
+            hunt.blocked.contains(title) || self.taken.contains(title)
+        });
+        let picked: HashSet<(u16, u16)> = choose::choose(&hunt.show, &hunt.wants, &offers)
+            .into_iter()
+            .flat_map(|pick| pick.episodes)
+            .collect();
+        wanted.iter().all(|key| picked.contains(key))
     }
 
     /// Reads each enabled indexer's newest TV releases and grabs, for every show, what it wants of
@@ -605,33 +671,47 @@ mod tests {
     }
 
     #[test]
-    fn a_season_that_could_be_taken_whole_is_one_search() {
-        let hunt = hunting(
-            &[(1, 1), (1, 2), (1, 3)],
-            &[(1, 1), (1, 2), (1, 3)],
-            &[(1, 3, true)],
-        );
+    fn a_season_that_wants_more_than_one_episode_is_one_search_whether_a_pack_could_be_taken_or_not()
+     {
+        let all = [(1, 1), (1, 2), (1, 3)];
+        for (what, wanted, seasons) in [
+            ("a pack could be taken", &all[..], [(1, 3, true)]),
+            (
+                "it has an episode to come",
+                &[(1, 1), (1, 3)][..],
+                [(1, 3, false)],
+            ),
+            (
+                "an episode of it is had",
+                &[(1, 1), (1, 3)][..],
+                [(1, 3, true)],
+            ),
+        ] {
+            let hunt = hunting(&all, wanted, &seasons);
+            assert_eq!(
+                plan(SearchScope::Season(1), &hunt),
+                Plan::Ask(Ask::Season(1)),
+                "{what}"
+            );
+        }
+        let all: Vec<(u16, u16)> = (1..=170).map(|number| (1, number)).collect();
         assert_eq!(
-            plan(SearchScope::Season(1), &hunt),
-            Plan::Ask(vec![Ask::Season(1)])
+            plan(
+                SearchScope::Season(1),
+                &hunting(&all, &all, &[(1, 171, false)])
+            ),
+            Plan::Ask(Ask::Season(1)),
+            "a season of more episodes than a step asks for is one search too"
         );
     }
 
     #[test]
-    fn a_season_that_could_not_is_a_search_for_each_episode_it_wants() {
-        let wanted = [(1, 1), (1, 3)];
-        let all = [(1, 1), (1, 2), (1, 3)];
-        for (what, seasons) in [
-            ("it has an episode to come", [(1, 3, false)]),
-            ("an episode of it is had", [(1, 3, true)]),
-        ] {
-            let hunt = hunting(&all, &wanted, &seasons);
-            assert_eq!(
-                plan(SearchScope::Season(1), &hunt),
-                Plan::Ask(vec![Ask::Episode(1, 1), Ask::Episode(1, 3)]),
-                "{what}"
-            );
-        }
+    fn a_season_that_wants_one_episode_is_a_search_of_the_episode() {
+        let hunt = hunting(&[(1, 1), (1, 2)], &[(1, 2)], &[(1, 2, true)]);
+        assert_eq!(
+            plan(SearchScope::Season(1), &hunt),
+            Plan::Ask(Ask::Episode(1, 2))
+        );
     }
 
     #[test]
@@ -642,35 +722,16 @@ mod tests {
     }
 
     #[test]
-    fn a_season_of_more_episodes_than_a_step_asks_is_cut_into_episodes() {
-        let all: Vec<(u16, u16)> = (1..=25).map(|number| (1, number)).collect();
-        let wanted: Vec<(u16, u16)> = all[..=SEARCHES_PER_STEP].to_vec();
-        let hunt = hunting(&all, &wanted, &[(1, 25, true)]);
-        let Plan::Split(targets) = plan(SearchScope::Season(1), &hunt) else {
-            panic!("a season of 21 wanted episodes of 25 is cut");
-        };
-        assert_eq!(targets.len(), 21);
-        assert_eq!(targets[0], SeriesTarget::Episode(SHOW, EpisodeId::new(101)));
-        assert_eq!(
-            targets[20],
-            SeriesTarget::Episode(SHOW, EpisodeId::new(121))
+    fn an_ask_is_for_the_episodes_it_names_that_are_wanted() {
+        let hunt = hunting(
+            &[(1, 1), (1, 2), (2, 1)],
+            &[(1, 1), (2, 1)],
+            &[(1, 2, true), (2, 1, true)],
         );
-
-        let few = hunt_of_season(20);
-        assert_eq!(
-            plan(SearchScope::Season(1), &few),
-            Plan::Ask((1..=20).map(|n| Ask::Episode(1, n)).collect()),
-            "as many as a step asks are asked"
-        );
-    }
-
-    fn hunt_of_season(wanted: u16) -> Hunt {
-        let all: Vec<(u16, u16)> = (1..=wanted + 1).map(|number| (1, number)).collect();
-        hunting(
-            &all,
-            &all[..usize::from(wanted)],
-            &[(1, u32::from(wanted) + 1, true)],
-        )
+        assert_eq!(Ask::Season(1).wanted(&hunt.wants), [(1, 1)]);
+        assert_eq!(Ask::Season(3).wanted(&hunt.wants), []);
+        assert_eq!(Ask::Episode(2, 1).wanted(&hunt.wants), [(2, 1)]);
+        assert_eq!(Ask::Episode(1, 2).wanted(&hunt.wants), []);
     }
 
     #[test]
@@ -678,7 +739,7 @@ mod tests {
         let hunt = hunting(&[(1, 1), (1, 2)], &[(1, 2)], &[(1, 2, true)]);
         assert_eq!(
             plan(SearchScope::Episode(EpisodeId::new(102)), &hunt),
-            Plan::Ask(vec![Ask::Episode(1, 2)])
+            Plan::Ask(Ask::Episode(1, 2))
         );
         assert_eq!(
             plan(SearchScope::Episode(EpisodeId::new(101)), &hunt),
