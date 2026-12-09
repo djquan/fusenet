@@ -84,11 +84,18 @@ fn the_caps_are_the_plans() {
     assert_eq!(BodyCap::Rss.bytes(), 16 * MIB);
     assert_eq!(BodyCap::Caps.bytes(), MIB);
     assert_eq!(BodyCap::App.bytes(), 16 * MIB);
+    assert_eq!(BodyCap::Metadata.bytes(), 8 * MIB);
 }
 
 #[tokio::test]
 async fn a_body_of_exactly_the_cap_passes_and_one_byte_more_does_not() {
-    for cap in [BodyCap::Caps, BodyCap::Rss, BodyCap::App, BodyCap::Nzb] {
+    for cap in [
+        BodyCap::Caps,
+        BodyCap::Rss,
+        BodyCap::App,
+        BodyCap::Metadata,
+        BodyCap::Nzb,
+    ] {
         let limit = cap.bytes();
         // One answer with a length, one without (it ends where the connection does).
         let sized = Origin::start(move |seen| {

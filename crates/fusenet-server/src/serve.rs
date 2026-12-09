@@ -294,7 +294,11 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
         indexers.clone(),
         apps.clone(),
         startup,
-    );
+    )
+    .map_err(|error| ServeError::Io {
+        what: "the client for TVmaze did not start",
+        source: io::Error::other(error),
+    })?;
     let grabbing = app.adder().grabber().resume_grabs().await?;
     if grabbing > 0 {
         tracing::info!(grabbing, "links that were being fetched are fetched again");

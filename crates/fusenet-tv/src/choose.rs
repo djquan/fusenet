@@ -2,7 +2,10 @@
 
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, BTreeSet};
+use std::fmt;
+use std::str::FromStr;
 
+use crate::quality::TextError;
 use crate::release::{Numbering, Release, parse};
 use crate::title::key;
 use crate::{Quality, Resolution, Source};
@@ -22,6 +25,30 @@ impl ResolutionFilter {
             ResolutionFilter::Any => true,
             ResolutionFilter::Only(wanted) => wanted == resolution,
         }
+    }
+}
+
+impl fmt::Display for ResolutionFilter {
+    /// `any`, or the resolution it takes.
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ResolutionFilter::Any => f.write_str("any"),
+            ResolutionFilter::Only(resolution) => write!(f, "{resolution}"),
+        }
+    }
+}
+
+impl FromStr for ResolutionFilter {
+    type Err = TextError;
+
+    /// What [`Display`](fmt::Display) writes, in any case.
+    fn from_str(text: &str) -> Result<Self, TextError> {
+        if text.eq_ignore_ascii_case("any") {
+            return Ok(ResolutionFilter::Any);
+        }
+        text.parse()
+            .map(ResolutionFilter::Only)
+            .map_err(|_| TextError::new("a resolution filter", text))
     }
 }
 

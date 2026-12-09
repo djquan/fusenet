@@ -20,6 +20,7 @@ fusenet.workspace = true
 fusenet-config.workspace = true
 fusenet-import.workspace = true
 fusenet-newznab.workspace = true
+fusenet-tv.workspace = true
 futures-util.workspace = true
 getrandom.workspace = true
 hmac.workspace = true

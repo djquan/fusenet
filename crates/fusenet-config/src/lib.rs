@@ -20,8 +20,9 @@ pub use error::{ConfigError, FileKind, Invalid, Located, Unresolved, ValueError,
 pub use file::{ConfigFile, EngineConfig, SecretHome};
 pub use secret::{MASK, Secret, SecretSource, WebSecret, generate_key};
 pub use settings::{
-    App, AppKind, AuthMode, Category, DownloadMode, Downloads, HistoryRetention, Indexer,
-    IndexerId, LimitsUnit, NoDupes, Pp, Priority, Series, Server, Settings, SyncMode, Web, WebTls,
+    App, AppKind, AuthMode, Category, DEFAULT_METADATA_URL, DownloadMode, Downloads,
+    HistoryRetention, Indexer, IndexerId, LimitsUnit, NoDupes, Pp, Priority, Series, Server,
+    Settings, SyncMode, Web, WebTls,
 };
 pub use units::{ByteSize, parse_duration, parse_rate, parse_size};
 pub use values::{Cidr, FileMode, HostPattern, HttpUrl, RESERVED_URL_BASES, UrlBase, parse_listen};

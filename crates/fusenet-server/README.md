@@ -14,6 +14,7 @@
 - M9, Prowlarr's side: [Tier 2 of Prowlarr's API](#prowlarrs-tier-2): the reads that dashboards make of `/api/v1`.
 - M10, [connecting an app in one step](docs/connect-apps.md): Settings, Apps adds fusenet to Sonarr, Radarr or Lidarr as its Newznab indexers and its SABnzbd download client, and keeps them right. A [summary](#connecting-apps-m10) is below.
 - M11, the SABnzbd full surface, which [`docs/sabnzbd-tier3.md`](docs/sabnzbd-tier3.md) describes, part by part: [`output=xml`](docs/sabnzbd-tier3.md#output-as-xml) for every mode, [`get_config` in full](docs/sabnzbd-tier3.md#get_config-in-full-and-set_config_default), [the keys, `test_server` and the backups](docs/sabnzbd-tier3.md#keys-server-tests-backups-and-the-modes-that-answer-empty), and [the bulk deletes, the orphans and the modes that act on the engine's work](docs/sabnzbd-tier3.md#the-bulk-deletes-the-orphans-and-the-modes-that-act-on-work-in-progress).
+- Watched series, S3 of [`docs/series/plan.md`](../../docs/series/plan.md): the tables, the TVmaze client and [the `series` service](#watched-series) that the watcher and the Series pages are built on.
 
 The [server](#the-server) runs, with auth, a first run and `/setup`, [adds jobs](#the-add-path) by upload and by link, runs them through [the dispatcher](#the-dispatcher), which suspends the job that holds the engine when its user pauses it or a higher priority waits, and answers the SABnzbd API of Sonarr, Radarr, Lidarr, Prowlarr and NZBHydra2 (the lists of [`queue` and `history`](#the-queue-and-the-history) and the actions that pause, resume, delete and prioritise) and of the dashboards and apps of Tier 2 ([`set_config`, the edits of a job, `retry`, `addlocalfile`, `/metrics`](#sabnzbd-tier-2-m9)). [The HTTP layer](#the-http-layer), [the job model](#the-job-model), [the store](#store) and [the outbound client](#the-outbound-client) are below it.
 
@@ -856,9 +857,9 @@ flowchart TB
 | --- | --- |
 | `Outbound::new(purpose, redactor)`, `Outbound::with_timeouts(purpose, redactor, timeouts)` | A client for one `Purpose`. `Clone` shares its connections. Build a new one when a setting that feeds its `Purpose` changes |
 | `Outbound::get(url, cap)`, `Outbound::send(method, url, payload, cap)` | A call. `url` is text, parsed here, so `addurl`'s untrusted URL needs no parsing first. Any status is a `Reply`: a 429 and its `Retry-After` are the caller's to read |
-| `Purpose` | `Indexer { allow_private }`, `App`, `AddUrlFullKey`, `AddUrlNzbKey { allowed_hosts }`: the rows of HP12's opt-in table. An `App` follows no redirect, the others at most 5 |
-| `Refusal`, `Setting` | Why a call was not made. `Private` carries the `Setting` to change (`allow_private`, `addurl_allowed_hosts`) and its message names it. `Never` and `Scheme` name none, because none helps |
-| `BodyCap` | `Nzb` 100 MiB, `Rss` 16 MiB, `App` 16 MiB, `Caps` 1 MiB, all counted after decompression |
+| `Purpose` | `Indexer { allow_private }`, `Metadata { allow_private }` (TVmaze: private only when `[series] metadata_url` is not the default), `App`, `AddUrlFullKey`, `AddUrlNzbKey { allowed_hosts }`: the rows of HP12's opt-in table. An `App` follows no redirect, the others at most 5 |
+| `Refusal`, `Setting` | Why a call was not made. `Private` carries the `Setting` to change (`allow_private`, `metadata_url`, `addurl_allowed_hosts`) and its message names it. `Never` and `Scheme` name none, because none helps |
+| `BodyCap` | `Nzb` 100 MiB, `Rss` 16 MiB, `App` 16 MiB, `Metadata` 8 MiB, `Caps` 1 MiB, all counted after decompression |
 | `Error` | `Refused`, `BadUrl`, `TooManyRedirects`, `TooLarge`, `Decompress`, `TimedOut { after }`, `Failed { cause, at, text }`. No variant holds a URL and every message has been through the redactor. `Failed` keeps what the chain of causes comes to (`Cause`: `ConnectionRefused`, `NoSuchName` from the resolver, `NotTls` and `Untrusted` from rustls, `Other`) and the host and port. `Error::plain(what)` is the web UI's sentence for it ([below](#hold-causes-and-plain-words)); `Display` is the raw text, for the log |
 | `classify(IpAddr) -> Class`, `host_address(&Url)` | The classifier: `Never`, `Private` or `Public`, after unwrapping an IPv4 address embedded in an IPv6 one, and the address a URL's host is (the URL parser has already read `2130706433`, `0x7f.1` and `0177.0.0.1` as `127.0.0.1`) |
 
@@ -920,6 +921,44 @@ Settings, Apps connects Sonarr, Radarr and Lidarr in one step: fusenet becomes t
 | `http/ui/settings/apps.rs` | The page and its six buttons |
 
 `ConfigWriter::follow_up` signals the syncer through `Applied::apps`: an `[[app]]`, an app's key, the full key, the feed key, or an indexer's number, name, state or priority changed, by the UI, the config API's `set_apikey`, `fusenet auth rotate-key` and a reload, or an edit by hand and a reload. The NZB key is no reason, since no app holds it.
+
+## Watched series
+
+`fusenet serve` watches TV shows the way Sonarr does. [`docs/series/plan.md`](../../docs/series/plan.md) is the plan; this is what exists of it: the store, the TVmaze client and the service. The watcher that searches, grabs and imports, and the Series pages, are built on it.
+
+| Module | Owns |
+| --- | --- |
+| `store/series.rs` with `store/series/refresh.rs` and `grabs.rs` | The six tables of migration 011. A show is stored with its episodes in one commit; a refresh matches episodes by TVmaze's id (then by season and number for an episode TVmaze gave a new id) and moves renumbered episodes out of the way of `UNIQUE (series, season, number)` first; `settle_series_grab` writes a job's files, the block and the searches for what is left, and the settling, in one commit and answers `false` the second time |
+| `domain/series.rs` | `SeriesId`, `EpisodeId`, `SearchId`, `Monitor`, `AddHow`, `SeriesTarget`, and `episode_state`, the one pure function that works an episode's state out |
+| `series/tvmaze.rs` | `Tvmaze`: `search(q)` and `show(id)` through `Outbound` (`Purpose::Metadata`), with the URL read from the live settings at each call and a typed `TvmazeError` (`Unreachable`, `RateLimited`, `NotFound`, `Status`, `Malformed`) |
+| `series/mod.rs`, `add.rs`, `model.rs` | `Series`, the service, and the types of what it reads: `ShowSummary`, `ShowDetail`, `Season`, `EpisodeView`, `Hunt` |
+
+`Series` is `Clone`, held by `AppState` (`app.series()`), and has no task of its own: it does what it is asked and wakes the watcher through `wake()`.
+
+| Call | Notes |
+| --- | --- |
+| `lookup(q)`, `add(tvmaze, AddHow)`, `remove(id)` | `add` is refused with `NoLibrary` before TVmaze is asked, and with `Already(id)` for a watched show. It makes the `[series] category` (Newznab 5000) if the file lacks it |
+| `refresh(id)`, `refresh_due(now)` | `refresh_due` reads at most 10 shows a call, the least recently read first, those not read for 12 hours, stops at the first failure that says TVmaze is down, and leaves a failed show alone for 15 minutes. It takes `now` so a test's clock decides |
+| `set_monitored(SeriesTarget, bool)`, `ask_search(SeriesTarget)` | A show, a season or an episode. `ask_search` writes a row of the queue, which the watcher reads with `Store::queued_series_searches` and removes with `finish_series_search`, and notifies `wake()` |
+| `set_library(path)` | The probe of a category's full path (`category_dir::AbsoluteDir::probe`), then `[series] library` through the config writer. `library()` reads it |
+| `list()`, `detail(id)` | For the pages. The counts of a show: `had` is the episodes with a file; `aired` is the episodes that have aired and are monitored plus those with a file, so it is never less than `had` |
+| `hunt(id)`, `wants(id)`, `choose_show(id)` | For the watcher: `Hunt` is the wants, the show as `choose` reads it, the row of each episode by season and number, and the blocked titles, from one read |
+
+Decisions the plan left open:
+
+- **An episode's state is never stored.** `episode_state` decides it from the file, a live grab, the air date against the clock and the monitor flag, in that order, so a grab shows `Grabbed` even when the clock says the episode has not aired.
+- **`Future` monitors the episodes that have not aired**, those with no date included, and the show's flag stays on so a new episode is monitored. `None` turns the flag off. `All` queues a search of the whole show in the commit that stores it.
+- **The folder** is `Title (Year)` through the engine's `folder_name`, cut so that the year stays, `Show <id>` when the title leaves nothing, and `Title (Year) [<tvmaze id>]` when another show has the folder in any case. It is never renamed, whatever TVmaze later calls the show.
+- **A refresh deletes a dropped episode** unless it has a file, and also then when TVmaze gave its season and number to another episode.
+- **The queue of searches** holds each ask once while it waits (`series_search_once`), and a search is a row until it is finished, so a crash runs it again.
+- **Ids are never reused** (`AUTOINCREMENT`): the link to a removed show finds nothing.
+- **The title key** is `title::key` of the title, which already leaves out a year that ends it, so the show has the one key.
+
+### Tests
+
+- `tests/series_store.rs`: the tables on a real store with no TVmaze: the monitor of an add, one row for a show, folders in any case, every case of a refresh (new, changed, dropped, kept with a file, a new TVmaze id, swapped numbers, a number taken from a dropped episode), the counts, the grabs and their one settling, blocks, the queue of searches, and the removal of every row of a show and no other.
+- `tests/series_add.rs`, `series_refresh.rs`, `series_state.rs`, `series_library.rs`: the service against the real fake TVmaze (`fusenet_testserver::TvmazeServer`) and a manual clock: the search and its encoding, adds of each monitor, the category, a library that is not set, 404, 429, 500, a dead port, a malformed and an oversize answer, a redirect, a changed `metadata_url` taking effect at once, `refresh_due` by the twelve hours, the ten a call, the fifteen minutes and a TVmaze that is down, the list, the detail, `wants`, `hunt`, monitoring and searching each target, the removal, and every refusal of a library. `tests/series_kit/` is the rig.
+- `tests/outbound*.rs`: the metadata purpose's opt-in, redirects and cap. Unit tests in `domain/series.rs` (the table of `episode_state`), `series/model.rs`, `series/add.rs` (the folder) and `store/migrate.rs` (the keys and checks of the six tables).
 
 ## The job model
 

@@ -21,6 +21,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/008_job_read_indexes.sql"),
     include_str!("migrations/009_grab_pruned.sql"),
     include_str!("migrations/010_failed_storage_kind.sql"),
+    include_str!("migrations/011_series.sql"),
 ];
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
@@ -145,6 +146,7 @@ mod tests {
             names(&conn, "table"),
             [
                 "app_remote",
+                "episode",
                 "grab",
                 "grab_pruned",
                 "indexer_event",
@@ -152,6 +154,11 @@ mod tests {
                 "job",
                 "meta",
                 "release",
+                "series",
+                "series_block",
+                "series_grab",
+                "series_grab_episode",
+                "series_search",
                 "server_day",
                 "session",
                 "sqlite_sequence",
@@ -170,7 +177,13 @@ mod tests {
                 "job_name",
                 "job_queue",
                 "job_release",
-                "job_target"
+                "job_target",
+                "series_folder",
+                "series_grab_episode_episode",
+                "series_grab_live",
+                "series_grab_series",
+                "series_search_episode",
+                "series_search_once"
             ]
         );
         assert!(
@@ -514,6 +527,123 @@ mod tests {
             .query_row("PRAGMA integrity_check", [], |row| row.get(0))
             .unwrap();
         assert_eq!(check, "ok");
+    }
+
+    #[test]
+    fn the_series_tables_are_added_to_a_version_10_store_and_keep_the_rows_of_a_show_together() {
+        let dir = TempDir::new("migrate-series");
+        let backups = dir.path().join("backups");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        migrate(&mut conn, &MIGRATIONS[..10], &backups).unwrap();
+        conn.execute(&job_row("phase", "'grabbing'"), []).unwrap();
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+        let count = |table: &str| -> i64 {
+            conn.query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |row| {
+                row.get(0)
+            })
+            .unwrap()
+        };
+        assert_eq!(count("job"), 1, "what the store held stays");
+        assert_eq!(count("series"), 0);
+
+        conn.execute_batch(
+            "INSERT INTO series (id, tvmaze, title, status, folder, resolution, monitored, added) \
+               VALUES (1, 10, 'A', 'Running', 'A (2020)', 'any', 1, 1), \
+                      (2, 20, 'B', 'Running', 'B (2020)', 'any', 1, 1); \
+             INSERT INTO episode (id, series, tvmaze, season, number, title, monitored) \
+               VALUES (1, 1, 100, 1, 1, 'x', 1), (2, 2, 200, 1, 1, 'y', 1); \
+             INSERT INTO series_grab (nzo_id, series, indexer, guid, title, quality, grabbed) \
+               VALUES ('SABnzbd_nzo_aaaaaaaa', 1, 3, 'g', 't', '720p', 1); \
+             INSERT INTO series_grab_episode (nzo_id, episode) VALUES ('SABnzbd_nzo_aaaaaaaa', 1); \
+             INSERT INTO series_block (series, title, reason, blocked) VALUES (1, 't', 'r', 1); \
+             INSERT INTO series_search (series, season, episode, asked) \
+               VALUES (1, NULL, NULL, 1), (1, 1, NULL, 1), (1, NULL, 1, 1);",
+        )
+        .unwrap();
+        conn.execute("DELETE FROM series WHERE id = 1", []).unwrap();
+        for table in [
+            "episode",
+            "series_grab",
+            "series_grab_episode",
+            "series_block",
+            "series_search",
+        ] {
+            assert_eq!(
+                count(table),
+                i64::from(table == "episode"),
+                "{table}: a removed show leaves only the other's episode"
+            );
+        }
+        assert_eq!(count("series"), 1);
+        assert_eq!(count("job"), 1, "and no job");
+    }
+
+    #[test]
+    fn the_series_tables_refuse_what_the_plan_rules_out() {
+        let dir = TempDir::new("migrate-series-checks");
+        let mut conn = Connection::open_in_memory().unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        migrate(&mut conn, MIGRATIONS, &dir.path().join("backups")).unwrap();
+        let series = "INSERT INTO series (id, tvmaze, title, status, folder, resolution, \
+                      monitored, added) VALUES";
+        conn.execute(
+            &format!("{series} (1, 10, 'A', 'Running', 'A (2020)', 'any', 1, 1)"),
+            [],
+        )
+        .unwrap();
+        let refused = |sql: &str| conn.execute(sql, []).is_err();
+        assert!(
+            refused(&format!(
+                "{series} (2, 10, 'B', 'Running', 'B', 'any', 1, 1)"
+            )),
+            "one row for each TVmaze show"
+        );
+        assert!(
+            refused(&format!(
+                "{series} (3, 30, 'B', 'Running', 'a (2020)', 'any', 1, 1)"
+            )),
+            "one row for each folder, in any case"
+        );
+        assert!(
+            refused(&format!(
+                "{series} (4, 40, 'B', 'Running', 'B', 'any', 2, 1)"
+            )),
+            "monitored is 0 or 1"
+        );
+        let episode = "INSERT INTO episode (series, tvmaze, season, number, title, monitored) \
+                       VALUES";
+        conn.execute(&format!("{episode} (1, 100, 1, 1, 'x', 1)"), [])
+            .unwrap();
+        assert!(
+            refused(&format!("{episode} (1, 101, 1, 1, 'y', 1)")),
+            "one row for each place"
+        );
+        assert!(
+            refused(&format!("{episode} (1, 100, 1, 2, 'y', 1)")),
+            "one for each TVmaze episode"
+        );
+        assert!(
+            refused(&format!("{episode} (9, 102, 1, 3, 'y', 1)")),
+            "of a show that is there"
+        );
+        assert!(refused(&format!("{episode} (1, 103, 1, 3, 'y', 7)")));
+        let search = "INSERT INTO series_search (series, season, episode, asked) VALUES";
+        assert!(
+            refused(&format!("{search} (1, 1, 1, 1)")),
+            "a search is of a season or of an episode"
+        );
+        conn.execute(&format!("{search} (1, NULL, NULL, 1)"), [])
+            .unwrap();
+        assert!(
+            refused(&format!("{search} (1, NULL, NULL, 2)")),
+            "and waits once"
+        );
+        conn.execute(&format!("{search} (1, 1, NULL, 1)"), [])
+            .unwrap();
+        conn.execute(&format!("{search} (1, NULL, 1, 1)"), [])
+            .unwrap();
+        assert!(refused(&format!("{search} (1, NULL, 1, 9)")));
     }
 
     #[test]

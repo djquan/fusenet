@@ -30,6 +30,7 @@ pub mod redact;
 pub mod release;
 pub mod reload;
 pub mod retry;
+pub mod series;
 pub mod serve;
 pub mod server_status;
 pub mod settings;

@@ -1,0 +1,505 @@
+//! The tables of watched series: `series`, `episode`, `series_grab`, `series_grab_episode`,
+//! `series_block` and `series_search` (S3 of `docs/series/plan.md`).
+//!
+//! A show and its episodes are written as TVmaze lists them. Nothing here stores what an episode
+//! is: the reads give the rows and the live grabs, and `series::model` works the state out.
+//! Every write is one command of the writer thread, so a show is never half stored, and a read
+//! of a show with its episodes and grabs is one transaction.
+
+mod grabs;
+mod refresh;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::str::FromStr;
+
+use fusenet_tv::Quality;
+use fusenet_tv::choose::ResolutionFilter;
+use fusenet_tv::tvmaze::Show;
+use rusqlite::types::Type;
+use rusqlite::{Connection, OptionalExtension, Row, params};
+
+use super::{Store, StoreError};
+use crate::domain::{EpisodeId, Monitor, NzoId, SeriesId, SeriesTarget, Timestamp, has_aired};
+
+use grabs::queue_whole_show_search;
+pub use grabs::{NewSeriesGrab, SearchScope, SeriesGrab, SeriesSearch, Settlement};
+pub use refresh::Refreshed;
+
+/// A watched show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeriesRow {
+    /// The row's number.
+    pub id: SeriesId,
+    /// TVmaze's id of the show.
+    pub tvmaze: u32,
+    /// TheTVDB's id, when TVmaze knows it.
+    pub tvdb: Option<u32>,
+    /// IMDb's id, with its `tt`, when TVmaze knows it.
+    pub imdb: Option<String>,
+    /// The title as TVmaze last said it.
+    pub title: String,
+    /// The year of the first episode.
+    pub year: Option<u16>,
+    /// TVmaze's status: `Running`, `Ended`, `To Be Determined` or `In Development`.
+    pub status: String,
+    /// The network, or the web channel.
+    pub network: Option<String>,
+    /// The folder of the library the show is kept in, `Title (Year)`: made once, never renamed.
+    pub folder: String,
+    /// The resolutions the show is wanted in.
+    pub resolution: ResolutionFilter,
+    /// Whether an episode that TVmaze adds is monitored.
+    pub monitored: bool,
+    /// When the show was added.
+    pub added: Timestamp,
+    /// The last good read of TVmaze.
+    pub refreshed: Option<Timestamp>,
+}
+
+/// An episode of a watched show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EpisodeRow {
+    /// The row's number.
+    pub id: EpisodeId,
+    /// The show.
+    pub series: SeriesId,
+    /// TVmaze's id of the episode.
+    pub tvmaze: u32,
+    /// The season. Specials have no number and are not stored.
+    pub season: u16,
+    /// The number in the season.
+    pub number: u16,
+    /// The title as TVmaze last said it.
+    pub title: String,
+    /// When it airs or aired. `None` while TVmaze gives no date.
+    pub aired: Option<Timestamp>,
+    /// Whether the watcher looks for it.
+    pub monitored: bool,
+    /// The file the import placed, once it did.
+    pub file: Option<EpisodeFile>,
+}
+
+/// The file of an episode in the library.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EpisodeFile {
+    /// Where it is, below the library.
+    pub path: PathBuf,
+    /// Its size in bytes.
+    pub size: u64,
+    /// What the release it came from said of its picture.
+    pub quality: Quality,
+}
+
+/// A show to store, with what its TVmaze answer lists.
+#[derive(Debug, Clone)]
+pub struct NewSeries {
+    /// What TVmaze says of the show, with its episodes.
+    pub show: Show,
+    /// The folder the show wants in the library. The store gives it the first free one: when
+    /// another show has this, `[<tvmaze id>]` is added.
+    pub folder: String,
+    /// The resolutions it is wanted in.
+    pub resolution: ResolutionFilter,
+    /// Which of its episodes are monitored. `All` also queues a search of the whole show.
+    pub monitor: Monitor,
+    /// Now: the show's `added`, its first `refreshed`, and what `Monitor::Future` compares air
+    /// dates with.
+    pub now: Timestamp,
+}
+
+/// What storing a new show came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SeriesAdded {
+    /// The show is stored, under this id.
+    Created(SeriesId),
+    /// The show was stored already, under this id. Nothing was written.
+    Existing(SeriesId),
+}
+
+/// A show with the counts the list of shows gives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeriesCounts {
+    /// The show.
+    pub series: SeriesRow,
+    /// The episodes that have a file.
+    pub had: u32,
+    /// The episodes that have aired and are monitored, and those that have a file: what the
+    /// show can be said to lack, and what it has.
+    pub aired: u32,
+    /// When the next episode airs, if one is dated after now.
+    pub next_air: Option<Timestamp>,
+}
+
+/// A show, its episodes in order, and the live grab that holds each episode it holds: what the
+/// state of every episode is worked out from, read as one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SeriesEpisodes {
+    /// The show.
+    pub series: SeriesRow,
+    /// Its episodes, by season and number.
+    pub episodes: Vec<EpisodeRow>,
+    /// For each episode a live grab holds, the grab's job.
+    pub grabs: HashMap<EpisodeId, NzoId>,
+}
+
+const SERIES_COLUMNS: &str = "id, tvmaze, tvdb, imdb, title, year, status, network, folder, \
+                              resolution, monitored, added, refreshed";
+
+const EPISODE_COLUMNS: &str = "id, series, tvmaze, season, number, title, aired, monitored, \
+                               file, file_size, file_quality";
+
+impl Store {
+    /// Stores a show with its episodes, as [`NewSeries`] says, in one commit. A show that is
+    /// stored already is left as it is and named, so two adds of one show make one.
+    pub async fn add_series(&self, new: NewSeries) -> Result<SeriesAdded, StoreError> {
+        self.sql(move |conn| add(conn, &new)).await
+    }
+
+    /// Takes the show `id` from what TVmaze says now, in one commit: its fields, and its
+    /// episodes by TVmaze's id (see [`Refreshed`]). `None` when no such show is stored.
+    pub async fn refresh_series(
+        &self,
+        id: SeriesId,
+        show: Show,
+        now: Timestamp,
+    ) -> Result<Option<Refreshed>, StoreError> {
+        self.sql(move |conn| refresh::refresh(conn, id, &show, now))
+            .await
+    }
+
+    /// Removes a show with its episodes, grabs, blocks and queued searches. The files it had
+    /// stay where they are. `false` when no such show is stored.
+    pub async fn remove_series(&self, id: SeriesId) -> Result<bool, StoreError> {
+        self.sql(move |conn| {
+            Ok(conn
+                .prepare("DELETE FROM series WHERE id = ?1")?
+                .execute([id.get()])?
+                > 0)
+        })
+        .await
+    }
+
+    /// Monitors or stops monitoring what `target` names: a show (its episodes, and the ones
+    /// TVmaze adds to it), a season, or an episode. `false` when nothing is named: no such show,
+    /// no episode in that season, no such episode.
+    pub async fn set_series_monitored(
+        &self,
+        target: SeriesTarget,
+        on: bool,
+    ) -> Result<bool, StoreError> {
+        self.sql(move |conn| set_monitored(conn, target, on)).await
+    }
+
+    /// The show `id`.
+    pub async fn series(&self, id: SeriesId) -> Result<Option<SeriesRow>, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| series_by_id(conn, id))
+            .await
+    }
+
+    /// The show TVmaze knows as `tvmaze`.
+    pub async fn series_by_tvmaze(&self, tvmaze: u32) -> Result<Option<SeriesRow>, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| {
+                Ok(conn
+                    .prepare(&format!(
+                        "SELECT {SERIES_COLUMNS} FROM series WHERE tvmaze = ?1"
+                    ))?
+                    .query_row([tvmaze], series_row)
+                    .optional()?)
+            })
+            .await
+    }
+
+    /// Every show by title, with the counts of its episodes at `now`, as one read.
+    pub async fn series_counts(&self, now: Timestamp) -> Result<Vec<SeriesCounts>, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| {
+                let mut statement = conn.prepare(&format!(
+                    "SELECT {columns}, \
+                       (SELECT COUNT(*) FROM episode e \
+                         WHERE e.series = s.id AND e.file IS NOT NULL), \
+                       (SELECT COUNT(*) FROM episode e WHERE e.series = s.id \
+                         AND ((e.aired <= ?1 AND e.monitored = 1) OR e.file IS NOT NULL)), \
+                       (SELECT MIN(e.aired) FROM episode e WHERE e.series = s.id AND e.aired > ?1) \
+                     FROM series s ORDER BY s.title COLLATE NOCASE, s.id",
+                    columns = prefixed(SERIES_COLUMNS, "s."),
+                ))?;
+                let rows = statement.query_map([now.secs()], |row| {
+                    Ok(SeriesCounts {
+                        series: series_row(row)?,
+                        had: row.get(13)?,
+                        aired: row.get(14)?,
+                        next_air: time_opt(row, 15)?,
+                    })
+                })?;
+                Ok(rows.collect::<Result<_, _>>()?)
+            })
+            .await
+    }
+
+    /// The show `id` with its episodes and the grabs that hold them, from one snapshot.
+    pub async fn series_episodes(
+        &self,
+        id: SeriesId,
+    ) -> Result<Option<SeriesEpisodes>, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| {
+                let tx = conn.unchecked_transaction()?;
+                let Some(series) = series_by_id(&tx, id)? else {
+                    return Ok(None);
+                };
+                let mut statement = tx.prepare(&format!(
+                    "SELECT {EPISODE_COLUMNS} FROM episode WHERE series = ?1 \
+                     ORDER BY season, number"
+                ))?;
+                let episodes = statement
+                    .query_map([id.get()], episode_row)?
+                    .collect::<Result<_, _>>()?;
+                let mut statement = tx.prepare(
+                    "SELECT g.episode, g.nzo_id FROM series_grab_episode g \
+                     JOIN series_grab s ON s.nzo_id = g.nzo_id \
+                     WHERE s.series = ?1 AND s.settled IS NULL",
+                )?;
+                let grabs = statement
+                    .query_map([id.get()], |row| {
+                        Ok((EpisodeId::new(row.get(0)?), nzo_id(row, 1)?))
+                    })?
+                    .collect::<Result<_, _>>()?;
+                Ok(Some(SeriesEpisodes {
+                    series,
+                    episodes,
+                    grabs,
+                }))
+            })
+            .await
+    }
+
+    /// The shows last read from TVmaze at `by` or before, or never: the least recently read
+    /// first, at most `limit`.
+    pub async fn series_read_by(
+        &self,
+        by: Timestamp,
+        limit: u32,
+    ) -> Result<Vec<SeriesId>, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| {
+                let mut statement = conn.prepare(
+                    "SELECT id FROM series WHERE refreshed IS NULL OR refreshed <= ?1 \
+                     ORDER BY refreshed IS NOT NULL, refreshed, id LIMIT ?2",
+                )?;
+                let ids = statement
+                    .query_map(params![by.secs(), limit], |row| {
+                        Ok(SeriesId::new(row.get(0)?))
+                    })?
+                    .collect::<Result<_, _>>()?;
+                Ok(ids)
+            })
+            .await
+    }
+}
+
+fn series_by_id(conn: &Connection, id: SeriesId) -> Result<Option<SeriesRow>, StoreError> {
+    Ok(conn
+        .prepare(&format!(
+            "SELECT {SERIES_COLUMNS} FROM series WHERE id = ?1"
+        ))?
+        .query_row([id.get()], series_row)
+        .optional()?)
+}
+
+fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
+    let show = &new.show;
+    if let Some(id) = conn
+        .prepare("SELECT id FROM series WHERE tvmaze = ?1")?
+        .query_row([show.id], |row| row.get::<_, i64>(0))
+        .optional()?
+    {
+        return Ok(SeriesAdded::Existing(SeriesId::new(id)));
+    }
+    let folder = free_folder(conn, &new.folder, show.id)?;
+    let id: i64 = conn
+        .prepare(
+            "INSERT INTO series (tvmaze, tvdb, imdb, title, year, status, network, folder, \
+             resolution, monitored, added, refreshed) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?11) RETURNING id",
+        )?
+        .query_row(
+            params![
+                show.id,
+                show.tvdb,
+                show.imdb,
+                show.name,
+                show.premiered.map(|date| date.year()),
+                show.status.as_deref().unwrap_or("Unknown"),
+                show.network,
+                folder,
+                new.resolution.to_string(),
+                new.monitor != Monitor::None,
+                new.now.secs(),
+            ],
+            |row| row.get(0),
+        )?;
+    let mut insert = conn.prepare(
+        "INSERT INTO episode (series, tvmaze, season, number, title, aired, monitored) \
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+    )?;
+    for episode in &show.episodes {
+        let monitored = match new.monitor {
+            Monitor::All => true,
+            Monitor::Future => !has_aired(episode.aired.map(Timestamp::from_secs), new.now),
+            Monitor::None => false,
+        };
+        insert.execute(params![
+            id,
+            episode.id,
+            episode.season,
+            episode.number,
+            episode.name,
+            episode.aired,
+            monitored,
+        ])?;
+    }
+    let id = SeriesId::new(id);
+    if new.monitor == Monitor::All {
+        queue_whole_show_search(conn, id, new.now)?;
+    }
+    Ok(SeriesAdded::Created(id))
+}
+
+/// `wanted` when no show has it (in any case), else `wanted [<tvmaze>]`.
+fn free_folder(conn: &Connection, wanted: &str, tvmaze: u32) -> Result<String, StoreError> {
+    let taken: bool = conn
+        .prepare("SELECT EXISTS (SELECT 1 FROM series WHERE folder = ?1 COLLATE NOCASE)")?
+        .query_row([wanted], |row| row.get(0))?;
+    Ok(if taken {
+        format!("{wanted} [{tvmaze}]")
+    } else {
+        wanted.to_owned()
+    })
+}
+
+fn set_monitored(conn: &Connection, target: SeriesTarget, on: bool) -> Result<bool, StoreError> {
+    let changed = match target {
+        SeriesTarget::Show(id) => {
+            let found = conn
+                .prepare("UPDATE series SET monitored = ?2 WHERE id = ?1")?
+                .execute(params![id.get(), on])?;
+            conn.prepare("UPDATE episode SET monitored = ?2 WHERE series = ?1")?
+                .execute(params![id.get(), on])?;
+            found
+        }
+        SeriesTarget::Season(id, season) => conn
+            .prepare("UPDATE episode SET monitored = ?3 WHERE series = ?1 AND season = ?2")?
+            .execute(params![id.get(), season, on])?,
+        SeriesTarget::Episode(id) => conn
+            .prepare("UPDATE episode SET monitored = ?2 WHERE id = ?1")?
+            .execute(params![id.get(), on])?,
+    };
+    Ok(changed > 0)
+}
+
+/// `columns` with `prefix` before each name.
+fn prefixed(columns: &str, prefix: &str) -> String {
+    columns
+        .split(',')
+        .map(|name| format!("{prefix}{}", name.trim()))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+fn series_row(row: &Row<'_>) -> rusqlite::Result<SeriesRow> {
+    Ok(SeriesRow {
+        id: SeriesId::new(row.get(0)?),
+        tvmaze: row.get(1)?,
+        tvdb: row.get(2)?,
+        imdb: row.get(3)?,
+        title: row.get(4)?,
+        year: row.get(5)?,
+        status: row.get(6)?,
+        network: row.get(7)?,
+        folder: row.get(8)?,
+        resolution: parsed(row, 9)?,
+        monitored: row.get(10)?,
+        added: time(row, 11)?,
+        refreshed: time_opt(row, 12)?,
+    })
+}
+
+fn episode_row(row: &Row<'_>) -> rusqlite::Result<EpisodeRow> {
+    let path: Option<String> = row.get(8)?;
+    let file = match path {
+        Some(path) => {
+            let size: i64 = row.get::<_, Option<i64>>(9)?.unwrap_or_default();
+            Some(EpisodeFile {
+                path: PathBuf::from(path),
+                size: u64::try_from(size).map_err(|e| column_error(9, Type::Integer, e))?,
+                quality: match row.get::<_, Option<String>>(10)? {
+                    Some(text) => parse_at::<Quality>(10, &text)?,
+                    None => Quality::default(),
+                },
+            })
+        }
+        None => None,
+    };
+    Ok(EpisodeRow {
+        id: EpisodeId::new(row.get(0)?),
+        series: SeriesId::new(row.get(1)?),
+        tvmaze: row.get(2)?,
+        season: row.get(3)?,
+        number: row.get(4)?,
+        title: row.get(5)?,
+        aired: time_opt(row, 6)?,
+        monitored: row.get(7)?,
+        file,
+    })
+}
+
+fn time(row: &Row<'_>, index: usize) -> rusqlite::Result<Timestamp> {
+    row.get(index).map(Timestamp::from_secs)
+}
+
+fn time_opt(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<Timestamp>> {
+    Ok(row.get::<_, Option<i64>>(index)?.map(Timestamp::from_secs))
+}
+
+fn nzo_id(row: &Row<'_>, index: usize) -> rusqlite::Result<NzoId> {
+    let text: String = row.get(index)?;
+    NzoId::parse(&text).ok_or_else(|| {
+        column_error(
+            index,
+            Type::Text,
+            std::io::Error::other(format!("{text:?} is not a job id")),
+        )
+    })
+}
+
+/// The column `index`, text a type reads.
+fn parsed<T: FromStr>(row: &Row<'_>, index: usize) -> rusqlite::Result<T>
+where
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
+    let text: String = row.get(index)?;
+    parse_at(index, &text)
+}
+
+fn parse_at<T: FromStr>(index: usize, text: &str) -> rusqlite::Result<T>
+where
+    T::Err: std::error::Error + Send + Sync + 'static,
+{
+    text.parse().map_err(|e| column_error(index, Type::Text, e))
+}
+
+fn column_error(
+    index: usize,
+    kind: Type,
+    error: impl std::error::Error + Send + Sync + 'static,
+) -> rusqlite::Error {
+    rusqlite::Error::FromSqlConversionFailure(index, kind, Box::new(error))
+}

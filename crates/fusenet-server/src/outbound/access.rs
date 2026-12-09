@@ -20,6 +20,8 @@ use crate::plain::Phrase;
 pub enum Setting {
     /// `allow_private` of an `[[indexer]]`.
     IndexerAllowPrivate,
+    /// `metadata_url` under `[series]`.
+    MetadataUrl,
     /// `addurl_allowed_hosts` under `[downloads]`.
     AddUrlAllowedHosts,
 }
@@ -29,6 +31,7 @@ impl Setting {
     pub const fn name(self) -> &'static str {
         match self {
             Self::IndexerAllowPrivate => "allow_private",
+            Self::MetadataUrl => "metadata_url",
             Self::AddUrlAllowedHosts => "addurl_allowed_hosts",
         }
     }
@@ -78,6 +81,13 @@ impl Refusal {
             Self::Private {
                 host,
                 address,
+                setting: Setting::MetadataUrl,
+            } => Phrase::NeverReached {
+                subject: subject(host, *address),
+            },
+            Self::Private {
+                host,
+                address,
                 setting: Setting::AddUrlAllowedHosts,
             } => Phrase::PrivateForNzbKey {
                 subject: subject(host, *address),
@@ -116,6 +126,16 @@ impl fmt::Display for Refusal {
             } => write!(
                 f,
                 "{} is a private address: set allow_private = true on this indexer to reach it",
+                subject(host, *address)
+            ),
+            Self::Private {
+                host,
+                address,
+                setting: Setting::MetadataUrl,
+            } => write!(
+                f,
+                "{} is a private address: set metadata_url under [series] to use a TVmaze on \
+                 your own network",
                 subject(host, *address)
             ),
             Self::Private {
@@ -177,7 +197,13 @@ impl Access {
             Purpose::Indexer {
                 allow_private: false,
             } => Self::Deny(Setting::IndexerAllowPrivate),
+            Purpose::Metadata {
+                allow_private: false,
+            } => Self::Deny(Setting::MetadataUrl),
             Purpose::Indexer {
+                allow_private: true,
+            }
+            | Purpose::Metadata {
                 allow_private: true,
             }
             | Purpose::App

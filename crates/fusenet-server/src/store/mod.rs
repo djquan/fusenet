@@ -32,6 +32,7 @@ mod narrate;
 mod nzb;
 mod pause;
 mod readers;
+mod series;
 mod session;
 mod stats;
 mod target;
@@ -68,6 +69,10 @@ pub use meta::MetaKey;
 pub use metrics::Scrape;
 pub use moves::{Place, Removal, Removed};
 pub use nzb::StagedNzb;
+pub use series::{
+    EpisodeFile, EpisodeRow, NewSeries, NewSeriesGrab, Refreshed, SearchScope, SeriesAdded,
+    SeriesCounts, SeriesEpisodes, SeriesGrab, SeriesRow, SeriesSearch, Settlement,
+};
 pub use session::{SessionRow, WarningRow};
 
 use crate::domain::{JobRow, NzoId, Timestamp};
