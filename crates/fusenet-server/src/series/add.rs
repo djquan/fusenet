@@ -103,7 +103,7 @@ impl Series {
     pub async fn refresh_due(&self, now: Timestamp) -> RefreshReport {
         let mut report = RefreshReport::default();
         let by = Timestamp::from_secs(now.secs() - REFRESH_EVERY_SECS);
-        let due = match self.inner.store.series_read_by(by, u32::MAX).await {
+        let due = match self.inner.store.series_read_by(by).await {
             Ok(due) => due,
             Err(error) => {
                 tracing::warn!(%error, "could not list the shows that are due for a refresh");

@@ -604,15 +604,14 @@ async fn the_shows_due_for_a_read_are_the_least_recently_read_first() {
         };
         ids.push(id);
     }
-    let due = |by: i64, limit: u32| {
+    let due = |by: i64| {
         let store = rig.store.clone();
-        async move { store.series_read_by(at(by), limit).await.unwrap() }
+        async move { store.series_read_by(at(by)).await.unwrap() }
     };
-    assert_eq!(due(99, 10).await, Vec::<SeriesId>::new());
-    assert_eq!(due(100, 10).await, [ids[1]], "read at that second is due");
-    assert_eq!(due(199, 10).await, [ids[1]]);
-    assert_eq!(due(1_000, 10).await, [ids[1], ids[2], ids[0]]);
-    assert_eq!(due(1_000, 2).await, [ids[1], ids[2]]);
+    assert_eq!(due(99).await, Vec::<SeriesId>::new());
+    assert_eq!(due(100).await, [ids[1]], "read at that second is due");
+    assert_eq!(due(199).await, [ids[1]]);
+    assert_eq!(due(1_000).await, [ids[1], ids[2], ids[0]]);
 }
 
 // ---------------------------------------------------------------------------------------------

@@ -282,23 +282,17 @@ impl Store {
     }
 
     /// The shows last read from TVmaze at `by` or before, or never: the least recently read
-    /// first, at most `limit`.
-    pub async fn series_read_by(
-        &self,
-        by: Timestamp,
-        limit: u32,
-    ) -> Result<Vec<SeriesId>, StoreError> {
+    /// first.
+    pub async fn series_read_by(&self, by: Timestamp) -> Result<Vec<SeriesId>, StoreError> {
         self.inner
             .readers
             .read(move |conn| {
                 let mut statement = conn.prepare(
                     "SELECT id FROM series WHERE refreshed IS NULL OR refreshed <= ?1 \
-                     ORDER BY refreshed IS NOT NULL, refreshed, id LIMIT ?2",
+                     ORDER BY refreshed IS NOT NULL, refreshed, id",
                 )?;
                 let ids = statement
-                    .query_map(params![by.secs(), limit], |row| {
-                        Ok(SeriesId::new(row.get(0)?))
-                    })?
+                    .query_map([by.secs()], |row| Ok(SeriesId::new(row.get(0)?)))?
                     .collect::<Result<_, _>>()?;
                 Ok(ids)
             })
