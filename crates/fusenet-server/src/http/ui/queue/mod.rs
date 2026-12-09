@@ -37,7 +37,7 @@ use crate::http::pages::render;
 use crate::http::reply;
 use crate::http::sab::speed::{Resolved, SpeedLimit};
 use crate::settings::set_rate_limit;
-use crate::store::{HistoryQuery, Place, StoreError};
+use crate::store::{Place, StoreError};
 
 /// The longest a timed pause may be: a week.
 const LONGEST_PAUSE: u64 = 7 * 24 * 60;
@@ -162,22 +162,9 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         .map(|category| category.name.as_str())
         .filter(|name| *name != "*")
         .collect();
-    let finished = visit
-        .app
-        .store()
-        .history(HistoryQuery {
-            limit: 1,
-            ..HistoryQuery::default()
-        })
-        .await
-        .map_or(0, |page| page.total);
-    let settings = &visit.snap.settings;
     reply::html(
         StatusCode::OK,
         render(&view::Page {
-            welcome: frame.state.rows.is_empty() && finished == 0,
-            has_indexers: !settings.indexers.is_empty(),
-            has_apps: !settings.apps.is_empty(),
             chrome,
             state: &frame.state,
             rev: format!("{:016x}", frame.state.digest()),

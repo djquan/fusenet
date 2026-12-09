@@ -153,17 +153,6 @@ impl Page<'_> {
     pub fn count_text(&self) -> String {
         self.listing.count_text(self.filter.archived)
     }
-
-    /// What an empty list says, by why it is empty.
-    pub fn empty_text(&self) -> &'static str {
-        if self.filter.narrows() {
-            "No finished job matches these filters."
-        } else if self.filter.archived {
-            "The archive is empty."
-        } else {
-            "Nothing has finished yet."
-        }
-    }
 }
 
 /// The categories the menu offers: Default first, whether or not the settings have a `*`

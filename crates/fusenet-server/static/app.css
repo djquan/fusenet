@@ -1794,10 +1794,6 @@ a.chip:hover {
   border-top: 1px solid var(--rule);
 }
 
-.jobs:not(:empty) + .empty {
-  display: none;
-}
-
 .empty {
   margin: 1.5rem 0;
   color: var(--ink-soft);
@@ -1886,21 +1882,6 @@ a.chip:hover {
 .bulk-count {
   margin-right: 0.5rem;
   font-weight: 600;
-}
-
-.welcome {
-  margin: 0.5rem 0;
-  padding-left: 1.25rem;
-}
-
-.welcome .done a::after {
-  content: " ✓";
-  color: var(--signal);
-}
-
-.empty h2 {
-  margin: 1rem 0 0.25rem;
-  font-size: 1rem;
 }
 
 .retrying {
