@@ -132,7 +132,7 @@ From a pass over the current tree:
 | Download | Engine + dispatcher unchanged |
 | Finished folder today | `job` row with `phase = finished` ([`store/history.rs`](../../crates/fusenet-server/src/store/history.rs)); `storage` is `output_dir/folder` from category `dir` under `complete_dir` ([`add/choice.rs`](../../crates/fusenet-server/src/add/choice.rs)). External Sonarr still imports that path until MM7 takes TV imports in-process |
 | Nav shell | [`http/ui/chrome.rs`](../../crates/fusenet-server/src/http/ui/chrome.rs) `Nav`; [`pages.rs`](../../crates/fusenet-server/src/http/ui/pages.rs) `Page` / `of`; templates extend `app.html`. New sentences go in `ui_prose.txt` |
-| Store | Migrations through `010_*.sql` (version 10). Next is `011_*.sql` plus `store/media*.rs` on the writer. Do not edit a shipped migration. `release` stays a search cache, not the library |
+| Store | Migrations through `011_media.sql` (version 11). The library is `store/media.rs` on the writer. Do not edit a shipped migration. `release` stays a search cache, not the library |
 | Config | New keys need `Raw*` + `deny_unknown_fields` in [`fusenet-config`](../../crates/fusenet-config/src/raw.rs); edits through `ConfigWriter` then `Live::apply`. Root folders follow the Categories form pattern |
 | Outbound HTTP | `Outbound` + purpose (Apps use `Purpose::App`) |
 | Fake indexer | `fusenet-testserver` Newznab server for live journeys |
@@ -156,14 +156,14 @@ From a pass over the current tree:
 
 ### MM1. Domain and store
 
-- [ ] Depends on: MM0
-- [ ] Files: `domain/media/`, `store/migrations/011_media.sql`, store accessors; tests beside them
-- [ ] Change: empty library can round-trip series, episodes, one profile, one root folder in SQLite
-- [ ] Result: no UI yet; `cargo test -p fusenet-server` covers inserts and monitors
-- [ ] Verification
-  - [ ] Unit: CRUD and monitor queries; migration up from v10
-  - [ ] Live: open a data dir, restart, rows survive
-  - [ ] Perf: 10k episode rows; list-wanted under 50 ms on the CI machine (measure trunk baseline for a comparable store read first; fail if over 50 ms or over 2× baseline of a 10k history list)
+- [x] Depends on: MM0
+- [x] Files: `domain/media/`, `store/migrations/011_media.sql`, store accessors; tests beside them
+- [x] Change: empty library can round-trip series, episodes, one profile, one root folder in SQLite
+- [x] Result: no UI yet; `cargo test -p fusenet-server media::` covers inserts and monitors
+- [x] Verification
+  - [x] Unit: CRUD and monitor queries; migration up from v10
+  - [x] Live: open a data dir, restart, rows survive (`a_library_survives_closing_the_store_and_opening_it_again`)
+  - [ ] Perf: 10k episode rows; list-wanted under 50 ms on the CI machine (measure trunk baseline for a comparable store read first; fail if over 50 ms or over 2× baseline of a 10k history list). An ignored probe counts 10k wanted rows and prints the time. It does not fail the run when the clock is over 50 ms.
 
 ### MM2. TMDB metadata
 

@@ -21,6 +21,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/008_job_read_indexes.sql"),
     include_str!("migrations/009_grab_pruned.sql"),
     include_str!("migrations/010_failed_storage_kind.sql"),
+    include_str!("migrations/011_media.sql"),
 ];
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
@@ -145,13 +146,20 @@ mod tests {
             names(&conn, "table"),
             [
                 "app_remote",
+                "episode",
+                "episode_file",
                 "grab",
                 "grab_pruned",
                 "indexer_event",
                 "indexer_state",
                 "job",
                 "meta",
+                "quality_item",
+                "quality_profile",
                 "release",
+                "root_folder",
+                "season",
+                "series",
                 "server_day",
                 "session",
                 "sqlite_sequence",
@@ -161,6 +169,8 @@ mod tests {
         assert_eq!(
             names(&conn, "index"),
             [
+                "episode_file_episode",
+                "episode_wanted",
                 "grab_at",
                 "grab_content",
                 "indexer_event_window",
@@ -170,7 +180,8 @@ mod tests {
                 "job_name",
                 "job_queue",
                 "job_release",
-                "job_target"
+                "job_target",
+                "series_tmdb"
             ]
         );
         assert!(

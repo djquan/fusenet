@@ -1,84 +1,570 @@
 //! The TV library tables.
+//!
+//! A write runs on the writer thread, inside the command's savepoint, so a series and its
+//! seasons and episodes commit together or not at all. Reads use the read pool.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::{Store, StoreError};
+use crate::category_dir::AbsoluteDir;
+use crate::config_edit::RelativeDir;
 use crate::domain::media::{
-    Episode, EpisodeFile, MonitorKind, NewEpisodeFile, NewSeries, QualityProfile, RootFolder,
-    Series, SeriesDetail,
+    Episode, EpisodeFile, MonitorKind, NewEpisodeFile, NewSeries, Quality, QualityItem,
+    QualityProfile, RootFolder, Season, Series, SeriesDetail,
 };
 
+const SERIES_COLUMNS: &str = "id, tmdb_id, title, sort_title, root_folder_id, path_relative, \
+     profile_id, monitor, added_secs";
+
+const EPISODE_COLUMNS: &str =
+    "id, series_id, season_id, season_number, episode_number, title, air_date_secs, monitored";
+
 impl Store {
-    /// Stores `path` as a root folder.
+    /// Stores `path` as a root folder and returns the row.
+    ///
+    /// `path` has to be an absolute path of plain folder names, the same shape as a category's
+    /// full path. A trailing slash is dropped. A path already stored is an error.
     pub async fn add_root_folder(&self, path: &Path) -> Result<RootFolder, StoreError> {
-        let _ = (self, path);
-        Err(StoreError::Closed)
+        let path = root_folder_path(path)?;
+        self.sql(move |conn| insert_root_folder(conn, &path)).await
     }
 
-    /// Stores the profile named "Any".
+    /// Stores the profile named "Any" when it is missing, and returns the stored row.
+    ///
+    /// A later call returns that row and does not write it again, so a cutoff changed after
+    /// the first call stays changed.
     pub async fn add_default_quality_profile(&self) -> Result<QualityProfile, StoreError> {
-        let _ = self;
-        Err(StoreError::Closed)
+        self.sql(insert_any).await
     }
 
-    /// Stores a series and its seasons and episodes.
+    /// Stores a series and its seasons and episodes in one transaction, and returns them.
+    ///
+    /// The root folder and the profile have to already be stored. A duplicate TMDB id, season
+    /// number or episode number leaves nothing from this call.
     pub async fn add_series(&self, series: NewSeries) -> Result<SeriesDetail, StoreError> {
-        let _ = (self, series);
-        Err(StoreError::Closed)
+        let path_relative = plain_relative(&series.path_relative, "a series path")?;
+        let series = NewSeries {
+            path_relative,
+            ..series
+        };
+        self.sql(move |conn| insert_series(conn, &series)).await
     }
 
-    /// Sets how a series monitors its episodes.
+    /// Sets how the series monitors episodes, and resets every season and episode to match.
+    ///
+    /// [`MonitorKind::All`] monitors all of them. [`MonitorKind::None`] monitors none.
+    /// [`MonitorKind::Future`] monitors an episode only when [`MonitorKind::monitors_episode`]
+    /// says so for `now_secs`, and a season when one of its episodes is monitored.
     pub async fn set_series_monitor(
         &self,
         id: i64,
         monitor: MonitorKind,
         now_secs: i64,
     ) -> Result<(), StoreError> {
-        let _ = (self, id, monitor, now_secs);
-        Err(StoreError::Closed)
+        self.sql(move |conn| apply_series_monitor(conn, id, monitor, now_secs))
+            .await
     }
 
     /// Sets whether one episode is monitored.
+    ///
+    /// The series' monitor and the season's flag stay as they are.
     pub async fn set_episode_monitor(&self, id: i64, monitored: bool) -> Result<(), StoreError> {
-        let _ = (self, id, monitored);
-        Err(StoreError::Closed)
+        self.sql(move |conn| apply_episode_monitor(conn, id, monitored))
+            .await
     }
 
-    /// Stores a file for an episode.
+    /// Stores a file for an episode that belongs to `file.series_id`.
     pub async fn add_episode_file(&self, file: NewEpisodeFile) -> Result<EpisodeFile, StoreError> {
-        let _ = (self, file);
-        Err(StoreError::Closed)
+        let relative_path = plain_relative(&file.relative_path, "an episode file")?;
+        let size = stored_size(file.size)?;
+        let file = NewEpisodeFile {
+            relative_path,
+            ..file
+        };
+        self.sql(move |conn| insert_episode_file(conn, &file, size))
+            .await
     }
 
-    /// Every root folder.
+    /// Every root folder, in id order.
     pub async fn root_folders(&self) -> Result<Vec<RootFolder>, StoreError> {
-        let _ = self;
-        Ok(Vec::new())
+        self.inner.readers.read(root_folders).await
     }
 
-    /// Every quality profile.
+    /// Every quality profile, in id order, each with its qualities in position order.
     pub async fn quality_profiles(&self) -> Result<Vec<QualityProfile>, StoreError> {
-        let _ = self;
-        Ok(Vec::new())
+        self.inner.readers.read(quality_profiles).await
     }
 
-    /// Every series.
+    /// Every series, ordered by sort title without regard to case, then by id.
     pub async fn list_series(&self) -> Result<Vec<Series>, StoreError> {
-        let _ = self;
-        Ok(Vec::new())
+        self.inner.readers.read(list_series_rows).await
     }
 
-    /// One series with its seasons and episodes.
+    /// One series with its seasons and episodes, or none when `id` is not stored.
     pub async fn series_detail(&self, id: i64) -> Result<Option<SeriesDetail>, StoreError> {
-        let _ = (self, id);
-        Ok(None)
+        self.inner
+            .readers
+            .read(move |conn| load_series(conn, id))
+            .await
     }
 
     /// Monitored episodes that have no file and have already aired, or have no air date.
+    ///
+    /// This is [`Episode::is_wanted`]. `now_secs` is the clock. An episode airing at that
+    /// second is included. Ordered by series, season, episode, then id.
     pub async fn list_wanted(&self, now_secs: i64) -> Result<Vec<Episode>, StoreError> {
-        let _ = (self, now_secs);
-        Ok(Vec::new())
+        self.inner
+            .readers
+            .read(move |conn| wanted_rows(conn, now_secs))
+            .await
     }
+}
+
+fn root_folder_path(path: &Path) -> Result<String, StoreError> {
+    let Some(text) = path.to_str() else {
+        return Err(StoreError::Unrepresentable("a root folder path"));
+    };
+    match AbsoluteDir::new(text) {
+        Some(dir) => Ok(dir.as_str().to_owned()),
+        None => Err(StoreError::MediaPath {
+            kind: "a root folder",
+            need: "an absolute path of plain folder names",
+        }),
+    }
+}
+
+fn plain_relative(text: &str, kind: &'static str) -> Result<String, StoreError> {
+    match RelativeDir::new(text) {
+        Some(dir) => Ok(dir.as_str().to_owned()),
+        None => Err(StoreError::MediaPath {
+            kind,
+            need: "folder names under its root",
+        }),
+    }
+}
+
+fn stored_size(size: u64) -> Result<i64, StoreError> {
+    i64::try_from(size).map_err(|_| StoreError::Unrepresentable("episode file size"))
+}
+
+fn exactly_one(changed: usize, kind: &'static str, id: i64) -> Result<(), StoreError> {
+    if changed == 1 {
+        Ok(())
+    } else {
+        Err(StoreError::NoSuchMedia { kind, id })
+    }
+}
+
+fn insert_root_folder(conn: &Connection, path: &str) -> Result<RootFolder, StoreError> {
+    conn.execute("INSERT INTO root_folder (path) VALUES (?1)", [path])?;
+    load_root(conn, conn.last_insert_rowid())
+}
+
+fn load_root(conn: &Connection, id: i64) -> Result<RootFolder, StoreError> {
+    let path: String =
+        conn.query_row("SELECT path FROM root_folder WHERE id = ?1", [id], |row| {
+            row.get(0)
+        })?;
+    Ok(RootFolder {
+        id,
+        path: PathBuf::from(path),
+    })
+}
+
+fn root_folders(conn: &Connection) -> Result<Vec<RootFolder>, StoreError> {
+    let mut statement = conn.prepare("SELECT id, path FROM root_folder ORDER BY id")?;
+    let rows = statement.query_map([], |row| {
+        Ok(RootFolder {
+            id: row.get(0)?,
+            path: PathBuf::from(row.get::<_, String>(1)?),
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+fn insert_any(conn: &Connection) -> Result<QualityProfile, StoreError> {
+    if let Some(id) = any_id(conn)? {
+        return load_profile(conn, id);
+    }
+    let template = QualityProfile::any(0);
+    conn.execute(
+        "INSERT INTO quality_profile (name, cutoff) VALUES (?1, ?2)",
+        params![template.name, template.cutoff.as_str()],
+    )?;
+    let id = conn.last_insert_rowid();
+    insert_items(conn, id, &template.items)?;
+    load_profile(conn, id)
+}
+
+fn any_id(conn: &Connection) -> Result<Option<i64>, StoreError> {
+    Ok(conn
+        .query_row(
+            "SELECT id FROM quality_profile WHERE name = ?1",
+            [QualityProfile::ANY_NAME],
+            |row| row.get(0),
+        )
+        .optional()?)
+}
+
+fn insert_items(
+    conn: &Connection,
+    profile_id: i64,
+    items: &[QualityItem],
+) -> Result<(), StoreError> {
+    let mut statement = conn.prepare(
+        "INSERT INTO quality_item (profile_id, position, quality, allowed) \
+         VALUES (?1, ?2, ?3, ?4)",
+    )?;
+    for (position, item) in items.iter().enumerate() {
+        let position = i64::try_from(position)
+            .map_err(|_| StoreError::Unrepresentable("a quality position"))?;
+        statement.execute(params![
+            profile_id,
+            position,
+            item.quality.as_str(),
+            item.allowed
+        ])?;
+    }
+    Ok(())
+}
+
+fn quality_profiles(conn: &Connection) -> Result<Vec<QualityProfile>, StoreError> {
+    let mut statement = conn.prepare("SELECT id FROM quality_profile ORDER BY id")?;
+    let ids = statement
+        .query_map([], |row| row.get(0))?
+        .collect::<Result<Vec<i64>, _>>()?;
+    ids.into_iter().map(|id| load_profile(conn, id)).collect()
+}
+
+fn load_profile(conn: &Connection, id: i64) -> Result<QualityProfile, StoreError> {
+    let (name, cutoff): (String, String) = conn.query_row(
+        "SELECT name, cutoff FROM quality_profile WHERE id = ?1",
+        [id],
+        |row| Ok((row.get(0)?, row.get(1)?)),
+    )?;
+    Ok(QualityProfile {
+        id,
+        name,
+        cutoff: parse_quality(cutoff, "quality_profile", id, "cutoff")?,
+        items: load_items(conn, id)?,
+    })
+}
+
+fn load_items(conn: &Connection, profile_id: i64) -> Result<Vec<QualityItem>, StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT quality, allowed FROM quality_item WHERE profile_id = ?1 ORDER BY position",
+    )?;
+    let rows = statement.query_map([profile_id], |row| {
+        Ok((row.get::<_, String>(0)?, row.get::<_, bool>(1)?))
+    })?;
+    let mut items = Vec::new();
+    for row in rows {
+        let (quality, allowed) = row?;
+        items.push(QualityItem {
+            quality: parse_quality(quality, "quality_item", profile_id, "quality")?,
+            allowed,
+        });
+    }
+    Ok(items)
+}
+
+fn parse_quality(
+    text: String,
+    table: &'static str,
+    id: i64,
+    column: &'static str,
+) -> Result<Quality, StoreError> {
+    Quality::parse(&text).ok_or(StoreError::CorruptMedia {
+        table,
+        id,
+        column,
+        value: text,
+    })
+}
+
+fn insert_series(conn: &Connection, series: &NewSeries) -> Result<SeriesDetail, StoreError> {
+    conn.execute(
+        "INSERT INTO series (tmdb_id, title, sort_title, root_folder_id, path_relative, \
+         profile_id, monitor, added_secs) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+        params![
+            series.tmdb_id,
+            series.title,
+            series.sort_title,
+            series.root_folder_id,
+            series.path_relative,
+            series.profile_id,
+            series.monitor.as_str(),
+            series.added_secs,
+        ],
+    )?;
+    let series_id = conn.last_insert_rowid();
+    for season in &series.seasons {
+        conn.execute(
+            "INSERT INTO season (series_id, number, monitored) VALUES (?1, ?2, ?3)",
+            params![series_id, season.number, season.monitored],
+        )?;
+        let season_id = conn.last_insert_rowid();
+        for episode in &season.episodes {
+            conn.execute(
+                "INSERT INTO episode (series_id, season_id, season_number, episode_number, \
+                 title, air_date_secs, monitored) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                params![
+                    series_id,
+                    season_id,
+                    season.number,
+                    episode.episode_number,
+                    episode.title,
+                    episode.air_date_secs,
+                    episode.monitored,
+                ],
+            )?;
+        }
+    }
+    load_series(conn, series_id)?.ok_or(StoreError::CorruptMedia {
+        table: "series",
+        id: series_id,
+        column: "id",
+        value: series_id.to_string(),
+    })
+}
+
+fn apply_series_monitor(
+    conn: &Connection,
+    id: i64,
+    monitor: MonitorKind,
+    now_secs: i64,
+) -> Result<(), StoreError> {
+    let changed = conn.execute(
+        "UPDATE series SET monitor = ?1 WHERE id = ?2",
+        params![monitor.as_str(), id],
+    )?;
+    exactly_one(changed, "series", id)?;
+    match monitor {
+        MonitorKind::All => {
+            conn.execute(
+                "UPDATE episode SET monitored = 1 WHERE series_id = ?1",
+                [id],
+            )?;
+            conn.execute("UPDATE season SET monitored = 1 WHERE series_id = ?1", [id])?;
+        }
+        MonitorKind::None => {
+            conn.execute(
+                "UPDATE episode SET monitored = 0 WHERE series_id = ?1",
+                [id],
+            )?;
+            conn.execute("UPDATE season SET monitored = 0 WHERE series_id = ?1", [id])?;
+        }
+        MonitorKind::Future => {
+            conn.execute(
+                "UPDATE episode SET monitored = \
+                 (air_date_secs IS NOT NULL AND air_date_secs > ?1) WHERE series_id = ?2",
+                params![now_secs, id],
+            )?;
+            conn.execute(
+                "UPDATE season SET monitored = EXISTS ( \
+                    SELECT 1 FROM episode \
+                    WHERE episode.season_id = season.id AND episode.monitored = 1 \
+                 ) WHERE series_id = ?1",
+                [id],
+            )?;
+        }
+    }
+    Ok(())
+}
+
+fn apply_episode_monitor(conn: &Connection, id: i64, monitored: bool) -> Result<(), StoreError> {
+    let changed = conn.execute(
+        "UPDATE episode SET monitored = ?1 WHERE id = ?2",
+        params![monitored, id],
+    )?;
+    exactly_one(changed, "episode", id)
+}
+
+fn insert_episode_file(
+    conn: &Connection,
+    file: &NewEpisodeFile,
+    size: i64,
+) -> Result<EpisodeFile, StoreError> {
+    let changed = conn.execute(
+        "INSERT INTO episode_file (series_id, episode_id, relative_path, quality, size) \
+         SELECT ?1, id, ?3, ?4, ?5 FROM episode WHERE id = ?2 AND series_id = ?1",
+        params![
+            file.series_id,
+            file.episode_id,
+            file.relative_path,
+            file.quality.as_str(),
+            size,
+        ],
+    )?;
+    exactly_one(changed, "episode", file.episode_id)?;
+    load_episode_file(conn, conn.last_insert_rowid())
+}
+
+fn load_episode_file(conn: &Connection, id: i64) -> Result<EpisodeFile, StoreError> {
+    let (series_id, episode_id, relative_path, quality, size): (i64, i64, String, String, i64) =
+        conn.query_row(
+            "SELECT series_id, episode_id, relative_path, quality, size \
+             FROM episode_file WHERE id = ?1",
+            [id],
+            |row| {
+                Ok((
+                    row.get(0)?,
+                    row.get(1)?,
+                    row.get(2)?,
+                    row.get(3)?,
+                    row.get(4)?,
+                ))
+            },
+        )?;
+    let size = u64::try_from(size).map_err(|_| StoreError::CorruptMedia {
+        table: "episode_file",
+        id,
+        column: "size",
+        value: size.to_string(),
+    })?;
+    Ok(EpisodeFile {
+        id,
+        series_id,
+        episode_id,
+        relative_path,
+        quality: parse_quality(quality, "episode_file", id, "quality")?,
+        size,
+    })
+}
+
+fn list_series_rows(conn: &Connection) -> Result<Vec<Series>, StoreError> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT {SERIES_COLUMNS} FROM series ORDER BY sort_title COLLATE NOCASE, id"
+    ))?;
+    let rows = statement.query_map([], read_raw_series)?;
+    let mut series = Vec::new();
+    for row in rows {
+        series.push(series_from_raw(row?)?);
+    }
+    Ok(series)
+}
+
+fn load_series(conn: &Connection, id: i64) -> Result<Option<SeriesDetail>, StoreError> {
+    let Some(series) = one_series(conn, id)? else {
+        return Ok(None);
+    };
+    Ok(Some(SeriesDetail {
+        series,
+        seasons: seasons_of(conn, id)?,
+        episodes: episodes_of(conn, id)?,
+    }))
+}
+
+fn one_series(conn: &Connection, id: i64) -> Result<Option<Series>, StoreError> {
+    let raw = conn
+        .prepare(&format!(
+            "SELECT {SERIES_COLUMNS} FROM series WHERE id = ?1"
+        ))?
+        .query_row([id], read_raw_series)
+        .optional()?;
+    raw.map(series_from_raw).transpose()
+}
+
+struct RawSeries {
+    id: i64,
+    tmdb_id: u32,
+    title: String,
+    sort_title: String,
+    root_folder_id: i64,
+    path_relative: String,
+    profile_id: i64,
+    monitor: String,
+    added_secs: i64,
+}
+
+fn read_raw_series(row: &Row<'_>) -> rusqlite::Result<RawSeries> {
+    Ok(RawSeries {
+        id: row.get(0)?,
+        tmdb_id: row.get(1)?,
+        title: row.get(2)?,
+        sort_title: row.get(3)?,
+        root_folder_id: row.get(4)?,
+        path_relative: row.get(5)?,
+        profile_id: row.get(6)?,
+        monitor: row.get(7)?,
+        added_secs: row.get(8)?,
+    })
+}
+
+fn series_from_raw(raw: RawSeries) -> Result<Series, StoreError> {
+    let monitor = MonitorKind::parse(&raw.monitor).ok_or(StoreError::CorruptMedia {
+        table: "series",
+        id: raw.id,
+        column: "monitor",
+        value: raw.monitor,
+    })?;
+    Ok(Series {
+        id: raw.id,
+        tmdb_id: raw.tmdb_id,
+        title: raw.title,
+        sort_title: raw.sort_title,
+        root_folder_id: raw.root_folder_id,
+        path_relative: raw.path_relative,
+        profile_id: raw.profile_id,
+        monitor,
+        added_secs: raw.added_secs,
+    })
+}
+
+fn seasons_of(conn: &Connection, series_id: i64) -> Result<Vec<Season>, StoreError> {
+    let mut statement = conn.prepare(
+        "SELECT id, series_id, number, monitored FROM season \
+         WHERE series_id = ?1 ORDER BY number, id",
+    )?;
+    let rows = statement.query_map([series_id], |row| {
+        Ok(Season {
+            id: row.get(0)?,
+            series_id: row.get(1)?,
+            number: row.get(2)?,
+            monitored: row.get(3)?,
+        })
+    })?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+fn episodes_of(conn: &Connection, series_id: i64) -> Result<Vec<Episode>, StoreError> {
+    let sql = format!(
+        "SELECT {EPISODE_COLUMNS} FROM episode WHERE series_id = ?1 \
+         ORDER BY season_number, episode_number, id"
+    );
+    let mut statement = conn.prepare(&sql)?;
+    let rows = statement.query_map([series_id], read_episode)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+/// [`Episode::is_wanted`], with a file when an `episode_file` row exists.
+fn wanted_rows(conn: &Connection, now_secs: i64) -> Result<Vec<Episode>, StoreError> {
+    let sql = format!(
+        "SELECT {EPISODE_COLUMNS} FROM episode \
+         WHERE monitored = 1 \
+           AND (air_date_secs IS NULL OR air_date_secs <= ?1) \
+           AND NOT EXISTS ( \
+             SELECT 1 FROM episode_file WHERE episode_file.episode_id = episode.id) \
+         ORDER BY series_id, season_number, episode_number, id"
+    );
+    let mut statement = conn.prepare(&sql)?;
+    let rows = statement.query_map([now_secs], read_episode)?;
+    Ok(rows.collect::<Result<Vec<_>, _>>()?)
+}
+
+fn read_episode(row: &Row<'_>) -> rusqlite::Result<Episode> {
+    Ok(Episode {
+        id: row.get(0)?,
+        series_id: row.get(1)?,
+        season_id: row.get(2)?,
+        season_number: row.get(3)?,
+        episode_number: row.get(4)?,
+        title: row.get(5)?,
+        air_date_secs: row.get(6)?,
+        monitored: row.get(7)?,
+    })
 }
 
 #[cfg(test)]
