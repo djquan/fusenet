@@ -1235,10 +1235,19 @@ async fn a_swap_of_elements_that_carry_a_style_writes_no_inline_style() {
     browser.sign_in(&url, &visit.session).await;
     browser.goto(&format!("{url}/settings/indexers")).await;
     browser.assert_clean("the Indexers page").await;
-    for (row, act) in [
-        ("indexer-1", "disable"),
-        ("indexer-1", "enable"),
-        ("indexer-2", "test"),
+    // An enabled row tests itself once the page loads. Its answer swaps the row too, and could
+    // land after a button's, so the buttons wait until those tests are done, and each then waits
+    // for the state its own swap shows.
+    browser
+        .wait_for(
+            "!document.querySelector('[hx-trigger=load], .htmx-request')",
+            15,
+        )
+        .await;
+    for (row, act, then) in [
+        ("indexer-1", "disable", "button[data-act=enable]"),
+        ("indexer-1", "enable", "button[data-act=disable]"),
+        ("indexer-2", "test", "button[data-act=test]:not([disabled])"),
     ] {
         let styled = browser
             .eval(&format!(
@@ -1256,7 +1265,8 @@ async fn a_swap_of_elements_that_carry_a_style_writes_no_inline_style() {
             .wait_for(
                 &format!(
                     "document.getElementById('{row}') !== window.__before \
-                     && !document.querySelector('.htmx-swapping, .htmx-settling')"
+                     && document.querySelector('#{row} {then}') \
+                     && !document.querySelector('.htmx-swapping, .htmx-settling, .htmx-request')"
                 ),
                 10,
             )
