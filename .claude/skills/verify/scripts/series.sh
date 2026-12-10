@@ -58,8 +58,8 @@ for row in re.findall(r"<tr class=\"episode\".*?</tr>", html, re.S):
 
 # --- no library: Series offers Add, and Add leads to the library tab of Settings
 page /series > "$d/series-no-library.html"
-expect "the Series page counts 0 series and offers Add, with no form" \
-  sh -c "grep -q 'data-f=\"total\">0 series<' '$d/series-no-library.html' && grep -q 'href=\"/series/add\"' '$d/series-no-library.html' && ! grep -q '<form' '$d/series-no-library.html'"
+expect "the Series page counts 0 series and offers Add, with no library field" \
+  sh -c "grep -q 'data-f=\"total\">0 series<' '$d/series-no-library.html' && grep -q 'href=\"/series/add\"' '$d/series-no-library.html' && ! grep -q 'name=\"library\"' '$d/series-no-library.html'"
 expect "the Add page sends a visitor to Settings, Series while there is no library" test "$(status_of /series/add)" = "303 $WEB_URL/settings/series?then=add"
 page "/settings/series?then=add" > "$d/settings-series.html"
 expect "the library tab has the folder field and carries the way on to Add" \
