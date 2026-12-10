@@ -3154,27 +3154,30 @@ async fn the_library_is_set_a_show_is_added_and_its_episodes_are_listed_and_foll
             .await,
         "Queue,Search,Series,History,Settings,System"
     );
-    photograph_series(&browser, "library-form").await;
     browser
         .assert_clean("the Series page with no library")
         .await;
 
+    browser.click("a[href=\"/series/add\"]").await;
+    browser
+        .wait_for(
+            "location.pathname + location.search === '/settings/series?then=add'",
+            15,
+        )
+        .await;
+    photograph_series(&browser, "library-setting").await;
+    browser
+        .assert_clean("the library tab that Add led to")
+        .await;
     let folder = json!(world.library().display().to_string());
     browser
         .eval(&format!(
             "document.getElementById('series-library').value = {folder}"
         ))
         .await;
-    browser.click("form.library button[type=submit]").await;
     browser
-        .wait_for(
-            "document.querySelector('[data-f=total]')?.textContent === '0 series'",
-            15,
-        )
+        .click("#series-library-form button[type=submit]")
         .await;
-    browser.assert_clean("the Series page with a library").await;
-
-    browser.click("a[href=\"/series/add\"]").await;
     browser
         .wait_for("location.pathname === '/series/add'", 15)
         .await;

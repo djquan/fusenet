@@ -446,6 +446,7 @@ mod tests {
                 "Indexers",
                 "Categories",
                 "Downloads",
+                "Series",
                 "Apps",
                 "Security",
                 "Import"

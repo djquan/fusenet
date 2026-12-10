@@ -1,4 +1,4 @@
-//! The Series pages through the real binary, with a real fake TVmaze behind it: the library form,
+//! The Series pages through the real binary, with a real fake TVmaze behind it: the library tab,
 //! the search that adds a show, a show with its seasons and the state of each episode, each
 //! button (monitor, search, remove) and what it answers, and the gate every button passes. The
 //! pages say nothing a table or a label does not: the tests hold the markup to that too.
@@ -787,41 +787,34 @@ async fn upcoming_lists_the_monitored_episodes_that_air_in_the_next_fourteen_day
 }
 
 #[tokio::test]
-async fn with_no_library_the_page_is_a_form_for_the_folder_and_nothing_else() {
+async fn with_no_library_the_shows_page_offers_add_and_add_goes_to_the_library_setting() {
     let world = World::without_library("series-no-library").await;
     let page = world.get("/series").await;
     assert_eq!(page.status, 200);
     let html = page.text();
     assert!(html.contains("<h1>Series</h1>"));
-    assert!(html.contains("<label for=\"series-library\">Library folder</label>"));
-    let input = between(&html, "<input id=\"series-library\"", ">").unwrap();
-    assert!(input.contains("name=\"library\"") && input.contains(" required"));
     assert!(
-        input.contains("value=\"\""),
-        "nothing is typed yet: {input}"
+        html.contains("<a class=\"btn btn--primary\" href=\"/series/add\">Add</a>"),
+        "Add is there before a library is: {html}"
     );
-    assert!(html.contains(">Save</button>"));
-    assert!(
-        html.contains(&format!(
-            "<input type=\"hidden\" name=\"csrf\" value=\"{}\">",
-            world.visit.token
-        )),
-        "the form that posts without a script carries the token"
-    );
-    for absent in ["<table", "class=\"count\"", "/series/add\"", "<details"] {
-        assert!(!html.contains(absent), "{absent}");
+    assert!(html.contains("<p class=\"count\" data-f=\"total\">0 series</p>"));
+    for absent in ["<table", "series-library", "<form", "<details"] {
+        assert!(!main(&html).contains(absent), "{absent}: {html}");
     }
-    assert_no_prose(&html, "the library form");
+    assert_no_prose(&html, "the shows with no library");
 
     let add = world.get("/series/add").await;
     assert_eq!(add.status, 303, "a search with nowhere to put a show");
-    assert_eq!(add.header("location"), Some("/series"));
+    assert_eq!(add.header("location"), Some("/settings/series?then=add"));
     let posted = world.form("/series/add/526", &[]).await;
     assert_eq!(posted.status, 303);
-    assert_eq!(posted.header("location"), Some("/series"));
+    assert_eq!(posted.header("location"), Some("/settings/series?then=add"));
     let by_htmx = world.htmx("/series/add/526", &[]).await;
     assert_eq!(by_htmx.status, 200);
-    assert_eq!(by_htmx.header("hx-redirect"), Some("/series"));
+    assert_eq!(
+        by_htmx.header("hx-redirect"),
+        Some("/settings/series?then=add")
+    );
     assert_eq!(
         world.tvmaze.requests(),
         Vec::<String>::new(),
@@ -831,64 +824,99 @@ async fn with_no_library_the_page_is_a_form_for_the_folder_and_nothing_else() {
 }
 
 #[tokio::test]
-async fn setting_the_library_writes_the_file_and_opens_the_page_to_adding() {
+async fn the_library_is_a_tab_of_settings_with_one_field() {
+    let world = World::without_library("series-library-tab").await;
+    let page = world.get("/settings/series").await;
+    assert_eq!(page.status, 200);
+    let html = page.text();
+    assert!(html.contains("<h1>Settings</h1>"));
+    assert!(
+        html.contains("<a href=\"/settings/series\" aria-current=\"page\">Series</a>"),
+        "{html}"
+    );
+    assert!(html.contains("<label for=\"series-library\">Library folder</label>"));
+    let input = between(&html, "<input id=\"series-library\"", ">").unwrap();
+    assert!(input.contains("name=\"library\"") && input.contains(" required"));
+    assert!(
+        input.contains("value=\"\""),
+        "nothing is typed yet: {input}"
+    );
+    assert!(
+        html.contains(
+            "<form id=\"series-library-form\" method=\"post\" action=\"/settings/series/save\">"
+        ),
+        "{html}"
+    );
+    assert!(
+        html.contains(&format!(
+            "<input type=\"hidden\" name=\"csrf\" value=\"{}\">",
+            world.visit.token
+        )),
+        "the form that posts without a script carries the token"
+    );
+    assert!(!html.contains("name=\"then\""), "no add is waiting: {html}");
+    assert!(html.contains(">Save</button>"));
+
+    let from_add = world.get("/settings/series?then=add").await.text();
+    assert!(
+        from_add.contains("<input type=\"hidden\" name=\"then\" value=\"add\">"),
+        "the visitor who came from Add goes on to it: {from_add}"
+    );
+    assert_eq!(
+        world.form("/series", &[("library", "/x")]).await.status,
+        404
+    );
+}
+
+#[tokio::test]
+async fn saving_the_library_writes_the_file_and_goes_on_to_add_when_it_came_from_add() {
     let world = World::without_library("series-set-library").await;
     let folder = world.library();
     let saved = world
-        .form("/series", &[("library", folder.to_str().unwrap())])
+        .form(
+            "/settings/series/save",
+            &[("library", folder.to_str().unwrap()), ("then", "add")],
+        )
         .await;
     assert_eq!(saved.status, 303, "{}", saved.text());
-    assert_eq!(saved.header("location"), Some("/series"));
+    assert_eq!(saved.header("location"), Some("/series/add"));
     let config = std::fs::read_to_string(&world.stack.serve.config).unwrap();
     assert!(
         config.contains(&format!("library = \"{}\"", folder.display())),
         "{config}"
     );
-
-    let html = world.get("/series").await.text();
-    assert!(html.contains("<p class=\"count\" data-f=\"total\">0 series</p>"));
-    assert!(html.contains("<a class=\"btn btn--primary\" href=\"/series/add\">Add</a>"));
-    assert!(
-        html.contains(&format!("<code>{}</code>", folder.display())),
-        "the folder is the summary of the form that changes it"
-    );
-    assert!(html.contains("<details class=\"library-box\"><summary>"));
-    assert!(!html.contains("<table"), "an empty list is its count");
-    assert_no_prose(&html, "the empty list");
     assert_eq!(
         world.get("/series/add").await.status,
         200,
         "a library is there, so a show can be searched for"
     );
+    let html = world.get("/series").await.text();
+    assert!(
+        !html.contains(&folder.display().to_string()),
+        "the folder lives in Settings: {html}"
+    );
+    let tab = world.get("/settings/series").await.text();
+    let input = between(&tab, "<input id=\"series-library\"", ">").unwrap();
+    assert!(
+        input.contains(&format!("value=\"{}\"", folder.display())),
+        "{input}"
+    );
 
     let other = world.library.root.join("other");
     std::fs::create_dir_all(&other).unwrap();
     let again = world
-        .form("/series", &[("library", other.to_str().unwrap())])
+        .form(
+            "/settings/series/save",
+            &[("library", other.to_str().unwrap())],
+        )
         .await;
     assert_eq!(again.status, 303);
+    assert_eq!(again.header("location"), Some("/settings/series?saved=1"));
     let config = std::fs::read_to_string(&world.stack.serve.config).unwrap();
     assert!(config.contains(&format!("library = \"{}\"", other.display())));
     assert!(!config.contains(&format!("library = \"{}\"", folder.display())));
-}
-
-/// The reviewer's refused library left the address at /series/library, which a reload found
-/// nowhere. The form posts to the page it is on.
-#[tokio::test]
-async fn the_library_form_posts_to_the_series_page_so_a_refusal_keeps_its_address() {
-    let world = World::without_library("series-library-address").await;
-    let html = world.get("/series").await.text();
-    assert!(
-        html.contains("<form class=\"library\" method=\"post\" action=\"/series\">"),
-        "{html}"
-    );
-    let refused = world.form("/series", &[("library", "relative")]).await;
-    assert_eq!(refused.status, 422);
-    assert!(refused.text().contains("<h1>Series</h1>"));
-    let old = world
-        .form("/series/library", &[("library", "relative")])
-        .await;
-    assert_eq!(old.status, 404, "the form has one address");
+    let done = world.get("/settings/series?saved=1").await.text();
+    assert!(done.contains("data-done>Saved.</p>"), "{done}");
 }
 
 #[tokio::test]
@@ -918,9 +946,15 @@ async fn a_library_that_is_refused_says_why_on_its_field_and_nothing_is_written(
         (inside.to_str().unwrap(), " is in fusenet&#39;s own "),
         (HOSTILE, "The library is a full path"),
     ] {
-        let refused = world.form("/series", &[("library", typed)]).await;
+        let refused = world
+            .form(
+                "/settings/series/save",
+                &[("library", typed), ("then", "add")],
+            )
+            .await;
         assert_eq!(refused.status, 422, "{typed:?}");
         let html = refused.text();
+        assert!(html.contains("<h1>Settings</h1>"), "the page is the tab");
         let error = between(&html, "<span class=\"field-error\"", "</span>").unwrap();
         assert!(error.contains(why), "{typed:?}: {error}");
         let escaped = typed
@@ -932,32 +966,16 @@ async fn a_library_that_is_refused_says_why_on_its_field_and_nothing_is_written(
             "the form comes back with what was typed, as text: {typed:?}"
         );
         assert!(html.contains("autofocus"), "the cursor is on the field");
+        assert!(
+            html.contains("<input type=\"hidden\" name=\"then\" value=\"add\">"),
+            "a refusal keeps where the visitor goes next"
+        );
         assert!(!html.contains("<img src=x"), "{typed:?}");
-        assert_no_prose(&html, "a refused library");
     }
     assert_eq!(
         std::fs::read_to_string(&world.stack.serve.config).unwrap(),
         before,
         "nothing was written"
-    );
-
-    let set = world
-        .form("/series", &[("library", world.library().to_str().unwrap())])
-        .await;
-    assert_eq!(set.status, 303);
-    let refused = world
-        .form("/series", &[("library", file.to_str().unwrap())])
-        .await;
-    assert_eq!(refused.status, 422);
-    assert!(
-        refused
-            .text()
-            .contains("<details class=\"library-box\" open>"),
-        "the form that changes the library is open when it was refused"
-    );
-    assert!(
-        refused.text().contains("0 series"),
-        "the page is the page, with the refusal on its field"
     );
 }
 
@@ -2154,7 +2172,7 @@ async fn every_button_is_refused_without_the_token_from_another_site_and_without
     let id = world.add(526, "any", "all").await;
     let pilot = world.episode(id, 1, 1);
     let paths = [
-        "/series".to_owned(),
+        "/settings/series/save".to_owned(),
         "/series/add/527".to_owned(),
         format!("/series/{id}/search"),
         format!("/series/{id}/unmonitor"),
@@ -2335,7 +2353,14 @@ async fn the_pages_keep_every_address_they_write_under_the_url_base() {
         .text();
     assert!(list.contains("<a href=\"/fusenet/series/1\">"));
     assert!(list.contains("href=\"/fusenet/series/add\""));
-    assert!(list.contains("<form class=\"library\" method=\"post\" action=\"/fusenet/series\">"));
+    let tab = serve
+        .send(&Req::get("/fusenet/settings/series").cookie(&session))
+        .await
+        .text();
+    assert!(
+        tab.contains("action=\"/fusenet/settings/series/save\""),
+        "{tab}"
+    );
     let found = serve
         .send(&Req::get("/fusenet/series/add?q=office").cookie(&session))
         .await
