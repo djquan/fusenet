@@ -66,7 +66,8 @@ for path in "$@"; do
 done
 tree=$(git -C "$repo" write-tree)
 commit=$(git -C "$repo" commit-tree "$tree" ${parent:+-p "$parent"} -m "Screenshots of $branch")
-git -C "$repo" push -q origin "$commit:refs/heads/pr-screenshots"
+git -C "$repo" push -q origin "$commit:refs/heads/pr-screenshots" 2> /dev/null ||
+  { echo "the push to pr-screenshots failed" >&2; exit 1; }
 unset GIT_INDEX_FILE
 
 slug=$(git -C "$repo" remote get-url origin | sed -E 's#(git@github.com:|https://github.com/)##; s#\.git$##')
