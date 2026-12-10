@@ -290,7 +290,7 @@ flowchart TB
 ```mermaid
 flowchart TB
   app["app: Sonarr, Radarr, Lidarr"] -->|"GET /3/api?t=tvsearch&cat=5000&apikey=FEED"| feed["Indexers::feed"]
-  feed --> shape["shape: ids the caps do not list dropped, id-less movie as t=search"]
+  feed --> shape["shape: extended=1, ids the caps do not list dropped, id-less movie as t=search"]
   shape --> cache{"response cache, 5 min, 8 MiB"}
   cache -->|"miss"| limits["held? query limit?"]
   limits --> out["Outbound, Purpose::Indexer"]
@@ -341,6 +341,7 @@ Decisions the plan left open:
 - **One client for each opt-in.** `allow_private` is a property of the client that is built, so `Indexers` builds two `Outbound` clients, one for each value, and picks one for each request from the settings of that request.
 - **Links are the same all day.** A token's `issued` is the start of the UTC day, so an app that asks twice gets the same link twice and the cached answer is byte for byte the same. A link is still good for 30 days from that day.
 - **Links follow the address the app used.** `public_url` when it is set; otherwise the scheme and `Host` of the request (`X-Forwarded-*` only from a trusted proxy) with `url_base` only if the request carried it. The link's key is the feed key whichever key asked.
+- **Every search asks for every attribute.** `upstream::shape` sends `extended=1` whatever the app asked, because without it an indexer lists only `category` and `size` (NZBgeek and DrunkenSlug leave out `grabs`, the ids and `usenetdate`), and an operator's `additional_parameters` of `&extended=1` is not sent a second time.
 - **A search needs caps.** The caps are fetched on first use, and a search for an indexer that cannot give them is the caps' failure (502, 429 or 403), not a request that goes out without them. The caps are kept raw and served as the indexer sent them, apart from the limits: a page holds at most 100 releases, so the served `max` is at most 100 and the `default` no larger than it. A failed refresh serves the old ones.
 - **A refused link is no failure of the indexer.** A link that points where the indexer may not reach is a 502 with the setting's name and does not back the indexer off.
 - **Which requests count.** A search that reaches the indexer counts against `query_limit` (RSS or not), a download that reaches it against `grab_limit`, takedowns and failures included, because the indexer counts them. The caps fetch, a cache hit and a repeat from `nzb/` count against nothing. The counts are loaded from `indexer_event` at start.

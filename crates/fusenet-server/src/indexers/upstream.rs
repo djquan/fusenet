@@ -8,15 +8,18 @@ use fusenet_newznab::{Caps, Function, Request, SearchParam};
 
 use super::scrub::percent_encode;
 
-/// What goes upstream in place of `request`: the same request with no key, with each id the
-/// indexer's caps do not list for the function dropped, and, for a movie, music or book search
-/// with nothing left to search by, a plain `t=search`. Sphinx-backed indexers answer an id-less
-/// `t=movie` with noise, and every indexer answers `t=search&q=` the same way.
+/// What goes upstream in place of `request`: the same request with no key and with
+/// `extended=1`, with each id the indexer's caps do not list for the function dropped, and, for a
+/// movie, music or book search with nothing left to search by, a plain `t=search`. Sphinx-backed
+/// indexers answer an id-less `t=movie` with noise, and every indexer answers `t=search&q=` the
+/// same way. Without `extended=1` an indexer lists only `category` and `size`: NZBgeek and
+/// DrunkenSlug leave out `grabs`, the ids and `usenetdate`.
 ///
 /// With no caps (the fetch failed) the request goes as it is.
 pub fn shape(request: &Request, caps: Option<&Caps>) -> Request {
     let mut shaped = request.clone();
     shaped.apikey = None;
+    shaped.extended = true;
     if let Some(caps) = caps
         && !matches!(request.function, Function::Search | Function::Caps)
     {
@@ -91,7 +94,8 @@ pub fn is_rss(request: &Request) -> bool {
 
 /// The URL of a call to an indexer: `base`, then `api_path`, then the parameters, the key as
 /// `apikey` and the operator's `additional_parameters` (`&extended=1`), which are appended as
-/// they are. `None` when `base` and `api_path` make no URL.
+/// they are, apart from a parameter that is already in the URL with the same value. `None` when
+/// `base` and `api_path` make no URL.
 pub fn url(
     base: &str,
     api_path: &str,
@@ -115,10 +119,17 @@ pub fn url(
         }
     }
     let mut text = String::from(url);
+    let written: Vec<String> = text
+        .split_once('?')
+        .map(|(_, query)| query.split('&').map(str::to_owned).collect())
+        .unwrap_or_default();
     let extra = additional.trim().trim_start_matches(['&', '?']);
-    if !extra.is_empty() {
+    for part in extra.split('&') {
+        if part.is_empty() || written.iter().any(|known| known == part) {
+            continue;
+        }
         text.push(if text.contains('?') { '&' } else { '?' });
-        text.push_str(extra);
+        text.push_str(part);
     }
     Some(text)
 }
@@ -170,6 +181,64 @@ mod tests {
              api_key = \"k\"\n"
         );
         Settings::parse(&text).unwrap().indexers.remove(0)
+    }
+
+    #[test]
+    fn every_search_asks_for_every_attribute_whatever_the_app_asked() {
+        for query in [
+            "t=search&q=Show",
+            "t=tvsearch&cat=5000&extended=1",
+            "t=movie",
+        ] {
+            let request =
+                Request::from_pairs(query.split('&').filter_map(|pair| pair.split_once('=')))
+                    .unwrap();
+            let pairs = shape(&request, None).to_pairs();
+            assert_eq!(
+                pairs.iter().filter(|(name, _)| *name == "extended").count(),
+                1,
+                "{query}: {pairs:?}"
+            );
+            assert!(pairs.contains(&("extended", "1".to_owned())), "{query}");
+        }
+    }
+
+    #[test]
+    fn the_operators_extended_1_is_not_sent_twice() {
+        let pairs = [("t", "search".to_owned()), ("extended", "1".to_owned())];
+        let once = url(
+            "http://127.0.0.1:9000",
+            "/api",
+            &pairs,
+            Some("K"),
+            "&extended=1",
+        )
+        .unwrap();
+        assert_eq!(
+            once,
+            "http://127.0.0.1:9000/api?t=search&extended=1&apikey=K"
+        );
+        let others = url(
+            "http://127.0.0.1:9000",
+            "/api",
+            &pairs,
+            Some("K"),
+            " &extended=1&&attrs=grabs&extended=0",
+        )
+        .unwrap();
+        assert_eq!(
+            others, "http://127.0.0.1:9000/api?t=search&extended=1&apikey=K&attrs=grabs&extended=0",
+            "only the same parameter with the same value goes"
+        );
+        let caps = url(
+            "http://127.0.0.1:9000",
+            "/api",
+            &[("t", "caps".to_owned())],
+            None,
+            "?extended=1",
+        )
+        .unwrap();
+        assert_eq!(caps, "http://127.0.0.1:9000/api?t=caps&extended=1");
     }
 
     #[test]
