@@ -206,6 +206,28 @@ async fn a_row_says_its_size_age_indexer_category_and_where_a_grab_would_put_it(
     );
 }
 
+/// An indexer writes `grabs` only for a request that asks for `extended=1`, as NZBgeek and
+/// DrunkenSlug do, and so does the fake.
+#[tokio::test]
+async fn a_row_says_how_often_the_indexer_says_the_release_was_grabbed() {
+    let (fleet, visit) = start("ui-search-grabs").await;
+    let nzb = fleet.stack.nzb.as_bytes();
+    let grabbed = |title: &str, guid: &str, posted: i64, grabs: u32| {
+        let mut release = Release::new(title, guid, posted, 2_000_000_000, nzb);
+        release.item.grabs = Some(grabs);
+        release
+    };
+    fleet.indexer(1).set_releases(vec![
+        grabbed("Often.Grabbed.1080p", "often1", 1_700_000_000, 1234),
+        grabbed("Never.Grabbed.1080p", "never1", 1_699_000_000, 0),
+    ]);
+    let html = page(&fleet, &visit, "type=search&q=Grabbed&indexer=1").await;
+    let rows = results(&html);
+    assert_eq!(rows.len(), 2, "{:?}", titles(&rows));
+    assert_eq!(row_titled(&rows, "Often.Grabbed.1080p").grabs, "1234");
+    assert_eq!(row_titled(&rows, "Never.Grabbed.1080p").grabs, "0");
+}
+
 #[tokio::test]
 async fn a_release_lands_in_the_category_its_number_picks_and_the_default_when_none_does() {
     let (fleet, visit) = start("ui-search-lands").await;

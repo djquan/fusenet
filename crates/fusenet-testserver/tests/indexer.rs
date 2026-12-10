@@ -1135,7 +1135,9 @@ async fn the_key_can_leak_into_comments_and_a_cover_url_as_well_as_the_link() {
     );
 
     server.set_faults(faults(|f| f.key_in_extras = true));
-    let leaky = api(&server, "t=search&q=alpha+s01e01").await.feed();
+    let leaky = api(&server, "t=search&q=alpha+s01e01&extended=1")
+        .await
+        .feed();
     let item = &leaky.items[0];
     assert!(item.comments.as_deref().unwrap().contains(KEY));
     let cover = item
@@ -1144,6 +1146,78 @@ async fn the_key_can_leak_into_comments_and_a_cover_url_as_well_as_the_link() {
         .find(|(name, _)| name == "coverurl")
         .unwrap();
     assert!(cover.1.contains(KEY), "{cover:?}");
+    server.shutdown().await;
+}
+
+/// The names of the `newznab:attr` elements of the first item of `xml`, in order.
+fn attr_names(xml: &str) -> Vec<String> {
+    let start = xml.find("<item>").unwrap();
+    let end = xml[start..].find("</item>").unwrap() + start;
+    xml[start..end]
+        .split("<newznab:attr name=\"")
+        .skip(1)
+        .map(|rest| rest[..rest.find('"').unwrap()].to_owned())
+        .collect()
+}
+
+#[tokio::test]
+async fn an_item_has_only_its_category_and_size_attributes_unless_the_request_asks_for_extended() {
+    let mut release = Release::episode("Alpha", 1001, 1, 1, NEWEST, nzb());
+    release.item.grabs = Some(42);
+    let server = start(vec![release]).await;
+
+    let base = api(&server, "t=search&q=alpha").await;
+    assert_eq!(
+        attr_names(&base.text()),
+        ["category", "category", "size"],
+        "{}",
+        base.text()
+    );
+    let item = &base.feed().items[0];
+    assert_eq!(
+        (item.grabs, item.files, item.ids.tvdb),
+        (None, None, None),
+        "without extended=1"
+    );
+    assert_eq!(item.posted, Some(NEWEST), "<pubDate> keeps the date");
+    assert_eq!(item.size, Some(1_500_000_000));
+    assert_eq!(item.categories, [5000, 5040]);
+    assert!(item.comments.is_some(), "the elements stay");
+
+    for query in [
+        "t=search&q=alpha&extended=1",
+        "t=search&q=alpha&extended=true",
+    ] {
+        let extended = api(&server, query).await;
+        assert_eq!(
+            attr_names(&extended.text()),
+            [
+                "category",
+                "category",
+                "size",
+                "usenetdate",
+                "files",
+                "grabs",
+                "poster",
+                "group",
+                "password",
+                "tvdbid",
+                "season",
+                "episode"
+            ],
+            "{query}"
+        );
+        let item = &extended.feed().items[0];
+        assert_eq!(
+            (item.grabs, item.ids.tvdb),
+            (Some(42), Some(1001)),
+            "{query}"
+        );
+    }
+    assert_eq!(
+        attr_names(&api(&server, "t=search&q=alpha&extended=0").await.text()),
+        ["category", "category", "size"]
+    );
     server.shutdown().await;
 }
 
@@ -1187,7 +1261,7 @@ async fn a_movie_and_an_album_are_listed_in_their_own_categories_and_found_by_th
         Release::album("Artist", "Album1", NEWEST - 20, nzb),
     ])
     .await;
-    let movies = api(&server, "t=movie&cat=2000").await.feed();
+    let movies = api(&server, "t=movie&cat=2000&extended=1").await.feed();
     assert_eq!(titles(&movies), ["Movie.One.2008.1080p.BluRay.x264-FUSE"]);
     assert_eq!(movies.items[0].ids.imdb, Some(1_000_001));
     assert_eq!(movies.items[0].categories, [2000, 2040]);

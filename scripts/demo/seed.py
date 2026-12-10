@@ -19,6 +19,7 @@ import random
 import re
 import sys
 import time
+import zlib
 
 DAY = 86_400
 HOUR = 3_600
@@ -186,7 +187,9 @@ def catalogs(post, out):
         with open(os.path.join(out, nzb), "w", encoding="utf-8") as file:
             file.write(head + body + "</nzb>\n")
         entry = {key: value for key, value in release.items() if key != "files"}
-        entry.update(guid=release["title"], size=int(release["size"]), nzb=nzb)
+        # A grab count the Search page shows, made from the title so every run lists the same.
+        grabs = zlib.crc32(release["title"].encode()) % 4000 + 25
+        entry.update(guid=release["title"], size=int(release["size"]), nzb=nzb, grabs=grabs)
         indexer.append(entry)
     with open(os.path.join(out, "indexer.json"), "w", encoding="utf-8") as file:
         json.dump(indexer, file, indent=1)

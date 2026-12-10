@@ -34,7 +34,7 @@ usage: serve-indexer [options]
   --catalog FILE         list the releases of this JSON file instead of the episodes of --show:
                          an array of objects with title, guid, posted (seconds since 1970),
                          size, nzb (a file, relative to the catalog's folder), and optionally
-                         categories (default [5000, 5040]), tvdb, season and episode
+                         categories (default [5000, 5040]), tvdb, season, episode and grabs
   --show NAME            the show whose episodes are listed (default Show)
   --tvdb ID              its TVDB id (default 81189)
   --releases N           how many episodes (default 25)
@@ -320,6 +320,9 @@ fn release_of(entry: &Value, folder: &Path) -> Result<Release, String> {
             .collect::<Result<_, _>>()?;
     }
     release.item.ids.tvdb = small("tvdb")?;
+    if let Some(grabs) = small("grabs")? {
+        release.item.grabs = Some(grabs);
+    }
     if let Some(season) = small("season")? {
         release
             .item
@@ -596,7 +599,7 @@ mod tests {
               {{"title": "Show.S02.1080p.BluRay.x264-FUSE", "guid": "pack", "posted": 1690000000,
                 "size": 9000000000, "season": 2, "nzb": "nzb/pack.nzb"}},
               {{"title": "Movie.2019.1080p.BluRay.x264-FUSE", "guid": "movie", "posted": 1600000000,
-                "size": 4000000000, "categories": [2000, 2040], "nzb": {movie:?}}}
+                "size": 4000000000, "categories": [2000, 2040], "grabs": 1234, "nzb": {movie:?}}}
             ]"#
         );
         std::fs::write(dir.join("catalog.json"), text).unwrap();
@@ -621,6 +624,7 @@ mod tests {
 
         let film = &releases[2];
         assert_eq!(film.item.categories, vec![2000, 2040]);
+        assert_eq!(film.item.grabs, Some(1234), "the grabs the catalog gives");
         assert!(film.item.attrs.is_empty());
         assert_eq!(
             (film.item.posted, &*film.nzb),

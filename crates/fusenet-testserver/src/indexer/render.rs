@@ -65,6 +65,29 @@ impl Links<'_> {
     }
 }
 
+/// `item` as an indexer lists it for a request without `extended=1`: of the attributes, only
+/// `category` and `size`, the two the Newznab spec says are always there. Its elements stay.
+pub(super) fn base_attributes(item: Item) -> Item {
+    Item {
+        files: None,
+        grabs: None,
+        poster: None,
+        group: None,
+        password: None,
+        ids: Default::default(),
+        attrs: Vec::new(),
+        ..item
+    }
+}
+
+/// `xml` without its `usenetdate` attributes, which the writer adds to every item that has a
+/// date. `<pubDate>` keeps the date.
+pub(super) fn without_usenetdate(xml: &str) -> String {
+    xml.split_inclusive('\n')
+        .filter(|line| !line.starts_with("<newznab:attr name=\"usenetdate\""))
+        .collect()
+}
+
 /// Breaks items 1, 3, 5 and 7 of a page for `Malformed::Items`. The first two are broken in
 /// the model (no title, no download URL); the others are broken in the text of the document,
 /// since the model cannot hold a size that is not a number or a tag that does not match.
