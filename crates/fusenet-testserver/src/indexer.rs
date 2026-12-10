@@ -177,7 +177,9 @@ impl Shared {
 /// It serves `GET {api_path}?t=caps|search|tvsearch|movie|get` and the key-in-the-path download
 /// links of [`LinkKey`]. Caps need no key; everything else answers error 100 without the right
 /// one. A search honours `q`, `cat`, the ids and `season` and `ep` the caps list, `offset` and
-/// `limit`, and answers newest first with `<newznab:response offset total>`. A function the caps
+/// `limit`, and answers newest first with `<newznab:response offset total>`. Its items carry
+/// only the `category` and `size` attributes, the two the Newznab spec says are always there,
+/// unless the request asks for `extended=1`, as NZBgeek and DrunkenSlug do. A function the caps
 /// do not offer is error 203, a missing or unknown `t` is 200 or 202 and a parameter that cannot
 /// be read is 201, all with HTTP 200, as an indexer sends them. Every route is subject to the
 /// [`IndexerFaults`].
@@ -443,6 +445,13 @@ fn page(shared: &Shared, faults: &IndexerFaults, request: &SearchRequest) -> Str
         .skip(usize::try_from(offset).unwrap_or(usize::MAX))
         .take(usize::try_from(limit).unwrap_or(usize::MAX))
         .map(|release| links.item(release))
+        .map(|item| {
+            if request.extended {
+                item
+            } else {
+                render::base_attributes(item)
+            }
+        })
         .collect();
     let written = items.clone();
     if faults.malformed == Some(Malformed::Items) {
@@ -460,7 +469,10 @@ fn page(shared: &Shared, faults: &IndexerFaults, request: &SearchRequest) -> Str
         items,
         problems: Vec::new(),
     };
-    let xml = write_feed(&feed);
+    let mut xml = write_feed(&feed);
+    if !request.extended {
+        xml = render::without_usenetdate(&xml);
+    }
     match faults.malformed {
         Some(Malformed::Items) => render::break_text(&xml, &written),
         _ => xml,
