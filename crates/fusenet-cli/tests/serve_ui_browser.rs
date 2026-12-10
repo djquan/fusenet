@@ -2800,6 +2800,9 @@ async fn retrying_a_failed_job_says_so_in_a_line_with_a_link() {
             15,
         )
         .await;
+    // The line goes once the retried job is in History, so the paused queue holds the job
+    // waiting while the line is read.
+    stack.call("mode=pause").await;
     browser
         .click(&format!("#job-{first} button[data-post$='/retry']"))
         .await;
@@ -2819,6 +2822,7 @@ async fn retrying_a_failed_job_says_so_in_a_line_with_a_link() {
         browser.eval(&row_of(&first)).await.is_null(),
         "the failed row left the list"
     );
+    stack.call("mode=resume").await;
     browser
         .wait_for("document.querySelectorAll('#retrying li').length === 0", 20)
         .await;
