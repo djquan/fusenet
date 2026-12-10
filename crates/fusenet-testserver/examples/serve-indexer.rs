@@ -34,7 +34,7 @@ usage: serve-indexer [options]
   --catalog FILE         list the releases of this JSON file instead of the episodes of --show:
                          an array of objects with title, guid, posted (seconds since 1970),
                          size, nzb (a file, relative to the catalog's folder), and optionally
-                         categories (default [5000, 5040]), tvdb, season and episode
+                         categories (default [5000, 5040]), tvdb, season, episode and grabs
   --show NAME            the show whose episodes are listed (default Show)
   --tvdb ID              its TVDB id (default 81189)
   --releases N           how many episodes (default 25)
@@ -320,6 +320,9 @@ fn release_of(entry: &Value, folder: &Path) -> Result<Release, String> {
             .collect::<Result<_, _>>()?;
     }
     release.item.ids.tvdb = small("tvdb")?;
+    if let Some(grabs) = small("grabs")? {
+        release.item.grabs = Some(grabs);
+    }
     if let Some(season) = small("season")? {
         release
             .item
