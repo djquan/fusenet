@@ -3,14 +3,10 @@
 {% import "settings_macros.html" as m %}
 {% block title %}Series - fusenet{% endblock %}
 {% block content %}
-{% call s::series_head(chrome.base, library.is_some()) %}{% endcall %}
+{% call s::series_head(chrome.base) %}{% endcall %}
 {% call m::tabs(tabs, "Series") %}{% endcall %}
-{% if let Some(folder) = library %}<details class="library-box"{% if error.is_some() %} open{% endif %}><summary><span>Library folder</span> <code>{{ folder }}</code></summary>
-{% call s::library_form(chrome.base, chrome.csrf, typed, error) %}{% endcall %}
-</details>
-{% else %}{% call s::library_form(chrome.base, chrome.csrf, typed, error) %}{% endcall %}
-{% endif %}{% if library.is_some() || !shows.is_empty() %}<p class="count" data-f="total">{{ count }}</p>
-{% endif %}{% if !shows.is_empty() %}<table id="shows" class="series-table shows">
+<p class="count" data-f="total">{{ count }}</p>
+{% if !shows.is_empty() %}<table id="shows" class="series-table shows">
 <thead><tr>{% call s::sort_header("col-title", headers.title, "Title") %}{% endcall %}<th scope="col" class="col-network">Network</th>{% call s::sort_header("col-status", headers.status, "Status") %}{% endcall %}{% call s::sort_header("col-count", headers.missing, "Episodes") %}{% endcall %}{% call s::sort_header("col-aired", headers.next, "Next air") %}{% endcall %}</tr></thead>
 <tbody>
 {% for show in shows %}<tr class="show-row">

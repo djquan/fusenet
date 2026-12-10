@@ -39,11 +39,12 @@ pub enum Page {
 }
 
 /// The sub-pages of Settings, in the order of their tabs.
-pub(super) const SETTINGS: [&str; 7] = [
+pub(super) const SETTINGS: [&str; 8] = [
     "servers",
     "indexers",
     "categories",
     "downloads",
+    "series",
     "apps",
     "security",
     "import",

@@ -3,7 +3,7 @@
 {% import "settings_macros.html" as m %}
 {% block title %}Wanted - Series - fusenet{% endblock %}
 {% block content %}
-{% call s::series_head(chrome.base, library) %}{% endcall %}
+{% call s::series_head(chrome.base) %}{% endcall %}
 {% call m::tabs(tabs, "Series") %}{% endcall %}
 <p class="count" data-f="total">{{ count }}</p>
 {% if !rows.is_empty() %}<table id="wanted" class="series-table across">

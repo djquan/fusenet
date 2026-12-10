@@ -287,9 +287,10 @@ The rail gains **Series** between Search and History.
 
 | Page | Path | Shows | Actions |
 | --- | --- | --- | --- |
-| Series: Shows | `/series` | Tabs: Shows, Wanted, Upcoming. A count, `N series`. A table: title, network, status, episodes had of aired, next air date, by title without a leading The, A or An; with no library, the library form, which posts to `/series` | Sort by a header (title, status, missing episodes, next air; again for the other way), save the library folder, open a show |
+| Series: Shows | `/series` | Tabs: Shows, Wanted, Upcoming. A count, `N series`. A table: title, network, status, episodes had of aired, next air date, by title without a leading The, A or An. Add, which goes to Settings, Series while no library is set | Sort by a header (title, status, missing episodes, next air; again for the other way), add a show, open a show |
 | Series: Wanted | `/series/wanted` | The tabs, a count, `N wanted`, and every watched show's aired episodes that are looked for and have no file, the newest first, 100 a page: show, episode, title, air date, state | Search an episode |
 | Series: Upcoming | `/series/upcoming` | The tabs, a count, `N upcoming`, and the episodes looked for that air in the next 14 days, the soonest first | Open a show |
+| Settings: Series | `/settings/series` | A tab of Settings with one field, Library folder, which writes `[series] library`. From Add (`?then=add`) a save goes on to `/series/add` | Save |
 | Add | `/series/add` | A search field labelled Show, a count, `N shows`, and the results as a table: title, year, network, status, a TVmaze link; a watched show's row has Added, a link to it | Add, with the resolution and Monitor (all, future, none) |
 | Show | `/series/{id}` | The facts, then a table per season, the newest first and the specials last; a season with nothing to do (every episode had, or aired and not looked for) folded under its heading. A row: number, title (and the file's path), air date, state (Unaired; Unmonitored; Wanted, with the reason its last grab was blocked, linked to the job; Grabbed with a link to the job; Have with its quality and a link to the job that imported it) | Search the show, a season or an aired episode. Monitor or unmonitor the show (watch it), a season or an episode. Remove the show (files stay) |
 

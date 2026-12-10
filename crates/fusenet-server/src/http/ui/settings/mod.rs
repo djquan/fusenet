@@ -1,7 +1,7 @@
-//! The Settings pages: News servers, Categories, Downloads, Apps and Security.
+//! The Settings pages: News servers, Categories, Downloads, Series, Apps and Security.
 //!
 //! ```text
-//!   GET  /settings/{servers,categories,downloads,apps,security} ──► Frame (tabs, notices) + the page
+//!   GET  /settings/{servers,categories,downloads,series,apps,security} ──► Frame (tabs, notices) + the page
 //!   POST /settings/<page>/...  ──► guarded_post ──► Values ──► checked ──► ConfigWriter ──► file
 //!                                                       │                      │
 //!                                  the page again, 422, with each message ◄────┘ refused
@@ -20,6 +20,7 @@ mod downloads;
 mod form;
 pub mod import;
 mod security;
+mod series;
 mod servers;
 
 pub use form::{Stamp, secret_note};
@@ -42,17 +43,19 @@ pub enum Which {
     Indexers,
     Categories,
     Downloads,
+    Series,
     Apps,
     Security,
     Import,
 }
 
 impl Which {
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 8] = [
         Self::Servers,
         Self::Indexers,
         Self::Categories,
         Self::Downloads,
+        Self::Series,
         Self::Apps,
         Self::Security,
         Self::Import,
@@ -64,6 +67,7 @@ impl Which {
             Self::Indexers => "indexers",
             Self::Categories => "categories",
             Self::Downloads => "downloads",
+            Self::Series => "series",
             Self::Apps => "apps",
             Self::Security => "security",
             Self::Import => "import",
@@ -81,6 +85,7 @@ pub enum Action {
     Servers(servers::Action),
     Categories(categories::Action),
     Downloads,
+    Series,
     Apps(apps::Action),
     Security(security::Action),
     /// Read the settings file again, and go back to the page named.
@@ -95,6 +100,7 @@ pub fn parse(path: &str) -> Option<Action> {
         ["servers", rest @ ..] => servers::parse(rest).map(Action::Servers),
         ["categories", rest @ ..] => categories::parse(rest).map(Action::Categories),
         ["downloads", "save"] => Some(Action::Downloads),
+        ["series", "save"] => Some(Action::Series),
         ["apps", rest @ ..] => apps::parse(rest).map(Action::Apps),
         ["security", rest @ ..] => security::parse(rest).map(Action::Security),
         ["reload"] => Some(Action::Reload("servers")),
@@ -214,6 +220,7 @@ pub async fn page(which: Which, visit: &Visit, chrome: &Chrome) -> Response<Body
         Which::Indexers => super::indexers::page(visit, chrome).await,
         Which::Categories => categories::page(visit, chrome).await,
         Which::Downloads => downloads::page(visit, chrome).await,
+        Which::Series => series::page(visit, chrome).await,
         Which::Apps => apps::page(visit, chrome).await,
         Which::Security => security::page(visit, chrome).await,
         Which::Import => import::page(visit, chrome).await,
@@ -237,6 +244,7 @@ pub async fn run(
         Action::Servers(action) => servers::run(visit, chrome, who, action, fields).await,
         Action::Categories(action) => categories::run(visit, chrome, who, action, fields).await,
         Action::Downloads => downloads::run(visit, chrome, fields).await,
+        Action::Series => series::run(visit, chrome, fields).await,
         Action::Apps(action) => apps::run(visit, chrome, who, action, fields).await,
         Action::Security(action) => security::run(visit, chrome, who, action, fields).await,
         Action::Reload(back) => reload(visit, back).await,
@@ -401,6 +409,7 @@ mod tests {
             Some(Action::Servers(servers::Action::Save(servers::Target::New)))
         );
         assert_eq!(parse("/settings/downloads/save"), Some(Action::Downloads));
+        assert_eq!(parse("/settings/series/save"), Some(Action::Series));
         assert_eq!(
             parse("/settings/apps/new/connect"),
             Some(Action::Apps(apps::Action::Connect))

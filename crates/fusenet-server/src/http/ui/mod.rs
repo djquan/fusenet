@@ -205,7 +205,6 @@ enum Button {
     History(history::Action),
     Search(search::Action),
     Series(series::Action),
-    SeriesLibrary,
     Indexers(indexers::Action),
     Settings(settings::Action),
     Import(settings::import::Action),
@@ -217,7 +216,6 @@ fn button(path: &str) -> Option<Button> {
         .map(Button::Queue)
         .or_else(|| history::parse(path).map(Button::History))
         .or_else(|| search::parse(path).map(Button::Search))
-        .or_else(|| series::is_library(path).then_some(Button::SeriesLibrary))
         .or_else(|| series::parse(path).map(Button::Series))
         .or_else(|| indexers::parse(path).map(Button::Indexers))
         .or_else(|| settings::import::parse(path).map(Button::Import))
@@ -246,10 +244,6 @@ async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
         Button::History(action) => history::run(&visit, action, &fields).await,
         Button::Search(action) => search::run(&visit, action, &fields).await,
         Button::Series(action) => series::run(&visit, action, &fields).await,
-        Button::SeriesLibrary => {
-            let chrome = frame(&ctx, &entry, Some(Nav::Series)).await;
-            series::save_library(&visit, &chrome, &fields).await
-        }
         Button::Indexers(action) => indexers::run(&visit, action, &fields).await,
         Button::Settings(action) => {
             let chrome = frame(&ctx, &entry, Some(Nav::Settings)).await;

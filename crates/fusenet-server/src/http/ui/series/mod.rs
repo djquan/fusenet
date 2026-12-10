@@ -2,7 +2,7 @@
 //! seasons and episodes. They call the `Series` service and hold no state of their own.
 //!
 //! ```text
-//!   GET  /series                         the library folder, or the shows
+//!   GET  /series                         the shows
 //!   GET  /series?sort=                   the shows, sorted by a header
 //!   GET  /series/wanted?page=            Series::wanted ──► every show's aired episodes with no file
 //!   GET  /series/upcoming                Series::upcoming ──► what airs in the next 14 days
@@ -10,7 +10,6 @@
 //!   GET  /series/{id}                    Series::detail ──► seasons, episodes, the state of each
 //!   GET  /series/{id}/grabbed?queue=&history=   the page's poller: the grabbed rows that changed
 //!   GET  /series/{id}[/season/{n}|/episode/{eid}]/search?id=   a busy Search: has its search run
-//!   POST /series                         Series::set_library, the library form
 //!   POST /series/add/{tvmaze}            Series::add ──► /series/{id}
 //!   POST /series/{id}/remove | search | monitor | unmonitor
 //!   POST /series/{id}/season/{n}/search | monitor | unmonitor
@@ -26,7 +25,6 @@ pub mod model;
 pub mod view;
 
 use std::collections::{HashMap, HashSet};
-use std::path::PathBuf;
 
 use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode};
@@ -151,12 +149,6 @@ fn episode_id(text: &str) -> Option<EpisodeId> {
     row(text).map(EpisodeId::new)
 }
 
-/// Whether `path` is the form that sets the library folder: the page it is on, so that a
-/// refusal answered there keeps an address a reload finds.
-pub fn is_library(path: &str) -> bool {
-    path == "/series"
-}
-
 /// The action a path under `/series/` names, if it names one.
 pub fn parse(path: &str) -> Option<Action> {
     let rest = path.strip_prefix("/series/")?;
@@ -190,7 +182,7 @@ fn words(error: &SeriesError) -> String {
 }
 
 /// A refusal: a sentence, with the status that says whose it is.
-fn refused(error: &SeriesError) -> Response<Body> {
+pub(in crate::http::ui) fn refused(error: &SeriesError) -> Response<Body> {
     let status = match error {
         SeriesError::NotFound | SeriesError::Tvmaze(TvmazeError::NotFound) => StatusCode::NOT_FOUND,
         SeriesError::Already(_) | SeriesError::NoLibrary => StatusCode::CONFLICT,
@@ -254,43 +246,22 @@ fn read_failed(error: &SeriesError) -> Response<Body> {
     )
 }
 
-/// `/series`: the library folder form until a folder is set, and the shows.
+/// `/series`: the shows.
 pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
-    list(visit, chrome, None).await
-}
-
-/// What a library form that was refused was sent with, and why it was refused.
-struct Refusal {
-    typed: String,
-    why: String,
-}
-
-async fn list(visit: &Visit, chrome: &Chrome, refusal: Option<Refusal>) -> Response<Body> {
-    let series = visit.app.series();
-    let shows = match series.list().await {
+    let shows = match visit.app.series().list().await {
         Ok(shows) => shows,
         Err(error) => return read_failed(&error),
-    };
-    let library = series
-        .library()
-        .map(|folder| folder.to_string_lossy().into_owned());
-    let (status, typed, error) = match refusal {
-        Some(Refusal { typed, why }) => (StatusCode::UNPROCESSABLE_ENTITY, typed, Some(why)),
-        None => (StatusCode::OK, library.clone().unwrap_or_default(), None),
     };
     let count = count_text(shows.len());
     let sort = Sort::parse(visit.params.get("sort").unwrap_or_default());
     let mut lines: Vec<Line> = shows.into_iter().map(Line::of).collect();
     sort.apply(&mut lines);
     reply::html(
-        status,
+        StatusCode::OK,
         render(&view::ListPage {
             chrome,
             tabs: view::tabs(&visit.base, "Shows"),
             headers: view::Headers::of(&visit.base, sort),
-            library,
-            typed,
-            error,
             shows: lines,
             count,
         }),
@@ -324,7 +295,6 @@ pub async fn wanted_page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         render(&view::WantedPage {
             chrome,
             tabs: view::tabs(&visit.base, "Wanted"),
-            library: series.library().is_some(),
             count: model::episodes_count(total, "wanted"),
             rows,
             page,
@@ -349,7 +319,6 @@ pub async fn upcoming_page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         render(&view::UpcomingPage {
             chrome,
             tabs: view::tabs(&visit.base, "Upcoming"),
-            library: series.library().is_some(),
             count: model::episodes_count(u32::try_from(rows.len()).unwrap_or(u32::MAX), "upcoming"),
             rows,
         }),
@@ -378,12 +347,15 @@ async fn across(
         .collect())
 }
 
+/// Where a visitor goes to set the library before adding a show, and on to the search after.
+const SET_LIBRARY: &str = "/settings/series?then=add";
+
 /// `/series/add`: the search, and what TVmaze finds. With no library nothing can be added, so
 /// the visitor is sent where the library is set.
 pub async fn add_page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     let series = visit.app.series();
     if series.library().is_none() {
-        return reply::redirect(&visit.at("/series"));
+        return reply::redirect(&visit.at(SET_LIBRARY));
     }
     let q = visit.params.get("q").unwrap_or_default().trim().to_owned();
     let (hits, error) = if q.is_empty() {
@@ -544,23 +516,6 @@ fn fragment(template: &impl askama::Template) -> Response<Body> {
     reply::html(StatusCode::OK, render(template))
 }
 
-/// The form of the library folder.
-pub async fn save_library(
-    visit: &Visit,
-    chrome: &Chrome,
-    fields: &[(String, String)],
-) -> Response<Body> {
-    let typed = field(fields, "library").trim().to_owned();
-    match visit.app.series().set_library(PathBuf::from(&typed)).await {
-        Ok(()) => reply::redirect(&visit.at("/series")),
-        Err(error @ (SeriesError::LibraryPath | SeriesError::Library(_))) => {
-            let why = error.to_string();
-            list(visit, chrome, Some(Refusal { typed, why })).await
-        }
-        Err(error) => refused(&error),
-    }
-}
-
 /// What a field of the add form names, or the default when the form left it out. `None` for a
 /// value that is none of the choices on offer.
 fn chosen<T>(
@@ -618,7 +573,7 @@ async fn add(visit: &Visit, tvmaze: u32, fields: &[(String, String)]) -> Respons
         .await
     {
         Ok(id) | Err(SeriesError::Already(id)) => landed(visit, &format!("/series/{id}")),
-        Err(SeriesError::NoLibrary) => landed(visit, "/series"),
+        Err(SeriesError::NoLibrary) => landed(visit, SET_LIBRARY),
         Err(error) => refused(&error),
     }
 }
@@ -836,8 +791,5 @@ mod tests {
         ] {
             assert_eq!(parse(path), None, "{path}");
         }
-        assert!(is_library("/series"));
-        assert!(!is_library("/series/"));
-        assert!(!is_library("/series/library"));
     }
 }
