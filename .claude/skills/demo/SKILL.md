@@ -21,6 +21,7 @@ Run `scripts/demo/check.sh` before you send them. It signs in through the Tailsc
 | `scripts/demo/up.sh` | Builds the release binaries and copies them to `~/fusenet-demo/bin/<commit>/`. Stops the units of an earlier demo, starts the units again on a fresh `~/fusenet-demo/state/`, and prints the URL and the password |
 | `scripts/demo/up.sh --keep` | The same, but it keeps the database, the downloads and the library of the last run |
 | `scripts/demo/status.sh` | Lists each unit and its state, the build, and the URL |
+| `scripts/demo/screenshots.sh [--publish] PATH...` | Signs in and photographs each path at 1280x900, dark, at twice the pixels, into `~/fusenet-demo/screenshots/<branch>/`. `--publish` commits them to the `pr-screenshots` branch and prints the Markdown for a pull request's body. Every PR that changes the UI carries these |
 | `scripts/demo/check.sh [URL]` | Signs in with `test` and checks the shows, the library, the queue, the history and the Add page. It exits 1 on a failure |
 | `scripts/demo/down.sh` | Stops every unit. `--wipe` also removes `~/fusenet-demo/state/` |
 | `journalctl --user -u 'fusenet-demo-*'` | The logs of all four units |
