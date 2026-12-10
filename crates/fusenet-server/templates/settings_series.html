@@ -1,0 +1,23 @@
+{% extends "app.html" %}
+{% import "settings_macros.html" as m %}
+{% block title %}Series - Settings - fusenet{% endblock %}
+{% block content %}
+<h1>Settings</h1>
+{% call m::tabs(frame.tabs, "Settings") %}{% endcall %}
+{% call m::notices(frame.notices, frame.reload, chrome.csrf) %}{% endcall %}
+<h2 class="sr-only">Series</h2>
+<form id="series-library-form" method="post" action="{{ save }}">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+{%- if then_add %}
+<input type="hidden" name="then" value="add">
+{%- endif %}
+<div class="fields fields--paths">
+<div class="field{% if error.is_some() %} field--bad{% endif %}">
+<label for="series-library">Library folder</label>
+<input id="series-library" type="text" name="library" value="{{ typed }}" autocomplete="off" required{% if error.is_some() %} aria-invalid="true" autofocus aria-describedby="series-library-note"{% endif %}>
+{%- if let Some(error) = error -%}<span class="field-error" id="series-library-note">{{ error }}</span>{%- endif -%}
+</div>
+</div>
+<p class="actions"><button class="btn btn--primary" type="submit" data-busy="Saving…">Save</button></p>
+</form>
+{% endblock %}

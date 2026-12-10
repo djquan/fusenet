@@ -3456,43 +3456,6 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   margin-bottom: 1rem;
 }
 
-.library-box {
-  margin: 0 0 1rem;
-}
-
-.library-box > summary {
-  display: inline-flex;
-  gap: 0.6rem;
-  align-items: baseline;
-  cursor: pointer;
-  color: var(--ink-soft);
-}
-
-.library-box > summary > code {
-  color: var(--ink);
-}
-
-.library-box > summary::after {
-  content: "\25BE";
-  color: var(--ink-soft);
-}
-
-.library {
-  display: flex;
-  flex-wrap: wrap;
-  gap: 0.5rem;
-  align-items: flex-end;
-  margin: 0 0 1rem;
-}
-
-.library-box > .library {
-  margin-top: 0.75rem;
-}
-
-.library > .field {
-  flex: 1 1 22rem;
-}
-
 .series-search {
   display: flex;
   flex-wrap: wrap;

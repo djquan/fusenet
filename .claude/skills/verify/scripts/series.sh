@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Journey: a watched series, the whole loop, on the real binary (feature: series). A person signs in,
-# sets the library folder, searches TVmaze for the show and adds it with every episode monitored. The
-# watcher searches the indexer for the episode that has aired, grabs its release, the engine downloads
-# the post from the news server, and the watcher files the video in
+# presses Add, sets the library folder on the Settings tab it leads to, searches TVmaze for the show
+# and adds it with every episode monitored. The watcher searches the indexer for the episode that has
+# aired, grabs its release, the engine downloads the post from the news server, and the watcher files
+# the video in
 #   <library>/Show (2013)/Season 01/Show (2013) - S01E01 - Episode 1 [1080p WEB-DL].mkv
 # byte for byte as it was posted, and the show page says Have. The episode that has not aired is never
 # asked for and never downloaded, though the indexer lists a release for it. Removing the show keeps the
@@ -36,7 +37,7 @@ session=$(curl -si -m 20 -H "Origin: $WEB_URL" --data-urlencode "password=$passw
   sed -n 's/^set-cookie: *fusenet_session=\([0-9a-f]*\);.*/\1/Ip' | head -1)
 expect "a session signs in" test -n "$session"
 page() { curl -s -m 30 -b "fusenet_session=$session" "$WEB_URL$1"; }
-token() { page /series | sed -n 's/.*name="csrf" value="\([0-9a-f]*\)".*/\1/p' | head -1; }
+token() { page /settings/series | sed -n 's/.*name="csrf" value="\([0-9a-f]*\)".*/\1/p' | head -1; }
 post() { # PATH field=value...: a form post of the browser's, with its token and origin; prints "status redirect"
   local path=$1 args=() field
   shift
@@ -55,21 +56,22 @@ for row in re.findall(r"<tr class=\"episode\".*?</tr>", html, re.S):
     print(number, word)'
 }
 
-# --- no library: a show cannot be added
+# --- no library: Series offers Add, and Add leads to the library tab of Settings
 page /series > "$d/series-no-library.html"
-expect "the Series page has the form for the library and no count" \
-  sh -c "grep -q 'name=\"library\"' '$d/series-no-library.html' && ! grep -q 'data-f=\"total\"' '$d/series-no-library.html'"
-expect "the Add page sends a visitor to /series while there is no library" test "$(status_of /series/add)" = "303 $WEB_URL/series"
+expect "the Series page counts 0 series and offers Add, with no library field" \
+  sh -c "grep -q 'data-f=\"total\">0 series<' '$d/series-no-library.html' && grep -q 'href=\"/series/add\"' '$d/series-no-library.html' && ! grep -q 'name=\"library\"' '$d/series-no-library.html'"
+expect "the Add page sends a visitor to Settings, Series while there is no library" test "$(status_of /series/add)" = "303 $WEB_URL/settings/series?then=add"
+page "/settings/series?then=add" > "$d/settings-series.html"
+expect "the library tab has the folder field and carries the way on to Add" \
+  sh -c "grep -q 'name=\"library\"' '$d/settings-series.html' && grep -q 'name=\"then\" value=\"add\"' '$d/settings-series.html'"
 
 # --- the library is a folder the UI sets and fusenet writes to config.toml
 expect "a library that is not an absolute path is refused with 422 and nothing is written" \
-  sh -c "[ \"\$(curl -s -m 30 -o /dev/null -w '%{http_code}' -b 'fusenet_session=$session' -H 'Origin: $WEB_URL' --data-urlencode 'csrf=$(token)' --data-urlencode 'library=relative/folder' '$WEB_URL/series')\" = 422 ] && ! grep -q '^library' '$config'"
-expect "the library form saves the folder and goes back to /series" test "$(post /series "library=$library")" = "303 $WEB_URL/series"
+  sh -c "[ \"\$(curl -s -m 30 -o /dev/null -w '%{http_code}' -b 'fusenet_session=$session' -H 'Origin: $WEB_URL' --data-urlencode 'csrf=$(token)' --data-urlencode 'library=relative/folder' '$WEB_URL/settings/series/save')\" = 422 ] && ! grep -q '^library' '$config'"
+expect "the library tab saves the folder and goes on to Add" test "$(post /settings/series/save "library=$library" then=add)" = "303 $WEB_URL/series/add"
 expect "config.toml says it under [series], beside the metadata_url the launch wrote" \
   sh -c "awk '/^\[/ { in_series = (\$0 == \"[series]\") } in_series' '$config' | grep -qxF 'library = \"$library\"' && grep -q '^metadata_url = \"$TVMAZE_URL\"' '$config'"
-page /series > "$d/series-empty.html"
-expect "the page counts 0 series and offers Add" \
-  sh -c "grep -q 'data-f=\"total\">0 series<' '$d/series-empty.html' && grep -q 'href=\"/series/add\"' '$d/series-empty.html'"
+expect "Add opens the search now" test "$(status_of /series/add)" = "200 "
 
 # --- search TVmaze, then add
 page "/series/add?q=Show" > "$d/add-results.html"

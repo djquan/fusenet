@@ -107,9 +107,9 @@
 {% endfor %}</div>
 {%- endmacro -%}
 
-{#- The heading of the Series pages, with Add once a library is set. -#}
-{%- macro series_head(base, library) -%}
-<div class="series-head"><h1>Series</h1>{% if library %}<a class="btn btn--primary" href="{{ base }}/series/add">Add</a>{% endif %}</div>
+{#- The heading of the Series pages, with Add. -#}
+{%- macro series_head(base) -%}
+<div class="series-head"><h1>Series</h1><a class="btn btn--primary" href="{{ base }}/series/add">Add</a></div>
 {%- endmacro -%}
 
 {#- A header of the list of shows: a link that sorts by it, and the way it sorts while it does. -#}
@@ -122,16 +122,3 @@
 {%- if let Some(when) = at -%}<time datetime="{{ when.iso }}" data-ts="{{ when.secs }}">{{ when.text }}</time>{%- endif -%}
 {%- endmacro -%}
 
-{#- The form that sets the library folder: the first run of the page, and behind a disclosure
-    once a folder is set. -#}
-{%- macro library_form(base, csrf, typed, error) -%}
-<form class="library" method="post" action="{{ base }}/series">
-<input type="hidden" name="csrf" value="{{ csrf }}">
-<div class="field{% if error.is_some() %} field--bad{% endif %}">
-<label for="series-library">Library folder</label>
-<input id="series-library" type="text" name="library" value="{{ typed }}" autocomplete="off" required{% if error.is_some() %} autofocus aria-describedby="series-library-note"{% endif %}>
-{%- if let Some(error) = error -%}<span class="field-error" id="series-library-note">{{ error }}</span>{%- endif -%}
-</div>
-<button class="btn btn--primary" type="submit" data-busy="Saving…">Save</button>
-</form>
-{%- endmacro -%}

@@ -48,19 +48,13 @@ impl Headers {
     }
 }
 
-/// `/series`: the library folder and the watched shows.
+/// `/series`: the watched shows.
 #[derive(Template)]
 #[template(path = "series.html")]
 pub struct ListPage<'a> {
     pub chrome: &'a Chrome,
     pub tabs: Vec<Tab>,
     pub headers: Headers,
-    /// The folder the episodes are filed in, once one is set.
-    pub library: Option<String>,
-    /// What the folder field holds: the folder, or what a refused form was sent with.
-    pub typed: String,
-    /// Why the folder was refused.
-    pub error: Option<String>,
     pub shows: Vec<Line>,
     /// The count line.
     pub count: String,
@@ -173,7 +167,6 @@ pub struct SearchFragment<'a> {
 pub struct WantedPage<'a> {
     pub chrome: &'a Chrome,
     pub tabs: Vec<Tab>,
-    pub library: bool,
     pub count: String,
     pub rows: Vec<AcrossLine>,
     /// The page of them, from 1, and how many pages there are.
@@ -194,7 +187,6 @@ impl WantedPage<'_> {
 pub struct UpcomingPage<'a> {
     pub chrome: &'a Chrome,
     pub tabs: Vec<Tab>,
-    pub library: bool,
     pub count: String,
     pub rows: Vec<AcrossLine>,
 }
