@@ -60,6 +60,11 @@ fn read_backup(backup: &Backup) -> Result<Vec<Found>, ImportError> {
                 "not a Prowlarr database: {table} is a {kind}, not a table"
             )));
         }
+        if let Some(column) = computed_column(&connection, table).map_err(not_prowlarr)? {
+            return Err(ImportError::Source(format!(
+                "not a Prowlarr database: {table}.{column} is computed when it is read, not stored"
+            )));
+        }
     }
     indexers(&connection, &mut found).map_err(not_prowlarr)?;
     applications(&connection, &mut found).map_err(not_prowlarr)?;
@@ -113,6 +118,17 @@ fn not_a_table(connection: &Connection, name: &str) -> rusqlite::Result<Option<S
         .query_map([name], |row| row.get::<_, String>(0))?
         .collect::<rusqlite::Result<Vec<_>>>()?;
     Ok(kinds.into_iter().find(|kind| kind != "table"))
+}
+
+/// A virtual generated column of the table `name`, if it has one. Its expression runs on every
+/// read of a row, and with `trusted_schema` off it may still call `printf`: a few bytes of schema
+/// can make each row a gigabyte.
+fn computed_column(connection: &Connection, name: &str) -> rusqlite::Result<Option<String>> {
+    connection.query_row(
+        "SELECT (SELECT name FROM pragma_table_xinfo(?1) WHERE hidden = 2 LIMIT 1)",
+        [name],
+        |row| row.get(0),
+    )
 }
 
 /// Prowlarr's `ApiKey`, and the address it listened on, from `config.xml`.
