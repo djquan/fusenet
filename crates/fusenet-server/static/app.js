@@ -49,6 +49,62 @@
     if (text) say(text, kind === 'ok' ? 'ok' : 'error');
   });
 
+  // A swap the page did not ask for (the stream, History's refresh, a poll) keeps what the person
+  // has open, typed and focused in what it replaces. Each is found again in the new markup by the
+  // id of its nearest ancestor that has one, and its place among that ancestor's elements of its
+  // kind. The focus leaves before the swap: Chrome otherwise scrolls the page to keep the focused
+  // element where it was, which inserting the new markup above it moves down.
+  const keyOf = (element) => {
+    const owner = element.closest('[id]');
+    if (!owner) return null;
+    const at = owner === element ? -1 : [...owner.getElementsByTagName(element.tagName)].indexOf(element);
+    return [owner.id, element.tagName, at];
+  };
+  const findKey = (key) => {
+    if (!key) return null;
+    const [id, tag, at] = key;
+    const owner = document.getElementById(id);
+    return at < 0 ? owner : owner?.getElementsByTagName(tag)[at];
+  };
+  const keep = (root) => {
+    if (!(root instanceof Element)) return;
+    const open = [...root.querySelectorAll('details[open]')].map(keyOf);
+    const typed = [...root.querySelectorAll('input, textarea')]
+      .filter((field) => field.value !== field.defaultValue)
+      .map((field) => [keyOf(field), field.value]);
+    const focused = root.contains(document.activeElement) ? keyOf(document.activeElement) : null;
+    if (focused) document.activeElement.blur();
+    queueMicrotask(() => {
+      for (const key of open) {
+        const details = findKey(key);
+        if (details) details.open = true;
+      }
+      for (const [key, value] of typed) {
+        const field = findKey(key);
+        if (field) field.value = value;
+      }
+      findKey(focused)?.focus({ preventScroll: true });
+    });
+  };
+  // A message of the stream is swapped while it is handled, and a background request's out of
+  // band parts while its answer is.
+  let background = false;
+  const quietly = () => {
+    background = true;
+    queueMicrotask(() => { background = false; });
+  };
+  body.addEventListener('htmx:sseBeforeMessage', quietly);
+  body.addEventListener('htmx:beforeSwap', (event) => {
+    const asker = event.detail.requestConfig?.elt;
+    if (!event.detail.shouldSwap) return;
+    if (asker !== body && !asker?.matches('[hx-trigger*="sse:"], [hx-trigger*="every "]')) return;
+    quietly();
+    keep(event.detail.target);
+  });
+  body.addEventListener('htmx:oobBeforeSwap', (event) => {
+    if (background) keep(event.detail.target);
+  });
+
   // The link form is empty again, and its disclosure closed, once its link was taken.
   body.addEventListener('htmx:afterRequest', (event) => {
     const { elt, successful } = event.detail;
@@ -907,6 +963,8 @@
   const place = (steps) => {
     const list = document.getElementById('queue');
     if (!list) return;
+    // A row that is moved loses the focus, which goes back to it.
+    const focused = document.activeElement;
     for (const [id, after] of steps) {
       const row = document.getElementById(`job-${id}`);
       if (!row) continue;
@@ -917,6 +975,7 @@
       }
       list.insertBefore(row, anchor ? anchor.nextSibling : list.firstChild);
     }
+    if (focused !== document.activeElement && focused.isConnected) focused.focus({ preventScroll: true });
   };
 
   // The numbers, the ids of the jobs that left and the rows that changed place are applied here,
