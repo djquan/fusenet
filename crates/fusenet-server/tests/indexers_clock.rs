@@ -219,6 +219,39 @@ mod backoff {
     }
 
     #[tokio::test]
+    async fn requests_that_fail_together_are_one_failure_of_the_backoff() {
+        let rig = rig("").await;
+        rig.indexer.set_faults(IndexerFaults {
+            hold_api: true,
+            ..down()
+        });
+        let lift = async {
+            tokio::time::timeout(std::time::Duration::from_secs(90), async {
+                while rig.requests_seen() < 3 {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("three requests reached the indexer");
+            rig.indexer.set_faults(down());
+        };
+        let (a, b, c, ()) = tokio::join!(
+            rig.feed(&[("t", "search"), ("q", "a")]),
+            rig.feed(&[("t", "search"), ("q", "b")]),
+            rig.feed(&[("t", "search"), ("q", "c")]),
+            lift,
+        );
+        assert_eq!([a.status, b.status, c.status], [502, 502, 502]);
+        let held = rig.feed(&[("t", "search"), ("q", "d")]).await;
+        assert_eq!(held.status, 429);
+        assert_eq!(Rig::retry_after(&held), 5 * 60, "one outage, one step");
+        assert_eq!(
+            rig.count("SELECT failures FROM indexer_state WHERE indexer_id = 3"),
+            1
+        );
+    }
+
+    #[tokio::test]
     async fn the_first_good_answer_ends_the_backoff() {
         let rig = rig("").await;
         rig.indexer.set_faults(down());
