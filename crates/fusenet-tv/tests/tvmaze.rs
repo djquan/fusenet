@@ -785,6 +785,22 @@ fn a_search_lists_at_most_the_hit_limit() {
 }
 
 #[test]
+fn a_search_reads_no_episodes_whatever_its_hits_embed() {
+    // TVmaze's search embeds none. A hostile one whose every hit embeds the most a show may have
+    // was read at twelve times its size.
+    let episodes: Vec<String> = (1..=3)
+        .map(|n| format!(r#"{{"id":{n},"season":1,"number":{n}}}"#))
+        .collect();
+    let body = format!(
+        r#"[{{"score":1,"show":{{"id":1,"name":"X","_embedded":{{"episodes":[{}]}}}}}}]"#,
+        episodes.join(",")
+    );
+    let hits = read_search(body.as_bytes()).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].show.episodes, []);
+}
+
+#[test]
 fn the_errors_say_what_went_wrong() {
     let too_large = read_show(&vec![b' '; MAX_BYTES + 1])
         .unwrap_err()

@@ -348,6 +348,43 @@ fn a_settings_text_over_a_megabyte_is_not_read() {
 }
 
 #[test]
+fn a_name_of_megabytes_refuses_the_backup_and_settings_of_megabytes_leave_their_indexer_behind() {
+    let scratch = Scratch::new("huge-values");
+    // Values a zip carries in a thousandth of their size, and that were read whole to be cut.
+    let huge = "printf('%.*c', 3 * 1024 * 1024, 'x')";
+    let dir = unzipped(&scratch);
+    edit(
+        &dir,
+        &format!("UPDATE Indexers SET Settings = {huge} WHERE Name = 'Fake Geek';"),
+    );
+    let found = read_prowlarr(&dir).unwrap();
+    assert!(reason(&found, Kind::Indexer, "Fake Geek").contains("settings cannot be read"));
+
+    for (table, column) in [
+        ("Indexers", "Name"),
+        ("Indexers", "Implementation"),
+        ("Applications", "Name"),
+    ] {
+        let dir = unzipped(&scratch).with_file_name(format!("backup-{table}-{column}"));
+        fs::rename(scratch.path("backup"), &dir).unwrap();
+        edit(
+            &dir,
+            &format!(
+                "UPDATE {table} SET {column} = {huge} WHERE Id = (SELECT min(Id) FROM {table});"
+            ),
+        );
+        let error = match read_prowlarr(&dir) {
+            Ok(found) => panic!(
+                "a backup with a {table}.{column} of 3 MiB was read, {} items",
+                found.len()
+            ),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.starts_with("not a Prowlarr database:"), "{error}");
+    }
+}
+
+#[test]
 fn a_priority_or_limit_that_fusenet_cannot_hold_falls_back_and_says_so() {
     let scratch = Scratch::new("odd-values");
     let dir = unzipped(&scratch);
@@ -577,6 +614,64 @@ fn a_table_the_importer_reads_that_is_a_view_that_never_ends_is_refused() {
             .to_string();
         assert!(error.starts_with("not a Prowlarr database:"), "{error}");
         assert!(error.contains(&format!("{table} is a view")), "{error}");
+    }
+}
+
+#[test]
+fn a_schema_of_thousands_of_entries_is_refused() {
+    let scratch = Scratch::new("big-schema");
+    // Prowlarr's schema has 50 entries. SQLite reads a schema in time that grows with the square
+    // of its entries, and pragma_table_list once more for every view in it: 100,000 views, a zip
+    // of 770 KB, kept an import busy for minutes.
+    for (views, refused) in [(900, false), (20_000, true)] {
+        let dir = unzipped(&scratch).with_file_name(format!("backup-{views}"));
+        fs::rename(scratch.path("backup"), &dir).unwrap();
+        edit(
+            &dir,
+            &format!(
+                "PRAGMA writable_schema = ON; \
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {views}) \
+                 INSERT INTO sqlite_schema (type, name, tbl_name, rootpage, sql) \
+                 SELECT 'view', 'v' || i, 'v' || i, 0, 'CREATE VIEW v' || i || ' AS SELECT 1' FROM n;"
+            ),
+        );
+        match read_prowlarr(&dir) {
+            Ok(found) => assert!(!refused, "{views} views were read, {} items", found.len()),
+            Err(error) => {
+                let error = error.to_string();
+                assert!(refused, "{views} views: {error}");
+                assert!(error.starts_with("not a Prowlarr database:"), "{error}");
+                assert!(error.contains("1000 entries"), "{error}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_table_the_importer_reads_with_a_column_its_schema_computes_is_refused() {
+    let scratch = Scratch::new("generated-column");
+    // A column computed on every read: here a kilobyte per row, but the same few bytes of schema
+    // can ask for a gigabyte per row, from a zip of a few kilobytes.
+    for (table, column) in [("Indexers", "Name"), ("Applications", "Settings")] {
+        let dir = unzipped(&scratch).with_file_name(format!("backup-{table}"));
+        fs::rename(scratch.path("backup"), &dir).unwrap();
+        edit(
+            &dir,
+            &format!(
+                "ALTER TABLE {table} RENAME COLUMN {column} TO Stored; \
+                 ALTER TABLE {table} ADD COLUMN {column} TEXT \
+                 GENERATED ALWAYS AS (printf('%.*c', 1000 + Id, 'x')) VIRTUAL;"
+            ),
+        );
+        let error = match read_prowlarr(&dir) {
+            Ok(found) => panic!(
+                "a backup whose {table}.{column} is computed was read, {} items",
+                found.len()
+            ),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.starts_with("not a Prowlarr database:"), "{error}");
+        assert!(error.contains(&format!("{table}.{column}")), "{error}");
     }
 }
 

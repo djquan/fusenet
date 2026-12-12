@@ -9,14 +9,43 @@ use quick_xml::reader::Reader;
 
 const UTF8_BOM: [u8; 3] = [0xef, 0xbb, 0xbf];
 
-/// The text of a document. UTF-8 is read as it is, and so is a UTF-8 byte order mark; anything
-/// else is Latin-1, which indexers that declare `ISO-8859-1` send.
+/// The text of a document. UTF-8 is read as it is, and so is a UTF-8 byte order mark. A document
+/// that says it is UTF-8, by its byte order mark or its prolog, keeps its text where a byte is not,
+/// and that byte reads as U+FFFD. Anything else is Latin-1, which indexers that declare
+/// `ISO-8859-1` send.
 pub(crate) fn decode(bytes: &[u8]) -> Cow<'_, str> {
     let body = bytes.strip_prefix(&UTF8_BOM).unwrap_or(bytes);
     match std::str::from_utf8(body) {
         Ok(text) => Cow::Borrowed(text),
+        Err(_) if body.len() < bytes.len() || declares_utf8(body) => String::from_utf8_lossy(body),
         Err(_) => Cow::Owned(body.iter().map(|&b| char::from(b)).collect()),
     }
+}
+
+/// Whether the document starts with a prolog whose `encoding` is UTF-8.
+fn declares_utf8(body: &[u8]) -> bool {
+    let Some(prolog) = body.strip_prefix(b"<?xml") else {
+        return false;
+    };
+    let end = prolog
+        .windows(2)
+        .position(|pair| pair == b"?>")
+        .unwrap_or(prolog.len());
+    let prolog = &prolog[..end];
+    let Some(at) = prolog
+        .windows(b"encoding".len())
+        .position(|word| word == b"encoding")
+    else {
+        return false;
+    };
+    let value = prolog[at + b"encoding".len()..]
+        .iter()
+        .copied()
+        .skip_while(|b| b.is_ascii_whitespace() || *b == b'=')
+        .skip_while(|b| matches!(b, b'"' | b'\''))
+        .take_while(|b| !matches!(b, b'"' | b'\''))
+        .collect::<Vec<u8>>();
+    value.eq_ignore_ascii_case(b"utf-8") || value.eq_ignore_ascii_case(b"utf8")
 }
 
 /// The most characters of text from the other side that an error keeps.
