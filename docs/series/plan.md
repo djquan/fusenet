@@ -327,4 +327,3 @@ No mocks. Every test that needs TVmaze starts the fake from `fusenet-testserver`
 - Importing a library that is already on disk.
 - Alternate titles from TVmaze's `akas` for matching.
 - A show with no TheTVDB id is searched by its TVmaze id, so only on indexers whose caps list `tvmazeid`; an indexer that takes neither is read through the feed only, so an episode of such a show waits for its release to be among an indexer's newest.
-- A job's end is read by the watcher's step, which runs every minute, so an episode reaches the library up to a minute after its job completes. A hook that wakes the watcher when a job finishes would end the wait.
