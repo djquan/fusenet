@@ -581,6 +581,34 @@ fn a_table_the_importer_reads_that_is_a_view_that_never_ends_is_refused() {
 }
 
 #[test]
+fn a_table_the_importer_reads_with_a_column_its_schema_computes_is_refused() {
+    let scratch = Scratch::new("generated-column");
+    // A column computed on every read: here a kilobyte per row, but the same few bytes of schema
+    // can ask for a gigabyte per row, from a zip of a few kilobytes.
+    for (table, column) in [("Indexers", "Name"), ("Applications", "Settings")] {
+        let dir = unzipped(&scratch).with_file_name(format!("backup-{table}"));
+        fs::rename(scratch.path("backup"), &dir).unwrap();
+        edit(
+            &dir,
+            &format!(
+                "ALTER TABLE {table} RENAME COLUMN {column} TO Stored; \
+                 ALTER TABLE {table} ADD COLUMN {column} TEXT \
+                 GENERATED ALWAYS AS (printf('%.*c', 1000 + Id, 'x')) VIRTUAL;"
+            ),
+        );
+        let error = match read_prowlarr(&dir) {
+            Ok(found) => panic!(
+                "a backup whose {table}.{column} is computed was read, {} items",
+                found.len()
+            ),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.starts_with("not a Prowlarr database:"), "{error}");
+        assert!(error.contains(&format!("{table}.{column}")), "{error}");
+    }
+}
+
+#[test]
 fn a_backup_read_with_the_callers_temporary_folder_reads_the_same_and_leaves_nothing_in_it() {
     let scratch = Scratch::new("own-temp");
     let temp = scratch.path("temp");
