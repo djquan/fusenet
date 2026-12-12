@@ -1,9 +1,10 @@
 //! File moves and copies that never replace what is already there, and reads at an offset.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
 use rustix::fs::{AtFlags, CWD, Dir, Mode, OFlags};
@@ -122,40 +123,67 @@ pub(crate) fn link_or_copy_unless(
     }
 }
 
+/// The longest file name the common filesystems take, in bytes.
+const MAX_NAME_BYTES: usize = 255;
+
+/// The hidden name a copy to `name` is made under: as much of `name` as fits beside this
+/// process's id, so a name as long as a filesystem allows still has one.
+fn partial_name(name: &OsStr) -> OsString {
+    let suffix = format!(".{}.fusenet-partial", std::process::id());
+    let room = MAX_NAME_BYTES - 1 - suffix.len();
+    let name = name.as_bytes();
+    let mut partial = b".".to_vec();
+    partial.extend_from_slice(&name[..name.len().min(room)]);
+    partial.extend_from_slice(suffix.as_bytes());
+    OsString::from_vec(partial)
+}
+
 /// Copies to a temporary name beside `name` in `dir`, so a copy that is cut short never sits
 /// under the final name, then puts it in place without replacing a file that took the name
 /// meanwhile.
+///
+/// A file already at the temporary name is a copy that a run killed part way left: copies into
+/// one folder run one at a time, and the name carries the id of this process, which a killed
+/// run had too when it was an earlier start of the same container. It is removed and the copy
+/// starts again, or the file could never be placed.
 fn copy_into_place(
     from: &Path,
     dir: BorrowedFd<'_>,
     name: &OsStr,
     cancelled: &dyn Fn() -> bool,
 ) -> io::Result<()> {
-    let temp = format!(
-        ".{}.{}.fusenet-partial",
-        name.to_string_lossy(),
-        std::process::id()
-    );
+    let temp = partial_name(name);
+    let create = || {
+        rustix::fs::openat(
+            dir,
+            &temp,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o666),
+        )
+    };
     let mut source = fs::File::open(from)?;
-    let mut target = File::from(rustix::fs::openat(
-        dir,
-        temp.as_str(),
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::from_raw_mode(0o666),
-    )?);
+    let target = match create() {
+        Err(Errno::EXIST) => {
+            rustix::fs::unlinkat(dir, &temp, AtFlags::empty())?;
+            create()
+        }
+        made => made,
+    };
+    let mut target = File::from(target?);
     let copied = copy_chunks(&mut source, &mut target, cancelled).and_then(|()| target.sync_all());
     drop(target);
-    let placed = copied.and_then(|()| {
-        match rustix::fs::linkat(dir, temp.as_str(), dir, name, AtFlags::empty()) {
-            Ok(()) => Ok(()),
-            Err(Errno::EXIST) => Err(Errno::EXIST.into()),
-            Err(_) if rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).is_ok() => {
-                Err(io::ErrorKind::AlreadyExists.into())
-            }
-            Err(_) => Ok(rustix::fs::renameat(dir, temp.as_str(), dir, name)?),
-        }
-    });
-    let _ = rustix::fs::unlinkat(dir, temp.as_str(), AtFlags::empty());
+    let placed =
+        copied.and_then(
+            |()| match rustix::fs::linkat(dir, &temp, dir, name, AtFlags::empty()) {
+                Ok(()) => Ok(()),
+                Err(Errno::EXIST) => Err(Errno::EXIST.into()),
+                Err(_) if rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).is_ok() => {
+                    Err(io::ErrorKind::AlreadyExists.into())
+                }
+                Err(_) => Ok(rustix::fs::renameat(dir, &temp, dir, name)?),
+            },
+        );
+    let _ = rustix::fs::unlinkat(dir, &temp, AtFlags::empty());
     placed
 }
 
@@ -412,6 +440,61 @@ mod tests {
             .collect();
         names.sort();
         assert_eq!(names, ["b", "c"], "no temporary file is left behind");
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// The names of the files in `dir`, sorted.
+    fn listed(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_copy_takes_the_longest_name_a_filesystem_allows() {
+        let dir = scratch("long");
+        fs::write(dir.join("a"), b"data").unwrap();
+        let long = "x".repeat(255);
+        copy_into_place(&dir.join("a"), at(&dir).as_fd(), OsStr::new(&long), &|| {
+            false
+        })
+        .unwrap();
+        assert_eq!(fs::read(dir.join(&long)).unwrap(), b"data");
+        assert_eq!(listed(&dir), ["a".to_owned(), long]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A run killed in the middle of a copy leaves its half copy. In a container the next run
+    /// has the same process id, and its copy of the same file must still go through.
+    #[test]
+    fn a_half_copy_that_a_killed_run_left_does_not_stop_the_next_copy_of_the_file() {
+        let dir = scratch("killed");
+        fs::write(dir.join("a"), vec![1u8; 3 * COPY_CHUNK]).unwrap();
+        let chunks = std::cell::Cell::new(0);
+        let killed_after_two = || {
+            chunks.set(chunks.get() + 1);
+            if chunks.get() > 2 {
+                panic!("killed mid-copy");
+            }
+            false
+        };
+        let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            copy_into_place(
+                &dir.join("a"),
+                at(&dir).as_fd(),
+                OsStr::new("b"),
+                &killed_after_two,
+            )
+        }));
+        assert!(killed.is_err());
+        assert_eq!(listed(&dir).len(), 2, "the killed run left its half copy");
+
+        copy_into_place(&dir.join("a"), at(&dir).as_fd(), OsStr::new("b"), &|| false).unwrap();
+        assert_eq!(fs::read(dir.join("b")).unwrap(), vec![1u8; 3 * COPY_CHUNK]);
+        assert_eq!(listed(&dir), ["a", "b"], "the half copy is gone");
         fs::remove_dir_all(&dir).unwrap();
     }
 }
