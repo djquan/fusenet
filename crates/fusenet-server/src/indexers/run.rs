@@ -34,6 +34,9 @@ pub(super) struct Runtime {
     pub queries: Counter,
     pub grabs: Counter,
     pub caps: Option<Arc<CapsEntry>>,
+    /// How many failures have stepped the backoff since the process started. A request sent
+    /// before the last of them failed in the outage that stepped it.
+    stepped: u64,
     /// Held while a page is asked of the indexer, read and cached: one at a time (HP16).
     /// tokio's mutex is fair, so the searches waiting for it are served in turn.
     pub page_slot: Arc<tokio::sync::Mutex<()>>,
@@ -102,6 +105,8 @@ pub(super) enum Asked {
 pub(super) struct Fetched {
     pub reply: Result<Reply, Error>,
     pub millis: u64,
+    /// [`Runtime::stepped`] when the request was sent.
+    stepped: u64,
 }
 
 /// An answer that is no good: as the app is told, as the events say (`text`, which the log and
@@ -111,6 +116,8 @@ pub(super) struct Judged {
     pub failure: Failure,
     pub text: String,
     pub plain: String,
+    /// [`Runtime::stepped`] when the request was sent.
+    stepped: u64,
 }
 
 impl Indexers {
@@ -302,6 +309,7 @@ impl Indexers {
         } else {
             &self.inner.public
         };
+        let stepped = self.with(view.id(), |runtime| runtime.stepped);
         let started = Instant::now();
         let reply = match tokio::time::timeout(timeout, client.get(url, cap)).await {
             Ok(reply) => reply,
@@ -310,6 +318,7 @@ impl Indexers {
         Fetched {
             reply,
             millis: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+            stepped,
         }
     }
 
@@ -346,6 +355,7 @@ impl Indexers {
                     failure,
                     text,
                     plain,
+                    stepped: fetched.stepped,
                 }));
             }
         };
@@ -376,6 +386,7 @@ impl Indexers {
                     failure: Failure::of(verdict, upstream.as_ref(), Why::Failed(plain.clone())),
                     text: self.shown(&text),
                     plain,
+                    stepped: fetched.stepped,
                 }))
             }
         }
@@ -403,7 +414,7 @@ impl Indexers {
         let outcome = if noted {
             Outcome::Noted(&judged.plain)
         } else {
-            Outcome::Failed(judged.verdict, &judged.plain)
+            Outcome::Failed(judged.verdict, &judged.plain, judged.stepped)
         };
         self.settle(view, outcome, None).await;
         let mut failure = judged.failure.clone();
@@ -425,7 +436,19 @@ impl Indexers {
         let (changed, health) = self.with(view.id(), |runtime| {
             let changed = match outcome {
                 Outcome::Good => runtime.health.success(),
-                Outcome::Failed(verdict, error) => runtime.health.failure(verdict, now, error),
+                Outcome::Failed(Verdict::Unavailable | Verdict::Malformed, error, sent)
+                    if sent < runtime.stepped && runtime.health.failures > 0 =>
+                {
+                    runtime.health.note(error)
+                }
+                Outcome::Failed(verdict, error, _) => {
+                    let before = runtime.health.failures;
+                    let changed = runtime.health.failure(verdict, now, error);
+                    if runtime.health.failures > before {
+                        runtime.stepped += 1;
+                    }
+                    changed
+                }
                 Outcome::Noted(error) => runtime.health.note(error),
             };
             if let Some(limits) = limits {
@@ -472,8 +495,10 @@ impl Indexers {
 pub(super) enum Outcome<'a> {
     /// A usable answer.
     Good,
-    /// An answer that is no good, with what went wrong in the web UI's words.
-    Failed(Verdict, &'a str),
+    /// An answer that is no good, with what went wrong in the web UI's words, to a request sent
+    /// when [`Runtime::stepped`] was the number given. A failure of a request sent before the
+    /// backoff last stepped is of the same outage, and steps it no further.
+    Failed(Verdict, &'a str, u64),
     /// A test that found the indexer set up wrong: the words are kept and nothing is held.
     Noted(&'a str),
 }
