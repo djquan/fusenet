@@ -108,7 +108,14 @@ pub fn read_search(bytes: &[u8]) -> Result<Vec<ShowHit>, ReadError> {
             limit: MAX_HITS,
         });
     }
-    Ok(hits.items.into_iter().map(RawHit::into_hit).collect())
+    Ok(hits
+        .items
+        .into_iter()
+        .map(|hit| ShowHit {
+            score: hit.score,
+            show: hit.show.into_show(Vec::new()),
+        })
+        .collect())
 }
 
 /// Reads the answer of `GET /shows/{id}?embed=episodes`.
@@ -120,18 +127,18 @@ pub fn read_search(bytes: &[u8]) -> Result<Vec<ShowHit>, ReadError> {
 /// `airstamp`, else the start of its `airdate` in UTC.
 pub fn read_show(bytes: &[u8]) -> Result<Show, ReadError> {
     check_size(bytes)?;
-    let raw: RawShow = serde_json::from_slice(bytes)?;
-    if raw
-        .embedded
-        .as_ref()
-        .is_some_and(|e| e.episodes.as_ref().is_some_and(|c| c.overflow))
-    {
-        return Err(ReadError::TooMany {
-            what: "episodes",
-            limit: MAX_EPISODES,
-        });
-    }
-    Ok(raw.into_show())
+    let mut raw: RawShow = serde_json::from_slice(bytes)?;
+    let episodes = match raw.embedded.take().and_then(|e| e.episodes) {
+        Some(capped) if capped.overflow => {
+            return Err(ReadError::TooMany {
+                what: "episodes",
+                limit: MAX_EPISODES,
+            });
+        }
+        Some(capped) => capped.items,
+        None => Vec::new(),
+    };
+    Ok(raw.into_show(episodes))
 }
 
 fn check_size(bytes: &[u8]) -> Result<(), ReadError> {
@@ -144,24 +151,16 @@ fn check_size(bytes: &[u8]) -> Result<(), ReadError> {
     Ok(())
 }
 
+/// A search embeds no episodes, so whatever a hit's show embeds is skipped unread.
 #[derive(Deserialize)]
 struct RawHit {
     #[serde(default)]
     score: f64,
-    show: RawShow,
-}
-
-impl RawHit {
-    fn into_hit(self) -> ShowHit {
-        ShowHit {
-            score: self.score,
-            show: self.show.into_show(),
-        }
-    }
+    show: RawShow<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
-struct RawShow {
+struct RawShow<Embedded = RawEmbedded> {
     id: u32,
     name: String,
     url: Option<String>,
@@ -172,7 +171,7 @@ struct RawShow {
     web_channel: Option<RawNamed>,
     externals: Option<RawExternals>,
     #[serde(rename = "_embedded")]
-    embedded: Option<RawEmbedded>,
+    embedded: Option<Embedded>,
 }
 
 #[derive(Deserialize)]
@@ -218,8 +217,8 @@ struct RawEpisode {
     airstamp: Option<String>,
 }
 
-impl RawShow {
-    fn into_show(self) -> Show {
+impl<Embedded> RawShow<Embedded> {
+    fn into_show(self, raw_episodes: Vec<RawEpisode>) -> Show {
         let country = self
             .network
             .as_ref()
@@ -230,10 +229,6 @@ impl RawShow {
             Some(e) => (e.thetvdb.and_then(|id| u32::try_from(id).ok()), e.imdb),
             None => (None, None),
         };
-        let raw_episodes = self
-            .embedded
-            .and_then(|e| e.episodes)
-            .map_or_else(Vec::new, |c| c.items);
         Show {
             id: self.id,
             name: self.name,
