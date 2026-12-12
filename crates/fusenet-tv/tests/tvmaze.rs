@@ -4,7 +4,8 @@
 
 use fusenet_tv::AirDate;
 use fusenet_tv::tvmaze::{
-    Episode, MAX_BYTES, MAX_EPISODES, MAX_HITS, ReadError, Show, read_search, read_show,
+    Episode, MAX_BYTES, MAX_EPISODES, MAX_HITS, ReadError, Show, read_episodes, read_search,
+    read_show,
 };
 use std::collections::BTreeMap;
 
@@ -187,15 +188,11 @@ fn a_significant_special_is_kept_with_no_number_and_the_others_are_left_out() {
     assert_eq!(all.len(), 18);
     assert_eq!(all.iter().filter(|e| e["number"].is_null()).count(), 6);
 
-    let mut document: serde_json::Value =
-        serde_json::from_slice(&fixture("show-sherlock", "show.json")).unwrap();
-    document["_embedded"]["episodes"] = episodes;
-    let read = read_show(document.to_string().as_bytes()).unwrap();
-    assert_eq!(read.episodes.len(), 13);
-    let names: Vec<&str> = read.episodes.iter().map(|e| e.name.as_str()).collect();
+    let read = read_episodes(&with_specials).unwrap();
+    assert_eq!(read.len(), 13);
+    let names: Vec<&str> = read.iter().map(|e| e.name.as_str()).collect();
     assert!(names.contains(&"The Abominable Bride"), "{names:?}");
     let bride = read
-        .episodes
         .iter()
         .find(|e| e.name == "The Abominable Bride")
         .unwrap();
@@ -212,7 +209,6 @@ fn a_significant_special_is_kept_with_no_number_and_the_others_are_left_out() {
         assert!(!names.contains(&left_out), "{left_out}");
     }
     let numbered: Vec<&Episode> = read
-        .episodes
         .iter()
         .filter(|e| e.name != "The Abominable Bride")
         .collect();
@@ -764,6 +760,60 @@ fn a_flood_of_tiny_episodes_ends_at_the_limit() {
             ..
         })
     ));
+}
+
+#[test]
+fn an_episode_list_is_held_to_the_limits_of_a_show() {
+    let list = |count: usize| {
+        let episodes: Vec<String> = (1..=count)
+            .map(|n| format!(r#"{{"id":{n},"season":1,"number":{n}}}"#))
+            .collect();
+        format!("[{}]", episodes.join(","))
+    };
+    assert_eq!(
+        read_episodes(list(MAX_EPISODES).as_bytes()).unwrap().len(),
+        MAX_EPISODES
+    );
+    assert!(matches!(
+        read_episodes(list(MAX_EPISODES + 1).as_bytes()),
+        Err(ReadError::TooMany {
+            what: "episodes",
+            limit: MAX_EPISODES
+        })
+    ));
+    let specials = vec![r#"{"id":1,"season":1,"number":null}"#; MAX_EPISODES + 1].join(",");
+    assert!(
+        matches!(
+            read_episodes(format!("[{specials}]").as_bytes()),
+            Err(ReadError::TooMany { .. })
+        ),
+        "the specials count, kept or not"
+    );
+    let mut padded = b"[]".to_vec();
+    padded.resize(MAX_BYTES + 1, b' ');
+    assert!(matches!(
+        read_episodes(&padded),
+        Err(ReadError::TooLarge { .. })
+    ));
+    padded.truncate(MAX_BYTES);
+    assert_eq!(read_episodes(&padded).unwrap(), []);
+}
+
+#[test]
+fn an_episode_list_that_is_not_a_list_of_episodes_is_refused() {
+    for bytes in [
+        &fixture("show-sherlock", "show.json")[..],
+        br#"{"id":1,"name":"X"}"#,
+        br#"[{"season":1,"number":1}]"#,
+        b"[1, 2",
+        b"",
+    ] {
+        assert!(
+            matches!(read_episodes(bytes), Err(ReadError::Json(_))),
+            "{:?}",
+            String::from_utf8_lossy(&bytes[..bytes.len().min(40)])
+        );
+    }
 }
 
 #[test]

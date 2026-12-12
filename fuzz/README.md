@@ -488,10 +488,11 @@ TITLES
 
 ## tvmaze_show
 
-Reads arbitrary bytes as one of TVmaze's answers. The first byte chooses: odd, the rest is a search (`read_search`); even,
-it is a show with its episodes (`read_show`). Nothing may panic. A search holds at most `MAX_HITS` hits, a show at most
-`MAX_EPISODES` episodes, and no two episodes of a show share an id or a season and number, which is what the server's unique
-keys need. A show that reads reads the same again, and the same document written compactly through `serde_json`'s own value
+Reads arbitrary bytes as one of TVmaze's answers. The first byte chooses: odd, the rest is a search (`read_search`); 2
+modulo 4, a show's list of episodes with its specials (`read_episodes`); 0 modulo 4, a show with its episodes (`read_show`).
+Nothing may panic. A search holds at most `MAX_HITS` hits, a show or a list at most `MAX_EPISODES` episodes, and no two
+episodes of a show share an id or a season and number, which is what the server's unique keys need. A list that reads reads
+the same again. A show that reads reads the same again, and the same document written compactly through `serde_json`'s own value
 type reads the same (a document that is not a value, such as one with a lone surrogate in a field no one reads, is not
 compared). The limits, the visitor that skips the episodes over the limit and the duplicate rule are what this target is for.
 
@@ -500,9 +501,8 @@ ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0 \
   cargo +nightly fuzz run tvmaze_show -- -max_total_time=300 -rss_limit_mb=512 -max_len=200000
 ```
 
-Seed the corpus from the fixtures (every show and every search, each behind its control byte, and
-Sherlock's episodes with its specials in a show of their own, the only fixture with episodes that have
-no number):
+Seed the corpus from the fixtures (every show, every search and every episode list, each behind its
+control byte; Sherlock's episode list is the only fixture with episodes that have no number):
 
 ```sh
 mkdir -p fuzz/corpus/tvmaze_show
@@ -512,7 +512,7 @@ done
 for f in fixtures/tv/search-*/search.json; do
   { printf '\1'; cat "$f"; } > "fuzz/corpus/tvmaze_show/$(basename "$(dirname "$f")")"
 done
-{ printf '\0{"id":335,"name":"Sherlock","_embedded":{"episodes":'
-  cat fixtures/tv/show-sherlock-specials/episodes.json; printf '}}'
-} > fuzz/corpus/tvmaze_show/show-sherlock-specials
+for f in fixtures/tv/show-*/episodes.json; do
+  { printf '\2'; cat "$f"; } > "fuzz/corpus/tvmaze_show/$(basename "$(dirname "$f")")"
+done
 ```

@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fusenet_config::DEFAULT_METADATA_URL;
-use fusenet_tv::tvmaze::{ReadError, Show, ShowHit, read_search, read_show};
+use fusenet_tv::tvmaze::{ReadError, Show, ShowHit, read_episodes, read_search, read_show};
 
 use crate::outbound::{self, BodyCap, BuildError, Outbound, Purpose, StatusCode, Timeouts, Url};
 use crate::plain::Phrase;
@@ -104,12 +104,15 @@ impl Tvmaze {
         Ok(read_search(&body)?)
     }
 
-    /// The show TVmaze knows as `id`, with its episodes (`/shows/{id}?embed=episodes`).
+    /// The show TVmaze knows as `id` (`/shows/{id}`), with its episodes and specials
+    /// (`/shows/{id}/episodes?specials=1`): TVmaze embeds no special in a show.
     pub async fn show(&self, id: u32) -> Result<Show, TvmazeError> {
-        let body = self
-            .get(&format!("/shows/{id}"), &[("embed", "episodes")])
+        let mut show = read_show(&self.get(&format!("/shows/{id}"), &[]).await?)?;
+        let episodes = self
+            .get(&format!("/shows/{id}/episodes"), &[("specials", "1")])
             .await?;
-        Ok(read_show(&body)?)
+        show.episodes = read_episodes(&episodes)?;
+        Ok(show)
     }
 
     async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Vec<u8>, TvmazeError> {
@@ -117,7 +120,9 @@ impl Tvmaze {
         let base = &snapshot.settings.series.metadata_url;
         let mut url = Url::parse(&format!("{base}{path}"))
             .map_err(|error| outbound::Error::BadUrl(error.to_string()))?;
-        url.query_pairs_mut().extend_pairs(query);
+        if !query.is_empty() {
+            url.query_pairs_mut().extend_pairs(query);
+        }
         let client = if base == DEFAULT_METADATA_URL {
             &self.inner.public
         } else {

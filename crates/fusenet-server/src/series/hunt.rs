@@ -13,9 +13,11 @@
 //! A search asks for a season that wants more than one episode, and for the episode otherwise. It
 //! reads the indexers' answer a page at a time, the newest releases first, while an episode it
 //! wants is not on the pages read and more pages are there, up to [`PAGES_PER_SEARCH`]. A season
-//! whose answer ran past that asks for each episode it still wants, in searches of their own. A
-//! step asks the indexers at most [`SEARCHES_PER_STEP`] times, a page being one ask; a search
-//! that the step's asks ran out on waits for the next step and starts again.
+//! whose answer ran past that, with releases of the show numbered by episode or season on its
+//! pages, asks for each episode it still wants, in searches of their own; a show whose releases
+//! are all dated (a talk show) is asked for no episode, as no dated release is taken. A step asks
+//! the indexers at most [`SEARCHES_PER_STEP`] times, a page being one ask; a search that the
+//! step's asks ran out on waits for the next step and starts again.
 
 use std::collections::HashSet;
 use std::sync::Arc;
@@ -169,10 +171,12 @@ pub(super) fn offers(posts: &[Post], is_blocked: impl Fn(&str) -> bool) -> Vec<O
 
 /// What came of asking the indexers.
 enum Answer {
-    /// Some indexer answered, and this many releases were grabbed of what they listed. `cut`
-    /// when the pages ended before every episode asked for was on them: the search read
-    /// [`PAGES_PER_SEARCH`], or a later page had no answer.
-    Heard { grabbed: u32, cut: bool },
+    /// Some indexer answered, and this many releases were grabbed of what they listed. `deeper`
+    /// when a search of each episode asked for could find what the pages read lack: the pages
+    /// ended before every episode was on them (the search read [`PAGES_PER_SEARCH`], or a later
+    /// page had no answer), and they held releases of the show numbered by episode or season,
+    /// which [`choose`] can take.
+    Heard { grabbed: u32, deeper: bool },
     /// The step's asks ran out before the search had read what it needs. Nothing was grabbed.
     Postponed,
     /// No indexer answered the first page.
@@ -188,8 +192,8 @@ enum End {
     NothingWanted,
     /// It became a search of each season that wants something.
     BySeason,
-    /// It read as many pages as a search reads, grabbed nothing, and became a search of each
-    /// episode it still wants.
+    /// Its pages ran out before every episode was on them, it grabbed nothing, and it became a
+    /// search of each episode it still wants.
     ByEpisode,
     /// The indexers answered, and nothing they listed was grabbed.
     NothingFound,
@@ -370,12 +374,12 @@ impl<'a> Hunter<'a> {
                 if *asked >= SEARCHES_PER_STEP {
                     return Ok(Ran::Wait);
                 }
-                let (grabbed, cut) = match self.ask(hunt, holds, ask, asked).await? {
-                    Answer::Heard { grabbed, cut } => (grabbed, cut),
+                let (grabbed, deeper) = match self.ask(hunt, holds, ask, asked).await? {
+                    Answer::Heard { grabbed, deeper } => (grabbed, deeper),
                     Answer::Postponed | Answer::Silence => return Ok(Ran::Wait),
                 };
                 match ask {
-                    Ask::Season(season) if cut => {
+                    Ask::Season(season) if deeper => {
                         if !self.each_episode(search.series, season).await? {
                             return Ok(Ran::Wait);
                         }
@@ -453,7 +457,7 @@ impl<'a> Hunter<'a> {
         if wanted.is_empty() {
             return Ok(Answer::Heard {
                 grabbed: 0,
-                cut: false,
+                deeper: false,
             });
         }
         let mut request = request(&hunt.show, &hunt.title, ask);
@@ -496,8 +500,12 @@ impl<'a> Hunter<'a> {
                 break;
             }
         }
+        let deeper = cut
+            && offers(&posts, |_| false)
+                .iter()
+                .any(|offer| choose::is_numbered_release(&hunt.show, offer));
         let grabbed = self.grab_best(hunt, holds, &posts).await?;
-        Ok(Answer::Heard { grabbed, cut })
+        Ok(Answer::Heard { grabbed, deeper })
     }
 
     /// Notes that the indexers were asked for the episodes `wanted` of the show now.
