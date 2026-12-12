@@ -10,7 +10,7 @@ use rusqlite::{Connection, TransactionBehavior};
 use tokio::sync::{mpsc, oneshot};
 
 use super::files::{self, Layout};
-use super::job::{self, Added, NewJob};
+use super::job::{self, Added, JobRelease, NewJob};
 use super::meta::{self, MetaKey};
 use super::series::{self, NewSeriesGrab};
 use super::session;
@@ -49,6 +49,8 @@ pub(super) enum Command {
     },
     AddJob {
         job: Box<NewJob>,
+        /// The release the job is grabbed as, written with it.
+        release: Option<Box<JobRelease>>,
         /// The grab of a show the job is for, written with it.
         grab: Option<Box<NewSeriesGrab>>,
         reply: Reply<Added>,
@@ -195,11 +197,16 @@ impl Command {
                 Settled::new(reply, meta::set(conn, key, &value))
             }
             Self::DeleteMeta { key, reply } => Settled::new(reply, meta::delete(conn, key)),
-            Self::AddJob { job, grab, reply } => Settled::new(
+            Self::AddJob {
+                job,
+                release,
+                grab,
+                reply,
+            } => Settled::new(
                 reply,
                 published.and_then(|()| {
                     atomically(conn, || {
-                        let added = job::add(conn, &job)?;
+                        let added = job::add(conn, &job, release.as_deref())?;
                         if let Some(grab) = &grab
                             && added.target().is_some()
                         {

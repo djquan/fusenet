@@ -11,11 +11,11 @@ use std::path::PathBuf;
 
 use common::TempDir;
 use fusenet_server::domain::{
-    EpisodeId, Monitor, SearchId, SeriesId, SeriesTarget, counts_as_aired,
+    EpisodeId, Monitor, ReleaseLink, SearchId, SeriesId, SeriesTarget, counts_as_aired,
 };
 use fusenet_server::store::{
-    EpisodeFile, NewSeries, NewSeriesGrab, Refreshed, SearchScope, SeriesAdded, SeriesPick,
-    Settlement, Store,
+    EpisodeFile, JobRelease, NewSeries, NewSeriesGrab, Refreshed, SearchScope, SeriesAdded,
+    SeriesPick, Settlement, Store,
 };
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::Show;
@@ -804,6 +804,14 @@ async fn the_job_of_a_shows_grab_and_the_grab_are_written_in_one_commit() {
         rig.store
             .add_series_job(
                 common::new_job(job, staged),
+                JobRelease {
+                    link: ReleaseLink {
+                        id: None,
+                        indexer: "Fake".to_owned(),
+                        title: "Show.S01E01.1080p.WEB-DL-GRP".to_owned(),
+                    },
+                    once_of: Vec::new(),
+                },
                 NewSeriesGrab {
                     indexer: 7,
                     guid: "guid-1".to_owned(),
