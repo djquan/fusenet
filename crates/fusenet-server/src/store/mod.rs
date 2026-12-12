@@ -59,7 +59,7 @@ pub use indexers::{
     EVENT_KEEP_SECS, EventKind, GrabLink, GrabRecord, NZB_KEEP_SECS, NewEvent, NewRelease, Pruned,
     RELEASE_KEEP_SECS, ReleaseRow, StateRow, WARNING_KEEP,
 };
-pub use job::{Added, Fetch, NewGrab, NewJob};
+pub use job::{Added, Fetch, JobRelease, NewGrab, NewJob};
 pub use lock::{
     DataDirLock, Holder, LOCK_FILE, LockError, RUNNING_FILE, lock_holder, record_listen,
     recorded_listen,
@@ -172,27 +172,53 @@ impl Store {
     pub async fn add_job(&self, job: NewJob) -> Result<Added, StoreError> {
         self.write(|reply| Command::AddJob {
             job: Box::new(job),
+            release: None,
             grab: None,
             reply,
         })
         .await
     }
 
-    /// Adds a job as [`Store::add_job`] does, for a show, and records its grab in the same
+    /// Adds a job as [`Store::add_job`] does, grabbed as `release` and linked to it in the same
+    /// commit. When a job that is not finished already has one of the copies
+    /// [`JobRelease::once_of`] names, nothing is written and the answer is
+    /// [`Added::Existing`]: the check and the add are one step, so two grabs at once cannot both
+    /// find no job.
+    pub async fn add_grabbed(&self, job: NewJob, release: JobRelease) -> Result<Added, StoreError> {
+        self.write(|reply| Command::AddJob {
+            job: Box::new(job),
+            release: Some(Box::new(release)),
+            grab: None,
+            reply,
+        })
+        .await
+    }
+
+    /// Adds a job as [`Store::add_grabbed`] does, for a show, and records its grab in the same
     /// commit: the job is never there without the grab that says which show it is for. A grab
     /// that cannot be recorded, of a show or an episode that is not stored, fails the add, and no
     /// job is written. [`Added::Discarded`] records no grab either.
     pub async fn add_series_job(
         &self,
         job: NewJob,
+        release: JobRelease,
         grab: NewSeriesGrab,
     ) -> Result<Added, StoreError> {
         self.write(|reply| Command::AddJob {
             job: Box::new(job),
+            release: Some(Box::new(release)),
             grab: Some(Box::new(grab)),
             reply,
         })
         .await
+    }
+
+    /// The oldest job that is not finished and was grabbed as one of the releases `ids`.
+    pub async fn open_job_of(&self, ids: Vec<i64>) -> Result<Option<NzoId>, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| job::open_job_of(conn, &ids))
+            .await
     }
 
     /// The job with this id, in the queue or in history.
