@@ -414,4 +414,59 @@ mod tests {
         assert_eq!(names, ["b", "c"], "no temporary file is left behind");
         fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// The names of the files in `dir`, sorted.
+    fn listed(dir: &Path) -> Vec<String> {
+        let mut names: Vec<_> = fs::read_dir(dir)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().to_string_lossy().into_owned())
+            .collect();
+        names.sort();
+        names
+    }
+
+    #[test]
+    fn a_copy_takes_the_longest_name_a_filesystem_allows() {
+        let dir = scratch("long");
+        fs::write(dir.join("a"), b"data").unwrap();
+        let long = "x".repeat(255);
+        copy_into_place(&dir.join("a"), at(&dir).as_fd(), OsStr::new(&long), &|| {
+            false
+        })
+        .unwrap();
+        assert_eq!(fs::read(dir.join(&long)).unwrap(), b"data");
+        assert_eq!(listed(&dir), ["a".to_owned(), long]);
+        fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// A run killed in the middle of a copy leaves its half copy. In a container the next run
+    /// has the same process id, and its copy of the same file must still go through.
+    #[test]
+    fn a_half_copy_that_a_killed_run_left_does_not_stop_the_next_copy_of_the_file() {
+        let dir = scratch("killed");
+        fs::write(dir.join("a"), vec![1u8; 3 * COPY_CHUNK]).unwrap();
+        let chunks = std::cell::Cell::new(0);
+        let killed_after_two = || {
+            chunks.set(chunks.get() + 1);
+            if chunks.get() > 2 {
+                panic!("killed mid-copy");
+            }
+            false
+        };
+        let killed = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            copy_into_place(
+                &dir.join("a"),
+                at(&dir).as_fd(),
+                OsStr::new("b"),
+                &killed_after_two,
+            )
+        }));
+        assert!(killed.is_err());
+        assert_eq!(listed(&dir).len(), 2, "the killed run left its half copy");
+
+        copy_into_place(&dir.join("a"), at(&dir).as_fd(), OsStr::new("b"), &|| false).unwrap();
+        assert_eq!(fs::read(dir.join("b")).unwrap(), vec![1u8; 3 * COPY_CHUNK]);
+        assert_eq!(listed(&dir), ["a", "b"], "the half copy is gone");
+        fs::remove_dir_all(&dir).unwrap();
+    }
 }
