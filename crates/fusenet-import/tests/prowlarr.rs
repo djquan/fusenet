@@ -618,6 +618,36 @@ fn a_table_the_importer_reads_that_is_a_view_that_never_ends_is_refused() {
 }
 
 #[test]
+fn a_schema_of_thousands_of_entries_is_refused() {
+    let scratch = Scratch::new("big-schema");
+    // Prowlarr's schema has 50 entries. SQLite reads a schema in time that grows with the square
+    // of its entries, and pragma_table_list once more for every view in it: 100,000 views, a zip
+    // of 770 KB, kept an import busy for minutes.
+    for (views, refused) in [(900, false), (20_000, true)] {
+        let dir = unzipped(&scratch).with_file_name(format!("backup-{views}"));
+        fs::rename(scratch.path("backup"), &dir).unwrap();
+        edit(
+            &dir,
+            &format!(
+                "PRAGMA writable_schema = ON; \
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {views}) \
+                 INSERT INTO sqlite_schema (type, name, tbl_name, rootpage, sql) \
+                 SELECT 'view', 'v' || i, 'v' || i, 0, 'CREATE VIEW v' || i || ' AS SELECT 1' FROM n;"
+            ),
+        );
+        match read_prowlarr(&dir) {
+            Ok(found) => assert!(!refused, "{views} views were read, {} items", found.len()),
+            Err(error) => {
+                let error = error.to_string();
+                assert!(refused, "{views} views: {error}");
+                assert!(error.starts_with("not a Prowlarr database:"), "{error}");
+                assert!(error.contains("1000 entries"), "{error}");
+            }
+        }
+    }
+}
+
+#[test]
 fn a_table_the_importer_reads_with_a_column_its_schema_computes_is_refused() {
     let scratch = Scratch::new("generated-column");
     // A column computed on every read: here a kilobyte per row, but the same few bytes of schema
