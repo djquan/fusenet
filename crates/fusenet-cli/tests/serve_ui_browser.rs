@@ -3859,3 +3859,42 @@ async fn a_history_that_changes_keeps_the_open_details_the_focus_and_the_place_o
     );
     browser.assert_clean("the history's refresh").await;
 }
+
+#[tokio::test]
+async fn a_search_button_pressed_from_the_keyboard_keeps_the_focus_while_it_waits_and_after() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-search-focus").await;
+    let id = world.add(526, "any", "none").await;
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    let button = "document.querySelector('#season-1-head [aria-label=\"Search Season 1\"]')";
+    browser.eval(&format!("{button}.focus(); true")).await;
+    browser.press("Enter").await;
+    browser
+        .wait_for(&format!("{button}?.textContent === 'Searching…'"), 15)
+        .await;
+    assert_eq!(
+        browser
+            .eval(&format!("document.activeElement === {button}"))
+            .await,
+        true,
+        "the busy button has the focus: {}",
+        browser.eval(FOCUS).await
+    );
+    world.finish_search(world.search_id(id, Some(1), None), 2, None);
+    browser
+        .wait_for(&format!("{button}?.textContent === 'Search'"), 15)
+        .await;
+    assert_eq!(
+        browser
+            .eval(&format!("document.activeElement === {button}"))
+            .await,
+        true,
+        "the Search button has the focus again: {}",
+        browser.eval(FOCUS).await
+    );
+    browser.assert_clean("a search's button").await;
+}
