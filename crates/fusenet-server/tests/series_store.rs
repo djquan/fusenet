@@ -955,6 +955,43 @@ async fn a_grab_is_live_with_its_episodes_until_it_is_settled_once() {
 }
 
 #[tokio::test]
+async fn a_grab_whose_job_is_in_the_queue_again_is_not_settled() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::All).await;
+    let first = rig.episodes(id).await[0].4;
+    let job = nzo();
+    let staged = rig.store.stage(b"an nzb".to_vec()).await.unwrap();
+    rig.store
+        .add_series_job(common::new_job(job.clone(), staged), grab(id, &[first]))
+        .await
+        .unwrap();
+    // A watcher that read the job as failed, and settles after a retry put it back in the queue
+    // under the same id, as Retry of a failed script does.
+    assert!(
+        !rig.store
+            .settle_series_grab(
+                &job,
+                at(1_500),
+                Settlement {
+                    files: Vec::new(),
+                    block: Some("failed: the script failed".to_owned()),
+                },
+            )
+            .await
+            .unwrap()
+    );
+    let grab = rig.store.series_grab(&job).await.unwrap().unwrap();
+    assert_eq!(grab.settled, None, "the grab is still live");
+    assert!(
+        rig.store
+            .blocked_series_titles(id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[tokio::test]
 async fn a_grab_of_an_episode_that_is_not_stored_is_not_recorded_at_all() {
     let rig = rig();
     let id = rig.add(three(1, "Show"), Monitor::All).await;

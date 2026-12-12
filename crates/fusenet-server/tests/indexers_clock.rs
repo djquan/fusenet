@@ -219,6 +219,39 @@ mod backoff {
     }
 
     #[tokio::test]
+    async fn requests_that_fail_together_are_one_failure_of_the_backoff() {
+        let rig = rig("").await;
+        rig.indexer.set_faults(IndexerFaults {
+            hold_api: true,
+            ..down()
+        });
+        let lift = async {
+            tokio::time::timeout(std::time::Duration::from_secs(90), async {
+                while rig.requests_seen() < 3 {
+                    tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+                }
+            })
+            .await
+            .expect("three requests reached the indexer");
+            rig.indexer.set_faults(down());
+        };
+        let (a, b, c, ()) = tokio::join!(
+            rig.feed(&[("t", "search"), ("q", "a")]),
+            rig.feed(&[("t", "search"), ("q", "b")]),
+            rig.feed(&[("t", "search"), ("q", "c")]),
+            lift,
+        );
+        assert_eq!([a.status, b.status, c.status], [502, 502, 502]);
+        let held = rig.feed(&[("t", "search"), ("q", "d")]).await;
+        assert_eq!(held.status, 429);
+        assert_eq!(Rig::retry_after(&held), 5 * 60, "one outage, one step");
+        assert_eq!(
+            rig.count("SELECT failures FROM indexer_state WHERE indexer_id = 3"),
+            1
+        );
+    }
+
+    #[tokio::test]
     async fn the_first_good_answer_ends_the_backoff() {
         let rig = rig("").await;
         rig.indexer.set_faults(down());
@@ -381,6 +414,39 @@ mod hold_causes {
             shown(&rig, &again).await.0,
             None,
             "a restart cannot tell whether the key was changed meanwhile"
+        );
+    }
+
+    #[tokio::test]
+    async fn a_backoff_an_edit_lifted_stays_lifted_across_a_restart() {
+        let rig = rig("").await;
+        rig.indexer.set_faults(down());
+        assert_eq!(
+            rig.feed(&[("t", "tvsearch"), ("cat", "5000")]).await.status,
+            502
+        );
+        let mut file = ConfigFile::open(
+            rig.dir.path().join("config.toml"),
+            Env::fixed(Some(rig.dir.path().to_owned()), None, None),
+        )
+        .unwrap();
+        file.edit(|document| {
+            document["indexer"][0]["additional_parameters"] =
+                fusenet_config::toml_edit::value("&edited=1");
+        })
+        .unwrap();
+        rig.live.apply(&file).unwrap();
+        rig.indexer.set_faults(IndexerFaults::default());
+        assert_eq!(
+            rig.feed(&[("t", "tvsearch"), ("cat", "5000")]).await.status,
+            200,
+            "the edit lifted the backoff"
+        );
+        let again = restarted(&rig).await;
+        assert_eq!(shown(&rig, &again).await.0, None, "the lift was kept");
+        assert_eq!(
+            rig.count("SELECT failures FROM indexer_state WHERE indexer_id = 3"),
+            0
         );
     }
 }

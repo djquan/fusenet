@@ -1017,3 +1017,61 @@ async fn deleting_a_category_an_app_files_into_names_the_app_and_the_app_then_ne
     let system = stack.serve.send(&visit.get("/system/status")).await.text();
     assert!(system.contains(gone), "System lists it: {system}");
 }
+
+/// Whether `origin` was asked who it is.
+fn asked_status(origin: &Origin) -> bool {
+    origin
+        .requests()
+        .iter()
+        .any(|line| line.contains("/api/v3/system/status"))
+}
+
+/// Waits, up to `patience`, until `origin` was asked who it is. Says whether it was.
+async fn until_asked(origin: &Origin, patience: std::time::Duration) -> bool {
+    tokio::time::timeout(patience, async {
+        while !asked_status(origin) {
+            tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .is_ok()
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_test_of_one_app_does_not_wait_for_another_app_that_does_not_answer() {
+    let status = || Page::ok(recorded("sonarr", "system-status.json"));
+    let slow = Origin::start().await;
+    slow.set("/api/v3/system/status", status().held());
+    let quick = Origin::start().await;
+    quick.set("/api/v3/system/status", status());
+    let tables = format!(
+        "[[app]]\nname = \"slow\"\nkind = \"sonarr\"\nurl = \"{}\"\napi_key = \"{APP_KEY}\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\nsync = \"off\"\n\n\
+         [[app]]\nname = \"quick\"\nkind = \"sonarr\"\nurl = \"{}\"\napi_key = \"{APP_KEY}\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\nsync = \"off\"\n",
+        slow.url(""),
+        quick.url("")
+    );
+    let (stack, visit) = with_config("apps-apart", &tables, &[]).await;
+    let slow_test = post(&stack, &visit, "/settings/apps/0/test", &[("was", "slow")]);
+    let quick_test = async {
+        assert!(
+            until_asked(&slow, support::PATIENCE).await,
+            "the slow app was asked"
+        );
+        let quick_post = post(&stack, &visit, "/settings/apps/1/test", &[("was", "quick")]);
+        let reached = async {
+            // Half the client's patience, so a server that keeps the quick app waiting gets the
+            // slow app's answer, and both pages answer, before the client gives up.
+            let reached = until_asked(&quick, support::PATIENCE / 2).await;
+            slow.set("/api/v3/system/status", status());
+            reached
+        };
+        tokio::join!(quick_post, reached)
+    };
+    let (slow_test, (quick_test, reached)) = tokio::join!(slow_test, quick_test);
+    assert!(
+        reached,
+        "the quick app is asked while the slow one has not answered"
+    );
+    assert_eq!(slow_test.status, 303);
+    assert_eq!(quick_test.status, 303);
+}
