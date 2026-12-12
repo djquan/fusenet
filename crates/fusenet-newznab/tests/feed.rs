@@ -505,6 +505,27 @@ fn latin_1_text_is_read_when_the_bytes_are_not_utf_8() {
 }
 
 #[test]
+fn a_feed_that_says_it_is_utf_8_keeps_its_text_when_a_byte_is_not() {
+    // A description cut in the middle of a character, as an indexer that cuts by bytes does.
+    for prolog in [
+        &b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>"[..],
+        b"\xef\xbb\xbf",
+    ] {
+        let mut doc = prolog.to_vec();
+        doc.extend_from_slice(
+            "<rss><channel><item><title>Pokémon S01E01</title><link>http://x/1</link></item>\
+             <item><title>Other S01E01</title><link>http://x/2</link><description>cut "
+                .as_bytes(),
+        );
+        doc.push(0xc3);
+        doc.extend_from_slice(b"</description></item></channel></rss>");
+        let feed = read_feed(&doc).unwrap();
+        assert_eq!(feed.items[0].title, "Pokémon S01E01");
+        assert_eq!(feed.items[1].description.as_deref(), Some("cut \u{fffd}"));
+    }
+}
+
+#[test]
 fn what_prowlarr_writes_is_read() {
     let feed = read("rss-prowlarr-shape").unwrap();
     assert_eq!(feed.title, "Prowlarr");
