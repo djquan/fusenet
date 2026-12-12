@@ -464,9 +464,12 @@ fn show_before(before: &str) -> String {
         .to_owned()
 }
 
+/// The first resolution and the first source the words state. A bare `WEB` is a source only
+/// when no other word states one, since it is also a word of episode titles (`Web.of.Lies`).
 fn quality_of(words: &[&str]) -> Quality {
     let mut quality = Quality::default();
     let mut remux = false;
+    let mut bare_web = false;
     let mut i = 0;
     while i < words.len() {
         let word = words[i];
@@ -495,7 +498,11 @@ fn quality_of(words: &[&str]) -> Quality {
                     i += 1;
                     Source::WebDl
                 }
-                ("webdl" | "web", _) => Source::WebDl,
+                ("webdl", _) => Source::WebDl,
+                ("web", _) => {
+                    bare_web = true;
+                    Source::Unknown
+                }
                 ("blu", Some("ray")) => {
                     i += 1;
                     Source::Bluray
@@ -508,6 +515,8 @@ fn quality_of(words: &[&str]) -> Quality {
     }
     if remux {
         quality.source = Source::Remux;
+    } else if bare_web && quality.source == Source::Unknown {
+        quality.source = Source::WebDl;
     }
     quality
 }
