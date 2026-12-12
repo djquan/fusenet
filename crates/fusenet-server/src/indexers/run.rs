@@ -124,23 +124,32 @@ impl Indexers {
     }
 
     /// Fills the indexer's memory from the store the first time, and empties what an edit of its
-    /// address or key makes stale. A restart lifts a hold for a refused key, because it cannot
-    /// tell whether the key was changed while the server was stopped; the next refusal sets it
-    /// again.
+    /// address or key makes stale, keeping the lifted hold in the store so a restart does not
+    /// bring it back. A restart lifts a hold for a refused key, because it cannot tell whether the
+    /// key was changed while the server was stopped; the next refusal sets it again.
     pub(super) async fn ready(&self, view: &View<'_>) {
         let print = view.fingerprint();
-        let first = self.with(view.id(), |runtime| {
+        let (first, lifted) = self.with(view.id(), |runtime| {
             if !runtime.loaded {
                 runtime.fingerprint = print;
-                return true;
+                return (true, false);
             }
-            if runtime.fingerprint != print {
-                runtime.fingerprint = print;
-                runtime.lift();
-                runtime.caps = None;
+            if runtime.fingerprint == print {
+                return (false, false);
             }
-            false
+            runtime.fingerprint = print;
+            runtime.caps = None;
+            (false, runtime.lift())
         });
+        if lifted
+            && let Err(error) = self
+                .inner
+                .store
+                .save_health(view.id(), 0, None, None, None)
+                .await
+        {
+            tracing::warn!(%error, "could not keep the lifting of an indexer's hold");
+        }
         if !first {
             return;
         }
