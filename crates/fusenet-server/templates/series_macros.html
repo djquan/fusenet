@@ -15,14 +15,14 @@
 {%- endif -%}
 {%- endmacro -%}
 
-{#- A Search button. While its search waits it is busy, and asks every two seconds whether the
+{#- A Search button, with an id that keeps the focus on it across its swaps. While its search waits it is busy, and asks every two seconds whether the
     search has run: the answer is 204 until it has, and then the button again, with a notice of
     what the search came to. -#}
 {%- macro search_button(base, b) -%}
 {%- if let Some(id) = b.waiting -%}
-<button class="btn{% if b.quiet %} btn--quiet{% endif %}" type="button" aria-disabled="true" aria-busy="true" hx-get="{{ base }}{{ b.path }}?id={{ id }}" hx-trigger="every 2s" hx-target="this" hx-swap="outerHTML" aria-label="Search {{ b.label }}">Searching…</button>
+<button id="{{ b.dom_id() }}" class="btn{% if b.quiet %} btn--quiet{% endif %}" type="button" aria-disabled="true" aria-busy="true" hx-get="{{ base }}{{ b.path }}?id={{ id }}" hx-trigger="every 2s" hx-target="this" hx-swap="outerHTML" aria-label="Search {{ b.label }}">Searching…</button>
 {%- else -%}
-<button class="btn{% if b.quiet %} btn--quiet{% endif %}" type="button" hx-post="{{ base }}{{ b.path }}" hx-target="this" hx-swap="outerHTML" aria-label="Search {{ b.label }}">Search</button>
+<button id="{{ b.dom_id() }}" class="btn{% if b.quiet %} btn--quiet{% endif %}" type="button" hx-post="{{ base }}{{ b.path }}" hx-target="this" hx-swap="outerHTML" aria-label="Search {{ b.label }}">Search</button>
 {%- endif -%}
 {%- endmacro -%}
 
