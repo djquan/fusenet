@@ -482,6 +482,16 @@ fn an_id_that_is_too_big_for_a_u32_is_none_and_not_an_error() {
     assert_eq!(show.imdb.as_deref(), Some("tt1"));
 }
 
+#[test]
+fn a_tvdb_id_of_0_is_none() {
+    let show = read(r#"{"id":1,"name":"X","externals":{"thetvdb":0,"imdb":"tt1"}}"#);
+    assert_eq!(show.tvdb, None);
+    let hits =
+        read_search(br#"[{"score":1,"show":{"id":1,"name":"X","externals":{"thetvdb":0}}}]"#)
+            .unwrap();
+    assert_eq!(hits[0].show.tvdb, None);
+}
+
 fn episode_json(fields: &str) -> Show {
     read(&format!(
         r#"{{"id":1,"name":"X","_embedded":{{"episodes":[{fields}]}}}}"#
