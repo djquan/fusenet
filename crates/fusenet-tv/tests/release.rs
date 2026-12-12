@@ -581,6 +581,18 @@ fn names_with_traps() -> Vec<Case> {
             "Show.Name.1x02.x264-GRP",
             eps("Show.Name", 1, &[2], NOTHING, 1),
         ),
+        (
+            "The.Four.Seasons.2025.S01E01.1080p.WEB.h264-ETHEL",
+            eps("The.Four.Seasons.2025", 1, &[1], q(R::R1080, S::WebDl), 1),
+        ),
+        (
+            "Open.Season.2023.S01E05.720p.HDTV.x264-GRP",
+            eps("Open.Season.2023", 1, &[5], q(R::R720, S::Tv), 1),
+        ),
+        (
+            "Hunting.Season.2.S01E05.720p.HDTV.x264-GRP",
+            eps("Hunting.Season.2", 1, &[5], q(R::R720, S::Tv), 1),
+        ),
     ]
 }
 
