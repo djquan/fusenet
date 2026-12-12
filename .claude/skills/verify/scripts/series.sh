@@ -84,7 +84,7 @@ expect "its row is Show (2013), one season of two episodes, both monitored, no f
 indexer_synced "$TVMAZE_URL" "$TVMAZE_REQUESTS"
 cp "$TVMAZE_REQUESTS" "$d/tvmaze-requests.txt"
 expect "TVmaze was asked for the search by the show's name, then for the show with its episodes" \
-  test "$(grep -vE '^/(fence-|search/shows\?q=show$)' "$d/tvmaze-requests.txt" | tr '\n' ' ')" = '/search/shows?q=Show /shows/1001?embed=episodes '
+  test "$(grep -vE '^/(fence-|search/shows\?q=show$)' "$d/tvmaze-requests.txt" | tr '\n' ' ')" = '/search/shows?q=Show /shows/1001 /shows/1001/episodes?specials=1 '
 expect "adding it again goes to the same show and changes nothing" \
   test "$(post /series/add/1001 resolution=any monitor=none) $(db 'SELECT COUNT(*) FROM series') $(db 'SELECT resolution FROM series')" = "303 $WEB_URL/series/1 1 1080p"
 

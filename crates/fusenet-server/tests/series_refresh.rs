@@ -346,7 +346,11 @@ async fn the_shows_read_twelve_hours_ago_or_more_are_read_again_and_no_others() 
     let report = rig.series.refresh_due(rig.clock.now()).await;
     assert_eq!(report.refreshed, [(ids[0], counts(0, 0, 0))]);
     assert!(report.failed.is_empty());
-    assert_eq!(rig.tvmaze.requests().len(), asked + 1);
+    assert_eq!(
+        rig.tvmaze.requests().len(),
+        asked + 2,
+        "the show and its episodes"
+    );
     assert_eq!(
         rig.series
             .detail(ids[0])
@@ -365,28 +369,32 @@ async fn the_shows_read_twelve_hours_ago_or_more_are_read_again_and_no_others() 
 
     let report = rig.series.refresh_due(rig.clock.now()).await;
     assert!(report.refreshed.is_empty(), "it was just read");
-    assert_eq!(rig.tvmaze.requests().len(), asked + 1);
+    assert_eq!(rig.tvmaze.requests().len(), asked + 2);
 }
 
 #[tokio::test]
-async fn one_call_reads_at_most_ten_shows_the_least_recently_read_first() {
+async fn one_call_reads_at_most_five_shows_the_least_recently_read_first() {
     let rig = Rig::start(Vec::new()).await;
-    let ids = watched(&rig, 12).await;
+    let ids = watched(&rig, 7).await;
     rig.clock.advance(REFRESH_EVERY_SECS);
     let asked = rig.tvmaze.requests().len();
 
     let first = rig.series.refresh_due(rig.clock.now()).await;
-    assert_eq!(REFRESH_PER_CALL, 10);
+    assert_eq!(REFRESH_PER_CALL, 5);
     assert_eq!(
         first
             .refreshed
             .iter()
             .map(|(id, _)| *id)
             .collect::<Vec<_>>(),
-        ids[..10],
+        ids[..5],
         "in the order they were read last"
     );
-    assert_eq!(rig.tvmaze.requests().len(), asked + 10);
+    assert_eq!(
+        rig.tvmaze.requests().len(),
+        asked + 10,
+        "two calls a show: TVmaze's limit of 20 calls in 10 seconds is never near"
+    );
 
     let second = rig.series.refresh_due(rig.clock.now()).await;
     assert_eq!(
@@ -395,7 +403,7 @@ async fn one_call_reads_at_most_ten_shows_the_least_recently_read_first() {
             .iter()
             .map(|(id, _)| *id)
             .collect::<Vec<_>>(),
-        ids[10..]
+        ids[5..]
     );
     let third = rig.series.refresh_due(rig.clock.now()).await;
     assert!(third.refreshed.is_empty());
