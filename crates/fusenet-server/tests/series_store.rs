@@ -970,7 +970,18 @@ async fn a_grab_whose_job_is_in_the_queue_again_is_not_settled() {
     let job = nzo();
     let staged = rig.store.stage(b"an nzb".to_vec()).await.unwrap();
     rig.store
-        .add_series_job(common::new_job(job.clone(), staged), grab(id, &[first]))
+        .add_series_job(
+            common::new_job(job.clone(), staged),
+            JobRelease {
+                link: ReleaseLink {
+                    id: None,
+                    indexer: "Fake".to_owned(),
+                    title: "Show.S01E01.1080p.WEB-DL-GRP".to_owned(),
+                },
+                once_of: Vec::new(),
+            },
+            grab(id, &[first]),
+        )
         .await
         .unwrap();
     // A watcher that read the job as failed, and settles after a retry put it back in the queue
