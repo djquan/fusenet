@@ -697,6 +697,23 @@ mod tests {
     }
 
     #[test]
+    fn a_document_that_says_it_is_utf8_keeps_its_text_when_a_byte_is_not() {
+        for prolog in [
+            &b"<?xml version=\"1.0\" encoding=\"utf-8\"?>"[..],
+            &UTF8_BOM,
+        ] {
+            let mut doc = prolog.to_vec();
+            doc.extend_from_slice(
+                "<nzb><head><meta type=\"title\">Pokémon</meta><meta type=\"tag\">cut ".as_bytes(),
+            );
+            doc.push(0xc3);
+            doc.extend_from_slice(b"</meta></head><file subject=\"s\"><segments><segment bytes=\"1\" number=\"1\">id@x</segment></segments></file></nzb>");
+            let nzb = parse(&doc).unwrap();
+            assert_eq!(nzb.meta.title.as_deref(), Some("Pokémon"));
+        }
+    }
+
+    #[test]
     fn utf8_multibyte_text_is_not_mistaken_for_latin1() {
         let doc = "<nzb><head><meta type=\"title\">café</meta></head><file subject=\"s\"><segments><segment bytes=\"1\" number=\"1\">id@x</segment></segments></file></nzb>";
         let nzb = parse(doc.as_bytes()).unwrap();
