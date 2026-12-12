@@ -881,6 +881,65 @@ async fn a_season_search_cut_at_its_last_page_asks_for_each_episode_it_still_wan
 }
 
 #[tokio::test]
+async fn a_daily_show_whose_season_search_is_cut_asks_for_no_episode_one_by_one() {
+    let mut w = World::start(spec()).await;
+    let mut show = FakeShow::new(OFFICE, "The Daily Show", Some("1996-07-22")).tvdb(TVDB);
+    for number in 1..=30 {
+        let aired = w.now() - (31 - i64::from(number)) * DAY;
+        show = show.episode(2024, number, format!("Guest {number}"), Some(aired));
+    }
+    w.tvmaze.set_shows(vec![show]);
+    // More releases of the season than five pages hold, every one named by the day it aired, as
+    // a talk show's are: no release of them is ever taken.
+    let releases = (0..505_i64)
+        .map(|n| {
+            let (month, day) = (n % 12 + 1, n % 28 + 1);
+            let title =
+                format!("The.Daily.Show.2024.{month:02}.{day:02}.Guest.1080p.WEB.h264-D{n:03}");
+            let mut dated = Release::new(
+                &title,
+                &title,
+                1_800_000_000 - n * 60,
+                1_500_000_000,
+                w.nzb(0),
+            );
+            dated.item.ids.tvdb = Some(TVDB);
+            dated.item.attrs = vec![("season".to_owned(), "S2024".to_owned())];
+            dated
+        })
+        .collect();
+    w.indexer.set_releases(releases);
+    let id = w.add_all(OFFICE).await;
+
+    w.step().await;
+
+    let pages = season_searches(&w)
+        .iter()
+        .filter(|seen| seen.param("ep").is_none())
+        .count();
+    assert_eq!(pages, 5, "the season search reads five pages");
+    assert_eq!(
+        episode_searches(&w).len(),
+        0,
+        "a search of each episode would find only more dated releases"
+    );
+    assert_eq!(
+        w.queued().await,
+        0,
+        "no search of an episode waits for the next step"
+    );
+    let now = w.now();
+    assert_eq!(
+        w.searches(id),
+        [
+            SearchRow::done("show", now, 0, Some("by season")),
+            SearchRow::done("season 2024", now, 0, Some("nothing found")),
+        ]
+    );
+    assert!(w.live_titles().await.is_empty());
+}
+
+#[tokio::test]
 async fn a_new_episode_in_a_show_that_tvmaze_changed_is_searched_for_when_the_show_is_read_again() {
     let mut w = World::start(spec()).await;
     let now = w.now();
