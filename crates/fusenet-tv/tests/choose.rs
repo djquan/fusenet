@@ -901,6 +901,17 @@ fn ranking_sources_go_remux_bluray_webdl_webrip_tv_unknown() {
 }
 
 #[test]
+fn ranking_reads_the_source_and_not_an_episode_title_that_says_web() {
+    assert_eq!(
+        best_of(&[
+            "Show.Name.S01E02.Web.of.Lies.1080p.HDTV.x264-GRP",
+            "Show.Name.S01E02.Web.of.Lies.1080p.WEBRip.x264-GRP"
+        ]),
+        1
+    );
+}
+
+#[test]
 fn ranking_a_better_resolution_wins_over_a_better_source() {
     assert_eq!(
         best_of(&[

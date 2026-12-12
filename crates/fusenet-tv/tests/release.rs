@@ -433,6 +433,22 @@ fn qualities() -> Vec<Case> {
             "Show.Name.S01E02.720p.HDTV.1080p.WEB-DL",
             eps("Show.Name", 1, &[2], q(R::R720, S::Tv), 1),
         ),
+        (
+            "Show.Name.S02E05.Web.of.Lies.720p.HDTV.x264-GRP",
+            eps("Show.Name", 2, &[5], q(R::R720, S::Tv), 1),
+        ),
+        (
+            "Show Name - S02E05 - Charlotte's Web [WEBRip-1080p]",
+            eps("Show Name", 2, &[5], q(R::R1080, S::WebRip), 1),
+        ),
+        (
+            "Show.Name.S02E05.Dark.Web.1080p.BluRay.x264-GRP",
+            eps("Show.Name", 2, &[5], q(R::R1080, S::Bluray), 1),
+        ),
+        (
+            "Show.Name.S02E05.Dark.Web.1080p.WEB.H264-GRP",
+            eps("Show.Name", 2, &[5], q(R::R1080, S::WebDl), 1),
+        ),
     ]
 }
 
