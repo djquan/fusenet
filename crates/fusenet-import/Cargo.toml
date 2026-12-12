@@ -16,7 +16,7 @@ flate2.workspace = true
 fusenet-config.workspace = true
 getrandom.workspace = true
 quick-xml.workspace = true
-rusqlite = { workspace = true, features = ["limits"] }
+rusqlite = { workspace = true, features = ["hooks", "limits"] }
 serde_json.workspace = true
 thiserror.workspace = true
 zip.workspace = true

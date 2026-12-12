@@ -10,7 +10,7 @@ use quick_xml::Reader;
 use quick_xml::events::Event;
 use rusqlite::config::DbConfig;
 use rusqlite::limits::Limit;
-use rusqlite::{Connection, OpenFlags};
+use rusqlite::{Connection, ErrorCode, OpenFlags};
 use serde_json::Value as Json;
 
 use crate::backup::{self, Backup, Limits};
@@ -28,6 +28,15 @@ const MAX_SETTINGS: usize = 1024 * 1024;
 /// The longest text or blob SQLite loads for the importer; reading a longer one is an error. A
 /// `Settings` over [`MAX_SETTINGS`] is measured without being loaded, so it is never one.
 const MAX_VALUE: i32 = 2 * 1024 * 1024;
+/// The most entries the schema may have. Prowlarr's has 50.
+const MAX_SCHEMA_ENTRIES: i64 = 1000;
+/// The virtual machine steps that reading the schema may take, about seven an entry, so that a
+/// schema far over [`MAX_SCHEMA_ENTRIES`] is stopped while it is read. SQLite reads a schema in time
+/// that grows with the square of its entries, and `pragma_table_list` scans it again for every
+/// view, so 100,000 views took minutes.
+const SCHEMA_STEPS: i32 = 20_000;
+/// How many steps run between two checks of [`SCHEMA_STEPS`].
+const STEPS_PER_CHECK: i32 = 100;
 
 /// Reads the backup at `path`, a zip or a folder.
 pub fn read(path: &Path) -> Result<Vec<Found>, ImportError> {
@@ -84,11 +93,21 @@ fn open_database(path: &Path) -> Result<Connection, ImportError> {
     };
     // The copy is this program's own, so it may be opened for writing: a database that was copied
     // while Prowlarr ran has a log beside it that SQLite folds in on the first read.
-    let connection = Connection::open_with_flags(
+    let mut connection = Connection::open_with_flags(
         path,
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(wrong)?;
+    let mut checks_left = SCHEMA_STEPS / STEPS_PER_CHECK;
+    connection
+        .progress_handler(
+            STEPS_PER_CHECK,
+            Some(move || {
+                checks_left -= 1;
+                checks_left < 0
+            }),
+        )
+        .map_err(wrong)?;
     // The file is hostile: its schema calls only the functions SQLite deems innocuous, a page
     // that lies about its cells is an error, and so is a value that would take megabytes.
     connection
@@ -99,7 +118,24 @@ fn open_database(path: &Path) -> Result<Connection, ImportError> {
             connection.execute_batch("PRAGMA cell_size_check = ON; PRAGMA query_only = ON;")
         })
         .map_err(wrong)?;
-    Ok(connection)
+    let entries = connection.query_row("SELECT count(*) FROM sqlite_schema", [], |row| {
+        row.get::<_, i64>(0)
+    });
+    connection
+        .progress_handler(0, None::<fn() -> bool>)
+        .map_err(wrong)?;
+    let too_many = format!("its schema has more than {MAX_SCHEMA_ENTRIES} entries");
+    let why = match entries {
+        Ok(entries) if entries <= MAX_SCHEMA_ENTRIES => return Ok(connection),
+        Ok(_) => too_many,
+        Err(error) if error.sqlite_error_code() == Some(ErrorCode::OperationInterrupted) => {
+            too_many
+        }
+        Err(error) => error.to_string(),
+    };
+    Err(ImportError::Source(format!(
+        "not a Prowlarr database: {why}"
+    )))
 }
 
 /// Every table a query of the importer names.
