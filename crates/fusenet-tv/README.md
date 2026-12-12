@@ -16,6 +16,7 @@ The hostile input here is a release name from an indexer and a JSON answer from 
 | `tvmaze::read_search` -> `ShowHit` | `GET /search/shows?q=`: the score and the `Show` of each hit |
 | `tvmaze::read_show` -> `Show` | `GET /shows/{id}?embed=episodes`: id, name, page, premiere (`AirDate`), status, network (the web channel when there is none) and its country (ISO 3166, `US`, `GB`), `thetvdb` and `imdb` ids, and the `Episode`s (a special with no number among them) with their air time in unix seconds |
 | `choose::choose` -> `Pick` | The offers to grab, from a `choose::Show`, the `Wants` and the `Offer`s: five rules, then a ranking, then no two picks that share an episode |
+| `choose::is_numbered_release` | Whether an offer is a release of the show numbered by episode or season, wanted or not: the first two rules of `choose`. The watcher asks a search of each episode only when a cut season search held one |
 | `choose::Wants::{in_season, season_pack}` | The episodes wanted in a season, and the episodes a pack of the whole season would give, when it has fully aired and every monitored episode of it is wanted. `choose` reads the season pack rule from it, and so does the watcher when it plans a search |
 | `AirDate`, `parse_rfc3339` | A calendar date from year 1 to 9999 and its unix second; an RFC 3339 time with its offset to unix seconds, by hand |
 

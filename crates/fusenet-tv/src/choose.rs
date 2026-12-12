@@ -197,6 +197,19 @@ pub fn choose(show: &Show, wants: &Wants, offers: &[Offer]) -> Vec<Pick> {
     picks
 }
 
+/// Whether the offer is a release of `show` numbered by episode or by season, wanted or not: what
+/// the first two rules of [`choose`] take. A release named by the day it aired is not.
+pub fn is_numbered_release(show: &Show, offer: &Offer) -> bool {
+    numbered_release(show, offer).is_some()
+}
+
+/// The release the offer's title reads as, when it passes the first two rules of [`choose`].
+fn numbered_release(show: &Show, offer: &Offer) -> Option<Release> {
+    let release = parse(&offer.title)?;
+    let numbered = !matches!(release.numbering, Numbering::Daily(_));
+    (numbered && is_this_show(show, offer, &release)).then_some(release)
+}
+
 /// An offer that passed every rule.
 struct Candidate {
     offer: usize,
@@ -209,13 +222,7 @@ struct Candidate {
 
 impl Candidate {
     fn accept(index: usize, offer: &Offer, show: &Show, wants: &Wants) -> Option<Candidate> {
-        let release = parse(&offer.title)?;
-        if matches!(release.numbering, Numbering::Daily(_)) {
-            return None;
-        }
-        if !is_this_show(show, offer, &release) {
-            return None;
-        }
+        let release = numbered_release(show, offer)?;
         let episodes = wanted_episodes(wants, &release.numbering)?;
         if !show.resolution.allows(release.quality.resolution) {
             return None;
