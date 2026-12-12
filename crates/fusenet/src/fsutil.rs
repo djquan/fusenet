@@ -1,9 +1,10 @@
 //! File moves and copies that never replace what is already there, and reads at an offset.
 
-use std::ffi::OsStr;
+use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
+use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
 
 use rustix::fs::{AtFlags, CWD, Dir, Mode, OFlags};
@@ -122,40 +123,67 @@ pub(crate) fn link_or_copy_unless(
     }
 }
 
+/// The longest file name the common filesystems take, in bytes.
+const MAX_NAME_BYTES: usize = 255;
+
+/// The hidden name a copy to `name` is made under: as much of `name` as fits beside this
+/// process's id, so a name as long as a filesystem allows still has one.
+fn partial_name(name: &OsStr) -> OsString {
+    let suffix = format!(".{}.fusenet-partial", std::process::id());
+    let room = MAX_NAME_BYTES - 1 - suffix.len();
+    let name = name.as_bytes();
+    let mut partial = b".".to_vec();
+    partial.extend_from_slice(&name[..name.len().min(room)]);
+    partial.extend_from_slice(suffix.as_bytes());
+    OsString::from_vec(partial)
+}
+
 /// Copies to a temporary name beside `name` in `dir`, so a copy that is cut short never sits
 /// under the final name, then puts it in place without replacing a file that took the name
 /// meanwhile.
+///
+/// A file already at the temporary name is a copy that a run killed part way left: copies into
+/// one folder run one at a time, and the name carries the id of this process, which a killed
+/// run had too when it was an earlier start of the same container. It is removed and the copy
+/// starts again, or the file could never be placed.
 fn copy_into_place(
     from: &Path,
     dir: BorrowedFd<'_>,
     name: &OsStr,
     cancelled: &dyn Fn() -> bool,
 ) -> io::Result<()> {
-    let temp = format!(
-        ".{}.{}.fusenet-partial",
-        name.to_string_lossy(),
-        std::process::id()
-    );
+    let temp = partial_name(name);
+    let create = || {
+        rustix::fs::openat(
+            dir,
+            &temp,
+            OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
+            Mode::from_raw_mode(0o666),
+        )
+    };
     let mut source = fs::File::open(from)?;
-    let mut target = File::from(rustix::fs::openat(
-        dir,
-        temp.as_str(),
-        OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC,
-        Mode::from_raw_mode(0o666),
-    )?);
+    let target = match create() {
+        Err(Errno::EXIST) => {
+            rustix::fs::unlinkat(dir, &temp, AtFlags::empty())?;
+            create()
+        }
+        made => made,
+    };
+    let mut target = File::from(target?);
     let copied = copy_chunks(&mut source, &mut target, cancelled).and_then(|()| target.sync_all());
     drop(target);
-    let placed = copied.and_then(|()| {
-        match rustix::fs::linkat(dir, temp.as_str(), dir, name, AtFlags::empty()) {
-            Ok(()) => Ok(()),
-            Err(Errno::EXIST) => Err(Errno::EXIST.into()),
-            Err(_) if rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).is_ok() => {
-                Err(io::ErrorKind::AlreadyExists.into())
-            }
-            Err(_) => Ok(rustix::fs::renameat(dir, temp.as_str(), dir, name)?),
-        }
-    });
-    let _ = rustix::fs::unlinkat(dir, temp.as_str(), AtFlags::empty());
+    let placed =
+        copied.and_then(
+            |()| match rustix::fs::linkat(dir, &temp, dir, name, AtFlags::empty()) {
+                Ok(()) => Ok(()),
+                Err(Errno::EXIST) => Err(Errno::EXIST.into()),
+                Err(_) if rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW).is_ok() => {
+                    Err(io::ErrorKind::AlreadyExists.into())
+                }
+                Err(_) => Ok(rustix::fs::renameat(dir, &temp, dir, name)?),
+            },
+        );
+    let _ = rustix::fs::unlinkat(dir, &temp, AtFlags::empty());
     placed
 }
 
