@@ -247,6 +247,18 @@ fn packs() -> Vec<Case> {
             "Show.Name.Season.2.Episode.5.720p.HDTV",
             eps("Show.Name", 2, &[5], q(R::R720, S::Tv), 1),
         ),
+        (
+            "The Office (US) (2005) Season 3 S03 (1080p BluRay x265 HEVC 10bit AAC 5.1 Silence)",
+            pack("The Office (US) (2005)", 3, q(R::R1080, S::Bluray), 1),
+        ),
+        (
+            "Show Name - Season 2 - S02E05 - Title [HDTV-720p]",
+            eps("Show Name", 2, &[5], q(R::R720, S::Tv), 1),
+        ),
+        (
+            "Show Name Season 2 Episode 5 S02E05 720p",
+            eps("Show Name", 2, &[5], q(R::R720, S::Unknown), 1),
+        ),
         ("Show.Name.S01-S03.COMPLETE.720p.BluRay", None),
         ("Show.Name.Seasons.1-3.1080p.WEB-DL", None),
         ("Show.Name.Season.1-3.1080p.WEB-DL", None),
@@ -433,6 +445,22 @@ fn qualities() -> Vec<Case> {
             "Show.Name.S01E02.720p.HDTV.1080p.WEB-DL",
             eps("Show.Name", 1, &[2], q(R::R720, S::Tv), 1),
         ),
+        (
+            "Show.Name.S02E05.Web.of.Lies.720p.HDTV.x264-GRP",
+            eps("Show.Name", 2, &[5], q(R::R720, S::Tv), 1),
+        ),
+        (
+            "Show Name - S02E05 - Charlotte's Web [WEBRip-1080p]",
+            eps("Show Name", 2, &[5], q(R::R1080, S::WebRip), 1),
+        ),
+        (
+            "Show.Name.S02E05.Dark.Web.1080p.BluRay.x264-GRP",
+            eps("Show.Name", 2, &[5], q(R::R1080, S::Bluray), 1),
+        ),
+        (
+            "Show.Name.S02E05.Dark.Web.1080p.WEB.H264-GRP",
+            eps("Show.Name", 2, &[5], q(R::R1080, S::WebDl), 1),
+        ),
     ]
 }
 
@@ -580,6 +608,18 @@ fn names_with_traps() -> Vec<Case> {
         (
             "Show.Name.1x02.x264-GRP",
             eps("Show.Name", 1, &[2], NOTHING, 1),
+        ),
+        (
+            "The.Four.Seasons.2025.S01E01.1080p.WEB.h264-ETHEL",
+            eps("The.Four.Seasons.2025", 1, &[1], q(R::R1080, S::WebDl), 1),
+        ),
+        (
+            "Open.Season.2023.S01E05.720p.HDTV.x264-GRP",
+            eps("Open.Season.2023", 1, &[5], q(R::R720, S::Tv), 1),
+        ),
+        (
+            "Hunting.Season.2.S01E05.720p.HDTV.x264-GRP",
+            eps("Hunting.Season.2", 1, &[5], q(R::R720, S::Tv), 1),
         ),
     ]
 }

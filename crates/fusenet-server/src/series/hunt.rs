@@ -29,7 +29,7 @@ use crate::app::AppState;
 use crate::domain::{GrabOrigin, SeriesId, SeriesTarget, Timestamp};
 use crate::indexers::Who;
 use crate::indexers::aggregate::{Post, Scope, Search};
-use crate::release;
+use crate::release::{self, GrabError, Refused};
 use crate::settings::Snapshot;
 use crate::store::{SearchScope, SeriesPick, SeriesSearch};
 
@@ -630,7 +630,8 @@ impl<'a> Hunter<'a> {
 
     /// Grabs the pick, from the first copy of its post that can be had, as a job and the grab
     /// that names it, written together. `false` when no copy could be had or the job could not be
-    /// added: nothing is blocked, and the episodes stay wanted.
+    /// added, and the episodes stay wanted. A release the add path refused, a duplicate that
+    /// `no_dupes` discards, is blocked: another fetch of it would be refused the same way.
     async fn grab(&mut self, hunt: &Hunt, post: &Post, pick: &Pick) -> Result<bool, Stopped> {
         let store = self.app.store();
         let mut copies = Vec::new();
@@ -667,7 +668,15 @@ impl<'a> Hunter<'a> {
         let grabbed = match grabbed {
             Ok(grabbed) => grabbed,
             Err(error) => {
-                tracing::warn!(show = %hunt.title, release = %post.best().item.title, %error, "a release of a show could not be grabbed");
+                let title = &post.best().item.title;
+                tracing::warn!(show = %hunt.title, release = %title, %error, "a release of a show could not be grabbed");
+                if let GrabError::Failed(Refused::NotAdded(reason)) = &error {
+                    let now = self.app.series().clock().now();
+                    store
+                        .block_series_title(hunt.id, title, &format!("not added: {reason}"), now)
+                        .await
+                        .reached("block a release")?;
+                }
                 return Ok(false);
             }
         };
