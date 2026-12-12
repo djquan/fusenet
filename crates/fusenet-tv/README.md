@@ -14,7 +14,8 @@ The hostile input here is a release name from an indexer and a JSON answer from 
 | `title::key` | The key two spellings of a title share: lowercase, `&` read as `and`, a Latin letter with a mark (Latin-1 Supplement and Latin Extended-A) read as the letter without it, every run of other characters dropped, a last word that is a year (1900 to 2099) dropped when a word comes before it |
 | `title::Name::new` | A title or a release's show part read for comparing: its `key`, the `year` that ended it, which the key leaves out, and the key `without_country` when its last word is `us`, `uk`, `au`, `nz` or `ca` and a word comes before it |
 | `tvmaze::read_search` -> `ShowHit` | `GET /search/shows?q=`: the score and the `Show` of each hit |
-| `tvmaze::read_show` -> `Show` | `GET /shows/{id}?embed=episodes`: id, name, page, premiere (`AirDate`), status, network (the web channel when there is none) and its country (ISO 3166, `US`, `GB`), `thetvdb` and `imdb` ids, and the `Episode`s (a special with no number among them) with their air time in unix seconds |
+| `tvmaze::read_show` -> `Show` | `GET /shows/{id}`: id, name, page, premiere (`AirDate`), status, network (the web channel when there is none) and its country (ISO 3166, `US`, `GB`), `thetvdb` and `imdb` ids, and the `Episode`s of `?embed=episodes` when it has them, which TVmaze lists with no special |
+| `tvmaze::read_episodes` -> `Vec<Episode>` | `GET /shows/{id}/episodes?specials=1`: the episodes with their air time in unix seconds, and the `significant_special`s with no number among them, the only answer that lists them. Held to the same limits as a show |
 | `choose::choose` -> `Pick` | The offers to grab, from a `choose::Show`, the `Wants` and the `Offer`s: five rules, then a ranking, then no two picks that share an episode |
 | `choose::is_numbered_release` | Whether an offer is a release of the show numbered by episode or season, wanted or not: the first two rules of `choose`. The watcher asks a search of each episode only when a cut season search held one |
 | `choose::Wants::{in_season, season_pack}` | The episodes wanted in a season, and the episodes a pack of the whole season would give, when it has fully aired and every monitored episode of it is wanted. `choose` reads the season pack rule from it, and so does the watcher when it plans a search |
@@ -76,7 +77,7 @@ fn main() {
 }
 ```
 
-A show from TVmaze, with an episode that has no number (a special) left out:
+A show from TVmaze, with an episode that has no number and is not a `significant_special` left out:
 
 ```rust
 use fusenet_tv::tvmaze::{ReadError, read_show};

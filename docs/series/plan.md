@@ -167,7 +167,7 @@ A grab is live while `settled` is NULL. The watcher settles it when the job row 
 
 | Where | What |
 | --- | --- |
-| `crates/fusenet-tv` (new, no IO) | `release::parse`, `title::key`, `tvmaze::{read_search, read_show}`, `choose::choose`, `AirDate`, `Quality` |
+| `crates/fusenet-tv` (new, no IO) | `release::parse`, `title::key`, `tvmaze::{read_search, read_show, read_episodes}`, `choose::choose`, `AirDate`, `Quality` |
 | `crates/fusenet-testserver/src/tvmaze.rs` | A fake TVmaze: a real HTTP server with shows and episodes set by the test, a request log, and 429 and 500 faults |
 | `crates/fusenet-config` | `[series]`: `library`, `category`, `rss_every`, `metadata_url` |
 | `crates/fusenet-server/src/store/series.rs` | The tables above, their reads and writes: `series.rs` (a show and its episodes), `series/refresh.rs` (bringing the episodes in step with TVmaze), `series/grabs.rs` (grabs, blocks, the queue of searches) |
@@ -184,8 +184,8 @@ A grab is live while `settled` is NULL. The watcher settles it when the job row 
 | Call | Does |
 | --- | --- |
 | `lookup(q)` | A TVmaze search: `Vec<ShowHit>`, best first. A blank search asks nothing |
-| `add(tvmaze, AddHow { resolution, monitor })` | Refused with `NoLibrary` before TVmaze is asked, and with `Already(id)` for a watched show. Reads the show with its episodes, makes the `[series] category` if the file lacks it, stores the show, watched, with its network's country (`All`: every episode monitored and a search of the whole show queued, the watcher woken; `Future`: the episodes with no date or after now; `None`: none). `All` and `Future` set `monitor_new`, so the episodes TVmaze adds later are monitored; `None` does not. The folder is `Title (Year)` through `folder_name` |
-| `refresh(id)`, `refresh_due(now)` | Reads the show again. A new episode is monitored when `monitor_new` says, a changed title, date or country is taken, an episode TVmaze dropped is deleted unless it has a file, and a special with no number is found again by its id only. `refresh_due` reads the shows not read for 12 hours, at most 10 a call, and leaves a show whose read failed alone for 15 minutes |
+| `add(tvmaze, AddHow { resolution, monitor })` | Refused with `NoLibrary` before TVmaze is asked, and with `Already(id)` for a watched show. Reads the show (`/shows/{id}`) and its episodes with the specials (`/shows/{id}/episodes?specials=1`; TVmaze embeds no special in a show), makes the `[series] category` if the file lacks it, stores the show, watched, with its network's country (`All`: every episode monitored and a search of the whole show queued, the watcher woken; `Future`: the episodes with no date or after now; `None`: none). `All` and `Future` set `monitor_new`, so the episodes TVmaze adds later are monitored; `None` does not. The folder is `Title (Year)` through `folder_name` |
+| `refresh(id)`, `refresh_due(now)` | Reads the show again. A new episode is monitored when `monitor_new` says, a changed title, date or country is taken, an episode TVmaze dropped is deleted unless it has a file, and a special with no number is found again by its id only. `refresh_due` reads the shows not read for 12 hours, at most 5 a call (10 calls, half of TVmaze's 20 in 10 seconds), and leaves a show whose read failed alone for 15 minutes |
 | `remove(id)` | Deletes the rows of the show; the files stay |
 | `set_monitored(target, on)` | A show's toggle watches the show or stops (`series.monitored`) and leaves each episode's own flag; a season's sets its episodes; an episode's sets it. Searches for nothing |
 | `ask_search(target)` | A row of the queue of searches, and a notification on `wake()` |

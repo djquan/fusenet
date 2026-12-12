@@ -75,7 +75,8 @@ pub struct Show {
     /// IMDb id, with its `tt`.
     pub imdb: Option<String>,
     /// The episodes, in TVmaze's order, with the specials TVmaze gives no number that count
-    /// (`significant_special`).
+    /// (`significant_special`). TVmaze embeds no special in a show: only [`read_episodes`] reads
+    /// them.
     pub episodes: Vec<Episode>,
 }
 
@@ -111,13 +112,10 @@ pub fn read_search(bytes: &[u8]) -> Result<Vec<ShowHit>, ReadError> {
     Ok(hits.items.into_iter().map(RawHit::into_hit).collect())
 }
 
-/// Reads the answer of `GET /shows/{id}?embed=episodes`.
+/// Reads the answer of `GET /shows/{id}`, with the episodes of `?embed=episodes` when it has them.
 ///
-/// Fails when the answer is over [`MAX_BYTES`], lists more than [`MAX_EPISODES`] episodes
-/// (counting the specials), or has no show `id` and `name`. An episode with no season, a season
-/// or number outside 0 to 65535, no number unless TVmaze calls it a `significant_special`, or an
-/// id or a season and number an earlier one has, is left out. An episode's `aired` is its
-/// `airstamp`, else the start of its `airdate` in UTC.
+/// Fails when the answer is over [`MAX_BYTES`], lists more than [`MAX_EPISODES`] episodes, or has
+/// no show `id` and `name`. The episodes are kept as [`read_episodes`] keeps them.
 pub fn read_show(bytes: &[u8]) -> Result<Show, ReadError> {
     check_size(bytes)?;
     let raw: RawShow = serde_json::from_slice(bytes)?;
@@ -132,6 +130,26 @@ pub fn read_show(bytes: &[u8]) -> Result<Show, ReadError> {
         });
     }
     Ok(raw.into_show())
+}
+
+/// Reads the answer of `GET /shows/{id}/episodes?specials=1`: the show's episodes and its
+/// specials, which no other answer lists.
+///
+/// Fails when the answer is over [`MAX_BYTES`], lists more than [`MAX_EPISODES`] episodes
+/// (counting the specials), or is not a list of episodes with an `id`. An episode with no season,
+/// a season or number outside 0 to 65535, no number unless TVmaze calls it a
+/// `significant_special`, or an id or a season and number an earlier one has, is left out. An
+/// episode's `aired` is its `airstamp`, else the start of its `airdate` in UTC.
+pub fn read_episodes(bytes: &[u8]) -> Result<Vec<Episode>, ReadError> {
+    check_size(bytes)?;
+    let raw: Capped<RawEpisode, MAX_EPISODES> = serde_json::from_slice(bytes)?;
+    if raw.overflow {
+        return Err(ReadError::TooMany {
+            what: "episodes",
+            limit: MAX_EPISODES,
+        });
+    }
+    Ok(episodes(raw.items))
 }
 
 fn check_size(bytes: &[u8]) -> Result<(), ReadError> {
