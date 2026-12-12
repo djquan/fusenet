@@ -945,6 +945,62 @@ async fn a_release_that_cannot_be_had_is_left_out_and_the_next_best_is_grabbed_i
 }
 
 #[tokio::test]
+async fn a_release_the_add_path_discards_as_a_duplicate_is_blocked_and_never_fetched_again() {
+    use crate::common::{new_job, nzo};
+    let mut w = World::start(Spec {
+        downloads: "no_dupes = \"discard\"\n",
+        ..spec()
+    })
+    .await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(w.now() - DAY)),
+    ]);
+    w.indexer
+        .set_releases(vec![release(E1, Some(TVDB), 1, 1, w.nzb(0))]);
+    let staged = w.store.stage(w.nzb(0)).await.unwrap();
+    let mut mine = new_job(nzo(1), staged);
+    mine.name = E1.to_owned();
+    mine.target.output_dir = w.places.path().join("complete").join("tv");
+    mine.target.folder = E1.to_owned();
+    w.store.add_job(mine).await.unwrap();
+    w.dispatcher.wake();
+    w.completed(&nzo(1)).await;
+    let id = w.add_all(OFFICE).await;
+
+    w.step().await;
+    assert!(
+        w.live_grabs().await.is_empty(),
+        "the add path discarded it: the same release completed before"
+    );
+    let grabs = |w: &World| -> i64 {
+        w.sql(|conn| {
+            conn.query_row("SELECT COUNT(*) FROM grab", [], |row| row.get(0))
+                .unwrap()
+        })
+    };
+    assert_eq!((w.downloaded().len(), grabs(&w)), (1, 1));
+    for _ in 0..4 {
+        w.advance(8 * 3_600);
+        w.step().await;
+    }
+    assert_eq!(
+        (w.downloaded().len(), grabs(&w)),
+        (1, 1),
+        "the NZB the add path refused is neither taken again from the indexer nor from the copy kept for a day"
+    );
+    assert_eq!(
+        w.blocks(id)
+            .iter()
+            .map(|(title, _)| title.as_str())
+            .collect::<Vec<_>>(),
+        [E1]
+    );
+    assert_eq!(w.state(id, 1, 1).await, EpisodeState::Wanted);
+}
+
+#[tokio::test]
 async fn a_search_that_ran_keeps_what_it_grabbed_and_why_it_grabbed_nothing_for_a_week() {
     let mut w = World::start(spec()).await;
     w.tvmaze.set_shows(vec![two_seasons(w.now())]);
