@@ -348,6 +348,43 @@ fn a_settings_text_over_a_megabyte_is_not_read() {
 }
 
 #[test]
+fn a_name_of_megabytes_refuses_the_backup_and_settings_of_megabytes_leave_their_indexer_behind() {
+    let scratch = Scratch::new("huge-values");
+    // Values a zip carries in a thousandth of their size, and that were read whole to be cut.
+    let huge = "printf('%.*c', 3 * 1024 * 1024, 'x')";
+    let dir = unzipped(&scratch);
+    edit(
+        &dir,
+        &format!("UPDATE Indexers SET Settings = {huge} WHERE Name = 'Fake Geek';"),
+    );
+    let found = read_prowlarr(&dir).unwrap();
+    assert!(reason(&found, Kind::Indexer, "Fake Geek").contains("settings cannot be read"));
+
+    for (table, column) in [
+        ("Indexers", "Name"),
+        ("Indexers", "Implementation"),
+        ("Applications", "Name"),
+    ] {
+        let dir = unzipped(&scratch).with_file_name(format!("backup-{table}-{column}"));
+        fs::rename(scratch.path("backup"), &dir).unwrap();
+        edit(
+            &dir,
+            &format!(
+                "UPDATE {table} SET {column} = {huge} WHERE Id = (SELECT min(Id) FROM {table});"
+            ),
+        );
+        let error = match read_prowlarr(&dir) {
+            Ok(found) => panic!(
+                "a backup with a {table}.{column} of 3 MiB was read, {} items",
+                found.len()
+            ),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.starts_with("not a Prowlarr database:"), "{error}");
+    }
+}
+
+#[test]
 fn a_priority_or_limit_that_fusenet_cannot_hold_falls_back_and_says_so() {
     let scratch = Scratch::new("odd-values");
     let dir = unzipped(&scratch);
