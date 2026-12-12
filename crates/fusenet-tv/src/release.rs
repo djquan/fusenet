@@ -44,8 +44,9 @@ pub enum Numbering {
 /// Reads a release name or a file name.
 ///
 /// The numbering is the first of these that the name holds, in this order: `S01E02` with its
-/// lists and ranges, `S01` and `Season 1` for a season pack, `Season 1 Episode 2`; then `1x02`;
-/// then a date such as `2024.01.15`. The picture and the revision are read from the words after
+/// lists and ranges, and `S01` for a season pack; then `Season 1` and `Season 1 Episode 2`, so
+/// a show called `The Four Seasons` keeps its name; then `1x02`; then a date such as
+/// `2024.01.15`. The picture and the revision are read from the words after
 /// it, so a show called `The Proper Show` has revision 1. The show is the text before it, with a
 /// leading `[Group]` and the separators at either end taken off, and is empty for a file named
 /// `S01E02.mkv`.
@@ -92,11 +93,12 @@ enum Scan {
     Found(Found),
 }
 
-/// The first numbering of the strongest kind the name has. `S01E02` and `Season 1` come before
-/// `1x02`, which comes before a date, so `Show.24x7.S01E01` is season 1 and a show called
-/// `9-1-1` is not a date.
+/// The first numbering of the strongest kind the name has. `S01E02` and `S01` come before
+/// `Season 1`, which comes before `1x02`, which comes before a date, so `Show.24x7.S01E01` is
+/// season 1, `The.Four.Seasons.2025.S01E01` is not a pack of seasons, and a show called `9-1-1`
+/// is not a date.
 fn find_numbering(b: &[u8]) -> Option<Found> {
-    let matchers: [fn(&[u8], usize) -> Scan; 3] = [season_marked, cross_marked, dated];
+    let matchers: [fn(&[u8], usize) -> Scan; 4] = [season_marked, season_word, cross_marked, dated];
     for matcher in matchers {
         for start in (0..b.len()).filter(|&i| i == 0 || !b[i - 1].is_ascii_alphanumeric()) {
             match matcher(b, start) {
@@ -127,17 +129,10 @@ impl Marker {
     }
 }
 
-/// `S01E02` and its lists, `S01`, `Season 1`, `Season 1 Episode 2`.
+/// `S01E02` and its lists, `S01`, `S01.EP02`.
 fn season_marked(b: &[u8], i: usize) -> Scan {
-    if b[i] != b's' {
+    if b[i] != b's' || !b.get(i + 1).is_some_and(u8::is_ascii_digit) {
         return Scan::Miss;
-    }
-    if !b.get(i + 1).is_some_and(u8::is_ascii_digit) {
-        return if b[i..].starts_with(b"season") {
-            season_word(b, i)
-        } else {
-            Scan::Miss
-        };
     }
     let Some((season, after_season)) = number(b, i + 1, 4) else {
         return Scan::Miss;
@@ -169,6 +164,9 @@ fn names_another_season(b: &[u8], at: usize) -> bool {
 
 /// `Season 1`, `Season.01`, `Season 1 Episode 2`, and `Seasons 1-3` (refused).
 fn season_word(b: &[u8], i: usize) -> Scan {
+    if !b[i..].starts_with(b"season") {
+        return Scan::Miss;
+    }
     let mut at = i + "season".len();
     let plural = b.get(at) == Some(&b's');
     if plural {
