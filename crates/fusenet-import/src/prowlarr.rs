@@ -9,6 +9,7 @@ use fusenet_config::{AppKind, LimitsUnit, Secret, WebSecret};
 use quick_xml::Reader;
 use quick_xml::events::Event;
 use rusqlite::config::DbConfig;
+use rusqlite::limits::Limit;
 use rusqlite::{Connection, OpenFlags};
 use serde_json::Value as Json;
 
@@ -24,6 +25,9 @@ const MAX_INDEXERS: usize = 1000;
 const MAX_APPS: usize = 200;
 /// The longest `Settings` text of one row that is read.
 const MAX_SETTINGS: usize = 1024 * 1024;
+/// The longest text or blob SQLite loads for the importer; reading a longer one is an error. A
+/// `Settings` over [`MAX_SETTINGS`] is measured without being loaded, so it is never one.
+const MAX_VALUE: i32 = 2 * 1024 * 1024;
 
 /// Reads the backup at `path`, a zip or a folder.
 pub fn read(path: &Path) -> Result<Vec<Found>, ImportError> {
@@ -85,11 +89,12 @@ fn open_database(path: &Path) -> Result<Connection, ImportError> {
         OpenFlags::SQLITE_OPEN_READ_WRITE | OpenFlags::SQLITE_OPEN_NO_MUTEX,
     )
     .map_err(wrong)?;
-    // The file is hostile: no function or trigger that its schema names runs, and a page that
-    // lies about its cells is an error.
+    // The file is hostile: its schema calls only the functions SQLite deems innocuous, a page
+    // that lies about its cells is an error, and so is a value that would take megabytes.
     connection
         .set_db_config(DbConfig::SQLITE_DBCONFIG_DEFENSIVE, true)
         .and_then(|_| connection.set_db_config(DbConfig::SQLITE_DBCONFIG_TRUSTED_SCHEMA, false))
+        .and_then(|_| connection.set_limit(Limit::SQLITE_LIMIT_LENGTH, MAX_VALUE))
         .and_then(|_| {
             connection.execute_batch("PRAGMA cell_size_check = ON; PRAGMA query_only = ON;")
         })
@@ -211,7 +216,7 @@ fn count(json: &Json, path: &[&str]) -> Option<i64> {
 fn indexers(connection: &Connection, found: &mut Vec<Found>) -> rusqlite::Result<()> {
     let mut statement = connection.prepare(
         "SELECT Id, substr(Name, 1, 256), substr(Implementation, 1, 64), \
-         CASE WHEN length(Settings) > 1048576 THEN NULL ELSE Settings END, Enable, Priority \
+         CASE WHEN octet_length(Settings) > 1048576 THEN NULL ELSE Settings END, Enable, Priority \
          FROM Indexers ORDER BY Id LIMIT ?1",
     )?;
     let rows = statement.query_map([MAX_INDEXERS as i64 + 1], |row| {
@@ -373,7 +378,7 @@ fn is_private_host(url: &str) -> bool {
 fn applications(connection: &Connection, found: &mut Vec<Found>) -> rusqlite::Result<()> {
     let mut statement = connection.prepare(
         "SELECT substr(Name, 1, 256), substr(Implementation, 1, 64), \
-         CASE WHEN length(Settings) > 1048576 THEN NULL ELSE Settings END, SyncLevel \
+         CASE WHEN octet_length(Settings) > 1048576 THEN NULL ELSE Settings END, SyncLevel \
          FROM Applications ORDER BY Id LIMIT ?1",
     )?;
     let rows = statement.query_map([MAX_APPS as i64 + 1], |row| {
