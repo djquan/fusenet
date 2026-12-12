@@ -46,10 +46,11 @@ pub enum Numbering {
 /// The numbering is the first of these that the name holds, in this order: `S01E02` with its
 /// lists and ranges, and `S01` for a season pack; then `Season 1` and `Season 1 Episode 2`, so
 /// a show called `The Four Seasons` keeps its name; then `1x02`; then a date such as
-/// `2024.01.15`. The picture and the revision are read from the words after
-/// it, so a show called `The Proper Show` has revision 1. The show is the text before it, with a
-/// leading `[Group]` and the separators at either end taken off, and is empty for a file named
-/// `S01E02.mkv`.
+/// `2024.01.15`. A `Season 3` just before an `S03` names the same season twice, and the
+/// numbering starts at it. The picture and the revision are read from the words after the
+/// numbering, so a show called `The Proper Show` has revision 1. The show is the text before
+/// it, with a leading `[Group]` and the separators at either end taken off, and is empty for a
+/// file named `S01E02.mkv`.
 ///
 /// A season number is a pack of the whole season unless the word after it is `Vol`, `Volume`,
 /// `Part`, `Pt`, `Disc`, `Disk`, `Extras`, `Bonus`, `Special`, `Specials` or `Featurettes`, with
@@ -100,15 +101,43 @@ enum Scan {
 fn find_numbering(b: &[u8]) -> Option<Found> {
     let matchers: [fn(&[u8], usize) -> Scan; 4] = [season_marked, season_word, cross_marked, dated];
     for matcher in matchers {
-        for start in (0..b.len()).filter(|&i| i == 0 || !b[i - 1].is_ascii_alphanumeric()) {
+        for start in word_starts(b) {
             match matcher(b, start) {
                 Scan::Miss => {}
                 Scan::Reject => return None,
-                Scan::Found(found) => return Some(found),
+                Scan::Found(found) => return Some(with_season_word(b, found)),
             }
         }
     }
     None
+}
+
+fn word_starts(b: &[u8]) -> impl Iterator<Item = usize> {
+    (0..b.len()).filter(|&i| i == 0 || !b[i - 1].is_ascii_alphanumeric())
+}
+
+/// The numbering, begun at a `Season 3` just before it that names its season again, as in
+/// `Show Season 3 S03` and `Show - Season 2 - S02E05`, so the show is the words before both.
+fn with_season_word(b: &[u8], found: Found) -> Found {
+    let season = match found.numbering {
+        Numbering::Episodes { season, .. } | Numbering::Season { season } => season,
+        Numbering::Daily(_) => return found,
+    };
+    let repeated = word_starts(b).take_while(|&i| i < found.start).find(|&i| {
+        match season_word(b, i) {
+            Scan::Found(Found {
+                end,
+                numbering:
+                    Numbering::Season { season: word } | Numbering::Episodes { season: word, .. },
+                ..
+            }) => word == season && !b[end..found.start].iter().any(u8::is_ascii_alphanumeric),
+            _ => false,
+        }
+    });
+    match repeated {
+        Some(start) => Found { start, ..found },
+        None => found,
+    }
 }
 
 /// What stands between the numbers of one list.
