@@ -383,6 +383,39 @@ mod hold_causes {
             "a restart cannot tell whether the key was changed meanwhile"
         );
     }
+
+    #[tokio::test]
+    async fn a_backoff_an_edit_lifted_stays_lifted_across_a_restart() {
+        let rig = rig("").await;
+        rig.indexer.set_faults(down());
+        assert_eq!(
+            rig.feed(&[("t", "tvsearch"), ("cat", "5000")]).await.status,
+            502
+        );
+        let mut file = ConfigFile::open(
+            rig.dir.path().join("config.toml"),
+            Env::fixed(Some(rig.dir.path().to_owned()), None, None),
+        )
+        .unwrap();
+        file.edit(|document| {
+            document["indexer"][0]["additional_parameters"] =
+                fusenet_config::toml_edit::value("&edited=1");
+        })
+        .unwrap();
+        rig.live.apply(&file).unwrap();
+        rig.indexer.set_faults(IndexerFaults::default());
+        assert_eq!(
+            rig.feed(&[("t", "tvsearch"), ("cat", "5000")]).await.status,
+            200,
+            "the edit lifted the backoff"
+        );
+        let again = restarted(&rig).await;
+        assert_eq!(shown(&rig, &again).await.0, None, "the lift was kept");
+        assert_eq!(
+            rig.count("SELECT failures FROM indexer_state WHERE indexer_id = 3"),
+            0
+        );
+    }
 }
 
 mod limits {
