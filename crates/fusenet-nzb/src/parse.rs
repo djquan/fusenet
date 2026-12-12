@@ -15,6 +15,17 @@ use crate::name::{classify, guess_name, segment_total};
 const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
 const UTF8_BOM: [u8; 3] = [0xef, 0xbb, 0xbf];
 
+/// UTF-8 where the bytes are, and Latin-1 for each byte that is not: a Latin-1 title under a
+/// UTF-8 prolog, as older posts carry, reads as it was meant.
+fn utf8_or_latin1(body: &[u8]) -> String {
+    let mut text = String::with_capacity(body.len());
+    for chunk in body.utf8_chunks() {
+        text.push_str(chunk.valid());
+        text.extend(chunk.invalid().iter().map(|&b| char::from(b)));
+    }
+    text
+}
+
 /// Whether the document starts with a prolog whose `encoding` is UTF-8.
 fn declares_utf8(body: &[u8]) -> bool {
     let Some(prolog) = body.strip_prefix(b"<?xml") else {
@@ -49,7 +60,7 @@ const TYPICAL_ARTICLE_BYTES: u64 = 750 * 1024;
 ///
 /// Namespace, DOCTYPE, prolog, unknown elements and unknown attributes are ignored. Text must be
 /// UTF-8 or, if the input is not valid UTF-8, it is read as Latin-1, unless its byte order mark or
-/// its prolog says it is UTF-8: then each byte that is not reads as U+FFFD. Only the five
+/// its prolog says it is UTF-8: then only each byte that is not reads as Latin-1. Only the five
 /// predefined XML entities and numeric references are known; a DTD can neither define nor expand
 /// entities.
 ///
@@ -62,7 +73,7 @@ pub fn parse(input: &[u8]) -> Result<Nzb, ParseError> {
     let bom_len = (input.len() - body.len()) as u64;
     let text = match std::str::from_utf8(body) {
         Ok(text) => Cow::Borrowed(text),
-        Err(_) if bom_len > 0 || declares_utf8(body) => String::from_utf8_lossy(body),
+        Err(_) if bom_len > 0 || declares_utf8(body) => Cow::Owned(utf8_or_latin1(body)),
         Err(_) => Cow::Owned(body.iter().map(|&b| char::from(b)).collect()),
     };
     let mut reader = Reader::from_str(&text);

@@ -11,15 +11,28 @@ const UTF8_BOM: [u8; 3] = [0xef, 0xbb, 0xbf];
 
 /// The text of a document. UTF-8 is read as it is, and so is a UTF-8 byte order mark. A document
 /// that says it is UTF-8, by its byte order mark or its prolog, keeps its text where a byte is not,
-/// and that byte reads as U+FFFD. Anything else is Latin-1, which indexers that declare
+/// and that byte reads as Latin-1. Anything else is Latin-1, which indexers that declare
 /// `ISO-8859-1` send.
 pub(crate) fn decode(bytes: &[u8]) -> Cow<'_, str> {
     let body = bytes.strip_prefix(&UTF8_BOM).unwrap_or(bytes);
     match std::str::from_utf8(body) {
         Ok(text) => Cow::Borrowed(text),
-        Err(_) if body.len() < bytes.len() || declares_utf8(body) => String::from_utf8_lossy(body),
+        Err(_) if body.len() < bytes.len() || declares_utf8(body) => {
+            Cow::Owned(utf8_or_latin1(body))
+        }
         Err(_) => Cow::Owned(body.iter().map(|&b| char::from(b)).collect()),
     }
+}
+
+/// UTF-8 where the bytes are, and Latin-1 for each byte that is not: a Latin-1 title under a
+/// UTF-8 prolog, as older posts carry, reads as it was meant.
+fn utf8_or_latin1(body: &[u8]) -> String {
+    let mut text = String::with_capacity(body.len());
+    for chunk in body.utf8_chunks() {
+        text.push_str(chunk.valid());
+        text.extend(chunk.invalid().iter().map(|&b| char::from(b)));
+    }
+    text
 }
 
 /// Whether the document starts with a prolog whose `encoding` is UTF-8.
