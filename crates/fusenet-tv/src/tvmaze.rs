@@ -70,7 +70,7 @@ pub struct Show {
     /// The country of the network, else of the web channel, as ISO 3166 writes it (`US`, `GB`).
     /// `None` when neither has one that is two letters.
     pub country: Option<String>,
-    /// TheTVDB id.
+    /// TheTVDB id. An id of 0 is none.
     pub tvdb: Option<u32>,
     /// IMDb id, with its `tt`.
     pub imdb: Option<String>,
@@ -227,7 +227,12 @@ impl RawShow {
             .or_else(|| self.web_channel.as_ref().and_then(RawNamed::country));
         let named = |named: Option<RawNamed>| named.and_then(|n| n.name).filter(|n| !n.is_empty());
         let (tvdb, imdb) = match self.externals {
-            Some(e) => (e.thetvdb.and_then(|id| u32::try_from(id).ok()), e.imdb),
+            Some(e) => (
+                e.thetvdb
+                    .and_then(|id| u32::try_from(id).ok())
+                    .filter(|&id| id != 0),
+                e.imdb,
+            ),
             None => (None, None),
         };
         let raw_episodes = self
