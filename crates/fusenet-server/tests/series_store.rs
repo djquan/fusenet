@@ -11,11 +11,11 @@ use std::path::PathBuf;
 
 use common::TempDir;
 use fusenet_server::domain::{
-    EpisodeId, Monitor, SearchId, SeriesId, SeriesTarget, counts_as_aired,
+    EpisodeId, Monitor, ReleaseLink, SearchId, SeriesId, SeriesTarget, counts_as_aired,
 };
 use fusenet_server::store::{
-    EpisodeFile, NewSeries, NewSeriesGrab, Refreshed, SearchScope, SeriesAdded, SeriesPick,
-    Settlement, Store,
+    EpisodeFile, JobRelease, NewSeries, NewSeriesGrab, Refreshed, SearchScope, SeriesAdded,
+    SeriesPick, Settlement, Store,
 };
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::Show;
@@ -804,6 +804,14 @@ async fn the_job_of_a_shows_grab_and_the_grab_are_written_in_one_commit() {
         rig.store
             .add_series_job(
                 common::new_job(job, staged),
+                JobRelease {
+                    link: ReleaseLink {
+                        id: None,
+                        indexer: "Fake".to_owned(),
+                        title: "Show.S01E01.1080p.WEB-DL-GRP".to_owned(),
+                    },
+                    once_of: Vec::new(),
+                },
                 NewSeriesGrab {
                     indexer: 7,
                     guid: "guid-1".to_owned(),
@@ -952,6 +960,54 @@ async fn a_grab_is_live_with_its_episodes_until_it_is_settled_once() {
         "a job no grab has"
     );
     assert_eq!(rig.store.series_grab(&nzo()).await.unwrap(), None);
+}
+
+#[tokio::test]
+async fn a_grab_whose_job_is_in_the_queue_again_is_not_settled() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::All).await;
+    let first = rig.episodes(id).await[0].4;
+    let job = nzo();
+    let staged = rig.store.stage(b"an nzb".to_vec()).await.unwrap();
+    rig.store
+        .add_series_job(
+            common::new_job(job.clone(), staged),
+            JobRelease {
+                link: ReleaseLink {
+                    id: None,
+                    indexer: "Fake".to_owned(),
+                    title: "Show.S01E01.1080p.WEB-DL-GRP".to_owned(),
+                },
+                once_of: Vec::new(),
+            },
+            grab(id, &[first]),
+        )
+        .await
+        .unwrap();
+    // A watcher that read the job as failed, and settles after a retry put it back in the queue
+    // under the same id, as Retry of a failed script does.
+    assert!(
+        !rig.store
+            .settle_series_grab(
+                &job,
+                at(1_500),
+                Settlement {
+                    files: Vec::new(),
+                    block: Some("failed: the script failed".to_owned()),
+                },
+            )
+            .await
+            .unwrap()
+    );
+    let grab = rig.store.series_grab(&job).await.unwrap().unwrap();
+    assert_eq!(grab.settled, None, "the grab is still live");
+    assert!(
+        rig.store
+            .blocked_series_titles(id)
+            .await
+            .unwrap()
+            .is_empty()
+    );
 }
 
 #[tokio::test]

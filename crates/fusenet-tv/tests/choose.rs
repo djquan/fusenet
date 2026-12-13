@@ -2,7 +2,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fusenet_tv::choose::{Offer, Pick, ResolutionFilter, SeasonFacts, Show, Wants, choose};
+use fusenet_tv::choose::{
+    Offer, Pick, ResolutionFilter, SeasonFacts, Show, Wants, choose, is_numbered_release,
+};
 use fusenet_tv::title::key;
 use fusenet_tv::{Quality, Resolution as R, Source as S};
 
@@ -901,6 +903,17 @@ fn ranking_sources_go_remux_bluray_webdl_webrip_tv_unknown() {
 }
 
 #[test]
+fn ranking_reads_the_source_and_not_an_episode_title_that_says_web() {
+    assert_eq!(
+        best_of(&[
+            "Show.Name.S01E02.Web.of.Lies.1080p.HDTV.x264-GRP",
+            "Show.Name.S01E02.Web.of.Lies.1080p.WEBRip.x264-GRP"
+        ]),
+        1
+    );
+}
+
+#[test]
 fn ranking_a_better_resolution_wins_over_a_better_source() {
     assert_eq!(
         best_of(&[
@@ -1254,4 +1267,31 @@ fn a_pack_needs_a_season_the_show_has_and_an_episode_wanted_in_it() {
         },
     );
     assert_eq!(wants.season_pack(2), None, "nothing wanted in it");
+}
+
+#[test]
+fn a_numbered_release_is_one_of_the_show_by_episode_or_season_wanted_or_not() {
+    let show = show();
+    let other = Offer {
+        tvdb: Some(TVDB + 1),
+        ..offer("Show.Name.S01E01.1080p.WEB-DL")
+    };
+    for (title, numbered) in [
+        ("Show.Name.S01E01.1080p.WEB-DL", true),
+        ("Show.Name.S09E40.720p.HDTV", true), // nothing is wanted: no Wants is read
+        ("Show.Name.S01.1080p.BluRay", true),
+        ("Show.Name.2024.03.12.Guest.1080p.WEB", false),
+        ("Other.Show.S01E01.1080p.WEB-DL", false),
+        ("Show.Name.1080p.WEB-DL", false),
+    ] {
+        assert_eq!(
+            is_numbered_release(&show, &offer(title)),
+            numbered,
+            "{title}"
+        );
+    }
+    assert!(
+        !is_numbered_release(&show, &other),
+        "an id that differs is another show whatever the title says"
+    );
 }

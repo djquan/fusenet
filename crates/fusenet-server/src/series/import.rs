@@ -509,7 +509,6 @@ fn adopt(
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
         Err(error) => return Err(error),
     };
-    let prefix = format!("{folder} - ");
     let mut found: Vec<(String, u64, Quality)> = Vec::new();
     for entry in entries {
         let entry = entry?;
@@ -517,7 +516,7 @@ fn adopt(
             continue;
         }
         let name = entry.file_name().to_string_lossy().into_owned();
-        let Some(rest) = name.strip_prefix(&prefix) else {
+        let Some(rest) = after_show(&name, folder) else {
             continue;
         };
         let Some(stem) = Path::new(rest).file_stem().and_then(|stem| stem.to_str()) else {
@@ -536,6 +535,14 @@ fn adopt(
         }
     }
     Ok(found.into_iter().min_by(|a, b| a.0.cmp(&b.0)))
+}
+
+/// What follows the show and ` - ` in a name [`target_name`] gave in the show's folder. The show
+/// is `folder`, or the start of it when the name was too long for all of it.
+fn after_show<'a>(name: &'a str, folder: &str) -> Option<&'a str> {
+    name.rmatch_indices(" - ")
+        .find(|(at, _)| folder.starts_with(&name[..*at]))
+        .map(|(at, separator)| &name[at + separator.len()..])
 }
 
 /// The quality in the brackets that end a name [`target_name`] gave: `720p HDTV` of

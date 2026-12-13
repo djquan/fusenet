@@ -6,7 +6,8 @@
 //!
 //! ```text
 //!   (indexer, guid) ──► release row ──► Indexers::take ──► Adder::grabbed ──► Wake
-//!        │ unknown: 404       │ no NZB, a limit, a backoff: 409        │ link_release
+//!        │ unknown: 404       │ no NZB, a limit, a backoff: 409        │ the job and its link,
+//!                             │                                        │ in one commit
 //!                             └─ the next copy of the release, when there is one (`grab_first`)
 //! ```
 //!
@@ -14,15 +15,20 @@
 //! and uses the first whose NZB can be had, so that a takedown, a limit or a backoff at one
 //! indexer is not the end of the grab. Each try is the indexer client's own: its backoff, its
 //! limit and its `grab` row.
+//!
+//! A grab from the Search page is its row's Grab, which a release whose job is not finished does
+//! not offer. One that comes anyway, from a second tab or a page from before the job, is answered
+//! with that job and adds none: the store looks for it in the commit that would add the job, so
+//! two grabs at once make one. An app's grab adds a job each time, as Prowlarr's does.
 
 use crate::add::choice::grab_category;
-use crate::add::{AddError, Intake, Wanted};
+use crate::add::{AddError, Wanted};
 use crate::app::AppState;
 use crate::domain::{GrabOrigin, NzoId, ReleaseLink};
 use crate::indexers::Who;
 use crate::indexers::classify::Failure;
 use crate::settings::Snapshot;
-use crate::store::{NewSeriesGrab, ReleaseRow, SeriesPick};
+use crate::store::{JobRelease, NewSeriesGrab, ReleaseRow, SeriesPick};
 
 /// Which release to grab, and how.
 pub struct Grab<'a> {
@@ -134,7 +140,8 @@ pub async fn grab(
 /// NZB ends it at once, because another copy would meet it too. A job that the add path
 /// refuses (a duplicate, an NZB it cannot use) is the end as well: that is not the indexer's.
 /// A grab for a show says what the show picked the release for, and the job is added with the
-/// grab of the copy that was had, in one commit.
+/// grab of the copy that was had, in one commit. A grab from the Search page of a release whose
+/// job is not finished, by any of `copies`, is answered with that job: see the module.
 pub async fn grab_first(
     app: &AppState,
     snap: &Snapshot,
@@ -144,17 +151,30 @@ pub async fn grab_first(
     who: &Who,
     for_show: Option<SeriesPick>,
 ) -> Result<Grabbed, GrabError> {
+    let once_of: Vec<i64> = if origin == GrabOrigin::Ui {
+        copies.iter().map(|copy| copy.id).collect()
+    } else {
+        Vec::new()
+    };
+    if let Some(first) = copies.first()
+        && let Some(job) = app
+            .store()
+            .open_job_of(once_of.clone())
+            .await
+            .map_err(|error| GrabError::Store(error.to_string()))?
+    {
+        return Ok(Grabbed {
+            job,
+            release: first.clone(),
+        });
+    }
     let mut sources: Vec<Source> = Vec::new();
+    let mut had = None;
     for release in copies {
         match app.indexers().take(snap, release, who, origin).await {
             Ok(intake) => {
-                let series = for_show.map(|pick| NewSeriesGrab {
-                    indexer: release.indexer_id,
-                    guid: release.guid.clone(),
-                    title: release.title.clone(),
-                    pick,
-                });
-                return add(app, snap, release, intake, category, origin, series).await;
+                had = Some((release, intake));
+                break;
             }
             Err(failure) => {
                 let indexer = indexer_name(snap, release)
@@ -167,34 +187,12 @@ pub async fn grab_first(
             }
         }
     }
-    if sources.is_empty() {
-        return Err(GrabError::Unknown);
-    }
-    Err(GrabError::Failed(Refused::Sources(sources)))
-}
-
-/// The status of the failure that says fusenet could not keep an NZB it was given.
-const KEEPING_FAILED: u16 = 500;
-
-/// The name the settings give the indexer that listed `release`, if it is still there.
-fn indexer_name<'s>(snap: &'s Snapshot, release: &ReleaseRow) -> Option<&'s str> {
-    snap.settings
-        .indexers
-        .iter()
-        .find(|indexer| indexer.id.get() == release.indexer_id)
-        .map(|indexer| indexer.name.as_str())
-}
-
-/// Adds the job for the NZB of `release`, linked to it.
-async fn add(
-    app: &AppState,
-    snap: &Snapshot,
-    release: &ReleaseRow,
-    intake: Intake,
-    category: Option<&str>,
-    origin: GrabOrigin,
-    series: Option<NewSeriesGrab>,
-) -> Result<Grabbed, GrabError> {
+    let Some((release, intake)) = had else {
+        if sources.is_empty() {
+            return Err(GrabError::Unknown);
+        }
+        return Err(GrabError::Failed(Refused::Sources(sources)));
+    };
     let how = Wanted {
         nzbname: Some(release.title.clone()),
         cat: category
@@ -202,11 +200,20 @@ async fn add(
             .map(str::to_owned),
         ..Wanted::default()
     };
-    let link = ReleaseLink {
-        id: Some(release.id),
-        indexer: indexer_name(snap, release).unwrap_or_default().to_owned(),
-        title: release.title.clone(),
+    let link = JobRelease {
+        link: ReleaseLink {
+            id: Some(release.id),
+            indexer: indexer_name(snap, release).unwrap_or_default().to_owned(),
+            title: release.title.clone(),
+        },
+        once_of,
     };
+    let series = for_show.map(|pick| NewSeriesGrab {
+        indexer: release.indexer_id,
+        guid: release.guid.clone(),
+        title: release.title.clone(),
+        pick,
+    });
     let job = app
         .adder()
         .grabbed(snap, intake, &how, link, origin, series)
@@ -221,6 +228,18 @@ async fn add(
         job,
         release: release.clone(),
     })
+}
+
+/// The status of the failure that says fusenet could not keep an NZB it was given.
+const KEEPING_FAILED: u16 = 500;
+
+/// The name the settings give the indexer that listed `release`, if it is still there.
+fn indexer_name<'s>(snap: &'s Snapshot, release: &ReleaseRow) -> Option<&'s str> {
+    snap.settings
+        .indexers
+        .iter()
+        .find(|indexer| indexer.id.get() == release.indexer_id)
+        .map(|indexer| indexer.name.as_str())
 }
 
 #[cfg(test)]

@@ -20,7 +20,7 @@ use crate::domain::{
     Credential, FetchUrl, GrabOrigin, NzoId, ReleaseLink, Source, Target, Timestamp,
 };
 use crate::settings::{Live, Snapshot};
-use crate::store::{Added, NewGrab, NewJob, NewSeriesGrab, Store, StoreError};
+use crate::store::{Added, JobRelease, NewGrab, NewJob, NewSeriesGrab, Store, StoreError};
 use crate::unfollowed::open_regular;
 
 /// Why a job was not added.
@@ -54,6 +54,15 @@ impl From<local::Refused> for LocalError {
     fn from(_: local::Refused) -> Self {
         Self::Refused
     }
+}
+
+/// What the commit that adds a job writes with it.
+enum Along {
+    Nothing,
+    /// The release the job was grabbed as.
+    Release(JobRelease),
+    /// The same, and the grab of the show it was grabbed for.
+    Show(JobRelease, NewSeriesGrab),
 }
 
 /// What the SABnzbd API's `addfile`, `addurl` and `addlocalfile` call.
@@ -187,7 +196,14 @@ impl Adder {
             path: path.to_owned(),
         };
         let (id, _) = self
-            .add_intake(snap, intake, None, &Wanted::default(), source, None)
+            .add_intake(
+                snap,
+                intake,
+                None,
+                &Wanted::default(),
+                source,
+                Along::Nothing,
+            )
             .await?;
         Ok(id)
     }
@@ -222,37 +238,40 @@ impl Adder {
     ) -> Result<NzoId, AddError> {
         let stem = without_nzb_extension(file_name);
         let (id, content) = self
-            .add_intake(snap, intake, Some(stem), wanted, source, None)
+            .add_intake(snap, intake, Some(stem), wanted, source, Along::Nothing)
             .await?;
         self.link_release(snap, &id, content).await;
         Ok(id)
     }
 
     /// Adds the NZB of a release that was grabbed from an indexer, as a waiting job named by
-    /// `wanted`, else the release's title as `release` has it, and links the job to the release.
-    /// A grab of a show is recorded in the commit that adds the job, and its job is published in
-    /// the category's [`INCOMING`](crate::series::INCOMING) folder, for the import to file.
+    /// `wanted`, linked to the release in the commit that adds it, as is the grab of a show,
+    /// whose job is published in the category's [`INCOMING`](crate::series::INCOMING) folder for
+    /// the import to file. When a job that is not finished has one of the copies `release` names
+    /// as once only, that job is the answer and nothing is added.
     pub async fn grabbed(
         &self,
         snap: &Snapshot,
         intake: Intake,
         wanted: &Wanted,
-        release: ReleaseLink,
+        release: JobRelease,
         origin: GrabOrigin,
         series: Option<NewSeriesGrab>,
     ) -> Result<NzoId, AddError> {
         let source = Source::Grab { origin };
+        let along = match series {
+            Some(grab) => Along::Show(release, grab),
+            None => Along::Release(release),
+        };
         let (id, _) = self
-            .add_intake(snap, intake, None, wanted, source, series)
+            .add_intake(snap, intake, None, wanted, source, along)
             .await?;
-        if let Err(error) = self.store.link_release(&id, release).await {
-            tracing::warn!(%error, "could not link a grabbed job to its release");
-        }
         Ok(id)
     }
 
     /// The row a parsed NZB becomes, and its content id. `stem` is the name of the file it came
-    /// in, without `.nzb`, if it came in one.
+    /// in, without `.nzb`, if it came in one. The job that already has the release `along`
+    /// names, when there is one, is the id.
     async fn add_intake(
         &self,
         snap: &Snapshot,
@@ -260,7 +279,7 @@ impl Adder {
         stem: Option<&str>,
         wanted: &Wanted,
         source: Source,
-        series: Option<NewSeriesGrab>,
+        along: Along,
     ) -> Result<(NzoId, JobId), AddError> {
         let content = JobId::from_nzb_bytes(&intake.bytes);
         let facts = intake.facts;
@@ -279,7 +298,7 @@ impl Adder {
             wanted,
             facts.category.as_deref(),
         );
-        let output_dir = if series.is_some() {
+        let output_dir = if matches!(along, Along::Show(..)) {
             chosen.output_dir.join(crate::series::INCOMING)
         } else {
             chosen.output_dir
@@ -308,12 +327,15 @@ impl Adder {
             nzb: staged,
         };
         let id = job.nzo_id.clone();
-        let added = match series {
-            Some(grab) => self.store.add_series_job(job, grab).await?,
-            None => self.store.add_job(job).await?,
+        let added = match along {
+            Along::Nothing => self.store.add_job(job).await?,
+            Along::Release(release) => self.store.add_grabbed(job, release).await?,
+            Along::Show(release, grab) => self.store.add_series_job(job, release, grab).await?,
         };
-        if added == Added::Discarded {
-            return Err(AddError::Duplicate);
+        match added {
+            Added::Discarded => return Err(AddError::Duplicate),
+            Added::Existing(open) => return Ok((open, content)),
+            Added::Queued(_) | Added::Failed(_) => {}
         }
         self.wake.wake();
         Ok((id, content))

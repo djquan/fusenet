@@ -121,13 +121,14 @@ async fn main() -> std::io::Result<()> {
 | `TvmazeServer::start(TvmazeConfig)` | Binds a free port and serves until `shutdown()`. `addr()` and `url()` say where |
 | `TvmazeConfig::new(shows)` | The shows TVmaze knows, and the first `faults` |
 | `FakeShow::new(id, name, premiered)` | A running show. `premiered` is `Some("2013-09-24")` or `None`. Chain `tvdb(id)`, `status(..)`, `ended(date)`, `network(..)`, `web_channel(..)`, `country(Some("GB"))` (the channels' country, `US` unless set, `None` for none) and `updated(seconds)` |
-| `.episode(season, number, title, airstamp)`, `.special(season, title, airstamp)` | An episode, or a special with no number and the type `significant_special`. `airstamp` is seconds since 1970 or `None`: the episode's `airdate`, `airtime` and `airstamp` are written from it in UTC, and are `""`, `""` and `null` without one |
+| `.episode(season, number, title, airstamp)`, `.special(season, title, airstamp)` | An episode, or a special with no number and the type `significant_special`, which only `/shows/{id}/episodes?specials=1` lists. `airstamp` is seconds since 1970 or `None`: the episode's `airdate`, `airtime` and `airstamp` are written from it in UTC, and are `""`, `""` and `null` without one |
 | `set_shows`, `set_faults`, `requests()` | Replace the shows or the faults while it runs. `requests()` is every path and query seen, in order, whatever it was answered with |
 
 | Route | Answer |
 | --- | --- |
 | `GET /search/shows?q=` | `[{"score", "show"}]` for the shows whose name holds every word of `q`, in any case, best score first (the exact name scores 1). `[]` for nothing or an empty `q`; `400` with no `q` |
-| `GET /shows/{id}` | The show. With `?embed=episodes` it has `_embedded.episodes` too. `404` for an id it does not know |
+| `GET /shows/{id}` | The show. With `?embed=episodes` it has `_embedded.episodes` too, with no special, as on TVmaze. `404` for an id it does not know |
+| `GET /shows/{id}/episodes` | The show's episodes, a bare list; with `?specials=1` the specials too, in the order they were given. Each has the fields of the real answer in `fixtures/tv/show-sherlock-specials/`, and one id in every list. `404` for an id it does not know |
 | `GET /lookup/shows?thetvdb=ID` | `301` to `/shows/{id}` on this server, as TVmaze does; `404` for an id no show has |
 
 | Fault | What TVmaze does |
@@ -157,8 +158,8 @@ async fn main() -> std::io::Result<()> {
         .episode(1, 1, "Pilot", Some(1_380_067_200));
     let server = TvmazeServer::start(TvmazeConfig::new(vec![alpha])).await?;
 
-    let show = get(&server, "/shows/1001?embed=episodes").await?;
-    assert!(show.starts_with("HTTP/1.1 200") && show.contains("2013-09-25T00:00:00+00:00"));
+    let episodes = get(&server, "/shows/1001/episodes?specials=1").await?;
+    assert!(episodes.starts_with("HTTP/1.1 200") && episodes.contains("2013-09-25T00:00:00+00:00"));
 
     server.set_faults(TvmazeFaults { too_many: 1, ..TvmazeFaults::default() });
     assert!(get(&server, "/shows/1001").await?.starts_with("HTTP/1.1 429"));

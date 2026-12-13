@@ -15,6 +15,43 @@ use crate::name::{classify, guess_name, segment_total};
 const GZIP_MAGIC: [u8; 2] = [0x1f, 0x8b];
 const UTF8_BOM: [u8; 3] = [0xef, 0xbb, 0xbf];
 
+/// UTF-8 where the bytes are, and Latin-1 for each byte that is not: a Latin-1 title under a
+/// UTF-8 prolog, as older posts carry, reads as it was meant.
+fn utf8_or_latin1(body: &[u8]) -> String {
+    let mut text = String::with_capacity(body.len());
+    for chunk in body.utf8_chunks() {
+        text.push_str(chunk.valid());
+        text.extend(chunk.invalid().iter().map(|&b| char::from(b)));
+    }
+    text
+}
+
+/// Whether the document starts with a prolog whose `encoding` is UTF-8.
+fn declares_utf8(body: &[u8]) -> bool {
+    let Some(prolog) = body.strip_prefix(b"<?xml") else {
+        return false;
+    };
+    let end = prolog
+        .windows(2)
+        .position(|pair| pair == b"?>")
+        .unwrap_or(prolog.len());
+    let prolog = &prolog[..end];
+    let Some(at) = prolog
+        .windows(b"encoding".len())
+        .position(|word| word == b"encoding")
+    else {
+        return false;
+    };
+    let value = prolog[at + b"encoding".len()..]
+        .iter()
+        .copied()
+        .skip_while(|b| b.is_ascii_whitespace() || *b == b'=')
+        .skip_while(|b| matches!(b, b'"' | b'\''))
+        .take_while(|b| !matches!(b, b'"' | b'\''))
+        .collect::<Vec<u8>>();
+    value.eq_ignore_ascii_case(b"utf-8") || value.eq_ignore_ascii_case(b"utf8")
+}
+
 /// The size a segment gets when neither it nor any other segment of its file lists a valid one:
 /// a typical article of about 700 KiB decoded, plus yEnc's overhead.
 const TYPICAL_ARTICLE_BYTES: u64 = 750 * 1024;
@@ -22,8 +59,10 @@ const TYPICAL_ARTICLE_BYTES: u64 = 750 * 1024;
 /// Parses the bytes of an NZB.
 ///
 /// Namespace, DOCTYPE, prolog, unknown elements and unknown attributes are ignored. Text must be
-/// UTF-8 or, if the input is not valid UTF-8, it is read as Latin-1. Only the five predefined XML
-/// entities and numeric references are known; a DTD can neither define nor expand entities.
+/// UTF-8 or, if the input is not valid UTF-8, it is read as Latin-1, unless its byte order mark or
+/// its prolog says it is UTF-8: then only each byte that is not reads as Latin-1. Only the five
+/// predefined XML entities and numeric references are known; a DTD can neither define nor expand
+/// entities.
 ///
 /// Memory use is proportional to the input length.
 pub fn parse(input: &[u8]) -> Result<Nzb, ParseError> {
@@ -34,6 +73,7 @@ pub fn parse(input: &[u8]) -> Result<Nzb, ParseError> {
     let bom_len = (input.len() - body.len()) as u64;
     let text = match std::str::from_utf8(body) {
         Ok(text) => Cow::Borrowed(text),
+        Err(_) if bom_len > 0 || declares_utf8(body) => Cow::Owned(utf8_or_latin1(body)),
         Err(_) => Cow::Owned(body.iter().map(|&b| char::from(b)).collect()),
     };
     let mut reader = Reader::from_str(&text);
@@ -694,6 +734,24 @@ mod tests {
         doc.extend_from_slice(b"</meta></head><file subject=\"s\"><segments><segment bytes=\"1\" number=\"1\">id@x</segment></segments></file></nzb>");
         let nzb = parse(&doc).unwrap();
         assert_eq!(nzb.meta.title.as_deref(), Some("café"));
+    }
+
+    #[test]
+    fn a_document_that_says_it_is_utf8_reads_a_byte_that_is_not_as_latin1() {
+        for prolog in [
+            &b"<?xml version=\"1.0\" encoding=\"utf-8\"?>"[..],
+            &UTF8_BOM,
+        ] {
+            let mut doc = prolog.to_vec();
+            doc.extend_from_slice(
+                "<nzb><head><meta type=\"title\">Pokémon</meta><meta type=\"tag\">Am".as_bytes(),
+            );
+            doc.push(0xe9);
+            doc.extend_from_slice(b"lie</meta></head><file subject=\"s\"><segments><segment bytes=\"1\" number=\"1\">id@x</segment></segments></file></nzb>");
+            let nzb = parse(&doc).unwrap();
+            assert_eq!(nzb.meta.title.as_deref(), Some("Pokémon"));
+            assert_eq!(nzb.meta.tags, ["Amélie"]);
+        }
     }
 
     #[test]

@@ -3688,3 +3688,194 @@ async fn on_a_phone_each_row_keeps_its_state_and_buttons_on_one_line_and_every_b
     );
     browser.assert_clean("a show on a phone").await;
 }
+
+/// What the focus is on, as a test names it: the element's id, or its label.
+const FOCUS: &str = "document.activeElement.id || document.activeElement.getAttribute('aria-label') || document.activeElement.tagName";
+
+#[tokio::test]
+async fn what_the_stream_replaces_in_the_queue_keeps_the_open_menu_what_was_typed_and_the_focus() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("browser-queue-kept", true, "").await;
+    let _ = stack.call("mode=pause").await;
+    let mut ids = Vec::new();
+    for n in 0..3 {
+        ids.push(
+            stack
+                .add_nzb(&format!("Kept.{n}"), &nzb(&format!("k{n}"), None), "")
+                .await,
+        );
+    }
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue")).await;
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 3", 15)
+        .await;
+
+    // Another client raises the last job: the stream sends its row again and moves it to the
+    // top, and the keyboard is still on its More.
+    let last = &ids[2];
+    browser
+        .eval(&format!(
+            "window.__row = document.getElementById('job-{last}'); window.__row.querySelector('[data-menu]').focus(); true"
+        ))
+        .await;
+    let _ = stack
+        .call(&format!("mode=queue&name=priority&value={last}&value2=1"))
+        .await;
+    browser
+        .wait_for(
+            &format!(
+                "document.querySelector('#queue > li').id === 'job-{last}' && document.querySelector('#job-{last} [data-f=priority]').textContent === 'High' && !window.__row.isConnected"
+            ),
+            15,
+        )
+        .await;
+    assert_eq!(
+        browser.eval(FOCUS).await,
+        "More actions for Kept.2",
+        "the focus stays on the row's More"
+    );
+
+    // A custom speed is being typed when another client resumes the queue: the controls are
+    // sent again, and the menu is open with what was typed, and the focus in it.
+    browser.click("#queue-controls .speed-menu > summary").await;
+    browser
+        .eval("const box = document.getElementById('speed-custom'); box.value = '3.5'; box.focus(); window.__controls = document.getElementById('queue-controls'); true")
+        .await;
+    let _ = stack.call("mode=resume").await;
+    browser
+        .wait_for(
+            "!window.__controls.isConnected && document.querySelector('#queue-controls .state--paused') === null",
+            15,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval("JSON.stringify([document.querySelector('#queue-controls .speed-menu').open, document.getElementById('speed-custom').value])")
+            .await,
+        "[true,\"3.5\"]",
+        "the menu is open with what was typed"
+    );
+    assert_eq!(browser.eval(FOCUS).await, "speed-custom");
+    browser.assert_clean("the queue's swaps").await;
+}
+
+#[tokio::test]
+async fn a_history_that_changes_keeps_the_open_details_the_focus_and_the_place_on_the_page() {
+    let Some(browser) = Browser::start(1280, 600, "light").await else {
+        return;
+    };
+    let stack = stack("browser-history-kept", false, "").await;
+    let mut ids = Vec::new();
+    for n in 0..14 {
+        ids.push(failed_from(&stack, &format!("Gone.{n:02}"), &format!("gone{n}")).await);
+    }
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/history")).await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#history > li').length === 14",
+            15,
+        )
+        .await;
+
+    // The Details of a row in the middle are open, with the focus on them, and the page is
+    // scrolled to that row.
+    let read = &ids[6];
+    browser
+        .click(&format!("#job-{read} .entry-panel > summary"))
+        .await;
+    browser
+        .eval(&format!(
+            "document.querySelector('#job-{read} .entry-panel > summary').focus(); document.getElementById('job-{read}').scrollIntoView({{block: 'center'}}); window.__results = document.getElementById('history-results'); true"
+        ))
+        .await;
+    let before = browser.eval("scrollY").await.as_f64().unwrap();
+    assert!(before > 0.0, "the page scrolled");
+
+    // A job fails: the list is fetched again, with the new row at the top.
+    let new = failed_from(&stack, "Gone.New", "gonenew").await;
+    browser
+        .wait_for(
+            &format!(
+                "!window.__results.isConnected && document.querySelector('#history > li').id === 'job-{new}'"
+            ),
+            20,
+        )
+        .await;
+    assert_eq!(
+        browser
+            .eval(&format!(
+                "document.querySelector('#job-{read} .entry-panel').open"
+            ))
+            .await,
+        true,
+        "the Details are still open"
+    );
+    assert_eq!(
+        browser
+            .eval(&format!(
+                "document.activeElement === document.querySelector('#job-{read} .entry-panel > summary')"
+            ))
+            .await,
+        true,
+        "the focus is still on them: {}",
+        browser.eval(FOCUS).await
+    );
+    let after = browser.eval("scrollY").await.as_f64().unwrap();
+    assert!(
+        browser
+            .eval(&format!(
+                "(() => {{ const r = document.getElementById('job-{read}').getBoundingClientRect(); return r.bottom > 0 && r.top < innerHeight; }})()"
+            ))
+            .await
+            == true,
+        "the row read is still on screen: scrolled from {before} to {after}"
+    );
+    browser.assert_clean("the history's refresh").await;
+}
+
+#[tokio::test]
+async fn a_search_button_pressed_from_the_keyboard_keeps_the_focus_while_it_waits_and_after() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-search-focus").await;
+    let id = world.add(526, "any", "none").await;
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    let button = "document.querySelector('#season-1-head [aria-label=\"Search Season 1\"]')";
+    browser.eval(&format!("{button}.focus(); true")).await;
+    browser.press("Enter").await;
+    browser
+        .wait_for(&format!("{button}?.textContent === 'Searching…'"), 15)
+        .await;
+    assert_eq!(
+        browser
+            .eval(&format!("document.activeElement === {button}"))
+            .await,
+        true,
+        "the busy button has the focus: {}",
+        browser.eval(FOCUS).await
+    );
+    world.finish_search(world.search_id(id, Some(1), None), 2, None);
+    browser
+        .wait_for(&format!("{button}?.textContent === 'Search'"), 15)
+        .await;
+    assert_eq!(
+        browser
+            .eval(&format!("document.activeElement === {button}"))
+            .await,
+        true,
+        "the Search button has the focus again: {}",
+        browser.eval(FOCUS).await
+    );
+    browser.assert_clean("a search's button").await;
+}

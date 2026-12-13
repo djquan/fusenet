@@ -130,7 +130,11 @@ async fn adding_a_show_stores_it_with_its_episodes_and_a_folder_of_its_name_and_
     );
     assert_eq!(
         rig.tvmaze.requests(),
-        [format!("/shows/{OFFICE}?embed=episodes")]
+        [
+            format!("/shows/{OFFICE}"),
+            format!("/shows/{OFFICE}/episodes?specials=1")
+        ],
+        "the show, then its episodes with the specials, which TVmaze embeds in no show"
     );
     assert_eq!(rig.rows("episode"), 6);
     assert_eq!(
@@ -461,7 +465,7 @@ async fn an_answer_that_is_not_what_tvmaze_sends_is_malformed_and_a_new_url_is_u
             .iter()
             .map(|s| s.target.as_str())
             .collect::<Vec<_>>(),
-        ["/search/shows?q=office", "/shows/526?embed=episodes"]
+        ["/search/shows?q=office", "/shows/526"]
     );
     assert!(
         rig.tvmaze.requests().is_empty(),
@@ -493,15 +497,15 @@ async fn an_answer_over_the_cap_is_not_read() {
 #[tokio::test]
 async fn tvmaze_follows_a_redirect_as_its_lookups_do() {
     let rig = rig().await;
-    let to = format!("{}/shows/{OFFICE}?embed=episodes", rig.tvmaze.url());
-    let origin = Origin::start(move |_| Answer::redirect(301, &to));
+    let to = rig.tvmaze.url();
+    let origin = Origin::start(move |seen| Answer::redirect(301, &format!("{to}{}", seen.target)));
     point_at(&rig, &origin.url("")).await;
     let id = rig.add_all(OFFICE).await;
     assert_eq!(
         rig.series.detail(id).await.unwrap().unwrap().show.title,
         "The Office"
     );
-    assert_eq!(origin.seen().len(), 1);
+    assert_eq!(origin.seen().len(), 2, "the show and its episodes");
 }
 
 #[test]

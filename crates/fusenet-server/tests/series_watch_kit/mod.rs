@@ -59,6 +59,8 @@ pub struct Spec {
     pub library_in_complete: bool,
     /// More lines of `[series]`.
     pub series: &'static str,
+    /// More lines of `[downloads]`.
+    pub downloads: &'static str,
     /// The body of a script that the `series` category runs on each finished job, from a
     /// `scripts_dir` of its own.
     pub script: Option<&'static str>,
@@ -72,6 +74,7 @@ impl Spec {
             indexer: true,
             library_in_complete: false,
             series: "",
+            downloads: "",
             script: None,
         }
     }
@@ -159,7 +162,7 @@ impl World {
         };
         let mut text = format!(
             "work_dir = \"{work}\"\n\n[web]\nlisten = \"127.0.0.1:7272\"\n\n\
-             [downloads]\ncomplete_dir = \"{complete}\"\n{scripts_dir}\n\
+             [downloads]\ncomplete_dir = \"{complete}\"\n{scripts_dir}{downloads}\n\
              [series]\nmetadata_url = \"{tvmaze}\"\n{extra}\n\
              [[category]]\nname = \"series\"\ndir = \"{library_line}\"\n{script}\n\
              [[server]]\nname = \"news\"\nhost = \"127.0.0.1\"\nport = {port}\ntls = false\n\
@@ -173,6 +176,7 @@ impl World {
             } else {
                 ""
             },
+            downloads = spec.downloads,
             port = news.addr().port(),
         );
         if spec.indexer {

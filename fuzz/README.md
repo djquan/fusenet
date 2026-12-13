@@ -101,6 +101,31 @@ run below is of the fixed code. These too are smoke runs, not long ones:
 | `release_title` (`-max_len=1100`) | 13,833,851 | 1028 | 4237 | 1568 | 0 |
 | `tvmaze_show` (`-max_len=200000`) | 2,116,102 | 3169 | 12992 | 2875 | 0 |
 
+Short runs of the targets that read hostile formats, 2026-12-12, on the same machine (other builds running), one
+worker each and up to six at once, 300 seconds each with `ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0` and the
+`-max_len` each section gives (`nzb_parse` 262144), from corpora seeded as below. `nzb_parse`, `newznab_rss`,
+`newznab_caps`, `tvmaze_show` and `prowlarr_backup` ran again after that day's changes to their code; the table has
+those runs, `tvmaze_show`'s from the corpus with Sherlock's specials. `release_title` and `sabnzbd_ini` give the counts of
+libFuzzer's last line before its final stats. None found a crash. These too are smoke runs, not long ones:
+
+| Target | Execs | cov | ft | Corpus | Crashes |
+|---|---:|---:|---:|---:|---|
+| `nzb_parse` | 1,722,773 | 2385 | 11245 | 1796 | 0 |
+| `yenc_decode` | 568,293 | 726 | 2918 | 668 | 0 |
+| `nntp_response` | 119,794 | 2645 | 9466 | 778 | 0 |
+| `par2_scan` | 34,525 | 3299 | 12042 | 875 | 0 |
+| `rar_open` | 8,057 | 4484 | 15292 | 576 | 0 |
+| `newznab_rss` | 912,726 | 3263 | 15327 | 2558 | 0 |
+| `newznab_caps` | 3,569,389 | 2869 | 12029 | 2659 | 0 |
+| `sabnzbd_ini` | 134,137 | 2511 | 9820 | 1322 | 0 |
+| `prowlarr_backup` | 572,133 | 3992 | 14474 | 1363 | 0 |
+| `release_title` | 8,692,691 | 1103 | 4409 | 1773 | 0 |
+| `tvmaze_show` | 809,141 | 3295 | 12759 | 2104 | 0 |
+
+What the fuzzers did not reach, the same day's review found by hand: a Prowlarr backup whose schema computes a column
+on read or has thousands of entries, values of megabytes in it, a TVmaze search that embeds episodes, and a feed or NZB
+that says it is UTF-8 with one byte that is not. Each has a regression test in its crate.
+
 ## rar_open
 
 Opens arbitrary bytes as a single RAR volume and extracts every entry, asserting that nothing
@@ -463,10 +488,11 @@ TITLES
 
 ## tvmaze_show
 
-Reads arbitrary bytes as one of TVmaze's answers. The first byte chooses: odd, the rest is a search (`read_search`); even,
-it is a show with its episodes (`read_show`). Nothing may panic. A search holds at most `MAX_HITS` hits, a show at most
-`MAX_EPISODES` episodes, and no two episodes of a show share an id or a season and number, which is what the server's unique
-keys need. A show that reads reads the same again, and the same document written compactly through `serde_json`'s own value
+Reads arbitrary bytes as one of TVmaze's answers. The first byte chooses: odd, the rest is a search (`read_search`); 2
+modulo 4, a show's list of episodes with its specials (`read_episodes`); 0 modulo 4, a show with its episodes (`read_show`).
+Nothing may panic. A search holds at most `MAX_HITS` hits, a show or a list at most `MAX_EPISODES` episodes, and no two
+episodes of a show share an id or a season and number, which is what the server's unique keys need. A list that reads reads
+the same again. A show that reads reads the same again, and the same document written compactly through `serde_json`'s own value
 type reads the same (a document that is not a value, such as one with a lone surrogate in a field no one reads, is not
 compared). The limits, the visitor that skips the episodes over the limit and the duplicate rule are what this target is for.
 
@@ -475,7 +501,8 @@ ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0 \
   cargo +nightly fuzz run tvmaze_show -- -max_total_time=300 -rss_limit_mb=512 -max_len=200000
 ```
 
-Seed the corpus from the fixtures (every show and every search, each behind its control byte):
+Seed the corpus from the fixtures (every show, every search and every episode list, each behind its
+control byte; Sherlock's episode list is the only fixture with episodes that have no number):
 
 ```sh
 mkdir -p fuzz/corpus/tvmaze_show
@@ -484,5 +511,8 @@ for f in fixtures/tv/show-*/show.json; do
 done
 for f in fixtures/tv/search-*/search.json; do
   { printf '\1'; cat "$f"; } > "fuzz/corpus/tvmaze_show/$(basename "$(dirname "$f")")"
+done
+for f in fixtures/tv/show-*/episodes.json; do
+  { printf '\2'; cat "$f"; } > "fuzz/corpus/tvmaze_show/$(basename "$(dirname "$f")")"
 done
 ```

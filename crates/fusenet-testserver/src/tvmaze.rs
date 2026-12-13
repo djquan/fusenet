@@ -133,7 +133,8 @@ impl FakeShow {
         self
     }
 
-    /// A special: it has no number, and its type is `significant_special`.
+    /// A special: it has no number, and its type is `significant_special`. Only
+    /// `/shows/{id}/episodes?specials=1` lists it.
     #[must_use]
     pub fn special(mut self, season: u32, title: impl Into<String>, airstamp: Option<i64>) -> Self {
         self.episodes.push(FakeEpisode {
@@ -226,9 +227,11 @@ impl Shared {
 /// A fake TVmaze on `127.0.0.1` at a port the system picks.
 ///
 /// It serves `GET /search/shows?q=`, `GET /shows/{id}` (with the episodes under
-/// `_embedded` for `?embed=episodes`) and `GET /lookup/shows?thetvdb=`, which answers `301` to
-/// the show's own address, as `api.tvmaze.com` does. A search finds the shows whose name holds
-/// every word of `q`, best score first. Every route is subject to the [`TvmazeFaults`].
+/// `_embedded` for `?embed=episodes`), `GET /shows/{id}/episodes` and `GET /lookup/shows?thetvdb=`,
+/// which answers `301` to the show's own address, as `api.tvmaze.com` does. As there, a special
+/// is listed only by `/shows/{id}/episodes?specials=1`, never embedded. A search finds the shows
+/// whose name holds every word of `q`, best score first. Every route is subject to the
+/// [`TvmazeFaults`].
 pub struct TvmazeServer {
     addr: SocketAddr,
     shared: Arc<Shared>,
@@ -359,15 +362,25 @@ async fn handle(State(shared): State<Arc<Shared>>, request: Request<Body>) -> Re
             }
         }
         path => {
-            let found = path
+            let (id, list) = match path
                 .strip_prefix("/shows/")
+                .map(|rest| rest.split_once('/'))
+            {
+                Some(Some((id, "episodes"))) => (Some(id), true),
+                Some(None) => (path.strip_prefix("/shows/"), false),
+                Some(Some(_)) | None => (None, false),
+            };
+            let found = id
                 .and_then(|id| id.parse::<u32>().ok())
                 .and_then(|id| shows.iter().find(|show| show.id == id));
             match found {
+                Some(show) if list => {
+                    json_reply(200, &episodes_json(show, param("specials") == Some("1")))
+                }
                 Some(show) => {
                     let mut document = show_json(show);
                     if param("embed") == Some("episodes") {
-                        document["_embedded"] = json!({ "episodes": episodes_json(show) });
+                        document["_embedded"] = json!({ "episodes": episodes_json(show, false) });
                     }
                     json_reply(200, &document)
                 }
@@ -477,12 +490,15 @@ fn show_json(show: &FakeShow) -> Value {
     })
 }
 
-fn episodes_json(show: &FakeShow) -> Value {
+/// The show's episodes in TVmaze's JSON, with its specials when `specials` says. An episode's id
+/// is its place among all the show's episodes, specials too, so it is the same in every list.
+fn episodes_json(show: &FakeShow, specials: bool) -> Value {
     let show_slug = slug(&show.name);
     Value::Array(
         show.episodes
             .iter()
             .enumerate()
+            .filter(|(_, episode)| specials || episode.number.is_some())
             .map(|(position, episode)| {
                 let id = u64::from(show.id) * 1_000_000 + position as u64 + 1;
                 let (airdate, airtime, airstamp) = episode.airstamp.map_or_else(
@@ -513,6 +529,13 @@ fn episodes_json(show: &FakeShow) -> Value {
                     "rating": { "average": null },
                     "image": null,
                     "summary": null,
+                    "_links": {
+                        "self": { "href": format!("https://api.tvmaze.com/episodes/{id}") },
+                        "show": {
+                            "href": format!("https://api.tvmaze.com/shows/{}", show.id),
+                            "name": show.name,
+                        },
+                    },
                 })
             })
             .collect(),

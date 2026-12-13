@@ -2,14 +2,14 @@
 
 use std::collections::HashSet;
 
-use fusenet_tv::tvmaze::{MAX_EPISODES, MAX_HITS, Show, read_search, read_show};
+use fusenet_tv::tvmaze::{Episode, MAX_EPISODES, MAX_HITS, read_episodes, read_search, read_show};
 use libfuzzer_sys::fuzz_target;
 
-fn check(show: &Show) {
-    assert!(show.episodes.len() <= MAX_EPISODES);
+fn check(episodes: &[Episode]) {
+    assert!(episodes.len() <= MAX_EPISODES);
     let mut ids = HashSet::new();
     let mut numbers = HashSet::new();
-    for episode in &show.episodes {
+    for episode in episodes {
         assert!(ids.insert(episode.id), "episode id {} twice", episode.id);
         // A special with no number may share its season with others; a number is listed once.
         if let Some(number) = episode.number {
@@ -29,14 +29,24 @@ fuzz_target!(|data: &[u8]| {
     if which % 2 == 1 {
         if let Ok(hits) = read_search(body) {
             assert!(hits.len() <= MAX_HITS);
-            hits.iter().for_each(|hit| check(&hit.show));
+            hits.iter().for_each(|hit| check(&hit.show.episodes));
+        }
+        return;
+    }
+    if which % 4 == 2 {
+        if let Ok(episodes) = read_episodes(body) {
+            check(&episodes);
+            assert_eq!(
+                read_episodes(body).expect("a read that worked works again"),
+                episodes
+            );
         }
         return;
     }
     let Ok(show) = read_show(body) else {
         return;
     };
-    check(&show);
+    check(&show.episodes);
     assert_eq!(
         read_show(body).expect("a read that worked works again"),
         show

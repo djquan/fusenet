@@ -12,7 +12,8 @@
 //!           └─► one Line each, a Report kept for the page; app_remote written as each entry lands
 //! ```
 //!
-//! A run holds one lock, so a sweep and a click never work on one app at once. The report of the
+//! A run holds its app's lock, so a sweep and a click never work on one app at once, and an app
+//! that is slow to answer holds up no other. The report of the
 //! last run of each app lives in memory: the page shows it, and a restart starts with none until
 //! the first sweep. What fusenet made in each app is not in memory but in `app_remote`.
 
@@ -175,7 +176,8 @@ struct Inner {
     indexers: Indexers,
     writer: ConfigWriter,
     out: Outbound,
-    running: tokio::sync::Mutex<()>,
+    /// One lock for each app, by name, held through a run against it.
+    running: Mutex<BTreeMap<String, Arc<tokio::sync::Mutex<()>>>>,
     reports: Mutex<BTreeMap<String, Kept>>,
 }
 
@@ -196,7 +198,7 @@ impl AppSync {
                 indexers,
                 writer,
                 out,
-                running: tokio::sync::Mutex::new(()),
+                running: Mutex::default(),
                 reports: Mutex::default(),
             }),
         })
@@ -267,7 +269,15 @@ impl AppSync {
     /// Runs `task` against the app named `name` now, and keeps and returns its report. `None` when
     /// the settings have no such app.
     pub async fn run(&self, name: &str, task: Task) -> Option<Report> {
-        let _alone = self.inner.running.lock().await;
+        let lock = Arc::clone(
+            self.inner
+                .running
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .entry(name.to_owned())
+                .or_default(),
+        );
+        let _alone = lock.lock().await;
         let snap = self.inner.live.snapshot();
         let app = snap.settings.apps.iter().find(|app| app.name == name)?;
         let report = self.run_one(&snap, app, task).await;
@@ -308,6 +318,11 @@ impl AppSync {
             .map(|app| app.name.clone())
             .collect();
         self.reports().retain(|name, _| names.contains(name));
+        self.inner
+            .running
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .retain(|name, lock| names.contains(name) || Arc::strong_count(lock) > 1);
         match self.inner.store.keep_app_remotes_of(names.clone()).await {
             Ok(0) => {}
             Ok(dropped) => tracing::info!(
