@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Journey: a watched series, the whole loop, on the real binary (feature: series). A person signs in,
-# presses Add, sets the library folder on the Settings tab it leads to, searches TVmaze for the show
-# and adds it with every episode monitored. The watcher searches the indexer for the episode that has
-# aired, grabs its release, the engine downloads the post from the news server, and the watcher files
-# the video in
-#   <library>/Show (2013)/Season 01/Show (2013) - S01E01 - Episode 1 [1080p WEB-DL].mkv
+# presses Add, which opens the search with nothing set first, searches TVmaze for the show and adds
+# it with every episode monitored, which makes the series category, whose folder is the library. The
+# watcher searches the indexer for the episode that has aired, grabs its release, the engine downloads
+# the post from the news server into the library's .fusenet folder, and the watcher files the video in
+#   <complete_dir>/series/Show (2013)/Season 01/Show (2013) - S01E01 - Episode 1 [1080p WEB-DL].mkv
 # byte for byte as it was posted, and the show page says Have. The episode that has not aired is never
 # asked for and never downloaded, though the indexer lists a release for it. Removing the show keeps the
 # file. Needs:
@@ -25,8 +25,7 @@ expect "doctor passes before driving" test $? -eq 0
 d=$RUN/evidence/series
 mkdir -p "$d"
 config=$WEB_DIR/config.toml
-library=$RUN/library
-mkdir -p "$library"
+library=$WEB_COMPLETE/series
 episode=$library/'Show (2013)'/'Season 01'/'Show (2013) - S01E01 - Episode 1 [1080p WEB-DL].mkv'
 posted=Show.S01E01.1080p.WEB.h264-FUSE.mkv
 
@@ -56,22 +55,18 @@ for row in re.findall(r"<tr class=\"episode\".*?</tr>", html, re.S):
     print(number, word)'
 }
 
-# --- no library: Series offers Add, and Add leads to the library tab of Settings
-page /series > "$d/series-no-library.html"
-expect "the Series page counts 0 series and offers Add, with no library field" \
-  sh -c "grep -q 'data-f=\"total\">0 series<' '$d/series-no-library.html' && grep -q 'href=\"/series/add\"' '$d/series-no-library.html' && ! grep -q 'name=\"library\"' '$d/series-no-library.html'"
-expect "the Add page sends a visitor to Settings, Series while there is no library" test "$(status_of /series/add)" = "303 $WEB_URL/settings/series?then=add"
-page "/settings/series?then=add" > "$d/settings-series.html"
-expect "the library tab has the folder field and carries the way on to Add" \
-  sh -c "grep -q 'name=\"library\"' '$d/settings-series.html' && grep -q 'name=\"then\" value=\"add\"' '$d/settings-series.html'"
-
-# --- the library is a folder the UI sets and fusenet writes to config.toml
-expect "a library that is not an absolute path is refused with 422 and nothing is written" \
-  sh -c "[ \"\$(curl -s -m 30 -o /dev/null -w '%{http_code}' -b 'fusenet_session=$session' -H 'Origin: $WEB_URL' --data-urlencode 'csrf=$(token)' --data-urlencode 'library=relative/folder' '$WEB_URL/settings/series/save')\" = 422 ] && ! grep -q '^library' '$config'"
-expect "the library tab saves the folder and goes on to Add" test "$(post /settings/series/save "library=$library" then=add)" = "303 $WEB_URL/series/add"
-expect "config.toml says it under [series], beside the metadata_url the launch wrote" \
-  sh -c "awk '/^\[/ { in_series = (\$0 == \"[series]\") } in_series' '$config' | grep -qxF 'library = \"$library\"' && grep -q '^metadata_url = \"$TVMAZE_URL\"' '$config'"
-expect "Add opens the search now" test "$(status_of /series/add)" = "200 "
+# --- a fresh server: Series offers Add, and Add is the search, with nothing to set first
+page /series > "$d/series-fresh.html"
+expect "the Series page counts 0 series and offers Add" \
+  sh -c "grep -q 'data-f=\"total\">0 series<' '$d/series-fresh.html' && grep -q 'href=\"/series/add\"' '$d/series-fresh.html'"
+expect "Add opens the search" test "$(status_of /series/add)" = "200 "
+page /settings/series > "$d/settings-series.html"
+expect "Settings, Series is one select of the categories, the series category chosen" \
+  sh -c "grep -q '<label for=\"series-category\">Category</label>' '$d/settings-series.html' && grep -q '<option value=\"series\" selected>' '$d/settings-series.html' && grep -q '<option value=\"tv\">' '$d/settings-series.html'"
+cp "$config" "$d/config-before.toml"
+expect "a name that is no category is refused with 422 and nothing is written" \
+  sh -c "[ \"\$(curl -s -m 30 -o /dev/null -w '%{http_code}' -b 'fusenet_session=$session' -H 'Origin: $WEB_URL' --data-urlencode 'csrf=$(token)' --data-urlencode 'category=no-such' '$WEB_URL/settings/series/save')\" = 422 ] && cmp -s '$config' '$d/config-before.toml'"
+expect "the library is not there before a show is grabbed" test ! -e "$library"
 
 # --- search TVmaze, then add
 page "/series/add?q=Show" > "$d/add-results.html"
@@ -85,6 +80,8 @@ indexer_synced "$TVMAZE_URL" "$TVMAZE_REQUESTS"
 cp "$TVMAZE_REQUESTS" "$d/tvmaze-requests.txt"
 expect "TVmaze was asked for the search by the show's name, then for the show with its episodes" \
   test "$(grep -vE '^/(fence-|search/shows\?q=show$)' "$d/tvmaze-requests.txt" | tr '\n' ' ')" = '/search/shows?q=Show /shows/1001?embed=episodes '
+expect "the add made the series category, folder series below complete_dir, with no Newznab category" \
+  sh -c "grep -A3 -xF '[[category]]' '$config' | tr '\n' ' ' | grep -qF 'name = \"series\" dir = \"series\" newznab = []'"
 expect "adding it again goes to the same show and changes nothing" \
   test "$(post /series/add/1001 resolution=any monitor=none) $(db 'SELECT COUNT(*) FROM series') $(db 'SELECT resolution FROM series')" = "303 $WEB_URL/series/1 1 1080p"
 
@@ -120,8 +117,10 @@ expect "the grab is settled, for episode 1 of the show, at 1080p WEB-DL" \
   test "$(db "SELECT g.quality, g.settled IS NOT NULL, e.season, e.number FROM series_grab g JOIN series_grab_episode ge ON ge.nzo_id = g.nzo_id JOIN episode e ON e.id = ge.episode")" = '1080p WEB-DL|1|1|1'
 expect "the episode row holds the file under the library" \
   test "$(db "SELECT file FROM episode WHERE number = 1")" = 'Show (2013)/Season 01/Show (2013) - S01E01 - Episode 1 [1080p WEB-DL].mkv'
-expect "the finished folder of the job is gone: the video moved out of it" \
-  sh -c "[ -z \"\$(find '$WEB_COMPLETE/series' -mindepth 1 2> /dev/null)\" ]"
+expect "the job was published in the library's .fusenet folder" \
+  test "$(db "SELECT output_dir FROM job WHERE nzo_id = '$id'")" = "$library/.fusenet"
+expect "and its folder there is gone: the video moved out of it" \
+  test -z "$(find "$library/.fusenet" -mindepth 1)"
 
 # --- the episode that has not aired is left alone, though the indexer lists a release for it
 expect "the indexer lists a release for episode 2" \
