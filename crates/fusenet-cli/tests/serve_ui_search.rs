@@ -1446,6 +1446,52 @@ async fn a_row_that_has_a_job_offers_a_quiet_grab_again_once_it_is_completed() {
     );
 }
 
+/// Two tabs, or two people, show a row with its Grab while nobody has the release, and both
+/// click: one job, and each answer is the row of that job. The indexer holds the NZB until both
+/// grabs are under way, and the paused queue keeps the job from finishing.
+#[tokio::test]
+async fn two_grabs_of_one_release_at_once_add_one_job_and_both_rows_follow_it() {
+    let (fleet, visit) = start("ui-search-grab-twice").await;
+    assert!(fleet.stack.call("mode=pause").await.get("status").bool());
+    let html = page(&fleet, &visit, "type=search&q=Beta").await;
+    let row = results(&html)[0].clone();
+    assert!(row.button);
+    fleet.indexer(3).set_faults(IndexerFaults {
+        hold_download: true,
+        ..IndexerFaults::default()
+    });
+    let lift = async {
+        support::eventually("the first grab asks the indexer for the NZB", || {
+            fleet.downloads(3) == 1
+        })
+        .await;
+        fleet.indexer(3).set_faults(IndexerFaults::default());
+    };
+    let (first, second, ()) = tokio::join!(
+        grab(&fleet, &visit, row.id, &[]),
+        grab(&fleet, &visit, row.id, &[]),
+        lift
+    );
+    let jobs = fleet.jobs_named(&row.title);
+    assert_eq!(jobs.len(), 1, "one job for the release: {jobs:?}");
+    assert_eq!(fleet.jobs(), 1);
+    let later = grab(&fleet, &visit, row.id, &[]).await;
+    assert_eq!(
+        fleet.jobs(),
+        1,
+        "a page from before the grab, clicked later, adds none either"
+    );
+    for response in [first, second, later] {
+        assert_eq!(response.status, 200, "{}", response.text());
+        let fragment = response.text();
+        assert!(!fragment.contains("data-grab"), "{fragment}");
+        assert!(
+            fragment.contains(&format!("/queue#job-{}", jobs[0])),
+            "the row links to the one job: {fragment}"
+        );
+    }
+}
+
 #[tokio::test]
 async fn the_form_is_one_row_with_the_box_the_category_the_indexer_and_the_button() {
     let (fleet, visit) = start("ui-search-one-row").await;

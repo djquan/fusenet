@@ -16,8 +16,8 @@ use fusenet_config::NoDupes;
 use super::{StagedNzb, StoreError, dupes, history, narrate, target};
 use crate::domain::{
     CategoryName, DUPLICATE_MESSAGE, FailKind, Failure, FetchUrl, Fetched, HoldKind, JobColumns,
-    JobRow, NzoId, Phase, PhaseKind, Pp, Priority, QueueState, ScriptName, Source, Target,
-    Timestamp, Verdict, WrongStage, judge,
+    JobRow, NzoId, Phase, PhaseKind, Pp, Priority, QueueState, ReleaseLink, ScriptName, Source,
+    Target, Timestamp, Verdict, WrongStage, judge,
 };
 
 /// A job to add: everything the table needs for a row that is waiting in the queue.
@@ -56,6 +56,17 @@ pub struct NewJob {
     pub nzb: StagedNzb,
 }
 
+/// The release a job is grabbed as, written in the commit that adds the job.
+#[derive(Debug)]
+pub struct JobRelease {
+    /// What the job's row names.
+    pub link: ReleaseLink,
+    /// The copies of the release that a job that is not finished must not have already: when one
+    /// does, nothing is added and the add answers with that job. A grab that always adds a job
+    /// names none.
+    pub once_of: Vec<i64>,
+}
+
 /// What an add came to. The folder is the one the job got, which can be `name.1`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Added {
@@ -66,6 +77,9 @@ pub enum Added {
     Failed(Target),
     /// `no_dupes` is `discard` and the job duplicates a completed one: nothing was written.
     Discarded,
+    /// This job, which is not finished, has one of the copies [`JobRelease::once_of`] names:
+    /// nothing was written.
+    Existing(NzoId),
 }
 
 impl Added {
@@ -73,7 +87,7 @@ impl Added {
     pub fn target(&self) -> Option<&Target> {
         match self {
             Self::Queued(target) | Self::Failed(target) => Some(target),
-            Self::Discarded => None,
+            Self::Discarded | Self::Existing(_) => None,
         }
     }
 }
@@ -361,10 +375,19 @@ pub(super) fn mark(row: &mut JobRow, verdict: Verdict) {
     }
 }
 
-/// Adds the job in the first free folder at or after the one it asked for, unless `no_dupes`
-/// refuses it, and says what came of it. Whether the job duplicates another is read in the same
-/// transaction that writes it.
-pub(super) fn add(conn: &Connection, job: &NewJob) -> Result<Added, StoreError> {
+/// Adds the job in the first free folder at or after the one it asked for, linked to `release`,
+/// unless a job that is not finished has the release already or `no_dupes` refuses it, and says
+/// what came of it. Both are read in the same transaction that writes the job.
+pub(super) fn add(
+    conn: &Connection,
+    job: &NewJob,
+    release: Option<&JobRelease>,
+) -> Result<Added, StoreError> {
+    if let Some(release) = release
+        && let Some(open) = open_job_of(conn, &release.once_of)?
+    {
+        return Ok(Added::Existing(open));
+    }
     let found = dupes::find(conn, job.dupes, &job.name, job.nzb.content(), None)?;
     let verdict = judge(job.dupes, job.priority, found);
     if verdict == Verdict::Discard {
@@ -372,6 +395,7 @@ pub(super) fn add(conn: &Connection, job: &NewJob) -> Result<Added, StoreError> 
     }
     let target = target::free(conn, &job.target, None)?;
     let mut row = job.row(target.clone());
+    row.release = release.map(|release| release.link.clone());
     mark(&mut row, verdict);
     insert(conn, &row)?;
     narrate::added(&row);
@@ -382,6 +406,22 @@ pub(super) fn add(conn: &Connection, job: &NewJob) -> Result<Added, StoreError> 
         return Ok(Added::Failed(target));
     }
     Ok(Added::Queued(target))
+}
+
+/// The oldest job that is not finished and was grabbed as one of the releases `ids`.
+pub(super) fn open_job_of(conn: &Connection, ids: &[i64]) -> Result<Option<NzoId>, StoreError> {
+    if ids.is_empty() {
+        return Ok(None);
+    }
+    let ids = serde_json::to_string(ids).unwrap_or_default();
+    let found: Option<String> = conn
+        .prepare(
+            "SELECT nzo_id FROM job WHERE release_id IN (SELECT value FROM json_each(?1)) \
+             AND phase != 'finished' ORDER BY id LIMIT 1",
+        )?
+        .query_row([ids], |row| row.get(0))
+        .optional()?;
+    Ok(found.as_deref().and_then(NzoId::parse))
 }
 
 pub(super) fn add_grab(conn: &Connection, grab: &NewGrab) -> Result<(), StoreError> {

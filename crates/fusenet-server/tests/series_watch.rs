@@ -881,6 +881,140 @@ async fn a_season_search_cut_at_its_last_page_asks_for_each_episode_it_still_wan
 }
 
 #[tokio::test]
+async fn a_daily_show_whose_season_search_is_cut_asks_for_no_episode_one_by_one() {
+    let mut w = World::start(spec()).await;
+    let mut show = FakeShow::new(OFFICE, "The Daily Show", Some("1996-07-22")).tvdb(TVDB);
+    for number in 1..=30 {
+        let aired = w.now() - (31 - i64::from(number)) * DAY;
+        show = show.episode(2024, number, format!("Guest {number}"), Some(aired));
+    }
+    w.tvmaze.set_shows(vec![show]);
+    // More releases of the season than five pages hold, every one named by the day it aired, as
+    // a talk show's are: no release of them is ever taken.
+    let releases = (0..505_i64)
+        .map(|n| {
+            let (month, day) = (n % 12 + 1, n % 28 + 1);
+            let title =
+                format!("The.Daily.Show.2024.{month:02}.{day:02}.Guest.1080p.WEB.h264-D{n:03}");
+            let mut dated = Release::new(
+                &title,
+                &title,
+                1_800_000_000 - n * 60,
+                1_500_000_000,
+                w.nzb(0),
+            );
+            dated.item.ids.tvdb = Some(TVDB);
+            dated.item.attrs = vec![("season".to_owned(), "S2024".to_owned())];
+            dated
+        })
+        .collect();
+    w.indexer.set_releases(releases);
+    let id = w.add_all(OFFICE).await;
+
+    w.step().await;
+
+    let pages = season_searches(&w)
+        .iter()
+        .filter(|seen| seen.param("ep").is_none())
+        .count();
+    assert_eq!(pages, 5, "the season search reads five pages");
+    assert_eq!(
+        episode_searches(&w).len(),
+        0,
+        "a search of each episode would find only more dated releases"
+    );
+    assert_eq!(
+        w.queued().await,
+        0,
+        "no search of an episode waits for the next step"
+    );
+    let now = w.now();
+    assert_eq!(
+        w.searches(id),
+        [
+            SearchRow::done("show", now, 0, Some("by season")),
+            SearchRow::done("season 2024", now, 0, Some("nothing found")),
+        ]
+    );
+    assert!(w.live_titles().await.is_empty());
+}
+
+#[tokio::test]
+async fn a_special_is_listed_and_never_searched_for_or_grabbed_as_an_episode_numbered_zero() {
+    let mut w = World::start(spec()).await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(w.now() - 30 * DAY))
+            .special(1, "Christmas Party", Some(w.now() - 20 * DAY))
+            .special(1, "Blooper Reel", Some(w.now() - 10 * DAY)),
+    ]);
+    // Releases that name a special by a number zero, which the feed lists.
+    w.indexer.set_releases(vec![
+        release(
+            "The.Office.S00E00.Christmas.Party.1080p.WEB.h264-FUSE",
+            Some(TVDB),
+            0,
+            0,
+            w.nzb(1),
+        ),
+        release(
+            "The.Office.S01E00.Christmas.Party.1080p.WEB.h264-FUSE",
+            Some(TVDB),
+            1,
+            0,
+            w.nzb(2),
+        ),
+        release(
+            "The.Office.S00E01.Blooper.Reel.1080p.WEB.h264-FUSE",
+            Some(TVDB),
+            0,
+            1,
+            w.nzb(3),
+        ),
+    ]);
+    let id = w.add_all(OFFICE).await;
+
+    w.step().await;
+
+    let detail = w.app.series().detail(id).await.unwrap().unwrap();
+    let specials: Vec<(u16, &str, EpisodeState)> = detail
+        .specials
+        .iter()
+        .map(|special| {
+            (
+                special.season,
+                special.title.as_str(),
+                special.state.clone(),
+            )
+        })
+        .collect();
+    assert_eq!(
+        specials,
+        [
+            (1, "Christmas Party", EpisodeState::Unmonitored),
+            (1, "Blooper Reel", EpisodeState::Unmonitored),
+        ],
+        "both specials are listed in the season TVmaze gives them, and neither is wanted"
+    );
+    assert!(
+        feeds(&w) > 0,
+        "the feed listed the releases of the specials"
+    );
+    assert!(w.live_titles().await.is_empty(), "and none was grabbed");
+    assert_eq!(
+        season_searches(&w).iter().map(asked).collect::<Vec<_>>(),
+        [(
+            "tvsearch".to_owned(),
+            Some(TVDB.to_string()),
+            Some("1".to_owned()),
+            Some("1".to_owned())
+        )],
+        "the one numbered episode is all that is asked for"
+    );
+}
+
+#[tokio::test]
 async fn a_new_episode_in_a_show_that_tvmaze_changed_is_searched_for_when_the_show_is_read_again() {
     let mut w = World::start(spec()).await;
     let now = w.now();
@@ -942,6 +1076,62 @@ async fn a_release_that_cannot_be_had_is_left_out_and_the_next_best_is_grabbed_i
         w.blocks(id).is_empty(),
         "a release that could not be had is not blocked: the indexer may have it again"
     );
+}
+
+#[tokio::test]
+async fn a_release_the_add_path_discards_as_a_duplicate_is_blocked_and_never_fetched_again() {
+    use crate::common::{new_job, nzo};
+    let mut w = World::start(Spec {
+        downloads: "no_dupes = \"discard\"\n",
+        ..spec()
+    })
+    .await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(w.now() - DAY)),
+    ]);
+    w.indexer
+        .set_releases(vec![release(E1, Some(TVDB), 1, 1, w.nzb(0))]);
+    let staged = w.store.stage(w.nzb(0)).await.unwrap();
+    let mut mine = new_job(nzo(1), staged);
+    mine.name = E1.to_owned();
+    mine.target.output_dir = w.places.path().join("complete").join("tv");
+    mine.target.folder = E1.to_owned();
+    w.store.add_job(mine).await.unwrap();
+    w.dispatcher.wake();
+    w.completed(&nzo(1)).await;
+    let id = w.add_all(OFFICE).await;
+
+    w.step().await;
+    assert!(
+        w.live_grabs().await.is_empty(),
+        "the add path discarded it: the same release completed before"
+    );
+    let grabs = |w: &World| -> i64 {
+        w.sql(|conn| {
+            conn.query_row("SELECT COUNT(*) FROM grab", [], |row| row.get(0))
+                .unwrap()
+        })
+    };
+    assert_eq!((w.downloaded().len(), grabs(&w)), (1, 1));
+    for _ in 0..4 {
+        w.advance(8 * 3_600);
+        w.step().await;
+    }
+    assert_eq!(
+        (w.downloaded().len(), grabs(&w)),
+        (1, 1),
+        "the NZB the add path refused is neither taken again from the indexer nor from the copy kept for a day"
+    );
+    assert_eq!(
+        w.blocks(id)
+            .iter()
+            .map(|(title, _)| title.as_str())
+            .collect::<Vec<_>>(),
+        [E1]
+    );
+    assert_eq!(w.state(id, 1, 1).await, EpisodeState::Wanted);
 }
 
 #[tokio::test]

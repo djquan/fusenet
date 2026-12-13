@@ -301,19 +301,102 @@ async fn an_ended_show_a_web_channel_and_a_show_with_no_premiere_are_as_tvmaze_h
     server.shutdown().await;
 }
 
+/// TVmaze's answer of `/shows/335/episodes?specials=1`, Sherlock's episodes with its specials.
+fn real_episodes() -> Vec<Value> {
+    let path = format!(
+        "{}/../../fixtures/tv/show-sherlock-specials/episodes.json",
+        env!("CARGO_MANIFEST_DIR")
+    );
+    let bytes = std::fs::read(&path).unwrap_or_else(|e| panic!("{path}: {e}"));
+    let Value::Array(episodes) = serde_json::from_slice(&bytes).unwrap() else {
+        panic!("{path} is not a list");
+    };
+    episodes
+}
+
+#[tokio::test]
+async fn an_episode_has_the_fields_of_a_real_one_and_a_special_is_shaped_as_tvmaze_shapes_one() {
+    let server = start().await;
+    let real = real_episodes();
+    let real_special = real
+        .iter()
+        .find(|episode| episode["type"] == "significant_special")
+        .unwrap();
+    assert_eq!(real_special["number"], Value::Null);
+    assert!(real_special["season"].is_u64());
+    let listed = get(&server, "/shows/1001/episodes?specials=1").await.json();
+    let listed = listed.as_array().unwrap();
+    assert_eq!(listed.len(), 4);
+    for episode in listed {
+        assert_eq!(keys(episode), keys(&real[0]), "{episode}");
+        assert_eq!(
+            keys(&episode["_links"]["show"]),
+            keys(&real[0]["_links"]["show"])
+        );
+    }
+    let special = &listed[3];
+    assert_eq!(special["type"], real_special["type"]);
+    assert_eq!(special["number"], Value::Null);
+    assert_eq!(special["season"], 1);
+    assert_eq!(special["airdate"], "2013-09-26");
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn a_special_is_listed_only_when_the_episodes_are_asked_for_with_specials_as_on_tvmaze() {
+    let server = start().await;
+    let names = |episodes: &Value| -> Vec<String> {
+        episodes
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|episode| episode["name"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let regular = ["Pilot", "Second", "Return"];
+    let embedded = get(&server, "/shows/1001?embed=episodes").await.json();
+    assert_eq!(names(&embedded["_embedded"]["episodes"]), regular);
+    let embedded = get(&server, "/shows/1001?embed=episodes&specials=1")
+        .await
+        .json();
+    assert_eq!(
+        names(&embedded["_embedded"]["episodes"]),
+        regular,
+        "TVmaze embeds no special whatever else is asked"
+    );
+    assert_eq!(
+        names(&get(&server, "/shows/1001/episodes").await.json()),
+        regular
+    );
+    let all = get(&server, "/shows/1001/episodes?specials=1").await.json();
+    assert_eq!(
+        names(&all),
+        ["Pilot", "Second", "Return", "Behind the Scenes"]
+    );
+    let ids = |episodes: &Value| -> Vec<u64> {
+        episodes
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|episode| episode["id"].as_u64().unwrap())
+            .collect()
+    };
+    assert_eq!(
+        ids(&embedded["_embedded"]["episodes"]),
+        ids(&all)[..3],
+        "an episode has one id in every list"
+    );
+    server.shutdown().await;
+}
+
 #[tokio::test]
 async fn a_show_embeds_its_episodes_with_tvmazes_field_names() {
     let server = start().await;
     let show = get(&server, "/shows/1001?embed=episodes").await.json();
     let episodes = show["_embedded"]["episodes"].as_array().unwrap();
-    assert_eq!(episodes.len(), 4);
+    assert_eq!(episodes.len(), 3);
     for episode in episodes {
-        for key in [
-            "id", "url", "name", "season", "number", "type", "airdate", "airtime", "airstamp",
-            "runtime",
-        ] {
-            assert!(episode.get(key).is_some(), "no `{key}` in {episode}");
-        }
+        assert_eq!(keys(episode), keys(&real_episodes()[0]), "{episode}");
     }
     let pilot = &episodes[0];
     assert_eq!(pilot["name"], "Pilot");
@@ -342,12 +425,6 @@ async fn a_show_embeds_its_episodes_with_tvmazes_field_names() {
     assert_eq!(unscheduled["airdate"], "");
     assert_eq!(unscheduled["airtime"], "");
     assert_eq!(unscheduled["airstamp"], Value::Null);
-
-    let special = &episodes[3];
-    assert_eq!(special["number"], Value::Null);
-    assert_eq!(special["type"], "significant_special");
-    assert_eq!(special["season"], 1);
-    assert_eq!(special["airdate"], "2013-09-26");
     server.shutdown().await;
 }
 
@@ -390,10 +467,10 @@ async fn every_episode_has_an_id_no_other_episode_of_any_show_has() {
     let mut ids = BTreeSet::new();
     let mut count = 0;
     for id in [1001, 1002, 1003, 1004] {
-        let show = get(&server, &format!("/shows/{id}?embed=episodes"))
+        let episodes = get(&server, &format!("/shows/{id}/episodes?specials=1"))
             .await
             .json();
-        for episode in show["_embedded"]["episodes"].as_array().unwrap() {
+        for episode in episodes.as_array().unwrap() {
             ids.insert(episode["id"].as_u64().unwrap());
             count += 1;
         }
@@ -411,7 +488,10 @@ async fn an_unknown_show_a_bad_id_and_an_unknown_path_are_404() {
         "/shows/9999?embed=episodes",
         "/shows/abc",
         "/shows/",
-        "/shows/1001/episodes",
+        "/shows/9999/episodes",
+        "/shows/1001/seasons",
+        "/shows/1001/episodes/1",
+        "/shows/1001/",
         "/people/1",
         "/",
     ] {

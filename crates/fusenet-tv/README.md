@@ -14,8 +14,10 @@ The hostile input here is a release name from an indexer and a JSON answer from 
 | `title::key` | The key two spellings of a title share: lowercase, `&` read as `and`, a Latin letter with a mark (Latin-1 Supplement and Latin Extended-A) read as the letter without it, every run of other characters dropped, a last word that is a year (1900 to 2099) dropped when a word comes before it |
 | `title::Name::new` | A title or a release's show part read for comparing: its `key`, the `year` that ended it, which the key leaves out, and the key `without_country` when its last word is `us`, `uk`, `au`, `nz` or `ca` and a word comes before it |
 | `tvmaze::read_search` -> `ShowHit` | `GET /search/shows?q=`: the score and the `Show` of each hit |
-| `tvmaze::read_show` -> `Show` | `GET /shows/{id}?embed=episodes`: id, name, page, premiere (`AirDate`), status, network (the web channel when there is none) and its country (ISO 3166, `US`, `GB`), `thetvdb` and `imdb` ids, and the `Episode`s (a special with no number among them) with their air time in unix seconds |
+| `tvmaze::read_show` -> `Show` | `GET /shows/{id}`: id, name, page, premiere (`AirDate`), status, network (the web channel when there is none) and its country (ISO 3166, `US`, `GB`), `thetvdb` and `imdb` ids, and the `Episode`s of `?embed=episodes` when it has them, which TVmaze lists with no special |
+| `tvmaze::read_episodes` -> `Vec<Episode>` | `GET /shows/{id}/episodes?specials=1`: the episodes with their air time in unix seconds, and the `significant_special`s with no number among them, the only answer that lists them. Held to the same limits as a show |
 | `choose::choose` -> `Pick` | The offers to grab, from a `choose::Show`, the `Wants` and the `Offer`s: five rules, then a ranking, then no two picks that share an episode |
+| `choose::is_numbered_release` | Whether an offer is a release of the show numbered by episode or season, wanted or not: the first two rules of `choose`. The watcher asks a search of each episode only when a cut season search held one |
 | `choose::Wants::{in_season, season_pack}` | The episodes wanted in a season, and the episodes a pack of the whole season would give, when it has fully aired and every monitored episode of it is wanted. `choose` reads the season pack rule from it, and so does the watcher when it plans a search |
 | `AirDate`, `parse_rfc3339` | A calendar date from year 1 to 9999 and its unix second; an RFC 3339 time with its offset to unix seconds, by hand |
 
@@ -24,7 +26,7 @@ The hostile input here is a release name from an indexer and a JSON answer from 
 ## What the readers do with what they are sent
 
 - **Release names:** a name longer than `MAX_TITLE_BYTES` (1,024) or one that names more than `MAX_EPISODES` (50) distinct episodes is `None`. So is a name with no numbering (a movie, an anime name that numbers its episodes with a bare `- 05`), a pack of several seasons (`S01-S03`, `Seasons 1-3`), a part of a season (a season number followed by `Vol`, `Volume`, `Part`, `Pt`, `Disc`, `Disk`, `Extras`, `Bonus`, `Special`, `Specials` or `Featurettes`, so a pack of `S04.Part.1` is never taken for the whole of season 4), an episode labelled `EP`, `Episode` or `E` after a season that goes on as a list or a range (`S01.EP01-EP03`), and a range that runs backwards or into another season. The show is empty for a file named `S01E02.mkv`.
-- **The numbering is the first of the strongest kind.** `S01E02`, `S01` and `Season 1` come before `1x02`, which comes before a date, so `Show.24x7.S01E01` is season 1 and `9-1-1` is no date. `PROPER` and the picture are read after the numbering only, so a show called `The Proper Show` has revision 1.
+- **The numbering is the first of the strongest kind.** `S01E02` and `S01` come before `Season 1`, which comes before `1x02`, which comes before a date, so `Show.24x7.S01E01` is season 1, `The.Four.Seasons.2025.S01E01` is no pack of seasons and `9-1-1` is no date. `PROPER` and the picture are read after the numbering only, so a show called `The Proper Show` has revision 1.
 - **TVmaze answers** over `tvmaze::MAX_BYTES` (8 MiB) are refused before they are parsed, and a list of more than `MAX_EPISODES` (20,000, twice Days of Our Lives) episodes or `MAX_HITS` (1,000) hits is `ReadError::TooMany`. The list is read through a visitor that keeps the first of them and skips the rest without building them. Unknown fields are ignored. A show needs an `id` and a `name`.
 - **Specials** TVmaze gives no `number` are kept, with none, when TVmaze calls them `significant_special` (a film between seasons), and left out otherwise (a making-of, a pilot that never aired). An episode with no season, one whose season or number does not fit 0 to 65535, and one that repeats an earlier id or season and number are left out, so that no answer can break a store's unique keys.
 - **An episode's `aired`** is its `airstamp`, else the start of its `airdate` in UTC, else `None`.
@@ -75,7 +77,7 @@ fn main() {
 }
 ```
 
-A show from TVmaze, with an episode that has no number (a special) left out:
+A show from TVmaze, with an episode that has no number and is not a `significant_special` left out:
 
 ```rust
 use fusenet_tv::tvmaze::{ReadError, read_show};

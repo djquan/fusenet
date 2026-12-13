@@ -70,12 +70,13 @@ pub struct Show {
     /// The country of the network, else of the web channel, as ISO 3166 writes it (`US`, `GB`).
     /// `None` when neither has one that is two letters.
     pub country: Option<String>,
-    /// TheTVDB id.
+    /// TheTVDB id. An id of 0 is none.
     pub tvdb: Option<u32>,
     /// IMDb id, with its `tt`.
     pub imdb: Option<String>,
     /// The episodes, in TVmaze's order, with the specials TVmaze gives no number that count
-    /// (`significant_special`).
+    /// (`significant_special`). TVmaze embeds no special in a show: only [`read_episodes`] reads
+    /// them.
     pub episodes: Vec<Episode>,
 }
 
@@ -108,30 +109,54 @@ pub fn read_search(bytes: &[u8]) -> Result<Vec<ShowHit>, ReadError> {
             limit: MAX_HITS,
         });
     }
-    Ok(hits.items.into_iter().map(RawHit::into_hit).collect())
+    Ok(hits
+        .items
+        .into_iter()
+        .map(|hit| ShowHit {
+            score: hit.score,
+            show: hit.show.into_show(Vec::new()),
+        })
+        .collect())
 }
 
-/// Reads the answer of `GET /shows/{id}?embed=episodes`.
+/// Reads the answer of `GET /shows/{id}`, with the episodes of `?embed=episodes` when it has them.
 ///
-/// Fails when the answer is over [`MAX_BYTES`], lists more than [`MAX_EPISODES`] episodes
-/// (counting the specials), or has no show `id` and `name`. An episode with no season, a season
-/// or number outside 0 to 65535, no number unless TVmaze calls it a `significant_special`, or an
-/// id or a season and number an earlier one has, is left out. An episode's `aired` is its
-/// `airstamp`, else the start of its `airdate` in UTC.
+/// Fails when the answer is over [`MAX_BYTES`], lists more than [`MAX_EPISODES`] episodes, or has
+/// no show `id` and `name`. The episodes are kept as [`read_episodes`] keeps them.
 pub fn read_show(bytes: &[u8]) -> Result<Show, ReadError> {
     check_size(bytes)?;
-    let raw: RawShow = serde_json::from_slice(bytes)?;
-    if raw
-        .embedded
-        .as_ref()
-        .is_some_and(|e| e.episodes.as_ref().is_some_and(|c| c.overflow))
-    {
+    let mut raw: RawShow = serde_json::from_slice(bytes)?;
+    let episodes = match raw.embedded.take().and_then(|e| e.episodes) {
+        Some(capped) if capped.overflow => {
+            return Err(ReadError::TooMany {
+                what: "episodes",
+                limit: MAX_EPISODES,
+            });
+        }
+        Some(capped) => capped.items,
+        None => Vec::new(),
+    };
+    Ok(raw.into_show(episodes))
+}
+
+/// Reads the answer of `GET /shows/{id}/episodes?specials=1`: the show's episodes and its
+/// specials, which no other answer lists.
+///
+/// Fails when the answer is over [`MAX_BYTES`], lists more than [`MAX_EPISODES`] episodes
+/// (counting the specials), or is not a list of episodes with an `id`. An episode with no season,
+/// a season or number outside 0 to 65535, no number unless TVmaze calls it a
+/// `significant_special`, or an id or a season and number an earlier one has, is left out. An
+/// episode's `aired` is its `airstamp`, else the start of its `airdate` in UTC.
+pub fn read_episodes(bytes: &[u8]) -> Result<Vec<Episode>, ReadError> {
+    check_size(bytes)?;
+    let raw: Capped<RawEpisode, MAX_EPISODES> = serde_json::from_slice(bytes)?;
+    if raw.overflow {
         return Err(ReadError::TooMany {
             what: "episodes",
             limit: MAX_EPISODES,
         });
     }
-    Ok(raw.into_show())
+    Ok(episodes(raw.items))
 }
 
 fn check_size(bytes: &[u8]) -> Result<(), ReadError> {
@@ -144,24 +169,16 @@ fn check_size(bytes: &[u8]) -> Result<(), ReadError> {
     Ok(())
 }
 
+/// A search embeds no episodes, so whatever a hit's show embeds is skipped unread.
 #[derive(Deserialize)]
 struct RawHit {
     #[serde(default)]
     score: f64,
-    show: RawShow,
-}
-
-impl RawHit {
-    fn into_hit(self) -> ShowHit {
-        ShowHit {
-            score: self.score,
-            show: self.show.into_show(),
-        }
-    }
+    show: RawShow<IgnoredAny>,
 }
 
 #[derive(Deserialize)]
-struct RawShow {
+struct RawShow<Embedded = RawEmbedded> {
     id: u32,
     name: String,
     url: Option<String>,
@@ -172,7 +189,7 @@ struct RawShow {
     web_channel: Option<RawNamed>,
     externals: Option<RawExternals>,
     #[serde(rename = "_embedded")]
-    embedded: Option<RawEmbedded>,
+    embedded: Option<Embedded>,
 }
 
 #[derive(Deserialize)]
@@ -218,8 +235,8 @@ struct RawEpisode {
     airstamp: Option<String>,
 }
 
-impl RawShow {
-    fn into_show(self) -> Show {
+impl<Embedded> RawShow<Embedded> {
+    fn into_show(self, raw_episodes: Vec<RawEpisode>) -> Show {
         let country = self
             .network
             .as_ref()
@@ -227,13 +244,14 @@ impl RawShow {
             .or_else(|| self.web_channel.as_ref().and_then(RawNamed::country));
         let named = |named: Option<RawNamed>| named.and_then(|n| n.name).filter(|n| !n.is_empty());
         let (tvdb, imdb) = match self.externals {
-            Some(e) => (e.thetvdb.and_then(|id| u32::try_from(id).ok()), e.imdb),
+            Some(e) => (
+                e.thetvdb
+                    .and_then(|id| u32::try_from(id).ok())
+                    .filter(|&id| id != 0),
+                e.imdb,
+            ),
             None => (None, None),
         };
-        let raw_episodes = self
-            .embedded
-            .and_then(|e| e.episodes)
-            .map_or_else(Vec::new, |c| c.items);
         Show {
             id: self.id,
             name: self.name,

@@ -4,7 +4,8 @@
 
 use fusenet_tv::AirDate;
 use fusenet_tv::tvmaze::{
-    Episode, MAX_BYTES, MAX_EPISODES, MAX_HITS, ReadError, Show, read_search, read_show,
+    Episode, MAX_BYTES, MAX_EPISODES, MAX_HITS, ReadError, Show, read_episodes, read_search,
+    read_show,
 };
 use std::collections::BTreeMap;
 
@@ -187,15 +188,11 @@ fn a_significant_special_is_kept_with_no_number_and_the_others_are_left_out() {
     assert_eq!(all.len(), 18);
     assert_eq!(all.iter().filter(|e| e["number"].is_null()).count(), 6);
 
-    let mut document: serde_json::Value =
-        serde_json::from_slice(&fixture("show-sherlock", "show.json")).unwrap();
-    document["_embedded"]["episodes"] = episodes;
-    let read = read_show(document.to_string().as_bytes()).unwrap();
-    assert_eq!(read.episodes.len(), 13);
-    let names: Vec<&str> = read.episodes.iter().map(|e| e.name.as_str()).collect();
+    let read = read_episodes(&with_specials).unwrap();
+    assert_eq!(read.len(), 13);
+    let names: Vec<&str> = read.iter().map(|e| e.name.as_str()).collect();
     assert!(names.contains(&"The Abominable Bride"), "{names:?}");
     let bride = read
-        .episodes
         .iter()
         .find(|e| e.name == "The Abominable Bride")
         .unwrap();
@@ -212,7 +209,6 @@ fn a_significant_special_is_kept_with_no_number_and_the_others_are_left_out() {
         assert!(!names.contains(&left_out), "{left_out}");
     }
     let numbered: Vec<&Episode> = read
-        .episodes
         .iter()
         .filter(|e| e.name != "The Abominable Bride")
         .collect();
@@ -480,6 +476,16 @@ fn an_id_that_is_too_big_for_a_u32_is_none_and_not_an_error() {
     let show = read(r#"{"id":1,"name":"X","externals":{"thetvdb":99999999999,"imdb":"tt1"}}"#);
     assert_eq!(show.tvdb, None);
     assert_eq!(show.imdb.as_deref(), Some("tt1"));
+}
+
+#[test]
+fn a_tvdb_id_of_0_is_none() {
+    let show = read(r#"{"id":1,"name":"X","externals":{"thetvdb":0,"imdb":"tt1"}}"#);
+    assert_eq!(show.tvdb, None);
+    let hits =
+        read_search(br#"[{"score":1,"show":{"id":1,"name":"X","externals":{"thetvdb":0}}}]"#)
+            .unwrap();
+    assert_eq!(hits[0].show.tvdb, None);
 }
 
 fn episode_json(fields: &str) -> Show {
@@ -757,6 +763,60 @@ fn a_flood_of_tiny_episodes_ends_at_the_limit() {
 }
 
 #[test]
+fn an_episode_list_is_held_to_the_limits_of_a_show() {
+    let list = |count: usize| {
+        let episodes: Vec<String> = (1..=count)
+            .map(|n| format!(r#"{{"id":{n},"season":1,"number":{n}}}"#))
+            .collect();
+        format!("[{}]", episodes.join(","))
+    };
+    assert_eq!(
+        read_episodes(list(MAX_EPISODES).as_bytes()).unwrap().len(),
+        MAX_EPISODES
+    );
+    assert!(matches!(
+        read_episodes(list(MAX_EPISODES + 1).as_bytes()),
+        Err(ReadError::TooMany {
+            what: "episodes",
+            limit: MAX_EPISODES
+        })
+    ));
+    let specials = vec![r#"{"id":1,"season":1,"number":null}"#; MAX_EPISODES + 1].join(",");
+    assert!(
+        matches!(
+            read_episodes(format!("[{specials}]").as_bytes()),
+            Err(ReadError::TooMany { .. })
+        ),
+        "the specials count, kept or not"
+    );
+    let mut padded = b"[]".to_vec();
+    padded.resize(MAX_BYTES + 1, b' ');
+    assert!(matches!(
+        read_episodes(&padded),
+        Err(ReadError::TooLarge { .. })
+    ));
+    padded.truncate(MAX_BYTES);
+    assert_eq!(read_episodes(&padded).unwrap(), []);
+}
+
+#[test]
+fn an_episode_list_that_is_not_a_list_of_episodes_is_refused() {
+    for bytes in [
+        &fixture("show-sherlock", "show.json")[..],
+        br#"{"id":1,"name":"X"}"#,
+        br#"[{"season":1,"number":1}]"#,
+        b"[1, 2",
+        b"",
+    ] {
+        assert!(
+            matches!(read_episodes(bytes), Err(ReadError::Json(_))),
+            "{:?}",
+            String::from_utf8_lossy(&bytes[..bytes.len().min(40)])
+        );
+    }
+}
+
+#[test]
 fn a_search_lists_at_most_the_hit_limit() {
     let hits = |count: usize| {
         let one = r#"{"score":1,"show":{"id":1,"name":"X"}}"#;
@@ -772,6 +832,22 @@ fn a_search_lists_at_most_the_hit_limit() {
         matches!(err, ReadError::TooMany { what: "hits", limit } if limit == MAX_HITS),
         "{err}"
     );
+}
+
+#[test]
+fn a_search_reads_no_episodes_whatever_its_hits_embed() {
+    // TVmaze's search embeds none. A hostile one whose every hit embeds the most a show may have
+    // was read at twelve times its size.
+    let episodes: Vec<String> = (1..=3)
+        .map(|n| format!(r#"{{"id":{n},"season":1,"number":{n}}}"#))
+        .collect();
+    let body = format!(
+        r#"[{{"score":1,"show":{{"id":1,"name":"X","_embedded":{{"episodes":[{}]}}}}}}]"#,
+        episodes.join(",")
+    );
+    let hits = read_search(body.as_bytes()).unwrap();
+    assert_eq!(hits.len(), 1);
+    assert_eq!(hits[0].show.episodes, []);
 }
 
 #[test]

@@ -523,6 +523,13 @@ impl SearchButton {
             waiting: searching.get(&target).copied(),
         }
     }
+
+    /// The button's id, the same in each markup that replaces it, so that htmx keeps the focus
+    /// on it: `search-series-7-season-2` for `/series/7/season/2/search`.
+    pub fn dom_id(&self) -> String {
+        let target = self.path.strip_suffix("/search").unwrap_or(&self.path);
+        format!("search{}", target.replace('/', "-"))
+    }
 }
 
 /// What a notice says a finished search came to: `Season 1: 2 grabbed`, `S01E02 Pilot: nothing
@@ -925,6 +932,7 @@ mod tests {
                 waiting: Some(SearchId::new(9)),
             })
         );
+        assert_eq!(search(1).unwrap().dom_id(), "search-series-3-episode-1");
         assert_eq!(search(2), None, "unaired");
         assert_eq!(search(3), None, "no number");
         assert_eq!(show.search.path, "/series/3/search");

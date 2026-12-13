@@ -133,8 +133,10 @@ impl Store {
 
     /// Settles a live grab, in one commit: the files of [`Settlement`] go on their episodes, a
     /// block is written and the episodes still without a file that are not held (see
-    /// [`Store::held_series_episodes`]) are queued for a search, and the grab is no longer live. `false`, and nothing written, when no live grab has this job: a
-    /// grab is settled once, so a step that runs again after a crash changes nothing.
+    /// [`Store::held_series_episodes`]) are queued for a search, and the grab is no longer live.
+    /// `false`, and nothing written, when no live grab has this job, or when the job is in the
+    /// queue: a grab is settled once, so a step that runs again after a crash changes nothing,
+    /// and a watcher that read the job before a Retry put it back in the queue settles nothing.
     pub async fn settle_series_grab(
         &self,
         nzo_id: &NzoId,
@@ -539,7 +541,10 @@ fn settle(
     settlement: Settlement,
 ) -> Result<bool, StoreError> {
     let Some((series, title)) = conn
-        .prepare("SELECT series, title FROM series_grab WHERE nzo_id = ?1 AND settled IS NULL")?
+        .prepare(
+            "SELECT series, title FROM series_grab WHERE nzo_id = ?1 AND settled IS NULL \
+             AND NOT EXISTS (SELECT 1 FROM job WHERE nzo_id = ?1 AND phase != 'finished')",
+        )?
         .query_row([nzo.as_str()], |row| {
             Ok((SeriesId::new(row.get(0)?), row.get::<_, String>(1)?))
         })

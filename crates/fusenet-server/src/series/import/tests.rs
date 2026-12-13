@@ -916,3 +916,22 @@ fn a_video_that_numbers_a_range_covers_each_episode_of_it_that_the_job_holds() {
         [("/j/Show.S01E01-E04.mkv".to_owned(), vec![1, 2, 4])]
     );
 }
+
+#[test]
+fn an_import_that_runs_again_after_the_move_finds_a_file_whose_show_was_cut_to_fit_the_name() {
+    let tmp = TempDir::new("import-rerun-long");
+    let plan = Plan {
+        folder: format!("{} (2005)", "S".repeat(232)),
+        ..plan(&tmp, parts()[..1].to_vec())
+    };
+    write(&plan.storage.join("Show.S01E01.mkv"), b"one");
+    let first = import(&plan).unwrap();
+    assert_eq!(first.files.len(), 1, "{first:?}");
+    // The step stopped before it settled the grab. The video is in the library now.
+    let again = import(&plan).unwrap();
+    assert_eq!(
+        (&again.files, &again.missing),
+        (&first.files, &first.missing),
+        "the file the first run put there is found again"
+    );
+}

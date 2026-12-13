@@ -13,9 +13,9 @@ use crate::store::{NewSeries, Refreshed, SeriesAdded};
 pub const REFRESH_EVERY_SECS: i64 = 12 * 3600;
 /// A show whose refresh failed is not tried again for this long.
 const RETRY_AFTER_SECS: i64 = 15 * 60;
-/// How many shows one [`Series::refresh_due`] reads, so TVmaze's limit of 20 calls in 10 seconds
-/// is never near.
-pub const REFRESH_PER_CALL: usize = 10;
+/// How many shows one [`Series::refresh_due`] reads, two calls each, so TVmaze's limit of 20 calls
+/// in 10 seconds is never near.
+pub const REFRESH_PER_CALL: usize = 5;
 /// The longest a search is, in bytes, before TVmaze is asked.
 const MAX_QUERY_BYTES: usize = 200;
 
@@ -96,7 +96,7 @@ impl Series {
     }
 
     /// [`refresh`](Self::refresh) for each show last read 12 hours before `now` or more, or
-    /// never: the least recently read first, at most 10 in one call. It stops at the first
+    /// never: the least recently read first, at most [`REFRESH_PER_CALL`] in one call. It stops at the first
     /// failure that says TVmaze cannot be asked now (unreachable, too many requests, an error
     /// status), and a show whose refresh failed is left alone for 15 minutes, so a watcher that
     /// calls this every minute asks TVmaze for nothing in between.
