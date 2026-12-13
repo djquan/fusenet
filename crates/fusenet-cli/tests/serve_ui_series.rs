@@ -1,4 +1,4 @@
-//! The Series pages through the real binary, with a real fake TVmaze behind it: the library tab,
+//! The Series pages through the real binary, with a real fake TVmaze behind it: the category tab,
 //! the search that adds a show, a show with its seasons and the state of each episode, each
 //! button (monitor, search, remove) and what it answers, and the gate every button passes. The
 //! pages say nothing a table or a label does not: the tests hold the markup to that too.
@@ -65,8 +65,8 @@ fn shows() -> Vec<FakeShow> {
     ]
 }
 
-/// A running `fusenet serve` with a fake TVmaze, a library folder outside its own, and a signed-in
-/// visitor.
+/// A running `fusenet serve` with a fake TVmaze, a series category whose folder, the library, is
+/// outside its own, and a signed-in visitor.
 pub(crate) struct World {
     pub(crate) stack: Stack,
     pub(crate) tvmaze: TvmazeServer,
@@ -79,8 +79,8 @@ impl World {
         Self::build(name, true, true).await
     }
 
-    /// The same with no `[series] library`.
-    pub(crate) async fn without_library(name: &str) -> Self {
+    /// The same with no series category in the file: the first add makes it.
+    pub(crate) async fn fresh(name: &str) -> Self {
         Self::build(name, false, true).await
     }
 
@@ -96,7 +96,10 @@ impl World {
         let outside = Scratch::new(&format!("{name}-library"));
         std::fs::create_dir_all(outside.root.join("tv")).unwrap();
         let library_line = if library {
-            format!("library = \"{}\"\n", outside.root.join("tv").display())
+            format!(
+                "\n[[category]]\nname = \"series\"\ndir = \"{}\"\n",
+                outside.root.join("tv").display()
+            )
         } else {
             String::new()
         };
@@ -787,45 +790,53 @@ async fn upcoming_lists_the_monitored_episodes_that_air_in_the_next_fourteen_day
 }
 
 #[tokio::test]
-async fn with_no_library_the_shows_page_offers_add_and_add_goes_to_the_library_setting() {
-    let world = World::without_library("series-no-library").await;
+async fn a_show_is_added_with_nothing_set_first_and_its_category_is_made_for_it() {
+    let world = World::fresh("series-fresh").await;
     let page = world.get("/series").await;
     assert_eq!(page.status, 200);
     let html = page.text();
     assert!(html.contains("<h1>Series</h1>"));
     assert!(
         html.contains("<a class=\"btn btn--primary\" href=\"/series/add\">Add</a>"),
-        "Add is there before a library is: {html}"
+        "{html}"
     );
     assert!(html.contains("<p class=\"count\" data-f=\"total\">0 series</p>"));
-    for absent in ["<table", "series-library", "<form", "<details"] {
+    for absent in ["<table", "<form", "<details"] {
         assert!(!main(&html).contains(absent), "{absent}: {html}");
     }
-    assert_no_prose(&html, "the shows with no library");
+    assert_no_prose(&html, "the shows of a fresh server");
 
-    let add = world.get("/series/add").await;
-    assert_eq!(add.status, 303, "a search with nowhere to put a show");
-    assert_eq!(add.header("location"), Some("/settings/series?then=add"));
+    assert_eq!(
+        world.get("/series/add").await.status,
+        200,
+        "no setting first"
+    );
     let posted = world.form("/series/add/526", &[]).await;
-    assert_eq!(posted.status, 303);
-    assert_eq!(posted.header("location"), Some("/settings/series?then=add"));
-    let by_htmx = world.htmx("/series/add/526", &[]).await;
-    assert_eq!(by_htmx.status, 200);
-    assert_eq!(
-        by_htmx.header("hx-redirect"),
-        Some("/settings/series?then=add")
+    assert_eq!(posted.status, 303, "{}", posted.text());
+    assert_eq!(world.count("series"), 1);
+    let config = std::fs::read_to_string(&world.stack.serve.config).unwrap();
+    assert!(
+        config.contains("[[category]]\nname = \"series\"\ndir = \"series\"\nnewznab = []\n"),
+        "made with no Newznab category, so no other grab lands in the library: {config}"
     );
-    assert_eq!(
-        world.tvmaze.requests(),
-        Vec::<String>::new(),
-        "TVmaze is asked for nothing while there is no folder to put a show in"
-    );
-    assert_eq!(world.count("series"), 0);
+}
+
+/// The options of the category select of Settings, Series: value, and whether it is chosen.
+fn category_options(html: &str) -> Vec<(String, bool)> {
+    let select = between(html, "<select id=\"series-category\"", "</select>").unwrap();
+    select
+        .split("<option value=\"")
+        .skip(1)
+        .map(|option| {
+            let value = option.split('"').next().unwrap().to_owned();
+            (value, option.contains(" selected>"))
+        })
+        .collect()
 }
 
 #[tokio::test]
-async fn the_library_is_a_tab_of_settings_with_one_field() {
-    let world = World::without_library("series-library-tab").await;
+async fn the_series_tab_of_settings_is_one_select_of_the_categories() {
+    let world = World::fresh("series-category-tab").await;
     let page = world.get("/settings/series").await;
     assert_eq!(page.status, 200);
     let html = page.text();
@@ -834,17 +845,19 @@ async fn the_library_is_a_tab_of_settings_with_one_field() {
         html.contains("<a href=\"/settings/series\" aria-current=\"page\">Series</a>"),
         "{html}"
     );
-    assert!(html.contains("<label for=\"series-library\">Library folder</label>"));
-    let input = between(&html, "<input id=\"series-library\"", ">").unwrap();
-    assert!(input.contains("name=\"library\"") && input.contains(" required"));
-    assert!(
-        input.contains("value=\"\""),
-        "nothing is typed yet: {input}"
+    assert!(html.contains("<label for=\"series-category\">Category</label>"));
+    assert_eq!(
+        category_options(&html),
+        [
+            ("series".to_owned(), true),
+            ("tv".to_owned(), false),
+            ("movies".to_owned(), false),
+            ("music".to_owned(), false),
+        ],
+        "the category the first add makes, then the file's"
     );
     assert!(
-        html.contains(
-            "<form id=\"series-library-form\" method=\"post\" action=\"/settings/series/save\">"
-        ),
+        html.contains("<form id=\"series-form\" method=\"post\" action=\"/settings/series/save\">"),
         "{html}"
     );
     assert!(
@@ -854,123 +867,59 @@ async fn the_library_is_a_tab_of_settings_with_one_field() {
         )),
         "the form that posts without a script carries the token"
     );
-    assert!(!html.contains("name=\"then\""), "no add is waiting: {html}");
     assert!(html.contains(">Save</button>"));
-
-    let from_add = world.get("/settings/series?then=add").await.text();
-    assert!(
-        from_add.contains("<input type=\"hidden\" name=\"then\" value=\"add\">"),
-        "the visitor who came from Add goes on to it: {from_add}"
+    assert_eq!(
+        world.get("/settings/series?then=add").await.text(),
+        world.get("/settings/series").await.text()
     );
     assert_eq!(
-        world.form("/series", &[("library", "/x")]).await.status,
+        world.form("/series", &[("category", "tv")]).await.status,
         404
     );
 }
 
 #[tokio::test]
-async fn saving_the_library_writes_the_file_and_goes_on_to_add_when_it_came_from_add() {
-    let world = World::without_library("series-set-library").await;
-    let folder = world.library();
+async fn saving_a_category_writes_the_file_and_it_is_chosen_after() {
+    let world = World::fresh("series-set-category").await;
     let saved = world
-        .form(
-            "/settings/series/save",
-            &[("library", folder.to_str().unwrap()), ("then", "add")],
-        )
+        .form("/settings/series/save", &[("category", "tv")])
         .await;
     assert_eq!(saved.status, 303, "{}", saved.text());
-    assert_eq!(saved.header("location"), Some("/series/add"));
+    assert_eq!(saved.header("location"), Some("/settings/series?saved=1"));
     let config = std::fs::read_to_string(&world.stack.serve.config).unwrap();
-    assert!(
-        config.contains(&format!("library = \"{}\"", folder.display())),
-        "{config}"
-    );
-    assert_eq!(
-        world.get("/series/add").await.status,
-        200,
-        "a library is there, so a show can be searched for"
-    );
-    let html = world.get("/series").await.text();
-    assert!(
-        !html.contains(&folder.display().to_string()),
-        "the folder lives in Settings: {html}"
-    );
-    let tab = world.get("/settings/series").await.text();
-    let input = between(&tab, "<input id=\"series-library\"", ">").unwrap();
-    assert!(
-        input.contains(&format!("value=\"{}\"", folder.display())),
-        "{input}"
-    );
-
-    let other = world.library.root.join("other");
-    std::fs::create_dir_all(&other).unwrap();
-    let again = world
-        .form(
-            "/settings/series/save",
-            &[("library", other.to_str().unwrap())],
-        )
-        .await;
-    assert_eq!(again.status, 303);
-    assert_eq!(again.header("location"), Some("/settings/series?saved=1"));
-    let config = std::fs::read_to_string(&world.stack.serve.config).unwrap();
-    assert!(config.contains(&format!("library = \"{}\"", other.display())));
-    assert!(!config.contains(&format!("library = \"{}\"", folder.display())));
+    assert!(config.contains("category = \"tv\""), "{config}");
     let done = world.get("/settings/series?saved=1").await.text();
     assert!(done.contains("data-done>Saved.</p>"), "{done}");
+    assert_eq!(
+        category_options(&done),
+        [
+            ("tv".to_owned(), true),
+            ("movies".to_owned(), false),
+            ("music".to_owned(), false),
+        ],
+        "a category of the file is chosen, and no other is offered"
+    );
+
+    let unchanged = world
+        .form("/settings/series/save", &[("category", "TV")])
+        .await;
+    assert_eq!(unchanged.status, 303);
+    assert_eq!(
+        std::fs::read_to_string(&world.stack.serve.config).unwrap(),
+        config
+    );
 }
 
 #[tokio::test]
-async fn a_library_that_is_refused_says_why_on_its_field_and_nothing_is_written() {
-    let world = World::without_library("series-library-refused").await;
-    let file = world.library.root.join("a-file");
-    std::fs::write(&file, b"x").unwrap();
-    let missing = world.library.root.join("no/such/folder");
-    let inside = world.stack.serve.data_dir().join("nested");
-    std::fs::create_dir_all(&inside).unwrap();
+async fn a_name_that_is_no_category_is_refused_and_nothing_is_written() {
+    let world = World::fresh("series-category-refused").await;
     let before = std::fs::read_to_string(&world.stack.serve.config).unwrap();
-    for (typed, why) in [
-        (
-            "",
-            "The library is a full path of plain folder names, like /media/tv.",
-        ),
-        (
-            "tv",
-            "The library is a full path of plain folder names, like /media/tv.",
-        ),
-        (
-            "/media/../etc",
-            "The library is a full path of plain folder names, like /media/tv.",
-        ),
-        (missing.to_str().unwrap(), "There is no folder at "),
-        (file.to_str().unwrap(), " is not a folder."),
-        (inside.to_str().unwrap(), " is in fusenet&#39;s own "),
-        (HOSTILE, "The library is a full path"),
-    ] {
+    for typed in ["", "nope", "*", HOSTILE] {
         let refused = world
-            .form(
-                "/settings/series/save",
-                &[("library", typed), ("then", "add")],
-            )
+            .form("/settings/series/save", &[("category", typed)])
             .await;
         assert_eq!(refused.status, 422, "{typed:?}");
-        let html = refused.text();
-        assert!(html.contains("<h1>Settings</h1>"), "the page is the tab");
-        let error = between(&html, "<span class=\"field-error\"", "</span>").unwrap();
-        assert!(error.contains(why), "{typed:?}: {error}");
-        let escaped = typed
-            .replace('&', "&#38;")
-            .replace('<', "&#60;")
-            .replace('>', "&#62;");
-        assert!(
-            html.contains(&format!("value=\"{escaped}\"")),
-            "the form comes back with what was typed, as text: {typed:?}"
-        );
-        assert!(html.contains("autofocus"), "the cursor is on the field");
-        assert!(
-            html.contains("<input type=\"hidden\" name=\"then\" value=\"add\">"),
-            "a refusal keeps where the visitor goes next"
-        );
-        assert!(!html.contains("<img src=x"), "{typed:?}");
+        assert!(!refused.text().contains("<img src=x"), "{typed:?}");
     }
     assert_eq!(
         std::fs::read_to_string(&world.stack.serve.config).unwrap(),
@@ -2186,7 +2135,7 @@ async fn every_button_is_refused_without_the_token_from_another_site_and_without
         let session = Req::post(path)
             .cookie(&world.visit.session)
             .header("Origin", &world.origin())
-            .form(&[("library", "/tmp")]);
+            .form(&[("category", "tv")]);
         let no_token = world.stack.serve.send(&session).await;
         assert_eq!(no_token.status, 403, "{path} without the token");
         let wrong = world
@@ -2306,13 +2255,10 @@ async fn the_pages_keep_every_address_they_write_under_the_url_base() {
     let tvmaze = TvmazeServer::start(TvmazeConfig::new(shows()))
         .await
         .unwrap();
-    let outside = Scratch::new("series-base-library");
-    std::fs::create_dir_all(outside.root.join("tv")).unwrap();
     let config = format!(
-        "{}\n[series]\nmetadata_url = \"{}\"\nlibrary = \"{}\"\n",
+        "{}\n[series]\nmetadata_url = \"{}\"\n",
         config_text("url_base = \"/fusenet\"\n"),
         tvmaze.url(),
-        outside.root.join("tv").display()
     );
     let serve = Serve::start(
         "series-base",

@@ -388,11 +388,49 @@ async fn a_hunt_has_what_the_watcher_needs_of_a_show_in_one_read() {
 }
 
 #[tokio::test]
-async fn the_library_is_the_one_the_settings_name() {
-    let rig = rig().await;
-    assert_eq!(rig.series.library(), Some(rig.library.path().to_owned()));
-    let bare = Rig::without_library(Vec::new()).await;
-    assert_eq!(bare.series.library(), None);
+async fn the_library_is_the_folder_of_the_series_category() {
+    let rig = Rig::with_settings(
+        Vec::new(),
+        "category = \"Shows\"\n\n[[category]]\nname = \"shows\"\ndir = \"tv/shows\"\n",
+    )
+    .await;
+    let complete = rig.live.snapshot().dirs.complete.clone();
+    let library = rig.series.library();
+    assert_eq!(
+        library.root(),
+        complete.join("tv/shows"),
+        "found in any case"
+    );
+    assert_eq!(library.incoming(), complete.join("tv/shows/.fusenet"));
+    assert!(
+        library.is_there(),
+        "below complete_dir, it is made when needed"
+    );
+}
+
+#[tokio::test]
+async fn a_library_at_a_full_path_is_there_only_while_it_is_a_folder() {
+    let media = crate::common::TempDir::new("series-media");
+    let tv = media.path().join("tv");
+    let rig = Rig::with_settings(
+        Vec::new(),
+        &format!(
+            "\n[[category]]\nname = \"series\"\ndir = \"{}\"\n",
+            tv.display()
+        ),
+    )
+    .await;
+    assert_eq!(rig.series.library().root(), tv);
+    assert_eq!(rig.series.library().incoming(), tv.join(".fusenet"));
+    assert!(
+        !rig.series.library().is_there(),
+        "a disk that is not mounted"
+    );
+    std::fs::write(&tv, b"a file").unwrap();
+    assert!(!rig.series.library().is_there(), "a file is no folder");
+    std::fs::remove_file(&tv).unwrap();
+    std::fs::create_dir(&tv).unwrap();
+    assert!(rig.series.library().is_there());
 }
 
 // ---------------------------------------------------------------------------------------------

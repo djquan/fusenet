@@ -884,28 +884,31 @@ fn what_an_earlier_import_put_in_a_season_folder_is_found_by_its_number() {
 }
 
 #[test]
-fn only_a_folder_directly_in_the_output_folder_and_outside_the_library_is_removed() {
+fn only_a_folder_directly_in_the_incoming_folder_is_removed() {
     let tmp = TempDir::new("import-remove");
-    let (output, library) = (tmp.path().join("complete"), tmp.path().join("library"));
-    let job = output.join("Show.S01E01");
+    let library = tmp.path().join("library");
+    let incoming = library.join(".fusenet");
+    let job = incoming.join("Show.S01E01");
     write(&job.join("a.nfo"), b"x");
     write(&library.join("Show/a.mkv"), b"x");
 
-    remove_finished(&job, &output, &library).unwrap();
+    remove_finished(&job, &incoming).unwrap();
     assert!(!job.exists());
-    remove_finished(&job, &output, &library).unwrap();
+    remove_finished(&job, &incoming).unwrap();
 
-    let deeper = output.join("a/b");
+    let deeper = incoming.join("a/b");
     write(&deeper.join("c.mkv"), b"x");
-    remove_finished(&deeper, &output, &library).unwrap();
-    assert!(deeper.exists(), "not a child of the output folder");
-    remove_finished(&output, &output, &library).unwrap();
-    assert!(output.exists(), "never the output folder itself");
+    remove_finished(&deeper, &incoming).unwrap();
+    assert!(deeper.exists(), "not a child of the incoming folder");
+    remove_finished(&incoming, &incoming).unwrap();
+    assert!(incoming.exists(), "never the incoming folder itself");
 
-    let inside = library.join("Show");
-    remove_finished(&inside, &library, &library).unwrap();
-    assert!(inside.join("a.mkv").exists(), "never inside the library");
-    remove_finished(Path::new("/"), Path::new("/"), &library).unwrap();
+    let show = library.join("Show");
+    remove_finished(&show, &incoming).unwrap();
+    assert!(show.join("a.mkv").exists(), "never a show's folder");
+    remove_finished(&library, &incoming).unwrap();
+    assert!(library.exists(), "never the library");
+    remove_finished(Path::new("/"), &incoming).unwrap();
 }
 
 #[test]

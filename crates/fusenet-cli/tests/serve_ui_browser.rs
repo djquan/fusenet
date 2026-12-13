@@ -3136,12 +3136,12 @@ async fn photograph_series_on_a_phone(browser: &Browser, name: &str) {
 }
 
 #[tokio::test]
-async fn the_library_is_set_a_show_is_added_and_its_episodes_are_listed_and_followed_in_the_browser()
+async fn a_show_is_added_with_nothing_set_first_and_its_episodes_are_listed_and_followed_in_the_browser()
  {
     let Some(browser) = Browser::start(1280, 900, "light").await else {
         return;
     };
-    let world = World::without_library("browser-series").await;
+    let world = World::fresh("browser-series").await;
     let url = base(&world.stack);
     browser.sign_in(&url, &world.visit.session).await;
 
@@ -3159,29 +3159,10 @@ async fn the_library_is_set_a_show_is_added_and_its_episodes_are_listed_and_foll
         "Queue,Search,Series,History,Settings,System"
     );
     browser
-        .assert_clean("the Series page with no library")
+        .assert_clean("the Series page of a fresh server")
         .await;
 
     browser.click("a[href=\"/series/add\"]").await;
-    browser
-        .wait_for(
-            "location.pathname + location.search === '/settings/series?then=add'",
-            15,
-        )
-        .await;
-    photograph_series(&browser, "library-setting").await;
-    browser
-        .assert_clean("the library tab that Add led to")
-        .await;
-    let folder = json!(world.library().display().to_string());
-    browser
-        .eval(&format!(
-            "document.getElementById('series-library').value = {folder}"
-        ))
-        .await;
-    browser
-        .click("#series-library-form button[type=submit]")
-        .await;
     browser
         .wait_for("location.pathname === '/series/add'", 15)
         .await;

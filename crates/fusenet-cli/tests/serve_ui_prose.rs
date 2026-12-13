@@ -13,7 +13,6 @@ use std::collections::BTreeSet;
 use std::path::Path;
 
 use fusenet_testserver::{FakeShow, TvmazeConfig, TvmazeServer};
-use support::Scratch;
 use support::indexers::{Opts as WorldOpts, World};
 use support::markup::unescape;
 use support::sab::multipart;
@@ -242,8 +241,8 @@ async fn read_the_ui() -> BTreeSet<String> {
     }
     every_page(&mut prose, &empty).await;
 
-    // A news server, an indexer, a category, a finished job and a waiting one, a library and a
-    // watched show.
+    // A news server, an indexer, a category, a finished job and a waiting one, and a watched
+    // show.
     let tvmaze = TvmazeServer::start(TvmazeConfig::new(vec![
         FakeShow::new(526, "The Office", Some("2005-03-24"))
             .network("NBC")
@@ -253,16 +252,13 @@ async fn read_the_ui() -> BTreeSet<String> {
     ]))
     .await
     .unwrap();
-    let library = Scratch::new("prose-library");
-    std::fs::create_dir_all(library.root.join("tv")).unwrap();
     let world = World::start(
         "prose-full",
         WorldOpts {
             make: Make {
                 downloads: format!(
-                    "[[category]]\nname = \"tv\"\ndir = \"tv\"\n\n[series]\nmetadata_url = \"{}\"\nlibrary = \"{}\"\n",
+                    "[[category]]\nname = \"tv\"\ndir = \"tv\"\n\n[series]\nmetadata_url = \"{}\"\n",
                     tvmaze.url(),
-                    library.root.join("tv").display()
                 ),
                 ..Make::default()
             },
