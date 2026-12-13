@@ -2,7 +2,7 @@
 
 `fusenet serve` watches TV series the way Sonarr does. A user adds a show, fusenet learns its episodes from TVmaze, finds each aired episode it wants on the indexers, downloads it, and files the video in a library folder. Sonarr needs a downloader and an indexer manager beside it. fusenet already is both, so a watched series needs no download client, no category handoff and no import from another program's folder.
 
-This plan is built on branch `series-watch` and lands on `main` through one pull request.
+This plan is built on branch `series-watch` and lands on `main` through one pull request. [one-folder.md](one-folder.md) proposes dropping `[series] library` for the series category's folder.
 
 ## Contents
 
