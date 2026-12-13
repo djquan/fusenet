@@ -230,7 +230,8 @@ impl Adder {
 
     /// Adds the NZB of a release that was grabbed from an indexer, as a waiting job named by
     /// `wanted`, else the release's title as `release` has it, and links the job to the release.
-    /// A grab of a show is recorded in the commit that adds the job.
+    /// A grab of a show is recorded in the commit that adds the job, and its job is published in
+    /// the category's [`INCOMING`](crate::series::INCOMING) folder, for the import to file.
     pub async fn grabbed(
         &self,
         snap: &Snapshot,
@@ -278,8 +279,13 @@ impl Adder {
             wanted,
             facts.category.as_deref(),
         );
+        let output_dir = if series.is_some() {
+            chosen.output_dir.join(crate::series::INCOMING)
+        } else {
+            chosen.output_dir
+        };
         let target = Target {
-            output_dir: chosen.output_dir,
+            output_dir,
             folder: folder_of(&named.name, facts.title.as_deref(), stem, content),
         };
         let passwords = password_list(wanted.password.as_deref(), named.password);

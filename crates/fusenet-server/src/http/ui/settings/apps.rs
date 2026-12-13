@@ -315,7 +315,7 @@ fn apply(document: &mut DocumentMut, index: Option<usize>, change: &Change) {
     ensure_category(
         document,
         &change.category,
-        facts(change.kind).default_newznab,
+        &[facts(change.kind).default_newznab],
     );
 }
 

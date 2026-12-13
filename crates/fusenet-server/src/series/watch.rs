@@ -162,6 +162,14 @@ impl Watch {
     async fn step(&self, state: &mut State) -> Result<(), Stopped> {
         self.settle(state).await?;
         self.refresh().await?;
+        let library = self.app.series().library();
+        if !library.is_there() {
+            let text = format!(
+                "The library {} is not a folder that is there, so no episode is grabbed.",
+                library.root().display()
+            );
+            return self.say(state, &text).await;
+        }
         let mut hunter = Hunter::new(&self.app).await?;
         hunter.backlog().await?;
         hunter.searches().await?;
@@ -197,9 +205,8 @@ impl Watch {
                 None => self.block(state, &grab, "removed").await?,
                 Some(Phase::Finished(Outcome::Completed { .. }))
                     if grab.next_try.is_some_and(|at| at > now) => {}
-                Some(Phase::Finished(Outcome::Completed { nzb, storage, .. })) => {
-                    self.import(state, &grab, &storage, &nzb.target.output_dir)
-                        .await?;
+                Some(Phase::Finished(Outcome::Completed { storage, .. })) => {
+                    self.import(state, &grab, &storage).await?;
                 }
                 Some(Phase::Finished(Outcome::Failed { message, .. })) => {
                     self.block(state, &grab, &format!("failed: {}", shortened(&message)))
@@ -280,17 +287,9 @@ impl Watch {
         state: &mut State,
         grab: &SeriesGrab,
         storage: &Path,
-        output_dir: &Path,
     ) -> Result<(), Stopped> {
         let series = self.app.series();
-        let Some(library) = series.library() else {
-            return self
-                .say(
-                    state,
-                    "A watched show's download finished, and no library folder is set.",
-                )
-                .await;
-        };
+        let library = series.library();
         let Some(Some(rows)) = self
             .app
             .store()
@@ -312,7 +311,7 @@ impl Watch {
             })
             .collect();
         let plan = Plan {
-            library: library.clone(),
+            library: library.root().to_owned(),
             folder: rows.series.folder.clone(),
             storage: storage.to_owned(),
             quality: grab.quality,
@@ -358,11 +357,10 @@ impl Watch {
         }
         if folder_goes {
             let storage = storage.to_owned();
-            let output_dir = output_dir.to_owned();
-            let removed = tokio::task::spawn_blocking(move || {
-                import::remove_finished(&storage, &output_dir, &library)
-            })
-            .await;
+            let incoming = library.incoming();
+            let removed =
+                tokio::task::spawn_blocking(move || import::remove_finished(&storage, &incoming))
+                    .await;
             if let Ok(Err(error)) = removed {
                 tracing::warn!(%error, release = %grab.title, "the finished folder of an imported release could not be removed");
             }

@@ -67,8 +67,7 @@ Every key is optional unless it says required. `x`, `x_env` and `x_file` are one
 | `local_roots` | empty | Absolute paths |
 | `addurl_allowed_hosts` | empty | Names, as `allowed_hosts` |
 | `[series]` | | |
-| `library` | none | An absolute path with no `.` or `..`. A show cannot be added without it |
-| `category` | `series` | The rule of a category's `name`: 1 to 64 characters, no `/`, `\`, control character or space at either end |
+| `category` | `series` | The category of a watched show's downloads, whose folder is the library its episodes are filed in. The rule of a category's `name`: 1 to 64 characters, no `/`, `\`, control character or space at either end |
 | `rss_every` | `15m` | A duration from `5m` to `24h`: how often the indexers' feeds are read for new episodes |
 | `metadata_url` | `https://api.tvmaze.com` | `http` or `https` with no query. A trailing `/` is dropped. Tests point it at the fake TVmaze |
 | `[[category]]` | none | |

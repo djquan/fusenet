@@ -1,6 +1,6 @@
 # Watched series: one folder
 
-Status: proposed, 2026-12-12. Changes [plan.md](plan.md) once built.
+Status: built, 2026-12-12. [plan.md](plan.md) says it in its sections.
 
 ## The problem
 
@@ -43,10 +43,11 @@ flowchart LR
 | Where | Change |
 | --- | --- |
 | `fusenet-config` `Series` | Drop `library`. `raw.rs` drops the key. |
-| `fusenet-server` `series/mod.rs` | `Series::library()` becomes `library(&self) -> Library`, below. `set_library` and `SeriesError::{NoLibrary, LibraryPath, Library}` go. New `set_category(name)`, refused for a name that is not a category. |
+| `fusenet-server` `series/mod.rs`, `series/library.rs` | `Series::library()` becomes `library(&self) -> Library`, below. `set_library` and `SeriesError::{NoLibrary, LibraryPath, Library}` go. New `set_category(name)`, refused with `NoCategory` for a name that is not a category. |
 | `series/add.rs` | No `NoLibrary` check. `ensure_category` with no Newznab numbers. |
-| `series/hunt.rs` | The grab's output folder is `library.incoming()`. While an absolute library is not a folder (a mount that is down), the step grabs nothing and says so once, so the engine's `create_dir_all` never makes the library on the root disk. |
-| `series/import.rs` | `Plan::library` is `Library`. The import makes a library below `complete_dir` and never an absolute one. `remove_finished` removes only a direct child of `library.incoming()`. |
+| `add/adder.rs` | A job added with a series grab is published in its category folder's `.fusenet` (`INCOMING`). |
+| `series/watch.rs` | While an absolute library is not a folder (a mount that is down), the step searches and grabs nothing and says so once, so the engine's `create_dir_all` never makes the library on the root disk. |
+| `series/import.rs` | `Plan::library` is the library's root, which the job's publish made. `remove_finished` removes only a direct child of `library.incoming()`. |
 | `series/watch.rs` | The "no library folder is set" warning and its wait go. |
 | `http/ui/settings/series.rs`, `settings_series.html` | The folder field becomes the Category select. `?then=add` and the gate on Add go. |
 | `http/ui/series/` | Add is always a link to `/series/add`. |
@@ -57,15 +58,15 @@ flowchart LR
 pub struct Library {
     root: PathBuf,
     /// A full path the operator gave; never made by fusenet, which may be a mount that is down.
-    absolute: bool,
+    full_path: bool,
 }
 
 impl Library {
     pub fn root(&self) -> &Path;
     /// `<root>/.fusenet`, where a series grab's job is published.
     pub fn incoming(&self) -> PathBuf;
-    /// Whether the import may make `root`: only a folder below `complete_dir`.
-    pub fn may_make(&self) -> bool;
+    /// Whether a release may be grabbed: a full path has to be a folder that is there.
+    pub fn is_there(&self) -> bool;
 }
 ```
 
@@ -92,5 +93,5 @@ Sentences go and none come: the Settings, Series hint, the Add redirect's line a
 
 ## Open
 
-- Plex and Jellyfin skipping a dot folder is what S-D9 rests on. Check both against a real scan before building, or name the folder so that both skip it by rule.
+- Plex and Jellyfin skip a folder whose name starts with a dot, so S-D9 holds (both forums say so; checked 2026-12-12).
 - A job someone else adds to the series category (the SABnzbd API, a picked category on Search) lands raw at `<library>/<job name>/`, as it does today. Importing such a job when it names a watched show's episode is in [Later](plan.md#later), with importing a library that is already on disk.

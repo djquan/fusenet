@@ -2,7 +2,7 @@
 
 `fusenet serve` watches TV series the way Sonarr does. A user adds a show, fusenet learns its episodes from TVmaze, finds each aired episode it wants on the indexers, downloads it, and files the video in a library folder. Sonarr needs a downloader and an indexer manager beside it. fusenet already is both, so a watched series needs no download client, no category handoff and no import from another program's folder.
 
-This plan is built on branch `series-watch` and lands on `main` through one pull request. [one-folder.md](one-folder.md) proposes dropping `[series] library` for the series category's folder.
+This plan is built on branch `series-watch` and lands on `main` through one pull request. [one-folder.md](one-folder.md) changed it after: the library is the series category's folder, and `[series] library` is gone.
 
 ## Contents
 
@@ -30,7 +30,7 @@ This plan is built on branch `series-watch` and lands on `main` through one pull
 - Keep each show's episode list current: new episodes, changed titles and air dates.
 - Find every wanted, aired episode: by a search when the show is added or a button is pressed, and by reading each indexer's newest TV releases every 15 minutes.
 - Grab the best release for the show's resolution, and never grab a release that failed before.
-- When the job completes, move each episode's video into `<library>/<Show (Year)>/Season NN/` under a fixed name. When the job fails, block that release and look again.
+- When the job completes, move each episode's video into `<library>/<Show (Year)>/Season NN/` under a fixed name. The library is the series category's folder. When the job fails, block that release and look again.
 - Show the shows, their seasons and episodes, and each episode's state on a Series page.
 
 ### Non-goals for this branch
@@ -52,6 +52,7 @@ This plan is built on branch `series-watch` and lands on `main` through one pull
 | S-D5 | An episode's state is derived from three stored facts: the air date, a file, and a live grab. | A stored state field would have to be kept in step with the job and the clock. Derived, it cannot disagree with them. |
 | S-D6 | Every request to an indexer goes through `Indexers::search` and `release::grab`. | Limits, backoff, the cache, the release rows and the grab's fallback across copies apply as for any other search. |
 | S-D7 | The UI adds no fixed sentence. A line made from data, such as a count, may raise the prose ceiling by exactly its lines. | The operator allowed raising the ceiling for dynamic text on 2026-12-08; a fixed sentence still needs the operator by name (`AGENTS.md`). The TVmaze credit is a link in the table header. |
+| S-D8 to S-D12 | The library is the series category's folder, a series grab is published in its `.fusenet` folder, the category is made with no Newznab categories, Settings, Series is a select of the categories, and `[series] library` is gone with no migration. | [one-folder.md](one-folder.md). |
 
 ## The loop
 
@@ -65,7 +66,7 @@ flowchart LR
   Q --> C[choose: parse, match show, episodes wanted, resolution, not blocked]
   F --> C
   C -->|release::grab, category series| J[Job]
-  J -->|row Completed| I[Import: move videos into the library]
+  J -->|row Completed| I[Import: rename videos from library/.fusenet into the show's folder]
   J -->|row Failed| B[Block the release, want the episodes again]
   I --> S
   B --> W
@@ -169,7 +170,7 @@ A grab is live while `settled` is NULL. The watcher settles it when the job row 
 | --- | --- |
 | `crates/fusenet-tv` (new, no IO) | `release::parse`, `title::key`, `tvmaze::{read_search, read_show}`, `choose::choose`, `AirDate`, `Quality` |
 | `crates/fusenet-testserver/src/tvmaze.rs` | A fake TVmaze: a real HTTP server with shows and episodes set by the test, a request log, and 429 and 500 faults |
-| `crates/fusenet-config` | `[series]`: `library`, `category`, `rss_every`, `metadata_url` |
+| `crates/fusenet-config` | `[series]`: `category`, `rss_every`, `metadata_url` |
 | `crates/fusenet-server/src/store/series.rs` | The tables above, their reads and writes: `series.rs` (a show and its episodes), `series/refresh.rs` (bringing the episodes in step with TVmaze), `series/grabs.rs` (grabs, blocks, the queue of searches) |
 | `crates/fusenet-server/src/domain/series.rs` | `SeriesId`, `EpisodeId`, `SearchId`, `Monitor`, `AddHow`, `SeriesTarget` and `episode_state` |
 | `crates/fusenet-server/src/series/` | `mod.rs` (`Series`, the service), `tvmaze.rs` (the client through `Outbound`), `add.rs` (lookup, add, refresh), `model.rs` (what the pages and the watcher read), `error.rs`; then `watch.rs` (the task), `hunt.rs` (search and RSS into `choose` and `release::grab`) and `import.rs` |
@@ -184,12 +185,12 @@ A grab is live while `settled` is NULL. The watcher settles it when the job row 
 | Call | Does |
 | --- | --- |
 | `lookup(q)` | A TVmaze search: `Vec<ShowHit>`, best first. A blank search asks nothing |
-| `add(tvmaze, AddHow { resolution, monitor })` | Refused with `NoLibrary` before TVmaze is asked, and with `Already(id)` for a watched show. Reads the show with its episodes, makes the `[series] category` if the file lacks it, stores the show, watched, with its network's country (`All`: every episode monitored and a search of the whole show queued, the watcher woken; `Future`: the episodes with no date or after now; `None`: none). `All` and `Future` set `monitor_new`, so the episodes TVmaze adds later are monitored; `None` does not. The folder is `Title (Year)` through `folder_name` |
+| `add(tvmaze, AddHow { resolution, monitor })` | Refused with `Already(id)` for a watched show. Reads the show with its episodes, makes the `[series] category` if the file lacks it (its folder named like it, no Newznab categories), stores the show, watched, with its network's country (`All`: every episode monitored and a search of the whole show queued, the watcher woken; `Future`: the episodes with no date or after now; `None`: none). `All` and `Future` set `monitor_new`, so the episodes TVmaze adds later are monitored; `None` does not. The folder is `Title (Year)` through `folder_name` |
 | `refresh(id)`, `refresh_due(now)` | Reads the show again. A new episode is monitored when `monitor_new` says, a changed title, date or country is taken, an episode TVmaze dropped is deleted unless it has a file, and a special with no number is found again by its id only. `refresh_due` reads the shows not read for 12 hours, at most 10 a call, and leaves a show whose read failed alone for 15 minutes |
 | `remove(id)` | Deletes the rows of the show; the files stay |
 | `set_monitored(target, on)` | A show's toggle watches the show or stops (`series.monitored`) and leaves each episode's own flag; a season's sets its episodes; an episode's sets it. Searches for nothing |
 | `ask_search(target)` | A row of the queue of searches, and a notification on `wake()` |
-| `set_library(path)` | Probes the folder as a category's is probed, then writes `[series] library` |
+| `set_category(name)`, `library()` | Writes `[series] category` as the file spells the name, refused with `NoCategory` for a name the file has no category of. `library()` is that category's folder, resolved as every job's folder is |
 | `list()`, `detail(id)` | What the Series pages read: a count line for each show, and a show with its seasons, the state of each episode, the grab of each the watcher settled last (`last`), its file, and its specials with no number apart |
 | `wanted(limit, offset)`, `upcoming()` | The episodes across shows: those wanted or grabbed now (aired, looked for, no file), the newest first, with their count; those that air in the next 14 days, the soonest first |
 | `hunt(id)` | What the watcher reads of a show, in one read: the episodes it wants and the facts of each season, the show as `choose` reads it (its keys, ids, year, country and resolution), the row of each episode by season and number, and the blocked titles |
@@ -254,32 +255,31 @@ The accepted offers are ranked, best first, by: resolution for `any` (1080p, 720
 3. **Search.** While an indexer is enabled, the searches the schedule says are due are queued first, then the queue is worked, the oldest first; with none the queue stays as it is. The schedule: a wanted episode is due an hour after it airs, then a day, a week and 30 days after, then 30 days after its last search (`episode.searched`, which every search sets for the episodes it asks for), while no waiting search names it, its season or its show; a season with one episode due gets a search of the episode, one with more a search of the season, those due longest first, at most 20 a step. A search of the whole show becomes one search of each season that wants something. A season that wants one episode is a `tvsearch` with `season` and `ep`; one that wants more is one `tvsearch` with `season`. A search asks by `tvdbid` when the show has a TheTVDB id, else by `tvmazeid`, and by `q` with the title only for a show with neither. A search reads the merged answer a page of 100 at a time (`offset`), the next page while an episode it is for has no pick of `choose` on the pages read and the indexers have more, up to 5 pages, and grabs what `choose` picks of all of them. A season whose 5 pages ran out first queues a search of each episode it still wants. A step asks the indexers at most 20 times, a page being one ask; a search the asks ran out on, and one that no indexer answered, stay in the queue for the next step. A search that ran is marked finished with the releases it grabbed and a note (`nothing wanted`, `by season`, `by episode`, `nothing found`), and the rows that finished a week before go.
 4. **Feed.** Every `rss_every` (15 minutes by default), one `tvsearch` with only the TV category for each enabled indexer, and only while some show wants an episode. The items go to `choose` for every show, held episodes left out. The feed is not counted in the 20.
 
-Each pick is grabbed with `release::grab_first` over the copies of its post, best first, in category `[series] category`, origin `GrabOrigin::Series`, and its `series_grab` row is written in the commit that adds the job (`Store::add_series_job`): a job is never there without its grab, and a grab that cannot be written, of a show removed meanwhile, adds no job. A release that no copy of could be had is left out for that step and the rest chosen again, so the next best release is tried at once; it blocks nothing, and the episode stays wanted. The picks of one choice hold no episode twice, and the show is read again before the next choice, so an episode is never grabbed twice. A release grabbed for a show in the last 14 days is taken: another show whose name it fits does not grab it again.
+While the library is a full path that is not a folder (a disk not mounted), a step searches and grabs nothing and says so once: a job's publish would make the folder on the disk below. Each pick is grabbed with `release::grab_first` over the copies of its post, best first, in category `[series] category`, published in `<library>/.fusenet/`, origin `GrabOrigin::Series`, and its `series_grab` row is written in the commit that adds the job (`Store::add_series_job`): a job is never there without its grab, and a grab that cannot be written, of a show removed meanwhile, adds no job. A release that no copy of could be had is left out for that step and the rest chosen again, so the next best release is tried at once; it blocks nothing, and the episode stays wanted. The picks of one choice hold no episode twice, and the show is read again before the next choice, so an episode is never grabbed twice. A release grabbed for a show in the last 14 days is taken: another show whose name it fits does not grab it again.
 
 ## Import
 
-When a grab's job is Completed, its row gives the finished folder. The import is blocking file work in `series/import.rs` that reads no database: the watcher tells it which episodes the job holds.
+When a grab's job is Completed, its row gives the finished folder, `<library>/.fusenet/<job name>/`. The import is blocking file work in `series/import.rs` that reads no database: the watcher tells it which episodes the job holds.
 
 1. List the folder, recursively (8 folders deep, 10,000 entries), for videos: regular files, not links, with the extension `mkv`, `mp4`, `m4v`, `avi`, `ts` or `wmv`. Skip a file that has the word `sample` in its name or in the name of a folder it is in, and that is under 300 MB. The listing says whether it looked at every entry; one that did not counts as a video left over.
 2. Match each video to the grab's episodes: parse its file name; a name that numbers episodes is those of them that the grab holds. A video whose name numbers no episode is the episode of a grab that holds one, when it is the folder's only video. Of two videos of one episode the larger is it.
 3. Move each matched video to `<library>/<Show (Year)>/Season NN/<Show (Year)> - SxxEyy - <Episode title> [<quality>].<ext>`. A file of several episodes is named `SxxEyy-Ezz` when they follow one another and `SxxEyyEzz` when not, and has all their titles joined with ` + `. Every part made from TVmaze text goes through `fusenet::folder_name`, and a name that would be longer than 255 bytes loses the end of its show part, then of its title. The library folder itself must be there: the import makes the show's folders in it and never the library, which may be a mount that is down. The move is a rename that never replaces (`renameat2` with `RENAME_NOREPLACE`, or a hard link and the removal of the source where the filesystem's rename cannot refuse); across filesystems it is a copy to `.fusenet-import.part` in the season folder, an fsync, the same rename and the removal of the original, and the copy is not begun when the target's filesystem has less room than the file. A file of the same size at the target is the same import made before, and the original, if it is still there, is taken away. A file of another size, or one that takes the name while the copy runs, is never replaced.
 4. An episode with no matched video is looked for in its season folder, by a name this import gave: that is what a step finds that runs again after the move and before the grab was settled. A file that is there, whoever put it, is the episode's file, of the quality its own name says: the brackets the import writes, else the words a release name would have.
 5. Record the file on each episode, then settle the grab. The quality of a file the import moved is the release's.
-6. Remove the job's folder when the listing looked at all of it and either every video it lists is in the library and an episode has a file, or the import placed nothing and an episode got no video (a release with nothing the library takes is not kept to fill the disk), and the folder is a direct child of the job's output folder and not in the library.
+6. Remove the job's folder when the listing looked at all of it and either every video it lists is in the library and an episode has a file, or the import placed nothing and an episode got no video (a release with nothing the library takes is not kept to fill the disk), and the folder is a direct child of `<library>/.fusenet`.
 
-An episode of the grab with no video found stays wanted, and the import is still settled: the release is blocked with the reason `no video for S01E02`, and the episode is searched for again. An import that cannot be made (no library set, the library gone or not a folder, the library cannot be written, no room for the copy) leaves the grab live and writes one `series` warning; a failed import is made again a minute later, then 5, 15 and 60 minutes, then every 6 hours (`series_grab.tries`, `next_try`), and a library that is not set is waited for at each step.
+An episode of the grab with no video found stays wanted, and the import is still settled: the release is blocked with the reason `no video for S01E02`, and the episode is searched for again. An import that cannot be made (the library gone or not a folder, the library cannot be written, no room for the copy) leaves the grab live and writes one `series` warning; a failed import is made again a minute later, then 5, 15 and 60 minutes, then every 6 hours (`series_grab.tries`, `next_try`).
 
 ## Config
 
 ```toml
 [series]
-library = "/media/tv"           # required before a show can be added
-category = "series"             # created on first add if missing
+category = "series"             # its folder is the library; created on first add if missing
 rss_every = "15m"               # 5m to 24h
 # metadata_url = "https://api.tvmaze.com"   # tests point this at the fake
 ```
 
-`library` is written from the Series page by a signed-in session only, and probed to exist and be writable, as a category's absolute dir is (`category_dir.rs`). `metadata_url` is read from the file only, never from the UI. A `metadata_url` that is not the default may be a private address.
+`category` is written from Settings, Series by a signed-in session only, and only as a category the file has. Its folder is set on Settings, Categories like any category's. `metadata_url` is read from the file only, never from the UI. A `metadata_url` that is not the default may be a private address.
 
 ## UI
 
@@ -287,10 +287,10 @@ The rail gains **Series** between Search and History.
 
 | Page | Path | Shows | Actions |
 | --- | --- | --- | --- |
-| Series: Shows | `/series` | Tabs: Shows, Wanted, Upcoming. A count, `N series`. A table: title, network, status, episodes had of aired, next air date, by title without a leading The, A or An. Add, which goes to Settings, Series while no library is set | Sort by a header (title, status, missing episodes, next air; again for the other way), add a show, open a show |
+| Series: Shows | `/series` | Tabs: Shows, Wanted, Upcoming. A count, `N series`. A table: title, network, status, episodes had of aired, next air date, by title without a leading The, A or An. Add | Sort by a header (title, status, missing episodes, next air; again for the other way), add a show, open a show |
 | Series: Wanted | `/series/wanted` | The tabs, a count, `N wanted`, and every watched show's aired episodes that are looked for and have no file, the newest first, 100 a page: show, episode, title, air date, state | Search an episode |
 | Series: Upcoming | `/series/upcoming` | The tabs, a count, `N upcoming`, and the episodes looked for that air in the next 14 days, the soonest first | Open a show |
-| Settings: Series | `/settings/series` | A tab of Settings with one field, Library folder, which writes `[series] library`. From Add (`?then=add`) a save goes on to `/series/add` | Save |
+| Settings: Series | `/settings/series` | A tab of Settings with one select, Category, of the file's categories (the series category first while the file has none of its name), which writes `[series] category` | Save |
 | Add | `/series/add` | A search field labelled Show, a count, `N shows`, and the results as a table: title, year, network, status, a TVmaze link; a watched show's row has Added, a link to it | Add, with the resolution and Monitor (all, future, none) |
 | Show | `/series/{id}` | The facts, then a table per season, the newest first and the specials last; a season with nothing to do (every episode had, or aired and not looked for) folded under its heading. A row: number, title (and the file's path), air date, state (Unaired; Unmonitored; Wanted, with the reason its last grab was blocked, linked to the job; Grabbed with a link to the job; Have with its quality and a link to the job that imported it) | Search the show, a season or an aired episode. Monitor or unmonitor the show (watch it), a season or an episode. Remove the show (files stay) |
 
@@ -306,7 +306,7 @@ No mocks. Every test that needs TVmaze starts the fake from `fusenet-testserver`
 | Fuzz | `release_title` and `tvmaze_show` |
 | `fusenet-server` tests (`series_*.rs`) | Add and refresh against the fake TVmaze; a search grabs the wanted episode and not an unaired or had one; the feed grabs a new episode; a failed job blocks the release and the next search grabs another; a completed job's video lands at its library path; a crash between import and settle converges on the next step; a show's removal leaves the files |
 | `fusenet-cli` tests | The Series pages in the empty and full states, the rail, the prose test (only data lines added, the ceiling raised by them), and one browser test that adds a show and sees an episode reach Have |
-| verify journey | `series.sh`: serve, set the library, add a show from the fake TVmaze, watch the episode download and land in the library |
+| verify journey | `series.sh`: serve, add a show from the fake TVmaze with nothing set first, watch the episode download into the library's `.fusenet` and land in the library |
 
 ## Milestones
 

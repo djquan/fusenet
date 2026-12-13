@@ -155,7 +155,6 @@ struct RawDownloads {
 #[derive(Deserialize, Default)]
 #[serde(deny_unknown_fields)]
 struct RawSeries {
-    library: Option<String>,
     category: Option<String>,
     rss_every: Option<String>,
     metadata_url: Option<String>,
@@ -674,30 +673,6 @@ fn downloads_of(raw: RawDownloads) -> Result<Downloads, ConfigError> {
 fn series_of(raw: RawSeries) -> Result<Series, ConfigError> {
     const TABLE: &str = "[series]";
     let defaults = Series::default();
-    let library = match set(raw.library) {
-        Some(text) => {
-            let path = PathBuf::from(&text);
-            if !path.is_absolute() {
-                return refuse(
-                    TABLE,
-                    format!("`library` is `{text}`; it is not an absolute path"),
-                );
-            }
-            if path
-                .components()
-                .any(|part| matches!(part, Component::CurDir | Component::ParentDir))
-            {
-                return refuse(
-                    TABLE,
-                    format!(
-                        "`library` is `{text}`; it must be an absolute path with no `.` or `..`"
-                    ),
-                );
-            }
-            Some(path)
-        }
-        None => None,
-    };
     let category = match set(raw.category) {
         Some(name) => {
             category_name("category", &name).or_else(|message| refuse(TABLE, message))?;
@@ -725,7 +700,6 @@ fn series_of(raw: RawSeries) -> Result<Series, ConfigError> {
         None => defaults.metadata_url,
     };
     Ok(Series {
-        library,
         category,
         rss_every,
         metadata_url,

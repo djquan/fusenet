@@ -56,13 +56,13 @@ pub fn first_run_text(listen: SocketAddr) -> String {
 /// deletes them does not get them back.
 pub fn seed_categories(document: &mut DocumentMut) {
     for (name, newznab) in SEEDED_CATEGORIES {
-        ensure_category(document, name, newznab);
+        ensure_category(document, name, &[newznab]);
     }
 }
 
-/// Adds the category `name`, with its folder named like it and covering the Newznab category
+/// Adds the category `name`, with its folder named like it and covering the Newznab categories
 /// `newznab`, unless the file has one of that name in any case already.
-pub fn ensure_category(document: &mut DocumentMut, name: &str, newznab: u32) {
+pub fn ensure_category(document: &mut DocumentMut, name: &str, newznab: &[u32]) {
     let Some(categories) = document
         .entry("category")
         .or_insert_with(|| Item::ArrayOfTables(ArrayOfTables::new()))
@@ -83,18 +83,20 @@ pub fn ensure_category(document: &mut DocumentMut, name: &str, newznab: u32) {
     table["name"] = value(name);
     table["dir"] = value(name);
     let mut numbers = Array::new();
-    numbers.push(i64::from(newznab));
+    for number in newznab {
+        numbers.push(i64::from(*number));
+    }
     table["newznab"] = value(numbers);
     categories.push(table);
 }
 
-/// Sets `[series] library` to `library`, which the series service has looked at.
-pub fn set_series_library(document: &mut DocumentMut, library: &str) {
+/// Sets `[series] category` to `name`, a category the file has.
+pub fn set_series_category(document: &mut DocumentMut, name: &str) {
     let series = document
         .entry("series")
         .or_insert_with(|| Item::Table(Table::new()));
     if let Some(series) = series.as_table_like_mut() {
-        series.insert("library", value(library));
+        series.insert("category", value(name));
     }
 }
 
@@ -867,9 +869,9 @@ mod tests {
         let mut document: DocumentMut = "# mine\n[web]\nlisten = \"0.0.0.0:7272\"\n"
             .parse()
             .unwrap();
-        ensure_category(&mut document, "Shows", 5000);
-        ensure_category(&mut document, "shows", 2000);
-        ensure_category(&mut document, "movies", 2000);
+        ensure_category(&mut document, "Shows", &[5000]);
+        ensure_category(&mut document, "shows", &[2000]);
+        ensure_category(&mut document, "movies", &[2000]);
         let text = document.to_string();
         assert!(text.starts_with("# mine\n[web]\n"), "{text}");
         assert_eq!(
