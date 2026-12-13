@@ -23,7 +23,7 @@ use fusenet_server::domain::{
 use fusenet_server::indexers::{Clock, Indexers};
 use fusenet_server::logging::Logs;
 use fusenet_server::redact::Redactor;
-use fusenet_server::series::{Stepped, Watch};
+use fusenet_server::series::{INCOMING, Stepped, Watch};
 use fusenet_server::settings::Live;
 use fusenet_server::stop::StopRequest;
 use fusenet_server::store::{
@@ -52,10 +52,11 @@ pub struct Spec {
     pub faults: Faults,
     /// Whether the settings name the indexer.
     pub indexer: bool,
-    /// Whether the library is on the disk the finished folders are on, so that an import is a
-    /// rename. Otherwise it is on the disk of the target folder, which for a test of a machine
-    /// that has `/dev/shm` is another filesystem, and an import is a copy.
-    pub library_beside_complete: bool,
+    /// Whether the series category's folder is `series` below `complete_dir`, which nothing makes
+    /// before the first job. Otherwise it is a full path to a folder of its own, there before the
+    /// world starts, which for a machine that has `/dev/shm` is on another filesystem than the
+    /// work folder.
+    pub library_in_complete: bool,
     /// More lines of `[series]`.
     pub series: &'static str,
     /// More lines of `[downloads]`.
@@ -71,7 +72,7 @@ impl Spec {
             files: files.to_vec(),
             faults: Faults::default(),
             indexer: true,
-            library_beside_complete: false,
+            library_in_complete: false,
             series: "",
             downloads: "",
             script: None,
@@ -126,12 +127,16 @@ impl World {
     pub async fn start(spec: Spec) -> World {
         let dir = TempDir::new("series-watch");
         let places = Places::new();
-        let library_dir = (!spec.library_beside_complete).then(|| TempDir::new("series-library"));
+        let library_dir = (!spec.library_in_complete).then(|| TempDir::new("series-library"));
         let library = library_dir.as_ref().map_or_else(
-            || places.path().join("library"),
+            || places.path().join("complete/series"),
             |dir| dir.path().to_owned(),
         );
-        std::fs::create_dir_all(&library).unwrap();
+        let library_line = if spec.library_in_complete {
+            "series".to_owned()
+        } else {
+            library.display().to_string()
+        };
         let source = source(&spec.files, 50_000);
         let news = TestServer::start(NewsConfig {
             credentials: Some((USER.into(), PASSWORD.into())),
@@ -158,22 +163,22 @@ impl World {
         let mut text = format!(
             "work_dir = \"{work}\"\n\n[web]\nlisten = \"127.0.0.1:7272\"\n\n\
              [downloads]\ncomplete_dir = \"{complete}\"\n{scripts_dir}{downloads}\n\
-             [series]\nmetadata_url = \"{tvmaze}\"\nlibrary = \"{library}\"\n{extra}\n\
+             [series]\nmetadata_url = \"{tvmaze}\"\n{extra}\n\
+             [[category]]\nname = \"series\"\ndir = \"{library_line}\"\n{script}\n\
              [[server]]\nname = \"news\"\nhost = \"127.0.0.1\"\nport = {port}\ntls = false\n\
              username = \"{USER}\"\npassword = \"{PASSWORD}\"\nconnections = 4\n",
             work = places.path().join("work").display(),
             complete = places.path().join("complete").display(),
             tvmaze = tvmaze.url(),
-            library = library.display(),
             extra = spec.series,
+            script = if spec.script.is_some() {
+                "script = \"post.sh\"\n"
+            } else {
+                ""
+            },
             downloads = spec.downloads,
             port = news.addr().port(),
         );
-        if spec.script.is_some() {
-            text.push_str(
-                "\n[[category]]\nname = \"series\"\nscript = \"post.sh\"\nnewznab = [5000]\n",
-            );
-        }
         if spec.indexer {
             text.push_str(&format!(
                 "\n[[indexer]]\nid = 3\nname = \"Fake\"\nurl = \"{}\"\napi_key = \"{INDEXER_KEY}\"\n\
@@ -469,9 +474,20 @@ impl World {
         storage.clone()
     }
 
-    /// Every file below the library, as paths below it, in order.
+    /// Every file of the shows' folders in the library, as paths below it, in order: what is in
+    /// the incoming folder is left out.
     pub fn library_files(&self) -> Vec<String> {
+        let incoming = format!("{INCOMING}/");
         files_below(&self.library)
+            .into_iter()
+            .filter(|path| !path.starts_with(&incoming))
+            .collect()
+    }
+
+    /// Every file below the library's incoming folder, where the series grabs' jobs are
+    /// published, as paths below it, in order.
+    pub fn incoming_files(&self) -> Vec<String> {
+        files_below(&self.library.join(INCOMING))
     }
 
     /// A read of the database file, as another process would make it.

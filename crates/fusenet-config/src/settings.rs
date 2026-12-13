@@ -354,10 +354,8 @@ pub const MAX_RSS_EVERY: Duration = Duration::from_secs(24 * 60 * 60);
 /// `[series]`: where watched series are kept and how they are found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Series {
-    /// The folder the episodes are imported into, an absolute path. A show cannot be added
-    /// while it is not set.
-    pub library: Option<PathBuf>,
-    /// The category a series' downloads go in, `series` by default.
+    /// The category a series' downloads go in, `series` by default. Its folder is the library
+    /// the episodes are filed in.
     pub category: String,
     /// How often the indexers' feeds are read for new episodes, 5m to 24h.
     pub rss_every: Duration,
@@ -368,7 +366,6 @@ pub struct Series {
 impl Default for Series {
     fn default() -> Self {
         Self {
-            library: None,
             category: DEFAULT_SERIES_CATEGORY.to_owned(),
             rss_every: DEFAULT_RSS_EVERY,
             metadata_url: DEFAULT_METADATA_URL.to_owned(),

@@ -4,7 +4,7 @@ use std::collections::HashMap;
 
 use fusenet_tv::tvmaze::{Show, ShowHit};
 
-use super::{Series, SeriesError, TV_NEWZNAB_CATEGORY, TvmazeError};
+use super::{Series, SeriesError, TvmazeError};
 use crate::domain::{AddHow, Monitor, SeriesId, Timestamp};
 use crate::settings::ensure_category;
 use crate::store::{NewSeries, Refreshed, SeriesAdded};
@@ -45,14 +45,13 @@ impl Series {
     /// stores the show in one commit. A show added with [`Monitor::All`] has a search of the
     /// whole show queued, and the watcher woken.
     ///
-    /// Refused with [`SeriesError::NoLibrary`] before TVmaze is asked when no library is set, and
-    /// with [`SeriesError::Already`] when the show is watched.
+    /// The category is made with no Newznab categories: its folder is the library, and a grab
+    /// that names no category must not land there unfiled.
+    ///
+    /// Refused with [`SeriesError::Already`] when the show is watched.
     pub async fn add(&self, tvmaze: u32, how: AddHow) -> Result<SeriesId, SeriesError> {
         let snapshot = self.inner.live.snapshot();
         let settings = &snapshot.settings;
-        if settings.series.library.is_none() {
-            return Err(SeriesError::NoLibrary);
-        }
         if let Some(have) = self.inner.store.series_by_tvmaze(tvmaze).await? {
             return Err(SeriesError::Already(have.id));
         }
@@ -66,7 +65,7 @@ impl Series {
             let name = category.clone();
             self.inner
                 .writer
-                .edit(move |document| ensure_category(document, &name, TV_NEWZNAB_CATEGORY))
+                .edit(move |document| ensure_category(document, &name, &[]))
                 .await?;
         }
         let new = NewSeries {

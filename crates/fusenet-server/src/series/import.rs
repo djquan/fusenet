@@ -3,9 +3,9 @@
 //!
 //! ```text
 //!   storage ──► list_videos ──► assign to the grab's episodes ──► place ──► Imported
-//!   (the job's    mkv mp4 ...     the file name's SxxEyy, else       rename, or copy +
-//!    folder)      no samples      the one video of a one-episode      fsync + remove,
-//!                                 grab                                into <folder>/Season NN/
+//!   (<library>/   mkv mp4 ...     the file name's SxxEyy, else       rename, or copy +
+//!    .fusenet/    no samples      the one video of a one-episode      fsync + remove,
+//!    <job>)                       grab                                into <folder>/Season NN/
 //! ```
 //!
 //! Everything here is blocking file work, and none of it reads the database: the caller says
@@ -72,7 +72,7 @@ pub(super) struct Video {
 
 /// What an import is asked to do.
 pub(super) struct Plan {
-    /// The library: the folder `[series] library` names.
+    /// The library: the folder of the series category.
     pub library: PathBuf,
     /// The show's folder in the library.
     pub folder: String,
@@ -553,10 +553,10 @@ fn named_quality(stem: &str) -> Option<Quality> {
 }
 
 /// Removes the finished folder of a job, which [`Imported::folder_goes`] says may go. It does so
-/// only for a folder that sits directly in the job's output folder and is not the library or
-/// inside it, whatever the row of the job says.
-pub(super) fn remove_finished(storage: &Path, output_dir: &Path, library: &Path) -> io::Result<()> {
-    if storage.parent() != Some(output_dir) || storage.starts_with(library) {
+/// only for a folder that sits directly in the library's `incoming` folder, whatever the row of
+/// the job says.
+pub(super) fn remove_finished(storage: &Path, incoming: &Path) -> io::Result<()> {
+    if storage.parent() != Some(incoming) {
         return Ok(());
     }
     match fs::remove_dir_all(storage) {

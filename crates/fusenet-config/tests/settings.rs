@@ -669,20 +669,6 @@ fn each_refusal_names_the_table_and_the_key() {
             &["in [series]:", "`category` is longer than 64 characters"],
         ),
         (
-            "a relative series library",
-            "[series]\nlibrary = \"tv\"\n".into(),
-            &["in [series]:", "`library` is `tv`", "not an absolute path"],
-        ),
-        (
-            "a series library with a dot dot",
-            "[series]\nlibrary = \"/media/../tv\"\n".into(),
-            &[
-                "in [series]:",
-                "`library` is `/media/../tv`",
-                "no `.` or `..`",
-            ],
-        ),
-        (
             "a series feed interval under five minutes",
             "[series]\nrss_every = \"299s\"\n".into(),
             &[
@@ -714,6 +700,11 @@ fn each_refusal_names_the_table_and_the_key() {
             "an unknown series key",
             "[series]\nlibary = \"/media/tv\"\n".into(),
             &["unknown field `libary`"],
+        ),
+        (
+            "a series library, which is the folder of the series category",
+            "[series]\nlibrary = \"/media/tv\"\n".into(),
+            &["unknown field `library`"],
         ),
         (
             "a relative local root",
@@ -1072,13 +1063,11 @@ fn a_script_may_run_an_hour_unless_the_file_says_otherwise_from_a_second_to_a_da
 fn a_file_without_a_series_table_watches_nothing_and_has_the_defaults() {
     let defaults = Series::default();
     for settings in [parse(""), parse("[series]\n")] {
-        assert_eq!(settings.series.library, None);
         assert_eq!(settings.series.category, "series");
         assert_eq!(settings.series.rss_every, Duration::from_secs(15 * 60));
         assert_eq!(settings.series.metadata_url, "https://api.tvmaze.com");
         assert_eq!(settings.series, defaults);
     }
-    assert_eq!(defaults.library, None);
     assert_eq!(defaults.category, "series");
     assert_eq!(defaults.rss_every, Duration::from_secs(900));
     assert_eq!(defaults.metadata_url, "https://api.tvmaze.com");
@@ -1089,13 +1078,11 @@ fn the_series_table_from_the_plan_parses_into_the_values_it_shows() {
     let settings = parse(
         r#"
 [series]
-library = "/media/tv"
 category = "series"
 rss_every = "15m"
 metadata_url = "https://api.tvmaze.com"
 "#,
     );
-    assert_eq!(settings.series.library, Some(PathBuf::from("/media/tv")));
     assert_eq!(settings.series.category, "series");
     assert_eq!(settings.series.rss_every, Duration::from_secs(900));
     assert_eq!(settings.series.metadata_url, "https://api.tvmaze.com");
@@ -1168,26 +1155,6 @@ fn the_series_category_follows_the_rule_of_a_categorys_name() {
     ] {
         let message = refusal(&format!("[series]\ncategory = \"{name}\"\n"));
         assert!(message.contains(why), "{name:?}: {message}");
-    }
-}
-
-#[test]
-fn the_series_library_is_an_absolute_path_and_an_empty_one_is_none() {
-    assert_eq!(
-        parse("[series]\nlibrary = \"/media/tv\"\n").series.library,
-        Some(PathBuf::from("/media/tv"))
-    );
-    assert_eq!(
-        parse("[series]\nlibrary = \"/media/tv/\"\n").series.library,
-        Some(PathBuf::from("/media/tv"))
-    );
-    assert_eq!(parse("[series]\nlibrary = \"\"\n").series.library, None);
-    for text in ["tv", "./tv", "~/tv", "../tv"] {
-        let message = refusal(&format!("[series]\nlibrary = \"{text}\"\n"));
-        assert!(
-            message.contains(&format!("`library` is `{text}`")),
-            "{text}: {message}"
-        );
     }
 }
 

@@ -32,7 +32,7 @@ pub const OFFICE: u32 = 526;
 pub struct Rig {
     /// The data directory, with `config.toml`.
     pub dir: TempDir,
-    /// The library the settings name, when they name one.
+    /// A folder outside the server's own, for a test's files of a show.
     pub library: TempDir,
     pub tvmaze: TvmazeServer,
     pub store: Store,
@@ -43,27 +43,22 @@ pub struct Rig {
 }
 
 impl Rig {
-    /// A TVmaze that knows `shows`, and settings that name a library.
+    /// A TVmaze that knows `shows`.
     pub async fn start(shows: Vec<FakeShow>) -> Rig {
-        Self::with(shows, true, "", false).await
-    }
-
-    /// The same with no `[series] library`.
-    pub async fn without_library(shows: Vec<FakeShow>) -> Rig {
-        Self::with(shows, false, "", false).await
+        Self::with(shows, "", false).await
     }
 
     /// The same with `extra`, more of the settings file, after `[series]`.
     pub async fn with_settings(shows: Vec<FakeShow>, extra: &str) -> Rig {
-        Self::with(shows, true, extra, false).await
+        Self::with(shows, extra, false).await
     }
 
     /// Settings whose `metadata_url` is where nothing listens.
     pub async fn with_tvmaze_down() -> Rig {
-        Self::with(Vec::new(), true, "", true).await
+        Self::with(Vec::new(), "", true).await
     }
 
-    async fn with(shows: Vec<FakeShow>, library: bool, extra: &str, down: bool) -> Rig {
+    async fn with(shows: Vec<FakeShow>, extra: &str, down: bool) -> Rig {
         let dir = TempDir::new("series");
         let library_dir = TempDir::new("series-library");
         let tvmaze = TvmazeServer::start(TvmazeConfig::new(shows)).await.unwrap();
@@ -80,9 +75,6 @@ impl Rig {
         let mut text = format!(
             "[web]\nlisten = \"127.0.0.1:7272\"\n\n[series]\nmetadata_url = \"{metadata_url}\"\n"
         );
-        if library {
-            text.push_str(&format!("library = \"{}\"\n", library_dir.path().display()));
-        }
         text.push_str(extra);
         let env = Env::fixed(Some(dir.path().to_owned()), None, None);
         let mut file = ConfigFile::create(dir.path().join("config.toml"), env, &text).unwrap();

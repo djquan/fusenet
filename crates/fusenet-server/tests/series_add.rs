@@ -250,16 +250,17 @@ async fn a_show_that_is_watched_is_refused_and_tvmaze_is_not_asked_again() {
 }
 
 #[tokio::test]
-async fn nothing_is_added_while_no_library_is_set_and_tvmaze_is_not_asked() {
-    let now = rig_now();
-    let rig = Rig::without_library(shows(now)).await;
-    assert!(matches!(
-        rig.series.add(OFFICE, how(Monitor::All)).await,
-        Err(SeriesError::NoLibrary)
-    ));
-    assert!(rig.tvmaze.requests().is_empty());
-    assert_eq!(rig.rows("series"), 0);
-    assert!(rig.series.list().await.unwrap().is_empty());
+async fn a_show_is_added_with_nothing_set_first_and_its_library_is_the_new_categorys_folder() {
+    let rig = rig().await;
+    let complete = rig.live.snapshot().dirs.complete.clone();
+    rig.add_all(OFFICE).await;
+    let library = rig.series.library();
+    assert_eq!(library.root(), complete.join("series"));
+    assert_eq!(library.incoming(), complete.join("series/.fusenet"));
+    assert!(
+        library.is_there(),
+        "a folder below complete_dir is made when needed"
+    );
 }
 
 fn rig_now() -> i64 {
@@ -279,7 +280,7 @@ async fn the_category_of_the_series_is_made_on_the_first_add_and_only_then() {
     };
     assert!(named(&rig.live.snapshot().settings).is_empty());
     rig.add_all(OFFICE).await;
-    let expected = vec![("series".into(), vec![5000])];
+    let expected = vec![("series".into(), Vec::new())];
     assert_eq!(named(&rig.on_disk()), expected, "written to the file");
     assert_eq!(named(&rig.live.snapshot().settings), expected, "and live");
 

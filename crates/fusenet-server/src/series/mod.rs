@@ -6,7 +6,7 @@
 //! are its own).
 //!
 //! ```text
-//!   Series pages ──► add, remove, set_monitored, ask_search, set_library ──┐
+//!   Series pages ──► add, remove, set_monitored, ask_search, set_category ─┐
 //!                    list, detail                                          │
 //!   watcher ───────► refresh_due, hunt, the store's grabs ─────────────────┤
 //!        ▲                                                                 ▼
@@ -25,28 +25,28 @@ mod add;
 mod error;
 mod hunt;
 mod import;
+mod library;
 mod model;
 mod tvmaze;
 mod watch;
 
 use std::collections::HashMap;
-use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 
 use tokio::sync::Notify;
 
 pub use add::{REFRESH_EVERY_SECS, REFRESH_PER_CALL, RefreshReport};
 pub use error::SeriesError;
+pub use library::{INCOMING, Library};
 pub use model::{EpisodeView, Hunt, ShowDetail, ShowSummary, SpecialView};
 pub use tvmaze::{Tvmaze, TvmazeError};
 pub use watch::{Stepped, Watch};
 
-use crate::category_dir::{AbsoluteDir, OwnFolders, Refusal};
 use crate::config_writer::ConfigWriter;
 use crate::domain::{SeriesId, SeriesTarget, Timestamp};
 use crate::indexers::Clock;
 use crate::outbound::BuildError;
-use crate::settings::{Live, set_series_library};
+use crate::settings::{Live, set_series_category};
 use crate::store::{AcrossRow, Store};
 
 /// The Newznab category a show's downloads are filed under: TV.
@@ -95,10 +95,9 @@ impl Series {
         })
     }
 
-    /// `[series] library` as the settings are now: the folder the episodes are imported into, if
-    /// one is set. A show cannot be added without one.
-    pub fn library(&self) -> Option<PathBuf> {
-        self.inner.live.snapshot().settings.series.library.clone()
+    /// The library as the settings are now: the folder of the series category.
+    pub fn library(&self) -> Library {
+        Library::of(&self.inner.live.snapshot())
     }
 
     /// The time the service reads.
@@ -147,42 +146,24 @@ impl Series {
         }
     }
 
-    /// Sets `[series] library`, the folder the episodes are imported into. The path has to be a
-    /// full path of plain folder names to a folder that is there, that the server can make a
-    /// file in, and that is not inside the server's own work and data folders (the checks of a
-    /// category's folder). The file is written only when it passed, and the setting is live
-    /// when this returns.
-    pub async fn set_library(&self, path: PathBuf) -> Result<(), SeriesError> {
-        let dir = path
-            .to_str()
-            .and_then(AbsoluteDir::new)
-            .ok_or(SeriesError::LibraryPath)?;
-        let own = self
+    /// Sets `[series] category`, whose folder is the library, to the category the file names
+    /// `name` in any case. Refused with [`SeriesError::NoCategory`] for a name the file has no
+    /// category of. The setting is live when this returns.
+    pub async fn set_category(&self, name: &str) -> Result<(), SeriesError> {
+        let wanted = name.trim().to_owned();
+        let named = self
             .inner
-            .writer
-            .inspect(|file| {
-                let dirs = crate::settings::Dirs::read(file);
-                OwnFolders {
-                    work: dirs.work,
-                    data: file.data_dir().to_owned(),
-                    complete: dirs.complete,
-                }
-            })
-            .await?;
-        let probed = {
-            let dir = dir.clone();
-            tokio::task::spawn_blocking(move || dir.probe(&own)).await
-        };
-        probed.unwrap_or_else(|_| {
-            Err(Refusal::Unreadable {
-                path: dir.as_str().to_owned(),
-                error: "the check did not finish".to_owned(),
-            })
-        })?;
-        let library = dir.as_str().to_owned();
+            .live
+            .snapshot()
+            .settings
+            .categories
+            .iter()
+            .find(|have| have.name != "*" && have.name.eq_ignore_ascii_case(&wanted))
+            .map(|have| have.name.clone())
+            .ok_or(SeriesError::NoCategory)?;
         self.inner
             .writer
-            .edit(move |document| set_series_library(document, &library))
+            .edit(move |document| set_series_category(document, &named))
             .await?;
         Ok(())
     }

@@ -510,7 +510,7 @@ impl Run<'_> {
                 .sync
                 .inner
                 .writer
-                .edit(move |document| ensure_category(document, &name, newznab))
+                .edit(move |document| ensure_category(document, &name, &[newznab]))
                 .await
             {
                 Ok(()) => Effect::Created,

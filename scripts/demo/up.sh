@@ -106,8 +106,12 @@ tvmaze_port=$(port_of tvmaze)
   echo "complete_dir = \"$STATE/complete\""
   echo
   echo "[series]"
-  echo "library = \"$STATE/library\""
   echo "metadata_url = \"http://127.0.0.1:$tvmaze_port\""
+  echo
+  # The series category's folder is the library the episodes are filed in.
+  echo "[[category]]"
+  echo 'name = "series"'
+  echo "dir = \"$STATE/library\""
   echo
   echo "[[server]]"
   echo 'host = "127.0.0.1"'

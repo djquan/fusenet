@@ -1,15 +1,17 @@
 //! What the watcher does when a job ends: it files the videos of a completed job in the library,
 //! blocks the release of one that failed or was taken away, and looks again. Everything is real:
 //! a job is downloaded from an NNTP server by the engine, the watcher steps on the real store, and
-//! a test waits for the job's row and never for a time. The library is on another filesystem than
-//! the finished folders where the machine has `/dev/shm`, so an import is a copy, and beside them
-//! in the test that says so, so that it is a rename.
+//! a test waits for the job's row and never for a time. The library is the series category's
+//! folder: a series grab's job is published in its incoming folder, and the import renames each
+//! video from there to the show's folder.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use crate::dispatch_kit::PATIENCE;
 use crate::series_kit::{DAY, OFFICE};
 use crate::series_watch_kit::{Spec, World, files_below, pack, release};
+
+use fusenet_server::series::INCOMING;
 
 use std::fs;
 use std::time::{Duration, Instant};
@@ -82,11 +84,20 @@ async fn file_of(w: &World, id: SeriesId, season: u16, number: u16) -> Option<(S
         .map(|file| (file.path.display().to_string(), file.size))
 }
 
-async fn imported_one(beside: bool) {
+async fn imported_one(in_complete: bool) {
     let mut spec = Spec::new(&[("The.Office.S01E01.mkv", 30_000)]);
-    spec.library_beside_complete = beside;
+    spec.library_in_complete = in_complete;
     let (mut w, id) = pilot(spec).await;
+    assert!(
+        w.library.is_dir() != in_complete,
+        "a library below complete_dir is not there before a job"
+    );
     let (grab, folder) = grabbed_and_completed(&mut w).await;
+    assert_eq!(
+        folder.parent(),
+        Some(w.library.join(INCOMING).as_path()),
+        "the job is published in the library's incoming folder"
+    );
     assert!(folder.join("The.Office.S01E01.mkv").is_file());
     assert!(w.library_files().is_empty(), "nothing before the step");
 
@@ -114,6 +125,16 @@ async fn imported_one(beside: bool) {
         !folder.exists(),
         "every video of the job's folder was imported, so the folder goes"
     );
+    assert!(w.incoming_files().is_empty());
+    assert_eq!(
+        files_below(&w.places.path().join("complete")),
+        if in_complete {
+            vec![format!("series/{PILOT}")]
+        } else {
+            Vec::new()
+        },
+        "nothing of the job is anywhere else"
+    );
     assert!(w.blocks(id).is_empty());
     assert_eq!(w.queued().await, 0);
 
@@ -132,7 +153,7 @@ async fn a_completed_jobs_video_lands_at_its_exact_library_path_and_the_episode_
 }
 
 #[tokio::test]
-async fn an_import_on_the_filesystem_of_the_finished_folders_is_the_same() {
+async fn a_library_below_complete_dir_is_made_by_the_first_job_and_filed_the_same() {
     imported_one(true).await;
 }
 
@@ -578,44 +599,54 @@ async fn a_pack_with_a_video_missing_imports_the_rest_and_wants_the_one_it_lacks
 }
 
 #[tokio::test]
-async fn a_finished_job_waits_for_a_library_and_says_so_once() {
-    let (mut w, id) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
-    let (grab, folder) = grabbed_and_completed(&mut w).await;
-    w.app
-        .writer()
-        .edit(|document| {
-            document.remove("series");
-        })
-        .await
-        .unwrap();
-    assert!(w.app.series().library().is_none());
+async fn a_library_at_a_full_path_that_is_not_there_grabs_nothing_and_says_so_once() {
+    let mut w = World::start(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(w.now() - DAY)),
+    ]);
+    w.indexer
+        .set_releases(vec![release(E1, Some(TVDB), 1, 1, w.nzb(0))]);
+    let id = w.add_all(OFFICE).await;
+    // The disk the library is on is not mounted.
+    fs::remove_dir(&w.library).unwrap();
 
-    w.step().await;
     w.step().await;
     w.advance(DAY);
     w.step().await;
 
-    assert_eq!(w.live_grabs().await.len(), 1, "it is not settled");
-    assert!(w.library_files().is_empty());
-    assert!(folder.join("The.Office.S01E01.mkv").is_file());
+    assert!(w.live_grabs().await.is_empty(), "nothing is grabbed");
+    assert!(w.indexer.requests().is_empty(), "nor looked for");
+    assert!(!w.library.exists(), "the library is not made");
     let warnings = w.store.recent_warnings(10).await.unwrap();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
     assert_eq!(warnings[0].kind, "series");
+    assert!(
+        warnings[0].text.contains(&w.library.display().to_string()),
+        "{warnings:?}"
+    );
 
-    w.app.series().set_library(w.library.clone()).await.unwrap();
+    fs::create_dir(&w.library).unwrap();
+    let (grab, _) = grabbed_and_completed(&mut w).await;
     w.step().await;
     assert_eq!(w.library_files(), [PILOT]);
     assert!(w.grab(&grab.nzo_id).await.settled.is_some());
     assert_eq!(w.state(id, 1, 1).await, EpisodeState::Have(web_1080()));
 }
 
+/// Puts a file where the show's folder goes, so that the import cannot make it.
+fn block_the_shows_folder(w: &World) -> std::path::PathBuf {
+    let show = w.library.join("The Office (2005)");
+    fs::write(&show, b"not a folder").unwrap();
+    show
+}
+
 #[tokio::test]
 async fn an_import_that_cannot_be_made_is_tried_again_by_the_next_step() {
     let (mut w, id) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
     let (grab, folder) = grabbed_and_completed(&mut w).await;
-    // The library is not a folder now.
-    fs::remove_dir_all(&w.library).unwrap();
-    fs::write(&w.library, b"not a folder").unwrap();
+    let show = block_the_shows_folder(&w);
 
     w.step().await;
 
@@ -623,7 +654,7 @@ async fn an_import_that_cannot_be_made_is_tried_again_by_the_next_step() {
     assert!(folder.join("The.Office.S01E01.mkv").is_file());
     assert!(
         w.blocks(id).is_empty(),
-        "a library that is broken blocks no release"
+        "a library that cannot be written blocks no release"
     );
     let warnings = w.store.recent_warnings(10).await.unwrap();
     assert_eq!(warnings.len(), 1, "{warnings:?}");
@@ -632,13 +663,12 @@ async fn an_import_that_cannot_be_made_is_tried_again_by_the_next_step() {
         "{warnings:?}"
     );
 
-    fs::remove_file(&w.library).unwrap();
-    fs::create_dir(&w.library).unwrap();
+    fs::remove_file(&show).unwrap();
     w.advance(60);
     w.step().await;
     assert_eq!(w.library_files(), [PILOT]);
     assert!(w.grab(&grab.nzo_id).await.settled.is_some());
-    assert_eq!(files_below(&w.library), [PILOT]);
+    assert_eq!(files_below(&w.library), [PILOT], "the job's folder went");
 }
 
 #[tokio::test]
@@ -646,8 +676,7 @@ async fn an_import_that_fails_is_tried_again_a_minute_then_five_fifteen_an_hour_
  {
     let (mut w, _) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
     let (grab, folder) = grabbed_and_completed(&mut w).await;
-    fs::remove_dir_all(&w.library).unwrap();
-    fs::write(&w.library, b"not a folder").unwrap();
+    let show = block_the_shows_folder(&w);
 
     for (tries, wait) in [
         (1, 60),
@@ -676,8 +705,7 @@ async fn an_import_that_fails_is_tried_again_a_minute_then_five_fifteen_an_hour_
     let warnings = w.store.recent_warnings(10).await.unwrap();
     assert_eq!(warnings.len(), 1, "said once: {warnings:?}");
 
-    fs::remove_file(&w.library).unwrap();
-    fs::create_dir(&w.library).unwrap();
+    fs::remove_file(&show).unwrap();
     w.step().await;
     assert_eq!(w.library_files(), [PILOT]);
     assert_eq!(w.grab_end(&grab.nzo_id).0.as_deref(), Some("imported"));
@@ -687,17 +715,18 @@ async fn an_import_that_fails_is_tried_again_a_minute_then_five_fifteen_an_hour_
 async fn a_library_that_is_gone_is_not_made_again_and_the_import_waits_for_it() {
     let (mut w, id) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
     let (grab, folder) = grabbed_and_completed(&mut w).await;
-    // The disk the library is on is not mounted.
-    fs::remove_dir(&w.library).unwrap();
+    // The disk the library is on, the job's folder with it, is not mounted.
+    let away = w.library.with_extension("unmounted");
+    fs::rename(&w.library, &away).unwrap();
 
     w.step().await;
 
     assert!(!w.library.exists(), "the library is not made");
     assert_eq!(w.live_grabs().await.len(), 1, "still live");
-    assert!(folder.join("The.Office.S01E01.mkv").is_file());
     assert!(w.blocks(id).is_empty());
 
-    fs::create_dir(&w.library).unwrap();
+    fs::rename(&away, &w.library).unwrap();
+    assert!(folder.join("The.Office.S01E01.mkv").is_file());
     w.advance(60);
     w.step().await;
     assert_eq!(w.library_files(), [PILOT]);

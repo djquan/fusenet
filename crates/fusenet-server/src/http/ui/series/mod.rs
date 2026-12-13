@@ -185,8 +185,8 @@ fn words(error: &SeriesError) -> String {
 pub(in crate::http::ui) fn refused(error: &SeriesError) -> Response<Body> {
     let status = match error {
         SeriesError::NotFound | SeriesError::Tvmaze(TvmazeError::NotFound) => StatusCode::NOT_FOUND,
-        SeriesError::Already(_) | SeriesError::NoLibrary => StatusCode::CONFLICT,
-        SeriesError::LibraryPath | SeriesError::Library(_) => StatusCode::UNPROCESSABLE_ENTITY,
+        SeriesError::Already(_) => StatusCode::CONFLICT,
+        SeriesError::NoCategory => StatusCode::UNPROCESSABLE_ENTITY,
         SeriesError::Tvmaze(_) => StatusCode::BAD_GATEWAY,
         SeriesError::Config(_) | SeriesError::Store(_) => {
             tracing::warn!(%error, "a page of Series could not do what it was asked");
@@ -347,16 +347,9 @@ async fn across(
         .collect())
 }
 
-/// Where a visitor goes to set the library before adding a show, and on to the search after.
-const SET_LIBRARY: &str = "/settings/series?then=add";
-
-/// `/series/add`: the search, and what TVmaze finds. With no library nothing can be added, so
-/// the visitor is sent where the library is set.
+/// `/series/add`: the search, and what TVmaze finds.
 pub async fn add_page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     let series = visit.app.series();
-    if series.library().is_none() {
-        return reply::redirect(&visit.at(SET_LIBRARY));
-    }
     let q = visit.params.get("q").unwrap_or_default().trim().to_owned();
     let (hits, error) = if q.is_empty() {
         (None, None)
@@ -573,7 +566,6 @@ async fn add(visit: &Visit, tvmaze: u32, fields: &[(String, String)]) -> Respons
         .await
     {
         Ok(id) | Err(SeriesError::Already(id)) => landed(visit, &format!("/series/{id}")),
-        Err(SeriesError::NoLibrary) => landed(visit, SET_LIBRARY),
         Err(error) => refused(&error),
     }
 }
