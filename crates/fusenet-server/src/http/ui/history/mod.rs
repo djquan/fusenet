@@ -25,8 +25,7 @@ use axum::http::{Response, StatusCode};
 
 use super::notice::{Kind, with_notice};
 use super::{Chrome, Visit, attention};
-use crate::dispatch::Files;
-use crate::dispatch::{HistoryBulk, Which, delete_history_bulk};
+use crate::dispatch::{Files, Which, delete_confirmed_history};
 use crate::domain::NzoId;
 use crate::http::ctx::field;
 use crate::http::pages::render;
@@ -130,10 +129,17 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         Ok(counter) => counter,
         Err(error) => return unread(&error),
     };
-    let listing = match read(store, &filter).await {
+    let mut listing = match read(store, &filter).await {
         Ok(listing) => listing,
         Err(error) => return unread(&error),
     };
+    let mut episodes = store
+        .episode_links(listing.entries.iter().map(|r| r.id.to_string()).collect())
+        .await
+        .unwrap_or_default();
+    for entry in &mut listing.entries {
+        entry.episode = episodes.remove(entry.id.as_str());
+    }
     let categories = view::category_options(&visit.snap.settings.categories, &filter.category);
     let totals = store.history_totals().await.unwrap_or_default();
     // The servers' sums are of all history, so a narrowed list or the archive does not show them
@@ -224,7 +230,7 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
     let unarchiving = matches!(action, Action::Unarchive(_));
     let done = match action {
         Action::Retry(id) => return retry(visit, &id, field(fields, "password")).await,
-        Action::Bulk(which) => return bulk(visit, which).await,
+        Action::Bulk(which) => return bulk(visit, which, field(fields, "revision")).await,
         Action::Unarchive(id) => app
             .store()
             .unarchive(&id)
@@ -254,17 +260,21 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
 /// makes it, except that the archive is left as it is, since the button counts only the list,
 /// and that a folder a failed job's server step published to stays, as its single Delete keeps
 /// it.
-async fn bulk(visit: &Visit, which: Which) -> Response<Body> {
-    let failed_ones = which == Which::Failed;
-    let bulk = HistoryBulk {
-        which,
-        search: None,
-        archive: false,
-        failed_files: Files::Leftovers,
-        archived_too: false,
+async fn bulk(visit: &Visit, which: Which, revision: &str) -> Response<Body> {
+    let stale = || {
+        reply::text(
+            StatusCode::CONFLICT,
+            "History changed. Check the list before trying again.",
+        )
     };
-    match delete_history_bulk(visit.app.store(), visit.app.dispatcher(), &bulk).await {
-        Ok(taken) => {
+    let Ok(revision) = revision.parse::<u64>() else {
+        return stale();
+    };
+    let failed_ones = which == Which::Failed;
+    match delete_confirmed_history(visit.app.store(), visit.app.dispatcher(), which, revision).await
+    {
+        Ok(None) => stale(),
+        Ok(Some(taken)) => {
             let text = if failed_ones {
                 format!(
                     "Deleted {taken} failed job{}.",

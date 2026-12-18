@@ -17,6 +17,9 @@
 //! | HTTP 5xx or Newznab 900 with text | {what} answered with an error: {text}.                     |
 //! | NNTP 481/482                      | Wrong user name or password.                               |
 //! | NNTP 502                          | The server refused: too many connections.                  |
+//! | Metadata host                     | {host} is not {allowed}, the only host this call reaches.  |
+//! | Metadata over http                | The Movie Database is reached only over https.             |
+//! | Metadata name on a private address | {subject} is on your own network, which this call does not reach. |
 
 use std::fmt;
 
@@ -91,6 +94,20 @@ pub enum Phrase {
     },
     /// A scheme other than http and https.
     NotHttp,
+    /// A metadata call named a host other than the one it reaches.
+    OnlyHost {
+        /// The host that was asked for.
+        host: String,
+        /// The only host the call reaches.
+        allowed: &'static str,
+    },
+    /// The metadata host resolved to an address on the operator's own network.
+    ClosedNetwork {
+        /// The host, with the address it resolved to when it is a name.
+        subject: String,
+    },
+    /// The metadata host was named with `http`.
+    NotHttps,
     /// HTTP 401 or 403, or a Newznab error from 100 to 199. `text` is what the indexer said when
     /// it says more than that the key is wrong: "Account suspended".
     KeyRefused {
@@ -161,6 +178,19 @@ impl fmt::Display for Phrase {
                 write!(f, "{subject} is an address fusenet never reaches.")
             }
             Self::NotHttp => f.write_str("fusenet reaches only http and https addresses."),
+            Self::OnlyHost { host, allowed } => {
+                write!(
+                    f,
+                    "{host} is not {allowed}, the only host this call reaches."
+                )
+            }
+            Self::ClosedNetwork { subject } => {
+                write!(
+                    f,
+                    "{subject} is on your own network, which this call does not reach."
+                )
+            }
+            Self::NotHttps => f.write_str("The Movie Database is reached only over https."),
             Self::KeyRefused { text: None } => f.write_str("The API key was refused."),
             Self::KeyRefused { text: Some(text) } => write!(
                 f,
@@ -271,6 +301,23 @@ mod tests {
                 status: 500,
             }),
             "The indexer answered with an error: Internal error, the database is down."
+        );
+        assert_eq!(
+            said(Phrase::OnlyHost {
+                host: "127.0.0.1".into(),
+                allowed: "api.themoviedb.org",
+            }),
+            "127.0.0.1 is not api.themoviedb.org, the only host this call reaches."
+        );
+        assert_eq!(
+            said(Phrase::ClosedNetwork {
+                subject: "api.themoviedb.org (10.0.0.5)".into(),
+            }),
+            "api.themoviedb.org (10.0.0.5) is on your own network, which this call does not reach."
+        );
+        assert_eq!(
+            said(Phrase::NotHttps),
+            "The Movie Database is reached only over https."
         );
         assert_eq!(said(Phrase::WrongLogin), "Wrong user name or password.");
         assert_eq!(

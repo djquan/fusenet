@@ -220,6 +220,14 @@ pub struct Server {
     pub ca_file: Option<PathBuf>,
 }
 
+/// `[media]`: the key The Movie Database asks for. Every key is optional, so a file with no
+/// `[media]` table looks nothing up.
+#[derive(Debug, Clone, Default)]
+pub struct Media {
+    /// `tmdb_api_key`, or the `_env` or `_file` key that names where it is.
+    pub tmdb_api_key: Option<SecretSource>,
+}
+
 /// `[web]`: how `fusenet serve` is reached and who may use it. Every key is optional, so a
 /// file that has no `[web]` table holds the defaults.
 #[derive(Debug, Clone, Default)]
@@ -440,6 +448,8 @@ pub struct Settings {
     pub servers: Vec<Server>,
     /// `[web]`.
     pub web: Web,
+    /// `[media]`.
+    pub media: Media,
     /// `[downloads]`.
     pub downloads: Downloads,
     /// The categories, in the file's order.

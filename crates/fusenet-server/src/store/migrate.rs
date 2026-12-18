@@ -22,6 +22,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/009_grab_pruned.sql"),
     include_str!("migrations/010_failed_storage_kind.sql"),
     include_str!("migrations/011_media.sql"),
+    include_str!("migrations/012_media_grab.sql"),
 ];
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
@@ -153,6 +154,9 @@ mod tests {
                 "indexer_event",
                 "indexer_state",
                 "job",
+                "media_automation",
+                "media_grab",
+                "media_search",
                 "meta",
                 "quality_item",
                 "quality_profile",
@@ -181,6 +185,9 @@ mod tests {
                 "job_queue",
                 "job_release",
                 "job_target",
+                "media_episode",
+                "media_pending",
+                "media_search_episode",
                 "series_tmdb"
             ]
         );

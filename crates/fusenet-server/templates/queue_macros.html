@@ -15,7 +15,7 @@
 <div class="job-id">
 {%- if row.fixed.next -%}<span class="job-next">Next in line</span>{%- endif -%}
 <span class="job-name" title="{{ row.fixed.name }}" data-f="name">{{ row.name_breaks() }}</span>
-<span class="job-meta"><span class="chip" data-f="status">{{ row.status_label() }}</span><span data-f="category">{{ row.category_label() }}</span><span data-f="priority">{{ row.priority_name() }}</span><span class="job-note" data-f="note">{{ row.note() }}</span></span>
+<span class="job-meta">{% if let Some(link) = row.fixed.episode %}<a href="{{ base }}/library/episode?id={{ link.0 }}">{{ link.1 }}</a>{% endif %}<span class="chip" data-f="status">{{ row.status_label() }}</span><span data-f="category">{{ row.category_label() }}</span><span data-f="priority">{{ row.priority_name() }}</span><span class="job-note" data-f="note">{{ row.note() }}</span></span>
 </div>
 {%- if !row.is_grabbing() -%}
 <div class="job-wire"><progress max="1000"{% if let Some(bar) = row.bar() %} value="{{ bar }}"{% endif %} data-f="bar" aria-label="Progress of {{ row.fixed.name }}"></progress><b data-f="pct">{{ row.percent() }}</b></div>
@@ -81,7 +81,7 @@
 <p class="alert alert--info">There is no news server. <a class="btn btn--primary" href="{{ base }}/settings/servers">Add server</a></p>
 {%- endif -%}
 {%- for held in c.holds -%}
-<p class="alert">{{ held.jobs }} held: {{ held.why }}.</p>
+<p class="alert">{{ held.jobs }} held: {{ held.why() }}.{% if let Some((path, label)) = held.action() %} <a class="btn" href="{{ base }}{{ path }}">{{ label }}</a>{% endif %}</p>
 {%- endfor -%}
 </div>
 {%- endmacro -%}

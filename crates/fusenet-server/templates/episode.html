@@ -1,0 +1,52 @@
+{% extends "app.html" %}
+{% block title %}{{ title }} - fusenet{% endblock %}
+{% block content %}
+<a href="{{ chrome.base }}/library/series?id={{ series }}">Back to series</a>
+<h1 class="episode-name">{{ title }}</h1>
+<p class="episode-line">Library folder · <code>{{ destination }}</code></p>
+<div class="actions">
+<a class="btn btn--primary" href="{{ chrome.base }}/library/episode?id={{ episode }}&amp;search=1">Search releases</a>
+<span>Profile · {{ profile }}</span>
+{% if retry %}
+<form method="post" action="{{ chrome.base }}/library/episode">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<input type="hidden" name="episode" value="{{ episode }}">
+<button class="btn" name="action" value="retry">Retry import</button>
+</form>
+{% endif %}
+</div>
+{% if searched %}
+{% if !failure.is_empty() %}<p role="alert" class="alert">{{ failure }}</p>{% endif %}
+{% if !unavailable.is_empty() %}<p class="alert">Unavailable · {{ unavailable|join(", ") }} <a href="{{ chrome.base }}/settings/indexers">Indexers</a></p>{% endif %}
+<details class="episode-line"><summary>Automation preview</summary><p>{{ preview }}</p></details>
+{% if eligible.is_empty() && failure.is_empty() %}
+<p class="empty">{% if excluded.is_empty() %}No releases found.{% else %}No eligible releases.{% endif %}</p>
+{% endif %}
+{% for row in eligible %}
+<div class="episode-line">
+{% if row.best %}<strong class="episode-best">Best match · </strong>{% endif %}{{ row.reason }} · {{ row.size }}
+<div>{{ row.title }}</div>
+{% if !busy %}
+<form method="post" action="{{ chrome.base }}/library/episode">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<input type="hidden" name="episode" value="{{ episode }}">
+<input type="hidden" name="release" value="{{ row.id }}">
+<button class="btn{% if row.best %} btn--primary{% endif %}" name="action" value="grab" aria-label="Grab {{ row.title }}">Grab</button>
+</form>
+{% endif %}
+</div>
+{% endfor %}
+{% if !excluded.is_empty() %}
+<details class="episode-line"><summary>Excluded ({{ excluded.len() }})</summary>
+{% for row in excluded %}<p><strong>{{ row.reason }}</strong> · {{ row.title }}</p>{% endfor %}
+</details>
+{% endif %}
+{% endif %}
+<h2>Activity</h2>
+{% for event in events %}
+<div class="episode-line"><time datetime="{{ event.when }}" data-ts="{{ event.time }}">{{ event.when }}</time>
+<strong>{{ event.label }}</strong>
+{% if let Some(job) = event.job %}<a href="{{ chrome.base }}/{% if event.label == "In queue" %}queue{% else %}history{% endif %}#job-{{ job }}">{{ job }}</a>{% endif %}
+<div>{{ event.detail }}</div></div>
+{% else %}<p class="empty">No activity.</p>{% endfor %}
+{% endblock %}

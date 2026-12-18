@@ -1,0 +1,80 @@
+{% extends "app.html" %}
+{% block title %}Library - fusenet{% endblock %}
+{% block content %}
+<div class="library">
+<div class="queue-head"><h1>Library</h1>
+{% if path!="/library/add" %}<a class="btn btn--primary" href="{{ chrome.base }}/library/add">Add series</a>{% endif %}</div>
+<nav class="tabs-lite" aria-label="Library">
+<a href="{{ chrome.base }}/library"{% if path=="/library" || path=="/library/series" %} aria-current="page"{% endif %}>Series</a>
+<a href="{{ chrome.base }}/library/wanted"{% if path=="/library/wanted" %} aria-current="page"{% endif %}>Wanted ({{ wanted }})</a>
+<a href="{{ chrome.base }}/library/calendar"{% if path=="/library/calendar" %} aria-current="page"{% endif %}>Calendar</a>
+<a href="{{ chrome.base }}/library/health">Health</a>
+<a href="{{ chrome.base }}/library/automation">Automation</a>
+<a href="{{ chrome.base }}/library/roots"{% if path=="/library/roots" %} aria-current="page"{% endif %}>Root folders</a>
+</nav>
+{% if !message.is_empty() %}<p class="alert" role="alert">{{ message }}</p>{% endif %}
+{% if path=="/library/roots" %}
+<h2>Root folders</h2>
+{% for root in roots %}<p><code>{{ root.path.display() }}</code></p>{% endfor %}
+<form method="post" action="{{ chrome.base }}/library" class="library-row">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<label class="field">Existing folder (absolute path)<input name="root" required></label>
+<button class="btn" name="action" value="root">Add folder</button>
+</form>
+{% else if path=="/library/add" %}
+<h2>Add series</h2>
+{% if roots.is_empty() %}<p><a href="{{ chrome.base }}/library/roots">Add a root folder</a></p>
+{% else %}
+<form method="get" action="{{ chrome.base }}/library/add" class="library-row">
+<label class="field">Series title<input type="search" name="q" value="{{ query }}" required></label>
+<button class="btn">Search TMDB</button></form>
+{% if !query.is_empty() && hits.is_empty() && message.is_empty() %}<p class="empty">No matching series.</p>{% endif %}
+{% for hit in hits %}
+{% if let Some(id)=hit.existing %}<p><a href="{{ chrome.base }}/library/series?id={{ id }}">{{ hit.name }}</a> · In library</p>
+{% else %}
+<details class="library-match"><summary>{{ hit.name }}</summary>
+<form class="library-row" method="post" action="{{ chrome.base }}/library">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="tmdb" value="{{ hit.id }}">
+<label class="field">Root folder<select name="root">{% for root in roots %}<option value="{{ root.id }}">{{ root.path.display() }}</option>{% endfor %}</select></label>
+<label class="field">Quality profile<select name="profile">{% if profiles.is_empty() %}<option value="any">Any</option>{% endif %}{% for profile in profiles %}<option value="{{ profile.id }}">{{ profile.name }}</option>{% endfor %}</select></label>
+<label class="field">Monitor<select name="monitor"><option value="all">All episodes</option><option value="future">Future episodes</option><option value="none">None</option></select></label>
+<button class="btn btn--primary" name="action" value="add">Add series</button>
+</form></details>
+{% endif %}{% endfor %}{% endif %}
+{% else if path=="/library" %}
+{% if series.is_empty() %}<p class="empty">No series.</p>{% else %}
+<div class="library-summary"><a href="{{ chrome.base }}/library">Title</a><span>Monitored</span><a href="{{ chrome.base }}/library?sort=missing">Wanted</a><a href="{{ chrome.base }}/library?sort=next">Next (UTC)</a></div>
+{% for item in series %}
+<div class="library-summary"><a href="{{ chrome.base }}/library/series?id={{ item.series.id }}">{{ item.series.title }}</a>
+<span>{{ item.monitored }} / {{ item.total }}</span><span>{{ item.missing }}</span><span>{{ self.next_date(item) }}</span></div>
+{% endfor %}{% endif %}
+{% else %}
+{% if let Some(s)=selected %}
+<h2>{{ s.title }}</h2>
+<form class="library-row" action="{{ chrome.base }}/library" method="post">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="series" value="{{ s.id }}">
+<label class="field">Monitor<select name="monitor"><option value="all"{% if s.monitor.as_str()=="all" %} selected{% endif %}>All episodes</option><option value="future"{% if s.monitor.as_str()=="future" %} selected{% endif %}>Future episodes</option><option value="none"{% if s.monitor.as_str()=="none" %} selected{% endif %}>None</option></select></label>
+<button class="btn" name="action" value="series">Reset episode monitoring</button>
+<button class="btn btn--quiet" name="action" value="refresh">Refresh from TMDB</button>
+</form>
+{% endif %}
+{% if path=="/library/calendar" %}
+<div class="library-row"><a href="{{ chrome.base }}/library/calendar?window={{ previous }}">Earlier</a><a href="{{ chrome.base }}/library/calendar">Today</a><a href="{{ chrome.base }}/library/calendar?window={{ next }}">Later</a><span>{{ range }}</span></div>
+{% endif %}
+{% if episodes.is_empty() && message.is_empty() %}<p class="empty">{% if path=="/library/wanted" %}No wanted episodes.{% else %}No episodes.{% endif %}</p>{% endif %}
+{% for row in episodes %}
+{% if row.group %}<h2>{{ row.date }}</h2>{% endif %}
+<form class="library-row" id="episode-{{ row.episode.id }}" action="{{ chrome.base }}/library" method="post">
+<div class="episode-title"><a href="{{ chrome.base }}/library/series?id={{ row.episode.series_id }}#episode-{{ row.episode.id }}">{% if selected.is_none() %}{{ row.series }} · {% endif %}{{ row.code }}</a> {{ row.episode.title }}</div>
+{% if path!="/library/calendar" %}<span>{{ row.date }}</span>{% endif %}
+<a class="btn btn--quiet" href="{{ chrome.base }}/library/episode?id={{ row.episode.id }}{% if row.action=="Search" %}&amp;search=1{% endif %}">{{ row.action }}</a>
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<input type="hidden" name="episode" value="{{ row.episode.id }}">
+<input type="hidden" name="series" value="{{ row.episode.series_id }}">
+<input type="hidden" name="from" value="{{ path }}">
+<input type="hidden" name="window" value="{{ next - 1 }}">
+<input type="hidden" name="monitor" value="{% if row.episode.monitored %}false{% else %}true{% endif %}">
+<button class="btn btn--quiet" name="action" value="episode">{% if row.episode.monitored %}Unmonitor{% else %}Monitor{% endif %}</button></form>
+{% endfor %}{% endif %}
+</div>
+{% endblock %}

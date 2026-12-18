@@ -7,13 +7,14 @@ The one settings file of fusenet, read by `fusenet download` and `fusenet serve`
 | Item | Role |
 | --- | --- |
 | `Settings::parse(&str) -> Result<Settings, ConfigError>` | Parses and checks text. Reads no file and no environment. An unknown key is an error |
-| `Settings` | `work_dir`, `rate_limit`, `servers`, `web`, `downloads`, `categories`, `indexers`, `apps`. Every table but `[[server]]` is optional |
+| `Settings` | `work_dir`, `rate_limit`, `servers`, `web`, `media`, `downloads`, `categories`, `indexers`, `apps`. Every table but `[[server]]` is optional |
 | `Env` | Where the file is and what `~` means: `Env::from_process()`, or `Env::fixed(..)` for a test. `Env::config_path(flag)` is the path rule: `--config`, then `FUSENET_CONFIG`, then `$XDG_CONFIG_HOME/fusenet/config.toml`, then `~/.config/fusenet/config.toml` |
 | `ConfigFile::open(path, env)` | Reads the file and `<data_dir>/secrets.toml`, checks them, and remembers what it read |
 | `ConfigFile::text()` | The text of the file as last read or written, which the importer plans its edits on |
 | `ConfigFile::engine_config()` | The engine's `Config` from the enabled servers, with passwords read and CA files loaded, and which `[[server]]` each engine server is |
 | `ConfigFile::work_dir()` | Where jobs in progress live, as the engine would use it: `work_dir` with `~` expanded, else the default under the state directory. Works before any server exists |
 | `ConfigFile::web_secret(WebSecret)` | A `[web]` key: `config.toml` first, then its `_env` or `_file` source, then `secrets.toml` |
+| `ConfigFile::tmdb_api_key()` | The `[media]` key, resolved the same way. `None` when it is unset. An unreadable file is an error; an unset variable is not |
 | `ConfigFile::secret(at, key, source)` | A server, indexer or app secret. A source that gives nothing is an error here |
 | `ConfigFile::edit(\|doc\| ..)` | Changes the file through a `toml_edit` document. The result goes through `Settings::parse` before anything is written |
 | `ConfigFile::store_secrets(..)`, `ensure_keys()` | Puts `[web]` secrets where their sources let them go, and makes the three keys fusenet generates |
@@ -55,6 +56,8 @@ Every key is optional unless it says required. `x`, `x_env` and `x_file` are one
 | `local_networks`, `trusted_proxies` | empty | Addresses or ranges like `192.168.1.0/24`, parsed over `std::net` |
 | `auth_header` | none | A header name like `Remote-User` |
 | `allowed_hosts` | empty | Names, or `*.suffix`. Never "no check" |
+| `[media]` | | |
+| `tmdb_api_key`, `tmdb_api_key_env`, `tmdb_api_key_file` | none | The Movie Database v3 key. At most one of the three. A quoted string, not a control character. The same key may instead live in `secrets.toml` under `[media]` |
 | `[downloads]` | | |
 | `complete_dir`, `watch_dir`, `scripts_dir` | none | |
 | `download_free` | none | A size like `10GB` |

@@ -57,6 +57,7 @@ use tokio::task::{JoinError, JoinHandle};
 use tokio::time::Instant;
 
 pub use crate::domain::dispatch::Files;
+pub(crate) use bulk::delete_confirmed_history;
 pub use bulk::{HistoryBulk, Which, delete_history as delete_history_bulk};
 pub use edit::JobChange;
 use handle::Command;

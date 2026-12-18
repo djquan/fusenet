@@ -1,0 +1,17 @@
+{% extends "app.html" %}
+{% block title %}Automation - fusenet{% endblock %}
+{% block content %}
+<a href="{{ chrome.base }}/library">Library</a>
+<h1>Automation</h1>
+<form method="post" class="form" action="{{ chrome.base }}/library/automation">
+<input type="hidden" name="csrf" value="{{ chrome.csrf }}">
+<label for="minutes">Search and download wanted episodes</label>
+<select name="minutes" id="minutes">
+{% for interval in intervals %}
+<option value="{{ interval }}"{% if *interval == minutes %} selected{% endif %}>{% if *interval == 0 %}Off{% else %}Every {{ interval }} minutes{% endif %}</option>
+{% endfor %}
+</select>
+<label class="check"><input type="checkbox" name="fallback" value="1"{% if fallback %} checked{% endif %}>Try another release after a failed download (up to three releases per episode)</label>
+<button class="btn btn--primary">Save</button>
+</form>
+{% endblock %}

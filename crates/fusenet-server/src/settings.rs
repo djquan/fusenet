@@ -192,6 +192,8 @@ fn absolute(path: PathBuf) -> PathBuf {
 pub struct Snapshot {
     /// The settings as parsed.
     pub settings: Settings,
+    /// Resolved key for Library metadata.
+    pub tmdb_key: Option<Secret>,
     /// The API keys.
     pub keys: Keys,
     /// The UI password's hash. `None` until a password is set, which is the first-run state.
@@ -287,6 +289,7 @@ impl Snapshot {
             digest.update(secret.expose().as_bytes());
         }
         Ok(Self {
+            tmdb_key: file.tmdb_api_key()?,
             settings,
             keys,
             password_hash,
@@ -696,6 +699,9 @@ fn secret_values(file: &ConfigFile) -> Vec<String> {
         if let Ok(Some(secret)) = file.web_secret(which) {
             values.push(secret.expose().to_owned());
         }
+    }
+    if let Ok(Some(secret)) = file.tmdb_api_key() {
+        values.push(secret.expose().to_owned());
     }
     values
 }

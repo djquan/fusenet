@@ -253,6 +253,7 @@ const TABLE: &[Entry] = &[
     entry(&[Lit("")], Get, Fixed(Route::Ui)),
     entry(&[Lit("queue")], Get, Fixed(Route::Ui)),
     entry(&[Lit("history")], Get, Fixed(Route::Ui)),
+    entry(&[Lit("library")], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("search")], Get, Fixed(Route::Ui)),
     entry(&[Lit("indexers")], Get, Fixed(Route::Ui)),
     // A section's own address, which the UI sends to its first page, and each page with a slash
@@ -261,6 +262,7 @@ const TABLE: &[Entry] = &[
     entry(&[Lit("system")], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("queue"), Lit("")], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("history"), Lit("")], GetPost, Fixed(Route::Ui)),
+    entry(&[Lit("library"), Lit("")], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("search"), Lit("")], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("indexers"), Lit("")], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("settings"), Lit("")], GetPost, Fixed(Route::Ui)),
@@ -268,6 +270,7 @@ const TABLE: &[Entry] = &[
     // The buttons of each page post under it, and its fragments are read there.
     entry(&[Lit("queue"), Rest], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("history"), Rest], GetPost, Fixed(Route::Ui)),
+    entry(&[Lit("library"), Rest], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("search"), Rest], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("indexers"), Rest], GetPost, Fixed(Route::Ui)),
     entry(&[Lit("settings"), Rest], GetPost, Fixed(Route::Ui)),
@@ -684,8 +687,9 @@ mod tests {
         assert_eq!(
             reserved_bases(),
             [
-                "api", "history", "indexers", "login", "logout", "metrics", "native", "newznab",
-                "ping", "queue", "sabnzbd", "search", "settings", "setup", "static", "system"
+                "api", "history", "indexers", "library", "login", "logout", "metrics", "native",
+                "newznab", "ping", "queue", "sabnzbd", "search", "settings", "setup", "static",
+                "system"
             ]
         );
     }
@@ -758,6 +762,15 @@ mod tests {
         assert_eq!(lookup("api", &get), Lookup::NotFound);
         assert_eq!(lookup("", &get), Lookup::NotFound);
         assert_eq!(found("/", &get), Some(Route::Ui));
+        for path in [
+            "/library",
+            "/library/episode",
+            "/library/health",
+            "/library/automation",
+        ] {
+            assert_eq!(found(path, &get), Some(Route::Ui));
+            assert_eq!(found(path, &Method::POST), Some(Route::Ui));
+        }
     }
 
     #[test]

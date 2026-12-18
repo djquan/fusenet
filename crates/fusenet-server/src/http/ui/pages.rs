@@ -16,6 +16,8 @@ pub enum Page {
     History,
     /// A search of every indexer, and its results.
     Search,
+    Library,
+    Episodes,
     /// The state of one release's row on the Search page, which the row asks for until its job is
     /// done.
     SearchState(i64),
@@ -65,6 +67,9 @@ pub fn of(path: &str) -> Page {
     match path {
         "/" | "/queue" => Page::Queue,
         "/history" => Page::History,
+        "/library" | "/library/wanted" | "/library/calendar" | "/library/series"
+        | "/library/add" | "/library/roots" => Page::Library,
+        "/library/episode" | "/library/automation" | "/library/health" => Page::Episodes,
         "/search" => Page::Search,
         "/settings" => Page::Redirect("/settings/servers"),
         "/system" => Page::Redirect("/system/status"),
@@ -121,10 +126,12 @@ mod tests {
     use super::*;
 
     #[test]
-    fn the_rail_lists_five_sections_and_the_indexers_are_a_page_of_settings() {
+    fn the_rail_lists_six_sections_and_the_indexers_are_a_page_of_settings() {
         assert_eq!(
             Nav::ALL.map(Nav::label).as_slice(),
-            ["Queue", "History", "Search", "Settings", "System"]
+            [
+                "Queue", "History", "Search", "Library", "Settings", "System"
+            ]
         );
         assert!(
             matches!(of("/settings/indexers"), Page::Settings(which) if which.name() == "indexers"),
@@ -148,6 +155,7 @@ mod tests {
                 (Nav::Queue, Page::Queue)
                 | (Nav::History, Page::History)
                 | (Nav::Search, Page::Search)
+                | (Nav::Library, Page::Library)
                 | (Nav::Settings, Page::Settings(_))
                 | (Nav::System, Page::System) => {}
                 (_, other) => panic!("{} is {other:?}", nav.path()),

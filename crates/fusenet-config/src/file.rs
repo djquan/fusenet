@@ -10,7 +10,7 @@ use toml_edit::{DocumentMut, Item, Table, value};
 
 use crate::env::Env;
 use crate::error::{ConfigError, FileKind, Unresolved, WriteError};
-use crate::raw::parse_secrets;
+use crate::raw::{ParsedSecrets, parse_secrets};
 use crate::secret::{Secret, SecretSource, WebSecret, check_password_hash, generate_key};
 use crate::settings::{Settings, WebTls};
 use crate::sys;
@@ -65,6 +65,8 @@ pub struct ConfigFile {
     secrets_path: PathBuf,
     secrets_disk: Option<Disk>,
     secrets: BTreeMap<WebSecret, Secret>,
+    /// `[media] tmdb_api_key` from `secrets.toml`, when that file holds one.
+    tmdb_secret: Option<Secret>,
     /// The secret sources that gave nothing when the files were last read or written: what the
     /// running settings never had, so a reload may keep lacking them.
     gave_nothing: Vec<Unresolved>,
@@ -95,10 +97,13 @@ impl ConfigFile {
         let secrets_path = data_dir.join("secrets.toml");
         let secrets_disk = write::read(&secrets_path, true)
             .map_err(|source| read_error(FileKind::Secrets, &secrets_path, source))?;
-        let secrets = match &secrets_disk {
+        let parsed = match &secrets_disk {
             Some(disk) => parse_secrets(&disk.text)
                 .map_err(|error| error.in_file(FileKind::Secrets, &secrets_path))?,
-            None => BTreeMap::new(),
+            None => ParsedSecrets {
+                web: BTreeMap::new(),
+                tmdb_api_key: None,
+            },
         };
         let mut file = Self {
             env,
@@ -108,7 +113,8 @@ impl ConfigFile {
             data_dir,
             secrets_path,
             secrets_disk,
-            secrets,
+            secrets: parsed.web,
+            tmdb_secret: parsed.tmdb_api_key,
             gave_nothing: Vec::new(),
             warnings: Vec::new(),
         };
@@ -159,6 +165,9 @@ impl ConfigFile {
     /// whether its entry is turned on: a `[web]` key that `secrets.toml` does not hold either, or
     /// the secret of a server, an indexer or an app.
     fn unresolved(&self) -> Result<Vec<(Unresolved, bool)>, ConfigError> {
+        // An unreadable `tmdb_api_key_file` fails a reload. An unset variable does not: the key
+        // is optional, and a reload must not stop because metadata was never configured.
+        self.tmdb_api_key()?;
         let mut found = Vec::new();
         for which in WebSecret::ALL {
             if self.web_secret(which)?.is_none()
@@ -332,6 +341,36 @@ impl ConfigFile {
             return Ok(Some(found));
         }
         Ok(self.secrets.get(&which).cloned())
+    }
+
+    /// The Movie Database key: `config.toml` first, then its `_env` or `_file` source, then
+    /// `<data_dir>/secrets.toml`. `None` when none of them has it.
+    ///
+    /// A value with a control character is refused. An environment variable that is not set, and
+    /// a file that is missing or empty, fall through. A file that cannot be read is an error.
+    pub fn tmdb_api_key(&self) -> Result<Option<Secret>, ConfigError> {
+        let found = match &self.settings.media.tmdb_api_key {
+            Some(SecretSource::Inline(secret)) => Some(secret.clone()),
+            Some(SecretSource::Env(name)) => self
+                .env
+                .var(name)
+                .filter(|found| !found.is_empty())
+                .map(Secret::new),
+            Some(SecretSource::File(file)) => self
+                .read_secret_file("tmdb_api_key", file)
+                .map_err(|reason| self.invalid("[media]", reason))?,
+            None => None,
+        };
+        let Some(secret) = found.or_else(|| self.tmdb_secret.clone()) else {
+            return Ok(None);
+        };
+        if secret.expose().chars().any(char::is_control) {
+            return Err(self.invalid(
+                "[media]",
+                "`tmdb_api_key` holds a control character, such as a newline".to_owned(),
+            ));
+        }
+        Ok(Some(secret))
     }
 
     /// What the environment variable or the file that a `[web]` secret names holds now, or `None`
@@ -556,14 +595,15 @@ impl ConfigFile {
             set_in_table(&mut document, "web", which.key(), secret.expose());
         }
         let text = document.to_string();
-        let secrets = parse_secrets(&text).map_err(WriteError::Invalid)?;
+        let parsed = parse_secrets(&text).map_err(WriteError::Invalid)?;
         let stamp = write::replace(
             &self.secrets_path,
             text.as_bytes(),
             self.secrets_disk.as_ref().map(|disk| &disk.stamp),
         )?;
         self.secrets_disk = Some(Disk { text, stamp });
-        self.secrets = secrets;
+        self.secrets = parsed.web;
+        self.tmdb_secret = parsed.tmdb_api_key;
         self.note_unresolved();
         Ok(())
     }
@@ -602,6 +642,7 @@ impl ConfigFile {
             &web.feed_key,
             &web.prowlarr_api_key,
             &web.password_hash,
+            &self.settings.media.tmdb_api_key,
         ]
         .into_iter()
         .any(inline)

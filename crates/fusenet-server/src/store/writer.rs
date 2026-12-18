@@ -48,6 +48,7 @@ pub(super) enum Command {
     },
     AddJob {
         job: Box<NewJob>,
+        link: Option<(crate::domain::ReleaseLink, Option<i64>)>,
         reply: Reply<Added>,
     },
     CreateSession {
@@ -192,9 +193,9 @@ impl Command {
                 Settled::new(reply, meta::set(conn, key, &value))
             }
             Self::DeleteMeta { key, reply } => Settled::new(reply, meta::delete(conn, key)),
-            Self::AddJob { job, reply } => Settled::new(
+            Self::AddJob { job, link, reply } => Settled::new(
                 reply,
-                published.and_then(|()| atomically(conn, || job::add(conn, &job))),
+                published.and_then(|()| atomically(conn, || job::add(conn, &job, link))),
             ),
             Self::CreateSession {
                 token_hash,

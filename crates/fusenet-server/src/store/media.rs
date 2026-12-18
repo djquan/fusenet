@@ -11,17 +11,63 @@ use super::{Store, StoreError};
 use crate::category_dir::AbsoluteDir;
 use crate::config_edit::RelativeDir;
 use crate::domain::media::{
-    Episode, EpisodeFile, MonitorKind, NewEpisodeFile, NewSeries, Quality, QualityItem,
+    Episode, EpisodeFile, MonitorKind, NewEpisodeFile, NewSeason, NewSeries, Quality, QualityItem,
     QualityProfile, RootFolder, Season, Series, SeriesDetail,
 };
 
 const SERIES_COLUMNS: &str = "id, tmdb_id, title, sort_title, root_folder_id, path_relative, \
      profile_id, monitor, added_secs";
 
-const EPISODE_COLUMNS: &str =
+pub(super) const EPISODE_COLUMNS: &str =
     "id, series_id, season_id, season_number, episode_number, title, air_date_secs, monitored";
 
 impl Store {
+    pub(crate) async fn has_series(&self) -> Result<bool, StoreError> {
+        self.inner
+            .readers
+            .read(|conn| {
+                Ok(conn.query_row("SELECT EXISTS (SELECT 1 FROM series)", [], |r| r.get(0))?)
+            })
+            .await
+    }
+
+    pub(crate) async fn calendar(&self, start: i64, end: i64) -> Result<Vec<Episode>, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| {
+                let sql = format!(
+                    "SELECT {EPISODE_COLUMNS} FROM episode
+                               WHERE monitored=1 AND air_date_secs>=?1 AND air_date_secs<?2
+                               ORDER BY air_date_secs, series_id, season_number, episode_number"
+                );
+                let mut stmt = conn.prepare(&sql)?;
+                let rows = stmt.query_map([start, end], read_episode)?;
+                Ok(rows.collect::<Result<Vec<_>, _>>()?)
+            })
+            .await
+    }
+
+    /// Monitored episodes, total episodes and next air date for each non-empty series.
+    pub(crate) async fn series_coverage(
+        &self,
+        now: i64,
+    ) -> Result<std::collections::HashMap<i64, (i64, i64, Option<i64>)>, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| {
+                let mut stmt = conn.prepare(
+                    "SELECT series_id, sum(monitored), count(*),
+                        min(CASE WHEN monitored AND air_date_secs>?1 THEN air_date_secs END)
+                 FROM episode GROUP BY series_id",
+                )?;
+                let rows = stmt.query_map([now], |r| {
+                    Ok((r.get(0)?, (r.get(1)?, r.get(2)?, r.get(3)?)))
+                })?;
+                Ok(rows.collect::<Result<_, _>>()?)
+            })
+            .await
+    }
+
     /// Stores `path` as a root folder and returns the row.
     ///
     /// `path` has to be an absolute path of plain folder names, the same shape as a category's
@@ -50,6 +96,29 @@ impl Store {
             ..series
         };
         self.sql(move |conn| insert_series(conn, &series)).await
+    }
+
+    /// The series with this TMDB id, or none when the library has no such row.
+    pub async fn series_by_tmdb(&self, tmdb_id: u32) -> Result<Option<SeriesDetail>, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| load_series_by_tmdb(conn, tmdb_id))
+            .await
+    }
+
+    /// Writes episode titles and air dates from `seasons` onto the series with this TMDB id.
+    ///
+    /// The series title, folder and monitor stay as stored. An episode that is already stored
+    /// keeps its monitored flag. A new episode takes the flag in `seasons`. A season that is
+    /// already stored keeps its flag. A new season takes the flag in `seasons`. Nothing is
+    /// removed. A series that is not stored is [`StoreError::NoSuchSeries`].
+    pub async fn refresh_series(
+        &self,
+        tmdb_id: u32,
+        seasons: Vec<NewSeason>,
+    ) -> Result<SeriesDetail, StoreError> {
+        self.sql(move |conn| refresh_series(conn, tmdb_id, &seasons))
+            .await
     }
 
     /// Sets how the series monitors episodes, and resets every season and episode to match.
@@ -270,7 +339,7 @@ fn load_items(conn: &Connection, profile_id: i64) -> Result<Vec<QualityItem>, St
     Ok(items)
 }
 
-fn parse_quality(
+pub(super) fn parse_quality(
     text: String,
     table: &'static str,
     id: i64,
@@ -382,7 +451,7 @@ fn apply_episode_monitor(conn: &Connection, id: i64, monitored: bool) -> Result<
     exactly_one(changed, "episode", id)
 }
 
-fn insert_episode_file(
+pub(super) fn insert_episode_file(
     conn: &Connection,
     file: &NewEpisodeFile,
     size: i64,
@@ -444,6 +513,99 @@ fn list_series_rows(conn: &Connection) -> Result<Vec<Series>, StoreError> {
         series.push(series_from_raw(row?)?);
     }
     Ok(series)
+}
+
+fn load_series_by_tmdb(
+    conn: &Connection,
+    tmdb_id: u32,
+) -> Result<Option<SeriesDetail>, StoreError> {
+    let id: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM series WHERE tmdb_id = ?1",
+            [tmdb_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    match id {
+        Some(id) => load_series(conn, id),
+        None => Ok(None),
+    }
+}
+
+fn refresh_series(
+    conn: &Connection,
+    tmdb_id: u32,
+    seasons: &[NewSeason],
+) -> Result<SeriesDetail, StoreError> {
+    let series_id: Option<i64> = conn
+        .query_row(
+            "SELECT id FROM series WHERE tmdb_id = ?1",
+            [tmdb_id],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(series_id) = series_id else {
+        return Err(StoreError::NoSuchSeries(tmdb_id));
+    };
+    for season in seasons {
+        let season_id: Option<i64> = conn
+            .query_row(
+                "SELECT id FROM season WHERE series_id = ?1 AND number = ?2",
+                params![series_id, season.number],
+                |row| row.get(0),
+            )
+            .optional()?;
+        let season_id = match season_id {
+            Some(id) => id,
+            None => {
+                conn.execute(
+                    "INSERT INTO season (series_id, number, monitored) VALUES (?1, ?2, ?3)",
+                    params![series_id, season.number, season.monitored],
+                )?;
+                conn.last_insert_rowid()
+            }
+        };
+        for episode in &season.episodes {
+            let existing: Option<i64> = conn
+                .query_row(
+                    "SELECT id FROM episode WHERE series_id = ?1 AND season_number = ?2 \
+                     AND episode_number = ?3",
+                    params![series_id, season.number, episode.episode_number],
+                    |row| row.get(0),
+                )
+                .optional()?;
+            match existing {
+                Some(id) => {
+                    conn.execute(
+                        "UPDATE episode SET title = ?1, air_date_secs = ?2 WHERE id = ?3",
+                        params![episode.title, episode.air_date_secs, id],
+                    )?;
+                }
+                None => {
+                    conn.execute(
+                        "INSERT INTO episode (series_id, season_id, season_number, \
+                         episode_number, title, air_date_secs, monitored) \
+                         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                        params![
+                            series_id,
+                            season_id,
+                            season.number,
+                            episode.episode_number,
+                            episode.title,
+                            episode.air_date_secs,
+                            episode.monitored,
+                        ],
+                    )?;
+                }
+            }
+        }
+    }
+    load_series(conn, series_id)?.ok_or(StoreError::CorruptMedia {
+        table: "series",
+        id: series_id,
+        column: "id",
+        value: series_id.to_string(),
+    })
 }
 
 fn load_series(conn: &Connection, id: i64) -> Result<Option<SeriesDetail>, StoreError> {
@@ -554,7 +716,7 @@ fn wanted_rows(conn: &Connection, now_secs: i64) -> Result<Vec<Episode>, StoreEr
     Ok(rows.collect::<Result<Vec<_>, _>>()?)
 }
 
-fn read_episode(row: &Row<'_>) -> rusqlite::Result<Episode> {
+pub(super) fn read_episode(row: &Row<'_>) -> rusqlite::Result<Episode> {
     Ok(Episode {
         id: row.get(0)?,
         series_id: row.get(1)?,
@@ -612,6 +774,24 @@ mod tests {
                 .unwrap();
             (root, profile, detail)
         }
+    }
+
+    #[tokio::test]
+    async fn calendar_is_half_open_and_coverage_counts_only_monitored_episodes() {
+        let rig = Rig::open("library-calendar").await;
+        let (_, _, detail) = rig.seeded().await;
+        let days = rig.store.calendar(NOW - 86400, NOW + 86400).await.unwrap();
+        assert_eq!(titles(&days), ["Pilot", "Filed", "Still"]);
+        let counts = rig.store.series_coverage(NOW).await.unwrap();
+        assert_eq!(counts[&detail.series.id], (5, 6, Some(NOW + 86400)));
+        rig.store
+            .set_episode_monitor(days[0].id, false)
+            .await
+            .unwrap();
+        assert_eq!(
+            titles(&rig.store.calendar(NOW - 86400, NOW).await.unwrap()),
+            ["Filed"]
+        );
     }
 
     fn episode(number: u32, title: &str, air: Option<i64>, monitored: bool) -> NewEpisode {
@@ -690,6 +870,186 @@ mod tests {
             })
             .await
             .unwrap()
+    }
+
+    #[tokio::test]
+    async fn a_permanent_refusal_survives_restart_while_interrupted_reservations_expire() {
+        let rig = Rig::open("episode-refused").await;
+        let (_, _, detail) = rig.seeded().await;
+        let id = detail.episodes[0].id;
+        assert!(
+            rig.store
+                .reserve_grab(id, 7, Quality::Web1080, "taken down".into())
+                .await
+                .unwrap()
+        );
+        rig.store.failed_grab(id, 7).await.unwrap();
+        rig.store.cancel_grab(id, 7).await.unwrap();
+        assert!(
+            rig.store
+                .reserve_grab(id, 8, Quality::Web720, "interrupted".into())
+                .await
+                .unwrap()
+        );
+        rig.store.shutdown().await.unwrap();
+        drop(rig.store);
+        let store = Store::open(DataDirLock::acquire(rig.dir.path()).unwrap()).unwrap();
+        let grabs = store.media_grabs().await.unwrap();
+        assert_eq!(grabs.len(), 1);
+        assert_eq!(grabs[0].state, crate::store::GrabState::Failed);
+        assert_eq!(grabs[0].job, None);
+        assert_eq!(grabs[0].release_id, 7);
+        assert!(
+            store
+                .reserve_grab(id, 8, Quality::Web720, "fallback".into())
+                .await
+                .unwrap()
+        );
+    }
+
+    #[tokio::test]
+    async fn a_grab_reserves_once_and_import_recovers_without_overwriting() {
+        use crate::media::import;
+        use crate::store::GrabState;
+        use std::fs;
+        use std::os::unix::fs::PermissionsExt;
+        let rig = Rig::open("episode-import").await;
+        let root = rig.store.add_root_folder(rig.dir.path()).await.unwrap();
+        let profile = rig.store.add_default_quality_profile().await.unwrap();
+        let detail = rig
+            .store
+            .add_series(sample(root.id, profile.id))
+            .await
+            .unwrap();
+        let id = detail.episodes[0].id;
+        assert_eq!(rig.store.automation().await.unwrap(), (0, false));
+        rig.store.set_automation(25, true).await.unwrap();
+        for n in 1..=21 {
+            rig.store.record_episode_search(id, n).await.unwrap();
+        }
+        let searches = rig.store.episode_searches(id).await.unwrap();
+        assert_eq!(searches.len(), 20);
+        assert_eq!(searches[0].1, 21);
+        assert!(
+            rig.store
+                .reserve_grab(id, 7, Quality::Web1080, "test".into())
+                .await
+                .unwrap()
+        );
+        assert!(
+            !rig.store
+                .reserve_grab(id, 8, Quality::Web1080, "second".into())
+                .await
+                .unwrap()
+        );
+        let from = rig.dir.path().join("finished");
+        fs::create_dir(&from).unwrap();
+        fs::write(from.join("video.mkv"), b"the episode").unwrap();
+        let target = rig.dir.path().join("The Show/Season 01/S01E01.mkv");
+        fs::create_dir_all(target.parent().unwrap()).unwrap();
+        fs::write(&target, b"existing").unwrap();
+        use crate::domain::{
+            CategoryName, GrabOrigin, NzoId, Pp, Priority, ReleaseLink, Source, Target, Timestamp,
+        };
+        use crate::store::NewJob;
+        rig.store
+            .sql(|conn| {
+                conn.execute(
+                    "INSERT INTO release (id,indexer_id,guid,title,last_seen,upstream_url)
+                VALUES (7,1,'guid','test',1,'https://example.test')",
+                    [],
+                )?;
+                Ok(())
+            })
+            .await
+            .unwrap();
+        let nzo = NzoId::generate().unwrap();
+        let job = NewJob {
+            nzo_id: nzo.clone(),
+            name: "video".into(),
+            category: CategoryName::none(),
+            priority: Priority::Normal,
+            pp: Pp::UnpackDelete,
+            paused: false,
+            script: None,
+            passwords: vec![],
+            source: Source::Grab {
+                origin: GrabOrigin::Ui,
+            },
+            target: Target {
+                output_dir: rig.dir.path().to_owned(),
+                folder: "video".into(),
+            },
+            bytes_total: 11,
+            files_total: 1,
+            added: Timestamp::now(),
+            dupes: Default::default(),
+            nzb: rig.store.stage(b"test").await.unwrap(),
+        };
+        let release = ReleaseLink {
+            id: Some(7),
+            indexer: "one".into(),
+            title: "test".into(),
+        };
+        rig.store
+            .add_linked_job(job, Some((release, Some(id))))
+            .await
+            .unwrap();
+        assert_eq!(
+            rig.store.media_grabs().await.unwrap()[0].state,
+            GrabState::Downloading
+        );
+        assert_eq!(
+            rig.store
+                .episode_links(vec![nzo.to_string()])
+                .await
+                .unwrap()[nzo.as_str()],
+            (id, "S01E01".to_owned())
+        );
+        assert!(rig.store.ready_imports().await.unwrap().is_empty());
+        rig.store.sql(move|conn|{
+            conn.execute("UPDATE job SET phase='finished',outcome='completed',storage=?1 WHERE nzo_id=?2",
+                [from.to_str().unwrap(),nzo.as_str()])?;
+            Ok(())
+        }).await.unwrap();
+        assert_eq!(rig.store.ready_imports().await.unwrap(), [id]);
+        assert!(import::run(&rig.store, id, None).await.is_err());
+        assert_eq!(fs::read(&target).unwrap(), b"existing");
+        assert_eq!(
+            rig.store.media_grabs().await.unwrap()[0].state,
+            GrabState::Blocked
+        );
+        rig.store.shutdown().await.unwrap();
+        drop(rig.store);
+        let store = Store::open(DataDirLock::acquire(rig.dir.path()).unwrap()).unwrap();
+        assert_eq!(store.automation().await.unwrap(), (25, true));
+        fs::remove_file(&target).unwrap();
+        for _ in 0..2 {
+            import::run(&store, id, Some("0750".parse().unwrap()))
+                .await
+                .unwrap();
+        }
+        assert_eq!(fs::read(&target).unwrap(), b"the episode");
+        assert_eq!(
+            fs::metadata(&target).unwrap().permissions().mode() & 0o777,
+            0o640
+        );
+        assert_eq!(count(&store, "episode_file").await, 1);
+        assert!(
+            !store
+                .list_wanted(NOW)
+                .await
+                .unwrap()
+                .iter()
+                .any(|ep| ep.id == id)
+        );
+        assert_eq!(
+            store.media_grabs().await.unwrap()[0].state,
+            GrabState::Imported
+        );
+        assert!(import::missing_files(&store).await.unwrap().is_empty());
+        fs::remove_file(target).unwrap();
+        assert_eq!(import::missing_files(&store).await.unwrap()[0].0, id);
     }
 
     #[tokio::test]
@@ -1151,7 +1511,7 @@ mod tests {
         drop(conn);
 
         let store = Store::open(DataDirLock::acquire(dir.path()).unwrap()).unwrap();
-        assert_eq!(user_version(&store).await, 11);
+        assert_eq!(user_version(&store).await, 12);
         assert!(store.list_series().await.unwrap().is_empty());
         assert!(store.list_wanted(NOW).await.unwrap().is_empty());
         store.shutdown().await.unwrap();
@@ -1190,11 +1550,11 @@ mod tests {
         let wanted = rig.store.list_wanted(NOW).await.unwrap();
         assert_eq!(titles(&wanted), ["Pilot", "Undated", "Still"]);
         let series = rig.store.list_series().await.unwrap();
-        assert_eq!(user_version(&rig.store).await, 11);
+        assert_eq!(user_version(&rig.store).await, 12);
         rig.store.shutdown().await.unwrap();
 
         let store = Store::open(DataDirLock::acquire(rig.dir.path()).unwrap()).unwrap();
-        assert_eq!(user_version(&store).await, 11);
+        assert_eq!(user_version(&store).await, 12);
         assert_eq!(store.root_folders().await.unwrap(), vec![root]);
         assert_eq!(store.quality_profiles().await.unwrap(), vec![profile]);
         assert_eq!(store.list_series().await.unwrap(), series);
@@ -1203,6 +1563,74 @@ mod tests {
             Some(detail)
         );
         assert_eq!(store.list_wanted(NOW).await.unwrap(), wanted);
+    }
+
+    #[tokio::test]
+    async fn a_refresh_updates_titles_and_air_dates_and_keeps_a_cleared_episode_unmonitored() {
+        let rig = Rig::open("media-refresh").await;
+        let (_, _, detail) = rig.seeded().await;
+        rig.store
+            .set_episode_monitor(named(&detail, "Pilot").id, false)
+            .await
+            .unwrap();
+        let updated = rig
+            .store
+            .refresh_series(
+                1399,
+                vec![NewSeason {
+                    number: 1,
+                    monitored: false,
+                    episodes: vec![
+                        episode(1, "Pilot renamed", Some(NOW + 5), true),
+                        episode(5, "Added", Some(NOW), true),
+                    ],
+                }],
+            )
+            .await
+            .unwrap();
+        assert_eq!(updated.series.id, detail.series.id);
+        let pilot = named(&updated, "Pilot renamed");
+        assert!(!pilot.monitored);
+        assert_eq!(pilot.air_date_secs, Some(NOW + 5));
+        assert_eq!(pilot.season_number, 1);
+        let added = named(&updated, "Added");
+        assert!(added.monitored);
+        assert_eq!(added.episode_number, 5);
+        assert!(
+            updated
+                .episodes
+                .iter()
+                .any(|episode| episode.title == "Filed")
+        );
+        assert_eq!(updated.episodes.len(), 7);
+        let season = updated
+            .seasons
+            .iter()
+            .find(|season| season.number == 1)
+            .unwrap();
+        assert!(season.monitored, "an existing season keeps its flag");
+
+        let again = rig
+            .store
+            .refresh_series(
+                1399,
+                vec![NewSeason {
+                    number: 1,
+                    monitored: false,
+                    episodes: vec![episode(5, "Added", Some(NOW), false)],
+                }],
+            )
+            .await
+            .unwrap();
+        assert_eq!(again.episodes.len(), 7);
+        assert!(
+            named(&again, "Added").monitored,
+            "the new row keeps its flag"
+        );
+
+        let missing = rig.store.refresh_series(404, Vec::new()).await.unwrap_err();
+        assert!(matches!(missing, StoreError::NoSuchSeries(404)));
+        assert_eq!(count(&rig.store, "series").await, 1);
     }
 
     #[tokio::test]

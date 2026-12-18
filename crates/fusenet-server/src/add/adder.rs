@@ -187,7 +187,7 @@ impl Adder {
             path: path.to_owned(),
         };
         let (id, _) = self
-            .add_intake(snap, intake, None, &Wanted::default(), source)
+            .add_intake(snap, intake, None, &Wanted::default(), source, None)
             .await?;
         Ok(id)
     }
@@ -222,7 +222,7 @@ impl Adder {
     ) -> Result<NzoId, AddError> {
         let stem = without_nzb_extension(file_name);
         let (id, content) = self
-            .add_intake(snap, intake, Some(stem), wanted, source)
+            .add_intake(snap, intake, Some(stem), wanted, source, None)
             .await?;
         self.link_release(snap, &id, content).await;
         Ok(id)
@@ -235,14 +235,13 @@ impl Adder {
         snap: &Snapshot,
         intake: Intake,
         wanted: &Wanted,
-        release: ReleaseLink,
+        release: (ReleaseLink, Option<i64>),
         origin: GrabOrigin,
     ) -> Result<NzoId, AddError> {
         let source = Source::Grab { origin };
-        let (id, _) = self.add_intake(snap, intake, None, wanted, source).await?;
-        if let Err(error) = self.store.link_release(&id, release).await {
-            tracing::warn!(%error, "could not link a grabbed job to its release");
-        }
+        let (id, _) = self
+            .add_intake(snap, intake, None, wanted, source, Some(release))
+            .await?;
         Ok(id)
     }
 
@@ -255,6 +254,7 @@ impl Adder {
         stem: Option<&str>,
         wanted: &Wanted,
         source: Source,
+        release: Option<(ReleaseLink, Option<i64>)>,
     ) -> Result<(NzoId, JobId), AddError> {
         let content = JobId::from_nzb_bytes(&intake.bytes);
         let facts = intake.facts;
@@ -297,7 +297,7 @@ impl Adder {
             nzb: staged,
         };
         let id = job.nzo_id.clone();
-        if self.store.add_job(job).await? == Added::Discarded {
+        if self.store.add_linked_job(job, release).await? == Added::Discarded {
             return Err(AddError::Duplicate);
         }
         self.wake.wake();

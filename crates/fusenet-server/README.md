@@ -542,6 +542,14 @@ Decisions the plan left open:
 
 Decisions the plan left open: a slot's `script` is the job's script, or `None` ([scripts](#scripts-m11)); `avg_age` is `-`, because it is the age of the posts and no row keeps it; `duplicate_key` (in history) is the series key of the job's name, `show/1/1` for `Show.S01E01.720p`, and null for a name that names no episode, and `password` is null; the history header's `total_size`, `month_size`, `week_size` and `day_size` are the bytes the servers sent, from `server_day` ([the numbers](#the-server-step-and-the-numbers-m5)); `index` is a slot's place among those that matched; a failed job that has an NZB and no work directory, a duplicate that `no_dupes` failed, has the work directory it would have had as its `storage`, as 4.5.4 names the incomplete folder; and a failed job's `stage_log` has the two entries 4.5.4 writes for a failed download, `Source` (the file or the link as it may be shown) and `Download` (the message `fail_message` has), whether the engine failed it, its link gave up, or its NZB file was lost. A duplicate that `no_dupes` failed has none, as in the recording.
 
+## TV episode imports
+
+A grab from the library reserves an episode before fetching its NZB. The job, release link and episode link commit together. A restart clears an interrupted reservation. An indexer that has removed a release leaves a failed attempt without a queue job. Queue and History link back to the episode.
+
+A completed download keeps its files. The importer copies a single video to `<root>/<series>/Season 01/S01E01.mkv`, preserving the video extension. It uses the download permission setting for new folders and strips execute bits from files. With no setting it uses 0700 and 0600. Allow disk space for the copy. The destination filesystem must support hard links within one folder to publish a finished copy without replacing another file.
+
+If the download contains multiple videos, leave just the intended one in the completed folder. If a different file already occupies the destination, move it aside after checking its contents. Open the episode again and choose **Retry import**. A retry uses the completed job's files. Keep that job in History until the import finishes. Library health checks the size and presence of each recorded file.
+
 ## The UI
 
 The UI is server-rendered: askama pages, [htmx](static/VENDOR.md) 2.0.11 with its SSE extension, one stylesheet, and a page script of about 300 lines. There is no Node at build or run time, no web font, no framework CSS and no inline script or style, so the CSP `default-src 'self'; script-src 'self'; frame-ancestors 'self'; base-uri 'none'; form-action 'self'; object-src 'none'` holds on every page. Spike S6 chose it ([`docs/web-server/spikes.md`](../../docs/web-server/spikes.md#s6-ui-bake-off)). It is M8's foundation: the shell, the assets, sessions and CSRF, the live stream, and the Queue page as the first page that uses them all. History, Search and Indexers are built ([below](#the-search-and-indexers-pages)), and so are [Settings and System](#settings-and-system); Settings' Import and System's Log and Orphans are [there too](#import-log-and-orphans).
@@ -610,6 +618,8 @@ One frame is built for all streams, and the numbers are encoded once. A stream g
 
 ### Adding an NZB from the Queue page
 
+Options groups the category, priority, password and name for uploads and links. The chosen category stays visible when Options closes. The category filter above the list controls what is shown independently. Adding a job while the list is filtered gives a link to the full queue.
+
 Add NZB is the Queue page's first control: a button in the page's header that opens the file picker (`.nzb` and `.nzb.gz`, several files at once), and a drop of files anywhere on the page does the same, with a dashed frame and "Drop NZB files to add them" while the files are over it. Add by link is a disclosure beside it that opens the link field; a link is a job that fetches its NZB, as `addurl` is.
 
 ```mermaid
@@ -631,6 +641,8 @@ sequenceDiagram
 - **The page's script** sends with `fetch` (`redirect: 'manual'`, so a session that ended is a 303 the script sends to the login, not a login page read as an answer). It sets no inline handler: the button, the picker and the drop are `addEventListener` in `app.js`, and the drop's are on `document`, so a drop anywhere counts.
 
 ### The History page
+
+Manage history is available only in unfiltered History. Its two actions apply across all pages. Each confirmation carries the revision of the list. A stale or missing revision gets a 409. A cleanup that spans multiple batches checks again between batches and stops on any unrelated change, keeping the work already done. Deleting failed jobs removes partial downloads and keeps published folders. Removing completed jobs keeps their files.
 
 `GET /history` reads one page of `store.history` through the filters of the address (`search`, `category`, `failed=1`, `archived=1`, `page`), 50 rows at a time, newest first: the order of `mode=history`, and the same query. The rows are finished jobs only. A job in its server step (verifying, repairing, extracting, moving) is on the Queue page, as it is there while the engine downloads it, and comes here when it ends. A page past the last is the last, a category that is no name matches nothing, and anything else that makes no sense reads as the default. The form is a plain `GET` that htmx upgrades: on submit or change it fetches the address, swaps `#history-results` (`hx-select` of the full page, so the answer to a history-restore request is a page too) and pushes the address.
 

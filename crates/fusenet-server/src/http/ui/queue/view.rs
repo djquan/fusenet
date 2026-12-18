@@ -301,10 +301,26 @@ mod tests {
         assert!(paused.contains("hx-swap-oob=\"true\""));
         state.controls.engine = false;
         assert!(controls("", &state.controls, false).contains("no news server"));
-        state.controls.holds = vec![crate::http::ui::queue::model::Held {
-            why: HOSTILE,
-            jobs: 2,
-        }];
-        assert_text(&controls("", &state.controls, false));
+        use crate::domain::HoldKind;
+        use crate::http::ui::queue::model::Held;
+        state.controls.engine = true;
+        state.controls.holds = vec![
+            Held {
+                kind: HoldKind::Servers,
+                jobs: 2,
+            },
+            Held {
+                kind: HoldKind::Disk,
+                jobs: 1,
+            },
+            Held {
+                kind: HoldKind::Busy,
+                jobs: 1,
+            },
+        ];
+        let held = controls("/prefix", &state.controls, true);
+        assert!(held.contains("/prefix/settings/servers"));
+        assert!(held.contains("/prefix/settings/downloads#d-download_free"));
+        assert!(held.contains("1 held: the work folder is in use.</p>"));
     }
 }

@@ -154,7 +154,7 @@ fn is_sample(title: &str) -> bool {
 }
 
 fn wrong_episode(release: &ReleaseCandidate, want_season: u32, want_episode: u32) -> bool {
-    if let Some((season, episodes)) = named_episodes(&release.title) {
+    if let Some((_, season, episodes)) = named_episodes(&release.title) {
         return season != want_season || !episodes.contains(&want_episode);
     }
     release.season.is_some_and(|season| season != want_season)
@@ -168,15 +168,15 @@ fn wrong_episode(release: &ReleaseCandidate, want_season: u32, want_episode: u32
 /// The season is 1 to 3 digits and each episode is 1 to 4, with one separator allowed
 /// before `E`, which is how `series_key` reads a release name. A mark glued to a word
 /// does not count. Further episodes (`E03`, `-E03`) are part of the same mark.
-fn named_episodes(title: &str) -> Option<(u32, Vec<u32>)> {
+pub(crate) fn named_episodes(title: &str) -> Option<(&str, u32, Vec<u32>)> {
     let bytes = title.as_bytes();
     let mut at = 0;
     while at < bytes.len() {
         if bytes[at].eq_ignore_ascii_case(&b's')
             && left_edge(bytes, at)
-            && let Some(found) = mark_at(bytes, at)
+            && let Some((season, episodes)) = mark_at(bytes, at)
         {
-            return Some(found);
+            return Some((&title[..at], season, episodes));
         }
         at += 1;
     }

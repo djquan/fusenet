@@ -345,6 +345,8 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
     tokio::spawn(sweep_sessions(store.clone()));
     indexers.spawn_upkeep();
     apps.spawn();
+    let searches = tokio::spawn(crate::media::scheduler::searches(app.clone()));
+    let imports = tokio::spawn(crate::media::scheduler::imports(app.clone()));
     spawn_server_checks(&app, &writer);
     Watcher::new(Arc::clone(&live), app.adder().clone(), store.clone())
         .asked_by(app.scan_now().clone())
@@ -368,6 +370,8 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
         }
     };
     tracing::info!(?stopped, "stopping");
+    searches.abort();
+    imports.abort();
     app.hub().close();
     let _ = stop.send(());
     tokio::select! {

@@ -23,6 +23,7 @@ pub mod indexers;
 pub mod live;
 pub mod logging;
 pub mod masked;
+pub mod media;
 pub mod outbound;
 pub mod plain;
 pub mod post;

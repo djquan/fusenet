@@ -1,0 +1,10 @@
+{% extends "app.html" %}
+{% block title %}Library health - fusenet{% endblock %}
+{% block content %}
+<a href="{{ chrome.base }}/library">Library</a>
+<h1>Library health</h1>
+{% for issue in issues %}
+<div class="episode-line"><strong>{{ issue.problem }}</strong> · {{ issue.detail }}
+<a class="btn" href="{{ chrome.base }}/library/episode?id={{ issue.episode }}">Review episode</a></div>
+{% else %}<p class="empty">No library issues.</p>{% endfor %}
+{% endblock %}

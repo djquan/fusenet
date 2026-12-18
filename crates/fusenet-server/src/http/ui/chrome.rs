@@ -5,21 +5,23 @@ use super::assets::{Assets, File};
 use super::csrf;
 use crate::http::ctx::{Ctx, Entry};
 
-/// The five places the navigation goes, in the order it lists them.
+/// The places the navigation goes, in the order it lists them.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Nav {
     Queue,
     History,
     Search,
+    Library,
     Settings,
     System,
 }
 
 impl Nav {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Queue,
         Self::History,
         Self::Search,
+        Self::Library,
         Self::Settings,
         Self::System,
     ];
@@ -29,6 +31,7 @@ impl Nav {
             Self::Queue => "Queue",
             Self::History => "History",
             Self::Search => "Search",
+            Self::Library => "Library",
             Self::Settings => "Settings",
             Self::System => "System",
         }
@@ -41,6 +44,7 @@ impl Nav {
             Self::Queue => "/queue",
             Self::History => "/history",
             Self::Search => "/search",
+            Self::Library => "/library",
             Self::Settings => "/settings/servers",
             Self::System => "/system/status",
         }
@@ -56,6 +60,12 @@ pub struct NavEntry {
     pub current: bool,
     /// How many things need attention, for the entry that says so (System). Zero shows nothing.
     pub badge: usize,
+}
+
+impl NavEntry {
+    pub fn secondary(&self) -> bool {
+        matches!(self.nav, Nav::Settings | Nav::System)
+    }
 }
 
 /// What a template reads of the site around its page.
@@ -76,6 +86,10 @@ pub struct Chrome {
 }
 
 impl Chrome {
+    pub fn has_library(&self) -> bool {
+        self.nav.iter().any(|entry| entry.nav == Nav::Library)
+    }
+
     /// This page with `count` things that need attention on the rail's System entry.
     #[must_use]
     pub fn needing_attention(mut self, count: usize) -> Self {

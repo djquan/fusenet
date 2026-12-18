@@ -58,7 +58,14 @@ pub enum Purpose {
         /// `[downloads] addurl_allowed_hosts`.
         allowed_hosts: Vec<HostPattern>,
     },
+    /// A call to The Movie Database. Only [`TMDB_HOST`] over https. A private address that name
+    /// resolves to is refused, and no setting opens it. Any other host is refused before a
+    /// connection, a redirect included.
+    Media,
 }
+
+/// The only host [`Purpose::Media`] reaches.
+pub const TMDB_HOST: &str = "api.themoviedb.org";
 
 /// The three clocks of a call.
 #[derive(Debug, Clone, Copy)]
@@ -215,7 +222,10 @@ impl Outbound {
         let access = Access::new(&purpose);
         let redirects = match purpose {
             Purpose::App => Policy::none(),
-            Purpose::Indexer { .. } | Purpose::AddUrlFullKey | Purpose::AddUrlNzbKey { .. } => {
+            Purpose::Media
+            | Purpose::Indexer { .. }
+            | Purpose::AddUrlFullKey
+            | Purpose::AddUrlNzbKey { .. } => {
                 let access = access.clone();
                 Policy::custom(move |attempt| {
                     if attempt.previous().len() > MAX_REDIRECTS {

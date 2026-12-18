@@ -135,7 +135,7 @@ pub async fn grab_first(
     let mut sources: Vec<Source> = Vec::new();
     for release in copies {
         match app.indexers().take(snap, release, who, origin).await {
-            Ok(intake) => return add(app, snap, release, intake, category, origin).await,
+            Ok(intake) => return add(app, snap, release, intake, category, origin, None).await,
             Err(failure) => {
                 let indexer = indexer_name(snap, release)
                     .map_or_else(|| format!("Indexer {}", release.indexer_id), str::to_owned);
@@ -151,6 +151,37 @@ pub async fn grab_first(
         return Err(GrabError::Unknown);
     }
     Err(GrabError::Failed(Refused::Sources(sources)))
+}
+
+/// A single release already reserved by this episode.
+pub(crate) async fn grab_media(
+    app: &AppState,
+    snap: &Snapshot,
+    release: &ReleaseRow,
+    episode: i64,
+    who: &Who,
+) -> Result<Grabbed, GrabError> {
+    let origin = GrabOrigin::Ui;
+    let intake = app
+        .indexers()
+        .take(snap, release, who, origin)
+        .await
+        .map_err(|failure| {
+            GrabError::Failed(Refused::Sources(vec![Source {
+                indexer: indexer_name(snap, release).unwrap_or_default().to_owned(),
+                failure,
+            }]))
+        })?;
+    add(
+        app,
+        snap,
+        release,
+        intake,
+        Some("tv"),
+        origin,
+        Some(episode),
+    )
+    .await
 }
 
 /// The status of the failure that says fusenet could not keep an NZB it was given.
@@ -173,6 +204,7 @@ async fn add(
     intake: Intake,
     category: Option<&str>,
     origin: GrabOrigin,
+    episode: Option<i64>,
 ) -> Result<Grabbed, GrabError> {
     let how = Wanted {
         nzbname: Some(release.title.clone()),
@@ -188,7 +220,7 @@ async fn add(
     };
     let job = app
         .adder()
-        .grabbed(snap, intake, &how, link, origin)
+        .grabbed(snap, intake, &how, (link, episode), origin)
         .await
         .map_err(|error| match error {
             error @ (AddError::Invalid(_) | AddError::Duplicate) => {

@@ -25,6 +25,8 @@ mod job;
 mod lock;
 mod marks;
 mod media;
+mod media_grab;
+pub use media_grab::{GrabState, MediaGrab};
 mod meta;
 mod metrics;
 mod migrate;
@@ -117,6 +119,10 @@ impl Store {
     pub fn open(lock: DataDirLock) -> Result<Self, StoreError> {
         let layout = Arc::new(Layout::new(lock.data_dir()));
         let conn = open_writer(&layout)?;
+        conn.execute(
+            "DELETE FROM media_grab WHERE job IS NULL AND error IS NULL",
+            [],
+        )?;
         let swept = nzb::sweep(&layout)?;
         if swept > 0 {
             tracing::info!(swept, "removed NZB files that no add finished from nzb/tmp");
@@ -165,7 +171,16 @@ impl Store {
     /// no row, and its file waits for the prune. A job whose id is taken fails with
     /// [`StoreError::DuplicateNzoId`] and leaves the rest of its batch alone.
     pub async fn add_job(&self, job: NewJob) -> Result<Added, StoreError> {
+        self.add_linked_job(job, None).await
+    }
+
+    pub(crate) async fn add_linked_job(
+        &self,
+        job: NewJob,
+        link: Option<(crate::domain::ReleaseLink, Option<i64>)>,
+    ) -> Result<Added, StoreError> {
         self.write(|reply| Command::AddJob {
+            link,
             job: Box::new(job),
             reply,
         })

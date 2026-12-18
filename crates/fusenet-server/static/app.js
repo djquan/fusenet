@@ -445,6 +445,16 @@
     const problems = document.getElementById('upload-problems');
     const results = document.getElementById('upload-answers');
     const category = document.getElementById('add-cat');
+    const selection = document.getElementById('add-selection');
+    const showCategory = () => {
+      selection.textContent = category.value;
+      selection.hidden = !category.value;
+    };
+    if (category && selection) {
+      category.addEventListener('change', showCategory);
+      window.addEventListener('pageshow', showCategory);
+      showCategory();
+    }
     const pick = document.getElementById('add-pick');
     const endpoint = upload?.dataset.action ?? `${base}/queue/upload`;
     const token = upload?.dataset.csrf ?? JSON.parse(body.getAttribute('hx-headers') ?? '{}')['X-CSRF-Token'];
@@ -456,9 +466,10 @@
         linkedFor = null;
       }
     }).observe(noticeText, { childList: true, characterData: true, subtree: true });
-    // On a page that is not the Queue, the notice says where the jobs went.
+
     const linkToQueue = () => {
-      if (upload) return;
+      if (upload && !document.getElementById('queue-cat').value && !document.getElementById('queue-search').value.trim()) return;
+      noticeLink.querySelector('#notice-link')?.remove();
       const link = document.createElement('a');
       link.id = 'notice-link';
       link.href = `${base}/queue`;
@@ -466,6 +477,9 @@
       noticeText.after(link);
       linkedFor = noticeText.textContent;
     };
+    body.addEventListener('htmx:afterRequest', ({ detail }) => {
+      if (detail.successful && detail.elt.id === 'add-form' && notice.dataset.kind === 'ok') linkToQueue();
+    });
     const size = (bytes) => (bytes >= 1048576 ? `${Math.round(bytes / 1048576)} MiB` : `${Math.round(bytes / 1024)} KiB`);
 
     // The rows that arrive while a batch is added, and for a while after it, are the batch's.
@@ -738,6 +752,27 @@
       htmx.ajax('POST', `${base}/queue/bulk/${what}`, { source: bar, target: queueList, swap: 'none', values });
     });
     refresh();
+  }
+
+  const holdStatus = document.getElementById('hold-status');
+  if (holdStatus) {
+    const holds = () => Array.from(document.querySelectorAll('#queue-controls .alert'), (alert) => alert.textContent).join(' ');
+    let previous = holds();
+    let focused;
+    body.addEventListener('focusin', ({ target }) => {
+      focused = target.closest('#queue-controls .alert a');
+    });
+    new MutationObserver(() => {
+      if (focused && !focused.isConnected && document.activeElement === body) {
+        const next = [...document.querySelectorAll('#queue-controls .alert a')].find((link) => link.href === focused.href);
+        (next ?? document.querySelector('#queue-controls button'))?.focus();
+      }
+      const current = holds();
+      if (previous !== current) {
+        holdStatus.textContent = current || 'Queue hold cleared.';
+        previous = current;
+      }
+    }).observe(document.getElementById('queue-live'), { childList: true });
   }
 
   // The filters of History put only what is set in the address.

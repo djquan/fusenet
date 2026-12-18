@@ -364,7 +364,11 @@ pub(super) fn mark(row: &mut JobRow, verdict: Verdict) {
 /// Adds the job in the first free folder at or after the one it asked for, unless `no_dupes`
 /// refuses it, and says what came of it. Whether the job duplicates another is read in the same
 /// transaction that writes it.
-pub(super) fn add(conn: &Connection, job: &NewJob) -> Result<Added, StoreError> {
+pub(super) fn add(
+    conn: &Connection,
+    job: &NewJob,
+    link: Option<(crate::domain::ReleaseLink, Option<i64>)>,
+) -> Result<Added, StoreError> {
     let found = dupes::find(conn, job.dupes, &job.name, job.nzb.content(), None)?;
     let verdict = judge(job.dupes, job.priority, found);
     if verdict == Verdict::Discard {
@@ -373,7 +377,22 @@ pub(super) fn add(conn: &Connection, job: &NewJob) -> Result<Added, StoreError> 
     let target = target::free(conn, &job.target, None)?;
     let mut row = job.row(target.clone());
     mark(&mut row, verdict);
+    let episode = link.as_ref().and_then(|(_, episode)| *episode);
+    row.release = link.map(|(release, _)| release);
     insert(conn, &row)?;
+    if let Some(id) = episode {
+        let release = row.release.as_ref().and_then(|r| r.id);
+        if conn.execute(
+            "UPDATE media_grab SET job=?1 WHERE release_id=?2 AND episode_id=?3 AND job IS NULL AND error IS NULL",
+            rusqlite::params![row.nzo_id.as_str(), release, id],
+        )? != 1
+        {
+            return Err(StoreError::NoSuchMedia {
+                kind: "pending grab",
+                id,
+            });
+        }
+    }
     narrate::added(&row);
     if verdict == Verdict::Fail {
         apply(conn, &row.nzo_id, |row| {

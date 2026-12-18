@@ -74,6 +74,7 @@ pub struct Frame {
 
 struct Builder {
     rows: Vec<JobRow>,
+    episodes: std::collections::HashMap<String, (i64, String)>,
     /// How many times history had changed when `rows` was read.
     history: u64,
     pause: PauseState,
@@ -258,6 +259,7 @@ impl Hub {
             stop,
             builder: Mutex::new(Builder {
                 rows: Vec::new(),
+                episodes: Default::default(),
                 history: 0,
                 pause: PauseState::running(),
                 read_at: None,
@@ -314,6 +316,16 @@ impl Hub {
         if builder.read_at != Some(changes) {
             match shared.store.jobs_in(&STAGES).await {
                 Ok(rows) => {
+                    builder.episodes = shared
+                        .store
+                        .episode_links(
+                            rows.iter()
+                                .filter(|r| r.release.is_some())
+                                .map(|r| r.nzo_id.to_string())
+                                .collect(),
+                        )
+                        .await
+                        .unwrap_or_default();
                     builder.rows = rows;
                     builder.read_at = Some(changes);
                     let mut links = std::mem::take(
@@ -357,7 +369,7 @@ impl Hub {
         };
         let down = servers_down(&shared.status, &snapshot.settings);
         let view = shared.board.view();
-        let state = model::build(&Inputs {
+        let mut state = model::build(&Inputs {
             rows: &builder.rows,
             pause: &builder.pause,
             now: Timestamp::now(),
@@ -375,6 +387,9 @@ impl Hub {
             servers_down: down.as_ref(),
             disk: disk.as_ref(),
         });
+        for row in &mut state.rows {
+            row.fixed.episode = builder.episodes.get(row.id.as_str()).cloned();
+        }
         let latest = self.latest();
         if *latest.state == state && failed.is_empty() {
             return latest;

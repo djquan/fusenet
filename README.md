@@ -7,7 +7,7 @@ fusenet is a usenet downloader written in Rust. Give it an NZB file and your new
 fusenet is at version 0.1.0.
 
 - **Usable today:** the `fusenet` command line (`download`, `inspect`, `config check` and `import`) and `fusenet serve`. Each feature below has an end-to-end test that runs the real binary against a real NNTP test server.
-- **`fusenet serve`:** one process that downloads like SABnzbd, searches indexers like Prowlarr, and speaks both APIs, so that Sonarr and Radarr can use it. Its web UI has Queue, History, Search, Settings and System pages. A first run makes the config file and its keys, `/setup` and a login set the password, and `fusenet auth` manages both. It takes jobs by upload, by link and from a watched folder, queues them by priority and category, and runs them through the engine, with a pause, a speed limit and `no_dupes`. It lists your Newznab indexers, serves their feeds and one merged feed, and grabs a release as a job. Sonarr, Radarr, Lidarr, Prowlarr and NZBHydra2 use it as a download client, and dashboards such as Home Assistant and Homepage use the SABnzbd and Prowlarr reads, `set_config` and `/metrics` of the second tier. Settings, Apps connects Sonarr, Radarr and Lidarr to it in one step. [`docs/web-server/plan.md`](docs/web-server/plan.md) is its build plan, and [`crates/fusenet-server/README.md`](crates/fusenet-server/README.md) says what exists and what is not built yet.
+- **`fusenet serve`:** one process that downloads like SABnzbd, searches indexers like Prowlarr, and speaks both APIs, so that Sonarr and Radarr can use it. Its web UI has Queue, History, Search, Settings and System pages and an optional [TV library](#tv-library). A first run makes the config file and its keys, `/setup` and a login set the password, and `fusenet auth` manages both. It takes jobs by upload, by link and from a watched folder, queues them by priority and category, and runs them through the engine, with a pause, a speed limit and `no_dupes`. It lists your Newznab indexers, serves their feeds and one merged feed, and grabs a release as a job. Sonarr, Radarr, Lidarr, Prowlarr and NZBHydra2 use it as a download client, and dashboards such as Home Assistant and Homepage use the SABnzbd and Prowlarr reads, `set_config` and `/metrics` of the second tier. Settings, Apps connects Sonarr, Radarr and Lidarr to it in one step. [`docs/web-server/plan.md`](docs/web-server/plan.md) is its build plan, and [`crates/fusenet-server/README.md`](crates/fusenet-server/README.md) says what exists and what is not built yet.
 - **Platforms:** Unix only (Linux, macOS, the BSDs). CI builds and tests on Linux only. The benchmarks ran on Linux and macOS.
 - **Releases:** none yet. Build from source.
 
@@ -168,6 +168,21 @@ fusenet import prowlarr /path/to/prowlarr_backup_*.zip
 - **Prowlarr** (the zip that System, Backup makes, or the folder it was unzipped into) gives the Newznab indexers with the numbers Prowlarr gave them, so the addresses your apps hold for them keep their meaning, its API key as a second full key, and the apps it syncs to, with the address they use for Prowlarr as the address they use for fusenet. Make `[web] listen` that address if you want fusenet to answer there.
 - What fusenet has no place for (RSS feeds, sorting, schedules, notifications, torrent indexers) is listed with the reason. A key or password is never printed.
 - A second import changes nothing. What the config holds with other values is left alone and listed until you pass `--replace`. A running server is asked to read the file again.
+
+### TV library
+
+Set the following in `secrets.toml`, then reload the configuration.
+
+```toml
+[media]
+tmdb_api_key = "your TMDB API key"
+```
+
+In **Library → Root folders**, add an existing writable directory. Choose **Add series**, find a show and select the episodes to monitor. Use **Wanted** for missing episodes, **Calendar** for air dates and **Health** for failed downloads, blocked imports and missing files. A series refresh reads updated titles and air dates from TMDB.
+
+**Search** on a wanted episode lists releases, shows the quality and explains exclusions. The preview shows which release automation would choose from those results. **Grab** queues it in the `tv` category. Only downloads linked to an episode through Library are imported. Keep the original job until the [import](crates/fusenet-server/README.md#tv-episode-imports) succeeds. Leave space for a separate copy in the library.
+
+Automatic downloads start **off**. In **Library → Automation**, choose an interval to check recent TV releases and search one missing episode per round in rotation. The optional fallback skips failed releases on subsequent rounds, stopping after three distinct failures per episode. Blocked imports require manual recovery. Avoid enabling a second automatic downloader for the same episodes.
 
 ### Categories
 

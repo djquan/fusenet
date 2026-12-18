@@ -4,7 +4,7 @@ fusenet serve gains Sonarr-shaped TV management: a series library, monitoring, w
 
 This document is the build checklist. An owner runs it PR by PR. The operator audits from the evidence each PR names. Execution starts only on the operator's explicit go.
 
-Related: [`docs/web-server/build.md`](../web-server/build.md) remains the download and indexer plan. Where that plan says the *arr apps own RSS, sorting and notifications, this plan takes TV monitoring and release choice back into fusenet. SABnzbd and Prowlarr API compatibility stay. Settings, Apps "Connect Sonarr" stays for migration, then becomes optional.
+Related: [`docs/web-server/plan.md`](../web-server/plan.md) remains the download and indexer plan. Where that plan says the *arr apps own RSS, sorting and notifications, this plan takes TV monitoring and release choice back into fusenet. SABnzbd and Prowlarr API compatibility stay. Settings, Apps "Connect Sonarr" stays for migration, then becomes optional.
 
 ## What changes for the user
 
@@ -52,7 +52,7 @@ flowchart TD
 
 | PR | Depends on | May touch | One change |
 | --- | --- | --- | --- |
-| MM0 | none | `docs/media/`, `docs/web-server/build.md` (pointer + non-goal note), `AGENTS.md` docs map, `crates/fusenet-server/README.md` pointer | Design record lands; web-server plan points here |
+| MM0 | none | `docs/media/`, `docs/web-server/plan.md` (pointer + non-goal note), `AGENTS.md` docs map, `crates/fusenet-server/README.md` pointer | Design record lands; web-server plan points here |
 | MM1 | MM0 | `crates/fusenet-server/src/domain/media/`, `store/migrations/011_*.sql`, `store/media*.rs` | Series, season, episode, profile, root folder tables and types |
 | MM2 | MM1 + TMDB gate | `crates/fusenet-server/src/media/tmdb.rs`, `fusenet-config` secrets/settings for the key, `outbound` Purpose | Lookup and refresh of series metadata |
 | MM3 | MM1 | `crates/fusenet-server/src/domain/media/score.rs`, `Quality::from_title` in `domain/media/mod.rs` | Pure scoring of a release against a profile and an episode |
@@ -106,7 +106,7 @@ Encode the domain in types and tables, not scattered conditionals.
 | `EpisodeFile` | Path relative to series, quality, size, episode id(s) | Multi-episode files allowed later; v1 one file one episode is enough |
 | `MediaGrab` | Links episode → job / release | So history and Wanted know an attempt is in flight |
 
-Reuse [`series_key`](../../crates/fusenet-server/src/domain/dupes.rs) only for SABnzbd history `duplicate_key`. Media matching uses TMDB episode ids and release titles scored in MM3, not `series_key` alone.
+Reuse [`series_key`](../../crates/fusenet-server/src/domain/dupes.rs) only for SABnzbd history `duplicate_key`. Library grabs require a matching normalized series title and a single season and episode marker.
 
 ## Sonarr API (tabled)
 
@@ -128,17 +128,23 @@ From a pass over the current tree:
 | Need | Existing surface |
 | --- | --- |
 | TV search | Aggregate `Indexers::search` ([`indexers/aggregate/find.rs`](../../crates/fusenet-server/src/indexers/aggregate/find.rs)); Newznab `Request` / `Function::TvSearch` and `Ids` (tvdb, tmdb, …) in [`fusenet-newznab`](../../crates/fusenet-newznab/src/request.rs); UI form already lifts `SxxExx` ([`http/ui/search/form.rs`](../../crates/fusenet-server/src/http/ui/search/form.rs)) |
-| Grab → job | [`release.rs`](../../crates/fusenet-server/src/release.rs) `Grab` / `grab` / `grab_first` → `Indexers::take` ([`indexers/grab.rs`](../../crates/fusenet-server/src/indexers/grab.rs)) → add path; extend `GrabOrigin` in [`domain/job.rs`](../../crates/fusenet-server/src/domain/job.rs) with a media origin |
+| Grab → job | [`release.rs`](../../crates/fusenet-server/src/release.rs) `Grab` / `grab` / `grab_first` → `Indexers::take` ([`indexers/grab.rs`](../../crates/fusenet-server/src/indexers/grab.rs)) → add path; `grab_media` links the job to its episode during insertion |
 | Download | Engine + dispatcher unchanged |
 | Finished folder today | `job` row with `phase = finished` ([`store/history.rs`](../../crates/fusenet-server/src/store/history.rs)); `storage` is `output_dir/folder` from category `dir` under `complete_dir` ([`add/choice.rs`](../../crates/fusenet-server/src/add/choice.rs)). External Sonarr still imports that path until MM7 takes TV imports in-process |
 | Nav shell | [`http/ui/chrome.rs`](../../crates/fusenet-server/src/http/ui/chrome.rs) `Nav`; [`pages.rs`](../../crates/fusenet-server/src/http/ui/pages.rs) `Page` / `of`; templates extend `app.html`. New sentences go in `ui_prose.txt` |
-| Store | Migrations through `011_media.sql` (version 11). The library is `store/media.rs` on the writer. Do not edit a shipped migration. `release` stays a search cache, not the library |
+| Store | Migrations through `012_media_grab.sql` (version 12). The library is `store/media.rs` on the writer. Do not edit a shipped migration. `release` stays a search cache, not the library |
 | Config | New keys need `Raw*` + `deny_unknown_fields` in [`fusenet-config`](../../crates/fusenet-config/src/raw.rs); edits through `ConfigWriter` then `Live::apply`. Root folders follow the Categories form pattern |
 | Outbound HTTP | `Outbound` + purpose (Apps use `Purpose::App`) |
 | Fake indexer | `fusenet-testserver` Newznab server for live journeys |
 | Proof harness | `.claude/skills/verify` + new feature docs under `features/` |
 
-`series_key` ([`domain/dupes.rs`](../../crates/fusenet-server/src/domain/dupes.rs)) stays for SABnzbd `duplicate_key` only. Media matching uses TMDB episode ids and MM3 scoring. `no_series_dupes` stays unset (`0` in the SABnzbd config table) unless a later PR defines series-dupe policy against the library.
+`series_key` ([`domain/dupes.rs`](../../crates/fusenet-server/src/domain/dupes.rs)) stays for SABnzbd `duplicate_key` only. Media matching uses the series title, season and episode from the TMDB library entry and MM3 scoring. `no_series_dupes` stays unset (`0` in the SABnzbd config table) unless a later PR defines series-dupe policy against the library.
+
+## Implementation and verification
+
+See the [TV library quick start](../../README.md#tv-library) and [UI roadmap](../ui-roadmap.md). The scheduler uses the stored interval in `media_automation`. Downloads and alternative releases are independently opt-in. A search round combines recent TV posts with one targeted search. The library uses the existing UI origin and identifies its jobs through `media_grab`. The separate import worker also runs when search is off.
+
+Run `cargo test -p fusenet-cli --test cli -- serve_media:: serve_ui_browser::library_fits` for the manual, automatic, fallback, recovery and responsive UI journeys. The browser journey uses a seeded library. The metadata tests use recorded responses with a local HTTP server. The live provider, performance and operator reviews remain separate checks.
 
 ## PR checklist
 
@@ -167,13 +173,13 @@ From a pass over the current tree:
 
 ### MM2. TMDB metadata
 
-- [ ] Depends on: MM1, TMDB gate
-- [ ] Files: `media/tmdb.rs`, config/secrets for `tmdb_api_key`, fixtures of recorded TMDB JSON under `fixtures/media/`
-- [ ] Change: lookup by name and by id fills series and episodes; refresh updates air dates
-- [ ] Result: a test with a fake HTTP server (or recorded bodies through outbound) adds a series with seasons
-- [ ] Verification
-  - [ ] Unit: parse fixtures; error phrases hold no key
-  - [ ] Live: against a local stub that speaks the TMDB paths we call; real TMDB only in an `#[ignore]` journey with a key from the environment
+- [x] Depends on: MM1, TMDB gate
+- [x] Files: `media/tmdb.rs`, config/secrets for `tmdb_api_key`, fixtures of recorded TMDB JSON under `fixtures/media/`
+- [x] Change: lookup by name and by id fills series and episodes; refresh updates air dates
+- [x] Result: a test with a fake HTTP server (or recorded bodies through outbound) adds a series with seasons
+- [x] Verification
+  - [x] Unit: parse fixtures; error phrases hold no key
+  - [x] Live: against a local stub that speaks the TMDB paths we call; real TMDB only in an `#[ignore]` journey with a key from the environment
   - [ ] Perf: one series refresh under 200 ms local stub; no regression to idle serve RSS beyond existing 20 MB budget when idle with metadata cache cold then warm (measure serve-idle before/after)
 
 ### MM3. Quality profiles and scoring
@@ -189,70 +195,70 @@ From a pass over the current tree:
 
 ### MM4. Series library UI
 
-- [ ] Depends on: MM2, MM3
-- [ ] Files: `Nav`, `pages.rs`, Series list/detail/add, Settings root folders; `ui_prose.txt` if new sentences
-- [ ] Change: operator adds a series from search, sets profile and monitor, sees it on Series
+- [x] Depends on: MM2, MM3
+- [x] Files: `Nav`, `pages.rs`, Series list/detail/add, Settings root folders; `ui_prose.txt` if new sentences
+- [x] Change: operator adds a series from search, sets profile and monitor, sees it on Series
 - [ ] Result: headless Chrome journey; review-gated
-- [ ] Verification
-  - [ ] Unit: form parse / refuse
+- [x] Verification
+  - [x] Unit: form parse / refuse
   - [ ] Live: `serve_ui_browser` (or verify feature) adds a series against TMDB stub + empty indexers; Series page lists it
   - [ ] Perf: Series list of 500 titles first paint holds existing UI budgets in `serve_ui_load` spirit (document number; fail if p95 over 2× trunk Queue page)
   - [ ] Review: operator clicks through add flow
 
 ### MM5. Monitor and Wanted
 
-- [ ] Depends on: MM4
-- [ ] Files: Wanted page, monitor edits on series/episode
-- [ ] Change: monitored missing episodes appear on Wanted; unmonitor removes them
-- [ ] Result: Wanted count matches seeded missing rows
-- [ ] Verification
-  - [ ] Unit: wanted query for each monitor kind
-  - [ ] Live: seed series with air dates in the past and no files; Wanted lists them; toggle monitor clears
+- [x] Depends on: MM4
+- [x] Files: Wanted page, monitor edits on series/episode
+- [x] Change: monitored missing episodes appear on Wanted; unmonitor removes them
+- [x] Result: Wanted count matches seeded missing rows
+- [x] Verification
+  - [x] Unit: wanted query for each monitor kind
+  - [x] Live: seed series with air dates in the past and no files; Wanted lists them; toggle monitor clears
   - [ ] Perf: Wanted over 5k missing rows under 100 ms query time
 
 ### MM6. Manual search and grab
 
-- [ ] Depends on: MM5, MM3
-- [ ] Files: episode Search action → `Indexers::search` → score → `take` → add path; category `tv` (or series override)
-- [ ] Change: from an episode, Search shows scored releases; Grab queues a job linked as `MediaGrab`
-- [ ] Result: fake Newznab indexer + news server; job appears in Queue
-- [ ] Verification
-  - [ ] Unit: scoring picks the fixture winner
-  - [ ] Live: verify journey `media-manual-grab`: Wanted → Search → Grab → Queue row with series/episode mark
+- [x] Depends on: MM5, MM3
+- [x] Files: episode Search action → `Indexers::search_newest` → score → `take` → add path in category `tv`
+- [x] Change: from an episode, Search shows scored releases; Grab queues a job linked as `MediaGrab`
+- [x] Result: fake Newznab indexer + news server; job appears in Queue
+- [x] Verification
+  - [x] Unit: scoring picks the fixture winner
+  - [x] Live: `serve_media` covers Wanted → Search → Grab and checks the Queue and History episode links
   - [ ] Perf: manual search uses existing season-search burst budget (RSS idle + 20 MB)
 
 ### MM7. Import into library
 
-- [ ] Depends on: MM6
-- [ ] Files: after server post step for a media-linked job, import planner + place files; `EpisodeFile` row
-- [ ] Change: completed grab ends with the video under `RootFolder/Series Name/...` and Wanted clears
+- [x] Depends on: MM6
+- [x] Files: after server post step for a media-linked job, import planner + place files; `EpisodeFile` row
+- [x] Change: completed grab ends with the video under `RootFolder/Series Name/...` and Wanted clears
 - [ ] Result: review-gated; permissions follow `[downloads] permissions`
-- [ ] Verification
-  - [ ] Unit: rename planner pure tests (hostile names through `names.rs` rules)
-  - [ ] Live: end-to-end download of a tiny fixture; file exists on disk; Wanted empty; History still truthful
+- [x] Verification
+  - [x] Unit: placement checks for symlinks, conflicts and ambiguous sources
+  - [x] Live: end-to-end download of a tiny fixture; file exists on disk; Wanted empty; History still truthful
   - [ ] Perf: import of a 4-file job under 100 ms of server work beyond link/copy (measure; fail if over 500 ms on SSD excluding copy bytes)
   - [ ] Review: operator checks folder naming
 
 ### MM8. Calendar
 
-- [ ] Depends on: MM4
-- [ ] Files: Calendar page (month or agenda; match existing UI density, no card soup)
-- [ ] Change: aired and upcoming monitored episodes show; missing ones link to Wanted/Search
+- [x] Depends on: MM4
+- [x] Files: Calendar page (month or agenda; match existing UI density, no card soup)
+- [x] Change: aired and upcoming monitored episodes show; missing ones link to Wanted/Search
 - [ ] Result: review-gated
-- [ ] Verification
-  - [ ] Unit: range query
-  - [ ] Live: seeded air dates render; browser smoke
+- [x] Verification
+  - [x] Unit: range query
+  - [x] Live: seeded air dates render; browser smoke
   - [ ] Perf: 90-day window over 500 series under 100 ms query
 
 ### MM9. Automatic search loop
 
-- [ ] Depends on: MM7, MM8
-- [ ] Files: media scheduler task beside watcher/dispatcher; config intervals; RSS via existing aggregate newest search
-- [ ] Change: on a timer, missing search and RSS grab through the same score + take path; idempotent while a `MediaGrab` is in flight
-- [ ] Result: with stub indexer holding a release, a monitored missing episode becomes a completed library file without a click
-- [ ] Verification
-  - [ ] Unit: scheduler state machine (idle → search → grab → wait → import)
-  - [ ] Live: verify journey `media-auto-grab` with holds, no `sleep`-then-assert (wait on Wanted count / EpisodeFile)
+- [x] Depends on: MM7, MM8
+- [x] Files: media scheduler beside the watcher and dispatcher, stored interval and aggregate newest search
+- [x] Change: on a timer, missing search and RSS grab through the same score + take path; idempotent while a `MediaGrab` is in flight
+- [x] Result: with stub indexer holding a release, a monitored missing episode becomes a completed library file without a click
+- [x] Verification
+  - [x] Unit: scheduler interval, missed rounds and opt-in
+  - [x] Live: `serve_media::automatic_search_persists_and_imports_once` waits for an EpisodeFile after restart
   - [ ] Perf: idle serve with scheduler enabled stays within 20 MB RSS and 0.2 % core; measure serve-idle baseline on trunk first
 
 ## Out of scope (this plan)
@@ -264,7 +270,7 @@ From a pass over the current tree:
 - Anime absolute numbering (second slice)
 - Importing an existing Sonarr Postgres library (possible later via `fusenet import`)
 - Notifications, profiles beyond quality, delay profiles
-- Auto-retry of the next-best release after a failed grab (named as deferred in the web-server plan); MM9 grabs once per wanted item while a `MediaGrab` is in flight, and leaves multi-release retry for a later PR
+- Unbounded or immediate retries. With fallback enabled the next scheduled round considers another release after failure.
 
 ## Perf summary
 

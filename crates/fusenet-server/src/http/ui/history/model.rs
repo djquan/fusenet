@@ -320,6 +320,7 @@ fn source_phrase(row: &JobRow) -> String {
 /// One finished job.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Entry {
+    pub episode: Option<(i64, String)>,
     pub id: NzoId,
     pub name: String,
     pub category: String,
@@ -403,6 +404,7 @@ impl Entry {
         };
         Some(Self {
             id: row.nzo_id.clone(),
+            episode: None,
             name,
             category: row.category.as_str().to_owned(),
             how,

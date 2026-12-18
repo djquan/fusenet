@@ -65,6 +65,8 @@ pub const NAMES: &[&str] = &[
     "link",
     "nzbkey",
     "key",
+    // The Movie Database v3 sends its key as `api_key`. `key` does not match that name.
+    "api_key",
 ];
 
 /// The set of secret values, shared by everything that writes a log line. Cloning shares it.
@@ -360,6 +362,10 @@ mod tests {
             ),
             ("mode=auth&key=wrong", "mode=auth&key=***"),
             ("password=a%20b&x=1", "password=***&x=1"),
+            (
+                "https://api.themoviedb.org/3/search/tv?query=Show&api_key=tmdb-secret-key-value&language=en-US",
+                "https://api.themoviedb.org/3/search/tv?query=Show&api_key=***&language=en-US",
+            ),
         ] {
             assert_eq!(blank_named(line), expected, "{line}");
         }

@@ -34,6 +34,9 @@ pub enum StoreError {
         /// The id that was asked for.
         id: i64,
     },
+    /// No series has this TMDB id.
+    #[error("no series has the TMDB id {0}")]
+    NoSuchSeries(u32),
     /// No job has this id, so a move on it had nothing to move.
     #[error("no job has the id {0}")]
     NoSuchJob(NzoId),

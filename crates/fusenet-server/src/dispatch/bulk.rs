@@ -74,7 +74,7 @@ impl Which {
 /// The rows of `kind` that match, `archived` or not, a page from `start`.
 async fn page(
     store: &Store,
-    bulk: &HistoryBulk,
+    search: Option<String>,
     kind: Kind,
     archived: bool,
     start: u32,
@@ -83,7 +83,7 @@ async fn page(
         .history(HistoryQuery {
             start,
             limit: PAGE,
-            search: bulk.search.clone(),
+            search,
             failed_only: kind == Kind::Failed,
             completed_only: kind == Kind::Completed,
             archived,
@@ -91,6 +91,43 @@ async fn page(
         })
         .await?;
     Ok(page.jobs.into_iter().map(|row| row.nzo_id).collect())
+}
+
+/// For a confirmation in the UI, bind each page to the revision the user saw.
+/// Read the ids *before* checking the counter so a new arrival can never join
+/// a confirmed batch. Each removed job advances the counter once in moves::delete_history.
+pub(crate) async fn delete_confirmed_history(
+    store: &Store,
+    dispatcher: &Dispatcher,
+    which: Which,
+    revision: u64,
+) -> Result<Option<u64>, DispatchError> {
+    let [kind] = which.kinds() else {
+        return Ok(None);
+    };
+    let files = if *kind == Kind::Failed {
+        Files::Leftovers
+    } else {
+        Files::Keep
+    };
+    let mut taken = 0;
+    loop {
+        let ids = page(store, None, *kind, false, 0).await?;
+        if store.history_counter().await? != revision.saturating_add(taken) {
+            return Ok(None);
+        }
+        let last = ids.len() < PAGE as usize;
+        if ids.is_empty() {
+            return Ok(Some(taken));
+        }
+        let removed = dispatcher
+            .delete_history(ids, Removal::Delete, files)
+            .await?;
+        taken += removed.len() as u64;
+        if last || removed.is_empty() {
+            return Ok(Some(taken));
+        }
+    }
 }
 
 /// Takes what the word names out of history and says how many rows it took. A row that finishes
@@ -138,7 +175,7 @@ async fn take(
 ) -> Result<u64, DispatchError> {
     let mut taken = 0;
     loop {
-        let ids = page(store, bulk, kind, archived, 0).await?;
+        let ids = page(store, bulk.search.clone(), kind, archived, 0).await?;
         if ids.is_empty() {
             return Ok(taken);
         }
@@ -161,7 +198,7 @@ async fn clean(
 ) -> Result<(), DispatchError> {
     let mut start = 0;
     loop {
-        let ids = page(store, bulk, Kind::Failed, true, start).await?;
+        let ids = page(store, bulk.search.clone(), Kind::Failed, true, start).await?;
         let read = u32::try_from(ids.len()).unwrap_or(u32::MAX);
         if read == 0 {
             return Ok(());

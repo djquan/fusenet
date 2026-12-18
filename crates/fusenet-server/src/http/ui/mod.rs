@@ -17,11 +17,13 @@ mod chrome;
 #[cfg(test)]
 mod contrast;
 pub mod csrf;
+mod episodes;
 pub mod events;
 pub mod fmt;
 mod history;
 mod hub;
 mod indexers;
+mod library;
 pub mod notice;
 mod pages;
 mod queue;
@@ -201,6 +203,8 @@ fn signed_out(ctx: &Ctx) -> Response<Body> {
 /// [`button`] that parses its paths, and the arm of [`post`] that runs it.
 enum Button {
     Queue(queue::Action),
+    Library,
+    Episodes,
     History(history::Action),
     Search(search::Action),
     Indexers(indexers::Action),
@@ -210,6 +214,13 @@ enum Button {
 }
 
 fn button(path: &str) -> Option<Button> {
+    match path {
+        "/library" => return Some(Button::Library),
+        "/library/episode" | "/library/automation" | "/library/health" => {
+            return Some(Button::Episodes);
+        }
+        _ => {}
+    }
     queue::parse(path)
         .map(Button::Queue)
         .or_else(|| history::parse(path).map(Button::History))
@@ -237,6 +248,11 @@ async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
                 body: std::mem::take(&mut ctx.request.body),
             };
             queue::run(&visit, action, &fields, incoming).await
+        }
+        Button::Library => library::run(&visit, &fields).await,
+        Button::Episodes => {
+            let path = ctx.request.path().to_owned();
+            episodes::run(&visit, &fields, &path).await
         }
         Button::History(action) => history::run(&visit, action, &fields).await,
         Button::Search(action) => search::run(&visit, action, &fields).await,
@@ -267,6 +283,16 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
         Page::Queue => {
             let chrome = frame(&ctx, &entry, Some(Nav::Queue)).await;
             queue::page(&Visit::of(&ctx), &chrome).await
+        }
+        Page::Library | Page::Episodes => {
+            let chrome = frame(&ctx, &entry, Some(Nav::Library)).await;
+            let path = ctx.request.path().to_owned();
+            let visit = Visit::of(&ctx);
+            if pages::of(&path) == Page::Episodes {
+                episodes::page(&visit, &chrome, &path).await
+            } else {
+                library::page(&visit, &chrome, &path).await
+            }
         }
         Page::History => {
             let chrome = frame(&ctx, &entry, Some(Nav::History)).await;
@@ -307,7 +333,16 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
 fn frame(ctx: &Ctx, entry: &Entry, nav: Option<Nav>) -> impl Future<Output = Chrome> + Send {
     let chrome = Chrome::app(ctx, entry, nav);
     let visit = Visit::of(ctx);
-    async move { chrome.needing_attention(attention::count(&visit).await) }
+    async move {
+        let mut chrome = chrome;
+        if nav != Some(Nav::Library)
+            && visit.snap.tmdb_key.is_none()
+            && !visit.app.store().has_series().await.unwrap_or(false)
+        {
+            chrome.nav.retain(|e| e.nav != Nav::Library);
+        }
+        chrome.needing_attention(attention::count(&visit).await)
+    }
 }
 
 fn show(status: StatusCode, page: &impl Template) -> Response<Body> {

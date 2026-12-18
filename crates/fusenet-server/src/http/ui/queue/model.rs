@@ -35,6 +35,7 @@ use super::super::fmt;
 /// What a row shows that changes rarely: a change sends the row's markup again.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Fixed {
+    pub episode: Option<(i64, String)>,
     pub name: String,
     pub category: String,
     pub priority: Priority,
@@ -317,8 +318,22 @@ impl DiskRoom {
 /// Jobs the queue holds back for one cause.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Held {
-    pub why: &'static str,
+    pub kind: HoldKind,
     pub jobs: usize,
+}
+
+impl Held {
+    pub fn why(&self) -> &'static str {
+        why(self.kind)
+    }
+
+    pub fn action(&self) -> Option<(&'static str, &'static str)> {
+        match self.kind {
+            HoldKind::Servers => Some(("/settings/servers", "Check servers")),
+            HoldKind::Disk => Some(("/settings/downloads#d-download_free", "Check disk limit")),
+            HoldKind::Busy => None,
+        }
+    }
 }
 
 /// What the pause button and the notices say, which change when the user or the disk does.
@@ -631,6 +646,7 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
         rows.push(Row {
             id: job.nzo_id.clone(),
             fixed: Fixed {
+                episode: None,
                 name: if let Phase::Grabbing { url, .. } = &job.phase {
                     fmt::grab_title(&crate::add::name::blank_url_keys(url.expose()))
                 } else {
@@ -725,10 +741,7 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
                 .into_iter()
                 // A hold for the servers says what the alert of a server that fails says.
                 .filter(|(kind, _)| !(*kind == HoldKind::Servers && inputs.servers_down.is_some()))
-                .map(|(kind, jobs)| Held {
-                    why: why(kind),
-                    jobs,
-                })
+                .map(|(kind, jobs)| Held { kind, jobs })
                 .collect(),
             limit: inputs.limit,
             line: inputs.line,
@@ -1836,7 +1849,7 @@ mod tests {
         assert_eq!(
             queue.controls.holds,
             [Held {
-                why: "no news server delivers articles",
+                kind: HoldKind::Servers,
                 jobs: 2
             }]
         );
