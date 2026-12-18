@@ -169,6 +169,116 @@ async fn every_page_loads_with_no_csp_violation_and_no_script_error_in_light_and
 }
 
 #[tokio::test]
+async fn library_fits_the_phone_and_more_returns_focus() {
+    let stack = stack("library-phone", true, "").await;
+    let db = rusqlite::Connection::open(stack.serve.data_dir().join("fusenet.db")).unwrap();
+    db.execute_batch("BEGIN;
+        INSERT INTO root_folder VALUES (1,'/media/tv');
+        INSERT INTO quality_profile VALUES (1,'Web','web_1080');
+        INSERT INTO quality_item VALUES (1,0,'web_1080',1);
+        INSERT INTO series VALUES(1,123,'North Coast','north coast',1,'North Coast',1,'all',unixepoch());
+        INSERT INTO season VALUES(1,1,1,1);
+        INSERT INTO episode VALUES(1,1,1,1,1,'<script>alert(1)</script>',unixepoch()-86400,1);
+        INSERT INTO episode VALUES(2,1,1,1,2,'Tomorrow',unixepoch()+86400,1);
+        COMMIT;").unwrap();
+    drop(db);
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    for scheme in ["light", "dark"] {
+        let Some(browser) = Browser::start(1280, 800, scheme).await else {
+            return;
+        };
+        browser.sign_in(&url, &visit.session).await;
+        browser.goto(&format!("{url}/queue")).await;
+        assert_eq!(
+            browser
+                .eval("!!document.querySelector('.nav a[href*=library]')")
+                .await,
+            true
+        );
+        for width in [320, 390, 768, 1280] {
+            browser
+                .call(json!({"cmd":"viewport","width":width,"height":800,"mobile":width<761}))
+                .await;
+            for path in [
+                "/library",
+                "/library/wanted",
+                "/library/calendar",
+                "/library/roots",
+                "/library/add",
+                "/library/series?id=1",
+                "/library/episode?id=1",
+                "/library/health",
+                "/library/automation",
+            ] {
+                browser.goto(&format!("{url}{path}")).await;
+                assert_eq!(
+                    browser
+                        .eval("document.documentElement.scrollWidth<=innerWidth")
+                        .await,
+                    true,
+                    "{width} {path}"
+                );
+                assert_eq!(
+                    browser
+                        .eval("document.querySelector('.nav-more').offsetWidth>0")
+                        .await,
+                    width < 761,
+                    "{width} {path}"
+                );
+                if path == "/library/calendar" {
+                    assert_eq!(
+                        browser
+                            .eval("document.querySelectorAll('.episode-title').length")
+                            .await,
+                        2
+                    );
+                }
+                if path == "/library/wanted" {
+                    assert_eq!(
+                        browser
+                            .eval("document.querySelectorAll('.episode-title').length")
+                            .await,
+                        1
+                    );
+                    assert_eq!(browser.eval("document.querySelector('.episode-title').textContent.includes('<script>alert(1)</script>')").await,true);
+                }
+                browser.assert_clean(path).await;
+            }
+            if width < 761 {
+                browser.click(".nav-more summary").await;
+                assert_eq!(browser.eval("document.querySelector('.nav-more a').getBoundingClientRect().bottom <= innerHeight && document.querySelector('.nav-more a').offsetWidth>0").await,true);
+                browser.press("Escape").await;
+                assert_eq!(browser.eval("document.activeElement.matches('.nav-more summary') && !document.querySelector('.nav-more').open").await,true);
+            }
+        }
+        browser.goto(&format!("{url}/library/wanted")).await;
+        browser.click("#episode-1 button").await;
+        browser
+            .wait_for(
+                "document.querySelector('.library .empty')?.textContent==='No wanted episodes.'",
+                10,
+            )
+            .await;
+        browser.goto(&format!("{url}/library/series?id=1")).await;
+        assert_eq!(
+            browser
+                .eval("document.querySelector('#episode-1 button').textContent")
+                .await,
+            "Monitor"
+        );
+        browser.click("#episode-1 button").await;
+        browser
+            .wait_for(
+                "document.querySelector('#episode-1 button')?.textContent==='Unmonitor'",
+                10,
+            )
+            .await;
+        browser.assert_clean("episode monitoring").await;
+    }
+}
+
+#[tokio::test]
 async fn the_first_run_page_loads_with_no_csp_violation_and_no_script_error() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {
         return;
@@ -642,6 +752,7 @@ async fn the_history_page_is_text_only_changes_in_place_and_shows_a_finished_job
     let filtered = history_dom(&browser).await;
     assert_eq!(filtered["marker"], "same page", "a filter is no navigation");
     assert_eq!(names(&filtered), ["Live.One"]);
+    assert_eq!(browser.eval("!!document.querySelector('#history-results .clear-filters') && !document.querySelector('[data-bulk]')").await,true);
     browser
         .eval("document.querySelector('#history-search').value = ''; document.querySelector('#history-failed').click(); true")
         .await;
@@ -664,6 +775,15 @@ async fn the_history_page_is_text_only_changes_in_place_and_shows_a_finished_job
             15,
         )
         .await;
+
+    assert_eq!(browser.eval("!document.querySelector('.clear-filters') && !!document.querySelector('#history-results [data-bulk]')").await,true);
+    browser.click("#history-results summary").await;
+    browser.click("[data-bulk=failed]").await;
+    browser.click("#confirm [value=no]").await;
+    assert_eq!(
+        history_dom(&browser).await["ids"].as_array().unwrap().len(),
+        3
+    );
 
     // A job finishes while a filter is on: the list is the filtered list, with the new row in it.
     browser
@@ -745,6 +865,37 @@ async fn the_history_page_is_text_only_changes_in_place_and_shows_a_finished_job
         "after the buttons replaced rows",
     );
     browser.assert_clean("the History page").await;
+}
+
+#[tokio::test]
+async fn history_filter_navigation_preserves_cleanup_scope() {
+    let Some(browser) = Browser::start(390, 844, "dark").await else {
+        return;
+    };
+    let stack = stack("history-clear", false, "").await;
+    let id = finished_from(&stack, "Completed", "done.nzb").await;
+    let visit = Visit::of(&stack).await;
+    let url = base(&stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/history")).await;
+    browser.click("#history-failed").await;
+    browser.wait_for("location.search === '?failed=1' && !!document.querySelector('.clear-filters') && !document.querySelector('.bulkline')", 10).await;
+    browser.eval("history.back(); true").await;
+    browser.wait_for("location.search === '' && !document.querySelector('#history-failed').checked && !document.querySelector('.clear-filters') && document.querySelector('.bulkline')?.checkVisibility()", 10).await;
+    browser.click("#history-failed").await;
+    browser
+        .wait_for("!!document.querySelector('.clear-filters')", 10)
+        .await;
+    browser.click(".clear-filters").await;
+    browser
+        .wait_for("!!document.querySelector('[data-bulk=completed]')", 10)
+        .await;
+    browser.click(".bulkline summary").await;
+    browser.click("[data-bulk=completed]").await;
+    browser.confirm().await;
+    browser.wait_for("!document.querySelector('[data-bulk=completed]') && document.querySelector('#notice-text').textContent.startsWith('Removed ')", 15).await;
+    assert!(stack.find(&id).await.is_none());
+    browser.assert_clean("history cleanup").await;
 }
 
 /// What a script writes: markup that would make an element, close the page's own, and run, then
@@ -1936,9 +2087,24 @@ async fn a_link_added_in_the_browser_goes_into_the_category_picked_beside_it() {
         .wait_for("document.getElementById('add-cat') !== null", 15)
         .await;
 
+    for width in [320, 390, 768, 1280] {
+        browser
+            .call(json!({"cmd":"viewport", "width":width, "height":800, "mobile":width<760}))
+            .await;
+        browser.click(".add-options summary").await;
+        assert_eq!(browser.eval("(() => {const box=document.querySelector('#add-options').getBoundingClientRect();return box.left >= 0 && box.right <= innerWidth && document.querySelector('#add-cat').checkVisibility()})()").await, true, "upload options at {width}px");
+        browser.click(".add-options summary").await;
+    }
     browser
         .eval("(() => { const pick = document.getElementById('add-cat'); pick.value = 'music'; pick.dispatchEvent(new Event('change', { bubbles: true })); return pick.value; })()")
         .await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('#add-selection').textContent")
+            .await,
+        "music"
+    );
+    browser.eval("document.getElementById('queue-search').value='hide-this-job';document.getElementById('queue-search').dispatchEvent(new Event('input'));true").await;
     browser.click("details.add-link summary").await;
     browser
         .eval(&format!(
@@ -1949,6 +2115,7 @@ async fn a_link_added_in_the_browser_goes_into_the_category_picked_beside_it() {
     browser
         .wait_for("document.querySelectorAll('#queue > li').length === 1", 20)
         .await;
+    browser.wait_for("document.querySelector('#notice-link')?.pathname === '/queue' && document.querySelector('#queue li').hidden", 10).await;
     let queue = stack.call("mode=queue").await;
     let slots = queue.get("queue").get("slots");
     assert_eq!(slots.arr().len(), 1, "{queue:?}");

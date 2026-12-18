@@ -186,12 +186,28 @@ pub fn lock(dir: &Path) -> fusenet_server::store::DataDirLock {
 
 /// Whether this process has the lock file of `dir` open: whether a store or a lock in it still
 /// holds the directory, which a child another test forks cannot change.
+#[cfg(target_os = "linux")]
 pub fn lock_file_open(dir: &Path) -> bool {
     let file = dir.join(fusenet_server::store::LOCK_FILE);
     std::fs::read_dir("/proc/self/fd")
         .unwrap()
         .filter_map(Result::ok)
         .any(|fd| std::fs::read_link(fd.path()).is_ok_and(|target| target == file))
+}
+
+/// Without procfs, probe the same advisory lock with a separate open.
+#[cfg(not(target_os = "linux"))]
+pub fn lock_file_open(dir: &Path) -> bool {
+    let file = std::fs::OpenOptions::new()
+        .read(true)
+        .write(true)
+        .open(dir.join(fusenet_server::store::LOCK_FILE))
+        .unwrap();
+    match file.try_lock() {
+        Ok(()) => false,
+        Err(std::fs::TryLockError::WouldBlock) => true,
+        Err(error) => panic!("could not check the directory lock: {error}"),
+    }
 }
 
 /// Writes an executable file with `body` through a child process. A file this process wrote

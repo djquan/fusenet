@@ -1000,3 +1000,54 @@ fn a_script_may_run_an_hour_unless_the_file_says_otherwise_from_a_second_to_a_da
         "an empty value is the default"
     );
 }
+
+#[test]
+fn a_media_key_is_one_quoted_string_and_its_debug_form_hides_the_value() {
+    let settings = parse("[media]\ntmdb_api_key = \"tmdb-secret-key-value\"\n");
+    assert!(matches!(
+        &settings.media.tmdb_api_key,
+        Some(SecretSource::Inline(_))
+    ));
+    let shown = format!("{settings:?}");
+    assert!(shown.contains(MASK), "{shown}");
+    assert!(!shown.contains("tmdb-secret-key-value"), "{shown}");
+
+    let settings = parse("[media]\ntmdb_api_key_env = \"TMDB_API_KEY\"\n");
+    assert!(matches!(
+        &settings.media.tmdb_api_key,
+        Some(SecretSource::Env(name)) if name == "TMDB_API_KEY"
+    ));
+    let settings = parse("[media]\ntmdb_api_key_file = \"secrets/tmdb\"\n");
+    assert!(matches!(
+        &settings.media.tmdb_api_key,
+        Some(SecretSource::File(path)) if path.ends_with("tmdb")
+    ));
+    assert!(
+        parse("[media]\ntmdb_api_key = \"\"\n")
+            .media
+            .tmdb_api_key
+            .is_none()
+    );
+    assert!(parse("").media.tmdb_api_key.is_none());
+
+    let error = refusal("[media]\ntmdb_api_kee = \"x\"\n");
+    assert!(error.contains("unknown field `tmdb_api_kee`"), "{error}");
+    let error = refusal("[media]\ntmdb_api_key = \"x\"\ntmdb_api_key_env = \"Y\"\n");
+    assert!(
+        error.contains("in [media]")
+            && error.contains("`tmdb_api_key` and `tmdb_api_key_env` are both set"),
+        "{error}"
+    );
+    let error = refusal("[media]\ntmdb_api_key = 12345\n");
+    assert!(
+        error.contains("`tmdb_api_key` must be a quoted string"),
+        "{error}"
+    );
+    assert!(!error.contains("12345"), "{error}");
+    let error = refusal("[media]\ntmdb_api_key = \"a\\nb\"\n");
+    assert!(
+        error.contains("`tmdb_api_key` holds a control character"),
+        "{error}"
+    );
+    assert!(!error.contains("a\nb"), "{error}");
+}

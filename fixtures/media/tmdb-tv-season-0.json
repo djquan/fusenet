@@ -1,0 +1,19 @@
+{
+  "id": 9000,
+  "name": "Specials",
+  "season_number": 0,
+  "air_date": "2011-01-01",
+  "overview": "",
+  "episodes": [
+    {
+      "id": 90001,
+      "episode_number": 1,
+      "name": "Before",
+      "air_date": "2011-01-01",
+      "overview": "",
+      "season_number": 0,
+      "runtime": 20,
+      "vote_average": 0
+    }
+  ]
+}

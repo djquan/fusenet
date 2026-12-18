@@ -60,6 +60,7 @@ mod serve_job_edit;
 mod serve_jobs;
 mod serve_keys;
 mod serve_limits;
+mod serve_media;
 mod serve_metrics;
 mod serve_nzf;
 mod serve_orphans;

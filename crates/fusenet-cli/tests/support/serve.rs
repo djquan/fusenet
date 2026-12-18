@@ -308,11 +308,16 @@ pub struct Port {
 pub fn reserve() -> Port {
     let socket = TcpSocket::new_v4().unwrap();
     socket.set_reuseaddr(true).unwrap();
-    socket
-        .bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
-        .unwrap();
+    // On macOS SO_REUSEADDR allows the listener to bind a more specific address
+    // than our reservation, but not the same one. Only the loopback socket listens.
+    let host = if cfg!(target_os = "macos") {
+        Ipv4Addr::UNSPECIFIED
+    } else {
+        Ipv4Addr::LOCALHOST
+    };
+    socket.bind(SocketAddr::from((host, 0))).unwrap();
     Port {
-        addr: socket.local_addr().unwrap(),
+        addr: SocketAddr::from((Ipv4Addr::LOCALHOST, socket.local_addr().unwrap().port())),
         _held: socket,
     }
 }

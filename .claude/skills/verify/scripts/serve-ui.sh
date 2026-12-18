@@ -118,18 +118,22 @@ expect "and the API says so" test "$(status_of "$c")" = Paused
 
 # --- the screenshots, with a job running, one paused, one High, one hostile
 shots=$d
+settled_shot() { # PATH: a screenshot taken once the colours have stopped changing after a switch of scheme
+  b_wait "document.getAnimations().length === 0" 10 > /dev/null
+  b_shot "$1" > /dev/null
+}
 b_viewport 1280 800 > /dev/null
 b_scheme light > /dev/null
-b_shot "$shots/queue-desktop-light.png" > /dev/null
+settled_shot "$shots/queue-desktop-light.png"
 b_scheme dark > /dev/null
-b_shot "$shots/queue-desktop-dark.png" > /dev/null
+settled_shot "$shots/queue-desktop-dark.png"
 b_viewport 390 844 true > /dev/null
-b_shot "$shots/queue-phone-dark.png" > /dev/null
+settled_shot "$shots/queue-phone-dark.png"
 b_scheme light > /dev/null
-b_shot "$shots/queue-phone-light.png" > /dev/null
+settled_shot "$shots/queue-phone-light.png"
 b_viewport 1280 800 > /dev/null
 expect "the four screenshots were written" \
-  test "$(ls "$shots"/queue-*.png | wc -l)" = 4
+  test "$(ls "$shots"/queue-*.png | wc -l)" -eq 4
 
 b_click "#job-$c button[data-post\$='/resume']" > /dev/null
 expect "Resume puts it back: Queued" b_wait "$(row "$c").querySelector('[data-f=status]').textContent === 'Queued'" 10
@@ -139,6 +143,8 @@ expect "and the API agrees" test "$(status_of "$c")" = Queued
 expect "Add NZB is the Queue page's primary button" \
   test "$(b_eval "document.getElementById('add-pick').textContent + ' ' + document.getElementById('add-pick').className")" = 'Add NZB btn btn--primary'
 expect "the link field is behind Add by link, closed" test "$(b_eval "document.querySelector('.add-link').open")" = false
+expect "the upload category is under Options, separate from the queue filter" \
+  b_wait "!!document.querySelector('#add-options #add-cat') && document.querySelector('#queue-cat').checkVisibility()" 10
 up=$RUN/upload
 mkdir -p "$up"
 sed 's#</nzb>#<!-- upload one --></nzb>#' "$RUN/c.nzb" > "$up/Upload.One.nzb"
@@ -164,10 +170,6 @@ expect "their rows arrive on the page with no reload" \
   b_wait "document.querySelectorAll('#queue > li').length === 6 && window.__marker === 'same page'" 20
 expect "the page and the API have the same order" test "$(dom_ids)" = "$(queue_ids)"
 expect "the picker is empty again" test "$(b_eval "document.getElementById('add-file').files.length")" = 0
-settled_shot() { # PATH: a screenshot taken once the colours have stopped changing after a switch of scheme
-  b_wait "document.getAnimations().length === 0" 10 > /dev/null
-  b_shot "$1" > /dev/null
-}
 b_viewport 1280 800 > /dev/null
 b_scheme light > /dev/null
 settled_shot "$shots/upload-desktop-light.png"
@@ -270,15 +272,15 @@ expect "a time is a <time> with its own instant" \
 # the screenshots, with a completed job, two failed ones and the hostile name
 b_viewport 1280 800 > /dev/null
 b_scheme light > /dev/null
-b_shot "$shots/history-desktop-light.png" > /dev/null
+settled_shot "$shots/history-desktop-light.png"
 b_scheme dark > /dev/null
-b_shot "$shots/history-desktop-dark.png" > /dev/null
+settled_shot "$shots/history-desktop-dark.png"
 b_viewport 390 844 true > /dev/null
-b_shot "$shots/history-phone-dark.png" > /dev/null
+settled_shot "$shots/history-phone-dark.png"
 b_scheme light > /dev/null
-b_shot "$shots/history-phone-light.png" > /dev/null
+settled_shot "$shots/history-phone-light.png"
 b_viewport 1280 800 > /dev/null
-expect "the four History screenshots were written" test "$(ls "$shots"/history-*.png | wc -l)" = 4
+expect "the four History screenshots were written" test "$(ls "$shots"/history-*.png | wc -l)" -eq 4
 
 # a job finishes while the page is open
 b_eval "window.__marker = 'same page'; true" > /dev/null
@@ -292,6 +294,8 @@ expect "and its list is the API's" test "$(hist_dom)" = "$(hist_ids '')"
 # the filters
 b_eval "document.querySelector('#history-search').value = 'arrives'; document.querySelector('#history-filter').requestSubmit(); true" > /dev/null
 expect "a search keeps the one row the API keeps" b_wait "document.querySelectorAll('#history > li').length === 1" 15
+expect "a filter replaces the global cleanup menu with Clear filters" \
+  b_wait "!!document.querySelector('#history-results .clear-filters') && !document.querySelector('.bulkline')" 10
 expect "it is the same row, and the address says what was asked" \
   test "$(hist_dom) $(b_eval 'location.search')" = "$(hist_ids 'search=arrives') ?search=arrives"
 expect "the page was not reloaded for it" test "$(b_eval 'window.__marker')" = 'same page'
@@ -300,6 +304,8 @@ expect "Failed only keeps what the API's failed_only keeps" \
   b_wait "Array.from(document.querySelectorAll('#history > li')).map((e) => e.id.slice(4)).join(',') === '$(hist_ids 'failed_only=1')'" 15
 b_eval "document.querySelector('#history-failed').click(); true" > /dev/null
 expect "Failed only off lists everything again" b_wait "Array.from(document.querySelectorAll('#history > li')).map((e) => e.id.slice(4)).join(',') === '$(hist_ids '')'" 15
+expect "unfiltered History offers cleanup again" \
+  b_wait "!document.querySelector('.clear-filters') && !!document.querySelector('.bulkline [data-bulk=failed]')" 10
 
 # the buttons
 b_click "#job-$e button[data-post\$='/retry']" > /dev/null

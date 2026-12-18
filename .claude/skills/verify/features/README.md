@@ -46,6 +46,8 @@ The maintained source for verifying what a user can do with `fusenet` today. Rea
 
 ### Serve
 
+The TV library has separate real-binary journeys in [serve_media.rs](../../../../crates/fusenet-cli/tests/serve_media.rs). Run `FUSENET_REQUIRE_BROWSER=1 cargo test -p fusenet-cli --test cli -- serve_media:: serve_ui_browser::library_fits` with Chrome and Node. These tests seed a library, run local Newznab and news servers, exercise preview, grab, recovery and scheduling, and compare the imported video with the fixture. They do not contact TMDB or exercise the live provider's add form.
+
 `fusenet serve` is the web server of `docs/web-server/plan.md`. It is built milestone by milestone, so this section lists only what exists:
 
 - M2: the skeleton.

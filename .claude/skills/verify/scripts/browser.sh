@@ -6,18 +6,28 @@
 # browser_start WIDTH HEIGHT SCHEME: starts the browser. Fails, saying why on stderr, when there is
 # no Chrome or no Node 22 to start. SCHEME is light or dark.
 browser_start() {
-  local chrome node version port
-  chrome=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser) \
+  local chrome node version port pipes
+  chrome=${FUSENET_CHROME:-}
+  [ -n "$chrome" ] || chrome=$(command -v google-chrome || command -v google-chrome-stable || command -v chromium || command -v chromium-browser) \
     || { echo "no Chrome on the PATH" >&2; return 1; }
   node=$(command -v node) || { echo "no node on the PATH" >&2; return 1; }
   version=$("$node" --version | sed 's/^v\([0-9]*\).*/\1/')
   [ "${version:-0}" -ge 22 ] || { echo "node $version is older than 22, which has no WebSocket" >&2; return 1; }
   port=$(free_port) || return 1
-  coproc DRIVER {
+  # macOS ships Bash 3.2, without coproc. Unlink the two private pipes once open.
+  pipes=$(mktemp -d "$RUN/browser.XXXXXX") || return 1
+  mkfifo "$pipes/in" "$pipes/out" || return 1
+  {
     "$node" "$ROOT/crates/fusenet-cli/tests/browser/drive.mjs" \
       "$(jq -nc --arg chrome "$chrome" --argjson port "$port" --argjson w "$1" --argjson h "$2" --arg scheme "$3" \
         '{chrome: $chrome, port: $port, width: $w, height: $h, scheme: $scheme}')" 2> "$RUN/evidence/browser.err"
-  }
+  } < "$pipes/in" > "$pipes/out" &
+  DRIVER_PID=$!
+  exec 7> "$pipes/in" 8< "$pipes/out"
+  DRIVER=(8 7)
+  unlink "$pipes/in"
+  unlink "$pipes/out"
+  rmdir "$pipes"
   local ready
   read -r -t 60 ready <&"${DRIVER[0]}" || { echo "the browser did not start: $(cat "$RUN/evidence/browser.err")" >&2; return 1; }
   BROWSER_VERSION=$(jq -r .value <<< "$ready")
@@ -81,5 +91,6 @@ list_shots() {
 # browser_stop: tells the driver to quit, which closes Chrome.
 browser_stop() {
   printf '%s\n' '{"cmd": "quit"}' >&"${DRIVER[1]}" 2> /dev/null
+  exec 7>&- 8<&-
   wait "$DRIVER_PID" 2> /dev/null
 }

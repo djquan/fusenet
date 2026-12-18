@@ -1,0 +1,39 @@
+{
+  "id": 9001,
+  "name": "Season 1",
+  "season_number": 1,
+  "air_date": "2011-04-17",
+  "overview": "",
+  "episodes": [
+    {
+      "id": 90011,
+      "episode_number": 1,
+      "name": "Pilot",
+      "air_date": "2011-04-17",
+      "overview": "",
+      "season_number": 1,
+      "runtime": 42,
+      "vote_average": 0
+    },
+    {
+      "id": 90012,
+      "episode_number": 2,
+      "name": null,
+      "air_date": null,
+      "overview": "",
+      "season_number": 1,
+      "runtime": null,
+      "vote_average": 0
+    },
+    {
+      "id": 90013,
+      "episode_number": 3,
+      "name": "Later",
+      "air_date": "2099-01-01",
+      "overview": "",
+      "season_number": 1,
+      "runtime": 42,
+      "vote_average": 0
+    }
+  ]
+}

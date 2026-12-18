@@ -8,7 +8,7 @@ mod support;
 use std::path::PathBuf;
 
 use fusenet::TlsMode;
-use fusenet_config::{ConfigFile, Env, SecretSource, WebSecret};
+use fusenet_config::{ConfigFile, Env, Secret, SecretSource, WebSecret};
 use support::{Scratch, mode};
 
 fn env(home: &str) -> Env {
@@ -515,4 +515,143 @@ fn the_file_and_the_settings_can_cross_threads() {
     send_and_share::<fusenet_config::Secret>();
     send_and_share::<fusenet_config::ConfigError>();
     send_and_share::<fusenet_config::WriteError>();
+}
+
+fn tmdb_of(file: &ConfigFile) -> Option<String> {
+    file.tmdb_api_key()
+        .unwrap()
+        .map(|secret| secret.expose().to_owned())
+}
+
+#[test]
+fn the_media_key_follows_the_file_then_its_source_then_secrets_toml() {
+    let scratch = Scratch::new("tmdb-order");
+    scratch.write("secrets.toml", "[media]\ntmdb_api_key = \"from-secrets\"\n");
+    let inline = open(
+        &scratch,
+        "[media]\ntmdb_api_key = \"from-inline\"\n",
+        env("/h").with_var("TMDB_API_KEY", "from-env"),
+    );
+    assert_eq!(tmdb_of(&inline).as_deref(), Some("from-inline"));
+
+    let from_env = open(
+        &scratch,
+        "[media]\ntmdb_api_key_env = \"TMDB_API_KEY\"\n",
+        env("/h").with_var("TMDB_API_KEY", "from-env"),
+    );
+    assert_eq!(tmdb_of(&from_env).as_deref(), Some("from-env"));
+
+    let mut unset = open(
+        &scratch,
+        "[media]\ntmdb_api_key_env = \"TMDB_API_KEY\"\n",
+        env("/h"),
+    );
+    assert_eq!(
+        tmdb_of(&unset).as_deref(),
+        Some("from-secrets"),
+        "an unset variable falls through"
+    );
+    unset.reload().unwrap();
+    assert_eq!(
+        tmdb_of(&unset).as_deref(),
+        Some("from-secrets"),
+        "a reload keeps a key that was never required"
+    );
+
+    scratch.write("tmdb.key", "from-file\n");
+    let from_file = open(
+        &scratch,
+        "[media]\ntmdb_api_key_file = \"tmdb.key\"\n",
+        env("/h"),
+    );
+    assert_eq!(tmdb_of(&from_file).as_deref(), Some("from-file"));
+
+    scratch.write("tmdb.key", "\n");
+    let empty = open(
+        &scratch,
+        "[media]\ntmdb_api_key_file = \"tmdb.key\"\n",
+        env("/h"),
+    );
+    assert_eq!(tmdb_of(&empty).as_deref(), Some("from-secrets"));
+
+    let missing = open(
+        &scratch,
+        "[media]\ntmdb_api_key_file = \"absent.key\"\n",
+        env("/h"),
+    );
+    assert_eq!(tmdb_of(&missing).as_deref(), Some("from-secrets"));
+
+    scratch.write("dir/placeholder", "");
+    let unreadable = open(
+        &scratch,
+        "[media]\ntmdb_api_key_file = \"dir\"\n",
+        env("/h"),
+    );
+    let error = unreadable.tmdb_api_key().unwrap_err().to_string();
+    assert!(
+        error.contains("in [media]") && error.contains("cannot read `tmdb_api_key_file`"),
+        "{error}"
+    );
+    assert!(!error.contains("from-secrets"), "{error}");
+
+    let none = open(&scratch, "", env("/h"));
+    // The secrets file still holds a key, and a file with no [media] uses it.
+    assert_eq!(tmdb_of(&none).as_deref(), Some("from-secrets"));
+    let scratch = Scratch::new("tmdb-absent");
+    let mut none = open(&scratch, "", env("/h"));
+    assert_eq!(tmdb_of(&none), None);
+    none.reload().unwrap();
+}
+
+#[test]
+fn rewriting_a_web_key_keeps_the_media_key_in_secrets_toml() {
+    let scratch = Scratch::new("tmdb-kept");
+    scratch.write(
+        "secrets.toml",
+        "[web]\n\n[media]\ntmdb_api_key = \"tmdb-secret-key-value\"\n",
+    );
+    let mut file = open(
+        &scratch,
+        "[web]\napi_key_env = \"NO_SUCH_KEY\"\n",
+        env("/h"),
+    );
+    assert_eq!(tmdb_of(&file).as_deref(), Some("tmdb-secret-key-value"));
+    file.store_secrets(vec![(WebSecret::ApiKey, Secret::new("generated-api-key"))])
+        .unwrap();
+    assert_eq!(tmdb_of(&file).as_deref(), Some("tmdb-secret-key-value"));
+    assert_eq!(
+        file.web_secret(WebSecret::ApiKey)
+            .unwrap()
+            .unwrap()
+            .expose(),
+        "generated-api-key"
+    );
+    let text = scratch.read("secrets.toml");
+    assert!(text.contains("tmdb-secret-key-value"), "{text}");
+    assert!(text.contains("generated-api-key"), "{text}");
+    let shown = format!("{file:?}");
+    assert!(!shown.contains("tmdb-secret-key-value"), "{shown}");
+    assert!(!shown.contains("generated-api-key"), "{shown}");
+}
+
+#[test]
+fn a_world_readable_file_warns_about_an_inline_media_key() {
+    use std::os::unix::fs::PermissionsExt;
+    let scratch = Scratch::new("tmdb-mode");
+    let path = scratch.write(
+        "config.toml",
+        "[media]\ntmdb_api_key = \"tmdb-secret-key-value\"\n",
+    );
+    std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o644)).unwrap();
+    let warnings = ConfigFile::open(&path, env("/h"))
+        .unwrap()
+        .warnings()
+        .to_vec();
+    assert_eq!(
+        warnings,
+        [format!(
+            "{} holds a key and other users can read it; run `chmod 600` on it",
+            path.display()
+        )]
+    );
 }

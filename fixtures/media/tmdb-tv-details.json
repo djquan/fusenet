@@ -1,0 +1,37 @@
+{
+  "id": 424242,
+  "name": "The Fixture",
+  "original_name": "The Fixture",
+  "first_air_date": "2011-04-17",
+  "overview": "A series that exists only in this file.",
+  "status": "Ended",
+  "in_production": false,
+  "number_of_seasons": 2,
+  "number_of_episodes": 4,
+  "seasons": [
+    {
+      "id": 9000,
+      "name": "Specials",
+      "season_number": 0,
+      "episode_count": 1,
+      "air_date": "2011-01-01",
+      "overview": ""
+    },
+    {
+      "id": 9001,
+      "name": "Season 1",
+      "season_number": 1,
+      "episode_count": 3,
+      "air_date": "2011-04-17",
+      "overview": ""
+    },
+    {
+      "id": 9002,
+      "name": "Season 2",
+      "season_number": 2,
+      "episode_count": 0,
+      "air_date": null,
+      "overview": ""
+    }
+  ]
+}

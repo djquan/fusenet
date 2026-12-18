@@ -369,6 +369,8 @@ async fn history_is_paged_newest_first_and_a_page_past_the_end_is_the_last() {
     );
     let second = page(&stack, &visit, "page=2").await;
     assert_eq!(ids(&second), all[PAGE..]);
+    assert!(second.contains("Manage history"));
+    assert!(second.contains(&format!("Delete all failed ({})", all.len())));
     assert!(
         second.contains("Page 2 of 2")
             && second.contains("rel=\"prev\"")
@@ -836,6 +838,55 @@ async fn a_history_stream_ends_with_its_session() {
     assert!(sse.ends_within(Duration::from_secs(12)).await);
 }
 
+fn revision(page: &str) -> &str {
+    page.split_once("name=\"revision\" value=\"")
+        .unwrap()
+        .1
+        .split('"')
+        .next()
+        .unwrap()
+}
+
+async fn cleanup_request(stack: &Stack, visit: &Visit, what: &str) -> Req {
+    let page = stack.serve.send(&visit.get("/history")).await.text();
+    visit
+        .htmx(stack, &format!("/history/bulk/{what}"))
+        .form(&[("revision", revision(&page))])
+}
+
+#[tokio::test]
+async fn history_cleanup_is_hidden_by_filters_and_refuses_an_outdated_confirmation() {
+    let stack = history_stack("history-confirm").await;
+    let visit = Visit::of(&stack).await;
+    let one = failed_in(&stack, "Alpha", "a", "tv").await;
+    let old = cleanup_request(&stack, &visit, "failed").await;
+    let two = failed_in(&stack, "Beta", "b", "movies").await;
+    completed_in(&stack, "Gamma", "tv").await;
+    for query in [
+        "category=tv",
+        "search=Alpha",
+        "failed=1",
+        "category=tv&failed=1&search=Alpha",
+    ] {
+        let page = stack
+            .serve
+            .send(&visit.get(&format!("/history?{query}")))
+            .await
+            .text();
+        assert!(
+            page.contains("Clear filters") && !page.contains("data-bulk"),
+            "{page}"
+        );
+    }
+    assert_eq!(stack.serve.send(&old).await.status, 409);
+    let missing = visit.htmx(&stack, "/history/bulk/failed");
+    assert_eq!(stack.serve.send(&missing).await.status, 409);
+    for id in [one, two] {
+        let slots = api_slots(&stack, &format!("nzo_ids={id}")).await;
+        assert!(std::path::Path::new(slots[0].get("storage").str()).is_dir());
+    }
+}
+
 #[tokio::test]
 async fn delete_all_failed_and_clear_completed_take_one_kind_with_a_count_in_the_page() {
     let stack = history_stack("history-bulk").await;
@@ -865,7 +916,7 @@ async fn delete_all_failed_and_clear_completed_take_one_kind_with_a_count_in_the
     let post = async |what: &str| {
         stack
             .serve
-            .send(&visit.htmx(&stack, &format!("/history/bulk/{what}")))
+            .send(&cleanup_request(&stack, &visit, what).await)
             .await
     };
     let answer = post("failed").await;
@@ -891,7 +942,14 @@ async fn delete_all_failed_and_clear_completed_take_one_kind_with_a_count_in_the
     assert_eq!(where_is(&stack, &ok_one).await, None);
     assert_eq!(where_is(&stack, &ok_two).await, None);
     assert!(ok_folder.is_dir(), "a completed job's folder is the user's");
-    assert_eq!(post("everything").await.status, 404);
+    assert_eq!(
+        stack
+            .serve
+            .send(&visit.htmx(&stack, "/history/bulk/everything"))
+            .await
+            .status,
+        404
+    );
     assert_eq!(
         stack
             .serve
@@ -930,7 +988,7 @@ async fn delete_all_failed_and_clear_completed_take_only_the_jobs_they_counted_a
     for what in ["failed", "completed"] {
         let answer = stack
             .serve
-            .send(&visit.htmx(&stack, &format!("/history/bulk/{what}")))
+            .send(&cleanup_request(&stack, &visit, what).await)
             .await;
         assert_eq!(answer.status, 200, "{}", answer.text());
     }
@@ -989,7 +1047,7 @@ async fn delete_all_failed_keeps_the_folder_a_failed_script_ran_on() {
     );
     let answer = stack
         .serve
-        .send(&visit.htmx(&stack, "/history/bulk/failed"))
+        .send(&cleanup_request(&stack, &visit, "failed").await)
         .await;
     assert_eq!(answer.status, 200, "{}", answer.text());
     assert_eq!(where_is(&stack, &id).await, None);
