@@ -199,6 +199,21 @@ error: invalid value 'everywhere' for '--listen <ADDRESS>': `everywhere` is not 
 
 For more information, try '--help'.
 
+## fusenet serve --umask 8 (exit 2)
+error: invalid value '8' for '--umask <OCTAL>': `8` is not a umask; give up to three octal digits, like 002
+
+For more information, try '--help'.
+
+## fusenet serve --umask 1000 (exit 2)
+error: invalid value '1000' for '--umask <OCTAL>': `1000` is not a umask; give up to three octal digits, like 002
+
+For more information, try '--help'.
+
+## fusenet serve --umask u=rwx (exit 2)
+error: invalid value 'u=rwx' for '--umask <OCTAL>': `u=rwx` is not a umask; give up to three octal digits, like 002
+
+For more information, try '--help'.
+
 ## --rate fast
 exit 2 usage
 fusenet: --rate: `fast` is not a rate like 50MB/s

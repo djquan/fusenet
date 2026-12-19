@@ -27,6 +27,7 @@ fusenet-config.workspace = true
 fusenet-import.workspace = true
 fusenet-server.workspace = true
 indicatif.workspace = true
+rustix = { workspace = true, features = ["process"] }
 tokio = { workspace = true, features = ["rt-multi-thread", "signal", "time", "macros"] }
 tracing.workspace = true
 tracing-subscriber.workspace = true
