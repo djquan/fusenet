@@ -29,6 +29,8 @@ pub struct Make {
     /// No `[[server]]` in the file: no engine.
     pub no_server: bool,
     pub env: Vec<(String, String)>,
+    /// More arguments of `fusenet serve`.
+    pub args: Vec<String>,
     /// More lines of `[downloads]`.
     pub downloads: String,
 }
@@ -83,6 +85,7 @@ impl Stack {
             Opts {
                 config: Some(config),
                 env: make.env,
+                args: make.args,
                 ..Opts::default()
             },
         )

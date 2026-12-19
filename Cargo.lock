@@ -708,6 +708,7 @@ dependencies = [
  "indicatif",
  "quick-xml",
  "rusqlite",
+ "rustix",
  "rustls",
  "serde_json",
  "sha2",

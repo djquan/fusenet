@@ -110,6 +110,7 @@ mod serve_ui_sources;
 mod serve_ui_sources_browser;
 mod serve_ui_system;
 mod serve_ui_upload;
+mod serve_umask;
 mod serve_unblock;
 mod serve_watch;
 mod serve_watchdog;
