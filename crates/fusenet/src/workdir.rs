@@ -236,14 +236,22 @@ impl WorkDir {
 
     /// Deletes what a run that died in [`remove`](Self::remove) left of other jobs. Best effort.
     /// The record of a finished publish stays, a few hundred bytes, until the caller clears it
-    /// or the job runs again.
+    /// or the job runs again. Only a directory named by a job id is one: the user may keep other
+    /// things here, finished downloads included.
     pub(crate) fn sweep(work_dir: &Path) {
         let Ok(entries) = fs::read_dir(work_dir) else {
             return;
         };
         for entry in entries.filter_map(Result::ok) {
-            if entry.path().extension().is_some_and(|ext| ext == CONDEMNED) {
-                let _ = demolish(&entry.path(), true);
+            let path = entry.path();
+            let of_a_job = path.extension().is_some_and(|ext| ext == CONDEMNED)
+                && path
+                    .file_stem()
+                    .and_then(|stem| JobId::from_hex(stem.to_str()?))
+                    .is_some()
+                && entry.file_type().is_ok_and(|kind| kind.is_dir());
+            if of_a_job {
+                let _ = demolish(&path, true);
             }
         }
     }
