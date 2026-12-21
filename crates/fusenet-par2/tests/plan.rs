@@ -163,6 +163,42 @@ fn when_every_choice_is_dependent_the_plan_says_how_much_it_can_solve() {
 }
 
 #[test]
+fn a_flood_of_dependent_blocks_ends_the_plan() {
+    // The constants 2^l of the lost slices have every l equal modulo 257, so exponents that
+    // differ by 255 give rows that are multiples of each other: five of them are independent
+    // here, and 1280 more add nothing. Trying a block costs as much as keeping one, so planning
+    // does not try them all to reach the last, which would complete the choice.
+    let lost: Vec<u32> = (1..65535u32)
+        .filter(|l| [3, 5, 17, 257].iter().all(|p| l % p != 0))
+        .enumerate()
+        .filter(|(_, l)| l % 257 == 1)
+        .map(|(slice, _)| slice as u32)
+        .take(6)
+        .collect();
+    let independent = 255 * 256 + 10;
+    let mut blocks: Vec<u32> = (0..257)
+        .flat_map(|k| (0..5).map(move |r| 255 * k + r))
+        .collect();
+    blocks.push(independent);
+    let built = Built::new(8, &[("a.bin", bytes(1, 8 * (lost[5] as usize + 1)))]);
+
+    let few = set_of(&built, &[0, 1, 2, 3, 4, independent]);
+    let plan = few
+        .plan_repair(&report(&few, vec![damaged(&lost)]))
+        .unwrap();
+    assert_eq!(exponents(&plan), [0, 1, 2, 3, 4, independent]);
+
+    let flooded = set_of(&built, &blocks);
+    let err = flooded
+        .plan_repair(&report(&flooded, vec![damaged(&lost)]))
+        .unwrap_err();
+    assert!(
+        matches!(err, RepairError::Singular { needed: 6, rank: 5 }),
+        "{err:?}"
+    );
+}
+
+#[test]
 fn consecutive_exponents_from_any_start_are_always_solvable() {
     for first in [0u32, 1, 7, 1000, 65000] {
         let list: Vec<u32> = (first..first + 5).collect();
