@@ -56,7 +56,11 @@ async fn the_list_has_each_show_with_the_counts_of_its_episodes_and_the_next_air
     assert_eq!((office.had, office.aired), (0, 3));
     assert_eq!(office.next_air, Some(at(now + 10 * DAY)));
     assert_eq!(list[0].id, quiet);
-    assert_eq!((list[0].had, list[0].aired, list[0].next_air), (0, 0, None));
+    assert_eq!(
+        (list[0].had, list[0].aired, list[0].next_air),
+        (0, 1, None),
+        "an episode nobody monitors aired all the same"
+    );
     assert!(
         list[0].monitored,
         "a show added to monitor no episode is watched: an episode monitored later is wanted"
@@ -74,12 +78,12 @@ async fn the_list_has_each_show_with_the_counts_of_its_episodes_and_the_next_air
         .await
         .unwrap();
     let list = rig.series.list().await.unwrap();
-    assert_eq!((list[1].had, list[1].aired), (1, 2));
+    assert_eq!((list[1].had, list[1].aired), (1, 3));
     rig.clock.advance(11 * DAY);
     let list = rig.series.list().await.unwrap();
     assert_eq!(
         (list[1].had, list[1].aired, list[1].next_air),
-        (1, 3, None),
+        (1, 4, None),
         "the episode with no date is not next"
     );
 }
@@ -478,7 +482,11 @@ async fn monitoring_a_show_a_season_or_an_episode_follows_the_target() {
         "no episode of a show that is not watched is wanted"
     );
     assert!(rig.series.hunt(id).await.unwrap().wants.episodes.is_empty());
-    assert_eq!(rig.series.list().await.unwrap()[0].aired, 0);
+    assert_eq!(
+        rig.series.list().await.unwrap()[0].aired,
+        3,
+        "a show that is not watched has aired as much as it did"
+    );
     rig.series
         .set_monitored(SeriesTarget::Show(id), true)
         .await

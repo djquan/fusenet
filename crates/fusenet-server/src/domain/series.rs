@@ -306,8 +306,8 @@ mod tests {
     }
 
     #[test]
-    fn an_episode_counts_as_aired_when_it_has_a_file_or_aired_and_is_monitored() {
-        for (aired, monitored, file, counts) in [
+    fn an_episode_counts_as_aired_when_it_has_a_file_or_aired_and_has_a_number() {
+        for (aired, numbered, file, counts) in [
             (at(1), true, false, true),
             (at(1_000), true, false, true),
             (at(1), false, false, false),
@@ -317,9 +317,9 @@ mod tests {
             (None, false, true, true),
         ] {
             assert_eq!(
-                counts_as_aired(aired, monitored, file, NOW),
+                counts_as_aired(aired, numbered, file, NOW),
                 counts,
-                "aired {aired:?}, monitored {monitored}, file {file}"
+                "aired {aired:?}, numbered {numbered}, file {file}"
             );
         }
     }

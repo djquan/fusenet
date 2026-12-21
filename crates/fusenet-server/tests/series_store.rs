@@ -730,16 +730,16 @@ async fn the_counts_of_a_show_are_those_of_its_episodes_at_the_time_asked() {
 
     let counts = rig.store.series_counts(at(600)).await.unwrap();
     assert_eq!(counts.len(), 1);
-    // Aired by 600 and monitored: 1 (has a file) and 2, and 4; the file of the last, which has
-    // not aired and is not monitored, counts as aired too. 3 is not monitored.
+    // Aired by 600: 1 (has a file), 2, 3, which is not monitored, and 4; the file of the last,
+    // which has not aired, counts as aired too.
     assert_eq!(
         (counts[0].had, counts[0].aired, counts[0].next_air),
-        (2, 4, Some(at(900)))
+        (2, 5, Some(at(900)))
     );
     let counts = rig.store.series_counts(at(5_000)).await.unwrap();
     assert_eq!(
         (counts[0].had, counts[0].aired, counts[0].next_air),
-        (2, 5, None)
+        (2, 6, None)
     );
 
     // The list counts in SQL by the rule the show's page counts by.
@@ -748,11 +748,55 @@ async fn the_counts_of_a_show_are_those_of_its_episodes_at_the_time_asked() {
         let by_rule = rows
             .episodes
             .iter()
-            .filter(|e| counts_as_aired(e.aired, e.monitored, e.file.is_some(), at(now)))
+            .filter(|e| counts_as_aired(e.aired, true, e.file.is_some(), at(now)))
             .count();
         let listed = rig.store.series_counts(at(now)).await.unwrap()[0].aired;
         assert_eq!(usize::try_from(listed).unwrap(), by_rule, "at {now}");
     }
+
+    // A show that is not watched has aired as much as it did.
+    rig.store
+        .set_series_monitored(SeriesTarget::Show(id), false)
+        .await
+        .unwrap();
+    let counts = rig.store.series_counts(at(600)).await.unwrap();
+    assert_eq!((counts[0].had, counts[0].aired), (2, 5));
+}
+
+#[tokio::test]
+async fn an_episode_with_a_live_grab_is_not_among_the_wanted_until_the_grab_is_settled() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::All).await;
+    let ids: Vec<EpisodeId> = rig.episodes(id).await.iter().map(|e| e.4).collect();
+    let wanted = || async {
+        let (rows, total) = rig.store.wanted_episodes(at(10_000), 100, 0).await.unwrap();
+        (rows.iter().map(|row| row.id).collect::<Vec<_>>(), total)
+    };
+    assert_eq!(wanted().await, (vec![ids[2], ids[1], ids[0]], 3));
+
+    let job = nzo();
+    rig.store
+        .record_series_grab(&job, grab(id, &[ids[0], ids[1]]))
+        .await
+        .unwrap();
+    assert_eq!(
+        wanted().await,
+        (vec![ids[2]], 1),
+        "what is coming is not missing, in the list and in its count"
+    );
+
+    rig.store
+        .settle_series_grab(
+            &job,
+            at(10_000),
+            Settlement {
+                files: vec![(ids[0], file(ids[0]))],
+                block: None,
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(wanted().await, (vec![ids[2], ids[1]], 2));
 }
 
 #[tokio::test]

@@ -569,7 +569,8 @@ async fn the_series_pages_are_the_shows_the_wanted_episodes_and_the_upcoming_one
 #[tokio::test]
 async fn the_shows_are_by_title_without_its_article_and_each_header_sorts_them() {
     let world = World::start("series-sort").await;
-    world.add(335, "any", "future").await;
+    let sherlock = world.add(335, "any", "future").await;
+    world.give_file(world.episode(sherlock, 4, 1), "1080p WEB-DL");
     world.add(526, "any", "all").await;
     world.add(527, "any", "all").await;
     let html = world.get("/series").await.text();
@@ -720,15 +721,15 @@ async fn wanted_lists_every_shows_aired_episodes_that_have_no_file_newest_first(
     let html = world.get("/series/wanted").await.text();
     assert_eq!(
         empty_count(&html).as_deref(),
-        Some("3 wanted"),
-        "a show that is not watched wants nothing"
+        Some("2 wanted"),
+        "a show that is not watched wants nothing, and an episode that is coming is not missing"
     );
     assert_eq!(
         wanted_rows(&html)
             .iter()
             .map(|cells| cells[3].as_str())
             .collect::<Vec<_>>(),
-        ["Wanted", "Grabbed", "Wanted"]
+        ["Wanted", "Wanted"]
     );
     assert!(
         html.contains("<span class=\"state-note\">removed</span>"),
@@ -1692,13 +1693,17 @@ async fn monitoring_an_episode_a_season_or_the_show_answers_with_what_changed() 
         !pressed(&html, "monitor-season-1"),
         "not every episode is monitored"
     );
-    assert_eq!(season_count(&html, 1), "0/1");
+    assert_eq!(season_count(&html, 1), "0/2");
     let page = world.get(&format!("/series/{id}")).await.text();
     assert_eq!(
         states(&page),
         ["Unmonitored", "Wanted", "Wanted", "Unaired"]
     );
-    assert_eq!(season_count(&page, 1), "0/1");
+    assert_eq!(
+        season_count(&page, 1),
+        "0/2",
+        "an episode that is not monitored aired all the same"
+    );
     assert!(
         pressed(&page, "monitor-show"),
         "the show still takes new episodes"
@@ -1822,14 +1827,14 @@ async fn the_shows_toggle_watches_the_show_and_leaves_each_episodes_own_choice()
         ["Unmonitored", "Unmonitored", "Unmonitored", "Unaired"]
     );
     assert_eq!(toggles(&html), [false, false, true, true]);
-    assert!(html.contains("<dt>Episodes</dt><dd>0/0</dd>"), "{html}");
+    assert!(html.contains("<dt>Episodes</dt><dd>0/3</dd>"), "{html}");
     world.htmx(&format!("/series/{id}/monitor"), &[]).await;
     let html = page().await;
     assert_eq!(
         states(&html),
         ["Unmonitored", "Unmonitored", "Wanted", "Unaired"]
     );
-    assert!(html.contains("<dt>Episodes</dt><dd>0/1</dd>"), "{html}");
+    assert!(html.contains("<dt>Episodes</dt><dd>0/3</dd>"), "{html}");
 }
 
 /// The show's facts as an answer sends them out of band: what its `Episodes` says.
@@ -1842,9 +1847,9 @@ fn episodes_fact(answer: &str) -> Option<String> {
     between(facts, "<dt>Episodes</dt><dd>", "</dd>").map(str::to_owned)
 }
 
-/// The reviewer turned an episode off and the show's `Episodes 1/10` stayed as it was.
+/// The facts beside the rows an answer changed are read with them.
 #[tokio::test]
-async fn a_toggle_sends_the_shows_count_of_episodes_with_the_rows_it_changed() {
+async fn a_toggle_sends_the_shows_count_of_episodes_which_monitoring_does_not_change() {
     let world = World::start("series-facts").await;
     let id = world.add(526, "any", "all").await;
     let pilot = world.episode(id, 1, 1);
@@ -1852,23 +1857,19 @@ async fn a_toggle_sends_the_shows_count_of_episodes_with_the_rows_it_changed() {
         .htmx(&format!("/series/{id}/episode/{pilot}/unmonitor"), &[])
         .await
         .text();
-    assert_eq!(episodes_fact(&off).as_deref(), Some("0/2"), "{off}");
+    assert_eq!(episodes_fact(&off).as_deref(), Some("0/3"), "{off}");
+    world.give_file(pilot, "1080p WEB-DL");
     let season = world
         .htmx(&format!("/series/{id}/season/1/unmonitor"), &[])
         .await
         .text();
-    assert_eq!(episodes_fact(&season).as_deref(), Some("0/1"), "{season}");
-    let on = world
-        .htmx(&format!("/series/{id}/season/1/monitor"), &[])
-        .await
-        .text();
-    assert_eq!(episodes_fact(&on).as_deref(), Some("0/3"));
+    assert_eq!(episodes_fact(&season).as_deref(), Some("1/3"), "{season}");
     let page = world.get(&format!("/series/{id}")).await.text();
     assert!(
         page.contains("<dl class=\"show-facts\" id=\"show-facts\">"),
         "the page's facts are what an answer replaces: {page}"
     );
-    assert!(page.contains("<dt>Episodes</dt><dd>0/3</dd>"));
+    assert!(page.contains("<dt>Episodes</dt><dd>1/3</dd>"));
 }
 
 #[tokio::test]

@@ -1085,10 +1085,10 @@ mod tests {
         let season = show.season(1).unwrap();
         assert_eq!(season.had, 2);
         assert_eq!(
-            season.aired, 4,
-            "two files, a wanted episode and a grabbed one"
+            season.aired, 5,
+            "two files, a wanted episode, a grabbed one and one nobody monitors"
         );
-        assert_eq!(season.count(), "2/4");
+        assert_eq!(season.count(), "2/5");
         assert!(!season.monitored, "one episode is not monitored");
         assert_eq!(season.name, "Season 1");
     }
@@ -1330,8 +1330,8 @@ mod tests {
         assert_eq!(show.link, "https://www.tvmaze.com/shows/526");
         assert_eq!(
             show.count(),
-            "0/2",
-            "the episode of season 2 is not monitored"
+            "0/3",
+            "the episode of season 2 aired, though it is not monitored"
         );
         assert_eq!(
             show.seasons
