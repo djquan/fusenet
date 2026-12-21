@@ -89,7 +89,7 @@ pub(super) fn copy_into(conn: &Connection, path: &Path) -> Result<(), StoreError
 
 #[cfg(test)]
 mod tests {
-    use rusqlite::Connection;
+    use rusqlite::{Connection, StatementStatus};
 
     use super::super::testing::TempDir;
     use super::*;
@@ -173,6 +173,7 @@ mod tests {
                 "episode_missing",
                 "grab_at",
                 "grab_content",
+                "grab_release",
                 "indexer_event_window",
                 "job_content",
                 "job_finished",
@@ -530,6 +531,45 @@ mod tests {
             .query_row("PRAGMA integrity_check", [], |row| row.get(0))
             .unwrap();
         assert_eq!(check, "ok");
+    }
+
+    /// A grab outlives its release, so each release the prune deletes has its grabs looked up to
+    /// forget it.
+    #[test]
+    fn deleting_releases_finds_the_grabs_of_each_in_a_version_12_store_without_reading_them_all() {
+        let dir = TempDir::new("migrate-grab-release");
+        let backups = dir.path().join("backups");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+        migrate(&mut conn, &MIGRATIONS[..12], &backups).unwrap();
+        conn.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300) \
+             INSERT INTO release (id, indexer_id, guid, title, upstream_url, last_seen) \
+             SELECT i, 1, 'g' || i, 't', 'http://x.example/get', i FROM n; \
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000) \
+             INSERT INTO grab (release_id, indexer_id, at, origin, ok) \
+             SELECT 1 + i % 300, 1, i, 'ui', 1 FROM n;",
+        )
+        .unwrap();
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+
+        let mut delete = conn
+            .prepare("DELETE FROM release WHERE last_seen <= 200")
+            .unwrap();
+        assert_eq!(delete.execute([]).unwrap(), 200);
+        let read = delete.get_status(StatementStatus::FullscanStep);
+        assert!(read <= 300, "{read} rows read one by one for 300 releases");
+        let count = |sql: &str| -> i64 { conn.query_row(sql, [], |row| row.get(0)).unwrap() };
+        assert_eq!(count("SELECT COUNT(*) FROM grab"), 1000, "every grab stays");
+        assert_eq!(
+            count("SELECT COUNT(*) FROM grab WHERE release_id <= 200"),
+            0,
+            "and names no release that is gone"
+        );
+        assert_eq!(
+            count("SELECT COUNT(*) FROM grab WHERE release_id IS NULL"),
+            i64::from((1..=1000).filter(|i| i % 300 < 200).count() as u32)
+        );
     }
 
     #[test]
