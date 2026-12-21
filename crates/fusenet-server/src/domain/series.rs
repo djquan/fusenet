@@ -103,6 +103,50 @@ impl SeriesTarget {
     }
 }
 
+/// Who asked for a search.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Asker {
+    /// A person, with a Search button. The search is run before those of the watcher, and it
+    /// always ends, also when no indexer answers.
+    Person,
+    /// The watcher itself, or the add of a show. The search waits for an indexer that answers.
+    Watcher,
+}
+
+/// Why a search grabbed nothing, or not all it looked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SearchNote {
+    /// The show wanted nothing the search names.
+    NothingWanted,
+    /// The indexers answered, and nothing they listed was grabbed.
+    NothingFound,
+    /// No indexer answered.
+    NoIndexerAnswered,
+}
+
+impl SearchNote {
+    const ALL: [Self; 3] = [
+        Self::NothingWanted,
+        Self::NothingFound,
+        Self::NoIndexerAnswered,
+    ];
+
+    /// The words of the note, which are also the text the store holds.
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::NothingWanted => "nothing wanted",
+            Self::NothingFound => "nothing found",
+            Self::NoIndexerAnswered => "no indexer answered",
+        }
+    }
+
+    /// The note a text of the store says. `None` for the notes an earlier version wrote of a
+    /// search that became others (`by season`, `by episode`).
+    pub fn parse(text: &str) -> Option<Self> {
+        Self::ALL.into_iter().find(|note| note.as_str() == text)
+    }
+}
+
 /// How a settled grab ended, as the watcher wrote it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum GrabOutcome {

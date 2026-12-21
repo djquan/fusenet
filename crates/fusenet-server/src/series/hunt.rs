@@ -28,7 +28,7 @@ use fusenet_tv::choose::{self, Offer, Pick, Show, Wants};
 use super::watch::{Reach, Stopped};
 use super::{Hunt, SeriesError, TV_NEWZNAB_CATEGORY};
 use crate::app::AppState;
-use crate::domain::{GrabOrigin, SeriesId, SeriesTarget, Timestamp};
+use crate::domain::{Asker, GrabOrigin, SearchNote, SeriesId, SeriesTarget, Timestamp};
 use crate::indexers::Who;
 use crate::indexers::aggregate::{Post, Scope, Search};
 use crate::release::{self, GrabError, Refused};
@@ -54,6 +54,12 @@ const GONE_FOR_SECS: i64 = 86_400;
 
 /// The releases that their indexers did not have, by row, each with when it was asked for.
 pub(super) type Gone = HashMap<i64, Timestamp>;
+
+/// Whether any indexer is on, to be asked.
+pub(super) fn has_indexer(snapshot: &Snapshot) -> bool {
+    let mut indexers = snapshot.settings.indexers.iter();
+    indexers.any(|indexer| indexer.enabled)
+}
 
 /// One search of the indexers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -204,17 +210,19 @@ enum End {
     ByEpisode,
     /// The indexers answered, and nothing they listed was grabbed.
     NothingFound,
+    /// No indexer answered.
+    NoAnswer,
 }
 
 impl End {
     /// The releases it grabbed, and the note of why it grabbed none.
-    fn columns(self) -> (u32, Option<&'static str>) {
+    fn columns(self) -> (u32, Option<SearchNote>) {
         match self {
             Self::Grabbed(count) => (count, None),
-            Self::NothingWanted => (0, Some("nothing wanted")),
-            Self::BySeason => (0, Some("by season")),
-            Self::ByEpisode => (0, Some("by episode")),
-            Self::NothingFound => (0, Some("nothing found")),
+            Self::NothingWanted => (0, Some(SearchNote::NothingWanted)),
+            Self::BySeason | Self::ByEpisode => (0, None),
+            Self::NothingFound => (0, Some(SearchNote::NothingFound)),
+            Self::NoAnswer => (0, Some(SearchNote::NoIndexerAnswered)),
         }
     }
 }
@@ -287,20 +295,11 @@ impl<'a> Hunter<'a> {
         })
     }
 
-    /// Whether any indexer is enabled to ask.
-    fn has_indexer(&self) -> bool {
-        self.snap
-            .settings
-            .indexers
-            .iter()
-            .any(|indexer| indexer.enabled)
-    }
-
     /// Queues the searches that the backlog schedule says are due (see
     /// `Store::queue_due_series_searches`), at most as many as a step asks. With no indexer
     /// enabled nothing is queued.
     pub(super) async fn backlog(&self) -> Result<(), Stopped> {
-        if !self.has_indexer() {
+        if !has_indexer(&self.snap) {
             return Ok(());
         }
         let now = self.app.series().clock().now();
@@ -313,13 +312,12 @@ impl<'a> Hunter<'a> {
         Ok(())
     }
 
-    /// Runs the searches of the queue, the oldest first, until the queue is empty, the step has
-    /// asked the indexers [`SEARCHES_PER_STEP`] times, or no indexer answers. With no indexer
-    /// enabled the queue is left as it is.
+    /// Runs the searches of the queue, those of a person first and then the oldest, until the
+    /// queue is empty, the step has asked the indexers [`SEARCHES_PER_STEP`] times, or no
+    /// indexer answers one of the watcher's. With no indexer enabled those of a person end
+    /// unanswered, and the watcher's are left as they are.
     pub(super) async fn searches(&mut self) -> Result<(), Stopped> {
-        if !self.has_indexer() {
-            return Ok(());
-        }
+        let answerable = has_indexer(&self.snap);
         let mut asked = 0;
         loop {
             let Some(queue) = self
@@ -335,6 +333,13 @@ impl<'a> Hunter<'a> {
                 return Ok(());
             }
             for search in queue {
+                if !answerable {
+                    match search.asker {
+                        Asker::Person => self.over(&search, End::NoAnswer).await?,
+                        Asker::Watcher => return Ok(()),
+                    };
+                    continue;
+                }
                 if let Ran::Wait = self.run(search, &mut asked).await? {
                     return Ok(());
                 }
@@ -376,7 +381,7 @@ impl<'a> Hunter<'a> {
         let end = match plan(search.scope, &hunt) {
             Plan::Nothing => End::NothingWanted,
             Plan::Split(targets) => {
-                if !self.queue(targets).await? {
+                if !self.queue(targets, search.asker).await? {
                     return Ok(Ran::Wait);
                 }
                 End::BySeason
@@ -387,11 +392,14 @@ impl<'a> Hunter<'a> {
                 }
                 let (grabbed, deeper) = match self.ask(hunt, holds, ask, asked).await? {
                     Answer::Heard { grabbed, deeper } => (grabbed, deeper),
+                    Answer::Silence if search.asker == Asker::Person => {
+                        return self.over(&search, End::NoAnswer).await;
+                    }
                     Answer::Postponed | Answer::Silence => return Ok(Ran::Wait),
                 };
                 match ask {
                     Ask::Season(season) if deeper => {
-                        if !self.each_episode(search.series, season).await? {
+                        if !self.each_episode(&search, season).await? {
                             return Ok(Ran::Wait);
                         }
                         if grabbed > 0 {
@@ -411,7 +419,8 @@ impl<'a> Hunter<'a> {
     /// Queues a search of each episode of `season` the show still wants, after a search of the
     /// season whose pages ran out. `false` when the show could not be read or a search could not
     /// be queued.
-    async fn each_episode(&self, series: SeriesId, season: u16) -> Result<bool, Stopped> {
+    async fn each_episode(&self, search: &SeriesSearch, season: u16) -> Result<bool, Stopped> {
+        let series = search.series;
         let Looked::Watched(hunt) = self.look(series, Holds::Kept).await? else {
             return Ok(false);
         };
@@ -422,14 +431,18 @@ impl<'a> Hunter<'a> {
             .filter_map(|key| hunt.episodes.get(key))
             .map(|&episode| SeriesTarget::Episode(series, episode))
             .collect();
-        self.queue(each).await
+        self.queue(each, search.asker).await
     }
 
     /// Queues a search of each target. `false` when one could not be queued.
-    async fn queue(&self, targets: Vec<SeriesTarget>) -> Result<bool, Stopped> {
+    async fn queue(&self, targets: Vec<SeriesTarget>, asker: Asker) -> Result<bool, Stopped> {
         let now = self.app.series().clock().now();
         for target in targets {
-            let queued = self.app.store().queue_series_search(target, now).await;
+            let queued = self
+                .app
+                .store()
+                .queue_series_search(target, now, asker)
+                .await;
             if queued.reached("queue a search")?.is_none() {
                 return Ok(false);
             }
@@ -562,7 +575,7 @@ impl<'a> Hunter<'a> {
     /// Reads each enabled indexer's newest TV releases and grabs, for every show, what it wants of
     /// them. Says whether the indexers were asked: nothing is asked while no show wants anything.
     pub(super) async fn feed(&mut self) -> Result<bool, Stopped> {
-        if !self.has_indexer() {
+        if !has_indexer(&self.snap) {
             return Ok(false);
         }
         let Some(shows) = self.app.series().list().await.reached("list the shows")? else {

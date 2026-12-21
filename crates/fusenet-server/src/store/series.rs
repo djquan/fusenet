@@ -21,7 +21,8 @@ use rusqlite::{Connection, OptionalExtension, Row, params};
 
 use super::{Store, StoreError};
 use crate::domain::{
-    EpisodeId, GrabOutcome, Monitor, NzoId, SearchId, SeriesId, SeriesTarget, Timestamp, has_aired,
+    EpisodeId, GrabOutcome, Monitor, NzoId, SearchId, SearchNote, SeriesId, SeriesTarget,
+    Timestamp, has_aired,
 };
 
 use grabs::queue_whole_show_search;
@@ -198,8 +199,8 @@ pub struct SearchRow {
 pub struct SearchResult {
     /// The releases it grabbed.
     pub grabbed: u32,
-    /// Why it grabbed none, as the watcher wrote it: `nothing found`, `nothing wanted`.
-    pub note: Option<String>,
+    /// Why it grabbed none, or not all it looked for.
+    pub note: Option<SearchNote>,
 }
 
 /// A show with the counts the list of shows gives.
@@ -576,7 +577,9 @@ impl Store {
                             result: match finished {
                                 Some(_) => Some(SearchResult {
                                     grabbed: row.get::<_, Option<u32>>(4)?.unwrap_or_default(),
-                                    note: row.get(5)?,
+                                    note: row
+                                        .get::<_, Option<String>>(5)?
+                                        .and_then(|note| SearchNote::parse(&note)),
                                 }),
                                 None => None,
                             },

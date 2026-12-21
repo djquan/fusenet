@@ -43,7 +43,7 @@ pub use tvmaze::{Tvmaze, TvmazeError};
 pub use watch::{Stepped, Watch};
 
 use crate::config_writer::ConfigWriter;
-use crate::domain::{SeriesId, SeriesTarget, Timestamp};
+use crate::domain::{Asker, SeriesId, SeriesTarget, Timestamp};
 use crate::indexers::Clock;
 use crate::outbound::BuildError;
 use crate::settings::{Live, set_series_category};
@@ -135,10 +135,19 @@ impl Series {
 
     /// Asks the watcher to search for what the show, the season or the episode still wants,
     /// and wakes it. The ask is a row of the queue (`Store::queued_series_searches`), so it
-    /// survives a restart, and one that waits already is not made twice.
+    /// survives a restart, and one that waits already is not made twice. This is a person's ask
+    /// ([`Asker::Person`]): it always ends, and with no indexer on it is refused with
+    /// [`SeriesError::NoIndexer`] and queues nothing.
     pub async fn ask_search(&self, target: SeriesTarget) -> Result<(), SeriesError> {
+        if !hunt::has_indexer(&self.inner.live.snapshot()) {
+            return Err(SeriesError::NoIndexer);
+        }
         let now = self.inner.clock.now();
-        if self.inner.store.queue_series_search(target, now).await? {
+        let store = &self.inner.store;
+        if store
+            .queue_series_search(target, now, Asker::Person)
+            .await?
+        {
             self.inner.wake.notify_one();
             Ok(())
         } else {

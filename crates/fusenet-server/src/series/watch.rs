@@ -26,7 +26,7 @@ use super::SeriesError;
 use super::hunt::{Gone, Hunter};
 use super::import::{self, Part, Plan};
 use crate::app::AppState;
-use crate::domain::{BlockReason, Outcome, Phase, SeriesTarget, Timestamp};
+use crate::domain::{Asker, BlockReason, Outcome, Phase, SeriesTarget, Timestamp};
 use crate::store::{SeriesGrab, Settlement, StoreError};
 
 /// How long the watcher waits for something to wake it before it looks again.
@@ -399,8 +399,10 @@ impl Watch {
         }
         for (id, refreshed) in report.refreshed {
             if refreshed.added > 0 {
-                series
-                    .ask_search(SeriesTarget::Show(id))
+                let target = SeriesTarget::Show(id);
+                self.app
+                    .store()
+                    .queue_series_search(target, series.clock().now(), Asker::Watcher)
                     .await
                     .reached("ask for a search of a show")?;
             }

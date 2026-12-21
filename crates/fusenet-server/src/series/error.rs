@@ -18,6 +18,9 @@ pub enum SeriesError {
     /// No category of the settings has the name the series category was to be set to.
     #[error("no such category")]
     NoCategory,
+    /// A search was asked for and no indexer is on to answer it.
+    #[error("No indexer is on.")]
+    NoIndexer,
     /// The settings file could not be changed.
     #[error(transparent)]
     Config(#[from] ConfigWriterError),

@@ -6,7 +6,9 @@ use fusenet_tv::Quality;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{EpisodeFile, Store, StoreError, nzo_id, parsed, series_by_id, time, time_opt};
-use crate::domain::{BlockReason, EpisodeId, NzoId, SearchId, SeriesId, SeriesTarget, Timestamp};
+use crate::domain::{
+    Asker, BlockReason, EpisodeId, NzoId, SearchId, SearchNote, SeriesId, SeriesTarget, Timestamp,
+};
 
 /// What a show grabs a release for.
 #[derive(Debug, Clone)]
@@ -115,6 +117,19 @@ pub struct SeriesSearch {
     pub scope: SearchScope,
     /// When it was first asked for.
     pub asked: Timestamp,
+    /// Who asked for it.
+    pub asker: Asker,
+}
+
+/// What `series_search.note` holds while a search that a person asked for waits. It is NULL for
+/// one of the watcher's, and once the search ran it holds the [`SearchNote`].
+const BY_PERSON: &str = "by a person";
+
+fn waiting_note(asker: Asker) -> Option<&'static str> {
+    match asker {
+        Asker::Person => Some(BY_PERSON),
+        Asker::Watcher => None,
+    }
 }
 
 impl Store {
@@ -268,17 +283,22 @@ impl Store {
             .await
     }
 
-    /// Asks for a search of what `target` names, unless the same search waits already. `false`
-    /// when nothing is named: no such show, no episode in that season, no such episode.
+    /// Asks for a search of what `target` names, unless the same search waits already: then that
+    /// one is a person's from now on if a person asks. `false` when nothing is named: no such
+    /// show, no episode in that season, no such episode.
     pub async fn queue_series_search(
         &self,
         target: SeriesTarget,
         now: Timestamp,
+        asker: Asker,
     ) -> Result<bool, StoreError> {
-        self.sql(move |conn| queue_search(conn, target, now)).await
+        self.sql(move |conn| queue_search(conn, target, now, asker))
+            .await
     }
 
-    /// The searches that wait, the oldest first, at most `limit`. They wait until
+    /// The searches that wait, those a person asked for first, then the oldest, at most
+    /// `limit`: a person waits for the answer, and a search of the watcher that no indexer
+    /// answers holds up only the watcher's. They wait until
     /// [`Store::finish_series_search`], so a search that was being run when the process stopped
     /// is run again.
     pub async fn queued_series_searches(
@@ -289,8 +309,9 @@ impl Store {
             .readers
             .read(move |conn| {
                 let mut statement = conn.prepare(
-                    "SELECT id, series, season, episode, asked FROM series_search \
-                     WHERE finished IS NULL ORDER BY id LIMIT ?1",
+                    "SELECT id, series, season, episode, asked, note IS NOT NULL \
+                     FROM series_search WHERE finished IS NULL \
+                     ORDER BY note IS NULL, id LIMIT ?1",
                 )?;
                 let searches = statement
                     .query_map([limit], |row| {
@@ -305,6 +326,11 @@ impl Store {
                                 (None, None) => SearchScope::Show,
                             },
                             asked: time(row, 4)?,
+                            asker: if row.get(5)? {
+                                Asker::Person
+                            } else {
+                                Asker::Watcher
+                            },
                         })
                     })?
                     .collect::<Result<_, _>>()?;
@@ -382,16 +408,20 @@ impl Store {
         id: SearchId,
         now: Timestamp,
         grabbed: u32,
-        note: Option<&'static str>,
+        note: Option<SearchNote>,
     ) -> Result<bool, StoreError> {
         self.sql(move |conn| {
-            let finished = conn
-                .prepare(
+            let finished =
+                conn.prepare(
                     "UPDATE series_search SET finished = ?2, grabbed = ?3, note = ?4 \
                      WHERE id = ?1 AND finished IS NULL",
                 )?
-                .execute(params![id.get(), now.secs(), grabbed, note])?
-                > 0;
+                .execute(params![
+                    id.get(),
+                    now.secs(),
+                    grabbed,
+                    note.map(SearchNote::as_str)
+                ])? > 0;
             conn.prepare("DELETE FROM series_search WHERE finished < ?1")?
                 .execute([now.secs().saturating_sub(SEARCH_KEPT_SECS)])?;
             Ok(finished)
@@ -478,6 +508,7 @@ fn queue_search(
     conn: &Connection,
     target: SeriesTarget,
     now: Timestamp,
+    asker: Asker,
 ) -> Result<bool, StoreError> {
     let (series, season, episode) = match target {
         SeriesTarget::Show(series) => {
@@ -506,14 +537,17 @@ fn queue_search(
         }
     };
     conn.prepare(
-        "INSERT OR IGNORE INTO series_search (series, season, episode, asked) \
-         VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO series_search (series, season, episode, asked, note) \
+         VALUES (?1, ?2, ?3, ?4, ?5) \
+         ON CONFLICT (series, COALESCE(season, -1), COALESCE(episode, -1)) \
+         WHERE finished IS NULL DO UPDATE SET note = COALESCE(excluded.note, note)",
     )?
     .execute(params![
         series.get(),
         season,
         episode.map(EpisodeId::get),
-        now.secs()
+        now.secs(),
+        waiting_note(asker),
     ])?;
     Ok(true)
 }

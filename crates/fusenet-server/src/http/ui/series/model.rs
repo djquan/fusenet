@@ -547,8 +547,8 @@ impl SearchButton {
 /// What a notice says a finished search came to: `Season 1: 2 grabbed`, `S01E02 Pilot: nothing
 /// found` (the watcher's note), `The Office: nothing new`.
 pub fn result_text(label: &str, result: &SearchResult) -> String {
-    match (result.grabbed, result.note.as_deref()) {
-        (0, Some(note)) => format!("{label}: {note}"),
+    match (result.grabbed, result.note) {
+        (0, Some(note)) => format!("{label}: {}", note.as_str()),
         (0, None) => format!("{label}: nothing new"),
         (grabbed, _) => format!("{label}: {grabbed} grabbed"),
     }
@@ -832,7 +832,7 @@ mod tests {
     use fusenet_tv::{Quality, Resolution, Source};
 
     use super::*;
-    use crate::domain::FailKind;
+    use crate::domain::{FailKind, SearchNote};
 
     const NOW: Timestamp = Timestamp::from_secs(1_000_000);
 
@@ -900,22 +900,23 @@ mod tests {
 
     #[test]
     fn a_finished_search_says_what_it_grabbed_or_why_it_grabbed_nothing() {
-        let result = |grabbed, note: Option<&str>| SearchResult {
-            grabbed,
-            note: note.map(str::to_owned),
-        };
+        let result = |grabbed, note| SearchResult { grabbed, note };
         assert_eq!(
             result_text("Season 1", &result(2, None)),
             "Season 1: 2 grabbed"
         );
         assert_eq!(
-            result_text("Season 1", &result(1, Some("nothing found"))),
+            result_text("Season 1", &result(1, Some(SearchNote::NothingFound))),
             "Season 1: 1 grabbed",
             "what it grabbed says enough"
         );
         assert_eq!(
-            result_text("S01E02 Pilot", &result(0, Some("nothing found"))),
+            result_text("S01E02 Pilot", &result(0, Some(SearchNote::NothingFound))),
             "S01E02 Pilot: nothing found"
+        );
+        assert_eq!(
+            result_text("Season 1", &result(0, Some(SearchNote::NoIndexerAnswered))),
+            "Season 1: no indexer answered"
         );
         assert_eq!(
             result_text("The Office", &result(0, None)),

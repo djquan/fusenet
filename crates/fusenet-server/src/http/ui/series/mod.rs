@@ -185,7 +185,7 @@ fn words(error: &SeriesError) -> String {
 pub(in crate::http::ui) fn refused(error: &SeriesError) -> Response<Body> {
     let status = match error {
         SeriesError::NotFound | SeriesError::Tvmaze(TvmazeError::NotFound) => StatusCode::NOT_FOUND,
-        SeriesError::Already(_) => StatusCode::CONFLICT,
+        SeriesError::Already(_) | SeriesError::NoIndexer => StatusCode::CONFLICT,
         SeriesError::NoCategory => StatusCode::UNPROCESSABLE_ENTITY,
         SeriesError::Tvmaze(_) => StatusCode::BAD_GATEWAY,
         SeriesError::Config(_) | SeriesError::Store(_) => {
