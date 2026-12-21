@@ -228,6 +228,47 @@ async fn a_segment_missing_everywhere_is_reported_once_with_the_last_servers_rea
     assert_eq!(report.servers[1].articles_missing, 2);
 }
 
+/// Several providers answer `451` for an article taken down after a notice. A post of them on one
+/// server is a post whose articles are gone there, not a server that fails.
+#[tokio::test]
+async fn an_article_answered_451_is_missing_there_and_no_fault_of_the_server() {
+    let source = post();
+    let probe = Farm::start(source.clone(), vec![Faults::default()], 3, steady()).await;
+    let ids = probe.every_id();
+    drop(probe);
+    let taken_down = |ids: &[String]| Faults {
+        respond_with: ids
+            .iter()
+            .map(|id| (id.clone(), (451, "Article removed".to_owned())))
+            .collect(),
+        ..Faults::default()
+    };
+    let farm = Farm::start(
+        source,
+        vec![taken_down(&ids), taken_down(&ids[..1])],
+        3,
+        steady(),
+    )
+    .await;
+    let (result, events) = farm.run().await;
+    let report = result.unwrap();
+    let missing: Vec<MissingReason> = report.missing.iter().map(|lost| lost.reason).collect();
+    assert_eq!(missing, [MissingReason::ArticleNotFound]);
+    for id in &ids {
+        assert_eq!((farm.asked(0, id), farm.asked(1, id)), (1, 1), "{id}");
+    }
+    assert_eq!(report.servers[0].articles_missing as usize, ids.len());
+    assert!(
+        !events.iter().any(|event| matches!(
+            event,
+            JobEvent::Warning(
+                JobWarning::ConnectionLost { .. } | JobWarning::ServerPenalised { .. }
+            )
+        )),
+        "{events:?}"
+    );
+}
+
 #[tokio::test]
 async fn a_failure_that_passes_is_retried_on_the_same_server_and_the_backup_never_hears_of_it() {
     let source = post();
