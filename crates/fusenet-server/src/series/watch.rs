@@ -23,7 +23,7 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 
 use super::SeriesError;
-use super::hunt::Hunter;
+use super::hunt::{Gone, Hunter};
 use super::import::{self, Part, Plan};
 use crate::app::AppState;
 use crate::domain::{Outcome, Phase, SeriesTarget, Timestamp};
@@ -84,6 +84,8 @@ struct State {
     /// The warnings already written, so that a step that meets the same trouble again does not
     /// write it again.
     said: HashSet<String>,
+    /// The releases the indexers did not have lately.
+    gone: Gone,
 }
 
 /// A [`Watch`] that steps when it is told to.
@@ -170,7 +172,7 @@ impl Watch {
             );
             return self.say(state, &text).await;
         }
-        let mut hunter = Hunter::new(&self.app).await?;
+        let mut hunter = Hunter::new(&self.app, &mut state.gone).await?;
         hunter.backlog().await?;
         hunter.searches().await?;
         let now = self.app.series().clock().now();
