@@ -439,6 +439,9 @@ struct ValueMatch {
 /// expression would try first first. The first continuation that answers `Some` ends the search.
 struct Matcher<'a> {
     s: &'a [char],
+    /// How many spaces start at each position, counted once: the matching asks at every end it
+    /// tries.
+    spaces: Vec<usize>,
     steps: Cell<u32>,
     members_deep: Cell<u32>,
     out_of_steps: Cell<bool>,
@@ -448,8 +451,15 @@ type Next<'k, R> = &'k dyn Fn(usize) -> Option<R>;
 
 impl<'a> Matcher<'a> {
     fn new(s: &'a [char]) -> Self {
+        let mut spaces = vec![0; s.len()];
+        let mut run = 0;
+        for (count, c) in spaces.iter_mut().zip(s).rev() {
+            run = if is_space(*c) { run + 1 } else { 0 };
+            *count = run;
+        }
         Self {
             s,
+            spaces,
             steps: Cell::new(STEP_BUDGET),
             members_deep: Cell::new(0),
             out_of_steps: Cell::new(false),
@@ -476,10 +486,7 @@ impl<'a> Matcher<'a> {
     }
 
     fn spaces_from(&self, pos: usize) -> usize {
-        self.s[pos.min(self.s.len())..]
-            .iter()
-            .take_while(|c| is_space(**c))
-            .count()
+        self.spaces.get(pos).copied().unwrap_or(0)
     }
 
     /// `".*?"`: each closing quote that a later piece accepts, the nearest first.
