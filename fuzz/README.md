@@ -126,6 +126,18 @@ What the fuzzers did not reach, the same day's review found by hand: a Prowlarr 
 on read or has thousands of entries, values of megabytes in it, a TVmaze search that embeds episodes, and a feed or NZB
 that says it is UTF-8 with one byte that is not. Each has a regression test in its crate.
 
+Short runs, 2026-12-21, on the same machine (other builds running), one worker each and all five at once, 900 seconds
+each with `ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0`, `-rss_limit_mb=1024` and the `-max_len` each section gives,
+from corpora seeded as below, on the code of `b78c15e0`. Smoke runs, not long ones:
+
+| Target | Execs | cov | ft | Corpus | Crashes |
+|---|---:|---:|---:|---:|---|
+| `yenc_decode` (`-max_len=4096`, windows included) | 696,659 | 844 | 3330 | 826 | 0 |
+| `rar5_unpack` | 80,286 | 1666 | 5697 | 424 | 0 |
+| `rar4_unpack` | 24,146 | 1675 | 8185 | 657 | 0 |
+| `par2_scan` | 97,241 | 3356 | 12611 | 983 | 0 |
+| `rar_open` | 23,620 | 4626 | 16867 | 873 | 0 |
+
 ## rar_open
 
 Opens arbitrary bytes as a single RAR volume and extracts every entry, asserting that nothing
@@ -238,6 +250,10 @@ decodes it with the scalar decoder chunked and in one feed, then chunked with ev
 the CPU supports (NEON on aarch64; SSE2, SSSE3 and AVX2 on x86_64 as detected). It fails on a
 panic, on `consumed` past the input, or if any outcome differs from the scalar one, including the
 output bytes written before a size mismatch.
+
+Every kernel, the scalar one too, also decodes the stream through a window (`Decoder::with_window`), as the engine does:
+the last two control bytes pick a window of 1 to 766 bytes and how often it is drained before it is full. The drained
+bytes and the outcome must be the scalar decoder's.
 
 Seed the corpus from the small fixtures (the 10 control bytes ask for a 4 KiB buffer and chunks
 of 1 to 129 bytes):
