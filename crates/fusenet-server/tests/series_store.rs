@@ -11,7 +11,8 @@ use std::path::PathBuf;
 
 use common::TempDir;
 use fusenet_server::domain::{
-    EpisodeId, Monitor, ReleaseLink, SearchId, SeriesId, SeriesTarget, counts_as_aired,
+    BlockReason, EpisodeId, FailKind, Monitor, ReleaseLink, SearchId, SeriesId, SeriesTarget,
+    counts_as_aired,
 };
 use fusenet_server::store::{
     EpisodeFile, JobRelease, NewSeries, NewSeriesGrab, Refreshed, SearchScope, SeriesAdded,
@@ -829,6 +830,10 @@ fn grab(series: SeriesId, episodes: &[EpisodeId]) -> NewSeriesGrab {
 }
 
 /// What a show grabs a release for.
+fn no_video(episodes: &str) -> BlockReason {
+    BlockReason::NoVideo(episodes.to_owned())
+}
+
 fn pick(series: SeriesId, episodes: &[EpisodeId]) -> SeriesPick {
     SeriesPick {
         series,
@@ -964,7 +969,7 @@ async fn a_grab_is_live_with_its_episodes_until_it_is_settled_once() {
                 at(9_999),
                 Settlement {
                     files: vec![(ids[2], file(ids[2]))],
-                    block: Some("again".to_owned()),
+                    block: Some(BlockReason::Removed),
                 },
             )
             .await
@@ -1037,7 +1042,7 @@ async fn a_grab_whose_job_is_in_the_queue_again_is_not_settled() {
                 at(1_500),
                 Settlement {
                     files: Vec::new(),
-                    block: Some("failed: the script failed".to_owned()),
+                    block: Some(BlockReason::Failed(Some(FailKind::Script))),
                 },
             )
             .await
@@ -1089,7 +1094,7 @@ async fn a_settlement_that_blocks_blocks_the_title_and_searches_for_the_episodes
                 at(2_000),
                 Settlement {
                     files: Vec::new(),
-                    block: Some("the job failed".to_owned()),
+                    block: Some(BlockReason::Failed(Some(FailKind::Incomplete))),
                 },
             )
             .await
@@ -1121,7 +1126,7 @@ async fn a_settlement_that_blocks_blocks_the_title_and_searches_for_the_episodes
             at(2_100),
             Settlement {
                 files: vec![(ids[2], file(ids[2]))],
-                block: Some("no video for S01E02".to_owned()),
+                block: Some(no_video("S01E02")),
             },
         )
         .await
@@ -1430,7 +1435,7 @@ async fn an_episode_is_held_while_five_of_its_grabs_were_blocked_in_the_week_bef
     let rig = rig();
     let id = rig.add(three(1, "Show"), Monitor::None).await;
     let ids: Vec<EpisodeId> = rig.episodes(id).await.iter().map(|e| e.4).collect();
-    let end = |episodes: Vec<EpisodeId>, settled, block: Option<&'static str>| {
+    let end = |episodes: Vec<EpisodeId>, settled, block: Option<BlockReason>| {
         let store = rig.store.clone();
         async move {
             let job = nzo();
@@ -1444,7 +1449,7 @@ async fn an_episode_is_held_while_five_of_its_grabs_were_blocked_in_the_week_bef
                     at(settled),
                     Settlement {
                         files: Vec::new(),
-                        block: block.map(str::to_owned),
+                        block,
                     },
                 )
                 .await
@@ -1467,10 +1472,10 @@ async fn an_episode_is_held_while_five_of_its_grabs_were_blocked_in_the_week_bef
     const WEEK: i64 = 7 * 86_400;
     // The first episode: four blocks of its own and a fifth of a grab of two episodes.
     for settled in [10_000, 20_000, 30_000, 40_000] {
-        end(vec![ids[0]], settled, Some("no video for S01E01")).await;
+        end(vec![ids[0]], settled, Some(no_video("S01E01"))).await;
     }
     assert!(held(40_000).await.is_empty(), "four are not enough");
-    end(vec![ids[0], ids[1]], 50_000, Some("removed")).await;
+    end(vec![ids[0], ids[1]], 50_000, Some(BlockReason::Removed)).await;
     assert_eq!(held(50_000).await, [ids[0]]);
     assert_eq!(held(10_000 + WEEK - 1).await, [ids[0]]);
     assert!(
@@ -1480,7 +1485,7 @@ async fn an_episode_is_held_while_five_of_its_grabs_were_blocked_in_the_week_bef
     // A grab that was imported is no block.
     end(vec![ids[1]], 60_000, None).await;
     for settled in [61_000, 62_000, 63_000] {
-        end(vec![ids[1]], settled, Some("failed: gone")).await;
+        end(vec![ids[1]], settled, Some(BlockReason::Failed(None))).await;
     }
     assert_eq!(held(63_000).await, [ids[0]], "the second has four blocks");
     assert!(
@@ -1513,7 +1518,7 @@ async fn a_settlement_does_not_search_for_an_episode_its_block_holds() {
                 at(10_000 + settled),
                 Settlement {
                     files: Vec::new(),
-                    block: Some("no video for S01E01".to_owned()),
+                    block: Some(no_video("S01E01")),
                 },
             )
             .await
@@ -1589,7 +1594,7 @@ async fn removing_a_show_takes_every_row_that_belongs_to_it_and_no_other() {
                 at(1_500),
                 Settlement {
                     files: vec![(ids[0], file(ids[0]))],
-                    block: Some("no video for S01E02".to_owned()),
+                    block: Some(no_video("S01E02")),
                 },
             )
             .await

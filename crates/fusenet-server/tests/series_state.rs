@@ -6,7 +6,9 @@
 
 use crate::series_kit;
 
-use fusenet_server::domain::{EpisodeId, EpisodeState, Monitor, SeriesId, SeriesTarget};
+use fusenet_server::domain::{
+    BlockReason, EpisodeId, EpisodeState, Monitor, SeriesId, SeriesTarget,
+};
 use fusenet_server::series::SeriesError;
 use fusenet_server::store::{SearchScope, Settlement};
 use fusenet_testserver::FakeShow;
@@ -363,7 +365,7 @@ async fn a_hunt_has_what_the_watcher_needs_of_a_show_in_one_read() {
             rig.clock.now(),
             Settlement {
                 files: Vec::new(),
-                block: Some("the job failed".to_owned()),
+                block: Some(BlockReason::Failed(None)),
             },
         )
         .await
@@ -634,7 +636,7 @@ async fn removing_a_show_leaves_nothing_of_it_in_any_table_and_not_its_files() {
             rig.clock.now(),
             fusenet_server::store::Settlement {
                 files: vec![(e1.id, file(e1.id))],
-                block: Some("no video for S01E02".to_owned()),
+                block: Some(BlockReason::NoVideo("S01E02".to_owned())),
             },
         )
         .await

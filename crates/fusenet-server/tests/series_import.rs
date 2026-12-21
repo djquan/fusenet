@@ -20,7 +20,9 @@ use fusenet_config::HistoryRetention;
 use fusenet_server::add::Wanted;
 use fusenet_server::add::choice::choose;
 use fusenet_server::dispatch::JobChange;
-use fusenet_server::domain::{EpisodeState, SeriesId, SeriesTarget, Timestamp};
+use fusenet_server::domain::{
+    BlockReason, EpisodeState, FailKind, GrabOutcome, SeriesId, SeriesTarget, Timestamp,
+};
 use fusenet_server::retry::{Retried, Retrier};
 use fusenet_server::series::Watch;
 use fusenet_server::store::{Removal, SeriesGrab};
@@ -252,32 +254,18 @@ async fn a_failed_job_blocks_its_release_and_the_next_search_grabs_another() {
     w.step().await;
     let first = w.live_grabs().await.remove(0);
     assert_eq!(first.title, best);
-    let row = w.failed(&first.nzo_id).await;
-    let fusenet_server::domain::Phase::Finished(fusenet_server::domain::Outcome::Failed {
-        message,
-        ..
-    }) = &row.phase
-    else {
-        panic!("{row:?}");
-    };
-
+    w.failed(&first.nzo_id).await;
     w.step().await;
 
     let blocks = w.blocks(id);
-    assert_eq!(blocks.len(), 1, "{blocks:?}");
-    assert_eq!(blocks[0].0, best);
-    assert!(
-        blocks[0].1.starts_with("failed: 1 of 1 segment is missing"),
-        "{}",
-        blocks[0].1
+    assert_eq!(
+        blocks,
+        [(best.to_owned(), "failed: incomplete".to_owned())],
+        "the kind of the failure, and none of the engine's words"
     );
-    assert!(
-        message.starts_with(&blocks[0].1["failed: ".len()..blocks[0].1.len().min(100)]),
-        "the reason is the job's own words"
-    );
-    assert!(
-        blocks[0].1.chars().count() <= "failed: ".len() + 203,
-        "cut to a line"
+    assert_eq!(
+        w.episode(id, 1, 1).await.last.unwrap().outcome,
+        GrabOutcome::Blocked(BlockReason::Failed(Some(FailKind::Incomplete)))
     );
     assert!(w.grab(&first.nzo_id).await.settled.is_some());
     assert_eq!(

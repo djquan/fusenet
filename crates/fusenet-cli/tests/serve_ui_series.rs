@@ -1584,7 +1584,7 @@ async fn a_row_says_how_its_last_grab_ended_and_where_its_file_is() {
     world.give_file(pilot, "1080p WEB-DL");
     world.settled_grab(id, pilot, &imported, "imported");
     world.settled_grab(id, diversity, &failed, "no video for S01E02");
-    world.settled_grab(id, dundies, "SABnzbd_nzo_deadbeef", "removed");
+    world.settled_grab(id, dundies, "SABnzbd_nzo_deadbeef", "failed: incomplete");
 
     let html = world.get(&format!("/series/{id}")).await.text();
     assert_no_prose(&html, "a show with outcomes");
@@ -1604,8 +1604,8 @@ async fn a_row_says_how_its_last_grab_ended_and_where_its_file_is() {
     );
     assert_eq!(
         state_cell(&html, dundies),
-        "Wanted | removed",
-        "a job that is gone has no row to link to"
+        "Wanted | Missing articles",
+        "History's words for the failure, and a job that is gone has no row to link to"
     );
 }
 
