@@ -84,8 +84,9 @@ pub enum RepairError {
         /// Recovery blocks the set has with an exponent the format allows (below 65535).
         available: u32,
     },
-    /// Enough recovery blocks exist, but every choice among them leaves some lost slices
-    /// undetermined. The spec's matrix is not invertible for every set of exponents.
+    /// Enough recovery blocks exist, but the ones planning tried, which is all of them unless
+    /// thousands add nothing to the others, leave some lost slices undetermined. The spec's
+    /// matrix is not invertible for every set of exponents.
     #[error("the usable recovery blocks determine only {rank} of {needed} lost slices")]
     Singular {
         /// Slices to rebuild.
