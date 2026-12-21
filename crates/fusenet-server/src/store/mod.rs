@@ -564,6 +564,29 @@ mod tests {
         );
     }
 
+    /// SQLite journals each statement that writes more than one row and that a constraint can
+    /// stop half way, in memory that every later statement of the same command walks, so the
+    /// deletes of a long history in one command would take the square of their number.
+    #[test]
+    fn no_constraint_can_stop_the_count_of_a_delete_half_way() {
+        let dir = TempDir::new("delete-journal");
+        let conn = open_writer(&Layout::new(dir.path())).unwrap();
+        for sql in [
+            "DELETE FROM job WHERE nzo_id = 'x'",
+            "DELETE FROM session WHERE token_hash = x'00'",
+        ] {
+            let steps: Vec<String> = conn
+                .prepare(&format!("EXPLAIN {sql}"))
+                .unwrap()
+                .query_map([], |row| row.get("opcode"))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert!(steps.iter().any(|step| step == "Program"), "{steps:?}");
+            assert!(!steps.iter().any(|step| step == "HaltIfNull"), "{steps:?}");
+        }
+    }
+
     #[tokio::test]
     async fn the_readers_are_read_only_with_the_same_cache() {
         let dir = TempDir::new("readers");
