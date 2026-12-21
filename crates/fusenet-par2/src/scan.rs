@@ -14,10 +14,10 @@ const HEADER_LEN: u64 = 64;
 /// Largest whole packet kept in memory (Main, File Description, IFSC, Creator).
 const MAX_PACKET_LEN: u64 = 64 * 1024 * 1024;
 const CREATOR_CAP: usize = 1024;
-/// Most bytes of Main, File Description, checksum and Creator packets one scan keeps. A set the
-/// format allows, at most 32768 slices, needs a few MiB of them; the packets past this are
-/// dropped, so a file stuffed with packets of sets it does not use holds no more memory than
-/// this whatever its length.
+/// Most bytes one scan keeps of what its packets say, the recovery slices' data left out. A set
+/// the format allows, at most 32768 slices and 65535 recovery blocks, needs several MiB; the
+/// packets past this are dropped, so a file stuffed with packets holds no more memory than this
+/// whatever its length.
 const MAX_KEPT: usize = 64 * 1024 * 1024;
 
 const TYPE_MAIN: [u8; 16] = *b"PAR 2.0\0Main\0\0\0\0";
@@ -61,8 +61,8 @@ pub(crate) struct RecoveryRef {
 /// Everything one PAR2 file (an index or a recovery volume) holds.
 ///
 /// Recovery slice data is not kept: only the exponent and where the data sits in the file.
-/// Packets that repeat byte for byte inside the file are kept once, and the other packets only
-/// up to 64 MiB of them.
+/// Packets that repeat byte for byte inside the file are kept once, and of what the others say
+/// only the first 64 MiB.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct Scan {
     pub(crate) mains: Vec<Main>,
@@ -101,11 +101,8 @@ impl Scan {
             self.corrupt_packets = self.corrupt_packets.saturating_add(1);
             return;
         };
-        if !seen.insert(hash) {
-            return;
-        }
         let size = parsed.held_bytes();
-        if MAX_KEPT - *kept < size {
+        if MAX_KEPT - *kept < size || !seen.insert(hash) {
             return;
         }
         *kept += size;
@@ -200,15 +197,17 @@ enum Parsed {
 }
 
 impl Parsed {
-    /// The bytes of the packet's own data that keeping it holds, as [`MAX_KEPT`] counts them.
+    /// The bytes that keeping the packet holds, as [`MAX_KEPT`] counts them: what it says, and
+    /// the hash that tells its copies.
     fn held_bytes(&self) -> usize {
-        match self {
-            Self::Main(main) => 12 + 16 * main.recoverable.len(),
-            Self::Description(description) => 56 + description.name.len(),
-            Self::Checksums(checksums) => 16 + 20 * checksums.slices.len(),
+        let heap = match self {
+            Self::Main(main) => size_of_val(main.recoverable.as_slice()),
+            Self::Description(description) => description.name.len(),
+            Self::Checksums(checksums) => size_of_val(checksums.slices.as_slice()),
             Self::Creator(_, text) => text.len(),
             Self::Recovery(_) | Self::Unknown => 0,
-        }
+        };
+        size_of::<Self>() + size_of::<[u8; 16]>() + heap
     }
 }
 
