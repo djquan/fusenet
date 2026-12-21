@@ -98,7 +98,9 @@ impl Actor {
         Ok(())
     }
 
-    /// History delete, for the answer `owed`.
+    /// History delete, for the answer `owed`. The finished rows go in one transaction: each write
+    /// waits for a sync of the disk, so a write for each row makes a page of history take a
+    /// second, in which this task does nothing else.
     pub(super) async fn delete_history(
         &mut self,
         ids: Vec<NzoId>,
@@ -106,7 +108,19 @@ impl Actor {
         files: Files,
         owed: u64,
     ) -> Result<(), StoreError> {
+        let mut finished = self
+            .store
+            .delete_history(&ids, how)
+            .await?
+            .into_iter()
+            .peekable();
+        crash_point!("mid_delete");
         for (at, id) in ids.into_iter().enumerate() {
+            if let Some(gone) = finished.next_if(|gone| gone.row.nzo_id == id) {
+                self.clean(&gone, Gone::History, files).await;
+                self.removed_now((owed, at), vec![gone]);
+                continue;
+            }
             let Some(row) = self.store.job(&id).await? else {
                 continue;
             };

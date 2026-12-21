@@ -494,11 +494,12 @@ impl Store {
 /// temporary triggers bump in the same transaction as the change, so that the writer can read the
 /// numbers after each commit (`Store::job_changes`, `Store::session_ends`): the rows of `job` that
 /// were inserted, updated or deleted, and the rows of `session` that were deleted. Nothing of it is
-/// in the database file.
+/// in the database file. The columns take NULL, which nothing writes: with a constraint on them
+/// SQLite would journal every delete in case the trigger fails.
 fn count_changes(conn: &Connection) -> Result<(), StoreError> {
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.execute_batch(
-        "CREATE TEMP TABLE changes (jobs INTEGER NOT NULL, sessions INTEGER NOT NULL);
+        "CREATE TEMP TABLE changes (jobs INTEGER, sessions INTEGER);
          INSERT INTO temp.changes VALUES (0, 0);
          CREATE TEMP TRIGGER job_inserted AFTER INSERT ON main.job
            BEGIN UPDATE temp.changes SET jobs = jobs + 1; END;
@@ -562,6 +563,29 @@ mod tests {
             pragma(&conn, "user_version"),
             migrate::MIGRATIONS.len().to_string()
         );
+    }
+
+    /// SQLite journals each statement that writes more than one row and that a constraint can
+    /// stop half way, in memory that every later statement of the same command walks, so the
+    /// deletes of a long history in one command would take the square of their number.
+    #[test]
+    fn no_constraint_can_stop_the_count_of_a_delete_half_way() {
+        let dir = TempDir::new("delete-journal");
+        let conn = open_writer(&Layout::new(dir.path())).unwrap();
+        for sql in [
+            "DELETE FROM job WHERE nzo_id = 'x'",
+            "DELETE FROM session WHERE token_hash = x'00'",
+        ] {
+            let steps: Vec<String> = conn
+                .prepare(&format!("EXPLAIN {sql}"))
+                .unwrap()
+                .query_map([], |row| row.get("opcode"))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap();
+            assert!(steps.iter().any(|step| step == "Program"), "{steps:?}");
+            assert!(!steps.iter().any(|step| step == "HaltIfNull"), "{steps:?}");
+        }
     }
 
     #[tokio::test]
