@@ -10,7 +10,7 @@ use crate::series_kit::{DAY, OFFICE, office};
 use crate::series_watch_kit::{SearchRow, Spec, World, pack, release};
 
 use fusenet_server::domain::{EpisodeState, Monitor, SeriesTarget};
-use fusenet_testserver::{ErrorReply, FakeShow, IndexerFaults, Release};
+use fusenet_testserver::{ErrorReply, FakeShow, IndexerFaults, Release, Takedown};
 use fusenet_tv::Resolution;
 use fusenet_tv::choose::ResolutionFilter;
 
@@ -676,6 +676,82 @@ async fn a_search_no_indexer_answers_stays_in_the_queue_and_is_run_when_one_does
     assert_eq!(w.live_titles().await, [E1]);
     assert_eq!(w.queued().await, 0);
     assert!(matches!(w.state(id, 1, 1).await, EpisodeState::Grabbed(_)));
+}
+
+/// An indexer that refuses the request of a search (error 201) refuses it at every ask, and
+/// nothing holds the indexer for it. So the search is over, and the searches after it are run.
+#[tokio::test]
+async fn a_search_the_indexer_refuses_is_over_and_those_after_it_are_run() {
+    let mut w = World::start(spec()).await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(w.now() - 40 * DAY))
+            .episode(2, 1, "The Dundies", Some(w.now() - 40 * DAY)),
+    ]);
+    w.app
+        .indexers()
+        .category_ids(&w.live.snapshot(), 3)
+        .await
+        .unwrap();
+    w.indexer.set_faults(IndexerFaults {
+        error: Some(ErrorReply {
+            status: 200,
+            code: 201,
+            description: "Incorrect parameter (season)".into(),
+        }),
+        ..IndexerFaults::default()
+    });
+    w.add_all(OFFICE).await;
+    let seasons = |w: &World| -> Vec<String> {
+        season_searches(w)
+            .iter()
+            .filter_map(|seen| seen.param("season"))
+            .collect()
+    };
+
+    w.step().await;
+    assert_eq!(seasons(&w), ["1", "2"], "the second search is not held up");
+    assert_eq!(w.queued().await, 0);
+    for _ in 0..3 {
+        w.advance(60);
+        w.step().await;
+    }
+    assert_eq!(
+        seasons(&w),
+        ["1", "2"],
+        "the indexer is not asked every minute for what it refused"
+    );
+}
+
+/// A release that was taken down stays in a feed that few others push it out of, and each ask for
+/// its NZB is one of the grabs the indexer allows. It is asked for once a day.
+#[tokio::test]
+async fn a_release_the_indexer_took_down_is_asked_for_once_a_day_and_not_at_every_feed() {
+    let mut w = World::start(spec()).await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(w.now() - DAY)),
+    ]);
+    w.indexer
+        .set_releases(vec![release(E1, Some(TVDB), 1, 1, w.nzb(0))]);
+    w.indexer.set_faults(IndexerFaults {
+        takedowns: [(E1.to_owned(), Takedown::NotFound)].into(),
+        ..IndexerFaults::default()
+    });
+    w.add_all(OFFICE).await;
+    for _ in 0..90 {
+        w.step().await;
+        w.advance(900);
+    }
+    assert!(feeds(&w) >= 80, "the feed is read all the while");
+    assert_eq!(w.downloaded(), [E1]);
+
+    w.indexer.set_faults(IndexerFaults::default());
+    w.advance(DAY - 90 * 900);
+    w.step().await;
+    assert_eq!(w.live_titles().await, [E1], "it is there again a day later");
 }
 
 #[tokio::test]
