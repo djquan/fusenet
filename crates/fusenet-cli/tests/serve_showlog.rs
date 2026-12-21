@@ -187,6 +187,34 @@ async fn nothing_secret_is_in_the_answer_though_the_log_it_is_made_of_holds_ever
     assert!(serve.stop().await.success());
 }
 
+/// An app that sends a link to `addurl` sends the link's own key with it, which may be a key of
+/// an indexer the settings do not have, so only its name says that it is one.
+#[tokio::test]
+async fn the_key_in_a_link_given_to_addurl_is_not_in_the_debug_log() {
+    const LINK_KEY: &str = "link-key-eeee5555ffff6666";
+    let mut serve = Serve::start(
+        "showlog-addurl",
+        Opts {
+            config: Some(config()),
+            verbose: 1,
+            ..Opts::default()
+        },
+    )
+    .await;
+    let link = percent_encoded(&format!(
+        "http://127.0.0.1:9/api?t=get&id=1&apikey={LINK_KEY}"
+    ));
+    let added = ask(&serve, &format!("mode=addurl&name={link}")).await;
+    assert!(added.text().contains("nzo_ids"), "{}", added.text());
+    assert!(serve.stop().await.success());
+    let log = serve.log();
+    assert!(
+        log.contains("mode=addurl&name=http%3A%2F%2F127.0.0.1%3A9%2Fapi"),
+        "the control failed: the request is not in the log\n{log}"
+    );
+    assert!(!log.contains(LINK_KEY), "{log}");
+}
+
 #[tokio::test]
 async fn the_setup_token_is_in_the_log_and_in_no_answer_and_an_earlier_runs_token_is_not_either() {
     let mut serve = Serve::start(
