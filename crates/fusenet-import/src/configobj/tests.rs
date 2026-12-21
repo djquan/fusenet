@@ -286,3 +286,20 @@ fn a_line_of_thousands_of_brackets_is_read_on_the_stack_of_a_blocking_thread() {
     let closes = format!("[a{}\n", "]".repeat(MAX_LINE - 3));
     assert_eq!(run(closes), Err(ParseError::Nesting(1)));
 }
+
+/// Each end of a key that has spaces in it looks past the spaces after it, so a file of such keys
+/// costs the square of the line's length for each line when every end counts them again.
+#[test]
+fn keys_with_long_runs_of_spaces_in_them_are_read_in_linear_time() {
+    let gap = " ".repeat(MAX_LINE - 100);
+    let mut file = String::new();
+    for index in 0..MAX_BYTES / MAX_LINE {
+        file.push_str(&format!("k{index}{gap}x = 1\n"));
+    }
+    // timing: read in linear time it is 8 million steps, well under a second, and the ceiling is
+    // far beyond that on any machine; counting the spaces at each end is 68 billion.
+    let start = std::time::Instant::now();
+    let read = parse(file.as_bytes()).unwrap();
+    assert_eq!(read.entries.len(), MAX_BYTES / MAX_LINE);
+    assert!(start.elapsed() < std::time::Duration::from_secs(30));
+}
