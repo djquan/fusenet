@@ -63,6 +63,9 @@ pub struct Archive<S: VolumeSource> {
     /// What every unpacker this archive has used has met, for the corpus coverage test.
     #[cfg(test)]
     coverage: crate::unpack5::Coverage,
+    /// How many times an entry was looked at to find its place in a solid chain.
+    #[cfg(test)]
+    looked_at: std::cell::Cell<usize>,
 }
 
 /// The decompressor of the archive's format, with the history of the entries decoded so far.
@@ -144,6 +147,8 @@ impl<S: VolumeSource> Archive<S> {
             decoded: None,
             #[cfg(test)]
             coverage: crate::unpack5::Coverage::default(),
+            #[cfg(test)]
+            looked_at: std::cell::Cell::default(),
         })
     }
 
@@ -397,6 +402,8 @@ impl<S: VolumeSource> Archive<S> {
 
     /// Whether entry `index` is a file whose data goes through the dictionary.
     fn feeds_dictionary(&self, index: usize) -> bool {
+        #[cfg(test)]
+        self.looked_at.set(self.looked_at.get() + 1);
         let entry = &self.set.entries[index];
         entry.kind == EntryKind::File && entry.method != Method::Stored
     }
@@ -745,6 +752,46 @@ mod tests {
             }
             assert_eq!(crate::crypto::iterations_run() - before, chain, "{case}");
         }
+    }
+
+    /// A RAR 5 block of `body`, its type byte first: `CRC32 | size | body`.
+    fn block(body: &[u8]) -> Vec<u8> {
+        let mut sized = vec![body.len() as u8];
+        sized.extend_from_slice(body);
+        let mut out = crc32fast::hash(&sized).to_le_bytes().to_vec();
+        out.extend(sized);
+        out
+    }
+
+    /// An archive can list a million entries in a few bytes each, all of one solid chain, so
+    /// extracting it in order must not walk back over the chain for every entry.
+    #[test]
+    fn extracting_a_solid_chain_in_order_looks_at_each_entry_a_few_times() {
+        const ENTRIES: usize = 2000;
+        let mut bytes = b"Rar!\x1A\x07\x01\x00".to_vec();
+        bytes.extend(block(&[1, 0, 0]));
+        for index in 0..ENTRIES {
+            // Type, flags, file flags, unpacked size, attributes, then the compression field:
+            // method 1, and solid after the first entry.
+            let solid = if index == 0 { 0 } else { 0x40 };
+            let mut file = vec![2, 0, 0, 0, 0, 0x80 | solid, 1, 1, 4];
+            file.extend(format!("{index:04}").bytes());
+            bytes.extend(block(&file));
+        }
+        bytes.extend(block(&[5, 0, 0]));
+        let set = VolumeSet::new(vec![io::Cursor::new(bytes)], None).unwrap();
+        let mut archive = Archive::open(set, &OpenOptions::default()).unwrap();
+        archive.list_all().unwrap();
+        assert_eq!(archive.entries().len(), ENTRIES);
+        assert!(archive.entries()[1..].iter().all(|entry| entry.solid));
+        for index in 0..ENTRIES {
+            archive.extract(index, &mut io::sink()).unwrap();
+        }
+        let looked_at = archive.looked_at.get();
+        assert!(
+            looked_at <= 4 * ENTRIES,
+            "{looked_at} looks at {ENTRIES} entries"
+        );
     }
 
     /// The window grows with the data it holds, not with the dictionary an entry declares.
