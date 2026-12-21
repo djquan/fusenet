@@ -334,6 +334,25 @@ async fn a_status_line_of_exactly_2048_bytes_with_its_line_break_still_parses() 
     assert_eq!(error.text.chars().count(), 200);
 }
 
+/// What a server says is shown to people and written to logs: an escape sequence in it would
+/// act on their terminal.
+#[tokio::test]
+async fn control_characters_in_a_servers_text_never_reach_the_error() {
+    let greeting = b"502 go\x1b]52;c;ZXZpbA==\x07 away\x08\x7f \xc2\x9b31m!\r\n";
+    let (client, mut peer) = duplex(8192);
+    peer.write_all(greeting).await.unwrap();
+    let error = Connection::handshake(client, None, &timeouts())
+        .await
+        .unwrap_err();
+    assert_eq!(error.code, Some(502));
+    let shown = error.to_string();
+    assert!(!shown.chars().any(char::is_control), "{shown:?}");
+    assert!(
+        shown.contains("go\u{fffd}]52;c;ZXZpbA==\u{fffd} away"),
+        "{shown:?}"
+    );
+}
+
 #[tokio::test]
 async fn closing_in_the_middle_of_things_is_transient() {
     for script in [
