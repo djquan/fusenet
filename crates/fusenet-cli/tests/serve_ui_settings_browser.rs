@@ -1088,7 +1088,7 @@ async fn the_log_page_filters_its_lines_by_level_and_by_text_and_refresh_reads_t
         .eval("document.getElementById('log-count').textContent")
         .await;
     assert!(
-        count.as_str().unwrap().starts_with("The newest"),
+        count.as_str().unwrap() == format!("{total} lines"),
         "with no filter the page says what it holds: {count}"
     );
 
@@ -1156,8 +1156,8 @@ async fn the_log_page_filters_its_lines_by_level_and_by_text_and_refresh_reads_t
             .await
             .as_str()
             .unwrap()
-            .starts_with("The newest"),
-        "with the filters off the count is the page's own sentence again"
+            == format!("{} lines", total + 1),
+        "with the filters off the count is the page's own again"
     );
     assert!(
         all[0].contains("epsilon five"),

@@ -231,7 +231,7 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("Allow private address") && html.contains("your own network"));
-        assert!(html.contains("indexer-result--bad"), "{html}");
+        assert!(html.contains("class=\"item-result alert\""), "{html}");
         assert!(
             !html.contains("hx-trigger=\"load\""),
             "an indexer that has been tested is not tested again"

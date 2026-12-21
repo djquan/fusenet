@@ -284,6 +284,13 @@ pub struct Found {
     pub next_label: String,
 }
 
+impl Found {
+    /// Whether there is a page before this one or after it.
+    pub fn paged(&self) -> bool {
+        self.prev.is_some() || self.next.is_some()
+    }
+}
+
 /// What the page shows below its form.
 #[derive(Debug, Clone, Default)]
 pub enum Outcome {

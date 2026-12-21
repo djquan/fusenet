@@ -87,7 +87,7 @@ fn base(fleet: &Fleet) -> String {
 }
 
 /// The titles of the rows, as the browser shows them, in order.
-const TITLES: &str = "JSON.stringify(Array.from(document.querySelectorAll('#results tr.release .result-title')).map((e) => e.textContent))";
+const TITLES: &str = "JSON.stringify(Array.from(document.querySelectorAll('#results tr.release .row-name')).map((e) => e.textContent))";
 
 async fn titles(browser: &Browser) -> Vec<String> {
     let text = browser.eval(TITLES).await;
@@ -369,7 +369,7 @@ async fn the_table_fits_a_laptop_with_its_title_wide_and_every_sort_link_works_o
             );
             browser.assert_clean(&format!("{what}: the table")).await;
             browser
-                .eval("document.querySelector('.result-count').scrollIntoView(); true")
+                .eval("document.querySelector('.list-head .count').scrollIntoView(); true")
                 .await;
             browser
                 .call(json!({"cmd": "screenshot", "path": evidence().join(format!("{device}-{scheme}.png"))}))
@@ -386,7 +386,7 @@ async fn the_table_fits_a_laptop_with_its_title_wide_and_every_sort_link_works_o
                 "{what}: a click on Size sorts"
             );
             browser
-                .eval("document.querySelector('.result-count').scrollIntoView(); true")
+                .eval("document.querySelector('.list-head .count').scrollIntoView(); true")
                 .await;
             browser
                 .call(json!({"cmd": "screenshot", "path": evidence().join(format!("{device}-sorted-{scheme}.png"))}))
@@ -486,7 +486,7 @@ async fn a_long_dotted_name_breaks_at_its_dots_so_the_table_fits_a_desktop_and_g
         .eval(
             "(() => { const grab = document.querySelector('#results tr.release [data-grab]').getBoundingClientRect(); \
              return JSON.stringify({ wide: document.documentElement.scrollWidth, inner: innerWidth, \
-               right: grab.right, title: document.querySelector('#results .result-title').textContent }); })()",
+               right: grab.right, title: document.querySelector('#results .row-name').textContent }); })()",
         )
         .await;
     let fit: Value = serde_json::from_str(fit.as_str().unwrap()).unwrap();

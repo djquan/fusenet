@@ -317,7 +317,7 @@ b_confirm
 expect "Delete with files (and Yes in the dialog) takes the row off the page" b_wait "$(hrow "$a") === null" 15
 expect "the API's history has not got it" test -z "$(history_status "$a")"
 expect "and its folder is gone" test ! -e "$folder"
-b_click ".tabs-lite a[href\$='archived=1']" > /dev/null
+b_click ".tabs a[href\$='archived=1']" > /dev/null
 expect "Archived lists the archive: the hostile job is in it" b_wait "$(hrow "$h2") !== null" 15
 
 # --- log out everywhere (on Settings, Security: the account menu logs this browser out only)

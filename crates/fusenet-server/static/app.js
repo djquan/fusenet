@@ -862,7 +862,7 @@
   // unless a form is open or a request is at work.
   if (document.getElementById('indexers')) {
     setInterval(() => {
-      const busy = document.querySelector('#indexers-panel .htmx-request, #indexer-new[open], .indexer-edit-box[open]');
+      const busy = document.querySelector('#indexers-panel .htmx-request, #indexer-new[open], #indexers .item-edit-box[open]');
       if (document.hidden || busy || !document.getElementById('indexers')) return;
       htmx.ajax('GET', location.pathname, { target: '#indexers', select: '#indexers', swap: 'outerHTML' });
     }, 30000);
@@ -1161,7 +1161,7 @@
     count.dataset.all ??= count.textContent;
     count.textContent = level.value === '' && text === ''
       ? count.dataset.all
-      : `${shown} of ${lines.length} lines match.`;
+      : `${shown} of ${lines.length} lines`;
   };
 
   // The filters live in the address, so a reload or a shared link keeps them.

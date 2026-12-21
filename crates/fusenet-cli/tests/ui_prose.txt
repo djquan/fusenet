@@ -4,8 +4,6 @@
 (a request for another host name) p: Open fusenet by its address, then add elsewhere.example.com in Settings, Security, Names fusenet answers to.
 (a request for another host name) p: fusenet does not answer requests addressed to the host name elsewhere.example.com here, because a web page on another site could be using that name to reach this server (DNS rebinding).
 (every page) p: Drop NZB files to add them
-/history p: N job · Today N.N KB · This week N.N KB · This month N.N KB
-/history p: N jobs
 /history p: Remove
 /history p: Retry with a password
 /history title: Finished.Job
@@ -63,7 +61,6 @@
 /settings/servers p: No news server is in use.
 /setup hint: At least N characters.
 /setup hint: Empty: N with TLS, N without.
-/system/log muted: The newest N lines.
 /system/orphans muted: No leftover folders.
 /system/orphans muted: The downloader is not running. Turn a news server on.
 /system/status hint: All servers together: N.N KB. Days are in UTC.

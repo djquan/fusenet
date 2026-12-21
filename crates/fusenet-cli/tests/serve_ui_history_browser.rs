@@ -20,7 +20,7 @@ fn row_of(id: &str) -> String {
 }
 
 /// The text of the Archive tab.
-const ARCHIVE_TAB: &str = "document.querySelector('nav.tabs-lite a:last-child').textContent";
+const ARCHIVE_TAB: &str = "document.querySelector('nav.tabs a:last-child').textContent";
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retry_with_a_wrong_password_drops_its_line_when_the_failed_row_comes_back() {
@@ -127,7 +127,7 @@ async fn the_archive_tab_counts_what_the_buttons_move_with_no_reload() {
         .wait_for(&format!("{ARCHIVE_TAB} === 'Archive (1)'"), 10)
         .await;
 
-    browser.click("nav.tabs-lite a:last-child").await;
+    browser.click("nav.tabs a:last-child").await;
     browser
         .wait_for(&format!("{} !== null", row_of(&id)), 15)
         .await;
@@ -147,7 +147,7 @@ async fn the_archive_tab_counts_what_the_buttons_move_with_no_reload() {
 /// Where a row's Details is: on the line of its facts, or below them.
 const DETAILS_PLACE: &str = "(() => {
   const row = document.querySelector('#history > li');
-  const meta = row.querySelector('.entry-meta').getBoundingClientRect();
+  const meta = row.querySelector('.row-facts').getBoundingClientRect();
   const summary = row.querySelector('details.entry-panel > summary').getBoundingClientRect();
   if (summary.top >= meta.bottom - 1) return 'below';
   return summary.left >= meta.right ? `after ${Math.round(summary.left)},${Math.round(summary.top)}` : 'over';

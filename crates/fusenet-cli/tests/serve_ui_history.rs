@@ -1279,7 +1279,11 @@ async fn the_pager_is_above_and_below_the_list_the_page_size_is_a_choice_and_tot
         PAGE,
         "a size that is not offered is the default"
     );
-    for part in ["Today ", "This week ", "This month "] {
+    for part in [
+        "<dt>Today</dt>",
+        "<dt>This week</dt>",
+        "<dt>This month</dt>",
+    ] {
         assert!(first.contains(part), "{part}: {first}");
     }
     assert!(
@@ -1650,7 +1654,7 @@ async fn the_category_filter_always_offers_default_and_the_totals_show_only_on_t
         html.contains("<label for=\"history-search\">Find</label>"),
         "{html}"
     );
-    assert!(html.contains(" · Today "), "{html}");
+    assert!(html.contains("<dt>Today</dt>"), "{html}");
     for narrowed in ["search=No", "category=tv", "failed=1", "archived=1"] {
         let html = page(&stack, &visit, narrowed).await;
         assert!(
@@ -1671,9 +1675,7 @@ async fn each_rows_details_is_named_for_a_screen_reader() {
         .find(|row| row.contains(&id))
         .unwrap();
     assert!(
-        row.contains(
-            "<summary>Details<span class=\"sr-only\"> of Named.Details.S01E01</span></summary>"
-        ),
+        row.contains(">Details<span class=\"sr-only\"> of Named.Details.S01E01</span></summary>"),
         "{row}"
     );
 }

@@ -9,7 +9,7 @@
 {%- else %}
 <header class="panel-head"><h2>{{ list.total }} leftover {% if list.total == 1 %}folder{% else %}folders{% endif %}</h2>
 {%- if list.total > 1 %}
-<form class="inline" method="post" action="{{ list.delete_all }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn--quiet btn--danger" type="submit" hx-post="{{ list.delete_all }}" hx-target="#orphans" hx-swap="outerHTML" hx-confirm="{{ list.delete_all_confirm }}" data-busy="Deleting…">Delete all</button></form>
+<form class="inline" method="post" action="{{ list.delete_all }}"><input type="hidden" name="csrf" value="{{ csrf }}"><button class="btn btn--quiet" type="submit" hx-post="{{ list.delete_all }}" hx-target="#orphans" hx-swap="outerHTML" hx-confirm="{{ list.delete_all_confirm }}" data-busy="Deleting…">Delete all</button></form>
 {%- endif %}</header>
 <ul class="items">
 {%- for row in list.rows %}

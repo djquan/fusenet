@@ -1836,7 +1836,7 @@ async fn the_shows_toggle_watches_the_show_and_leaves_each_episodes_own_choice()
 fn episodes_fact(answer: &str) -> Option<String> {
     let facts = between(
         answer,
-        "<dl class=\"show-facts\" id=\"show-facts\" hx-swap-oob=\"true\">",
+        "<dl class=\"facts-line\" id=\"show-facts\" hx-swap-oob=\"true\">",
         "</dl>",
     )?;
     between(facts, "<dt>Episodes</dt><dd>", "</dd>").map(str::to_owned)
@@ -1865,7 +1865,7 @@ async fn a_toggle_sends_the_shows_count_of_episodes_with_the_rows_it_changed() {
     assert_eq!(episodes_fact(&on).as_deref(), Some("0/3"));
     let page = world.get(&format!("/series/{id}")).await.text();
     assert!(
-        page.contains("<dl class=\"show-facts\" id=\"show-facts\">"),
+        page.contains("<dl class=\"facts-line\" id=\"show-facts\">"),
         "the page's facts are what an answer replaces: {page}"
     );
     assert!(page.contains("<dt>Episodes</dt><dd>0/3</dd>"));

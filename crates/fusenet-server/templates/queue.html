@@ -4,7 +4,7 @@
 {% block content %}
 <div id="queue-live" hx-ext="sse" sse-connect="{{ chrome.base }}/native/v1/events?rev={{ rev }}">
 <i sse-swap="queue" hx-swap="none" hidden></i><i sse-swap="gone" hx-swap="none" hidden></i><i sse-swap="place" hx-swap="none" hidden></i><i sse-swap="controls" hx-swap="none" hidden></i><i sse-swap="numbers" hx-swap="none" hidden></i><i sse-swap="notice" hx-swap="none" hidden></i>
-<div class="queue-head">
+<div class="page-head">
 <h1>Queue</h1>
 <div id="upload" class="add-actions" data-csrf="{{ chrome.csrf }}" data-max="{{ upload_cap }}" data-action="{{ chrome.base }}/queue/upload">
 {%- if !categories.is_empty() %}
@@ -41,11 +41,13 @@
 <div class="readout"><dt>Free space (downloads)</dt><dd data-f="free">{{ state.header.free }}</dd></div>
 </dl>
 {% call q::controls(state.controls, chrome.base, false) %}{% endcall %}
-<div id="queue-bar" class="listbar">
+<div id="queue-bar" class="list-head">
 <input id="pick-all" class="pick" type="checkbox" aria-label="Select all the jobs shown" data-pick-all>
 <span id="queue-count" class="count" aria-live="polite">{{ state.rows.len() }} job{% if state.rows.len() != 1 %}s{% endif %}</span>
-<label class="find" for="queue-search">Find</label><input id="queue-search" type="search" autocomplete="off">
-<select id="queue-cat" aria-label="Show one category"><option value="">All categories</option><option value="*">Default</option>{% for name in categories %}<option value="{{ name }}">{{ name }}</option>{% endfor %}</select>
+<div class="list-tools">
+<div class="field"><label for="queue-search">Find</label><input id="queue-search" type="search" autocomplete="off"></div>
+<div class="field"><label for="queue-cat">Category</label><select id="queue-cat" aria-label="Show one category"><option value="">All categories</option><option value="*">Default</option>{% for name in categories %}<option value="{{ name }}">{{ name }}</option>{% endfor %}</select></div>
+</div>
 </div>
 <div id="bulk" class="bulkbar" role="region" aria-label="Selected jobs" hidden>
 <span id="bulk-count" class="bulk-count">0 selected</span>

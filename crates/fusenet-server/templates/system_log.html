@@ -4,31 +4,24 @@
 {% block content %}
 <h1>System</h1>
 {% call m::tabs(tabs, "System") %}{% endcall %}
-<h2>Log</h2>
-<section class="panel" id="log">
-<header class="panel-head"><h3>Lines</h3>
-<span class="panel-actions"><a class="btn" href="{{ refresh }}" hx-get="{{ refresh }}" hx-target="#log-body" hx-select="#log-body" hx-swap="outerHTML" data-busy="Refreshing…">Refresh</a> <a class="btn" href="{{ download }}">Download log</a></span></header>
-<div class="log-tools" id="log-tools" hidden>
-<label>Level <select id="log-level"><option value="">Everything</option><option value="warn">Warnings and errors</option><option value="error">Errors only</option></select></label>
-<label>Find <input id="log-find" type="search" autocomplete="off" spellcheck="false"></label>
+<h2 class="sr-only">Log</h2>
+<section id="log">
+<div class="list-head">
+<span class="count" id="log-count">{{ self.count_text() }}</span>
+<div class="list-tools" id="log-tools" hidden>
+<div class="field"><label for="log-find">Find</label><input id="log-find" type="search" autocomplete="off" spellcheck="false"></div>
+<div class="field"><label for="log-level">Level</label><select id="log-level"><option value="">Everything</option><option value="warn">Warnings and errors</option><option value="error">Errors only</option></select></div>
+</div>
+<div class="list-acts"><a class="btn btn--quiet" href="{{ refresh }}" hx-get="{{ refresh }}" hx-target="#log-body" hx-select="#log-body" hx-select-oob="#log-count" hx-swap="outerHTML" data-busy="Refreshing…">Refresh</a><a class="btn btn--quiet" href="{{ download }}">Download log</a></div>
 </div>
 <div id="log-body">
-{%- match lines %}
-{%- when Some with (lines) %}
-{%- if lines.is_empty() %}
-<p class="muted" id="log-count">The log is empty.</p>
-{%- else %}
-<p class="muted" id="log-count">The newest {{ lines.len() }} lines.</p>
-{%- endif %}
 <ol class="log" id="log-lines">
+{%- if let Some(lines) = lines %}
 {%- for line in lines %}
 <li class="log-line" data-level="{{ line.level }}">{% if let Some(at) = line.at %}<time datetime="{{ at.iso }}" data-ts="{{ at.secs }}">{{ at.iso }}</time> {% endif %}{{ line.text }}</li>
 {%- endfor %}
+{%- endif %}
 </ol>
-{%- when None %}
-<p class="muted" id="log-count">There is no log file.</p>
-<ol class="log" id="log-lines"></ol>
-{%- endmatch %}
 </div>
 </section>
 {% endblock %}

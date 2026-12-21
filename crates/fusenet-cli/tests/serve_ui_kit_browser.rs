@@ -398,7 +398,7 @@ async fn a_failed_job_has_a_red_edge_a_finished_one_none_and_the_bulk_acts_are_l
         )
         .await;
     browser.click("[data-bulk=failed]").await;
-    assert!(browser.question().await.contains("1"));
+    assert!(browser.question().await.contains("failed"));
     browser.confirm().await;
     browser
         .wait_for(

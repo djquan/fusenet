@@ -1544,7 +1544,7 @@ async fn files_chosen_in_the_picker_or_dropped_on_the_page_are_added_and_each_an
 /// What the DOM of the Search page holds: each title as the page's text, and anything that is not
 /// the markup the template writes.
 const SEARCH_DOM: &str = "JSON.stringify({
-  titles: Array.from(document.querySelectorAll('#results .result-title')).map((e) => e.textContent),
+  titles: Array.from(document.querySelectorAll('#results .row-name')).map((e) => e.textContent),
   rows: document.querySelectorAll('#results tr.release').length,
   images: document.querySelectorAll('img').length,
   svgs: document.querySelectorAll('svg').length,
@@ -1594,7 +1594,7 @@ async fn wait_ready(browser: &Browser, selector: &str) {
 /// The row of the Search page titled `title`, as an expression.
 fn result_of(title: &str) -> String {
     format!(
-        "Array.from(document.querySelectorAll('#results tr.release')).find((li) => li.querySelector('.result-title').textContent === {})",
+        "Array.from(document.querySelectorAll('#results tr.release')).find((li) => li.querySelector('.row-name').textContent === {})",
         serde_json::to_string(title).unwrap()
     )
 }
@@ -1860,10 +1860,10 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
         .await;
 
     // A bad edit says what is wrong on the field and keeps the form as it was typed.
-    wait_ready(&browser, "#indexer-3 form.indexer-edit").await;
+    wait_ready(&browser, "#indexer-3 .item-edit-box form").await;
     browser.click("#indexer-3 summary[data-act=edit]").await;
     browser
-        .eval("(() => { const f = document.querySelector('#indexer-3 form.indexer-edit'); f.querySelector('[name=priority]').value = '0'; f.requestSubmit(); return true; })()")
+        .eval("(() => { const f = document.querySelector('#indexer-3 .item-edit-box form'); f.querySelector('[name=priority]').value = '0'; f.requestSubmit(); return true; })()")
         .await;
     browser
         .wait_for(
@@ -1873,16 +1873,16 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
         .await;
     assert_eq!(
         browser
-            .eval("document.querySelector('#indexer-3 form.indexer-edit [name=priority]').value")
+            .eval("document.querySelector('#indexer-3 .item-edit-box form [name=priority]').value")
             .await,
         "0",
         "the form keeps what was typed"
     );
     // The answer replaced the row: its form is sent by htmx once htmx has taken it up, and a
     // form sent before that would post by itself, with no token in the answer to carry.
-    wait_ready(&browser, "#indexer-3 form.indexer-edit").await;
+    wait_ready(&browser, "#indexer-3 .item-edit-box form").await;
     browser
-        .eval("(() => { const f = document.querySelector('#indexer-3 form.indexer-edit'); f.querySelector('[name=priority]').value = '7'; f.querySelector('[name=name]').value = 'Delta 7'; f.requestSubmit(); return true; })()")
+        .eval("(() => { const f = document.querySelector('#indexer-3 .item-edit-box form'); f.querySelector('[name=priority]').value = '7'; f.querySelector('[name=name]').value = 'Delta 7'; f.requestSubmit(); return true; })()")
         .await;
     browser
         .wait_for(
@@ -2906,11 +2906,11 @@ async fn at_two_thousand_pixels_a_long_name_is_not_cut_and_the_tab_says_what_the
     browser.sign_in(&url, &visit.session).await;
     browser.goto(&format!("{url}/queue")).await;
     browser
-        .wait_for("document.querySelector('#queue .job-name') !== null", 15)
+        .wait_for("document.querySelector('#queue .row-name') !== null", 15)
         .await;
     assert_eq!(
         browser
-            .eval("(() => { const e = document.querySelector('#queue .job-name'); return e.scrollWidth <= e.clientWidth; })()")
+            .eval("(() => { const e = document.querySelector('#queue .row-name'); return e.scrollWidth <= e.clientWidth; })()")
             .await,
         true,
         "the whole name is on the page at 2000 px"
@@ -3199,7 +3199,7 @@ async fn a_show_is_added_with_nothing_set_first_and_its_episodes_are_listed_and_
     browser.assert_clean("after Add").await;
     assert_eq!(
         browser
-            .eval("Array.from(document.querySelectorAll('#show .show-facts dd')).map((e) => e.textContent).join('|')")
+            .eval("Array.from(document.querySelectorAll('#show-facts dd')).map((e) => e.textContent).join('|')")
             .await,
         "NBC|Ended|720p|0/3|526"
     );

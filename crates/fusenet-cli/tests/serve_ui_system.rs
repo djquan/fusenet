@@ -713,7 +713,7 @@ async fn the_page_holds_the_last_500_lines_and_says_so() {
         lines[499]
     );
     assert!(!html.contains("seeded line number 700<"));
-    assert!(html.contains("The newest 500 lines"), "{html}");
+    assert!(html.contains(">Newest 500 lines<"), "{html}");
 }
 
 #[tokio::test]

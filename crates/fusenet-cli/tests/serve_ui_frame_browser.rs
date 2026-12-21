@@ -1318,7 +1318,7 @@ async fn on_a_phone_a_target_is_big_enough_for_a_thumb() {
     let [w, h]: [f64; 2] = serde_json::from_value(got).unwrap();
     assert!(w >= 20.0 && h >= 20.0, "Failed only is {w} by {h}");
     let tabs = browser
-        .eval("Math.min(...Array.from(document.querySelectorAll('.tabs-lite a')).map((a) => a.getBoundingClientRect().height))")
+        .eval("Math.min(...Array.from(document.querySelectorAll('.tabs a')).map((a) => a.getBoundingClientRect().height))")
         .await;
     assert!(
         tabs.as_f64().unwrap() >= 44.0,
