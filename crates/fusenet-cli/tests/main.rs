@@ -96,6 +96,7 @@ mod serve_ui_history;
 mod serve_ui_history_browser;
 mod serve_ui_import;
 mod serve_ui_indexers;
+mod serve_ui_kit_browser;
 mod serve_ui_load;
 mod serve_ui_prose;
 mod serve_ui_queue;
