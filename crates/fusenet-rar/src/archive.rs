@@ -489,15 +489,21 @@ impl<S: VolumeSource> Archive<S> {
             self.start_chain(index);
             return Ok(());
         }
+        // Extracting in archive order ends here, before the walk back over the chain: a chain can
+        // hold a million entries.
+        if self.unpacker.is_some() && self.decoded == previous {
+            return if self.outgrown_by(index) {
+                Err(RarError::ChainOutgrown { entry: index })
+            } else {
+                Ok(())
+            };
+        }
         let head = self.chain_head(index);
         let reached = self
             .decoded
             .filter(|&done| done >= head && done < index && self.unpacker.is_some());
         if reached.is_some() && self.outgrown_by(index) {
             return Err(RarError::ChainOutgrown { entry: index });
-        }
-        if reached.is_some() && self.decoded == previous {
-            return Ok(());
         }
         let mut next = match reached {
             Some(done) => self.next_member(done),
