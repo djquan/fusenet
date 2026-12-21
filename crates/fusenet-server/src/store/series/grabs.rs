@@ -6,7 +6,7 @@ use fusenet_tv::Quality;
 use rusqlite::{Connection, OptionalExtension, params};
 
 use super::{EpisodeFile, Store, StoreError, nzo_id, parsed, series_by_id, time, time_opt};
-use crate::domain::{EpisodeId, NzoId, SearchId, SeriesId, SeriesTarget, Timestamp};
+use crate::domain::{BlockReason, EpisodeId, NzoId, SearchId, SeriesId, SeriesTarget, Timestamp};
 
 /// What a show grabs a release for.
 #[derive(Debug, Clone)]
@@ -71,7 +71,7 @@ pub struct Settlement {
     pub files: Vec<(EpisodeId, EpisodeFile)>,
     /// When set: the grab's release title is blocked for the show with this reason, and every
     /// episode of the grab that has no file is searched for again.
-    pub block: Option<String>,
+    pub block: Option<BlockReason>,
 }
 
 /// What a queued search looks for.
@@ -563,14 +563,15 @@ fn settle(
             .map_err(|_| StoreError::Unrepresentable("a file size past i64::MAX"))?;
         place.execute(params![episode.get(), path, size, file.quality.to_string()])?;
     }
+    let reason = settlement.block.map(|reason| reason.to_string());
     conn.prepare("UPDATE series_grab SET settled = ?2, outcome = ?3 WHERE nzo_id = ?1")?
         .execute(params![
             nzo.as_str(),
             now.secs(),
-            settlement.block.as_deref().unwrap_or(IMPORTED)
+            reason.as_deref().unwrap_or(IMPORTED)
         ])?;
-    if let Some(reason) = &settlement.block {
-        block(conn, series, &title, reason, now)?;
+    if let Some(reason) = reason {
+        block(conn, series, &title, &reason, now)?;
         conn.prepare(&format!(
             "INSERT OR IGNORE INTO series_search (series, season, episode, asked) \
              SELECT ?2, NULL, e.id, ?3 FROM series_grab_episode g \

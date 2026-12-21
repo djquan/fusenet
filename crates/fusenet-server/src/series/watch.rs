@@ -26,7 +26,7 @@ use super::SeriesError;
 use super::hunt::{Gone, Hunter};
 use super::import::{self, Part, Plan};
 use crate::app::AppState;
-use crate::domain::{Outcome, Phase, SeriesTarget, Timestamp};
+use crate::domain::{BlockReason, Outcome, Phase, SeriesTarget, Timestamp};
 use crate::store::{SeriesGrab, Settlement, StoreError};
 
 /// How long the watcher waits for something to wake it before it looks again.
@@ -35,9 +35,6 @@ const TICK: Duration = Duration::from_secs(60);
 /// How often the watcher reads the store's count of job changes between its steps, to settle a
 /// job that ended without waiting for the next step.
 const JOB_POLL: Duration = Duration::from_secs(2);
-
-/// The longest reason a block of a release is given, in characters.
-const MAX_REASON_CHARS: usize = 200;
 
 /// What the warning of an episode that its blocks hold says after the show and the episode.
 const HELD: &str = "five of its releases were blocked in a week, so it is grabbed again only \
@@ -204,14 +201,14 @@ impl Watch {
                 continue;
             };
             match row.map(|row| row.phase) {
-                None => self.block(state, &grab, "removed").await?,
+                None => self.block(state, &grab, BlockReason::Removed).await?,
                 Some(Phase::Finished(Outcome::Completed { .. }))
                     if grab.next_try.is_some_and(|at| at > now) => {}
                 Some(Phase::Finished(Outcome::Completed { storage, .. })) => {
                     self.import(state, &grab, &storage).await?;
                 }
-                Some(Phase::Finished(Outcome::Failed { message, .. })) => {
-                    self.block(state, &grab, &format!("failed: {}", shortened(&message)))
+                Some(Phase::Finished(Outcome::Failed { kind, .. })) => {
+                    self.block(state, &grab, BlockReason::Failed(Some(kind)))
                         .await?;
                 }
                 Some(_) => {}
@@ -225,12 +222,12 @@ impl Watch {
         &self,
         state: &mut State,
         grab: &SeriesGrab,
-        reason: &str,
+        reason: BlockReason,
     ) -> Result<(), Stopped> {
         let now = self.app.series().clock().now();
         let settlement = Settlement {
             files: Vec::new(),
-            block: Some(reason.to_owned()),
+            block: Some(reason.clone()),
         };
         let settled = self
             .app
@@ -239,7 +236,7 @@ impl Watch {
             .await
             .reached("settle a grab")?;
         if settled == Some(true) {
-            tracing::info!(release = %grab.title, reason, "a release of a show is blocked");
+            tracing::info!(release = %grab.title, %reason, "a release of a show is blocked");
             self.say_held(state, grab).await?;
         }
         Ok(())
@@ -329,7 +326,7 @@ impl Watch {
                 .iter()
                 .map(|(season, number)| format!("S{season:02}E{number:02}"))
                 .collect();
-            format!("no video for {}", codes.join(", "))
+            BlockReason::NoVideo(codes.join(", "))
         });
         let folder_goes = imported.folder_goes();
         let now = series.clock().now();
@@ -351,7 +348,7 @@ impl Watch {
         }
         match &block {
             Some(reason) => {
-                tracing::info!(release = %grab.title, reason, "a release of a show is blocked");
+                tracing::info!(release = %grab.title, %reason, "a release of a show is blocked");
                 self.say_held(state, grab).await?;
             }
             None => tracing::info!(release = %grab.title, "a release of a show is imported"),
@@ -437,35 +434,9 @@ fn secs(every: Duration) -> i64 {
     i64::try_from(every.as_secs()).unwrap_or(i64::MAX)
 }
 
-/// `message` cut to the length a reason may have, on one line.
-fn shortened(message: &str) -> String {
-    let line = message.lines().next().unwrap_or_default().trim();
-    let mut cut: String = line.chars().take(MAX_REASON_CHARS).collect();
-    if line.chars().count() > MAX_REASON_CHARS {
-        cut.push_str("...");
-    }
-    cut
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn a_reason_is_the_first_line_and_not_longer_than_it_may_be() {
-        assert_eq!(shortened("no article was found"), "no article was found");
-        assert_eq!(shortened("first\nsecond"), "first");
-        assert_eq!(shortened("  padded \n"), "padded");
-        assert_eq!(shortened(""), "");
-        let long = "é".repeat(MAX_REASON_CHARS + 50);
-        let cut = shortened(&long);
-        assert_eq!(cut.chars().count(), MAX_REASON_CHARS + 3);
-        assert!(cut.ends_with("..."));
-        assert_eq!(
-            shortened(&"x".repeat(MAX_REASON_CHARS)).len(),
-            MAX_REASON_CHARS
-        );
-    }
 
     #[test]
     fn an_import_waits_a_minute_then_five_fifteen_sixty_minutes_and_six_hours_for_good() {

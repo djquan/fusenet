@@ -8,7 +8,7 @@ use std::str::FromStr;
 use fusenet_tv::Quality;
 use fusenet_tv::choose::ResolutionFilter;
 
-use super::{NzoId, Timestamp};
+use super::{FailKind, NzoId, Timestamp};
 
 macro_rules! row_id {
     ($(#[$meta:meta])* $name:ident) => {
@@ -108,8 +108,8 @@ impl SeriesTarget {
 pub enum GrabOutcome {
     /// Its job was imported.
     Imported,
-    /// Its release was blocked, for this reason: `removed`, `failed: …`, `no video for S01E08`.
-    Blocked(String),
+    /// Its release was blocked, for this reason.
+    Blocked(BlockReason),
 }
 
 impl GrabOutcome {
@@ -118,7 +118,51 @@ impl GrabOutcome {
         if text == "imported" {
             Self::Imported
         } else {
-            Self::Blocked(text.to_owned())
+            Self::Blocked(BlockReason::of(text))
+        }
+    }
+}
+
+/// Why the release of a grab is blocked. Its text is what the store holds.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum BlockReason {
+    /// The user took its job away: `removed`.
+    Removed,
+    /// Its job failed, in this way: `failed: incomplete`. The kind is `None` for a grab that an
+    /// earlier version settled, which kept the engine's message and not the kind.
+    Failed(Option<FailKind>),
+    /// Its job had no video for these episodes: `no video for S01E08, S01E09`.
+    NoVideo(String),
+}
+
+impl BlockReason {
+    const REMOVED: &str = "removed";
+    const FAILED: &str = "failed";
+    const NO_VIDEO: &str = "no video for ";
+
+    /// The reason a text of the store says.
+    fn of(text: &str) -> Self {
+        if text == Self::REMOVED {
+            Self::Removed
+        } else if let Some(episodes) = text.strip_prefix(Self::NO_VIDEO) {
+            Self::NoVideo(episodes.to_owned())
+        } else {
+            let kind = text
+                .strip_prefix(Self::FAILED)
+                .and_then(|rest| rest.strip_prefix(": "))
+                .and_then(FailKind::parse);
+            Self::Failed(kind)
+        }
+    }
+}
+
+impl fmt::Display for BlockReason {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Removed => f.write_str(Self::REMOVED),
+            Self::Failed(None) => f.write_str(Self::FAILED),
+            Self::Failed(Some(kind)) => write!(f, "{}: {}", Self::FAILED, kind.as_str()),
+            Self::NoVideo(episodes) => write!(f, "{}{episodes}", Self::NO_VIDEO),
         }
     }
 }
@@ -320,6 +364,42 @@ mod tests {
                 counts_as_aired(aired, numbered, file, NOW),
                 counts,
                 "aired {aired:?}, numbered {numbered}, file {file}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_grabs_end_is_read_back_from_the_text_it_is_stored_as() {
+        let failures = FailKind::ALL.map(|kind| BlockReason::Failed(Some(kind)));
+        let others = [
+            BlockReason::Removed,
+            BlockReason::Failed(None),
+            BlockReason::NoVideo("S01E08, S01E09".to_owned()),
+        ];
+        for reason in failures.into_iter().chain(others) {
+            assert_eq!(
+                GrabOutcome::of(&reason.to_string()),
+                GrabOutcome::Blocked(reason)
+            );
+        }
+        assert_eq!(GrabOutcome::of("imported"), GrabOutcome::Imported);
+        assert_eq!(
+            BlockReason::Failed(Some(FailKind::Incomplete)).to_string(),
+            "failed: incomplete"
+        );
+    }
+
+    #[test]
+    fn a_failure_an_earlier_version_stored_has_no_kind_and_none_of_its_message() {
+        for text in [
+            "failed: 5 of 5 segments are missing; the partial files are in /home/dan/work",
+            "failed: ",
+            "gone",
+        ] {
+            assert_eq!(
+                GrabOutcome::of(text),
+                GrabOutcome::Blocked(BlockReason::Failed(None)),
+                "{text}"
             );
         }
     }

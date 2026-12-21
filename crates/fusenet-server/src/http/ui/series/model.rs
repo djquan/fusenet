@@ -16,10 +16,11 @@ use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::ShowHit;
 
 use crate::domain::{
-    EpisodeId, EpisodeState, GrabOutcome, Monitor, NzoId, SearchId, SeriesId, SeriesTarget,
-    Timestamp, counts_as_aired, episode_state,
+    BlockReason, EpisodeId, EpisodeState, GrabOutcome, Monitor, NzoId, SearchId, SeriesId,
+    SeriesTarget, Timestamp, counts_as_aired, episode_state,
 };
 use crate::http::date::iso8601;
+use crate::http::ui::history::model::headline;
 use crate::series::{EpisodeView, ShowDetail, ShowSummary, SpecialView};
 use crate::store::{AcrossRow, SearchResult, SeriesRow, SettledGrab};
 
@@ -432,7 +433,8 @@ pub struct State {
 /// Why the last grab of an episode that is wanted again was blocked, and where its job is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Note {
-    /// The reason the watcher wrote: `no video for S01E08`, `removed`, `failed: …`.
+    /// `no video for S01E08`, `removed`, or for a job that failed the words History has for it:
+    /// `Missing articles`.
     pub text: String,
     /// The job's row in History, while it is there.
     pub href: Option<String>,
@@ -442,6 +444,16 @@ pub struct Note {
 fn history_row(last: &SettledGrab) -> Option<String> {
     last.in_history
         .then(|| format!("/history#job-{}", last.nzo_id))
+}
+
+/// Why a release was blocked, in History's words when its job failed (D24).
+fn reason_text(reason: &BlockReason) -> String {
+    match reason {
+        BlockReason::Failed(Some(kind)) => headline(*kind).to_owned(),
+        BlockReason::Removed | BlockReason::Failed(None) | BlockReason::NoVideo(_) => {
+            reason.to_string()
+        }
+    }
 }
 
 impl State {
@@ -473,7 +485,7 @@ impl State {
                     },
                 ),
             ) => Some(Note {
-                text: reason.clone(),
+                text: reason_text(reason),
                 href: history_row(last),
             }),
             _ => None,
@@ -820,6 +832,7 @@ mod tests {
     use fusenet_tv::{Quality, Resolution, Source};
 
     use super::*;
+    use crate::domain::FailKind;
 
     const NOW: Timestamp = Timestamp::from_secs(1_000_000);
 
@@ -1238,7 +1251,10 @@ mod tests {
             outcome,
             in_history,
         };
-        let blocked = settled(GrabOutcome::Blocked("no video for S01E08".to_owned()), true);
+        let blocked = settled(
+            GrabOutcome::Blocked(BlockReason::NoVideo("S01E08".to_owned())),
+            true,
+        );
         let wanted = State::of(&EpisodeState::Wanted, &finished, Some(&blocked));
         assert_eq!(
             wanted.note,
@@ -1248,7 +1264,7 @@ mod tests {
             })
         );
         assert_eq!(wanted.job, None);
-        let gone = settled(GrabOutcome::Blocked("removed".to_owned()), false);
+        let gone = settled(GrabOutcome::Blocked(BlockReason::Removed), false);
         assert_eq!(
             State::of(&EpisodeState::Wanted, &finished, Some(&gone)).note,
             Some(Note {
@@ -1256,6 +1272,15 @@ mod tests {
                 href: None
             })
         );
+        for (kind, text) in [
+            (Some(FailKind::Incomplete), "Missing articles"),
+            (Some(FailKind::Script), "Script failed"),
+            (None, "failed"),
+        ] {
+            let failed = settled(GrabOutcome::Blocked(BlockReason::Failed(kind)), true);
+            let shown = State::of(&EpisodeState::Wanted, &finished, Some(&failed));
+            assert_eq!(shown.note.unwrap().text, text);
+        }
         let imported = settled(GrabOutcome::Imported, true);
         assert_eq!(
             State::of(&EpisodeState::Wanted, &finished, Some(&imported)).note,
