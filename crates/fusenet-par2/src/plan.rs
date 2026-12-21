@@ -13,7 +13,9 @@ use crate::verify::{DamageReport, FileState};
 ///
 /// A set of small slices is held to fewer. The solve multiply-accumulates about `4 * n^3` bytes
 /// and the repair it serves about `n` times the bytes of the set's slices, so a repair solves
-/// for more than 1024 slices only while the solve costs no more than the repair.
+/// for more than 1024 slices only while the solve costs no more than the repair. A block that adds
+/// nothing costs the solve as much as one that does, so it gives up after as many of those as
+/// there are lost slices, or 1024.
 pub const MAX_LOST_SLICES: u32 = 8192;
 
 /// Lost slices solved for in any set, however small its slices: a few CPU-seconds of solve.
@@ -93,13 +95,13 @@ impl RecoverySet {
     ///
     /// Blocks are taken in ascending exponent order. A block that adds nothing to the ones
     /// already chosen (the spec's matrix is not invertible for every set of exponents) is
-    /// skipped in favour of the next.
+    /// skipped in favour of the next, up to as many as slices are lost, or 1024.
     ///
     /// # Errors
     ///
     /// [`RepairError::TooManyLost`] past the lost slices [`MAX_LOST_SLICES`] lets this set
     /// solve for, whatever blocks exist, [`RepairError::Unrepairable`] when fewer usable blocks
-    /// exist than slices are lost, [`RepairError::Singular`] when no choice of them determines
+    /// exist than slices are lost, [`RepairError::Singular`] when the blocks tried do not determine
     /// every lost slice, [`RepairError::TooManySlices`] when the set has more slices than the
     /// format has constants for, and [`RepairError::ReportMismatch`] when `report` is not a
     /// report of this set.
@@ -134,6 +136,7 @@ impl RecoverySet {
         let lost_constants: Vec<u16> = plan.lost.iter().map(|l| constants[l.global]).collect();
         let mut solver = Solver::new(needed);
         let mut equation = vec![0u16; needed];
+        let mut skips_left = needed.max(SOLVE_FLOOR as usize);
         for &block in &self.recovery_blocks {
             for (weight, &constant) in equation.iter_mut().zip(&lost_constants) {
                 *weight = gf::pow(constant, u64::from(block.exponent));
@@ -141,6 +144,11 @@ impl RecoverySet {
             if solver.offer(&equation) {
                 plan.blocks.push(block);
                 if solver.is_full() {
+                    break;
+                }
+            } else {
+                skips_left -= 1;
+                if skips_left == 0 {
                     break;
                 }
             }
