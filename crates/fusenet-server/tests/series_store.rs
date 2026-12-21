@@ -11,8 +11,8 @@ use std::path::PathBuf;
 
 use common::TempDir;
 use fusenet_server::domain::{
-    BlockReason, EpisodeId, FailKind, Monitor, ReleaseLink, SearchId, SeriesId, SeriesTarget,
-    counts_as_aired,
+    Asker, BlockReason, EpisodeId, FailKind, Monitor, ReleaseLink, SearchId, SeriesId,
+    SeriesTarget, counts_as_aired,
 };
 use fusenet_server::store::{
     EpisodeFile, JobRelease, NewSeries, NewSeriesGrab, Refreshed, SearchScope, SeriesAdded,
@@ -400,7 +400,7 @@ async fn a_refresh_drops_what_tvmaze_dropped_unless_it_has_a_file() {
         .await
         .unwrap();
     rig.store
-        .queue_series_search(SeriesTarget::Episode(id, two), at(1_600))
+        .queue_series_search(SeriesTarget::Episode(id, two), at(1_600), Asker::Watcher)
         .await
         .unwrap();
 
@@ -1233,7 +1233,12 @@ async fn a_search_that_waits_is_asked_once_and_stays_until_it_is_finished() {
     let ids: Vec<EpisodeId> = rig.episodes(id).await.iter().map(|e| e.4).collect();
     let ask = |target, now| {
         let store = rig.store.clone();
-        async move { store.queue_series_search(target, at(now)).await.unwrap() }
+        async move {
+            store
+                .queue_series_search(target, at(now), Asker::Watcher)
+                .await
+                .unwrap()
+        }
     };
     assert!(ask(SeriesTarget::Show(id), 10).await);
     assert!(ask(SeriesTarget::Show(id), 20).await);
@@ -1296,6 +1301,58 @@ async fn a_search_that_waits_is_asked_once_and_stays_until_it_is_finished() {
         "a search that ran can be asked again"
     );
     assert_eq!(rig.store.queued_series_searches(10).await.unwrap().len(), 4);
+}
+
+#[tokio::test]
+async fn a_persons_search_is_before_the_watchers_and_takes_over_the_one_that_waits() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::None).await;
+    let ids: Vec<EpisodeId> = rig.episodes(id).await.iter().map(|e| e.4).collect();
+    let ask = |target, now, asker| {
+        let store = rig.store.clone();
+        async move {
+            assert!(
+                store
+                    .queue_series_search(target, at(now), asker)
+                    .await
+                    .unwrap()
+            );
+        }
+    };
+    let waiting = || async {
+        let searches = rig.store.queued_series_searches(10).await.unwrap();
+        searches
+            .iter()
+            .map(|s| (s.scope, s.asked, s.asker))
+            .collect::<Vec<_>>()
+    };
+    let (first, second) = (
+        SeriesTarget::Episode(id, ids[0]),
+        SeriesTarget::Episode(id, ids[1]),
+    );
+    ask(SeriesTarget::Show(id), 10, Asker::Watcher).await;
+    ask(first, 20, Asker::Watcher).await;
+    ask(second, 30, Asker::Person).await;
+    assert_eq!(
+        waiting().await,
+        [
+            (SearchScope::Episode(ids[1]), at(30), Asker::Person),
+            (SearchScope::Show, at(10), Asker::Watcher),
+            (SearchScope::Episode(ids[0]), at(20), Asker::Watcher),
+        ]
+    );
+
+    ask(first, 40, Asker::Person).await;
+    ask(second, 50, Asker::Watcher).await;
+    assert_eq!(
+        waiting().await,
+        [
+            (SearchScope::Episode(ids[0]), at(20), Asker::Person),
+            (SearchScope::Episode(ids[1]), at(30), Asker::Person),
+            (SearchScope::Show, at(10), Asker::Watcher),
+        ],
+        "asked for by a person it is a person's, and the watcher's ask does not take it back"
+    );
 }
 
 #[tokio::test]
@@ -1566,7 +1623,10 @@ async fn a_search_of_nothing_that_is_there_is_not_queued() {
         SeriesTarget::Episode(id, others),
     ] {
         assert!(
-            !rig.store.queue_series_search(target, at(1)).await.unwrap(),
+            !rig.store
+                .queue_series_search(target, at(1), Asker::Person)
+                .await
+                .unwrap(),
             "{target:?}"
         );
     }
@@ -1610,7 +1670,7 @@ async fn removing_a_show_takes_every_row_that_belongs_to_it_and_no_other() {
             .await
             .unwrap();
         rig.store
-            .queue_series_search(SeriesTarget::Season(id, 1), at(2_000))
+            .queue_series_search(SeriesTarget::Season(id, 1), at(2_000), Asker::Watcher)
             .await
             .unwrap();
     }

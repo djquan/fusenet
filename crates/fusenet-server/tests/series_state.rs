@@ -23,6 +23,33 @@ async fn rig() -> Rig {
     rig
 }
 
+/// The same with an indexer in the settings, which nothing here asks: `on` or not.
+async fn rig_with_indexer(on: bool) -> Rig {
+    let indexer = format!(
+        "\n[[indexer]]\nid = 3\nname = \"Fake\"\nurl = \"http://127.0.0.1:9\"\n\
+         api_key = \"0123456789abcdef0123456789abcdef\"\nallow_private = true\nenabled = {on}\n"
+    );
+    let rig = Rig::with_settings(Vec::new(), &indexer).await;
+    rig.tvmaze.set_shows(vec![office(rig.now())]);
+    rig
+}
+
+#[tokio::test]
+async fn a_search_asked_for_with_no_indexer_on_is_refused_and_queues_nothing() {
+    for rig in [rig().await, rig_with_indexer(false).await] {
+        let id = rig.series.add(OFFICE, how(Monitor::None)).await.unwrap();
+        let error = rig
+            .series
+            .ask_search(SeriesTarget::Show(id))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, SeriesError::NoIndexer), "{error:?}");
+        assert_eq!(error.to_string(), "No indexer is on.");
+        assert!(rig.series.wake().notified().now_or_never().is_none());
+        assert_eq!(rig.rows("series_search"), 0);
+    }
+}
+
 fn states(detail: &fusenet_server::series::ShowDetail) -> Vec<(u16, u16, EpisodeState)> {
     detail
         .episodes
@@ -562,7 +589,7 @@ async fn monitoring_what_is_not_there_is_not_found() {
 
 #[tokio::test]
 async fn asking_for_a_search_queues_a_row_and_wakes_the_watcher_once_for_the_same_ask() {
-    let rig = rig().await;
+    let rig = rig_with_indexer(true).await;
     let id = rig.series.add(OFFICE, how(Monitor::None)).await.unwrap();
     let wake = rig.series.wake();
     assert!(wake.notified().now_or_never().is_none());
@@ -604,7 +631,7 @@ async fn asking_for_a_search_queues_a_row_and_wakes_the_watcher_once_for_the_sam
 
 #[tokio::test]
 async fn asking_for_a_search_of_what_is_not_there_is_not_found_and_wakes_nobody() {
-    let rig = rig().await;
+    let rig = rig_with_indexer(true).await;
     let id = rig.series.add(OFFICE, how(Monitor::None)).await.unwrap();
     for target in [
         SeriesTarget::Show(SeriesId::new(99)),
@@ -625,7 +652,7 @@ async fn asking_for_a_search_of_what_is_not_there_is_not_found_and_wakes_nobody(
 
 #[tokio::test]
 async fn removing_a_show_leaves_nothing_of_it_in_any_table_and_not_its_files() {
-    let rig = rig().await;
+    let rig = rig_with_indexer(true).await;
     let id = rig.add_all(OFFICE).await;
     let e1 = episode(&rig, id, 1, 1).await;
     let e2 = episode(&rig, id, 1, 2).await;

@@ -678,6 +678,98 @@ async fn a_search_no_indexer_answers_stays_in_the_queue_and_is_run_when_one_does
     assert!(matches!(w.state(id, 1, 1).await, EpisodeState::Grabbed(_)));
 }
 
+/// The error of an indexer that is down.
+fn down() -> IndexerFaults {
+    IndexerFaults {
+        error: Some(ErrorReply {
+            status: 503,
+            code: 900,
+            description: "down".into(),
+        }),
+        ..IndexerFaults::default()
+    }
+}
+
+#[tokio::test]
+async fn a_search_a_person_asked_for_ends_when_no_indexer_answers_and_the_watchers_waits() {
+    let mut w = World::start(spec()).await;
+    w.tvmaze.set_shows(vec![two_seasons(w.now())]);
+    w.indexer
+        .set_releases(vec![release(E1, Some(TVDB), 1, 1, w.nzb(0))]);
+    w.indexer.set_faults(down());
+    let id = w.add_all(OFFICE).await;
+    let pilot = w.episode(id, 1, 1).await.id;
+    for target in [
+        SeriesTarget::Season(id, 1),
+        SeriesTarget::Episode(id, pilot),
+    ] {
+        w.app.series().ask_search(target).await.unwrap();
+    }
+
+    w.step().await;
+
+    let ended: Vec<SearchRow> = w
+        .searches(id)
+        .into_iter()
+        .filter(|row| row.finished.is_some() && row.note.is_some())
+        .collect();
+    let now = w.now();
+    assert_eq!(
+        ended,
+        [
+            SearchRow::done("season 1", now, 0, Some("no indexer answered")),
+            SearchRow::done(
+                &format!("episode {}", pilot.get()),
+                now,
+                0,
+                Some("no indexer answered")
+            ),
+        ],
+        "both are over, though the search the add asked for was before them"
+    );
+    assert!(w.queued().await >= 1, "the search of the add waits");
+    assert_eq!(
+        w.searched(id, 1, 1).await,
+        None,
+        "an episode no indexer was heard of was not searched for"
+    );
+
+    w.indexer.set_faults(IndexerFaults::default());
+    w.advance(3_600);
+    w.step().await;
+    assert_eq!(w.live_titles().await, [E1], "and is run when one answers");
+}
+
+#[tokio::test]
+async fn a_search_that_waits_when_the_last_indexer_is_turned_off_ends_if_a_person_asked_for_it() {
+    let mut w = World::start(spec()).await;
+    w.tvmaze.set_shows(vec![two_seasons(w.now())]);
+    let id = w.add_all(OFFICE).await;
+    w.app
+        .series()
+        .ask_search(SeriesTarget::Season(id, 2))
+        .await
+        .unwrap();
+    w.app
+        .writer()
+        .edit(|document| {
+            let indexers = document["indexer"].as_array_of_tables_mut().unwrap();
+            indexers.get_mut(0).unwrap()["enabled"] = fusenet_config::toml_edit::value(false);
+        })
+        .await
+        .unwrap();
+
+    w.step().await;
+
+    let now = w.now();
+    assert_eq!(
+        w.searches(id)[1],
+        SearchRow::done("season 2", now, 0, Some("no indexer answered"))
+    );
+    assert_eq!(w.queued().await, 1, "the search the add asked for waits");
+    assert!(w.indexer.requests().is_empty());
+}
+
 /// An indexer that refuses the request of a search (error 201) refuses it at every ask, and
 /// nothing holds the indexer for it. So the search is over, and the searches after it are run.
 #[tokio::test]
@@ -943,8 +1035,8 @@ async fn a_season_search_cut_at_its_last_page_asks_for_each_episode_it_still_wan
     assert_eq!(
         w.searches(id),
         [
-            SearchRow::done("show", now, 0, Some("by season")),
-            SearchRow::done("season 1", now, 0, Some("by episode")),
+            SearchRow::done("show", now, 0, None),
+            SearchRow::done("season 1", now, 0, None),
             SearchRow::done(&format!("episode {}", e1.get()), now, 1, None),
             SearchRow::done(
                 &format!("episode {}", e2.get()),
@@ -1008,7 +1100,7 @@ async fn a_daily_show_whose_season_search_is_cut_asks_for_no_episode_one_by_one(
     assert_eq!(
         w.searches(id),
         [
-            SearchRow::done("show", now, 0, Some("by season")),
+            SearchRow::done("show", now, 0, None),
             SearchRow::done("season 2024", now, 0, Some("nothing found")),
         ]
     );
@@ -1229,7 +1321,7 @@ async fn a_search_that_ran_keeps_what_it_grabbed_and_why_it_grabbed_nothing_for_
     assert_eq!(
         w.searches(id),
         [
-            SearchRow::done("show", started, 0, Some("by season")),
+            SearchRow::done("show", started, 0, None),
             SearchRow::done("season 1", started, 2, None),
             SearchRow::done("season 2", started, 0, Some("nothing found")),
         ],

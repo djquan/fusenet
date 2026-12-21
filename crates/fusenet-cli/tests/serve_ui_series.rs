@@ -10,7 +10,9 @@ use crate::support;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use fusenet_testserver::{FakeShow, TvmazeConfig, TvmazeFaults, TvmazeServer};
+use fusenet_testserver::{
+    FakeShow, IndexerConfig, IndexerFaults, IndexerServer, TvmazeConfig, TvmazeFaults, TvmazeServer,
+};
 use rusqlite::{Connection, params};
 use support::Scratch;
 use support::serve::{Opts, Req, Resp, Serve, config_text};
@@ -18,6 +20,9 @@ use support::stack::{Make, Stack};
 use support::ui::{HOSTILE, HOSTILE_ESCAPED, PASSWORD, Visit, set_password};
 
 const DAY: i64 = 86_400;
+
+/// The key the fake indexer asks for.
+const INDEXER_KEY: &str = "idxkey-0123456789abcdef0123456789abcdef";
 
 fn now() -> i64 {
     i64::try_from(
@@ -71,6 +76,7 @@ pub(crate) struct World {
     pub(crate) stack: Stack,
     pub(crate) tvmaze: TvmazeServer,
     pub(crate) library: Scratch,
+    _indexer: Option<IndexerServer>,
     pub(crate) visit: Visit,
 }
 
@@ -84,12 +90,41 @@ impl World {
         Self::build(name, false, true).await
     }
 
+    /// The same with an indexer that holds every search of the watcher, so that a Search can be
+    /// asked for and waits for the test to finish it (`finish_search`).
+    pub(crate) async fn with_indexer(name: &str) -> Self {
+        let indexer = IndexerServer::start(IndexerConfig::new(INDEXER_KEY, Vec::new()))
+            .await
+            .unwrap();
+        indexer.set_faults(IndexerFaults {
+            hold_api: true,
+            ..IndexerFaults::default()
+        });
+        Self::build_with(name, true, true, Some(indexer)).await
+    }
+
     /// The same with a news server, so that a job can finish.
     pub(crate) async fn with_news(name: &str) -> Self {
         Self::build(name, true, false).await
     }
 
     async fn build(name: &str, library: bool, no_server: bool) -> Self {
+        Self::build_with(name, library, no_server, None).await
+    }
+
+    async fn build_with(
+        name: &str,
+        library: bool,
+        no_server: bool,
+        indexer: Option<IndexerServer>,
+    ) -> Self {
+        let indexer_lines = indexer.as_ref().map_or_else(String::new, |indexer| {
+            format!(
+                "\n[[indexer]]\nid = 3\nname = \"Fake\"\nurl = \"{}\"\napi_key = \"{INDEXER_KEY}\"\n\
+                 allow_private = true\ntimeout = \"10m\"\n",
+                indexer.url()
+            )
+        });
         let tvmaze = TvmazeServer::start(TvmazeConfig::new(shows()))
             .await
             .unwrap();
@@ -110,7 +145,7 @@ impl World {
                 part_size: 100_000,
                 no_server,
                 downloads: format!(
-                    "\n[series]\nmetadata_url = \"{}\"\n{library_line}",
+                    "\n[series]\nmetadata_url = \"{}\"\n{library_line}{indexer_lines}",
                     tvmaze.url()
                 ),
                 ..Make::default()
@@ -123,6 +158,7 @@ impl World {
             stack,
             tvmaze,
             library: outside,
+            _indexer: indexer,
             visit,
         }
     }
@@ -1613,19 +1649,12 @@ async fn a_row_says_how_its_last_grab_ended_and_where_its_file_is() {
 async fn a_grab_of_a_job_in_the_queue_is_grabbed_after_a_step_of_the_watcher() {
     let world = World::start("series-watcher-step").await;
     let id = world.add(526, "any", "all").await;
-    let (pilot, diversity, dundies) = (
-        world.episode(id, 1, 1),
-        world.episode(id, 1, 2),
-        world.episode(id, 2, 1),
-    );
+    let (diversity, dundies) = (world.episode(id, 1, 2), world.episode(id, 2, 1));
     let waiting = world.paused_job("Waiting.Job").await;
     world.grab(id, diversity, &waiting);
     world.grab_of_a_job_that_is_gone(id, dundies, "SABnzbd_nzo_deadbeef", "Gone");
 
-    let asked = world
-        .htmx(&format!("/series/{id}/episode/{pilot}/search"), &[])
-        .await;
-    assert_eq!(asked.status, 200, "{}", asked.text());
+    world.add(527, "any", "all").await;
     support::eventually("the watcher settles the grab of a job that is gone", || {
         world.is_settled("SABnzbd_nzo_deadbeef")
     })
@@ -1918,13 +1947,16 @@ fn busy(html: &str) -> Option<String> {
 /// busy until the watcher has run it, and then says what came of it.
 #[tokio::test]
 async fn a_search_is_a_row_of_the_queue_and_its_button_waits_for_it_and_says_what_it_found() {
-    let world = World::start("series-search-button").await;
+    let world = World::with_indexer("series-search-button").await;
     let id = world.add(526, "any", "none").await;
     assert_eq!(
         world.searches(),
         [],
         "a show added to watch nothing is not searched for"
     );
+    world
+        .htmx(&format!("/series/{id}/season/1/monitor"), &[])
+        .await;
     let pilot = world.episode(id, 1, 1);
 
     let season = world
@@ -2023,15 +2055,43 @@ async fn a_search_is_a_row_of_the_queue_and_its_button_waits_for_it_and_says_wha
     );
 }
 
+/// The reviewer turned the only indexer off, and Search said "Searching…" for ever.
+#[tokio::test]
+async fn a_search_with_no_indexer_on_is_refused_at_once_and_queues_nothing() {
+    let world = World::start("series-search-no-indexer").await;
+    let id = world.add(526, "any", "none").await;
+    let pilot = world.episode(id, 1, 1);
+    for path in [
+        format!("/series/{id}/search"),
+        format!("/series/{id}/season/1/search"),
+        format!("/series/{id}/episode/{pilot}/search"),
+    ] {
+        let refused = world.htmx(&path, &[]).await;
+        assert_eq!(refused.status, 409, "{path}");
+        assert_eq!(refused.text(), "No indexer is on.");
+    }
+    assert_eq!(world.searches(), []);
+    let page = world.get(&format!("/series/{id}")).await.text();
+    assert_eq!(busy(&page), None);
+}
+
 #[tokio::test]
 async fn a_search_that_waits_is_asked_once() {
-    let world = World::start("series-search-once").await;
-    let id = world.add(526, "any", "none").await;
+    let world = World::with_indexer("series-search-once").await;
+    let id = world.add(526, "any", "all").await;
     for _ in 0..2 {
-        let again = world.htmx(&format!("/series/{id}/search"), &[]).await;
+        let again = world
+            .htmx(&format!("/series/{id}/season/1/search"), &[])
+            .await;
         assert!(busy(&again.text()).is_some());
     }
-    assert_eq!(world.searches(), [(id, None, None)]);
+    let season = (id, Some(1), None);
+    let asked = world.searches();
+    assert_eq!(
+        asked.iter().filter(|search| **search == season).count(),
+        1,
+        "{asked:?}"
+    );
 }
 
 #[tokio::test]
@@ -2077,7 +2137,7 @@ async fn removing_a_show_takes_its_rows_and_leaves_its_files() {
 
 #[tokio::test]
 async fn a_show_with_a_hostile_name_is_text_on_every_page_and_in_every_answer() {
-    let world = World::start("series-hostile").await;
+    let world = World::with_indexer("series-hostile").await;
     let id = world.add(900, "any", "all").await;
     let list = world.get("/series").await.text();
     assert!(!list.contains("<img src=x"), "{list}");
