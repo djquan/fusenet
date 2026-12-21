@@ -20,7 +20,7 @@ fusenet-tv = { path = "../crates/fusenet-tv" }
 fusenet-yenc = { path = "../crates/fusenet-yenc" }
 libfuzzer-sys = "0.4.13"
 md-5 = { version = "0.11.0", default-features = false }
-serde_json = "1.0.154"
+serde_json = "1.0.157"
 tokio = { version = "1.54.1", default-features = false, features = ["rt", "time", "io-util", "macros", "test-util"] }
 
 [[bin]]
