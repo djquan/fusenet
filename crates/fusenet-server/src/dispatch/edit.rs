@@ -1,6 +1,7 @@
 //! Changes of a queued job that may move its folder: a rename and a change of category. The
 //! folder follows only while the engine has no work directory for the job's content. Once it has
-//! one, the folder is the engine's (HP4), and only what the queue shows changes.
+//! one, the folder is the engine's (HP4), and only what the queue shows changes. A job grabbed for
+//! a watched show is published where the import looks for it, whatever its category.
 
 use std::path::{Path, PathBuf};
 
@@ -61,7 +62,8 @@ impl Actor {
                 script,
                 output_dir,
             } => {
-                let target = unbegun.map(|nzb| Target {
+                let for_a_show = self.store.series_grab(id).await?.is_some();
+                let target = unbegun.filter(|_| !for_a_show).map(|nzb| Target {
                     output_dir,
                     folder: nzb.target.folder.clone(),
                 });

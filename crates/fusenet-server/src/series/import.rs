@@ -15,6 +15,7 @@
 //! name this module gives it.
 
 use std::collections::{BTreeSet, HashSet};
+use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io;
 use std::path::{Component, Path, PathBuf};
@@ -24,6 +25,7 @@ use fusenet_tv::release::{Numbering, parse};
 use rustix::fs::{CWD, RenameFlags};
 use rustix::io::Errno;
 
+use super::INCOMING;
 use crate::domain::EpisodeId;
 use crate::store::EpisodeFile;
 
@@ -553,10 +555,10 @@ fn named_quality(stem: &str) -> Option<Quality> {
 }
 
 /// Removes the finished folder of a job, which [`Imported::folder_goes`] says may go. It does so
-/// only for a folder that sits directly in the library's `incoming` folder, whatever the row of
-/// the job says.
-pub(super) fn remove_finished(storage: &Path, incoming: &Path) -> io::Result<()> {
-    if storage.parent() != Some(incoming) {
+/// only for a folder that sits directly in an [`INCOMING`] folder, whatever the row of the job says:
+/// that of the library, or of the one it was before the category's folder changed.
+pub(super) fn remove_finished(storage: &Path) -> io::Result<()> {
+    if storage.parent().and_then(Path::file_name) != Some(OsStr::new(INCOMING)) {
         return Ok(());
     }
     match fs::remove_dir_all(storage) {

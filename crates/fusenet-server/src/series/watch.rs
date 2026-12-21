@@ -23,7 +23,7 @@ use std::time::Duration;
 use tokio::task::JoinHandle;
 
 use super::SeriesError;
-use super::hunt::Hunter;
+use super::hunt::{Gone, Hunter};
 use super::import::{self, Part, Plan};
 use crate::app::AppState;
 use crate::domain::{Outcome, Phase, SeriesTarget, Timestamp};
@@ -84,6 +84,8 @@ struct State {
     /// The warnings already written, so that a step that meets the same trouble again does not
     /// write it again.
     said: HashSet<String>,
+    /// The releases the indexers did not have lately.
+    gone: Gone,
 }
 
 /// A [`Watch`] that steps when it is told to.
@@ -170,7 +172,7 @@ impl Watch {
             );
             return self.say(state, &text).await;
         }
-        let mut hunter = Hunter::new(&self.app).await?;
+        let mut hunter = Hunter::new(&self.app, &mut state.gone).await?;
         hunter.backlog().await?;
         hunter.searches().await?;
         let now = self.app.series().clock().now();
@@ -289,7 +291,6 @@ impl Watch {
         storage: &Path,
     ) -> Result<(), Stopped> {
         let series = self.app.series();
-        let library = series.library();
         let Some(Some(rows)) = self
             .app
             .store()
@@ -311,7 +312,7 @@ impl Watch {
             })
             .collect();
         let plan = Plan {
-            library: library.root().to_owned(),
+            library: series.library().root().to_owned(),
             folder: rows.series.folder.clone(),
             storage: storage.to_owned(),
             quality: grab.quality,
@@ -357,10 +358,8 @@ impl Watch {
         }
         if folder_goes {
             let storage = storage.to_owned();
-            let incoming = library.incoming();
             let removed =
-                tokio::task::spawn_blocking(move || import::remove_finished(&storage, &incoming))
-                    .await;
+                tokio::task::spawn_blocking(move || import::remove_finished(&storage)).await;
             if let Ok(Err(error)) = removed {
                 tracing::warn!(%error, release = %grab.title, "the finished folder of an imported release could not be removed");
             }

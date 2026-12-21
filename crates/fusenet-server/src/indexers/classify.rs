@@ -279,6 +279,17 @@ impl Why {
 }
 
 impl Failure {
+    /// Whether the indexer refuses this very request ([`Verdict::Rejected`]): it would refuse it
+    /// again, and nothing holds the indexer for it.
+    pub fn refuses_request(&self) -> bool {
+        self.status == 200
+    }
+
+    /// Whether the release is not to be had: a takedown, or something sent that is no NZB.
+    pub fn release_is_gone(&self) -> bool {
+        self.status == 404
+    }
+
     /// The table of HP7, for a verdict that is not `Ok`. `upstream` is the error document the
     /// indexer sent, if it sent one: the codes 100 to 199 and 200 to 203 go on as they are. `why`
     /// is what the web UI says.

@@ -12,6 +12,7 @@ use serde_json::Value;
 use crate::domain::appsync::{Facts, facts};
 use crate::outbound::{BodyCap, Error, Method, Outbound, Payload, Reply, StatusCode, Url};
 use crate::plain::Phrase;
+use crate::redact::blank_named;
 
 /// Which list of an app a call is about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -273,7 +274,7 @@ impl Arr {
                 .headers
                 .get("location")
                 .and_then(|value| value.to_str().ok())
-                .map(|location| location.chars().take(200).collect::<String>());
+                .map(|location| blank_named(location).chars().take(200).collect::<String>());
             return Err(ArrError::NotThatApp(format!(
                 "{} answered with a redirect ({}){}. fusenet does not follow redirects: give the address it redirects to.",
                 self.app(),
@@ -306,10 +307,11 @@ impl Arr {
     }
 }
 
-/// What an app says when it refuses: a list of validation failures, or one message.
+/// What an app says when it refuses: a list of validation failures, or one message. It may name
+/// the URL of a call it made to fusenet, whose key goes.
 fn refusal(body: &[u8]) -> Option<String> {
     let body: Value = serde_json::from_slice(body).ok()?;
-    let clip = |text: &str| text.chars().take(300).collect::<String>();
+    let clip = |text: &str| blank_named(text).chars().take(300).collect::<String>();
     let one = |value: &Value| {
         let message = value
             .get("errorMessage")

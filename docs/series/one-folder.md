@@ -47,7 +47,7 @@ flowchart LR
 | `series/add.rs` | No `NoLibrary` check. `ensure_category` with no Newznab numbers. |
 | `add/adder.rs` | A job added with a series grab is published in its category folder's `.fusenet` (`INCOMING`). |
 | `series/watch.rs` | While an absolute library is not a folder (a mount that is down), the step searches and grabs nothing and says so once, so the engine's `create_dir_all` never makes the library on the root disk. |
-| `series/import.rs` | `Plan::library` is the library's root, which the job's publish made. `remove_finished` removes only a direct child of `library.incoming()`. |
+| `series/import.rs` | `Plan::library` is the library's root, which the job's publish made. `remove_finished` removes only a direct child of a `.fusenet` folder, the library's or the one it was before the category's folder changed. |
 | `series/watch.rs` | The "no library folder is set" warning and its wait go. |
 | `http/ui/settings/series.rs`, `settings_series.html` | The folder field becomes the Category select. `?then=add` and the gate on Add go. |
 | `http/ui/series/` | Add is always a link to `/series/add`. |

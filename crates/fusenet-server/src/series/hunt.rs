@@ -19,7 +19,7 @@
 //! the indexers at most [`SEARCHES_PER_STEP`] times, a page being one ask; a search that the
 //! step's asks ran out on waits for the next step and starts again.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use fusenet_newznab::{Episode, Function, Request, Season};
@@ -47,6 +47,13 @@ const QUEUE_READ: u32 = 100;
 /// How long a release that was grabbed for a show is taken: a release that two shows' names both
 /// fit is never grabbed again for the other while the feeds still list it.
 const TAKEN_FOR_SECS: i64 = 14 * 86_400;
+
+/// How long a release its indexer did not have is not asked for again. It costs one of the
+/// indexer's grabs each time, and a feed may list it for days.
+const GONE_FOR_SECS: i64 = 86_400;
+
+/// The releases that their indexers did not have, by row, each with when it was asked for.
+pub(super) type Gone = HashMap<i64, Timestamp>;
 
 /// One search of the indexers.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -179,7 +186,7 @@ enum Answer {
     Heard { grabbed: u32, deeper: bool },
     /// The step's asks ran out before the search had read what it needs. Nothing was grabbed.
     Postponed,
-    /// No indexer answered the first page.
+    /// No indexer answered the first page, and none refused the request, which is an answer.
     Silence,
 }
 
@@ -257,11 +264,14 @@ pub(super) struct Hunter<'a> {
     /// The titles of the releases that were grabbed for a show lately, and those this step grabs:
     /// no show takes a release another has.
     taken: HashSet<String>,
+    gone: &'a mut Gone,
 }
 
 impl<'a> Hunter<'a> {
-    pub(super) async fn new(app: &'a AppState) -> Result<Self, Stopped> {
-        let since = Timestamp::from_secs(app.series().clock().now().secs() - TAKEN_FOR_SECS);
+    pub(super) async fn new(app: &'a AppState, gone: &'a mut Gone) -> Result<Self, Stopped> {
+        let now = app.series().clock().now().secs();
+        gone.retain(|_, asked| asked.secs() + GONE_FOR_SECS > now);
+        let since = Timestamp::from_secs(now - TAKEN_FOR_SECS);
         let taken = app
             .store()
             .series_grab_titles(since)
@@ -273,6 +283,7 @@ impl<'a> Hunter<'a> {
             snap: app.snapshot(),
             who: Who::default(),
             taken,
+            gone,
         })
     }
 
@@ -481,6 +492,19 @@ impl<'a> Hunter<'a> {
                 .await;
             let found = match searched.found {
                 Ok(found) => found,
+                Err(_)
+                    if page == 0
+                        && searched
+                            .failed
+                            .iter()
+                            .any(|(_, failure)| failure.refuses_request()) =>
+                {
+                    self.mark_searched(&hunt, &wanted).await?;
+                    return Ok(Answer::Heard {
+                        grabbed: 0,
+                        deeper: false,
+                    });
+                }
                 Err(failure) if page == 0 => {
                     tracing::debug!(show = %hunt.title, status = failure.status, "no indexer answered a search");
                     return Ok(Answer::Silence);
@@ -644,6 +668,9 @@ impl<'a> Hunter<'a> {
         let store = self.app.store();
         let mut copies = Vec::new();
         for entry in post.copies() {
+            if self.gone.contains_key(&entry.release) {
+                continue;
+            }
             if let Some(Some(row)) = store
                 .release_by_id(entry.release)
                 .await
@@ -651,6 +678,9 @@ impl<'a> Hunter<'a> {
             {
                 copies.push(row);
             }
+        }
+        if copies.is_empty() {
+            return Ok(false);
         }
         let category = self.snap.settings.series.category.as_str();
         let for_show = SeriesPick {
@@ -678,12 +708,28 @@ impl<'a> Hunter<'a> {
             Err(error) => {
                 let title = &post.best().item.title;
                 tracing::warn!(show = %hunt.title, release = %title, %error, "a release of a show could not be grabbed");
-                if let GrabError::Failed(Refused::NotAdded(reason)) = &error {
-                    let now = self.app.series().clock().now();
-                    store
-                        .block_series_title(hunt.id, title, &format!("not added: {reason}"), now)
-                        .await
-                        .reached("block a release")?;
+                let now = self.app.series().clock().now();
+                match &error {
+                    GrabError::Failed(Refused::NotAdded(reason)) => {
+                        store
+                            .block_series_title(
+                                hunt.id,
+                                title,
+                                &format!("not added: {reason}"),
+                                now,
+                            )
+                            .await
+                            .reached("block a release")?;
+                    }
+                    GrabError::Failed(Refused::Sources(sources)) => {
+                        let gone = copies
+                            .iter()
+                            .zip(sources)
+                            .filter(|(_, source)| source.failure.release_is_gone())
+                            .map(|(copy, _)| (copy.id, now));
+                        self.gone.extend(gone);
+                    }
+                    GrabError::Unknown | GrabError::Store(_) => {}
                 }
                 return Ok(false);
             }
