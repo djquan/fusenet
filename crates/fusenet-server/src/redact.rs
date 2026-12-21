@@ -365,6 +365,34 @@ mod tests {
         }
     }
 
+    /// `addurl` takes a link as a parameter, so the link's own key reaches the line with its `=`
+    /// and `&` percent-encoded.
+    #[test]
+    fn the_key_of_a_link_that_is_itself_a_parameter_is_blanked() {
+        for (line, expected) in [
+            (
+                "/api?mode=addurl&name=https%3A%2F%2Fidx.example%2Fapi%3Ft%3Dget%26apikey%3Dabc&output=json",
+                "/api?mode=addurl&name=https%3A%2F%2Fidx.example%2Fapi%3Ft%3Dget%26apikey%3D***&output=json",
+            ),
+            (
+                "?name=http%3a%2f%2fh%2fapi%3fapikey%3dabc%26t%3dget&cat=tv",
+                "?name=http%3a%2f%2fh%2fapi%3fapikey%3d***%26t%3dget&cat=tv",
+            ),
+            (
+                "?name=http%3A%2F%2Fh%2Fgetnzb%2Fa.nzb%26i%3D42%26r%3Dabc",
+                "?name=http%3A%2F%2Fh%2Fgetnzb%2Fa.nzb%26i%3D42%26r%3D***",
+            ),
+        ] {
+            assert_eq!(blank_named(line), expected, "{line}");
+        }
+        for line in [
+            "?name=http%3A%2F%2Fh%2Fapi%3Fmyapikey%3Dabc%26t%3Dget",
+            "?name=http%3A%2F%2Fh%2Fapi%3Fapikey%3D%26t%3Dget",
+        ] {
+            assert_eq!(blank_named(line), line, "{line}");
+        }
+    }
+
     #[test]
     fn the_value_of_a_named_field_is_blanked_in_debug_and_json_output() {
         for (line, expected) in [
