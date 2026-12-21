@@ -652,6 +652,21 @@ mod tests {
         assert!(kept <= 64 << 20, "{kept} bytes of checksums kept");
     }
 
+    #[test]
+    fn a_file_of_tiny_packets_keeps_at_most_64_mib_of_what_they_say() {
+        let mut data = Vec::new();
+        for exponent in 0..1_300_000u32 {
+            data.extend(packet(&TYPE_RECOVERY, &exponent.to_le_bytes()));
+        }
+        let s = scan(&mut Cursor::new(&data)).unwrap();
+        assert_eq!(s.corrupt_packets, 0);
+        let kept = s.recovery.len() * (size_of::<RecoveryRef>() + size_of::<[u8; 16]>());
+        assert!(
+            kept <= 64 << 20,
+            "{kept} bytes of recovery packets and their hashes kept"
+        );
+    }
+
     fn recovery(exponent: u32, size: usize) -> Vec<u8> {
         let mut body = exponent.to_le_bytes().to_vec();
         body.extend((0..size).map(|i| (i as u32 ^ exponent.wrapping_mul(2_654_435_761)) as u8));
