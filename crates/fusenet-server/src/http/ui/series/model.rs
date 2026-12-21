@@ -566,8 +566,6 @@ pub struct Episode {
 }
 
 impl Episode {
-    /// `watched` is whether the show is: an episode is looked for when its show is watched and it
-    /// is monitored itself.
     fn of(
         show: &SeriesRow,
         view: EpisodeView,
@@ -576,7 +574,6 @@ impl Episode {
         searching: &Searching,
     ) -> Self {
         let has = matches!(view.state, EpisodeState::Have(_));
-        let looked_for = show.monitored && view.monitored;
         let name = format!("S{:02}E{:02} {}", view.season, view.number, view.title)
             .trim_end()
             .to_owned();
@@ -588,7 +585,7 @@ impl Episode {
                 SearchButton::of(SeriesTarget::Episode(show.id, view.id), &name, searching)
             }),
             name,
-            counted: counts_as_aired(view.aired, looked_for, has, now),
+            counted: counts_as_aired(view.aired, true, has, now),
             idle: is_idle(&view.state),
             title: view.title,
             aired: view.aired.map(When::of),
@@ -633,7 +630,7 @@ pub struct Season {
     pub name: String,
     /// How many of its episodes have a file.
     pub had: usize,
-    /// How many have aired and are monitored, or have a file.
+    /// How many have aired and have a number, or have a file.
     pub aired: usize,
     /// Whether every episode of it that has a number is monitored.
     pub monitored: bool,

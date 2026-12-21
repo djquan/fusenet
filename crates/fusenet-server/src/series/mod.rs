@@ -175,9 +175,8 @@ impl Series {
         Ok(counts.into_iter().map(ShowSummary::of).collect())
     }
 
-    /// The episodes every watched show wants now, or holds a live grab of: aired, monitored, with
-    /// a number and no file, the newest first. `limit` of them from `offset`, and how many there
-    /// are.
+    /// The episodes every watched show wants now: aired, monitored, with a number, no file and
+    /// no live grab, the newest first. `limit` of them from `offset`, and how many there are.
     pub async fn wanted(
         &self,
         limit: u32,

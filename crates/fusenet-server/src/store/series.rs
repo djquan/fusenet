@@ -290,12 +290,14 @@ macro_rules! last_settled {
     };
 }
 
-/// The episodes that are wanted or grabbed across shows at `?1`: aired, no file, monitored with a
-/// number, of a watched show.
+/// The episodes that are wanted across shows at `?1`: aired, no file, monitored with a number, of
+/// a watched show, and held by no live grab.
 macro_rules! wanted {
     () => {
         "WHERE e.file IS NULL AND e.monitored = 1 AND e.number IS NOT NULL AND e.aired <= ?1 \
-         AND s.monitored = 1"
+         AND s.monitored = 1 AND NOT EXISTS (SELECT 1 FROM series_grab_episode ge \
+           CROSS JOIN series_grab g ON g.nzo_id = ge.nzo_id \
+           WHERE ge.episode = e.id AND g.settled IS NULL)"
     };
 }
 
@@ -310,7 +312,7 @@ const WANTED_PAGE: &str = concat!(
     " ORDER BY e.aired DESC, e.id DESC LIMIT ?2 OFFSET ?3"
 );
 
-/// How many episodes are wanted or grabbed.
+/// How many episodes are wanted.
 const WANTED_COUNT: &str = concat!(
     "SELECT count(*) ",
     monitored_episodes!("episode_missing"),
@@ -411,8 +413,7 @@ impl Store {
                        (SELECT COUNT(*) FROM episode e \
                          WHERE e.series = s.id AND e.file IS NOT NULL), \
                        (SELECT COUNT(*) FROM episode e WHERE e.series = s.id \
-                         AND ((e.aired <= ?1 AND s.monitored = 1 AND e.monitored = 1 \
-                               AND e.number IS NOT NULL) \
+                         AND ((e.aired <= ?1 AND e.number IS NOT NULL) \
                            OR e.file IS NOT NULL)), \
                        (SELECT MIN(e.aired) FROM episode e WHERE e.series = s.id AND e.aired > ?1) \
                      FROM series s ORDER BY s.title COLLATE NOCASE, s.id",
@@ -586,9 +587,9 @@ impl Store {
             .await
     }
 
-    /// The episodes that aired by `now` and have no file, of every watched show, that are
-    /// monitored and have a number: the newest first, `limit` of them from `offset`, and how
-    /// many there are. A grabbed one is among them.
+    /// The episodes that aired by `now` and have no file and no live grab, of every watched
+    /// show, that are monitored and have a number: the newest first, `limit` of them from
+    /// `offset`, and how many there are.
     pub async fn wanted_episodes(
         &self,
         now: Timestamp,

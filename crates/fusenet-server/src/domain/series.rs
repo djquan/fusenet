@@ -178,15 +178,15 @@ pub fn has_aired(aired: Option<Timestamp>, now: Timestamp) -> bool {
 }
 
 /// Whether an episode counts among the aired of its show and its season, which the pages show
-/// as `had/aired`: it has a file, or it has aired and is looked for (see [`episode_state`]). An
-/// episode with a file is always counted, so the aired are never fewer than the had.
+/// as `had/aired`: it has a file, or it has aired and has a number, monitored or not. An episode
+/// with a file is always counted, so the aired are never fewer than the had.
 pub fn counts_as_aired(
     aired: Option<Timestamp>,
-    looked_for: bool,
+    numbered: bool,
     has_file: bool,
     now: Timestamp,
 ) -> bool {
-    has_file || (looked_for && has_aired(aired, now))
+    has_file || (numbered && has_aired(aired, now))
 }
 
 #[cfg(test)]
