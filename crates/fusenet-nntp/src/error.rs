@@ -53,10 +53,11 @@ fn says_connection_limit(text: &str) -> bool {
 }
 
 /// The one place that maps a server response to an [`ErrorKind`]: the code first, the text only
-/// where providers are known to reuse a code for a connection limit.
+/// where providers are known to reuse a code for a connection limit. No RFC has `451`: providers
+/// answer it for an article taken down after a notice.
 pub(crate) fn classify(code: u16, text: &str) -> ErrorKind {
     match code {
-        430 | 423 | 411 => ErrorKind::ArticleMissing,
+        430 | 423 | 411 | 451 => ErrorKind::ArticleMissing,
         400 | 481 | 482 | 502 if says_connection_limit(text) => ErrorKind::ConnectionLimit,
         400 | 403 => ErrorKind::Transient,
         480..=482 => ErrorKind::AuthFailed,
@@ -207,6 +208,7 @@ mod tests {
             (430, "too many connections", ArticleMissing),
             (423, "No article with that number", ArticleMissing),
             (411, "No such group", ArticleMissing),
+            (451, "Article removed", ArticleMissing),
             (400, "Service temporarily unavailable", Transient),
             (
                 400,
