@@ -321,3 +321,37 @@ async fn leftovers_skips_whatever_is_not_a_job_directory() {
 
     assert_eq!(rig.engine.leftovers().await, [job]);
 }
+
+/// A user may give the work directory and the output directory one path, and an NZB names its
+/// job. Only a job's own directory, named by its id, is ever swept away.
+#[tokio::test]
+async fn a_submit_deletes_no_directory_in_the_work_directory_that_is_not_a_jobs() {
+    let rig = Rig::plain(files_source(&[("a.bin", 1_000)], 100_000)).await;
+    let work = rig.scratch.work();
+    let elsewhere = rig.scratch.root.join("elsewhere");
+    let photos = work.join("photos.removing");
+    for kept in [&photos, &elsewhere] {
+        fs::create_dir_all(kept).unwrap();
+        fs::write(kept.join("precious"), b"mine").unwrap();
+    }
+    std::os::unix::fs::symlink(&elsewhere, work.join("link.removing")).unwrap();
+    let mut finished = Vec::new();
+    for name in ["Some.Show.removing", "next"] {
+        let options = JobOptions {
+            name: Some(name.into()),
+            ..JobOptions::new(&work)
+        };
+        let nzb = variant(&rig.nzb(), name);
+        let handle = rig.engine.submit(nzb, options).await.unwrap();
+        finished.push(patiently(handle.wait()).await.unwrap());
+    }
+
+    let download = &finished[0].files[0].path;
+    for kept in [
+        &photos.join("precious"),
+        &elsewhere.join("precious"),
+        download,
+    ] {
+        assert!(kept.exists(), "{} is gone", kept.display());
+    }
+}
