@@ -1034,7 +1034,7 @@ mod tests {
                 let path = fixture(STORED, &format!("archive.part{}.rar", number + 1));
                 let len = fs::metadata(&path).unwrap().len();
                 let growth = Arc::new(Growth::default());
-                growth.opened(Arc::new(File::open(&path).unwrap()), len, len);
+                growth.opened(path.clone(), len, len);
                 if finalized.contains(&number) {
                     growth.whole();
                     arrived.push(Arrival {

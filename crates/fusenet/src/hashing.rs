@@ -128,13 +128,13 @@ impl Hasher {
 
     /// Starts hashing a file this run creates, whose first article declared it `declared`
     /// bytes long, or `None` when the set already says it cannot claim a file of that length.
-    pub(crate) fn start(&self, file: Arc<File>, declared: u64) -> Option<Hashing> {
+    pub(crate) fn start(&self, declared: u64) -> Option<Hashing> {
         if let Some(layout) = &self.layout
             && !layout.claim(declared)
         {
             return None;
         }
-        Some(Hashing::new(file, declared))
+        Some(Hashing::new(declared))
     }
 }
 
@@ -142,9 +142,9 @@ impl Hasher {
 type Hashed = (Vec<u64>, io::Result<Vec<SliceChecksum>>);
 
 /// One file's slices being hashed as its bytes are written. The writer keeps the ranges written
-/// ([`Ranges`]) and says what each write made of them.
+/// ([`Ranges`]), says what each write made of them, and lends the file's handle, which only the
+/// batches sent to the pool keep.
 pub(crate) struct Hashing {
-    file: Arc<File>,
     /// The size the file's first article declared. Once the layout is known, the file has
     /// claimed a file of the set this long.
     length: u64,
@@ -157,10 +157,9 @@ pub(crate) struct Hashing {
 }
 
 impl Hashing {
-    fn new(file: Arc<File>, length: u64) -> Self {
+    fn new(length: u64) -> Self {
         let (sender, results) = channel();
         Self {
-            file,
             length,
             waiting: Vec::new(),
             pending: 0,
@@ -174,6 +173,7 @@ impl Hashing {
     /// file: the bytes reach past the length it claimed.
     pub(crate) fn wrote(
         &mut self,
+        file: &Arc<File>,
         start: u64,
         end: u64,
         (low, high): (u64, u64),
@@ -199,7 +199,7 @@ impl Hashing {
             last.checked_sub(1)
         };
         if let Some(last) = last.filter(|&last| last >= first) {
-            self.hash(first..last + 1, hasher);
+            self.hash(file, first..last + 1, hasher);
         }
         true
     }
@@ -207,7 +207,7 @@ impl Hashing {
     /// The layout has just become known: claims a file of the set and hashes the slices
     /// already whole of what is `written`. Returns false when there is no file to claim, or the
     /// file already reaches past it.
-    pub(crate) fn catch_up(&mut self, written: &Ranges, hasher: &Hasher) -> bool {
+    pub(crate) fn catch_up(&mut self, file: &Arc<File>, written: &Ranges, hasher: &Hasher) -> bool {
         let Some(layout) = &hasher.layout else {
             return true;
         };
@@ -221,7 +221,7 @@ impl Hashing {
             .map(|(&low, &high)| low.div_ceil(size)..high / size)
             .collect();
         for slices in whole {
-            self.hash(slices, hasher);
+            self.hash(file, slices, hasher);
         }
         true
     }
@@ -234,6 +234,7 @@ impl Hashing {
     /// finish.
     pub(crate) fn finish(
         mut self,
+        file: &Arc<File>,
         size: u64,
         written: &Ranges,
         hasher: &Hasher,
@@ -242,11 +243,11 @@ impl Hashing {
         let slice_size = layout.slice_size;
         let mut next = 0;
         for (&low, &high) in &written.0 {
-            self.hash(next..low.div_ceil(slice_size), hasher);
+            self.hash(file, next..low.div_ceil(slice_size), hasher);
             next = next.max(high / slice_size);
         }
-        self.hash(next..size.div_ceil(slice_size), hasher);
-        self.send(hasher);
+        self.hash(file, next..size.div_ceil(slice_size), hasher);
+        self.send(file, hasher);
         Some(Finished::Making {
             slice_size: layout.slice_size,
             length: size,
@@ -256,17 +257,17 @@ impl Hashing {
     }
 
     /// Queues the `slices`, and sends each batch they fill to the pool.
-    fn hash(&mut self, slices: Range<u64>, hasher: &Hasher) {
+    fn hash(&mut self, file: &Arc<File>, slices: Range<u64>, hasher: &Hasher) {
         for slice in slices {
             self.waiting.push(slice);
             if self.waiting.len() == SliceBatch::lanes() {
-                self.send(hasher);
+                self.send(file, hasher);
             }
         }
     }
 
     /// Sends the slices waiting to the pool as one batch.
-    fn send(&mut self, hasher: &Hasher) {
+    fn send(&mut self, file: &Arc<File>, hasher: &Hasher) {
         let Some(layout) = &hasher.layout else {
             return;
         };
@@ -274,7 +275,7 @@ impl Hashing {
             return;
         }
         let slices = std::mem::take(&mut self.waiting);
-        let (file, sender) = (Arc::clone(&self.file), self.sender.clone());
+        let (file, sender) = (Arc::clone(file), self.sender.clone());
         let (size, length) = (layout.slice_size, self.length);
         self.pending += 1;
         hasher.pool.spawn(move || {
@@ -591,11 +592,11 @@ mod tests {
         // Everything runs on the pool's one thread, so every batch is still queued behind it
         // when the hashes are asked for.
         let made = pool.install(|| {
-            let mut hashing = hasher.start(file, length).unwrap();
+            let mut hashing = hasher.start(length).unwrap();
             let mut written = Ranges::default();
             let (merged, _) = written.add(0, length);
-            assert!(hashing.wrote(0, length, merged, &hasher));
-            let finished = hashing.finish(length, &written, &hasher).unwrap();
+            assert!(hashing.wrote(&file, 0, length, merged, &hasher));
+            let finished = hashing.finish(&file, length, &written, &hasher).unwrap();
             WrittenHashes::of(finished, &path)
                 .unwrap()
                 .hashes()

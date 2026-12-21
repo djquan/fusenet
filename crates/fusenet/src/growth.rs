@@ -14,14 +14,15 @@
 //!  finalizes, every byte once ─▶ Whole                    ──▶ reads to the end
 //! ```
 //!
-//! A reader reads through the handle the writer had open when the reader began, so a whole file
-//! keeps no handle of its own: one that nobody reads yet is opened where the writer moved it.
+//! A reader opens the file for itself, before the writer moves it, so a file that nobody reads
+//! yet keeps no handle, growing or whole: a whole one is opened where the writer moved it.
 //!
 //! The writer never waits for a reader: it holds the lock only to store the prefix, and a reader
 //! holds it only to look, never while it reads the file.
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::path::PathBuf;
 use std::sync::{Arc, Condvar, Mutex, MutexGuard, PoisonError};
 
 use crate::fsutil::read_exact_at;
@@ -40,7 +41,7 @@ enum State {
     /// The first `prefix` bytes of the file, which its first article said is `len` bytes long,
     /// are written, each once, and nothing writes them again unless it spoils the growth.
     Growing {
-        file: Arc<File>,
+        path: PathBuf,
         len: u64,
         prefix: u64,
     },
@@ -55,12 +56,12 @@ impl Growth {
         self.state.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The writer has the file open: this run created it, its first article says it is `len`
-    /// bytes long, and its first `prefix` bytes are written.
-    pub(crate) fn opened(&self, file: Arc<File>, len: u64, prefix: u64) {
+    /// This run created the file at `path`, where it stays until it is whole or spoiled: its
+    /// first article says it is `len` bytes long, and its first `prefix` bytes are written.
+    pub(crate) fn opened(&self, path: PathBuf, len: u64, prefix: u64) {
         let mut state = self.lock();
         if matches!(*state, State::Unopened) {
-            *state = State::Growing { file, len, prefix };
+            *state = State::Growing { path, len, prefix };
             self.changed.notify_all();
         }
     }
@@ -98,13 +99,14 @@ impl Growth {
         matches!(*self.lock(), State::Whole { .. })
     }
 
-    /// Waits until the writer has opened the file. Its handle while the file grows, or `None`
-    /// once it is whole.
-    fn handle(&self) -> io::Result<Option<Arc<File>>> {
+    /// Waits until the writer has opened the file. A handle of its own while the file grows, or
+    /// `None` once it is whole. The lock is held meanwhile, so the writer cannot call the file
+    /// whole, and then move it, before it is open.
+    fn handle(&self) -> io::Result<Option<File>> {
         let mut state = self.lock();
         loop {
             match &*state {
-                State::Growing { file, .. } => return Ok(Some(Arc::clone(file))),
+                State::Growing { path, .. } => return File::open(path).map(Some),
                 State::Whole { .. } => return Ok(None),
                 State::Spoiled => return Err(spoiled()),
                 State::Unopened => {}
@@ -160,12 +162,12 @@ fn spoiled() -> io::Error {
 /// file's first article said.
 pub(crate) struct GrowingReader {
     growth: Arc<Growth>,
-    file: Arc<File>,
+    file: File,
     pos: u64,
 }
 
 impl GrowingReader {
-    /// Waits until the writer has opened the file, and reads it through the writer's handle.
+    /// Waits until the writer has opened the file, and opens it too.
     /// `None` when the file is whole already: it is read where the writer moved it.
     pub(crate) fn open(growth: Arc<Growth>) -> io::Result<Option<Self>> {
         Ok(growth.handle()?.map(|file| Self {
