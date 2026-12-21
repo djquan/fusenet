@@ -9,11 +9,13 @@
 //!   foresaw, such as a key inside an indexer's `/fetch/<key>` path.
 //! - **By name.** The value of `apikey=`, `password=`, `token=` and the other [`NAMES`] becomes
 //!   [`MASK`], in a query string, in a Debug-formatted field (`apikey="x"`) and in JSON
-//!   (`"password":"x"`). This catches a value the server never held, such as a wrong key a
-//!   client sent, or the setup token a user mistyped. In a line that carries `mode=set_config`,
-//!   `value` is a name too: SABnzbd's `keyword=password&value=x` names the secret in one
-//!   parameter and gives it in the next, and the keywords the server refuses are the ones that
-//!   hold secrets, so no list of them can be complete. In a line that carries a `mode=test_*`
+//!   (`"password":"x"`), and in a link that is itself a parameter, where the `=` is `%3D`
+//!   (`name=https%3A%2F%2Fh%2Fapi%3Fapikey%3Dx`). This catches a value the server never held,
+//!   such as a wrong key a client sent, the key of a link given to `addurl`, or the setup token a
+//!   user mistyped. In a line that carries `mode=set_config`, `value` is a name too:
+//!   SABnzbd's `keyword=password&value=x` names the secret in one parameter and gives it in the
+//!   next, and the keywords the server refuses are the ones that hold secrets, so no list of them
+//!   can be complete. In a line that carries a `mode=test_*`
 //!   request, every parameter of a notification service is a name too (`pushover_token`,
 //!   `prowl_apikey`, `apprise_urls`, `email_pwd`, `nscript_parameters` and the rest), since a test
 //!   of a service is given its tokens, URLs and passwords in the request.
@@ -151,9 +153,9 @@ fn ends_value(byte: u8) -> bool {
 /// `mode=set_config` request, and every parameter of a notification service in a `mode=test_*`
 /// request.
 ///
-/// A value follows `name=` or `name":`. It is quoted (up to the closing quote, with `\"` skipped)
-/// or bare (up to a space, `&`, quote, bracket, comma or semicolon). The name must stand alone:
-/// `myapikey=` is not `apikey=`.
+/// A value follows `name=`, `name%3D` or `name":`. It is quoted (up to the closing quote, with
+/// `\"` skipped) or bare (up to a space, `&`, quote, bracket, comma or semicolon), and one after
+/// `%3D` ends at a `%26` too. The name must stand alone: `myapikey=` is not `apikey=`.
 pub fn blank_named(text: &str) -> Cow<'_, str> {
     let bytes = text.as_bytes();
     let mut out: Option<String> = None;
@@ -162,8 +164,8 @@ pub fn blank_named(text: &str) -> Cow<'_, str> {
     let mut set_config = None;
     let mut test_request = None;
     while i < bytes.len() {
-        let separator = bytes[i] == b'=' || bytes[i] == b':';
-        if !separator {
+        let encoded = is_escape(bytes, i, b"3D");
+        if !(encoded || matches!(bytes[i], b'=' | b':')) {
             i += 1;
             continue;
         }
@@ -193,13 +195,17 @@ pub fn blank_named(text: &str) -> Cow<'_, str> {
             i += 1;
             continue;
         }
-        let mut start = i + 1;
+        let mut start = i + if encoded { ENCODED_LEN } else { 1 };
         if json {
             while bytes.get(start).is_some_and(u8::is_ascii_whitespace) {
                 start += 1;
             }
         }
-        let (value_start, value_end) = value_span(bytes, start);
+        let (value_start, value_end) = if encoded {
+            (start, encoded_value_end(bytes, start))
+        } else {
+            value_span(bytes, start)
+        };
         if value_end == value_start {
             i += 1;
             continue;
@@ -239,8 +245,27 @@ fn is_service_parameter(name: &[u8]) -> bool {
     })
 }
 
-/// The name that ends just before the separator at `at`: for `name=` it is the run of name bytes
-/// before the `=`, for `"name":` it is inside the closing quote.
+/// How long `%XX` is.
+const ENCODED_LEN: usize = 3;
+
+/// Whether the bytes at `at` are `%` and the two digits `hex`, in any case.
+fn is_escape(bytes: &[u8], at: usize, hex: &[u8]) -> bool {
+    bytes[at] == b'%'
+        && bytes
+            .get(at + 1..at + ENCODED_LEN)
+            .is_some_and(|digits| digits.eq_ignore_ascii_case(hex))
+}
+
+/// Where the value that starts at `start` in a percent-encoded query ends.
+fn encoded_value_end(bytes: &[u8], start: usize) -> usize {
+    (start..bytes.len())
+        .find(|&at| ends_value(bytes[at]) || is_escape(bytes, at, b"26"))
+        .unwrap_or(bytes.len())
+}
+
+/// The name that ends just before the separator at `at`: for `name=` and `name%3D` it is the run
+/// of name bytes before it, less the digits of a `%XX` the run starts in, and for `"name":` it is
+/// inside the closing quote.
 fn name_before(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
     let mut end = at;
     if bytes[at] == b':' {
@@ -252,6 +277,14 @@ fn name_before(bytes: &[u8], at: usize) -> Option<(usize, usize)> {
     let mut start = end;
     while start > 0 && is_name_byte(bytes[start - 1]) {
         start -= 1;
+    }
+    if start > 0
+        && bytes[start - 1] == b'%'
+        && end - start >= 2
+        && bytes[start..start + 2].iter().all(u8::is_ascii_hexdigit)
+    {
+        start += 2;
+        return (start < end).then_some((start, end));
     }
     if start == end {
         return None;
