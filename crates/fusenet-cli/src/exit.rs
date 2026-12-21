@@ -262,6 +262,28 @@ mod tests {
         }
     }
 
+    /// An archive entry's path is whatever the poster stored, and OSC 52 in it would write the
+    /// clipboard of the person who reads the failure.
+    #[test]
+    fn no_escape_sequence_of_an_archive_entry_reaches_the_terminal() {
+        let entry = || "a\u{1b}]52;c;ZXZpbA==\u{7}.mkv".to_owned();
+        for reason in [
+            ExtractFailure::ChecksumMismatch { file: entry() },
+            ExtractFailure::PathConflict { path: entry() },
+        ] {
+            let text = Failure::job(&JobError::ExtractFailed {
+                archive: "a.rar".into(),
+                reason,
+            })
+            .text();
+            assert!(
+                text.contains("a\u{fffd}]52;c;ZXZpbA==\u{fffd}.mkv"),
+                "{text:?}"
+            );
+            assert!(!text.contains(['\u{1b}', '\u{7}']), "{text:?}");
+        }
+    }
+
     #[test]
     fn the_other_failures_of_a_job_keep_their_codes_and_names() {
         let path = || std::path::PathBuf::from("/work/job");
