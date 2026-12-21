@@ -95,6 +95,30 @@ async fn a_history_of_over_a_thousand_rows_is_archived_in_pages_and_the_archive_
 }
 
 #[tokio::test]
+async fn a_page_of_finished_rows_leaves_history_in_one_write_and_not_one_for_each_row() {
+    let rig = quiet().await;
+    history_of(&rig, 0, 40).await;
+    for archive in [true, false] {
+        let commands = rig.store.stats().commands;
+        let taken = run(
+            &rig,
+            HistoryBulk {
+                archive,
+                archived_too: !archive,
+                ..bulk(Which::Completed)
+            },
+        )
+        .await;
+        assert_eq!(taken, 40, "archive: {archive}");
+        assert_eq!(
+            rig.store.stats().commands,
+            commands + 1,
+            "archive: {archive}: each write is a sync of the disk that the next one waits for"
+        );
+    }
+}
+
+#[tokio::test]
 async fn archive_zero_deletes_the_rows_and_the_archived_ones_too() {
     let rig = quiet().await;
     history_of(&rig, 520, 600).await;
