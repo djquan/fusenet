@@ -26,6 +26,7 @@ mod add_stored;
 mod adder;
 mod aggregate_groups;
 mod aggregate_rules;
+mod app_errors;
 mod app_inputs;
 mod app_remote;
 mod backup;
