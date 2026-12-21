@@ -7,7 +7,7 @@ use anyhow::Context;
 use fusenet::human_size;
 use fusenet::nzb::{self, FileKind, InvalidSegment, Nzb, Warning};
 
-use crate::text::{plural, uncounted_volumes};
+use crate::text::{clean, plural, uncounted_volumes};
 
 /// Reads and parses `path` and returns the report to print.
 ///
@@ -205,13 +205,6 @@ fn list<'a>(items: impl Iterator<Item = &'a str>) -> String {
     } else {
         items.join(", ")
     }
-}
-
-/// NZB text is untrusted: control characters, escape sequences included, never reach a terminal.
-fn clean(text: &str) -> String {
-    text.chars()
-        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
-        .collect()
 }
 
 #[cfg(test)]

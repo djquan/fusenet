@@ -6,6 +6,7 @@ use fusenet::nzb::ParseError;
 use fusenet::{FailureKind, JobError, JobReport, PostProcess, SubmitError, SubmitKind};
 
 use crate::json::Object;
+use crate::text::clean;
 
 pub const OK: u8 = 0;
 pub const INTERNAL: u8 = 1;
@@ -105,9 +106,10 @@ impl Failure {
 
     /// The lines a person reads on stderr.
     pub fn text(&self) -> String {
+        let message = clean(&self.message);
         match &self.hint {
-            Some(hint) => format!("fusenet: {}\n  {hint}", self.message),
-            None => format!("fusenet: {}", self.message),
+            Some(hint) => format!("fusenet: {message}\n  {hint}"),
+            None => format!("fusenet: {message}"),
         }
     }
 

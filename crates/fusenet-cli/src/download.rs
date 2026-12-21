@@ -27,7 +27,7 @@ use crate::config::load;
 use crate::exit::{self, Failure};
 use crate::json::{Object, array};
 use crate::print_line;
-use crate::text::{agree, plural, uncounted_volumes};
+use crate::text::{agree, clean, plural, uncounted_volumes};
 
 #[derive(Debug, Args)]
 pub struct DownloadArgs {
@@ -528,6 +528,7 @@ fn show_event(event: &JobEvent, sink: &Sink, bar: Option<&ProgressBar>) {
         _ => None,
     };
     if let Some(text) = text {
+        let text = clean(&text);
         match bar {
             Some(bar) => bar.println(text),
             None => eprintln!("{text}"),

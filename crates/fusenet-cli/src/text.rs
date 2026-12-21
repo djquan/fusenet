@@ -1,4 +1,4 @@
-//! Counted nouns in the lines a person reads.
+//! The lines a person reads: counted nouns, and text of a post made safe to show.
 
 /// `count` and `noun`, with an `s` unless `count` is 1.
 pub fn plural(count: usize, noun: &str) -> String {
@@ -17,6 +17,14 @@ pub fn uncounted_volumes(count: usize) -> String {
         plural(count, "volume"),
         agree(count, "name does", "names do")
     )
+}
+
+/// Text of a post, an archive or a server is untrusted: control characters, escape sequences
+/// included, never reach a terminal.
+pub fn clean(text: &str) -> String {
+    text.chars()
+        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+        .collect()
 }
 
 #[cfg(test)]
