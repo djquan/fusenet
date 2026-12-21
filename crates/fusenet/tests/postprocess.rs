@@ -686,3 +686,51 @@ async fn a_par2_set_of_more_slices_than_the_format_numbers_fetches_no_recovery_v
     let fetched = volumes.iter().filter(|id| stats.body_count(id) > 0).count();
     assert_eq!(fetched, 0, "of {} recovery articles", volumes.len());
 }
+
+/// A post can offer recovery blocks that add nothing to each other, one to a volume. The two lost
+/// slices have constants 2^1 and 2^772, so blocks whose exponents differ by 255 are multiples of
+/// each other: only the last volume, with exponent 1, completes the first. Each round of
+/// fetching solves for the choice of blocks again, which takes seconds for thousands of slices,
+/// so the rounds must not grow with the volumes.
+#[tokio::test]
+async fn volumes_whose_blocks_add_nothing_are_not_fetched_one_at_a_time() {
+    const SLICE: usize = 512;
+    const DEPENDENT: u32 = 40;
+    let second = (1..772u32)
+        .filter(|l| [3, 5, 17, 257].iter().all(|p| l % p != 0))
+        .count();
+    let data = noise(1, (second + 1) * SLICE);
+    let set = post::Par2Set::new(SLICE, &[("a.bin", &data)]);
+    let mut files = vec![
+        ("a.bin".to_owned(), data.clone()),
+        ("a.par2".to_owned(), set.index()),
+    ];
+    let exponents = (0..DEPENDENT).map(|k| 255 * k).chain([1]);
+    files.extend(exponents.enumerate().map(|(at, exponent)| {
+        (
+            format!("a.vol{at:03}+01.par2"),
+            set.volume(exponent..exponent + 1),
+        )
+    }));
+    let source = ArticleSource::Files {
+        files,
+        part_size: SLICE,
+    };
+    let lost = [1, second as u32 + 1].map(|part| source.message_id(0, part));
+    let faults = Faults {
+        missing: lost.into(),
+        ..Faults::default()
+    };
+    let rig = Rig::start(source, faults, false, 4).await;
+    let (result, events) = rig.run_observed(PostProcess::Repair).await;
+    assert_eq!(result.unwrap().repair.unwrap().slices_rebuilt, 2);
+    assert_eq!(sha256_file(&rig.output("a.bin")), sha256(&data));
+    let rounds = states(&events)
+        .iter()
+        .filter(|(from, to)| (*from, *to) == (JobState::Verifying, JobState::Downloading))
+        .count();
+    assert!(
+        rounds <= 8,
+        "{rounds} rounds of fetching for {DEPENDENT} volumes that add nothing"
+    );
+}

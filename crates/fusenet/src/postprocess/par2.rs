@@ -564,7 +564,11 @@ pub(super) fn plan(recovery: &Recovery, skipped: &mut Vec<SkippedFile>) -> Resul
                     },
                 });
             }
-            let shortfall = needed.saturating_sub(rank).max(1);
+            // Blocks held beyond the need were fetched because the others did not suffice, and
+            // did not suffice either. As many again, so that a post of blocks that add nothing
+            // is planned for a few times and not once for each of its volumes.
+            let spare = recovery.blocks_found().saturating_sub(needed);
+            let shortfall = needed.saturating_sub(rank).max(spare).max(1);
             let volumes = take_volumes(skipped, shortfall, slice_size)
                 .unwrap_or_else(|| skipped.drain(..).map(|file| file.file).collect());
             Ok(Plan::Fetch { volumes, shortfall })

@@ -46,6 +46,11 @@ use crate::segments::SegRef;
 /// How many names a finished file tries before the job fails.
 const MOVE_ATTEMPTS: u32 = 100;
 
+/// How many files a writer keeps open. One file is written by a few articles at a time, but every
+/// file that lacks an article some slow or absent server has stays unfinished meanwhile, and a
+/// post may have more of those than the process may open.
+const MAX_HANDLES: usize = 32;
+
 /// What an aborted article's bytes are overwritten with.
 static ZEROS: [u8; 64 * 1024] = [0; 64 * 1024];
 
@@ -75,6 +80,7 @@ pub(crate) fn spawn(
     tokio::task::spawn_blocking(move || {
         Writer {
             open: HashMap::new(),
+            handles: Vec::new(),
             following: HashMap::new(),
             kept,
             failed: HashMap::new(),
@@ -89,6 +95,8 @@ pub(crate) fn spawn(
 
 struct Writer {
     open: HashMap<FileIndex, Open>,
+    /// The files of `open` whose handles are open, the one used last at the end.
+    handles: Vec<FileIndex>,
     /// Files someone reads as they are written, which this writer has not opened yet.
     following: HashMap<FileIndex, Arc<Growth>>,
     /// The bytes of each file that the journal says an earlier run's articles wrote, for the
@@ -104,7 +112,9 @@ struct Writer {
 
 /// A file being written.
 struct Open {
-    file: Arc<File>,
+    path: PathBuf,
+    /// `None` while other files need the handle more: the next use opens the file again.
+    file: Option<Arc<File>>,
     /// The size the file's first article of this run declared.
     declared: u64,
     /// The bytes that are the file's: those of every article committed in this run, and those
@@ -176,6 +186,15 @@ impl Drop for Held {
 }
 
 impl Open {
+    /// The file's handle, opened again if it was closed.
+    fn file(&mut self) -> io::Result<Arc<File>> {
+        let file = match self.file.take() {
+            Some(file) => file,
+            None => Arc::new(OpenOptions::new().read(true).write(true).open(&self.path)?),
+        };
+        Ok(Arc::clone(self.file.insert(file)))
+    }
+
     /// Every byte the download writes to the file passes here, a piece of an article at a time
     /// and in the order its connection decoded them. They are the file's only once the
     /// article commits ([`Open::commit`]), and an aborted article's never are.
@@ -189,6 +208,7 @@ impl Open {
         if bytes.is_empty() {
             return Ok(());
         }
+        let file = self.file()?;
         let end = offset.saturating_add(bytes.len() as u64);
         let taken = self.committed.overlaps(offset, end)
             || self.arriving.iter().any(|(other, arriving)| {
@@ -207,7 +227,7 @@ impl Open {
             };
             return held.push(offset, bytes);
         }
-        write_all_at(&self.file, bytes, offset)?;
+        write_all_at(&file, bytes, offset)?;
         arriving.wrote = Some(match arriving.wrote {
             Some((low, high)) => (low.min(offset), high.max(end)),
             None => (offset, end),
@@ -225,12 +245,13 @@ impl Open {
         end: u64,
         hasher: &Hasher,
     ) -> io::Result<Landed> {
+        let file = self.file()?;
         let held = self
             .arriving
             .get_mut(&segment)
             .and_then(|arriving| arriving.held.take());
         if let Some(held) = held {
-            self.place_held(segment, &held)?;
+            self.place_held(segment, &held, &file)?;
         }
         let written_over = self
             .arriving
@@ -245,13 +266,13 @@ impl Open {
             let own = self.committed.gaps(start, end);
             self.crowded.insert(segment, own);
         }
-        self.wrote(start, end.saturating_sub(start), hasher);
+        self.wrote(&file, start, end.saturating_sub(start), hasher);
         Ok(landed)
     }
 
-    /// Writes what `segment` held where no committed article's bytes are, over any bytes of
-    /// articles still arriving.
-    fn place_held(&mut self, segment: SegRef, held: &Held) -> io::Result<()> {
+    /// Writes what `segment` held to `file` where no committed article's bytes are, over any
+    /// bytes of articles still arriving.
+    fn place_held(&mut self, segment: SegRef, held: &Held, file: &File) -> io::Result<()> {
         let mut buffer = Vec::new();
         let mut from = 0u64;
         for &(offset, len) in &held.pieces {
@@ -263,7 +284,7 @@ impl Open {
                         .map_or(ZEROS.len(), |left| left.min(ZEROS.len()));
                     buffer.resize(step, 0);
                     read_exact_at(&held.file, &mut buffer, from + (at - offset))?;
-                    write_all_at(&self.file, &buffer, at)?;
+                    write_all_at(file, &buffer, at)?;
                     at += step as u64;
                 }
                 if let Some(arriving) = self.arriving.get_mut(&segment) {
@@ -315,11 +336,12 @@ impl Open {
         else {
             return Ok(());
         };
+        let file = self.file()?;
         for (mut at, end) in self.committed.gaps(start, end) {
             while at < end {
                 let len =
                     usize::try_from(end - at).map_or(ZEROS.len(), |left| left.min(ZEROS.len()));
-                write_all_at(&self.file, &ZEROS[..len], at)?;
+                write_all_at(&file, &ZEROS[..len], at)?;
                 at += len as u64;
             }
         }
@@ -341,8 +363,8 @@ impl Open {
         }
     }
 
-    /// The `len` bytes at `start` are the file's.
-    fn wrote(&mut self, start: u64, len: u64, hasher: &Hasher) {
+    /// The `len` bytes at `start` are the file's, which `file` reads.
+    fn wrote(&mut self, file: &Arc<File>, start: u64, len: u64, hasher: &Hasher) {
         if len == 0 {
             return;
         }
@@ -353,7 +375,7 @@ impl Open {
             return;
         }
         if let Some(hashing) = &mut self.hashing
-            && !hashing.wrote(start, end, merged, hasher)
+            && !hashing.wrote(file, start, end, merged, hasher)
         {
             self.hashing = None;
         }
@@ -368,7 +390,7 @@ impl Open {
     fn follow(&mut self, growth: Arc<Growth>) {
         match self.written() {
             Some(written) => {
-                growth.opened(Arc::clone(&self.file), self.declared, written.prefix());
+                growth.opened(self.path.clone(), self.declared, written.prefix());
                 self.growth = Some(growth);
             }
             None => growth.spoil(),
@@ -380,10 +402,15 @@ impl Writer {
     fn run(&mut self, commands: &Receiver<WriterCommand>, reports: &Sender<Inbound>) {
         while let Ok(command) = commands.recv() {
             let report = match command {
-                WriterCommand::Write(job) => match self.write(job) {
-                    Some(report) => Inbound::Written(report),
-                    None => continue,
-                },
+                WriterCommand::Write(job) => {
+                    let file = job.segment.file;
+                    let report = self.write(job);
+                    self.used(file);
+                    match report {
+                        Some(report) => Inbound::Written(report),
+                        None => continue,
+                    }
+                }
                 WriterCommand::Abort { segment } => {
                     self.failed.remove(&segment);
                     if let Some(open) = self.open.get_mut(&segment.file)
@@ -392,6 +419,7 @@ impl Writer {
                         let path = partial_path(&self.partial_dir, segment.file);
                         self.failed.insert(segment, WriteFailure { path, source });
                     }
+                    self.used(segment.file);
                     continue;
                 }
                 WriterCommand::Disown {
@@ -433,12 +461,34 @@ impl Writer {
         }
     }
 
+    /// `file` was just used. If that leaves too many files open, the one left alone the longest
+    /// is closed.
+    fn used(&mut self, file: FileIndex) {
+        let is_open = |open: &Open| open.file.is_some();
+        if self.handles.last() == Some(&file) || !self.open.get(&file).is_some_and(is_open) {
+            return;
+        }
+        self.handles.retain(|other| *other != file);
+        self.handles.push(file);
+        if self.handles.len() > MAX_HANDLES {
+            let idle = self.handles.remove(0);
+            if let Some(open) = self.open.get_mut(&idle) {
+                open.file = None;
+            }
+        }
+    }
+
+    /// The files that are open now are hashed from here on. One whose handle was closed is
+    /// verified by reading it, so the batches of many files never hold them all open.
     fn index_read(&mut self, layout: Arc<Layout>) {
         if self.hasher.learn(layout) {
             for open in self.open.values_mut() {
                 let written = open.own.then_some(&open.committed);
                 if let (Some(hashing), Some(written)) = (&mut open.hashing, written)
-                    && !hashing.catch_up(written, &self.hasher)
+                    && !open
+                        .file
+                        .as_ref()
+                        .is_some_and(|file| hashing.catch_up(file, written, &self.hasher))
                 {
                     open.hashing = None;
                 }
@@ -507,14 +557,16 @@ impl Writer {
 
     fn finalize(&mut self, file: FileIndex, name: &str, size: u64) -> FinalizeReport {
         let from = partial_path(&self.partial_dir, file);
+        self.handles.retain(|other| *other != file);
         let (handle, hashing, growth, whole) = match self.open.remove(&file) {
-            Some(open) => {
+            Some(mut open) => {
+                let handle = open.file();
                 let whole = size == open.declared
                     && open
                         .written()
                         .is_some_and(|written| written.is_exactly(size));
                 let written = open.own.then_some(open.committed);
-                (Ok(open.file), open.hashing.zip(written), open.growth, whole)
+                (handle, open.hashing.zip(written), open.growth, whole)
             }
             None => (
                 OpenOptions::new().write(true).open(&from).map(Arc::new),
@@ -523,7 +575,7 @@ impl Writer {
                 false,
             ),
         };
-        let sized = handle.and_then(|handle| handle.set_len(size));
+        let sized = handle.and_then(|handle| handle.set_len(size).map(|()| handle));
         if let Some(growth) = growth {
             if whole && sized.is_ok() {
                 growth.whole();
@@ -533,9 +585,10 @@ impl Writer {
         }
         let result = match sized {
             Err(source) => Err((from.clone(), source)),
-            Ok(()) => {
-                let hashes = hashing
-                    .and_then(|(hashing, written)| hashing.finish(size, &written, &self.hasher));
+            Ok(handle) => {
+                let hashes = hashing.and_then(|(hashing, written)| {
+                    hashing.finish(&handle, size, &written, &self.hasher)
+                });
                 self.move_into_place(file, &from, name, size).map(|path| {
                     let hashes = hashes
                         .and_then(|hashes| WrittenHashes::of(hashes, &path))
@@ -610,8 +663,8 @@ fn open_file<'a>(
             if found < size {
                 handle.set_len(size)?;
             }
-            let handle = Arc::new(handle);
             let mut open = Open {
+                path: path.to_owned(),
                 hashing: None,
                 committed: kept.remove(&file).unwrap_or_default(),
                 own: found == 0,
@@ -619,10 +672,10 @@ fn open_file<'a>(
                 arriving: HashMap::new(),
                 crowded: HashMap::new(),
                 declared: size,
-                file: Arc::clone(&handle),
+                file: Some(Arc::new(handle)),
             };
             if open.own {
-                open.hashing = hasher.start(handle, size);
+                open.hashing = hasher.start(size);
             }
             if let Some(growth) = following.remove(&file) {
                 open.follow(growth);
@@ -1382,6 +1435,7 @@ mod tests {
         let dir = scratch("held-in-memory");
         let mut writer = Writer {
             open: HashMap::new(),
+            handles: Vec::new(),
             following: HashMap::new(),
             kept: HashMap::new(),
             failed: HashMap::new(),

@@ -53,10 +53,11 @@ fn says_connection_limit(text: &str) -> bool {
 }
 
 /// The one place that maps a server response to an [`ErrorKind`]: the code first, the text only
-/// where providers are known to reuse a code for a connection limit.
+/// where providers are known to reuse a code for a connection limit. No RFC has `451`: providers
+/// answer it for an article taken down after a notice.
 pub(crate) fn classify(code: u16, text: &str) -> ErrorKind {
     match code {
-        430 | 423 | 411 => ErrorKind::ArticleMissing,
+        430 | 423 | 411 | 451 => ErrorKind::ArticleMissing,
         400 | 481 | 482 | 502 if says_connection_limit(text) => ErrorKind::ConnectionLimit,
         400 | 403 => ErrorKind::Transient,
         480..=482 => ErrorKind::AuthFailed,
@@ -73,7 +74,8 @@ pub struct NntpError {
     pub kind: ErrorKind,
     /// The server's status code, when the failure was a server response.
     pub code: Option<u16>,
-    /// What the server said, or what this crate was doing when it failed. Cut to 200 characters.
+    /// What the server said, or what this crate was doing when it failed. Cut to 200 characters,
+    /// with U+FFFD for each control character, so it is safe to show on a terminal.
     pub text: String,
     source: Option<Box<dyn Error + Send + Sync>>,
 }
@@ -83,7 +85,7 @@ impl NntpError {
         Self {
             kind: classify(code, text),
             code: Some(code),
-            text: truncate(text),
+            text: shown(text),
             source: None,
         }
     }
@@ -92,7 +94,7 @@ impl NntpError {
         Self {
             kind,
             code: None,
-            text: truncate(text),
+            text: shown(text),
             source,
         }
     }
@@ -147,8 +149,11 @@ impl NntpError {
     }
 }
 
-fn truncate(text: &str) -> String {
-    text.chars().take(MAX_TEXT_CHARS).collect()
+fn shown(text: &str) -> String {
+    text.chars()
+        .take(MAX_TEXT_CHARS)
+        .map(|c| if c.is_control() { '\u{fffd}' } else { c })
+        .collect()
 }
 
 fn is_certificate_problem(error: &io::Error) -> bool {
@@ -207,6 +212,7 @@ mod tests {
             (430, "too many connections", ArticleMissing),
             (423, "No article with that number", ArticleMissing),
             (411, "No such group", ArticleMissing),
+            (451, "Article removed", ArticleMissing),
             (400, "Service temporarily unavailable", Transient),
             (
                 400,
