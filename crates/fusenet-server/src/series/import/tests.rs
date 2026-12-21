@@ -892,23 +892,23 @@ fn only_a_folder_directly_in_the_incoming_folder_is_removed() {
     write(&job.join("a.nfo"), b"x");
     write(&library.join("Show/a.mkv"), b"x");
 
-    remove_finished(&job, &incoming).unwrap();
+    remove_finished(&job).unwrap();
     assert!(!job.exists());
-    remove_finished(&job, &incoming).unwrap();
+    remove_finished(&job).unwrap();
 
     let deeper = incoming.join("a/b");
     write(&deeper.join("c.mkv"), b"x");
-    remove_finished(&deeper, &incoming).unwrap();
+    remove_finished(&deeper).unwrap();
     assert!(deeper.exists(), "not a child of the incoming folder");
-    remove_finished(&incoming, &incoming).unwrap();
+    remove_finished(&incoming).unwrap();
     assert!(incoming.exists(), "never the incoming folder itself");
 
     let show = library.join("Show");
-    remove_finished(&show, &incoming).unwrap();
+    remove_finished(&show).unwrap();
     assert!(show.join("a.mkv").exists(), "never a show's folder");
-    remove_finished(&library, &incoming).unwrap();
+    remove_finished(&library).unwrap();
     assert!(library.exists(), "never the library");
-    remove_finished(Path::new("/"), &incoming).unwrap();
+    remove_finished(Path::new("/")).unwrap();
 }
 
 #[test]

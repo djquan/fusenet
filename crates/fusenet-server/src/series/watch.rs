@@ -289,7 +289,6 @@ impl Watch {
         storage: &Path,
     ) -> Result<(), Stopped> {
         let series = self.app.series();
-        let library = series.library();
         let Some(Some(rows)) = self
             .app
             .store()
@@ -311,7 +310,7 @@ impl Watch {
             })
             .collect();
         let plan = Plan {
-            library: library.root().to_owned(),
+            library: series.library().root().to_owned(),
             folder: rows.series.folder.clone(),
             storage: storage.to_owned(),
             quality: grab.quality,
@@ -357,10 +356,8 @@ impl Watch {
         }
         if folder_goes {
             let storage = storage.to_owned();
-            let incoming = library.incoming();
             let removed =
-                tokio::task::spawn_blocking(move || import::remove_finished(&storage, &incoming))
-                    .await;
+                tokio::task::spawn_blocking(move || import::remove_finished(&storage)).await;
             if let Ok(Err(error)) = removed {
                 tracing::warn!(%error, release = %grab.title, "the finished folder of an imported release could not be removed");
             }
