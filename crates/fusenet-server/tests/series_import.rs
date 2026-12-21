@@ -17,6 +17,9 @@ use std::fs;
 use std::time::{Duration, Instant};
 
 use fusenet_config::HistoryRetention;
+use fusenet_server::add::Wanted;
+use fusenet_server::add::choice::choose;
+use fusenet_server::dispatch::JobChange;
 use fusenet_server::domain::{EpisodeState, SeriesId, SeriesTarget, Timestamp};
 use fusenet_server::retry::{Retried, Retrier};
 use fusenet_server::series::Watch;
@@ -538,6 +541,92 @@ async fn a_show_that_was_removed_gets_nothing_imported_from_its_grabs() {
     assert!(w.store.series_grab(&grab.nzo_id).await.unwrap().is_none());
     assert!(w.live_grabs().await.is_empty());
     assert_eq!(w.queued().await, 0);
+}
+
+/// The user puts a job of a show in another category, or in its own again, before the engine
+/// begins it. The import files its video whatever the category is, so the job still lands where
+/// the import cleans up after it, and nothing of the release is left in the open.
+#[tokio::test]
+async fn a_waiting_job_of_a_show_put_in_a_category_is_still_published_for_the_import() {
+    for category in ["series", "*"] {
+        let (mut w, id) = pilot(Spec::new(&[
+            ("The.Office.S01E01.mkv", 30_000),
+            ("The.Office.S01E01.nfo", 500),
+        ]))
+        .await;
+        w.indexer
+            .set_releases(vec![release(E1, Some(TVDB), 1, 1, w.nzb_all())]);
+        w.dispatcher.pause_all(None).await.unwrap();
+        w.step().await;
+        let grab = w.live_grabs().await.remove(0);
+        let snap = w.live.snapshot();
+        let wanted = Wanted {
+            cat: Some(category.to_owned()),
+            ..Wanted::default()
+        };
+        let chosen = choose(&snap.settings, &snap.dirs.complete, &wanted, None);
+        let change = JobChange::Category {
+            category: chosen.category.clone(),
+            pp: chosen.pp,
+            priority: chosen.priority,
+            script: chosen.script,
+            output_dir: chosen.output_dir,
+        };
+        w.dispatcher
+            .change_job(&grab.nzo_id, change, snap.dirs.work.clone())
+            .await
+            .unwrap();
+        w.dispatcher.resume_all().await.unwrap();
+        let row = w.completed(&grab.nzo_id).await;
+        assert_eq!(row.category, chosen.category, "the category is the user's");
+        let folder = w.folder_of(&row);
+        assert_eq!(
+            folder.parent(),
+            Some(&*w.library.join(INCOMING)),
+            "{category}"
+        );
+
+        w.step().await;
+        assert_eq!(w.state(id, 1, 1).await, EpisodeState::Have(web_1080()));
+        assert_eq!(w.library_files(), [PILOT], "{category}");
+        assert!(!folder.exists(), "{category}: {}", folder.display());
+    }
+}
+
+/// The series category gets another folder while a job of a show is on its way. The job lands in
+/// the library it was grabbed for, its video is filed in the new one, and what is left of the
+/// job goes.
+#[tokio::test]
+async fn a_job_that_landed_in_the_library_before_it_moved_is_filed_in_the_new_one_and_removed() {
+    let (mut w, id) = pilot(Spec::new(&[
+        ("The.Office.S01E01.mkv", 30_000),
+        ("The.Office.S01E01.nfo", 500),
+    ]))
+    .await;
+    w.indexer
+        .set_releases(vec![release(E1, Some(TVDB), 1, 1, w.nzb_all())]);
+    let (_, folder) = grabbed_and_completed(&mut w).await;
+    let moved = w.places.path().join("moved");
+    fs::create_dir(&moved).unwrap();
+    let dir = moved.display().to_string();
+    w.app
+        .writer()
+        .edit(move |document| {
+            let categories = document["category"].as_array_of_tables_mut().unwrap();
+            let series = categories
+                .iter_mut()
+                .find(|table| table["name"].as_str() == Some("series"))
+                .unwrap();
+            series["dir"] = fusenet_config::toml_edit::value(dir);
+        })
+        .await
+        .unwrap();
+
+    w.step().await;
+
+    assert_eq!(w.state(id, 1, 1).await, EpisodeState::Have(web_1080()));
+    assert_eq!(files_below(&moved), [PILOT]);
+    assert!(!folder.exists(), "{}", folder.display());
 }
 
 #[tokio::test]
