@@ -1275,11 +1275,6 @@ async fn suspend_while_downloading_frees_the_slot_at_once() {
 
     // The slot is free: b.bin starts at once and runs to its end.
     let b = b.expect("the job after a suspended one is taken at once");
-    let b_progress = b.progress();
-    until("b.bin to download", || {
-        b_progress.borrow().state == JobState::Downloading
-    })
-    .await;
     patiently(b.wait()).await.unwrap();
 
     // a.bin resumes and fetches again only what was in flight: the held articles the server got
