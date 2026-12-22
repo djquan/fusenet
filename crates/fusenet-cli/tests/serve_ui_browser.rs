@@ -4103,7 +4103,7 @@ async fn an_air_date_says_its_day_and_a_time_only_today_and_tomorrow() {
     let said = |days: i64| {
         format!(
             "(() => {{ const time = document.querySelector('.col-aired time'); time.dataset.ts = {noon} + {days} * 86400; \
-             document.body.dispatchEvent(new CustomEvent('htmx:load', {{ detail: {{}} }})); return time.textContent + '|' + time.title; }})()"
+             time.closest('table').dispatchEvent(new CustomEvent('htmx:load', {{ bubbles: true, detail: {{}} }})); return time.textContent + '|' + time.title; }})()"
         )
     };
     for (days, word) in [(0, "Today 12:00"), (1, "Tomorrow 12:00")] {
