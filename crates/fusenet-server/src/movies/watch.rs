@@ -227,7 +227,8 @@ impl Watch {
 
     /// Moves the video of the finished job into the library and settles the grab with it. A job
     /// with no video blocks the release. A movie that has a file by now keeps it unless the release
-    /// still beats it or a person picked it on the Search page. The job's folder goes when no other video is in it.
+    /// still beats it. One that a person picked on the Search page is filed whatever the movie has. The
+    /// job's folder goes when no other video is in it.
     async fn import(
         &self,
         state: &mut State,
@@ -246,16 +247,16 @@ impl Watch {
         taken.extend(movie.file.as_ref().map(|file| file.path.clone()));
         let held = movie.held();
         let has = movie.file.zip(held).map(|(file, held)| {
-            let picture = grab.picture;
-            let has = Has::beside(
+            let placed = movie.age.placed;
+            Has::beside(
                 file.path,
                 file.size,
                 &held,
+                placed,
                 movie.wish,
-                picture,
+                grab.picture,
                 grab.grabbed,
-            );
-            has.or_picked(is_picked)
+            )
         });
         let plan = Plan {
             library,
@@ -263,6 +264,7 @@ impl Watch {
             storage: storage.to_owned(),
             quality: grab.picture.quality,
             has,
+            is_picked,
             taken,
             placing: grab.placing.clone(),
         };

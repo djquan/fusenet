@@ -264,7 +264,7 @@ const MOVIES_OF_JOBS: &str = "SELECT g.nzo_id, m.id, m.title FROM json_each(?1) 
 const MOVIE_COLUMNS: &str = "id, tmdb, imdb, title, original, year, year_was, status, runtime, \
                              cinemas, digital, physical, folder, resolution, upgrade, monitored, \
                              added, refreshed, file, file_size, file_quality, \
-                             file_revision, file_first, replace_asked";
+                             file_revision, file_first, replace_asked, file_placed";
 
 /// The day the movie `m` is sought from, in SQL: `ReleaseDates::sought_from`.
 fn sought_sql() -> String {
@@ -1080,6 +1080,7 @@ fn settle(
                 "UPDATE movie SET file_first = CASE WHEN file IS NULL THEN ?5 ELSE file_first END, \
                    file = ?2, file_size = ?3, file_quality = ?4, file_at = ?5, file_release = ?6, \
                    file_revision = (SELECT revision FROM movie_grab WHERE nzo_id = ?7), \
+                   file_placed = 1, \
                    replace_asked = NULL, gave_up = NULL WHERE id = ?1",
             )?
             .execute(params![
@@ -1100,7 +1101,8 @@ fn settle(
             let (path, size, quality) = file_columns(&file)?;
             conn.prepare(
                 "UPDATE movie SET file = ?2, file_size = ?3, file_quality = ?4, file_at = ?5, \
-                   file_first = NULL, file_release = NULL, file_revision = 1, gave_up = NULL \
+                   file_first = NULL, file_release = NULL, file_revision = 1, file_placed = 0, \
+                   gave_up = NULL \
                  WHERE id = ?1",
             )?
             .execute(params![of.movie.get(), path, size, quality, now.secs()])?;
@@ -1111,7 +1113,8 @@ fn settle(
             let size = size.map(stored_size).transpose()?;
             conn.prepare(
                 "UPDATE movie SET file_size = COALESCE(?2, file_size), file_release = NULL, \
-                   file_revision = 1, file_first = NULL, replace_asked = NULL WHERE id = ?1",
+                   file_revision = 1, file_first = NULL, file_placed = 0, replace_asked = NULL \
+                 WHERE id = ?1",
             )?
             .execute(params![of.movie.get(), size])?;
         }
@@ -1203,7 +1206,7 @@ fn ask_replace(
     if size.is_some() && size != had {
         conn.prepare(
             "UPDATE movie SET file_size = ?2, file_release = NULL, file_revision = 1, \
-               file_first = NULL WHERE id = ?1",
+               file_first = NULL, file_placed = 0 WHERE id = ?1",
         )?
         .execute(params![movie.get(), size])?;
     } else if let Some(release) = release.filter(|_| !asked) {
@@ -1251,6 +1254,7 @@ fn movie_row(row: &Row<'_>) -> rusqlite::Result<MovieRow> {
             revision: row.get(21)?,
             first: time_opt(row, 22)?,
             replace_asked: time_opt(row, 23)?,
+            placed: row.get(24)?,
         },
     })
 }

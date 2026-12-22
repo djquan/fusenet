@@ -15,7 +15,7 @@
 //! name this module gives it.
 //!
 //! An episode that has a file keeps it unless the release beats it, and the file is as it was
-//! recorded. The new one then gets a name no file has: ` (2)` before its quality when the first is
+//! recorded, or a person picked the release (`collect::stand`). The new one then gets a name no file has: ` (2)` before its quality when the first is
 //! taken. The import touches no file that is in the library. It says which ones gave way, and
 //! `collect::replaced` moves them once the episodes have the new ones.
 
@@ -56,8 +56,8 @@ pub(super) struct Part {
 
 /// The episodes of the show that `grab` holds, each with the file it has now. Whether the release
 /// beats that file is judged as of the grab: a window that closed while the release was fetched
-/// does not waste it. One a person picked on the Search page beats every file.
-pub(super) fn parts(rows: &SeriesEpisodes, grab: &SeriesGrab, is_picked: bool) -> Vec<Part> {
+/// does not waste it.
+pub(super) fn parts(rows: &SeriesEpisodes, grab: &SeriesGrab) -> Vec<Part> {
     let wish = wish(&rows.series);
     let picture = Picture {
         quality: grab.quality,
@@ -77,11 +77,11 @@ pub(super) fn parts(rows: &SeriesEpisodes, grab: &SeriesGrab, is_picked: bool) -
                 file.path.clone(),
                 file.size,
                 &held,
+                episode.age.placed,
                 wish,
                 picture,
                 grab.grabbed,
             )
-            .or_picked(is_picked)
         }),
     })
     .collect()
@@ -137,6 +137,8 @@ pub(super) struct Plan {
     pub quality: Quality,
     /// The episodes the job holds.
     pub parts: Vec<Part>,
+    /// Whether a person picked the release: then it is filed, beside a file that is not fusenet's.
+    pub is_picked: bool,
     /// How the names of the videos number their episodes.
     pub naming: Naming,
     /// What an earlier run of this import was about to put in the library: the files that are the
@@ -240,7 +242,7 @@ pub(super) fn import(
         .parts
         .iter()
         .map(|part| {
-            let stand = Stand::of(part.has.as_ref(), &plan.library)
+            let stand = Stand::of(part.has.as_ref(), &plan.library, plan.is_picked)
                 .map_err(io_error("cannot read the library", &plan.library))?;
             Ok((part.id, stand))
         })
@@ -341,7 +343,7 @@ pub(super) fn import(
 
 /// Where the video of `parts` goes, below the library: the place an earlier run noted for it, else the
 /// first of its names that no file has and none of `going` gets. `None` when another file has the name
-/// it would get. One that replaces a file gets another name then.
+/// it would get. One that replaces a file, or that a person picked, gets another name then.
 fn target(
     plan: &Plan,
     folder: &str,
@@ -355,8 +357,8 @@ fn target(
     let numbers: Vec<u16> = parts.iter().map(|part| part.number).collect();
     let titles: Vec<&str> = parts.iter().map(|part| part.title.as_str()).collect();
     let season = Path::new(folder).join(season_folder(first.season));
-    let replaces = parts.iter().any(|part| part.has.is_some());
-    for copy in 1..=if replaces { NAMES_TRIED } else { 1 } {
+    let is_beside = plan.is_picked || parts.iter().any(|part| part.has.is_some());
+    for copy in 1..=if is_beside { NAMES_TRIED } else { 1 } {
         let path = season.join(target_name(
             folder,
             first.season,
@@ -366,7 +368,7 @@ fn target(
             video.extension,
             copy,
         ));
-        if (replaces && plan.taken.contains(&path)) || going.iter().any(|(_, _, to)| *to == path) {
+        if (is_beside && plan.taken.contains(&path)) || going.iter().any(|(_, _, to)| *to == path) {
             continue;
         }
         if plan.placing.contains(&Placing {

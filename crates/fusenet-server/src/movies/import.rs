@@ -4,8 +4,8 @@
 //! goes to a name, the grab's row says so. A step that runs again after a crash converges: the file the
 //! row names is the same import. Any other file is a person's, whatever its name and its bytes.
 //!
-//! A movie that has a file keeps it unless the release beats it, and the file is as it was recorded
-//! (`collect::stand`). The new one then gets a name no file has: ` (2)` before its quality when the
+//! A movie that has a file keeps it unless the release beats it, and the file is as it was recorded, or
+//! a person picked the release (`collect::stand`). The new one then gets a name no file has: ` (2)` before its quality when the
 //! first is taken.
 
 use std::collections::BTreeSet;
@@ -34,6 +34,8 @@ pub(super) struct Plan {
     pub quality: Quality,
     /// The file the movie has.
     pub has: Option<Has>,
+    /// Whether a person picked the release: then it is filed, beside a file that is not fusenet's.
+    pub is_picked: bool,
     /// The files below the library that one which replaces another is never put at nor taken for:
     /// the movie's own, and those that gave way and have not left yet.
     pub taken: BTreeSet<PathBuf>,
@@ -84,7 +86,8 @@ fn io_error(what: &'static str, path: &Path) -> impl FnOnce(io::Error) -> Import
 /// there: the import makes the movie's folder in it, never the library. Where the video goes is
 /// claimed first, and only a file an earlier run claimed is taken for this import's own. Any other that
 /// is in the way of a movie with no file, or there when the job has no video, is the movie's as a
-/// person's, and the job keeps its own. One that replaces a file gets another name.
+/// person's, and the job keeps its own. One that replaces a file, or that a person picked, gets another
+/// name.
 pub(super) fn import(plan: &Plan, claim: &Claim<'_>) -> Result<Imported, ImportError> {
     let folder = fusenet::folder_name(&plan.folder)
         .ok_or_else(|| ImportError::Folder(plan.folder.clone()))?;
@@ -96,7 +99,7 @@ pub(super) fn import(plan: &Plan, claim: &Claim<'_>) -> Result<Imported, ImportE
         _ => return Err(ImportError::Library(plan.library.clone())),
     }
     let ends = |end, folder_goes| Ok(Imported { end, folder_goes });
-    let gives_way = match Stand::of(plan.has.as_ref(), &plan.library)
+    let gives_way = match Stand::of(plan.has.as_ref(), &plan.library, plan.is_picked)
         .map_err(io_error("cannot use the library", &plan.library))?
     {
         Stand::Open => None,
@@ -123,6 +126,7 @@ pub(super) fn import(plan: &Plan, claim: &Claim<'_>) -> Result<Imported, ImportE
             let first = plan.library.join(target(plan, &folder, video, 1));
             let in_the_way = look(&first).map_err(io_error("cannot read the library", &first))?;
             if in_the_way != Seen::Nothing
+                && !plan.is_picked
                 && let Some(there) = found()?
             {
                 tracing::warn!(target = %first.display(), "a file that is not fusenet's is where a movie goes");

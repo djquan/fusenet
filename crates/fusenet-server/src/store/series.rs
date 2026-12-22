@@ -155,6 +155,8 @@ pub struct FileAge {
     pub first: Option<Timestamp>,
     /// When a person asked for another file in its place, until one is there.
     pub replace_asked: Option<Timestamp>,
+    /// Whether fusenet placed it. Any other is a person's.
+    pub placed: bool,
 }
 
 /// A show to store, with what its TVmaze answer lists.
@@ -370,7 +372,7 @@ const EPISODE_COLUMNS: &str = concat!(
     "e.id, e.series, e.tvmaze, e.season, e.number, e.title, e.aired, e.monitored, \
      e.file, e.file_size, e.file_quality, ",
     asked_columns!(),
-    ", e.airdate, e.timed, e.file_revision, e.file_first, e.replace_asked"
+    ", e.airdate, e.timed, e.file_revision, e.file_first, e.replace_asked, e.file_placed"
 );
 
 impl Store {
@@ -924,6 +926,7 @@ fn episode_row(row: &Row<'_>, silent: &[Unanswered]) -> rusqlite::Result<Episode
             revision: row.get(15)?,
             first: time_opt(row, 16)?,
             replace_asked: time_opt(row, 17)?,
+            placed: row.get(18)?,
         },
     })
 }

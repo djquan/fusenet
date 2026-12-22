@@ -12,6 +12,9 @@
 //!                          └── a run after a crash: finish ─► the file the row names is its own
 //!   anything else that is there ─► a person's: found, and no upgrade takes its place
 //! ```
+//!
+//! A release a person grabbed on the Search page is always filed: a file of fusenet's own gives way to
+//! it, and a person's stays beside it. Only Replace on the episode or the movie asks for that one to go.
 
 use std::collections::BTreeSet;
 use std::io;
@@ -38,16 +41,19 @@ pub struct Has {
     pub beaten: bool,
     /// Whether a person asked for another in its place.
     pub replace: bool,
+    /// Whether fusenet placed it.
+    pub placed: bool,
 }
 
 impl Has {
-    /// The file at `path` of `size` bytes, which `held` tells of, beside the release `offer` that
+    /// The file at `path` of `size` bytes, which `held` tells of and fusenet `placed` or not, beside the release `offer` that
     /// was grabbed at `grabbed` by `wish`. Whether the release beats it is judged as of the grab: a
     /// window that closed while the release was fetched does not waste it.
     pub fn beside(
         path: PathBuf,
         size: u64,
         held: &Held,
+        placed: bool,
         wish: Wish,
         offer: Picture,
         grabbed: Timestamp,
@@ -57,20 +63,15 @@ impl Has {
             size,
             beaten: wish.beats(offer, held, grabbed.secs()),
             replace: held.replace,
+            placed,
         }
-    }
-
-    /// The same, whose file gives way whatever it is when a person picked the release.
-    pub fn or_picked(mut self, is_picked: bool) -> Self {
-        self.beaten |= is_picked;
-        self
     }
 }
 
 /// What becomes of the file, as it is on the disk.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Stand {
-    /// There is none, or none where it was: the new one is filed.
+    /// The new one is filed, and nothing gives way: there is no file, or what is there stays beside it.
     Open,
     /// The new one is filed, and this one gives way.
     GivesWay(GaveWay),
@@ -81,10 +82,10 @@ pub enum Stand {
 }
 
 impl Stand {
-    /// What becomes of `has` in `library`. An error when neither the file nor its folder is there: the
+    /// What becomes of `has` in `library`, for a release that a person picked or not. An error when neither the file nor its folder is there: the
     /// disk it is on may not be mounted, and what is written then is below its mount point. The import
     /// waits, also when a person deleted the folder.
-    pub fn of(has: Option<&Has>, library: &Path) -> io::Result<Self> {
+    pub fn of(has: Option<&Has>, library: &Path, is_picked: bool) -> io::Result<Self> {
         let Some(has) = has else {
             return Ok(Self::Open);
         };
@@ -94,12 +95,15 @@ impl Stand {
                 Some(folder) => return Err(away(folder)),
                 None => Self::Open,
             },
+            Seen::File(size) if size == has.size && (has.beaten || (is_picked && has.placed)) => {
+                Self::GivesWay(GaveWay {
+                    library: library.to_owned(),
+                    path: has.path.clone(),
+                    size,
+                })
+            }
+            Seen::File(_) | Seen::NoFile if is_picked => Self::Open,
             Seen::File(size) if size != has.size => Self::Changed(Some(size)),
-            Seen::File(size) if has.beaten => Self::GivesWay(GaveWay {
-                library: library.to_owned(),
-                path: has.path.clone(),
-                size,
-            }),
             Seen::File(_) => Self::Keeps,
             // A link was there when the person asked, and it stays beside the new file.
             Seen::NoFile if has.replace => Self::Open,

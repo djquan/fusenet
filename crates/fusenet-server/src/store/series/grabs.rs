@@ -769,7 +769,8 @@ fn changed_by_hand(
 ) -> Result<(), StoreError> {
     let mut take = conn.prepare(
         "UPDATE episode SET file_size = COALESCE(?2, file_size), file_release = NULL, \
-           file_revision = 1, file_first = NULL, replace_asked = NULL WHERE id = ?1",
+           file_revision = 1, file_first = NULL, file_placed = 0, replace_asked = NULL \
+         WHERE id = ?1",
     )?;
     for (episode, size) in episodes {
         let size = size
@@ -813,7 +814,8 @@ fn take_found(
     let ready = news(conn, found.iter().map(|(episode, _)| *episode))?;
     let mut take = conn.prepare(
         "UPDATE episode SET file = ?2, file_size = ?3, file_quality = ?4, file_at = ?5, \
-           file_first = NULL, file_release = NULL, file_revision = 1 WHERE id = ?1",
+           file_first = NULL, file_release = NULL, file_revision = 1, file_placed = 0 \
+         WHERE id = ?1",
     )?;
     for (episode, file) in found {
         let (path, size, quality) = file_columns(file)?;
@@ -836,7 +838,7 @@ fn place(
         "UPDATE episode SET file_first = CASE WHEN file IS NULL THEN ?5 ELSE file_first END, \
            file = ?2, file_size = ?3, file_quality = ?4, file_at = ?5, file_release = ?6, \
            file_revision = (SELECT revision FROM series_grab WHERE nzo_id = ?7), \
-           replace_asked = NULL WHERE id = ?1",
+           file_placed = 1, replace_asked = NULL WHERE id = ?1",
     )?;
     for (episode, file) in files {
         let (path, size, quality) = file_columns(file)?;

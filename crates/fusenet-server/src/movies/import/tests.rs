@@ -12,6 +12,7 @@ fn plan(dir: &TempDir, folder: &str) -> Plan {
         folder: folder.to_owned(),
         quality: "1080p BluRay".parse().unwrap(),
         has: None,
+        is_picked: false,
         taken: BTreeSet::new(),
         placing: None,
     }
