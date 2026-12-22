@@ -4,6 +4,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use fusenet_server::domain::notice::{Event, Service};
 use fusenet_server::notify::Notify;
 use fusenet_server::server_status::{self, Probe};
 use fusenet_testserver::{ErrorReply, FakeShow, Faults, IndexerFaults};
@@ -147,6 +148,54 @@ async fn a_server_that_flaps_is_told_of_once_in_the_hour() {
         a_stop_and_its_end(&mut phone).await;
     }
     assert_eq!(phone.asked(), 2, "{:?}", titles(&phone));
+}
+
+/// Forty minutes down and forty up, for a month. What a phone is told gets less and less, and a stop
+/// that lasts is told of all the same.
+#[tokio::test]
+async fn a_server_that_flaps_for_weeks_is_told_of_less_and_less_and_a_stop_that_lasts_is_not_missed()
+ {
+    let mut phone = Phone::start(Spec::new(&[]), &destination("Phone", STOPPED)).await;
+    let service = Service::NewsServer("elsewhere".into());
+    let stopped = || Event::Stopped {
+        service: service.clone(),
+        why: "No answer.".into(),
+    };
+    let mut days = Vec::new();
+    for _ in 0..30 {
+        let before = phone.asked();
+        for half in 0..36 {
+            phone
+                .happens(if half % 2 == 0 {
+                    stopped()
+                } else {
+                    Event::Works {
+                        service: service.clone(),
+                    }
+                })
+                .await;
+            for _ in 0..8 {
+                phone.world.advance(300);
+                phone.step().await;
+            }
+        }
+        days.push(phone.asked() - before);
+    }
+    assert!(days[0] <= 8, "{days:?}");
+    assert!(days[7..].iter().all(|day| *day <= 2), "{days:?}");
+    assert_eq!(
+        phone.asked() % 2,
+        0,
+        "each stop that was told of has its end"
+    );
+
+    let before = phone.asked();
+    phone.happens(stopped()).await;
+    for _ in 0..(7 * 12) {
+        phone.world.advance(300);
+        phone.step().await;
+    }
+    assert_eq!(phone.asked(), before + 1, "it is down for seven hours");
 }
 
 #[tokio::test]

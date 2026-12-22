@@ -523,6 +523,66 @@ async fn after_five_blocked_releases_in_a_week_only_a_person_grabs_it() {
     assert_eq!(world.downloaded().len(), 6);
 }
 
+/// Bad releases only, for weeks. The five of a week run out one by one, so the watcher gives the movie
+/// up again and again, and says so once until something is new.
+#[tokio::test]
+async fn a_movie_that_is_given_up_is_told_of_once_until_a_person_asks_for_it() {
+    let mut world = world().await;
+    world
+        .tmdb
+        .set_movies(vec![world.film(7, "Quiet Harbor", -100, Some(-10))]);
+    let titles: Vec<String> = (1..=30)
+        .map(|n| named(&world, -100, &format!("1080p.BluRay.x264.V{n}")))
+        .collect();
+    offer(&world, &titles);
+    world.lose(0);
+    let id = world.add(7).await;
+    for _ in 0..(16 * 24) {
+        world.step().await;
+        for grab in world.store.live_movie_grabs().await.unwrap() {
+            world.failed(&grab.nzo_id).await;
+        }
+        world.advance(HOUR);
+    }
+    assert!(world.downloaded().len() > 10, "it was tried in each week");
+    assert_eq!(world.notices(), ["failed"]);
+
+    world.app.movies().ask_search(id).await.unwrap();
+    for _ in 0..3 {
+        world.step().await;
+        for grab in world.store.live_movie_grabs().await.unwrap() {
+            world.failed(&grab.nzo_id).await;
+        }
+    }
+    assert_eq!(world.notices().len(), 2, "what a person asked for failed");
+}
+
+/// The fifth release of a week that comes to nothing has no video in it: it is given up all the same.
+#[tokio::test]
+async fn a_movie_whose_releases_hold_no_video_is_told_of_when_it_is_given_up() {
+    let files = [("a.txt", 5_000), ("b.txt", 5_000), ("c.txt", 5_000)];
+    let mut world = World::start(Spec::new(&files)).await;
+    world
+        .tmdb
+        .set_movies(vec![world.film(7, "Quiet Harbor", -100, Some(-10))]);
+    let titles: Vec<String> = (1..=6)
+        .map(|n| named(&world, -100, &format!("1080p.BluRay.x264.V{n}")))
+        .collect();
+    let listed = |(n, title): (usize, &String)| release(title, Some(7), world.nzb(n % 3));
+    world
+        .indexer
+        .set_releases(titles.iter().enumerate().map(listed).collect());
+    world.add(7).await;
+    for _ in 0..6 {
+        world.step().await;
+        for grab in world.store.live_movie_grabs().await.unwrap() {
+            world.completed(&grab.nzo_id).await;
+        }
+    }
+    assert_eq!(world.downloaded().len(), 5);
+    assert_eq!(world.notices(), ["failed"]);
+}
+
 #[tokio::test]
 async fn with_no_indexer_a_search_is_refused_and_the_watcher_waits() {
     let mut spec = Spec::new(&[("film.mkv", 100_000)]);
