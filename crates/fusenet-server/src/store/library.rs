@@ -88,23 +88,7 @@ impl Store {
         let dir = dir.to_owned();
         self.inner
             .readers
-            .read(move |conn| {
-                let mut jobs = conn.prepare(
-                    "SELECT output_dir, folder FROM job \
-                     WHERE folder IS NOT NULL AND substr(output_dir, 1, length(?1)) = ?1",
-                )?;
-                let paths = jobs.query_map([dir.to_string_lossy()], |row| {
-                    Ok(PathBuf::from(row.get::<_, String>(0)?).join(row.get::<_, String>(1)?))
-                })?;
-                let mut names = HashSet::new();
-                for path in paths {
-                    let path = path?;
-                    let below = path.strip_prefix(&dir).ok();
-                    let name = below.and_then(|below| below.iter().next());
-                    names.extend(name.map(ToOwned::to_owned));
-                }
-                Ok(names)
-            })
+            .read(move |conn| published_in(conn, &dir))
             .await
     }
 
@@ -128,6 +112,21 @@ impl Store {
             .await
     }
 
+    /// Whether a show, or a movie, is watched at all.
+    pub async fn watches_any(&self, kind: LibraryKind) -> Result<bool, StoreError> {
+        let table = match kind {
+            LibraryKind::Series => "series",
+            LibraryKind::Movies => "movie",
+        };
+        self.inner
+            .readers
+            .read(move |conn| {
+                let sql = format!("SELECT EXISTS (SELECT 1 FROM {table})");
+                Ok(conn.query_row(&sql, [], |row| row.get(0))?)
+            })
+            .await
+    }
+
     /// Whether an episode, or a movie, has a file in the library of its kind.
     pub async fn has_library_files(&self, kind: LibraryKind) -> Result<bool, StoreError> {
         let table = match kind {
@@ -142,6 +141,27 @@ impl Store {
             })
             .await
     }
+}
+
+/// What [`Store::published_in`] says, from the jobs whose output directory begins with `dir`: a watcher
+/// asks every minute while a library is not there.
+fn published_in(conn: &Connection, dir: &Path) -> Result<HashSet<OsString>, StoreError> {
+    let from = dir.to_string_lossy();
+    let mut jobs = conn.prepare(
+        "SELECT output_dir, folder FROM job INDEXED BY job_target \
+         WHERE output_dir >= ?1 AND output_dir < ?2 AND folder IS NOT NULL",
+    )?;
+    let paths = jobs.query_map([&*from, &format!("{from}{}", char::MAX)], |row| {
+        Ok(PathBuf::from(row.get::<_, String>(0)?).join(row.get::<_, String>(1)?))
+    })?;
+    let mut names = HashSet::new();
+    for path in paths {
+        let path = path?;
+        let below = path.strip_prefix(dir).ok();
+        let name = below.and_then(|below| below.iter().next());
+        names.extend(name.map(ToOwned::to_owned));
+    }
+    Ok(names)
 }
 
 /// Whether the job `nzo` was grabbed for a library: by a watcher, or by a person on the Search page
@@ -253,10 +273,35 @@ mod tests {
     use super::*;
     use crate::domain::{MovieId, Timestamp};
     use crate::store::migrate::{MIGRATIONS, migrate};
-    use crate::store::testing::TempDir;
+    use crate::store::testing::{TempDir, steps_of, with_history};
 
     fn job(id: &str) -> NzoId {
         NzoId::parse(&format!("SABnzbd_nzo_{id}")).unwrap()
+    }
+
+    #[test]
+    fn the_jobs_published_in_a_folder_are_found_without_reading_the_others() {
+        let (mut conn, _dir) = with_history(10_000);
+        for (id, dir, folder) in [
+            (1, "/tv", "Mine"),
+            (2, "/tv/.fusenet", "Grabbed"),
+            (3, "/tv/Deep/Down", "Under"),
+            (4, "/tv2", "Beside"),
+            (5, "/t", "Above"),
+            (6, "/tv/", "Slash"),
+        ] {
+            conn.execute(
+                "UPDATE job SET output_dir = ?2, folder = ?3 WHERE id = ?1",
+                params![id, dir, folder],
+            )
+            .unwrap();
+        }
+        let steps = steps_of(&mut conn, |conn| {
+            let names = published_in(conn, Path::new("/tv")).unwrap();
+            let expected = ["Mine", ".fusenet", "Deep", "Slash"].map(OsString::from);
+            assert_eq!(names, HashSet::from(expected));
+        });
+        assert!(steps < 200, "{steps} steps for 5 of 10,000 jobs");
     }
 
     /// The grab of a movie, as the one of a show does, follows its job through a retry: it is live

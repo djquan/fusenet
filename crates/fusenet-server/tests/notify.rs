@@ -231,7 +231,10 @@ async fn a_try_is_counted_before_it_is_made_so_a_crash_sends_a_message_only_so_o
     }
     assert_eq!(claim(&store, &["A"], 10_000).await, None, "three tries");
     assert!(store.waiting_messages().await.unwrap().is_empty());
-    let unreached = store.unreached_destinations().await.unwrap();
+    let unreached = store
+        .unreached_destinations(names(&["A", "B"]))
+        .await
+        .unwrap();
     assert_eq!(unreached["A"], "fusenet stopped while it was sent.");
 }
 
@@ -247,12 +250,21 @@ async fn a_destination_is_in_trouble_from_a_message_given_up_until_the_next_that
     assert_eq!(one.destination, "A", "B is not reached now");
     let why = Some("The user key is not valid.".to_owned());
     store.end_message(one.id, at(151), why).await.unwrap();
-    let unreached = store.unreached_destinations().await.unwrap();
+    let unreached = store
+        .unreached_destinations(names(&["A", "B"]))
+        .await
+        .unwrap();
     assert_eq!(unreached.len(), 1);
     assert_eq!(unreached["A"], "The user key is not valid.");
     let two = claim(&store, &["A"], 152).await.unwrap();
     store.end_message(two.id, at(153), None).await.unwrap();
-    assert!(store.unreached_destinations().await.unwrap().is_empty());
+    assert!(
+        store
+            .unreached_destinations(names(&["A", "B"]))
+            .await
+            .unwrap()
+            .is_empty()
+    );
     store.forget_messages(names(&["A"]), at(0)).await.unwrap();
     assert!(
         store.waiting_messages().await.unwrap().is_empty(),
@@ -272,7 +284,10 @@ async fn trouble_is_forgotten_for_the_destination_that_was_mended_and_no_other()
         store.end_message(message.id, at(151), why).await.unwrap();
     }
     store.forget_trouble("A".to_owned()).await.unwrap();
-    let unreached = store.unreached_destinations().await.unwrap();
+    let unreached = store
+        .unreached_destinations(names(&["A", "B"]))
+        .await
+        .unwrap();
     assert_eq!(unreached.into_keys().collect::<Vec<_>>(), ["B"]);
 }
 

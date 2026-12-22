@@ -145,8 +145,9 @@ pub(super) struct Hunter<'a> {
     snap: Arc<Snapshot>,
     who: Who,
     /// The names of the releases that were grabbed for a movie lately, and those this step grabs:
-    /// no movie takes a release another has.
+    /// no movie takes a release another has. Read by [`learn`](Self::learn).
     taken: HashSet<String>,
+    learnt: bool,
     gone: &'a mut Gone,
     /// What this search, or this read of the feeds, asked each indexer for in vain.
     misses: Misses,
@@ -154,28 +155,32 @@ pub(super) struct Hunter<'a> {
 }
 
 impl<'a> Hunter<'a> {
-    pub(super) async fn new(
-        app: &'a AppState,
-        gone: &'a mut Gone,
-        searching: &'a mut Searching,
-    ) -> Result<Self, Stopped> {
-        let now = app.movies().clock().now();
-        gone.forget(now);
-        let taken = app
-            .store()
-            .movie_grab_titles(taken_since(now), None)
-            .await
-            .reached("read the grabs of the movies")?
-            .unwrap_or_default();
-        Ok(Self {
+    pub(super) fn new(app: &'a AppState, gone: &'a mut Gone, searching: &'a mut Searching) -> Self {
+        gone.forget(app.movies().clock().now());
+        Self {
             app,
             snap: app.snapshot(),
             who: Who::default(),
-            taken,
+            taken: HashSet::new(),
+            learnt: false,
             gone,
             misses: Misses::default(),
             searching,
-        })
+        }
+    }
+
+    /// Reads what was grabbed lately, once, before the first movie is looked at: most steps look at
+    /// none.
+    async fn learn(&mut self) -> Result<(), Stopped> {
+        if self.learnt {
+            return Ok(());
+        }
+        let since = taken_since(self.now());
+        let taken = self.app.store().movie_grab_titles(since, None).await;
+        let taken = taken.reached("read the grabs of the movies")?;
+        self.taken = taken.unwrap_or_default();
+        self.learnt = true;
+        Ok(())
     }
 
     fn now(&self) -> Timestamp {
@@ -220,6 +225,7 @@ impl<'a> Hunter<'a> {
                 }
                 return Ok(());
             }
+            self.learn().await?;
             for search in queue {
                 if asked >= ASKS_PER_STEP {
                     return Ok(());
@@ -458,6 +464,12 @@ impl<'a> Hunter<'a> {
         if !has_indexer(&self.snap) {
             return Ok(false);
         }
+        let open = self.app.store().movies_have_openings(self.now()).await;
+        let open = open.reached("read whether a movie is wanted")?;
+        if open != Some(true) {
+            return Ok(false);
+        }
+        self.learn().await?;
         let movies = self.app.movies().list().await.reached("list the movies")?;
         let held = self.app.store().held_movies(self.now()).await;
         let held = held.reached("read the held movies")?;

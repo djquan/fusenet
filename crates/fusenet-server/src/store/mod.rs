@@ -61,7 +61,7 @@ pub use arrivals::{
 pub use edit::CategoryChange;
 pub use error::StoreError;
 pub use events::{
-    EventPage, EventPageQuery, EventRow, EventScope, FailureSpan, GroupBy, KindTotals, Tally,
+    EventCounts, EventPage, EventPageQuery, EventRow, EventScope, FailureSpan, KindTotals, Tally,
 };
 pub use history::{Counted, Failed, HISTORY_LIMIT, HistoryPage, HistoryQuery, Taking};
 pub use indexers::{
@@ -135,6 +135,10 @@ struct Inner {
     readers: Readers,
     counters: Arc<Counters>,
     retiring: Mutex<Said>,
+    /// The counts of every event, which the reads of them keep up to date.
+    counted: Arc<std::sync::Mutex<events::Counted>>,
+    /// The counts of history since it last changed.
+    kept: Arc<std::sync::Mutex<history::Kept>>,
 }
 
 impl Store {
@@ -173,6 +177,8 @@ impl Store {
                 readers,
                 counters,
                 retiring: Mutex::default(),
+                counted: Arc::default(),
+                kept: Arc::default(),
             }),
         })
     }
@@ -519,17 +525,18 @@ impl Store {
     }
 }
 
-/// Makes the writing connection count two things its transactions do, in a temporary table that
+/// Makes the writing connection count three things its transactions do, in a temporary table that
 /// temporary triggers bump in the same transaction as the change, so that the writer can read the
-/// numbers after each commit (`Store::job_changes`, `Store::session_ends`): the rows of `job` that
-/// were inserted, updated or deleted, and the rows of `session` that were deleted. Nothing of it is
+/// numbers after each commit (`Store::job_changes`, `Store::session_ends`, `events::Counted`): the rows
+/// of `job` that were inserted, updated or deleted, and the rows of `session` and of `indexer_event`
+/// that were deleted. Nothing of it is
 /// in the database file. The columns take NULL, which nothing writes: with a constraint on them
 /// SQLite would journal every delete in case the trigger fails.
 fn count_changes(conn: &Connection) -> Result<(), StoreError> {
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.execute_batch(
-        "CREATE TEMP TABLE changes (jobs INTEGER, sessions INTEGER);
-         INSERT INTO temp.changes VALUES (0, 0);
+        "CREATE TEMP TABLE changes (jobs INTEGER, sessions INTEGER, events INTEGER);
+         INSERT INTO temp.changes VALUES (0, 0, 0);
          CREATE TEMP TRIGGER job_inserted AFTER INSERT ON main.job
            BEGIN UPDATE temp.changes SET jobs = jobs + 1; END;
          CREATE TEMP TRIGGER job_updated AFTER UPDATE ON main.job
@@ -537,7 +544,9 @@ fn count_changes(conn: &Connection) -> Result<(), StoreError> {
          CREATE TEMP TRIGGER job_deleted AFTER DELETE ON main.job
            BEGIN UPDATE temp.changes SET jobs = jobs + 1; END;
          CREATE TEMP TRIGGER session_deleted AFTER DELETE ON main.session
-           BEGIN UPDATE temp.changes SET sessions = sessions + 1; END;",
+           BEGIN UPDATE temp.changes SET sessions = sessions + 1; END;
+         CREATE TEMP TRIGGER event_deleted AFTER DELETE ON main.indexer_event
+           BEGIN UPDATE temp.changes SET events = events + 1; END;",
     )?;
     Ok(())
 }
@@ -607,6 +616,7 @@ mod tests {
         for sql in [
             "DELETE FROM job WHERE nzo_id = 'x'",
             "DELETE FROM session WHERE token_hash = x'00'",
+            "DELETE FROM indexer_event WHERE at < 0",
         ] {
             let steps: Vec<String> = conn
                 .prepare(&format!("EXPLAIN {sql}"))

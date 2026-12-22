@@ -243,15 +243,13 @@ pub async fn trouble(app: &AppState, snap: &Snapshot) -> Vec<(String, String)> {
     if snap.settings.notify.is_empty() {
         return Vec::new();
     }
-    let unreached = app.store().unreached_destinations().await;
+    let names = wanting(snap).map(|to| to.name.clone()).collect();
+    let unreached = app.store().unreached_destinations(names).await;
     let unreached = unreached.unwrap_or_else(|error| {
         tracing::warn!(%error, "the notifications that were given up could not be read");
         Default::default()
     });
-    unreached
-        .into_iter()
-        .filter(|(name, _)| wanting(snap).any(|to| to.name == *name))
-        .collect()
+    unreached.into_iter().collect()
 }
 
 #[cfg(test)]

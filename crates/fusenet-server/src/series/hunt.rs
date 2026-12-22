@@ -327,11 +327,12 @@ pub(super) struct Hunter<'a> {
     snap: Arc<Snapshot>,
     who: Who,
     /// The titles of the releases that were grabbed for a show lately, and those this step grabs:
-    /// no show takes a release another has.
+    /// no show takes a release another has. Read by [`learn`](Self::learn), as `names` is.
     taken: HashSet<String>,
     /// Which show has which title. `None` when the store could not say, and then no show is
     /// looked at: a title that two of them have would be taken for either.
     names: Option<Names>,
+    learnt: bool,
     gone: &'a mut Gone,
     /// What this search, or this read of the feeds, asked each indexer for in vain.
     misses: Misses,
@@ -339,30 +340,35 @@ pub(super) struct Hunter<'a> {
 }
 
 impl<'a> Hunter<'a> {
-    pub(super) async fn new(
-        app: &'a AppState,
-        gone: &'a mut Gone,
-        searching: &'a mut Searching,
-    ) -> Result<Self, Stopped> {
-        let now = app.series().clock().now();
-        gone.forget(now);
-        let taken = app
-            .store()
-            .series_grab_titles(taken_since(now), None)
-            .await
-            .reached("read the grabs of the shows")?
-            .unwrap_or_default();
-        let names = app.series().names().await;
-        Ok(Self {
-            names: names.reached("read the titles of the shows")?,
+    pub(super) fn new(app: &'a AppState, gone: &'a mut Gone, searching: &'a mut Searching) -> Self {
+        gone.forget(app.series().clock().now());
+        Self {
             app,
             snap: app.snapshot(),
             who: Who::default(),
-            taken,
+            taken: HashSet::new(),
+            names: None,
+            learnt: false,
             gone,
             misses: Misses::default(),
             searching,
-        })
+        }
+    }
+
+    /// Reads what every show has and is called, once, before the first show is looked at: most steps
+    /// look at none.
+    async fn learn(&mut self) -> Result<(), Stopped> {
+        if self.learnt {
+            return Ok(());
+        }
+        let since = taken_since(self.app.series().clock().now());
+        let taken = self.app.store().series_grab_titles(since, None).await;
+        let taken = taken.reached("read the grabs of the shows")?;
+        self.taken = taken.unwrap_or_default();
+        let names = self.app.series().names().await;
+        self.names = names.reached("read the titles of the shows")?;
+        self.learnt = true;
+        Ok(())
     }
 
     /// Queues the searches that the backlog schedule says are due (see
@@ -410,6 +416,7 @@ impl<'a> Hunter<'a> {
                 }
                 return Ok(());
             }
+            self.learn().await?;
             for search in queue {
                 let id = search.id;
                 match self.run(search, &mut asked).await? {
@@ -736,12 +743,17 @@ impl<'a> Hunter<'a> {
         if !has_indexer(&self.snap) {
             return Ok(false);
         }
-        let Some(shows) = self.app.series().list().await.reached("list the shows")? else {
+        let now = self.app.series().clock().now();
+        let shows = self.app.store().series_with_openings(now).await;
+        let shows = shows.reached("read which shows want something")?;
+        let shows = shows.unwrap_or_default();
+        if shows.is_empty() {
             return Ok(false);
-        };
+        }
+        self.learn().await?;
         let mut wanting = Vec::new();
         for show in shows {
-            if let Looked::Watched(hunt) = self.look(show.id, Named::Wants).await?
+            if let Looked::Watched(hunt) = self.look(show, Named::Wants).await?
                 && !hunt.is_content()
             {
                 wanting.push(hunt);

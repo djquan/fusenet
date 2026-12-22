@@ -34,7 +34,7 @@ use crate::collect::step::{Failing, Reach, Stopped, has_passed, import_is_due, i
 use crate::domain::{
     Asker, BlockReason, Outcome, Phase, Said, SearchNote, SeriesTarget, Timestamp,
 };
-use crate::store::{Placing, SeriesGrab, Settlement};
+use crate::store::{LibraryKind, Placing, SeriesGrab, Settlement};
 
 /// How long the watcher waits for something to wake it before it looks again.
 const TICK: Duration = Duration::from_secs(60);
@@ -173,19 +173,14 @@ impl Watch {
                 library.root().display()
             );
             // A server that never watched a show has no category for them yet.
-            if self
-                .app
-                .series()
-                .list()
-                .await
-                .is_ok_and(|shows| !shows.is_empty())
-            {
+            let watches = self.app.store().watches_any(LibraryKind::Series).await;
+            if watches.reached("read whether anything is watched")? == Some(true) {
                 self.say(&text).await?;
             }
-            let hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching).await?;
+            let hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching);
             return hunter.end_asked(SearchNote::NoLibrary).await;
         }
-        let mut hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching).await?;
+        let mut hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching);
         hunter.backlog().await?;
         hunter.searches().await?;
         let now = self.app.series().clock().now();

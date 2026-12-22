@@ -33,6 +33,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/018_movie_placing.sql"),
     include_str!("migrations/019_series_titles.sql"),
     include_str!("migrations/020_file_placed.sql"),
+    include_str!("migrations/021_reads.sql"),
 ];
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
@@ -219,9 +220,11 @@ mod tests {
                 "episode_airs",
                 "episode_arrived",
                 "episode_missing",
+                "episode_replace",
                 "grab_at",
                 "grab_content",
                 "grab_release",
+                "indexer_event_at",
                 "indexer_event_window",
                 "job_content",
                 "job_finished",
@@ -234,6 +237,8 @@ mod tests {
                 "movie_folder",
                 "movie_grab_live",
                 "movie_grab_movie",
+                "movie_missing",
+                "movie_replace",
                 "movie_search_once",
                 "notice_event_told",
                 "notice_event_waiting",
@@ -244,7 +249,8 @@ mod tests {
                 "series_grab_live",
                 "series_grab_series",
                 "series_search_episode",
-                "series_search_once"
+                "series_search_once",
+                "series_search_series"
             ]
         );
         assert!(
@@ -877,6 +883,65 @@ mod tests {
         };
         assert_eq!(placed("episode"), [false, false, true, false]);
         assert_eq!(placed("movie"), [false, true]);
+    }
+
+    #[test]
+    fn the_indexes_of_the_repeated_reads_are_built_over_what_a_version_20_store_holds() {
+        let dir = TempDir::new("migrate-reads");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        let backups = dir.path().join("backups");
+        migrate(&mut conn, &MIGRATIONS[..20], &backups).unwrap();
+        conn.execute_batch(
+            "INSERT INTO series (id, tvmaze, title, status, folder, resolution, monitored, added) \
+               VALUES (1, 10, 'Show', 'Running', 'Show', '1080p', 1, 1);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300) \
+             INSERT INTO episode (series, tvmaze, season, number, title, monitored, file, replace_asked) \
+               SELECT 1, i, 1, i, 'x', 1, 'a.mkv', CASE WHEN i % 100 = 0 THEN i END FROM n;
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300) \
+             INSERT INTO movie (tmdb, title, status, folder, resolution, monitored, added, file, replace_asked) \
+               SELECT i, 'x', 'Released', 'x' || i, 'any', i % 2, 1, CASE WHEN i > 40 THEN 'a.mkv' END, \
+                 CASE WHEN i % 60 = 0 THEN i END FROM n;
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000) \
+             INSERT INTO indexer_event (indexer_id, at, kind, ok) SELECT i % 5, i, 'rss', 1 FROM n;",
+        )
+        .unwrap();
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+        for (held, count) in [
+            (
+                "episode INDEXED BY episode_replace WHERE replace_asked IS NOT NULL",
+                3,
+            ),
+            (
+                "movie INDEXED BY movie_replace WHERE replace_asked IS NOT NULL",
+                5,
+            ),
+            (
+                "movie INDEXED BY movie_missing WHERE file IS NULL AND monitored = 1",
+                20,
+            ),
+            (
+                "indexer_event INDEXED BY indexer_event_at WHERE at > 1000",
+                2_000,
+            ),
+        ] {
+            let found: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {held}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(found, count, "{held}");
+        }
+        let check: String = conn
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(check, "ok");
+        // The prune of every hour, which holds the writer.
+        let mut prune = conn
+            .prepare("DELETE FROM indexer_event WHERE at < 11")
+            .unwrap();
+        assert_eq!(prune.execute([]).unwrap(), 10);
+        let read = prune.get_status(StatementStatus::VmStep);
+        assert!(read < 1_000, "{read} steps to delete 10 of 3,000 events");
     }
 
     #[test]

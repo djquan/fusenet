@@ -33,7 +33,7 @@ pub const GRAB_KEEP_SECS: i64 = 90 * 86_400;
 pub const WARNING_KEEP: i64 = 1000;
 
 /// What an `indexer_event` row is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EventKind {
     /// A search that was not an RSS sync.
     Query,

@@ -345,7 +345,13 @@ async fn live(visit: &Visit, page: Polled) -> Result<Response<Body>, MovieError>
     let movies = visit.app.movies();
     let mut views = match page {
         Polled::Movie(id) => movies.detail(id).await?.into_iter().collect(),
-        Polled::List | Polled::Wanted => movies.list().await?,
+        Polled::List => {
+            movies
+                .these(shown.iter().map(|row| row.id).collect())
+                .await?
+        }
+        // It says how many are wanted.
+        Polled::Wanted => movies.list().await?,
     };
     let wanted = (page == Polled::Wanted).then(|| wanted_text(&views));
     let find = |id: MovieId| shown.iter().find(|row| row.id == id);

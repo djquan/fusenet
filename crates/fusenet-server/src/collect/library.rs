@@ -103,6 +103,7 @@ impl Library {
             return Ok(true);
         }
         let is_empty = match others {
+            Some(others) if others.is_empty() => true,
             Some(others) => {
                 let mut jobs = store.published_in(&self.root).await?;
                 let strays = strays(store).await?;
@@ -214,6 +215,8 @@ async fn noted(store: &Store) -> Result<HashSet<PathBuf>, StoreError> {
 
 #[cfg(test)]
 mod tests {
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicUsize, Ordering};
     use std::time::Duration;
 
     use super::*;
@@ -240,5 +243,34 @@ mod tests {
         assert!(!looking.is_finished());
         drop(hold);
         assert!(looking.await.unwrap().unwrap());
+    }
+    /// A disk may be away for weeks, and the watchers look every minute.
+    #[tokio::test]
+    async fn an_empty_mount_point_is_known_from_one_read_of_the_store() {
+        let (dir, data) = (
+            TempDir::new("library-away"),
+            TempDir::new("library-away-data"),
+        );
+        let store = Store::open(DataDirLock::acquire(data.path()).unwrap()).unwrap();
+        let library = Library {
+            root: dir.path().to_owned(),
+            full_path: true,
+            unnamed: false,
+            kind: LibraryKind::Series,
+        };
+        library.note(&store).await.unwrap();
+        assert!(library.is_there(&store).await.unwrap());
+        fs::remove_dir_all(library.incoming()).unwrap();
+        let reads = Arc::new(AtomicUsize::new(0));
+        let seen = Arc::clone(&reads);
+        store.after_each_read(move || {
+            seen.fetch_add(1, Ordering::Relaxed);
+        });
+        assert!(!library.is_there(&store).await.unwrap());
+        assert_eq!(
+            reads.load(Ordering::Relaxed),
+            1,
+            "which libraries had files"
+        );
     }
 }

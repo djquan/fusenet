@@ -82,6 +82,18 @@ pub struct ShowDetail {
     pub season_searches: BTreeMap<u16, LastSearch>,
 }
 
+impl ShowDetail {
+    pub(super) fn of(rows: SeriesEpisodes, now: Timestamp) -> Self {
+        Self {
+            episodes: views(&rows, now),
+            specials: special_views(&rows, now),
+            search: rows.search,
+            season_searches: rows.season_searches,
+            show: rows.series,
+        }
+    }
+}
+
 /// The show that grabbed a job, for the pages that list the job.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct ShowOfJob {
@@ -103,7 +115,8 @@ impl ShowOfJob {
 /// A page of the shows that want an episode.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Wanted {
-    /// The shows of the page, each with all its episodes.
+    /// The shows of the page, each with the episodes it wants, or with all of them when it is
+    /// numbered through its seasons.
     pub shows: Vec<ShowDetail>,
     /// How many shows want an episode.
     pub shows_in_all: u32,

@@ -307,13 +307,14 @@ impl Series {
 
     /// The watched shows that want an episode now (aired, monitored, with a number, no file and no
     /// live grab), `limit` of them from `offset`: the one whose newest wanted episode aired last
-    /// first, each with all its episodes.
+    /// first, each with the episodes it wants.
     pub async fn wanted(&self, limit: u32, offset: u32) -> Result<Wanted, SeriesError> {
         let now = self.inner.clock.now();
         let found = self.inner.store.wanted_shows(now, limit, offset).await?;
         let mut shows = Vec::with_capacity(found.shows.len());
         for id in found.shows {
-            shows.extend(self.detail(id).await?);
+            let rows = self.inner.store.series_missing(id, now).await?;
+            shows.extend(rows.map(|rows| ShowDetail::of(rows, now)));
         }
         Ok(Wanted {
             shows,
@@ -334,16 +335,8 @@ impl Series {
     /// last search of the show, each season and each episode, from one read of the store. `None` when no such show is watched.
     pub async fn detail(&self, id: SeriesId) -> Result<Option<ShowDetail>, SeriesError> {
         let now = self.inner.clock.now();
-        let Some(rows) = self.inner.store.series_episodes(id).await? else {
-            return Ok(None);
-        };
-        Ok(Some(ShowDetail {
-            episodes: model::views(&rows, now),
-            specials: model::special_views(&rows, now),
-            search: rows.search,
-            season_searches: rows.season_searches,
-            show: rows.series,
-        }))
+        let rows = self.inner.store.series_episodes(id).await?;
+        Ok(rows.map(|rows| ShowDetail::of(rows, now)))
     }
 
     /// The show that each of `jobs` was grabbed for, by the watcher or by a person, from one read of
