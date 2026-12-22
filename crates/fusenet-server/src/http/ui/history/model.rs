@@ -190,15 +190,6 @@ pub enum Redo {
 }
 
 impl Redo {
-    /// The button's words.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Download => "Retry",
-            Self::Password => "Retry with password…",
-            Self::Script => "Run script again",
-        }
-    }
-
     /// The button's name for a screen reader, which tells the rows apart.
     pub fn name_for(self, job: &str) -> String {
         match self {
@@ -206,6 +197,11 @@ impl Redo {
             Self::Password => format!("Retry {job} with a password"),
             Self::Script => format!("Run script again for {job}"),
         }
+    }
+
+    /// Whether the button runs the script, and downloads nothing.
+    pub fn runs_script(self) -> bool {
+        self == Self::Script
     }
 
     /// Whether the button opens the password dialog rather than posting.
@@ -367,6 +363,8 @@ pub struct Entry {
     /// The folder its failed script runs on again, while that folder is there: [`Entry::of`]
     /// takes it from the row, and the page drops it when the disk no longer has it.
     pub script_folder: Option<String>,
+    /// The password the job tried first, which the dialog that asks for one opens with.
+    pub password: String,
 }
 
 impl Entry {
@@ -440,6 +438,7 @@ impl Entry {
             script_folder: row
                 .script_folder()
                 .map(|folder| folder.to_string_lossy().into_owned()),
+            password: row.passwords.first().cloned().unwrap_or_default(),
         })
     }
 
@@ -987,7 +986,6 @@ mod tests {
         }
         let script = Entry::of(&script).unwrap();
         assert_eq!(script.redo(), Some(Redo::Script));
-        assert_eq!(script.redo().map(Redo::label), Some("Run script again"));
         assert_eq!(script.kind(), "folder");
         assert_eq!(script.path(), "/data/complete/tv/Show");
         assert_eq!(script.folder(), Some("/data/complete/tv/Show"));

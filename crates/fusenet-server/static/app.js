@@ -339,10 +339,13 @@
 
   // The same for a failed job of History that is retried with a password.
   const retryJob = document.getElementById('retry-job');
-  const openRetry = (row) => {
-    retryJob.dataset.row = row.id;
-    document.getElementById('retry-password').value = '';
+  const openRetry = (button) => {
+    retryJob.dataset.row = button.closest('li').id;
+    document.getElementById('retry-title').textContent = button.getAttribute('aria-label');
+    const password = document.getElementById('retry-password');
+    password.value = button.dataset.retryPassword;
     retryJob.showModal();
+    password.select();
   };
   retryJob?.addEventListener('click', (event) => {
     if (event.target.closest('button[value="no"]') || event.target === retryJob) retryJob.close();
@@ -359,7 +362,7 @@
   // The row button of a job whose archive needs a password opens the same dialog.
   body.addEventListener('click', (event) => {
     const button = event.target.closest('button[data-retry-password]');
-    if (button && retryJob) openRetry(button.closest('li'));
+    if (button && retryJob) openRetry(button);
   });
 
   body.addEventListener('click', (event) => {
@@ -375,8 +378,7 @@
     if (opener && menuRow) {
       const row = document.getElementById(menuRow.id) || menuRow;
       closeMenu();
-      if (opener.dataset.open === 'retry-job') openRetry(row);
-      else openEdit(row);
+      openEdit(row);
       return;
     }
     const item = menu && target.closest('#row-menu button[data-act]');
@@ -805,18 +807,6 @@
     }
   });
 
-  // The Copy button of a History row's folder.
-  body.addEventListener('click', async (event) => {
-    const button = event.target.closest('button[data-copy-path]');
-    if (!button) return;
-    try {
-      await navigator.clipboard.writeText(button.dataset.copyPath);
-      say('Folder copied.', 'ok');
-    } catch {
-      say('This browser did not allow the copy.');
-    }
-  });
-
   // A time is written in UTC by the server, and in the visitor's own time here, for each <time>
   // the page has and each one that is swapped in. A time under a day old is said as how long ago
   // it was, and the full time is its title.
@@ -1084,7 +1074,7 @@
 
 // Settings. A choice that has a number beside it turns the number off when its choice has none
 // (data-enables names the number, data-off the choice without one), and a Copy button puts the
-// text of the key beside it on the clipboard.
+// text of the key, or of History's folder, beside it on the clipboard.
 (() => {
   'use strict';
 
@@ -1114,7 +1104,7 @@
   const resting = new WeakMap();
   document.addEventListener('click', async (event) => {
     const button = event.target.closest?.('button[data-copy]');
-    const source = button?.closest('dd')?.querySelector('.key-value');
+    const source = button?.closest('dd')?.querySelector('code');
     if (!source) return;
     if (!resting.has(button)) resting.set(button, button.textContent);
     button.textContent = await copy(source) ? 'Copied' : 'Select it and press Ctrl+C';
