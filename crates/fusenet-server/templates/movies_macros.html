@@ -28,8 +28,8 @@
 <div class="movie-state col-state" id="movie-state"{% if oob %} hx-swap-oob="true"{% endif %}>{% call s::state(base, movie.state) %}{% endcall %}</div>
 {%- endmacro -%}
 
-{%- macro file(movie, oob) -%}
-<div id="movie-file"{% if oob %} hx-swap-oob="true"{% endif %}>{% if movie.file.is_some() %}<details class="movie-details"><summary class="btn btn--quiet">Details</summary><dl class="facts"><div><dt>File</dt><dd>{{ movie.file_breaks() }}</dd></div></dl></details>{% endif %}</div>
+{%- macro file(base, movie, oob) -%}
+<div id="movie-file"{% if oob %} hx-swap-oob="true"{% endif %}>{% if movie.file.is_some() %}<details class="movie-details"{% if movie.open %} open{% endif %}><summary class="btn btn--quiet">Details</summary><dl class="facts"><div><dt>File</dt><dd>{{ movie.file_breaks() }}</dd></div></dl>{% if let Some(replacing) = movie.replacing %}<button id="replace-movie" class="btn btn--quiet" type="button" hx-post="{{ base }}/movies/{{ movie.id }}/{% if replacing %}keep{% else %}replace{% endif %}" hx-target="#movie-file" hx-swap="outerHTML">{% if replacing %}Keep{% else %}Replace{% endif %}</button>{% endif %}</details>{% endif %}</div>
 {%- endmacro -%}
 
 {%- macro search(base, movie, oob) -%}

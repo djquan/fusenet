@@ -2,9 +2,11 @@
 //! commit that puts the new file on its episode, and kept until the old one was a week in
 //! `.fusenet/replaced/` and is removed. `collect::replaced` does the file work.
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, params};
+use tokio::sync::MutexGuard;
 
 use super::{Store, StoreError};
 use crate::domain::Timestamp;
@@ -44,6 +46,13 @@ fn named_sql(path: &str) -> String {
 }
 
 impl Store {
+    /// The turn to move and remove the files that gave way. The watcher of the shows and that of the
+    /// movies both do, of one table, and two at once would copy one file twice. It holds what could
+    /// not be done and was said.
+    pub(crate) async fn retiring(&self) -> MutexGuard<'_, HashSet<String>> {
+        self.inner.retiring.lock().await
+    }
+
     /// Every file that gave way and is not removed yet, the oldest first.
     pub async fn replaced_files(&self) -> Result<Vec<ReplacedFile>, StoreError> {
         self.inner

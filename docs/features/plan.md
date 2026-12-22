@@ -37,7 +37,9 @@ The scaffold is built: the migrations 014 to 017, the config keys, the domain ty
 | F14 | A movie is refreshed every 24 hours, had or not. | Dates move, and TMDB's terms allow no copy older than six months. |
 | F15 | The calendar key ends no session when it changes, and opens nothing but the feed. No other key opens the feed. | A calendar service stores the address it is given. |
 | F16 | An episode with no time of day is a whole day in the feed, by the date where it airs. | TVmaze gives such an episode a made-up moment (noon UTC, or another), which is the wrong day in half the world. |
-| F17 | A page that is not built has `BUILT = false` in its own module: no nav entry, no tab, no landing after a login, and its address is Not found. The lane that fills it flips it. | Two lanes never edit the same list. |
+| F17 | A film's page offers Search while its file is below the wanted resolution and may still give way. | A film has one Search, where a show has a season's to look for a better copy with. |
+| F18 | TMDB's logo and notice are in a section Credits at the foot of Settings, Movies, and on no other page. | TMDB's FAQ asks for them in a section of the type About or Credits, and its terms for no place beside the content. The operator wants no sentence on the other pages. |
+| F19 | A file that was in the way when the first copy of a film was imported is the film's, with no window. | It is a person's, as one that is found when a film is added (F9). |
 
 ## Facts, and where they are from
 
@@ -74,7 +76,7 @@ flowchart LR
   M -->|given up| A[Needs attention]
 ```
 
-**Built**, but the event of a movie, which lane 7 writes. The README of `crates/fusenet-server` ([Notifications](../../crates/fusenet-server/README.md#notifications)) has the modules, what counts as stopped, and the list of the files a second service touches, which a test holds. `domain::notice::Event` is what happened, with its `kind()`, `topic()`, `join()` and `told()`. `store::notices` is the outbox (migration 014). `notify::window::judge` decides when a topic is told of and whether it is news, `notify::health` writes the events that no commit does, and `notify::Notify` is the task. `notify::transport::Transport` is the seam: an enum with a variant for each service. Events written in a commit: `EpisodesReady` in `settle_series_grab`, `DownloadsFinished` and `DownloadsFailed` in `job::apply`, and `DownloadsFailed` when the watcher gives an episode up.
+**Built.** The README of `crates/fusenet-server` ([Notifications](../../crates/fusenet-server/README.md#notifications)) has the modules, what counts as stopped, and the list of the files a second service touches, which a test holds. `domain::notice::Event` is what happened, with its `kind()`, `topic()`, `join()` and `told()`. `store::notices` is the outbox (migration 014). `notify::window::judge` decides when a topic is told of and whether it is news, `notify::health` writes the events that no commit does, and `notify::Notify` is the task. `notify::transport::Transport` is the seam: an enum with a variant for each service. Events written in a commit: `EpisodesReady` in `settle_series_grab`, `MovieReady` in `settle_movie_grab`, `DownloadsFinished` and `DownloadsFailed` in `job::apply`, and `DownloadsFailed` when a watcher gives an episode or a movie up that waits for a file.
 
 | Rule | Value |
 | --- | --- |
@@ -103,7 +105,7 @@ Edges:
 
 ## Upgrades and Replace
 
-**Built**, but for movies, which stage 2 adds. `fusenet_tv::upgrade`: `Wish { resolution, upgrade }` with `takes`, `rank`, `may_give_way`, `seeks` and `beats(offer, held, now)`, the one function that says whether an offer beats a file. Migration 015 has the columns. `collect::replaced::retire` moves and removes what gave way, for series and movies.
+**Built**, for movies too: read "movie" for "episode" below, but for the packs. `fusenet_tv::upgrade`: `Wish { resolution, upgrade }` with `takes`, `rank`, `may_give_way`, `seeks` and `beats(offer, held, now)`, the one function that says whether an offer beats a file. Migration 015 has the columns. `collect::replaced::retire` moves and removes what gave way, for series and movies, whose watchers take turns.
 
 | The file | An offer beats it when the wish takes it and |
 | --- | --- |
@@ -140,11 +142,11 @@ Edges:
 - **A failed upgrade** blocks its release and queues a search only when Replace was asked for.
 - **The library's folder changed**: a `replaced_file` row holds the folder it was in.
 
-The show page: the resolution select gains the tick **Accept lower until it is found**, which any resolution hides and turns off; a row that is Have shows the job that brings a better file; its Details has **Replace**. **Tests:** the rules in `fusenet-tv`; on the watch kit each edge above, with the bytes and the size of the old file checked after; crash points between place, settle and retire. **Journey** `upgrades.sh`: 720p first, 1080p replaces it, the 720p is in `replaced/`; Replace takes another release of the same resolution and blocks the first.
+The show page: the resolution select gains the tick **Accept lower until it is found**, which any resolution hides and turns off; a row that is Have shows the job that brings a better file; its Details has **Replace**. **Tests:** the rules in `fusenet-tv`; on the watch kit each edge above, with the bytes and the size of the old file checked after; crash points between place, settle and retire. **Journeys** `movie-upgrades.sh`, the same of a film with what a phone is told, and `upgrades.sh`: 720p first, 1080p replaces it, the 720p is in `replaced/`; Replace takes another release of the same resolution and blocks the first.
 
 ## Movies
 
-**Built**, all but an upgrade, Replace and the tick that asks for them (lane 6). Migration 016 (`movie`, `movie_grab`, `movie_block`, `movie_search`). `domain::movie`: `ReleaseDates::{home, sought_from}`, `MovieState`, `movie_state`. The job of a movie: `GrabOrigin::Movie`, `LibraryPick::Movie(MoviePick)`, its grab written with the job and carried over by a retry. `movies::Movies` with `library`, `has_key`, `clock` and `wake`. `[movies]`: `category`, `rss_every`, `api_key`, `region`, `metadata_url`, written by `settings::set_movies`; `Snapshot::movies_key`. The places and buttons of `/movies` and `/settings/movies` are parsed.
+**Built.** Migration 016 (`movie`, `movie_grab`, `movie_block`, `movie_search`). `domain::movie`: `ReleaseDates::{home, sought_from}`, `MovieState`, `movie_state`. The job of a movie: `GrabOrigin::Movie`, `LibraryPick::Movie(MoviePick)`, its grab written with the job and carried over by a retry. `movies::Movies` with `library`, `has_key`, `clock` and `wake`. `[movies]`: `category`, `rss_every`, `api_key`, `region`, `metadata_url`, written by `settings::set_movies`; `Snapshot::movies_key`. The places and buttons of `/movies` and `/settings/movies` are parsed.
 
 A movie's state is the first of these that holds:
 
@@ -173,13 +175,13 @@ Dates are those of `region`: cinemas is the first of type 3, else 2, else TMDB's
 - **A movie TMDB no longer has** (404) stays as it is and is logged once. A 429 or a 5xx ends the step's reads for 15 minutes, as does a key TMDB refuses, which is written once as a warning; a new key or region ends the wait. A date that is gone is taken away; a year that is gone stays, as releases are matched by it.
 - **The settling** writes `Event::movie_ready` in its commit, for a movie that had no file.
 
-Pages, each like its Series twin: `/movies` (tabs Movies, Wanted, Upcoming; title, year, state; Add), `/movies/add` (search, hits with year and a TMDB link, resolution and Add), `/movies/{id}` (facts, state, Monitored, resolution, Search, Remove, Details with the file and the last grab), `/movies/wanted`, `/movies/upcoming` (the next 90 days, cinemas and home apart). **Settings, Movies** holds the key (masked, with Test), the region and the category with its folder. The credit is TMDB's logo and the notice above, at the foot of the Movies pages: the terms ask for both, so the notice is the one sentence this feature adds, by N5.
+Pages, each like its Series twin: `/movies` (tabs Movies, Wanted, Upcoming; title, year, state; Add), `/movies/add` (search, hits with year and a TMDB link, resolution, Accept lower until it is found, and Add), `/movies/{id}` (facts, state, Monitored, resolution, Accept lower until it is found, Search, Remove, Details with the file and Replace), `/movies/wanted`, `/movies/upcoming` (the next 90 days, cinemas and home apart, with Copy calendar link). The category of a film's job links to its page in the Queue and in History. **Settings, Movies** holds the key (masked, with Test), the region and the category with its folder. The credit is TMDB's logo and the notice above, in a section Credits at the foot of that page and nowhere else (F18): the terms ask for both, so the notice is the one sentence this feature adds, by N5.
 
 **Tests:** `fusenet-tv` a table of release names, and answers in the shape of TMDB's reference in `fixtures/tmdb/` (none is captured, as TMDB answers only with a key); fuzz targets `movie_title` and `tmdb_movie`; the service and the watcher against `TmdbServer`, the fake indexer and news server; each edge above. **Journey** `movies.sh`: Add with no key goes to Settings, the key passes Test, the save goes on to the search, a movie out at home lands in the library, one in cinemas is not asked for, a CAM release is left alone.
 
 ## Home and navigation
 
-**Built.** `Nav` has every place, `Nav::shown` those that are built. `/` has, in this order: what downloads now (up to 5, with their progress, from a stream of its own kind of the same frames as the Queue's), what needs attention (`attention::notices`), what arrived in 7 days, what airs or comes out in the next 7, and how many episodes and movies are wanted. Each is a heading with its count and links; one with nothing in it is the heading and 0.
+**Built.** `/` has, in this order: what downloads now (up to 5, with their progress, from a stream of its own kind of the same frames as the Queue's), what needs attention (`attention::notices`), what arrived in 7 days, what airs or comes out in the next 7, and how many episodes and movies are wanted. Each is a heading with its count and links; one with nothing in it is the heading and 0.
 
 `Store::week(now, since, until)` reads the shows and the movies in one transaction. A file counts as arrived by `file_first`, so an upgrade is no arrival (F6). `crates/fusenet-server/README.md`, "Home and More", has the rest.
 
@@ -237,8 +239,10 @@ The show page has a select, Numbering. **Tests:** a table of daily and anime nam
 | `collect::Library` | the folder of a category, its `.fusenet`, whether it is there |
 | `collect::files` | the videos of a job's folder, `place` (never replaces, across filesystems too), the removal of the job's folder |
 | `collect::offers` | the posts of the indexers as `Offer`s, what was grabbed lately, what an indexer did not have |
+| `collect::stand` | what becomes of the file that is there when a release is imported, and a free name beside it |
+| `collect::replaced` | the files that gave way, a week in `.fusenet/replaced/` |
 | `collect::step` | what stops a watcher's step, how long a failed import waits |
-| `store::library` | a grab for a show or a movie, written with its job, carried over by a retry |
+| `store::library` | a grab for a show or a movie, written with its job, carried over by a retry; the SQL of when a search is due |
 | `fusenet_tv::upgrade` | what is taken, in which order, and what replaces a file |
 
 How a show or a movie is named, matched, scheduled and shown stays with each.

@@ -2,7 +2,7 @@
 //! navigation, and the token its posts carry. A template reads these from its `chrome` field.
 
 use super::assets::{Assets, File};
-use super::{csrf, home, movies};
+use super::csrf;
 use crate::http::ctx::{Ctx, Entry};
 
 /// The places the navigation goes.
@@ -34,15 +34,6 @@ impl Nav {
         Self::More,
     ];
 
-    /// The places that are there, in the order of the rail.
-    pub fn shown() -> impl Iterator<Item = Self> {
-        Self::ALL.into_iter().filter(|nav| match nav {
-            Self::Home | Self::More => home::BUILT,
-            Self::Movies => movies::BUILT,
-            _ => true,
-        })
-    }
-
     pub const fn label(self) -> &'static str {
         match self {
             Self::Home => "Home",
@@ -59,7 +50,7 @@ impl Nav {
 
     /// Whether a phone finds it under More.
     pub const fn is_under_more(self) -> bool {
-        home::BUILT && matches!(self, Self::History | Self::Settings | Self::System)
+        matches!(self, Self::History | Self::Settings | Self::System)
     }
 
     /// Whether it is More, which only a phone shows.
@@ -165,7 +156,8 @@ impl Chrome {
         chrome.script = Self::asset(ctx, File::Script);
         chrome.csrf = csrf::token(ctx.snap.keys.api_key(), entry).unwrap_or_default();
         chrome.session = matches!(entry, Entry::Session(_));
-        chrome.nav = Nav::shown()
+        chrome.nav = Nav::ALL
+            .into_iter()
             .map(|nav| NavEntry {
                 nav,
                 label: nav.label(),

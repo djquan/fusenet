@@ -16,7 +16,7 @@ use crate::http::body::Params;
 use crate::http::date::iso8601;
 use crate::http::sab::slot::priority_name;
 use crate::http::ui::fmt;
-use crate::series::ShowOfJob;
+use crate::http::ui::watched::Watched;
 use crate::store::{Counted, HistoryQuery};
 
 /// The most rows a page shows, unless the address asks for more.
@@ -308,8 +308,9 @@ pub struct Entry {
     pub id: NzoId,
     pub name: String,
     pub category: String,
-    /// The show that grabbed the job, which its category links to. [`Entry::of`] knows none.
-    pub show: Option<ShowOfJob>,
+    /// The show or the movie that grabbed the job, which its category links to. [`Entry::of`] knows
+    /// none.
+    pub watched: Option<Watched>,
     pub how: How,
     pub size: u64,
     /// When it ended, in seconds after the epoch.
@@ -394,7 +395,7 @@ impl Entry {
             id: row.nzo_id.clone(),
             name,
             category: row.category.as_str().to_owned(),
-            show: None,
+            watched: None,
             how,
             size: row.bytes_total,
             finished: finished.secs(),

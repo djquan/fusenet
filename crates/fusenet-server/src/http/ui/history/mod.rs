@@ -27,7 +27,7 @@ use axum::body::Body;
 use axum::http::{Response, StatusCode};
 
 use super::notice::{Kind, with_notice};
-use super::{Chrome, Visit, attention};
+use super::{Chrome, Visit, attention, watched};
 use crate::app::AppState;
 use crate::dispatch::{DispatchError, Files};
 use crate::domain::NzoId;
@@ -93,9 +93,9 @@ async fn read(app: &AppState, filter: &Filter) -> Result<Listing, StoreError> {
             continue;
         }
         let mut listing = Listing::sized(&read.jobs, read.total, page, filter.size);
-        let mut shows = app.series().shows_of(&read.jobs).await;
+        let mut watched = watched::of_jobs(app.series(), app.movies(), &read.jobs).await;
         for entry in &mut listing.entries {
-            entry.show = shows.remove(&entry.id);
+            entry.watched = watched.remove(&entry.id);
             if let Some(folder) = &entry.script_folder
                 && !tokio::fs::try_exists(folder).await.unwrap_or(false)
             {

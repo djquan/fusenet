@@ -11,13 +11,14 @@ use std::str::FromStr;
 
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tmdb::Movie;
-use fusenet_tv::upgrade::Wish;
+use fusenet_tv::upgrade::{Held, Picture, WINDOW_SECS, Wish};
 use fusenet_tv::{AirDate, Quality};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use super::library::rename_grab;
-use super::{LastSearch, SearchResult, SettledGrab, Store, StoreError, notices};
+use super::library::{SEARCH_AFTER_FILE, due_sql, rename_grab, resolution_sql};
+use super::replaced::{GaveWay, gave_way};
+use super::{FileAge, LastSearch, SearchResult, SettledGrab, Store, StoreError, notices};
 use crate::domain::notice::Event;
 use crate::domain::{
     Asker, BlockReason, GrabOutcome, HOME_AFTER_CINEMAS_SECS, MovieId, NzoId, ReleaseDates,
@@ -61,6 +62,23 @@ pub struct MovieRow {
     pub refreshed: Option<Timestamp>,
     /// The file the import placed, once it did.
     pub file: Option<MovieFile>,
+    /// What decides, with its quality, whether the file gives way to another.
+    pub age: FileAge,
+}
+
+impl MovieRow {
+    /// The file it has, as the choice of a release reads it.
+    pub fn held(&self) -> Option<Held> {
+        let file = self.file.as_ref()?;
+        Some(Held {
+            picture: Picture {
+                quality: file.quality,
+                revision: self.age.revision,
+            },
+            first: self.age.first.map(Timestamp::secs),
+            replace: self.age.replace_asked.is_some(),
+        })
+    }
 }
 
 /// The file of a movie in the library.
@@ -156,11 +174,45 @@ pub struct MovieGrab {
     /// The release's name.
     pub title: String,
     /// What the name says of the picture.
-    pub quality: Quality,
+    pub picture: Picture,
+    /// When it was grabbed.
+    pub grabbed: Timestamp,
     /// How many imports of its job failed.
     pub tries: u32,
     /// No import of its job is made before this time, after one failed.
     pub next_try: Option<Timestamp>,
+}
+
+/// How the grab of a movie ends.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum MovieEnd {
+    /// The movie has the file its job brought, and `replaced` gave way to it.
+    Filed {
+        /// The file.
+        file: MovieFile,
+        /// The one it had.
+        replaced: Option<GaveWay>,
+    },
+    /// The movie has the file that was in the library where its own would go. It came of no release.
+    Found(MovieFile),
+    /// The movie keeps the file it has: the job brought no better one.
+    Kept,
+    /// The movie keeps what a person put in the place of its file: a file of this size, or no file.
+    Changed(Option<u64>),
+    /// The release is blocked for the movie, which is searched for again when it has no file or a
+    /// person asked for another.
+    Blocked(BlockReason),
+}
+
+/// What asking for another file in the place of a movie's came to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum MovieReplace {
+    /// It is asked for, and this search of the movie waits.
+    Asked(SearchId),
+    /// A release of the movie is being fetched already.
+    Fetching,
+    /// No such movie is stored, or it has no file.
+    NoFile,
 }
 
 /// A search that waits to run.
@@ -197,12 +249,20 @@ const HOLD_WITHIN_SECS: i64 = 7 * 86_400;
 /// `series_search.note` does.
 const BY_PERSON: &str = "by a person";
 
+/// Why `movie_block` has the release of a file that a person asked to replace.
+const REPLACED: &str = "replaced";
+
 /// The outcome of a grab whose job was imported.
 const IMPORTED: &str = "imported";
 
+/// The movies that grabbed the jobs of a JSON list.
+const MOVIES_OF_JOBS: &str = "SELECT g.nzo_id, m.id, m.title FROM json_each(?1) j \
+     CROSS JOIN movie_grab g ON g.nzo_id = j.value JOIN movie m ON m.id = g.movie";
+
 const MOVIE_COLUMNS: &str = "id, tmdb, imdb, title, original, year, year_was, status, runtime, \
                              cinemas, digital, physical, folder, resolution, upgrade, monitored, \
-                             added, refreshed, file, file_size, file_quality";
+                             added, refreshed, file, file_size, file_quality, \
+                             file_revision, file_first, replace_asked";
 
 /// The day the movie `m` is sought from, in SQL: `ReleaseDates::sought_from`.
 fn sought_sql() -> String {
@@ -221,22 +281,19 @@ fn held_sql(movie: &str, now: &str) -> String {
     )
 }
 
-/// When the movie `m`, sought from the SQL `from`, is next due for a search, in SQL.
-fn due_sql(from: &str) -> String {
-    let mut sql = String::from("CASE");
-    for (index, after) in SEARCH_AFTER_OUT.iter().enumerate() {
-        let never = if index == 0 {
-            "m.searched IS NULL OR "
-        } else {
-            ""
-        };
-        sql.push_str(&format!(
-            " WHEN {never}m.searched < {from} + {after} THEN {from} + {after}"
-        ));
-    }
-    sql.push_str(&format!(" ELSE m.searched + {SEARCH_EVERY} END"));
-    sql
+/// Whether nothing is under way for the movie `m` at the time `now`, in SQL: it is not held, no live
+/// grab is of it, and no search of it waits.
+fn free_sql(now: &str) -> String {
+    format!(
+        "NOT {held} AND NOT {FETCHED} \
+         AND NOT EXISTS (SELECT 1 FROM movie_search q WHERE q.movie = m.id AND q.finished IS NULL)",
+        held = held_sql("m.id", now),
+    )
 }
+
+/// Whether a live grab is of the movie `m`, in SQL.
+const FETCHED: &str =
+    "EXISTS (SELECT 1 FROM movie_grab g WHERE g.movie = m.id AND g.settled IS NULL)";
 
 impl Store {
     /// Stores a movie, as [`NewMovie`] says, in one commit, with a search of it queued when it is
@@ -378,7 +435,8 @@ impl Store {
             .readers
             .read(|conn| {
                 let mut statement = conn.prepare(
-                    "SELECT nzo_id, movie, title, quality, tries, next_try FROM movie_grab \
+                    "SELECT nzo_id, movie, title, quality, tries, next_try, revision, grabbed \
+                     FROM movie_grab \
                      WHERE settled IS NULL ORDER BY grabbed, nzo_id",
                 )?;
                 let grabs = statement
@@ -387,7 +445,11 @@ impl Store {
                             nzo_id: nzo_id(row, 0)?,
                             movie: MovieId::new(row.get(1)?),
                             title: row.get(2)?,
-                            quality: parsed(row, 3)?,
+                            picture: Picture {
+                                quality: parsed(row, 3)?,
+                                revision: row.get(6)?,
+                            },
+                            grabbed: Timestamp::from_secs(row.get(7)?),
                             tries: row.get(4)?,
                             next_try: time_opt(row, 5)?,
                         })
@@ -398,15 +460,14 @@ impl Store {
             .await
     }
 
-    /// Settles a live grab, in one commit, with the file its job brought or with a block of its
-    /// release, after which the movie is queued for a search unless it is held (see
-    /// [`Store::held_movies`]). `false`, and nothing written, when no live grab has this job, or
+    /// Settles a live grab, in one commit, as [`MovieEnd`] says. A movie that waits for a file after a
+    /// block is queued for a search unless it is held (see [`Store::held_movies`]). `false`, and nothing written, when no live grab has this job, or
     /// when the job is in the queue, as [`Store::settle_series_grab`].
     pub async fn settle_movie_grab(
         &self,
         nzo_id: &NzoId,
         now: Timestamp,
-        end: Result<MovieFile, BlockReason>,
+        end: MovieEnd,
     ) -> Result<bool, StoreError> {
         let nzo_id = nzo_id.clone();
         self.sql(move |conn| settle(conn, &nzo_id, now, end)).await
@@ -515,23 +576,64 @@ impl Store {
         now: Timestamp,
         asker: Asker,
     ) -> Result<Option<SearchId>, StoreError> {
+        self.sql(move |conn| queue_search(conn, movie, now, asker))
+            .await
+    }
+
+    /// Asks for another file in the place of the one the movie has, in one commit, as
+    /// [`Store::ask_replace`] does for an episode: the release it came from is blocked for the movie,
+    /// and a person's search waits. `size` is what the file has on the disk now.
+    pub async fn ask_movie_replace(
+        &self,
+        movie: MovieId,
+        size: Option<u64>,
+        now: Timestamp,
+    ) -> Result<MovieReplace, StoreError> {
+        let size = size.map(stored_size).transpose()?;
+        self.sql(move |conn| ask_replace(conn, movie, size, now))
+            .await
+    }
+
+    /// Keeps the file the movie has: another is no longer asked for, and what asking for it wrote is
+    /// undone. `false` when no such movie is stored.
+    pub async fn keep_movie_file(&self, movie: MovieId) -> Result<bool, StoreError> {
         self.sql(move |conn| {
-            let values = params![
-                movie.get(),
-                now.secs(),
-                (asker == Asker::Person).then_some(BY_PERSON),
-            ];
+            conn.prepare(
+                "DELETE FROM movie_block WHERE reason = ?2 AND (movie, title) IN \
+                 (SELECT id, file_release FROM movie \
+                   WHERE id = ?1 AND replace_asked IS NOT NULL)",
+            )?
+            .execute(params![movie.get(), REPLACED])?;
+            conn.prepare(
+                "DELETE FROM movie_search WHERE finished IS NULL AND movie IN \
+                 (SELECT id FROM movie WHERE id = ?1 AND replace_asked IS NOT NULL)",
+            )?
+            .execute([movie.get()])?;
             Ok(conn
-                .prepare(
-                    "INSERT INTO movie_search (movie, asked, note) \
-                     SELECT id, ?2, ?3 FROM movie WHERE id = ?1 \
-                     ON CONFLICT (movie) WHERE finished IS NULL \
-                     DO UPDATE SET note = COALESCE(excluded.note, note) RETURNING id",
-                )?
-                .query_row(values, |row| row.get(0).map(SearchId::new))
-                .optional()?)
+                .prepare("UPDATE movie SET replace_asked = NULL WHERE id = ?1")?
+                .execute([movie.get()])?
+                > 0)
         })
         .await
+    }
+
+    /// Of `jobs`, those that a watched movie grabbed: the movie and its title.
+    pub async fn movies_of_jobs(
+        &self,
+        jobs: Vec<NzoId>,
+    ) -> Result<HashMap<NzoId, (MovieId, String)>, StoreError> {
+        let ids: Vec<&str> = jobs.iter().map(NzoId::as_str).collect();
+        let ids = serde_json::Value::from(ids).to_string();
+        self.inner
+            .readers
+            .read(move |conn| {
+                let mut statement = conn.prepare(MOVIES_OF_JOBS)?;
+                let rows = statement.query_map([ids], |row| {
+                    Ok((nzo_id(row, 0)?, (MovieId::new(row.get(1)?), row.get(2)?)))
+                })?;
+                Ok(rows.collect::<Result<_, _>>()?)
+            })
+            .await
     }
 
     /// The searches that wait, those a person asked for first, then the oldest, at most `limit`.
@@ -580,26 +682,38 @@ impl Store {
     /// when it is wanted (monitored, out, with no file and no live grab, and not held), no search
     /// of it waits, and the first of these times that is after its last search has come: an hour,
     /// a day, a week and thirty days after the day it is sought from, then thirty days after its
-    /// last search. At most `limit` are queued, those due longest first.
+    /// last search. One that has a file is due a day and a week after its first, while it is
+    /// monitored and has upgrades, the file is below the resolution wanted and its window is open,
+    /// and as long after a person asked for another file in its place. At most `limit` are queued,
+    /// those due longest first.
     pub async fn queue_due_movie_searches(
         &self,
         now: Timestamp,
         limit: u32,
     ) -> Result<usize, StoreError> {
         self.sql(move |conn| {
+            let due =
+                |since: &str, after: &[i64], every| due_sql("m.searched", since, after, every);
             Ok(conn
                 .prepare(&format!(
                     "INSERT OR IGNORE INTO movie_search (movie, asked) \
-                     SELECT id, ?1 FROM (SELECT m.id, {due} AS at FROM movie m \
-                       WHERE m.monitored = 1 AND m.file IS NULL AND {from} <= ?1 AND NOT {held} \
-                         AND NOT EXISTS (SELECT 1 FROM movie_grab g \
-                           WHERE g.movie = m.id AND g.settled IS NULL) \
-                         AND NOT EXISTS (SELECT 1 FROM movie_search q \
-                           WHERE q.movie = m.id AND q.finished IS NULL)) \
+                     SELECT id, ?1 FROM ( \
+                       SELECT m.id, {wanted} AS at FROM movie m \
+                         WHERE m.monitored = 1 AND m.file IS NULL AND {from} <= ?1 AND {free} \
+                       UNION ALL SELECT m.id, {better} FROM movie m \
+                         WHERE m.monitored = 1 AND m.file IS NOT NULL AND m.upgrade = 1 \
+                           AND m.file_first > ?1 - {WINDOW_SECS} AND m.replace_asked IS NULL \
+                           AND {had} < {wish} AND {free} \
+                       UNION ALL SELECT m.id, {another} FROM movie m \
+                         WHERE m.replace_asked IS NOT NULL AND {free}) \
                      WHERE at <= ?1 ORDER BY at, id LIMIT ?2",
-                    due = due_sql(&sought_sql()),
                     from = sought_sql(),
-                    held = held_sql("m.id", "?1"),
+                    wanted = due(&sought_sql(), &SEARCH_AFTER_OUT, Some(SEARCH_EVERY)),
+                    better = due("m.file_first", &SEARCH_AFTER_FILE, None),
+                    another = due("m.replace_asked", &SEARCH_AFTER_FILE, None),
+                    had = resolution_sql("m.file_quality"),
+                    wish = resolution_sql("m.resolution"),
+                    free = free_sql("?1"),
                 ))?
                 .execute(params![now.secs(), limit])?)
         })
@@ -855,11 +969,21 @@ fn block(
     Ok(())
 }
 
+/// What the store has of a movie whose grab is settled.
+struct Settling {
+    movie: MovieId,
+    release: String,
+    title: String,
+    year: Option<u16>,
+    /// Whether it waits for a file: it has none, or a person asked for another.
+    waits: bool,
+}
+
 fn settle(
     conn: &Connection,
     nzo: &NzoId,
     now: Timestamp,
-    end: Result<MovieFile, BlockReason>,
+    end: MovieEnd,
 ) -> Result<bool, StoreError> {
     let live = conn
         .prepare(
@@ -869,27 +993,38 @@ fn settle(
              AND NOT EXISTS (SELECT 1 FROM job WHERE nzo_id = ?1 AND phase != 'finished')",
         )?
         .query_row([nzo.as_str()], |row| {
-            Ok((
-                MovieId::new(row.get(0)?),
-                row.get::<_, String>(1)?,
-                row.get::<_, String>(2)?,
-                row.get::<_, Option<u16>>(3)?,
-                row.get::<_, bool>(4)?,
-            ))
+            Ok(Settling {
+                movie: MovieId::new(row.get(0)?),
+                release: row.get(1)?,
+                title: row.get(2)?,
+                year: row.get(3)?,
+                waits: row.get(4)?,
+            })
         })
         .optional()?;
-    let Some((movie, release, title, year, is_news)) = live else {
+    let Some(of) = live else {
         return Ok(false);
     };
-    let reason = end.as_ref().err().map(ToString::to_string);
+    let blocked = match &end {
+        MovieEnd::Blocked(why) => Some(why.to_string()),
+        _ => None,
+    };
     conn.prepare("UPDATE movie_grab SET settled = ?2, outcome = ?3 WHERE nzo_id = ?1")?
         .execute(params![
             nzo.as_str(),
             now.secs(),
-            reason.as_deref().unwrap_or(IMPORTED)
+            blocked.as_deref().unwrap_or(IMPORTED)
         ])?;
+    let ready = |conn: &Connection| {
+        let event = Event::movie_ready(of.movie, &of.title, of.year);
+        if of.waits {
+            notices::record(conn, &event, now)
+        } else {
+            Ok(())
+        }
+    };
     match end {
-        Ok(file) => {
+        MovieEnd::Filed { file, replaced } => {
             let (path, size, quality) = file_columns(&file)?;
             conn.prepare(
                 "UPDATE movie SET file_first = CASE WHEN file IS NULL THEN ?5 ELSE file_first END, \
@@ -898,35 +1033,116 @@ fn settle(
                    replace_asked = NULL WHERE id = ?1",
             )?
             .execute(params![
-                movie.get(),
+                of.movie.get(),
                 path,
                 size,
                 quality,
                 now.secs(),
-                release,
+                of.release,
                 nzo.as_str(),
             ])?;
-            if is_news {
-                notices::record(conn, &Event::movie_ready(movie, &title, year), now)?;
+            if let Some(old) = replaced {
+                gave_way(conn, &old, now)?;
             }
+            ready(conn)?;
         }
-        Err(why) => {
-            block(conn, movie, &release, &why.to_string(), now)?;
+        MovieEnd::Found(file) => {
+            let (path, size, quality) = file_columns(&file)?;
+            conn.prepare(
+                "UPDATE movie SET file = ?2, file_size = ?3, file_quality = ?4, file_at = ?5, \
+                   file_first = NULL, file_release = NULL, file_revision = 1 WHERE id = ?1",
+            )?
+            .execute(params![of.movie.get(), path, size, quality, now.secs()])?;
+            ready(conn)?;
+        }
+        MovieEnd::Kept => {}
+        MovieEnd::Changed(size) => {
+            let size = size.map(stored_size).transpose()?;
+            conn.prepare(
+                "UPDATE movie SET file_size = COALESCE(?2, file_size), file_release = NULL, \
+                   file_revision = 1, file_first = NULL, replace_asked = NULL WHERE id = ?1",
+            )?
+            .execute(params![of.movie.get(), size])?;
+        }
+        MovieEnd::Blocked(why) => {
+            block(conn, of.movie, &of.release, &why.to_string(), now)?;
             let held: bool = conn
                 .prepare(&format!("SELECT {}", held_sql("?1", "?2")))?
-                .query_row(params![movie.get(), now.secs()], |row| row.get(0))?;
-            if !held {
-                conn.prepare(
-                    "INSERT OR IGNORE INTO movie_search (movie, asked) \
-                     SELECT id, ?2 FROM movie WHERE id = ?1 AND file IS NULL",
-                )?
-                .execute(params![movie.get(), now.secs()])?;
-            } else if let BlockReason::Failed(Some(kind)) = why {
-                notices::record(conn, &Event::download_failed(nzo, &release, kind), now)?;
+                .query_row(params![of.movie.get(), now.secs()], |row| row.get(0))?;
+            if of.waits && !held {
+                conn.prepare("INSERT OR IGNORE INTO movie_search (movie, asked) VALUES (?1, ?2)")?
+                    .execute(params![of.movie.get(), now.secs()])?;
+            }
+            if of.waits
+                && held
+                && let BlockReason::Failed(Some(kind)) = why
+            {
+                notices::record(conn, &Event::download_failed(nzo, &of.release, kind), now)?;
             }
         }
     }
     Ok(true)
+}
+
+fn queue_search(
+    conn: &Connection,
+    movie: MovieId,
+    now: Timestamp,
+    asker: Asker,
+) -> Result<Option<SearchId>, StoreError> {
+    let by = (asker == Asker::Person).then_some(BY_PERSON);
+    Ok(conn
+        .prepare(
+            "INSERT INTO movie_search (movie, asked, note) \
+             SELECT id, ?2, ?3 FROM movie WHERE id = ?1 \
+             ON CONFLICT (movie) WHERE finished IS NULL \
+             DO UPDATE SET note = COALESCE(excluded.note, note) RETURNING id",
+        )?
+        .query_row(params![movie.get(), now.secs(), by], |row| {
+            row.get(0).map(SearchId::new)
+        })
+        .optional()?)
+}
+
+fn ask_replace(
+    conn: &Connection,
+    movie: MovieId,
+    size: Option<i64>,
+    now: Timestamp,
+) -> Result<MovieReplace, StoreError> {
+    let had = conn
+        .prepare(&format!(
+            "SELECT file_size, file_release, replace_asked IS NOT NULL, {FETCHED} FROM movie m \
+             WHERE id = ?1 AND file IS NOT NULL"
+        ))?
+        .query_row([movie.get()], |row| {
+            Ok((
+                row.get::<_, Option<i64>>(0)?,
+                row.get::<_, Option<String>>(1)?,
+                row.get::<_, bool>(2)?,
+                row.get::<_, bool>(3)?,
+            ))
+        })
+        .optional()?;
+    let Some((had, release, asked, fetching)) = had else {
+        return Ok(MovieReplace::NoFile);
+    };
+    if fetching {
+        return Ok(MovieReplace::Fetching);
+    }
+    if size.is_some() && size != had {
+        conn.prepare(
+            "UPDATE movie SET file_size = ?2, file_release = NULL, file_revision = 1, \
+               file_first = NULL WHERE id = ?1",
+        )?
+        .execute(params![movie.get(), size])?;
+    } else if let Some(release) = release.filter(|_| !asked) {
+        block(conn, movie, &release, REPLACED, now)?;
+    }
+    conn.prepare("UPDATE movie SET replace_asked = COALESCE(replace_asked, ?2) WHERE id = ?1")?
+        .execute(params![movie.get(), now.secs()])?;
+    let search = queue_search(conn, movie, now, Asker::Person)?;
+    Ok(search.map_or(MovieReplace::NoFile, MovieReplace::Asked))
 }
 
 fn movie_row(row: &Row<'_>) -> rusqlite::Result<MovieRow> {
@@ -962,6 +1178,11 @@ fn movie_row(row: &Row<'_>) -> rusqlite::Result<MovieRow> {
             }),
             None => None,
         },
+        age: FileAge {
+            revision: row.get(21)?,
+            first: time_opt(row, 22)?,
+            replace_asked: time_opt(row, 23)?,
+        },
     })
 }
 
@@ -980,9 +1201,11 @@ fn file_columns(file: &MovieFile) -> Result<(&str, i64, String), StoreError> {
         .path
         .to_str()
         .ok_or(StoreError::Unrepresentable("a file path that is not UTF-8"))?;
-    let size = i64::try_from(file.size)
-        .map_err(|_| StoreError::Unrepresentable("a file size past i64::MAX"))?;
-    Ok((path, size, file.quality.to_string()))
+    Ok((path, stored_size(file.size)?, file.quality.to_string()))
+}
+
+fn stored_size(size: u64) -> Result<i64, StoreError> {
+    i64::try_from(size).map_err(|_| StoreError::Unrepresentable("a file size past i64::MAX"))
 }
 
 fn time_opt(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<Timestamp>> {

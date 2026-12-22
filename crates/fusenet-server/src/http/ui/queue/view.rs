@@ -129,7 +129,7 @@ mod tests {
             free: 1 << 30,
             limit: None,
             line: None,
-            shows: &HashMap::new(),
+            watched: &HashMap::new(),
             grabs: &HashMap::new(),
             history: 0,
             servers_down: None,
