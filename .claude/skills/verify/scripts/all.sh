@@ -131,6 +131,7 @@ run serve-scripts.sh -- --serve --serve-news
 run serve-prowlarr-reads.sh -- --serve --serve-news --serve-indexer
 run serve-connect-app.sh FIXTURE=sonarr-import-video -- --serve --serve-news --serve-indexer
 run serve-import.sh -- --serve
+run notifications.sh PAYLOAD="Show.S01E01.1080p.WEB.h264-FUSE.mkv:300000" -- --serve --serve-news --serve-indexer --serve-tvmaze --serve-pushover
 run series.sh PAYLOAD="Show.S01E01.1080p.WEB.h264-FUSE.mkv:300000" -- --serve --serve-news --serve-indexer --serve-tvmaze
 
 wait
