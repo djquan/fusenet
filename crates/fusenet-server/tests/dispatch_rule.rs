@@ -740,6 +740,38 @@ fn a_force_job_under_the_global_pause_suspends_the_active_job_in_its_first_pass(
     }
 }
 
+/// The engine has one job for an NZB, so a job with the NZB of the one that downloads starts only
+/// once that one is suspended. One that is past its download is not suspended for it.
+#[test]
+fn a_job_that_outranks_the_one_that_downloads_its_own_nzb_suspends_it() {
+    let same_nzb = |priority| {
+        let mut row = waiting(2, priority, 0);
+        if let Phase::Queued { nzb, .. } = &mut row.phase {
+            nzb.content = content(1);
+        }
+        row
+    };
+    let rows = [prioritised(1, Priority::Normal), same_nzb(Priority::Force)];
+    assert_eq!(
+        with_running(&rows, &user_pause(), downloading()),
+        Next::Suspend(Suspend::Forced)
+    );
+    assert_eq!(
+        with_running(&rows, &PauseState::running(), downloading()),
+        Next::Suspend(Suspend::Preempted)
+    );
+    assert_eq!(
+        with_running(&rows, &user_pause(), past()),
+        Next::Wait(Wait::Paused),
+        "the engine still has the NZB's job"
+    );
+    let equal = [prioritised(1, Priority::Normal), same_nzb(Priority::Normal)];
+    assert_eq!(
+        with_running(&equal, &PauseState::running(), downloading()),
+        Next::Wait(Wait::Active)
+    );
+}
+
 #[test]
 fn under_the_global_pause_only_a_force_job_takes_the_slot_and_never_from_a_force_job() {
     let fresh = Running {

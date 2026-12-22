@@ -100,15 +100,21 @@ fn add_open(html: &str, id: &str) -> bool {
         .any(|word| word == "open")
 }
 
-/// The text of the `<dd>` of the fact labelled `label` in `html`, with its tags taken off.
+/// The text of the `<dd>` of the fact labelled `label` in `html`, with its tags taken off. One
+/// that is only the default has what that is now, which is in its title, after it: "Default (High)".
 fn fact(html: &str, label: &str) -> String {
-    let marker = format!("<dt>{label}</dt><dd>");
+    let marker = format!("<dt>{label}</dt><dd");
     let rest = html
         .split(&marker)
         .nth(1)
         .unwrap_or_else(|| panic!("no fact {label} in {html}"));
+    let (attrs, rest) = rest.split_once('>').unwrap();
     let text = rest.split("</dd>").next().unwrap();
-    text.replace("<code>", "").replace("</code>", "")
+    let text = text.replace("<code>", "").replace("</code>", "");
+    match attrs.strip_prefix(" title=\"") {
+        Some(title) => format!("{text} ({})", title.trim_end_matches('"')),
+        None => text,
+    }
 }
 
 /// The words of the `<summary>` of the first disclosure in `html`, with its tags taken off.
@@ -391,13 +397,28 @@ async fn a_server_form_that_comes_back_with_errors_is_open_with_what_was_typed()
             ("name", "second"),
             ("host", "typed.example"),
             ("port", "99999"),
+            ("username", USER),
+            ("password", "typed <\"&'> once"),
             ("connections", "4"),
             ("priority", "1"),
         ],
     )
     .await;
     assert_eq!(new.status, 422);
+    assert_eq!(new.header("cache-control"), Some("no-store"));
     let html = new.text();
+    assert_eq!(
+        support::markup::unescape(&input_value(section(&html, "server-new"), "snew-password")),
+        "typed <\"&'> once",
+        "the password is not typed twice for a typo in the port"
+    );
+    assert!(
+        !page(&stack, &visit, "/settings/servers")
+            .await
+            .contains("typed &"),
+        "only the refused answer has it"
+    );
+    assert!(!stack.serve.log().contains("&'> once"), "no log has it");
     assert!(
         add_open(&html, "server-new"),
         "the add form shows its error"
@@ -453,6 +474,12 @@ async fn a_server_form_that_comes_back_with_errors_is_open_with_what_was_typed()
         "0",
         "the typed value comes back"
     );
+    assert_eq!(
+        input_value(section(&html, "server-0"), "s0-password"),
+        MASK,
+        "and a password nobody typed is still the mask"
+    );
+    assert!(!html.contains(NEWS_PASSWORD));
     assert_eq!(
         fact(section(&html, "server-0"), "Connections"),
         "4",
@@ -544,6 +571,42 @@ async fn after_a_save_the_list_shows_the_change_with_its_form_closed_and_a_new_s
         "the row turns it back on"
     );
     assert!(!edit_open(&html, "server-1"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn test_with_no_login_says_when_the_server_needs_one_and_only_connected_when_it_does_not() {
+    let (stack, visit) = signed_in("settings-test-no-login", false, "").await;
+    let open = fusenet_testserver::TestServer::start(fusenet_testserver::ServerConfig::new(
+        support::files_source(&[("a.bin", 1_000)], 1_000),
+    ))
+    .await
+    .unwrap();
+    let wanted = "The server needs a user name and password.";
+    let at = |port: u16| [("host", "127.0.0.1".to_owned()), ("port", port.to_string())];
+    let path = "/settings/servers/new/test";
+
+    let closed = at(stack.news.addr().port());
+    let closed: Vec<(&str, &str)> = closed.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let html = press(&stack, &visit, path, &closed).await.text();
+    assert!(
+        html.trim()
+            == format!("<span class=\"field-error\" id=\"snew-username-note\">{wanted}</span>"),
+        "with a script the answer is the field's sentence, which the page puts there: {html}"
+    );
+    let html = post(&stack, &visit, path, &closed).await.text();
+    assert_eq!(
+        error_of(&html, "snew-username").as_deref(),
+        Some(wanted),
+        "without a script it is on the field: {html}"
+    );
+
+    let open = at(open.addr().port());
+    let open: Vec<(&str, &str)> = open.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let html = press(&stack, &visit, path, &open).await.text();
+    assert!(
+        html.contains(">Connected (") && !html.contains("logged in"),
+        "{html}"
+    );
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -2125,7 +2188,7 @@ async fn the_settings_lists_hold_no_example_say_tls_both_ways_and_name_when_a_se
     assert_eq!(tested.status, 200);
     let row = tested.text();
     assert!(
-        row.starts_with("<li class=\"item\" id=\"server-1\">"),
+        row.starts_with("<li class=\"item\" ") && row.contains(" id=\"server-1\">"),
         "{row}"
     );
     assert!(row.contains("Nothing answers at 127.0.0.1:1"), "{row}");
@@ -2692,6 +2755,8 @@ async fn the_security_page_has_no_example_that_looks_like_a_setting_and_asks_bef
     let stack = stack("settings-security-words", false, "").await;
     let visit = Visit::another(&stack, "/settings/security").await;
     let html = page(&stack, &visit, "/settings/security").await;
+    assert!(html.contains(">Make a new feed key</button>"), "{html}");
+    assert!(html.contains(">Make a new API key</button>"), "{html}");
     assert_eq!(
         html.matches("placeholder=\"").count(),
         html.matches("placeholder=\"\"").count(),
@@ -2813,10 +2878,19 @@ async fn changing_the_password_needs_the_current_one_ends_the_other_sessions_and
         let html = response.text();
         let message = error_of(&html, id).unwrap_or_else(|| panic!("{what}: none at {id}"));
         assert!(message.contains(wanted), "{what}: {message}");
-        assert!(
-            !html.contains("a new password 99"),
-            "{what}: a password is not sent back"
-        );
+        for (field, typed) in &fields {
+            assert_eq!(
+                input_value(&html, &format!("pw-{field}")),
+                *typed,
+                "{what}: what was typed in {field} is still there"
+            );
+        }
+        assert_eq!(response.header("cache-control"), Some("no-store"));
+        let html = page(&stack, &visit, "/settings/security").await;
+        for (_, typed) in fields.iter().filter(|(_, typed)| typed.len() > 8) {
+            assert!(!html.contains(typed), "{what}: only that answer has it");
+            assert!(!stack.serve.log().contains(typed), "{what}: no log has it");
+        }
         assert_eq!(config(&stack), before, "{what}");
     }
 

@@ -97,6 +97,7 @@ pub async fn history(
             start: request.start,
             limit: request.limit,
             search: request.search.clone(),
+            words: Vec::new(),
             categories,
             nzo_ids: ids,
             failed_only: request.failed_only,

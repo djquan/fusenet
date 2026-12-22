@@ -484,7 +484,7 @@ async fn a_sorted_search_pages_through_the_sorted_list_and_every_link_keeps_the_
         seen.extend(here);
         if index > 0 {
             let newer = html
-                .split("class=\"page-prev\" href=\"")
+                .split("class=\"page-prev btn btn--quiet\" href=\"")
                 .nth(1)
                 .unwrap_or_else(|| panic!("a page after the first has Newer: {html}"))
                 .split('"')
@@ -495,7 +495,10 @@ async fn a_sorted_search_pages_through_the_sorted_list_and_every_link_keeps_the_
                 "Newer keeps the sort: {newer}"
             );
         }
-        match html.split("class=\"page-next\" href=\"").nth(1) {
+        match html
+            .split("class=\"page-next btn btn--quiet\" href=\"")
+            .nth(1)
+        {
             Some(rest) => {
                 let href = unescape(rest.split('"').next().unwrap());
                 assert!(

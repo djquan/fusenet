@@ -31,6 +31,7 @@ use crate::http::ctx::field;
 use crate::http::reply;
 use crate::indexer_edit::{self, Change, Fields, Raw};
 use crate::indexers::classify::Failure;
+use crate::indexers::health::Hold;
 use crate::indexers::presets::{self, PRESETS};
 use crate::indexers::{KeyTrial, Overview, Who};
 use crate::masked::{Address, Stored};
@@ -197,7 +198,20 @@ fn row_of(
             secret_note(source.as_ref(), key_found).unwrap_or_default(),
         ),
     };
+    let mend = match hold {
+        _ if !cfg.enabled => "enable",
+        Some(Hold::Auth) => "key",
+        Some(Hold::Backoff { .. }) => "url",
+        _ if overview.is_some_and(|o| o.queries_full.is_some()) => "searches",
+        _ if overview.is_some_and(|o| o.grabs_full.is_some()) => "grabs",
+        None if !has_caps && !last_error.is_empty() => "url",
+        _ => "",
+    };
     Row {
+        mend: match mend {
+            "" => String::new(),
+            field => format!("{field}-{}", cfg.id.get()),
+        },
         id: cfg.id.get(),
         name: cfg.name.clone(),
         url: cfg.url.as_str().to_owned(),
@@ -508,9 +522,9 @@ async fn add(visit: &Visit, fields: &[(String, String)]) -> Response<Body> {
 }
 
 /// A refusal of the edit form of an indexer: the row again as it is saved, with the form open,
-/// what was typed in it, and the sentence under the field at fault, which has the focus. A key
-/// field at fault is empty: what it held is no key to send again. A request that is no htmx is
-/// told in text.
+/// what was typed in it, the key too, and the sentence under the field at fault, which has the
+/// focus. A mask at fault is no key to send again, so that field is empty. A request that is no
+/// htmx is told in text.
 async fn edit_refused(
     visit: &Visit,
     id: IndexerId,
@@ -524,11 +538,6 @@ async fn edit_refused(
         return not_found(visit, id);
     };
     let typed = |name: &str| field(fields, name).trim().to_owned();
-    let key = if problem.0 == "api_key" {
-        String::new()
-    } else {
-        row.form.key.clone()
-    };
     row.form = Form {
         name: typed("name"),
         url: typed("url"),
@@ -538,7 +547,10 @@ async fn edit_refused(
         grab_limit: typed("grab_limit"),
         hourly: typed("limits_unit") == "hour",
         allow_private: checked(fields, "allow_private"),
-        key,
+        key: match typed("api_key") {
+            key if key == MASK && problem.0 == "api_key" => String::new(),
+            key => key,
+        },
     };
     row.open = true;
     row.auto_test = false;

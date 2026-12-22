@@ -747,7 +747,11 @@ fn row_of(
             .map(|grabs| grabs.to_string())
             .unwrap_or_default(),
         category: number.map(category_text).unwrap_or_default(),
-        lands: lands_in(settings, number),
+        lands: if mark.offer || mark.category.is_empty() {
+            lands_in(settings, number)
+        } else {
+            mark.category.clone()
+        },
         info: item.comments.clone().filter(|link| is_web_link(link)),
         mark,
         sources: String::new(),

@@ -387,8 +387,8 @@ async fn a_page_of_results_is_fifty_releases_and_the_links_walk_the_rest() {
     let first = page(&fleet, &visit, "type=search&q=").await;
     let rows = results(&first);
     assert_eq!(rows.len(), 50);
-    assert!(first.contains("class=\"page-next\""), "{first}");
-    assert!(!first.contains("class=\"page-prev\""));
+    assert!(first.contains("class=\"page-next "), "{first}");
+    assert!(!first.contains("class=\"page-prev "));
     let next = attrs(&first, "href")
         .into_iter()
         .find(|href| href.contains("offset=50"))
@@ -401,8 +401,8 @@ async fn a_page_of_results_is_fifty_releases_and_the_links_walk_the_rest() {
         .text();
     let more = results(&second);
     assert_eq!(more.len(), 10);
-    assert!(second.contains("class=\"page-prev\""));
-    assert!(!second.contains("class=\"page-next\""));
+    assert!(second.contains("class=\"page-prev "));
+    assert!(!second.contains("class=\"page-next "));
     let mut all = titles(&rows);
     all.extend(titles(&more));
     let unique: std::collections::HashSet<_> = all.iter().collect();
@@ -1358,11 +1358,11 @@ async fn the_pager_says_where_you_are_and_what_the_next_page_holds_above_and_bel
         2,
         "above and below"
     );
-    assert_eq!(first.matches("class=\"page-next\"").count(), 2);
-    let top = &first[first.find("<nav class=\"pages").unwrap()..first.find("<table").unwrap()];
+    assert_eq!(first.matches("class=\"page-next ").count(), 2);
+    let top = &first[first.find("class=\"list-head\"").unwrap()..first.find("<table").unwrap()];
     assert!(
         top.contains("1 to 50 of 60 releases") && top.contains(">Next 10<"),
-        "the count sits between the links: {top}"
+        "the count and the links are in the header of the list: {top}"
     );
     assert!(!top.contains("Previous"), "{top}");
     assert!(
@@ -1380,13 +1380,13 @@ async fn the_pager_says_where_you_are_and_what_the_next_page_holds_above_and_bel
         .send(&visit.htmx_get(&unescape(&next)))
         .await
         .text();
-    let top = &second[second.find("<nav class=\"pages").unwrap()..second.find("<table").unwrap()];
+    let top = &second[second.find("class=\"list-head\"").unwrap()..second.find("<table").unwrap()];
     assert!(
         top.contains(">Previous 50<") && top.contains("51 to 60 of 60 releases"),
         "{top}"
     );
     assert!(!top.contains("Next"), "{top}");
-    assert_eq!(second.matches("class=\"page-prev\"").count(), 2);
+    assert_eq!(second.matches("class=\"page-prev ").count(), 2);
 }
 
 #[tokio::test]

@@ -6,9 +6,8 @@
 {% call m::tabs(tabs, "System") %}{% endcall %}
 <div id="notices">{% if saved %}<p class="alert alert--ok" role="status">Done.</p>{% endif %}</div>
 <section class="panel" id="health">
-<header class="panel-head"><h2>Needs attention</h2></header>
-{% if notices.is_empty() %}<p class="muted">Nothing.</p>
-{% else %}<ul class="notices">{% for notice in notices %}<li class="alert"><p>{{ notice.text }}</p>{% if !notice.link.is_empty() %}<a class="btn" href="{{ notice.link }}">{{ notice.link_text }}{% if !notice.subject.is_empty() %}<span class="sr-only"> {{ notice.subject }}</span>{% endif %}</a>{% endif %}{% if notice.reload %}{% call m::reload(reload, chrome.csrf) %}{% endcall %}{% endif %}{% if notice.restart %}{% call m::restart_button(restart, chrome.csrf) %}{% endcall %}{% endif %}</li>
+<header class="panel-head"><h2>Needs attention</h2><span class="count">{{ notices.len() }}</span></header>
+{% if !notices.is_empty() %}<ul class="notices">{% for notice in notices %}<li class="alert"><p>{{ notice.text }}</p>{% if !notice.link.is_empty() %}<a class="btn" href="{{ notice.link }}">{{ notice.link_text }}{% if !notice.subject.is_empty() %}<span class="sr-only"> {{ notice.subject }}</span>{% endif %}</a>{% endif %}{% if notice.reload %}{% call m::reload(reload, chrome.csrf) %}{% endcall %}{% endif %}{% if notice.restart %}{% call m::restart_button(restart, chrome.csrf) %}{% endcall %}{% endif %}</li>
 {% endfor %}</ul>
 {% endif %}</section>
 <section class="panel" id="status">
@@ -29,19 +28,17 @@
 {% endfor %}</ul>
 </section>
 <section class="panel" id="servers">
-<header class="panel-head"><h2>News servers</h2></header>
-{% if servers.is_empty() %}<p class="muted">No news server is set up.</p>
-{% else %}<div class="table-wrap"><table class="stats">
+<header class="panel-head"><h2>News servers</h2><span class="count">{{ servers.len() }}</span></header>
+{% if !servers.is_empty() %}<div class="table-wrap"><table class="stats">
 <thead><tr><th scope="col">Server</th><th scope="col">Today</th><th class="col-extra" scope="col">This week</th><th class="col-extra" scope="col">This month</th><th scope="col">All time</th><th scope="col">Articles found today</th></tr></thead>
 <tbody>{% for row in servers %}<tr><th scope="row">{{ row.name }} <span class="hint">{{ row.state }}</span></th><td data-label="Today">{{ row.today }}</td><td class="col-extra" data-label="This week">{{ row.week }}</td><td class="col-extra" data-label="This month">{{ row.month }}</td><td data-label="All time">{{ row.total }}</td><td data-label="Articles found today">{{ row.articles }}</td></tr>
 {% endfor %}</tbody></table></div>
 <p class="hint">All servers together: {{ totals }}. Days are in UTC.</p>
 {% endif %}</section>
 <section class="panel" id="warnings">
-<header class="panel-head"><h2>Warnings</h2>
+<header class="panel-head"><h2>Warnings</h2><span class="count">{{ warnings.len() }}</span>
 {% if !warnings.is_empty() %}<form class="inline" method="post" action="{{ clear }}"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn" type="submit">Clear warnings</button></form>{% endif %}</header>
-{% if warnings.is_empty() %}<p class="muted">None.</p>
-{% else %}<ol class="warnings">{% for row in warnings %}<li><time datetime="{{ row.at.iso }}" data-ts="{{ row.at.secs }}">{{ row.at.iso }}</time><span class="chip">{{ row.kind }}</span><span class="warning-text">{{ row.text }}</span></li>
+{% if !warnings.is_empty() %}<ol class="warnings">{% for row in warnings %}<li><time datetime="{{ row.at.iso }}" data-ts="{{ row.at.secs }}">{{ row.at.iso }}</time><span class="chip">{{ row.kind }}</span><span class="warning-text">{{ row.text }}</span></li>
 {% endfor %}</ol>
 {% endif %}</section>
 {% endblock %}

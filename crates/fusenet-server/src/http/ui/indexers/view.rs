@@ -77,6 +77,9 @@ pub struct Row {
     pub problem: Option<Problem>,
     /// Whether it was just added: the page scrolls to it.
     pub fresh: bool,
+    /// What is wrong now, which a link to the row goes to: a field of its form, or the button that
+    /// turns it on. Empty for nothing.
+    pub mend: String,
 }
 
 impl Row {
@@ -174,6 +177,7 @@ mod tests {
 
     fn row() -> Row {
         Row {
+            mend: String::new(),
             id: 3,
             name: HOSTILE.to_owned(),
             url: "http://indexer.example".to_owned(),
@@ -231,7 +235,7 @@ mod tests {
             "{html}"
         );
         assert!(html.contains("Allow private address") && html.contains("your own network"));
-        assert!(html.contains("indexer-result--bad"), "{html}");
+        assert!(html.contains("class=\"item-result alert\""), "{html}");
         assert!(
             !html.contains("hx-trigger=\"load\""),
             "an indexer that has been tested is not tested again"

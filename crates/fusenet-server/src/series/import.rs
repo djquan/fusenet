@@ -14,7 +14,7 @@
 //! an episode whose video is gone from the job's folder is looked for in the library under the
 //! name this module gives it.
 
-use std::collections::{BTreeSet, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io;
@@ -496,28 +496,34 @@ fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
     }
 }
 
-/// The file an earlier import of this episode put in `season_dir`, if one is there: a file of
-/// this show's name whose number includes the episode, with its size and the quality its name
-/// says. That is what an import finds when it ran again after the move and before the grab was
-/// settled, or after another release of the episode was imported.
-fn adopt(
-    season_dir: &Path,
-    folder: &str,
-    season: u16,
-    number: u16,
-) -> io::Result<Option<(String, u64, Quality)>> {
+/// A video in a season's folder that has a name [`target_name`] gives.
+struct Filed {
+    name: String,
+    size: u64,
+    /// The quality its name says.
+    quality: Quality,
+    /// The episodes of the season its number includes.
+    episodes: Vec<u16>,
+}
+
+/// The videos in `season_dir` that have this show's name and a number of the season, by name.
+/// A link is no video, and neither is an empty file, nor a name that is not UTF-8, which no import
+/// gives.
+fn filed(season_dir: &Path, folder: &str, season: u16) -> io::Result<Vec<Filed>> {
     let entries = match fs::read_dir(season_dir) {
         Ok(entries) => entries,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(None),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
         Err(error) => return Err(error),
     };
-    let mut found: Vec<(String, u64, Quality)> = Vec::new();
+    let mut found = Vec::new();
     for entry in entries {
         let entry = entry?;
         if !entry.file_type()?.is_file() {
             continue;
         }
-        let name = entry.file_name().to_string_lossy().into_owned();
+        let Ok(name) = entry.file_name().into_string() else {
+            continue;
+        };
         let Some(rest) = after_show(&name, folder) else {
             continue;
         };
@@ -530,13 +536,94 @@ fn adopt(
         let Some(read) = parse(stem) else {
             continue;
         };
-        if matches!(&read.numbering, Numbering::Episodes { season: s, episodes } if *s == season && episodes.contains(&number))
-        {
+        let Numbering::Episodes {
+            season: of,
+            episodes,
+        } = read.numbering
+        else {
+            continue;
+        };
+        let size = entry.metadata()?.len();
+        if of == season && size > 0 {
             let quality = named_quality(stem).unwrap_or(read.quality);
-            found.push((name, entry.metadata()?.len(), quality));
+            found.push(Filed {
+                name,
+                size,
+                quality,
+                episodes,
+            });
         }
     }
-    Ok(found.into_iter().min_by(|a, b| a.0.cmp(&b.0)))
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    Ok(found)
+}
+
+/// The file an earlier import of this episode put in `season_dir`, if one is there: a file of
+/// this show's name whose number includes the episode, with its size and the quality its name
+/// says. That is what an import finds when it ran again after the move and before the grab was
+/// settled, or after another release of the episode was imported.
+fn adopt(
+    season_dir: &Path,
+    folder: &str,
+    season: u16,
+    number: u16,
+) -> io::Result<Option<(String, u64, Quality)>> {
+    Ok(filed(season_dir, folder, season)?
+        .into_iter()
+        .find(|file| file.episodes.contains(&number))
+        .map(|file| (file.name, file.size, file.quality)))
+}
+
+/// The files that are in the library for the `episodes` (season and number) of the show whose
+/// folder is `folder`, by the names an import gives, as [`adopt`] finds one. It reads the
+/// folders and changes nothing. The show's folder and each season's must be folders of the
+/// library itself: a link is not followed, wherever it leads. What cannot be read is left out,
+/// and said in the log.
+pub(super) fn on_disk(
+    library: &Path,
+    folder: &str,
+    episodes: &BTreeSet<(u16, u16)>,
+) -> HashMap<(u16, u16), EpisodeFile> {
+    let mut found = HashMap::new();
+    let show_dir = library.join(folder);
+    if !is_folder(&show_dir) {
+        return found;
+    }
+    let seasons: BTreeSet<u16> = episodes.iter().map(|(season, _)| *season).collect();
+    for season in seasons {
+        let season_dir = show_dir.join(season_folder(season));
+        if !is_folder(&season_dir) {
+            continue;
+        }
+        let files = match filed(&season_dir, folder, season) {
+            Ok(files) => files,
+            Err(error) => {
+                tracing::warn!(folder = %season_dir.display(), %error, "a season's folder could not be read, so its files are not taken");
+                continue;
+            }
+        };
+        for file in files {
+            let on_episode = EpisodeFile {
+                path: Path::new(folder)
+                    .join(season_folder(season))
+                    .join(&file.name),
+                size: file.size,
+                quality: file.quality,
+            };
+            for number in file.episodes {
+                let key = (season, number);
+                if episodes.contains(&key) {
+                    found.entry(key).or_insert_with(|| on_episode.clone());
+                }
+            }
+        }
+    }
+    found
+}
+
+/// Whether `path` is a folder itself, and not a link to one.
+fn is_folder(path: &Path) -> bool {
+    fs::symlink_metadata(path).is_ok_and(|found| found.is_dir())
 }
 
 /// What follows the show and ` - ` in a name [`target_name`] gave in the show's folder. The show

@@ -20,7 +20,9 @@ use fusenet_config::HistoryRetention;
 use fusenet_server::add::Wanted;
 use fusenet_server::add::choice::choose;
 use fusenet_server::dispatch::JobChange;
-use fusenet_server::domain::{EpisodeState, SeriesId, SeriesTarget, Timestamp};
+use fusenet_server::domain::{
+    BlockReason, EpisodeState, FailKind, GrabOutcome, SeriesId, SeriesTarget, Timestamp,
+};
 use fusenet_server::retry::{Retried, Retrier};
 use fusenet_server::series::Watch;
 use fusenet_server::store::{Removal, SeriesGrab};
@@ -252,32 +254,18 @@ async fn a_failed_job_blocks_its_release_and_the_next_search_grabs_another() {
     w.step().await;
     let first = w.live_grabs().await.remove(0);
     assert_eq!(first.title, best);
-    let row = w.failed(&first.nzo_id).await;
-    let fusenet_server::domain::Phase::Finished(fusenet_server::domain::Outcome::Failed {
-        message,
-        ..
-    }) = &row.phase
-    else {
-        panic!("{row:?}");
-    };
-
+    w.failed(&first.nzo_id).await;
     w.step().await;
 
     let blocks = w.blocks(id);
-    assert_eq!(blocks.len(), 1, "{blocks:?}");
-    assert_eq!(blocks[0].0, best);
-    assert!(
-        blocks[0].1.starts_with("failed: 1 of 1 segment is missing"),
-        "{}",
-        blocks[0].1
+    assert_eq!(
+        blocks,
+        [(best.to_owned(), "failed: incomplete".to_owned())],
+        "the kind of the failure, and none of the engine's words"
     );
-    assert!(
-        message.starts_with(&blocks[0].1["failed: ".len()..blocks[0].1.len().min(100)]),
-        "the reason is the job's own words"
-    );
-    assert!(
-        blocks[0].1.chars().count() <= "failed: ".len() + 203,
-        "cut to a line"
+    assert_eq!(
+        w.episode(id, 1, 1).await.last.unwrap().outcome,
+        GrabOutcome::Blocked(BlockReason::Failed(Some(FailKind::Incomplete)))
     );
     assert!(w.grab(&first.nzo_id).await.settled.is_some());
     assert_eq!(
@@ -378,6 +366,42 @@ async fn a_job_the_user_deleted_blocks_its_release_and_wants_its_episode_again()
     assert_eq!(w.grab_end(&first.nzo_id).0.as_deref(), Some("removed"));
     assert_eq!(w.live_titles().await, [next]);
     assert!(w.library_files().is_empty(), "nothing was imported");
+
+    // The user deletes the other too, and wants the episode after all. It searches for nothing by
+    // itself, as both are blocked, and a search of the episode finds what is there.
+    let second = w.live_grabs().await.remove(0);
+    w.completed(&second.nzo_id).await;
+    w.dispatcher
+        .delete_history(
+            vec![second.nzo_id],
+            Removal::Delete,
+            fusenet_server::dispatch::Files::Delete,
+        )
+        .await
+        .unwrap();
+    for _ in 0..3 {
+        w.advance(DAY);
+        w.step().await;
+    }
+    assert!(w.live_grabs().await.is_empty());
+    assert_eq!(w.blocks(id).len(), 2);
+    let pilot = w.episode(id, 1, 1).await.id;
+    for target in [SeriesTarget::Show(id), SeriesTarget::Season(id, 1)] {
+        w.app.series().ask_search(target).await.unwrap();
+        w.step().await;
+        assert!(
+            w.live_grabs().await.is_empty(),
+            "{target:?} keeps the blocks"
+        );
+    }
+    w.app
+        .series()
+        .ask_search(SeriesTarget::Episode(id, pilot))
+        .await
+        .unwrap();
+    w.step().await;
+    assert_eq!(w.live_titles().await, [best]);
+    assert_eq!(w.downloaded().len(), 3);
 }
 
 #[tokio::test]
@@ -1033,4 +1057,175 @@ async fn a_job_whose_script_failed_retried_from_history_is_imported() {
         (Some("imported".to_owned()), 0, None)
     );
     assert_eq!(w.downloaded(), [E1]);
+}
+
+/// Puts a file with `bytes` at `path` below the library, as an earlier import left it.
+fn on_disk(w: &World, path: &str, bytes: &[u8]) {
+    let path = w.library.join(path);
+    fs::create_dir_all(path.parent().unwrap()).unwrap();
+    fs::write(path, bytes).unwrap();
+}
+
+/// The show with a pilot and two more episodes of its first season, all aired.
+async fn three_episodes(files: &[(&'static str, usize)]) -> World {
+    let w = World::start(Spec::new(files)).await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(w.now() - 3 * DAY))
+            .episode(1, 2, "Diversity Day", Some(w.now() - 2 * DAY))
+            .episode(1, 3, "Health Care", Some(w.now() - DAY)),
+    ]);
+    w
+}
+
+/// The reviewer removed a show, whose files stay, and added it again: it had none of them, and
+/// downloaded the whole show once more.
+#[tokio::test]
+async fn a_show_that_is_added_has_the_files_its_folder_holds_and_only_the_rest_is_searched_for() {
+    let mut w = three_episodes(&[("The.Office.S01E03.mkv", 20_000)]).await;
+    let e3 = "The.Office.S01E03.1080p.WEB.h264-FUSE";
+    w.indexer.set_releases(vec![
+        release(E1, Some(TVDB), 1, 1, w.nzb(0)),
+        release(e3, Some(TVDB), 1, 3, w.nzb(0)),
+    ]);
+    let double = "The Office (2005)/Season 01/The Office (2005) - S01E01-E02 - Pilot + Diversity Day [720p HDTV].mkv";
+    on_disk(&w, double, b"two episodes");
+    on_disk(
+        &w,
+        "The Office (2005)/Season 01/The Office (2005) - S01E01 - Pilot [1080p WEB-DL].nfo",
+        b"no video",
+    );
+    let before = w.library_files();
+
+    let id = w.add_all(OFFICE).await;
+
+    let quality = Quality {
+        resolution: Resolution::R720,
+        source: Source::Tv,
+    };
+    for number in [1, 2] {
+        assert_eq!(w.state(id, 1, number).await, EpisodeState::Have(quality));
+        assert_eq!(
+            file_of(&w, id, 1, number).await,
+            Some((double.to_owned(), 12)),
+            "one file is both episodes, of the quality its name says"
+        );
+    }
+    assert_eq!(w.state(id, 1, 3).await, EpisodeState::Wanted);
+    assert_eq!(w.library_files(), before, "no file was moved");
+
+    w.step().await;
+    assert_eq!(w.live_titles().await, [e3]);
+    let grab = w.live_grabs().await.remove(0);
+    w.completed(&grab.nzo_id).await;
+    w.step().await;
+    assert_eq!(w.downloaded(), [e3]);
+    let filed = w.library_files();
+    assert_eq!(filed.len(), 3);
+
+    // Removed and added again, the show has all it had, and asks for nothing.
+    w.app.series().remove(id).await.unwrap();
+    let again = w.add_all(OFFICE).await;
+    let asked = w.tv_searches().len();
+    w.advance(60);
+    w.step().await;
+    for number in 1..=3 {
+        assert!(matches!(
+            w.state(again, 1, number).await,
+            EpisodeState::Have(_)
+        ));
+    }
+    assert_eq!(w.tv_searches().len(), asked);
+    assert_eq!(w.downloaded(), [e3]);
+    assert_eq!(w.library_files(), filed);
+    assert_eq!(fs::read(w.library.join(double)).unwrap(), b"two episodes");
+}
+
+#[cfg(unix)]
+#[tokio::test]
+async fn a_show_that_is_added_takes_no_link_no_other_shows_file_and_no_name_an_import_never_gives()
+{
+    use std::ffi::OsStr;
+    use std::os::unix::ffi::OsStrExt;
+    use std::os::unix::fs::symlink;
+
+    let w = three_episodes(&[("The.Office.S01E01.mkv", 20_000)]).await;
+    let outside = w.places.path().join("outside");
+    let named = "The Office (2005) - S01E01 - Pilot [1080p WEB-DL].mkv";
+    fs::create_dir_all(outside.join("Season 01")).unwrap();
+    fs::write(outside.join("Season 01").join(named), b"not in the library").unwrap();
+    let show = w.library.join("The Office (2005)");
+    let season = show.join("Season 01");
+    let none_is_taken = async |what: &str| {
+        let id = w.add_all(OFFICE).await;
+        for number in 1..=3 {
+            assert_eq!(
+                w.state(id, 1, number).await,
+                EpisodeState::Wanted,
+                "{what}: episode {number}"
+            );
+        }
+        w.app.series().remove(id).await.unwrap();
+    };
+
+    symlink(&outside, &show).unwrap();
+    none_is_taken("the show's folder is a link").await;
+    fs::remove_file(&show).unwrap();
+
+    fs::create_dir(&show).unwrap();
+    symlink(outside.join("Season 01"), &season).unwrap();
+    none_is_taken("the season's folder is a link").await;
+    fs::remove_file(&season).unwrap();
+
+    fs::create_dir(&season).unwrap();
+    symlink(outside.join("Season 01").join(named), season.join(named)).unwrap();
+    fs::create_dir(season.join("The Office (2005) - S01E02 - Diversity Day [720p HDTV].mkv"))
+        .unwrap();
+    for name in [
+        "The Office (2001) - S01E02 - Diversity Day [720p HDTV].mkv",
+        "The.Office.S01E02.720p.HDTV.x264-GRP.mkv",
+        "The Office (2005) - S02E03 - Health Care [720p HDTV].mkv",
+        "The Office (2005) - S01E03 - Health Care [720p HDTV].mkv.part",
+    ] {
+        fs::write(season.join(name), b"x").unwrap();
+    }
+    let not_text = OsStr::from_bytes(b"The Office (2005) - S01E03 - \xff [720p HDTV].mkv");
+    fs::write(season.join(not_text), b"x").unwrap();
+    let before = files_below(&w.library);
+    none_is_taken("no name in the season's folder is an import's").await;
+    assert_eq!(files_below(&w.library), before);
+    assert_eq!(
+        fs::read(outside.join("Season 01").join(named)).unwrap(),
+        b"not in the library"
+    );
+}
+
+#[tokio::test]
+async fn a_show_that_gets_a_folder_of_its_own_has_the_files_of_that_one_and_not_of_its_namesake() {
+    let w = three_episodes(&[("The.Office.S01E01.mkv", 20_000)]).await;
+    let mut shows = vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24")).episode(
+            1,
+            1,
+            "Pilot",
+            Some(w.now() - DAY),
+        ),
+    ];
+    shows.push(
+        FakeShow::new(9, "The Office", Some("2005-07-01"))
+            .episode(1, 1, "First", Some(w.now() - DAY))
+            .episode(1, 2, "Second", Some(w.now() - DAY)),
+    );
+    w.tvmaze.set_shows(shows);
+    on_disk(&w, PILOT, b"the pilot");
+    let own = "The Office (2005) [9]/Season 01/The Office (2005) [9] - S01E02 - Second [480p].mkv";
+    on_disk(&w, own, b"the second");
+
+    let office = w.add_all(OFFICE).await;
+    let other = w.add_all(9).await;
+
+    assert_eq!(file_of(&w, office, 1, 1).await, Some((PILOT.to_owned(), 9)));
+    assert_eq!(file_of(&w, other, 1, 1).await, None);
+    assert_eq!(file_of(&w, other, 1, 2).await, Some((own.to_owned(), 10)));
 }

@@ -4,14 +4,14 @@
 //! ```text
 //!   GET  /series                         the shows
 //!   GET  /series?sort=                   the shows, sorted by a header
-//!   GET  /series/wanted?page=            Series::wanted ──► every show's aired episodes with no file
+//!   GET  /series/wanted?page=            Series::wanted ──► the shows that want episodes, with them
 //!   GET  /series/upcoming                Series::upcoming ──► what airs in the next 14 days
 //!   GET  /series/add?q=                  Series::lookup ──► a table of hits, each with its Add
 //!   GET  /series/{id}                    Series::detail ──► seasons, episodes, the state of each
-//!   GET  /series/{id}/grabbed?queue=&history=   the page's poller: the grabbed rows that changed
-//!   GET  /series/{id}[/season/{n}|/episode/{eid}]/search?id=   a busy Search: has its search run
+//!   GET  /series/{id}/live?since=&rows=&searches=   the poller of a show's page: what differs now
+//!   GET  /series/wanted/live?show7=&searches=        the poller of Wanted, the same
 //!   POST /series/add/{tvmaze}            Series::add ──► /series/{id}
-//!   POST /series/{id}/remove | search | monitor | unmonitor
+//!   POST /series/{id}/remove | search | monitor | unmonitor | resolution
 //!   POST /series/{id}/season/{n}/search | monitor | unmonitor
 //!   POST /series/{id}/episode/{eid}/search | monitor | unmonitor
 //! ```
@@ -21,23 +21,25 @@
 //! which the page's script shows as a notice: the sentences `SeriesError` and TVmaze's `Phrase`
 //! already have.
 
+pub mod live;
 pub mod model;
 pub mod view;
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode};
 
 use super::notice::{Kind, with_notice};
 use super::{Chrome, Visit};
-use crate::domain::{AddHow, EpisodeId, NzoId, SearchId, SeriesId, SeriesTarget};
+use crate::domain::{AddHow, EpisodeId, Outcome, Phase, SeriesId, SeriesTarget, Timestamp};
 use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
-use crate::series::{SeriesError, TvmazeError};
-use crate::store::{AcrossRow, EpisodeGrab, SearchRow};
-use model::{Hit, Line, Listed, Show, Sort, count_text};
+use crate::series::{SeriesError, ShowDetail, TvmazeError, UPCOMING_DAYS};
+use crate::store::SearchRow;
+use live::{Digest, Listed, Turned};
+use model::{Episode, Group, Hit, Job, Jobs, Line, Show, Sort, count_text};
 
 /// A page or a fragment of the section, by its path below `/series/`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -52,11 +54,10 @@ pub enum Place {
     Upcoming,
     /// `/series/{id}`.
     Show(SeriesId),
-    /// `/series/{id}/grabbed`: what the poller of a show's page asks, not a page.
-    Grabbed(SeriesId),
-    /// `/series/{id}[/season/{n}|/episode/{eid}]/search?id=`: what a busy Search button asks,
-    /// not a page.
-    Search(SeriesTarget),
+    /// `/series/{id}/live`: what the poller of a show's page asks, not a page.
+    ShowLive(SeriesId),
+    /// `/series/wanted/live`: what the poller of Wanted asks, not a page.
+    WantedLive,
 }
 
 impl Place {
@@ -77,16 +78,8 @@ pub fn place(rest: &str) -> Option<Place> {
         ["wanted"] => Some(Place::Wanted),
         ["upcoming"] => Some(Place::Upcoming),
         [id] => show_id(id).map(Place::Show),
-        [id, "grabbed"] => show_id(id).map(Place::Grabbed),
-        [id, "search"] => show_id(id).map(|id| Place::Search(SeriesTarget::Show(id))),
-        [id, "season", season, "search"] => Some(Place::Search(SeriesTarget::Season(
-            show_id(id)?,
-            u16::try_from(number(season)?).ok()?,
-        ))),
-        [id, "episode", episode, "search"] => Some(Place::Search(SeriesTarget::Episode(
-            show_id(id)?,
-            episode_id(episode)?,
-        ))),
+        ["wanted", "live"] => Some(Place::WantedLive),
+        [id, "live"] => show_id(id).map(Place::ShowLive),
         _ => None,
     }
 }
@@ -102,6 +95,8 @@ pub enum Action {
     Search(SeriesTarget),
     /// Monitor the target, or stop.
     Monitor(SeriesTarget, bool),
+    /// Want the show in the resolution the form names from now on.
+    Resolution(SeriesId),
 }
 
 #[derive(Clone, Copy)]
@@ -159,6 +154,7 @@ pub fn parse(path: &str) -> Option<Action> {
             .filter(|id| *id > 0)
             .map(Action::Add),
         [id, "remove"] => show_id(id).map(Action::Remove),
+        [id, "resolution"] => show_id(id).map(Action::Resolution),
         [id, verb] => Some(Verb::of(verb)?.on(SeriesTarget::Show(show_id(id)?))),
         [id, "season", season, verb] => {
             let season = u16::try_from(number(season)?).ok()?;
@@ -185,7 +181,7 @@ fn words(error: &SeriesError) -> String {
 pub(in crate::http::ui) fn refused(error: &SeriesError) -> Response<Body> {
     let status = match error {
         SeriesError::NotFound | SeriesError::Tvmaze(TvmazeError::NotFound) => StatusCode::NOT_FOUND,
-        SeriesError::Already(_) => StatusCode::CONFLICT,
+        SeriesError::Already(_) | SeriesError::NoIndexer => StatusCode::CONFLICT,
         SeriesError::NoCategory => StatusCode::UNPROCESSABLE_ENTITY,
         SeriesError::Tvmaze(_) => StatusCode::BAD_GATEWAY,
         SeriesError::Config(_) | SeriesError::Store(_) => {
@@ -217,25 +213,51 @@ fn landed(visit: &Visit, path: &str) -> Response<Body> {
 /// The show with its seasons and the state of each episode, or `None` when none is watched
 /// under `id`.
 async fn load(visit: &Visit, id: SeriesId) -> Result<Option<Show>, SeriesError> {
-    let series = visit.app.series();
-    let Some(detail) = series.detail(id).await? else {
-        return Ok(None);
+    let detail = visit.app.series().detail(id).await?;
+    Ok(draw(visit, detail.into_iter().collect()).await?.pop())
+}
+
+/// The shows as a page draws them, with the word of each job that fetches an episode and the
+/// searches that wait. The clock is read before the rest, so what moves after is seen by the next
+/// look.
+async fn draw(visit: &Visit, details: Vec<ShowDetail>) -> Result<Vec<Show>, SeriesError> {
+    let now = visit.app.series().clock().now();
+    let jobs = fetching(visit, &details).await?;
+    let one = match details.as_slice() {
+        [detail] => Some(detail.show.id),
+        _ => None,
     };
-    let mut finished = HashSet::new();
-    for job in model::grabs(&detail) {
-        if let Some(row) = visit.app.store().job(&job).await?
-            && row.in_history()
-        {
-            finished.insert(job);
-        }
+    let searching = visit.app.store().waiting_series_searches(one).await?;
+    Ok(details
+        .into_iter()
+        .map(|detail| Show::of(detail, now, &jobs, &searching))
+        .collect())
+}
+
+/// The jobs that fetch an episode of `details`, in the words of the Queue or of History.
+async fn fetching(visit: &Visit, details: &[ShowDetail]) -> Result<Jobs, SeriesError> {
+    let ids = model::fetching(details);
+    let mut jobs = Jobs::with_capacity(ids.len());
+    if ids.is_empty() {
+        return Ok(jobs);
     }
-    let searching = visit.app.store().waiting_series_searches(Some(id)).await?;
-    Ok(Some(Show::of(
-        detail,
-        series.clock().now(),
-        &finished,
-        &searching,
-    )))
+    let queue = visit.app.hub().refresh().await;
+    for id in ids {
+        let over = if queue.state.row(&id).is_some() {
+            None
+        } else {
+            match visit.app.store().job(&id).await?.map(|row| row.phase) {
+                Some(Phase::Finished(outcome)) => Some(outcome),
+                _ => None,
+            }
+        };
+        let job = match over {
+            Some(outcome) => Job::over(matches!(outcome, Outcome::Failed { .. })),
+            None => Job::queued(&id, &queue.state),
+        };
+        jobs.insert(id, job);
+    }
+    Ok(jobs)
 }
 
 fn read_failed(error: &SeriesError) -> Response<Body> {
@@ -268,10 +290,11 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     )
 }
 
-/// How many episodes a page of Wanted lists.
-const WANTED_PER_PAGE: u32 = 100;
+/// How many shows a page of Wanted lists.
+const WANTED_PER_PAGE: u32 = 20;
 
-/// `/series/wanted`, at `?page=`: every watched show's episodes that aired and have no file.
+/// `/series/wanted`, at `?page=`: the watched shows with episodes that aired and have no file, each
+/// with those episodes.
 pub async fn wanted_page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     let page = visit
         .params
@@ -280,37 +303,41 @@ pub async fn wanted_page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         .and_then(|page| u32::try_from(page).ok())
         .unwrap_or(1)
         .max(1);
-    let series = visit.app.series();
     let offset = (page - 1).saturating_mul(WANTED_PER_PAGE);
-    let (rows, total) = match series.wanted(WANTED_PER_PAGE, offset).await {
+    let found = match visit.app.series().wanted(WANTED_PER_PAGE, offset).await {
         Ok(found) => found,
         Err(error) => return read_failed(&error),
     };
-    let rows = match across(visit, rows).await {
-        Ok(rows) => rows,
+    let shows = match draw(visit, found.shows).await {
+        Ok(shows) => shows,
         Err(error) => return read_failed(&error),
     };
+    let groups: Vec<Group> = shows.iter().map(Group::of).collect();
+    let listed = Listed {
+        shows: groups
+            .iter()
+            .map(|group| (group.show, group.rows.iter().map(named).collect()))
+            .collect(),
+        coming: Vec::new(),
+    };
+    let searching = shows.into_iter().flat_map(|show| show.searching).collect();
     reply::html(
         StatusCode::OK,
         render(&view::WantedPage {
             chrome,
             tabs: view::tabs(&visit.base, "Wanted"),
-            count: model::episodes_count(total, "wanted"),
-            rows,
+            count: model::wanted_count(found.episodes),
+            groups,
+            poller: view::Poller::of_wanted(&listed, &searching),
             page,
-            pages: total.div_ceil(WANTED_PER_PAGE).max(1),
+            pages: found.shows_in_all.div_ceil(WANTED_PER_PAGE).max(1),
         }),
     )
 }
 
 /// `/series/upcoming`: the monitored episodes that air in the next days.
 pub async fn upcoming_page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
-    let series = visit.app.series();
-    let rows = match series.upcoming().await {
-        Ok(rows) => rows,
-        Err(error) => return read_failed(&error),
-    };
-    let rows = match across(visit, rows).await {
+    let rows = match visit.app.series().upcoming().await {
         Ok(rows) => rows,
         Err(error) => return read_failed(&error),
     };
@@ -319,32 +346,10 @@ pub async fn upcoming_page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         render(&view::UpcomingPage {
             chrome,
             tabs: view::tabs(&visit.base, "Upcoming"),
-            count: model::episodes_count(u32::try_from(rows.len()).unwrap_or(u32::MAX), "upcoming"),
-            rows,
+            count: model::upcoming_count(rows.len(), UPCOMING_DAYS),
+            rows: rows.into_iter().map(model::AcrossLine::of).collect(),
         }),
     )
-}
-
-/// The lines of episodes across shows, with where each grabbed one's job is and the searches
-/// that wait.
-async fn across(
-    visit: &Visit,
-    rows: Vec<AcrossRow>,
-) -> Result<Vec<model::AcrossLine>, SeriesError> {
-    let store = visit.app.store();
-    let mut finished = HashSet::new();
-    let jobs: HashSet<&NzoId> = rows.iter().filter_map(|row| row.live.as_ref()).collect();
-    for job in jobs {
-        if store.job(job).await?.is_some_and(|row| row.in_history()) {
-            finished.insert(job.clone());
-        }
-    }
-    let searching = store.waiting_series_searches(None).await?;
-    let now = visit.app.series().clock().now();
-    Ok(rows
-        .into_iter()
-        .map(|row| model::AcrossLine::of(row, now, &finished, &searching))
-        .collect())
 }
 
 /// `/series/add`: the search, and what TVmaze finds.
@@ -390,119 +395,201 @@ pub async fn show_page(visit: &Visit, chrome: &Chrome, id: SeriesId) -> Option<R
     }
 }
 
-/// The most rows one ask of a poller names that are read: a page names its grabbed rows, and an
-/// address is no longer than a request line may be.
-const POLLED_ROWS: usize = 2_000;
+/// An episode as a poller names it.
+fn named(episode: &Episode) -> (EpisodeId, Digest) {
+    (episode.id, episode.digest())
+}
 
-/// What the poller of a show's page asks: the rows it shows as grabbed, by where their jobs are
-/// listed. While each is grabbed still, by a job listed where it was, the answer is 204 and
-/// nothing changes. Once one is not, the answer sends the rows that changed, those that are
-/// gone, their seasons' headings, the show's facts and the poller, out of band. The read is of
-/// the rows named, and the whole show is read only once something changed.
-pub async fn grabbed(visit: &Visit, show: SeriesId) -> Response<Body> {
-    let named: Vec<(EpisodeId, Listed)> = [Listed::Queue, Listed::History]
-        .into_iter()
-        .flat_map(|listed| {
-            visit
-                .params
-                .list(listed.key())
-                .filter_map(episode_id)
-                .map(move |id| (id, listed))
-        })
-        .take(POLLED_ROWS)
+/// What the poller of a show's page asks: `since` when the page was read, the rows it shows a job
+/// fetch and the searches it shows waiting. While each is as the page has it and nothing moved, the
+/// answer is 204. Else it is what differs: the rows, those that are gone, the counts of their
+/// seasons and the show, the Search buttons and the poller, out of band, and a notice of what each
+/// search that is over came to.
+pub async fn show_live(visit: &Visit, id: SeriesId) -> Response<Body> {
+    let shown: HashMap<EpisodeId, Digest> = visit
+        .params
+        .list("rows")
+        .filter_map(live::read_row)
         .collect();
-    if named.is_empty() {
-        return reply::empty(StatusCode::NO_CONTENT);
-    }
-    let changed = match changed(visit, show, &named).await {
-        Ok(changed) => changed,
-        Err(error) => return read_failed(&error),
-    };
-    if changed.is_empty() {
-        return reply::empty(StatusCode::NO_CONTENT);
-    }
-    let found = match load(visit, show).await {
-        Ok(found) => found,
-        Err(error) => return read_failed(&error),
-    };
+    let searches = live::named_searches(&visit.params);
+    let since = visit
+        .params
+        .get("since")
+        .and_then(number)
+        .and_then(|secs| i64::try_from(secs).ok())
+        .map_or(Timestamp::from_secs(i64::MAX), Timestamp::from_secs);
     let base = visit.base.as_str();
-    let Some(show) = found else {
-        return fragment(&view::GrabbedAnswer {
-            base,
-            show: None,
-            rows: Vec::new(),
-            gone: Vec::new(),
-            heads: Vec::new(),
-        });
+    let show = match load(visit, id).await {
+        Ok(Some(show)) => show,
+        Ok(None) => {
+            return fragment(&view::PollerFragment {
+                base,
+                poller: view::Poller::over(),
+            });
+        }
+        Err(error) => return read_failed(&error),
+    };
+    let turned = Turned::of(&searches, &show.searching);
+    let targets = turned.targets();
+    let rows: Vec<&Episode> = show
+        .episodes()
+        .filter(|episode| {
+            let differs = match shown.get(&episode.id) {
+                Some(digest) => *digest != episode.digest(),
+                None => episode.moved_since(since),
+            };
+            differs || targets.contains(&SeriesTarget::Episode(id, episode.id))
+        })
+        .collect();
+    let gone: Vec<EpisodeId> = shown
+        .keys()
+        .filter(|id| show.episode(**id).is_none())
+        .copied()
+        .collect();
+    if rows.is_empty() && gone.is_empty() && targets.is_empty() {
+        return reply::empty(StatusCode::NO_CONTENT);
+    }
+    let mut seasons: Vec<&model::Season> = Vec::new();
+    for (season, _) in rows.iter().filter_map(|row| show.episode(row.id)) {
+        if !seasons.iter().any(|known| known.number == season.number) {
+            seasons.push(season);
+        }
+    }
+    let answer = fragment(&view::ShowLive {
+        base,
+        show: &show,
+        rows,
+        gone,
+        seasons,
+        buttons: targets
+            .iter()
+            .filter(|target| !matches!(target, SeriesTarget::Episode(..)))
+            .filter_map(|target| show.search_of(*target))
+            .collect(),
+    });
+    with_results(visit, answer, &turned, std::slice::from_ref(&show)).await
+}
+
+/// What the poller of Wanted asks, which is what [`show_live`] is for a show's page. A row whose
+/// episode is no longer wanted stays where it is and says what it is now, so that no row moves under
+/// a finger; the counts are of what is wanted, and the next load leaves the row out.
+pub async fn wanted_live(visit: &Visit) -> Response<Body> {
+    let mut listed = Listed::read(&visit.params);
+    let searches = live::named_searches(&visit.params);
+    let waiting = match visit.app.store().waiting_series_searches(None).await {
+        Ok(mut waiting) => {
+            waiting.retain(|target, _| listed.has(target.series()));
+            waiting
+        }
+        Err(error) => return read_failed(&error.into()),
+    };
+    let turned = Turned::of(&searches, &waiting);
+    let targets = turned.targets();
+    let mut details = Vec::new();
+    let mut removed = Vec::new();
+    for (id, _) in &listed.shows {
+        let moves = listed.coming.contains(id) || targets.iter().any(|t| t.series() == *id);
+        if !moves {
+            continue;
+        }
+        match visit.app.series().detail(*id).await {
+            Ok(Some(detail)) => details.push(detail),
+            Ok(None) => removed.push(*id),
+            Err(error) => return read_failed(&error),
+        }
+    }
+    let shows = match draw(visit, details).await {
+        Ok(shows) => shows,
+        Err(error) => return read_failed(&error),
     };
     let mut rows = Vec::new();
     let mut gone = Vec::new();
-    let mut heads: Vec<&model::Season> = Vec::new();
-    for id in changed {
-        match show.episode(id) {
-            Some((season, episode)) => {
+    for show in &shows {
+        let Some((_, shown)) = listed.shows.iter_mut().find(|(id, _)| *id == show.id) else {
+            continue;
+        };
+        shown.retain_mut(|(id, digest)| {
+            let Some((_, episode)) = show.episode(*id) else {
+                gone.push(*id);
+                return false;
+            };
+            if *digest != episode.digest() || targets.contains(&SeriesTarget::Episode(show.id, *id))
+            {
+                *digest = episode.digest();
                 rows.push(episode);
-                if !heads.iter().any(|head| head.number == season.number) {
-                    heads.push(season);
-                }
             }
-            None => gone.push(id),
+            true
+        });
+        let coming = shown
+            .iter()
+            .any(|(id, _)| show.episode(*id).is_some_and(|(_, episode)| episode.coming));
+        listed.coming.retain(|id| *id != show.id);
+        if coming {
+            listed.coming.push(show.id);
         }
     }
-    fragment(&view::GrabbedAnswer {
-        base,
-        show: Some(&show),
+    if rows.is_empty() && gone.is_empty() && removed.is_empty() && targets.is_empty() {
+        return reply::empty(StatusCode::NO_CONTENT);
+    }
+    listed.shows.retain(|(id, _)| !removed.contains(id));
+    listed.coming.retain(|id| !removed.contains(id));
+    let count = match visit.app.series().wanted(0, 0).await {
+        Ok(found) => model::wanted_count(found.episodes),
+        Err(error) => return read_failed(&error),
+    };
+    let answer = fragment(&view::WantedLive {
+        base: &visit.base,
+        groups: shows.iter().map(Group::of).collect(),
         rows,
         gone,
-        heads,
-    })
+        removed,
+        buttons: targets
+            .iter()
+            .filter(|target| matches!(target, SeriesTarget::Show(_)))
+            .filter_map(|target| shows.iter().find(|show| show.id == target.series()))
+            .map(|show| &show.search)
+            .collect(),
+        count,
+        poller: view::Poller::of_wanted(&listed, &waiting),
+    });
+    with_results(visit, answer, &turned, &shows).await
 }
 
-/// Of the rows a poller `named`, the ones that are no longer grabbed by a job listed where the
-/// page said, in the order named.
-async fn changed(
+/// `answer` with a notice of what the searches that are over came to, if there are any that a page
+/// of `shows` can name. A search whose row is gone says nothing.
+async fn with_results(
     visit: &Visit,
-    show: SeriesId,
-    named: &[(EpisodeId, Listed)],
-) -> Result<Vec<EpisodeId>, SeriesError> {
-    let store = visit.app.store();
-    let now: HashMap<EpisodeId, EpisodeGrab> = store
-        .series_episode_grabs(show, named.iter().map(|(id, _)| *id).collect())
-        .await?
-        .into_iter()
-        .map(|grab| (grab.id, grab))
-        .collect();
-    let mut places: HashMap<NzoId, Listed> = HashMap::new();
-    let mut changed = Vec::new();
-    for &(id, was) in named {
-        let still = match now.get(&id) {
-            Some(EpisodeGrab {
-                has_file: false,
-                live: Some(job),
-                ..
-            }) => {
-                let listed = match places.get(job) {
-                    Some(listed) => *listed,
-                    None => {
-                        let in_history = store.job(job).await?.is_some_and(|row| row.in_history());
-                        let listed = if in_history {
-                            Listed::History
-                        } else {
-                            Listed::Queue
-                        };
-                        places.insert(job.clone(), listed);
-                        listed
-                    }
-                };
-                listed == was
-            }
-            _ => false,
+    answer: Response<Body>,
+    turned: &Turned,
+    shows: &[Show],
+) -> Response<Body> {
+    let mut said = Vec::new();
+    let mut kind = Kind::Ok;
+    for (id, target) in &turned.over {
+        let result = match visit.app.store().series_search_row(*id).await {
+            Ok(Some(SearchRow {
+                target: of,
+                result: Some(result),
+            })) if of == *target => result,
+            Ok(_) => continue,
+            Err(error) => return read_failed(&error.into()),
         };
-        if !still {
-            changed.push(id);
+        let name = shows
+            .iter()
+            .find(|show| show.id == target.series())
+            .and_then(|show| show.name_of(*target));
+        if let Some(name) = name {
+            said.push(model::result_text(*target, name, &result));
+            if model::is_failure(&result) {
+                kind = Kind::Error;
+            }
         }
     }
-    Ok(changed)
+    if said.is_empty() {
+        answer
+    } else {
+        with_notice(answer, kind, &said.join(". "))
+    }
 }
 
 fn fragment(template: &impl askama::Template) -> Response<Body> {
@@ -528,12 +615,32 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
     match action {
         Action::Add(tvmaze) => add(visit, tvmaze, fields).await,
         Action::Remove(id) => match visit.app.series().remove(id).await {
-            Ok(()) | Err(SeriesError::NotFound) => landed(visit, "/series"),
+            Ok(()) | Err(SeriesError::NotFound) => {
+                visit.app.hub().show_left().await;
+                landed(visit, "/series")
+            }
             Err(error) => refused(&error),
         },
         Action::Search(target) => search(visit, target).await,
         Action::Monitor(target, on) => monitor(visit, target, on).await,
+        Action::Resolution(id) => resolution(visit, id, fields).await,
     }
+}
+
+/// What the resolution select of a show's page asks. The page shows the choice already, so the
+/// answer changes nothing on it and says that it was taken.
+async fn resolution(visit: &Visit, id: SeriesId, fields: &[(String, String)]) -> Response<Body> {
+    let Some(resolution) = model::resolution(field(fields, "resolution")) else {
+        return reply::text(StatusCode::BAD_REQUEST, "the form is not valid");
+    };
+    if let Err(error) = visit.app.series().set_resolution(id, resolution).await {
+        return refused(&error);
+    }
+    if !visit.htmx {
+        return reply::redirect(&visit.at(&format!("/series/{id}")));
+    }
+    let said = format!("Resolution: {}", model::resolution_label(resolution));
+    with_notice(reply::empty(StatusCode::NO_CONTENT), Kind::Ok, &said)
 }
 
 async fn add(visit: &Visit, tvmaze: u32, fields: &[(String, String)]) -> Response<Body> {
@@ -579,8 +686,9 @@ async fn open(visit: &Visit, show: SeriesId) -> Result<Show, Response<Body>> {
     }
 }
 
-/// Asks for the search of a target the show has a Search for, and answers with its button,
-/// busy while the search waits.
+/// Asks for the search of a target the show has a Search for, and answers with its button, which is
+/// busy while the search waits. The event wakes the page's poller, which finds the search over and
+/// draws the button again.
 async fn search(visit: &Visit, target: SeriesTarget) -> Response<Body> {
     let show = match open(visit, target.series()).await {
         Ok(show) => show,
@@ -595,64 +703,18 @@ async fn search(visit: &Visit, target: SeriesTarget) -> Response<Body> {
     if !visit.htmx {
         return reply::redirect(&visit.at(&format!("/series/{}", target.series())));
     }
-    let searching = match visit
-        .app
-        .store()
-        .waiting_series_searches(Some(target.series()))
-        .await
-    {
-        Ok(searching) => searching,
-        Err(error) => return read_failed(&error.into()),
-    };
     let button = model::SearchButton {
-        waiting: searching.get(&target).copied(),
+        waiting: true,
         ..button.clone()
     };
-    fragment(&view::SearchFragment {
+    let mut answer = fragment(&view::SearchFragment {
         base: &visit.base,
         button: &button,
-    })
-}
-
-/// What a busy Search button asks every two seconds: whether the search `?id=` of its target
-/// has run. While it waits the answer is 204. Once it finished, the answer is the button again
-/// and a notice of what it came to; once it is gone, the button again and nothing to say. A
-/// target the show has no Search for any more is answered with nothing, which takes the button
-/// away.
-pub async fn search_state(visit: &Visit, target: SeriesTarget) -> Response<Body> {
-    let asked = visit.params.get("id").and_then(row).map(SearchId::new);
-    let found = match asked {
-        Some(id) => visit.app.store().series_search_row(id).await,
-        None => Ok(None),
-    };
-    let found = match found {
-        Ok(found) => found.filter(|row| row.target == target),
-        Err(error) => return read_failed(&error.into()),
-    };
-    let result = match found {
-        Some(SearchRow { result: None, .. }) => return reply::empty(StatusCode::NO_CONTENT),
-        Some(SearchRow { result, .. }) => result,
-        None => None,
-    };
-    let show = match load(visit, target.series()).await {
-        Ok(show) => show,
-        Err(error) => return read_failed(&error),
-    };
-    let Some(button) = show.as_ref().and_then(|show| show.search_of(target)) else {
-        return reply::html(StatusCode::OK, String::new());
-    };
-    let answer = fragment(&view::SearchFragment {
-        base: &visit.base,
-        button,
     });
-    match result {
-        Some(result) => with_notice(
-            answer,
-            Kind::Ok,
-            &model::result_text(&button.label, &result),
-        ),
-        None => answer,
-    }
+    answer
+        .headers_mut()
+        .insert("hx-trigger", HeaderValue::from_static(view::ASKED));
+    answer
 }
 
 /// Monitors the target or stops, and answers with the part of the page it changed. The service
@@ -699,7 +761,8 @@ mod tests {
     fn a_path_below_series_is_a_page_or_a_row_and_nothing_else() {
         assert_eq!(place("add"), Some(Place::Add));
         assert_eq!(place("7"), Some(Place::Show(SeriesId::new(7))));
-        assert_eq!(place("7/grabbed"), Some(Place::Grabbed(SeriesId::new(7))));
+        assert_eq!(place("7/live"), Some(Place::ShowLive(SeriesId::new(7))));
+        assert_eq!(place("wanted/live"), Some(Place::WantedLive));
         for rest in [
             "",
             "0",
@@ -716,11 +779,12 @@ mod tests {
             "7/episode/x",
             "7/episode/12",
             "7/episodes/1",
-            "7/season/x/search",
-            "7/episode/0/search",
+            "7/season/1/search",
+            "7/search",
+            "upcoming/live",
             "7/remove",
-            "0/grabbed",
-            "7/grabbed/1",
+            "0/live",
+            "7/live/1",
             "7/season/1",
             "99999999999999999999",
         ] {
@@ -749,6 +813,7 @@ mod tests {
                 Action::Monitor(episode, false),
             ),
             ("/series/7/episode/12/search", Action::Search(episode)),
+            ("/series/7/resolution", Action::Resolution(SeriesId::new(7))),
         ] {
             assert_eq!(parse(path), Some(action), "{path}");
         }
@@ -776,6 +841,7 @@ mod tests {
             "/series/7/season/65536/search",
             "/series/7/season/2",
             "/series/7/season/2/remove",
+            "/series/7/season/2/resolution",
             "/series/7/episode/0/search",
             "/series/7/episode/12/remove",
             "/series/7/episode/12/search/now",

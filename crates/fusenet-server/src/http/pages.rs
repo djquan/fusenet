@@ -60,11 +60,14 @@ pub fn login(chrome: &Chrome, action: &str, note: LoginNote<'_>) -> String {
     })
 }
 
-/// What the setup form holds. The passwords are never sent back: the token is, once it has been
-/// checked, and the news server's password comes back as the mask while the server keeps it.
-#[derive(Debug, Clone, Default)]
+/// What the setup form holds. The answer that refuses it has every value the request sent, so that
+/// a typo in one field does not cost the others. A test of the news server refuses nothing: its
+/// page has no fusenet password, and the news server's as the mask, which the server keeps.
+#[derive(Clone, Default)]
 pub struct SetupForm {
     pub setup_token: String,
+    pub password: String,
+    pub confirm: String,
     pub server_host: String,
     pub server_port: String,
     pub server_tls: bool,
@@ -145,7 +148,8 @@ struct SetupResult<'a> {
 }
 
 /// What the first-run form's last submit found, as the piece htmx puts in the page: what is wrong
-/// with the form, or what the test of the news server said.
+/// with the form, or what the test of the news server said. What is wrong with a field is that
+/// field's note, which the page's script puts under it.
 pub fn setup_result(errors: &[SetupError], tested: Option<&Probe>) -> String {
     render(&SetupResult { errors, tested })
 }
@@ -248,7 +252,7 @@ mod tests {
     }
 
     #[test]
-    fn the_setup_form_never_has_a_value_for_a_password_or_the_token() {
+    fn a_setup_form_nobody_has_sent_has_no_value_for_a_password_or_the_token() {
         let page = setup(&chrome(), "/setup", &[], None, &SetupForm::default());
         for name in ["setup_token", "password", "confirm", "server_password"] {
             let field = page
@@ -301,14 +305,18 @@ mod tests {
             page.find("class=\"actions\"") < page.find("id=\"setup-result\""),
             "the result is under the buttons"
         );
+        let found = Probe::Ok {
+            ms: 12,
+            logged_in: true,
+        };
         let after = setup(
             &first_run,
             "/setup",
             &[],
-            Some(&Probe::Ok { ms: 12 }),
+            Some(&found),
             &SetupForm::default(),
         );
-        let piece = setup_result(&[], Some(&Probe::Ok { ms: 12 }));
+        let piece = setup_result(&[], Some(&found));
         assert!(after.contains(&piece), "{after}");
         assert_eq!(setup_result(&[], None), "");
     }

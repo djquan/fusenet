@@ -54,7 +54,7 @@ pub use error::StoreError;
 pub use events::{
     EventPage, EventPageQuery, EventRow, EventScope, FailureSpan, GroupBy, KindTotals, Tally,
 };
-pub use history::{Failed, HISTORY_LIMIT, HistoryPage, HistoryQuery, HistoryTotals};
+pub use history::{Counted, Failed, HISTORY_LIMIT, HistoryPage, HistoryQuery, Taking};
 pub use indexers::{
     EVENT_KEEP_SECS, EventKind, GrabLink, GrabRecord, NZB_KEEP_SECS, NewEvent, NewRelease, Pruned,
     RELEASE_KEEP_SECS, ReleaseRow, StateRow, WARNING_KEEP,
@@ -70,9 +70,9 @@ pub use metrics::Scrape;
 pub use moves::{Place, Removal, Removed};
 pub use nzb::StagedNzb;
 pub use series::{
-    AcrossRow, EpisodeFile, EpisodeGrab, EpisodeRow, NewSeries, NewSeriesGrab, Refreshed,
+    AcrossRow, EpisodeFile, EpisodeRow, LastSearch, NewSeries, NewSeriesGrab, OnDisk, Refreshed,
     SearchResult, SearchRow, SearchScope, SeriesAdded, SeriesCounts, SeriesEpisodes, SeriesGrab,
-    SeriesPick, SeriesRow, SeriesSearch, SettledGrab, Settlement, SpecialRow,
+    SeriesPick, SeriesRow, SeriesSearch, SettledGrab, Settlement, SpecialRow, WantedShows,
 };
 pub use session::{SessionRow, WarningRow};
 

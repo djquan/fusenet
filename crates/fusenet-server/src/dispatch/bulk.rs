@@ -5,10 +5,9 @@
 //!   for each kind the word names (failed, then completed):
 //!     page of 500 rows that are not archived ─▶ Dispatcher::delete_history ─▶ the next page, from
 //!         the top, since what was taken has left the list (archived, or gone)
-//!     archived_too (the API, not the History page's buttons):
-//!       archive=0: the same for the archived rows, which 4.5.4's `remove_with_status` takes too
-//!       archive, failed, del_files: the leftovers of the archived failed rows, which stay in the
-//!           list, so a page at a time from an offset
+//!     archive=0: the same for the archived rows, which 4.5.4's `remove_with_status` takes too
+//!     archive, failed, del_files: the leftovers of the archived failed rows, which stay in the
+//!         list, so a page at a time from an offset
 //! ```
 //!
 //! The paging is here, in the caller of the dispatcher, so that one command is one page: the
@@ -46,10 +45,6 @@ pub struct HistoryBulk {
     /// [`Files::Leftovers`] for the work directory alone, or [`Files::Keep`]. A completed job's
     /// folder is never touched by a bulk word.
     pub failed_files: Files,
-    /// Take the jobs already in the archive too, as 4.5.4 does: deleted for good when `archive`
-    /// is off, and with their files deleted with `del_files` when it is on. The
-    /// History page's buttons take only the jobs its list shows, which are the ones they count.
-    pub archived_too: bool,
 }
 
 /// Rows in one command.
@@ -113,9 +108,6 @@ pub async fn delete_history(
             Kind::Completed => Files::Keep,
         };
         taken += take(store, dispatcher, bulk, kind, false, how, files).await?;
-        if !bulk.archived_too {
-            continue;
-        }
         if !bulk.archive {
             taken += take(store, dispatcher, bulk, kind, true, how, files).await?;
         } else if kind == Kind::Failed && bulk.failed_files == Files::Delete {

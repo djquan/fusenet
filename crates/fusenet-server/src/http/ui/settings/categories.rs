@@ -45,6 +45,10 @@ const KEYS: [(&str, &str); 5] = [
 
 const DEFAULT: &str = "*";
 
+/// What a save says that meets other categories than its page was made from.
+pub(super) const CHANGED: &str =
+    "The categories changed since this page was made. Reload the page and try again.";
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Target {
     Index(usize),
@@ -611,23 +615,23 @@ fn indexer_categories(numbers: &[u32]) -> String {
 
 /// What the row of a category says besides where its files land: what is done after the download,
 /// how urgent it is and which indexer categories it covers. What it takes from the default
-/// category is said as such, with what that is now.
+/// category is "Default", with what that is now in its title.
 fn facts(own: &Category, is_default: bool, inherited: Inherited) -> Vec<Fact> {
-    let pp = match own.pp {
-        Some(pp) => pp_label(pp).to_owned(),
-        None if is_default => pp_label(inherited.pp).to_owned(),
-        None => format!("Default ({})", pp_label(inherited.pp)),
-    };
-    let priority = match own.priority {
-        Priority::Default if !is_default => {
-            format!("Default ({})", priority_label(inherited.priority))
-        }
-        priority => priority_label(priority).to_owned(),
-    };
+    const AFTER: &str = "After downloading";
     vec![
-        Fact::text("After downloading", pp),
-        Fact::text("Priority", priority),
-        Fact::text("Indexer categories", indexer_categories(&own.newznab)),
+        match own.pp {
+            Some(pp) => Fact::text(AFTER, pp_label(pp)),
+            None if is_default => Fact::text(AFTER, pp_label(inherited.pp)),
+            None => Fact::inherited(AFTER, pp_label(inherited.pp)),
+        },
+        match own.priority {
+            Priority::Default if !is_default => {
+                Fact::inherited("Priority", priority_label(inherited.priority))
+            }
+            priority => Fact::text("Priority", priority_label(priority)),
+        },
+        Fact::text("Indexer categories", indexer_categories(&own.newznab))
+            .quiet_if(own.newznab.is_empty()),
     ]
 }
 
@@ -754,11 +758,7 @@ pub async fn run(
 
 async fn stale(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     if visit.htmx {
-        return plain(
-            StatusCode::CONFLICT,
-            "The categories changed since this page was made. Reload the page and try again."
-                .into(),
-        );
+        return plain(StatusCode::CONFLICT, CHANGED.into());
     }
     view(visit, chrome, StatusCode::CONFLICT, None).await
 }
@@ -814,9 +814,37 @@ async fn save(
             .await
         }
     };
+    match store(visit, target, &was, &values, &unchanged).await {
+        Saved::Done => {
+            let at = match target {
+                Target::Index(i) => i,
+                Target::New => categories.len(),
+            };
+            saved_at(visit, "/settings/categories", &format!("category-{at}"))
+        }
+        Saved::Stale => stale(visit, chrome).await,
+        Saved::Failed(errors) => failed(errors).await,
+    }
+}
+
+/// Checks `values` and writes those that are not `unchanged` to the category `target`, which was
+/// named `was` on the page they come from.
+async fn store(
+    visit: &Visit,
+    target: Target,
+    was: &str,
+    values: &Values,
+    unchanged: &Unchanged,
+) -> Saved {
+    let categories = &visit.snap.settings.categories;
+    let index = match target {
+        Target::Index(i) => Some(i),
+        Target::New => None,
+    };
+    let now = index.and_then(|i| categories.get(i));
     // Every mistake in one answer: the folder is looked at even when another field is wrong.
-    let checked = check(&values, now, visit.snap.settings.downloads.default_pp);
-    let looked = match dir_of(&values, now) {
+    let checked = check(values, now, visit.snap.settings.downloads.default_pp);
+    let looked = match dir_of(values, now) {
         Ok(dir) if !unchanged.all(&["dir"]) => probe(visit, &dir).await,
         _ => Ok(()),
     };
@@ -827,17 +855,14 @@ async fn save(
             if let Err(refusal) = looked {
                 errors.field("dir", refusal);
             }
-            return failed(errors).await;
+            return Saved::Failed(errors);
         }
-    };
-    let index = match target {
-        Target::Index(i) => Some(i),
-        Target::New => None,
     };
     let scope = format!(
         "[[category]] number {}",
         index.unwrap_or(categories.len()) + 1
     );
+    let (was, unchanged) = (was.to_owned(), unchanged.clone());
     let answer = visit
         .app
         .writer()
@@ -863,15 +888,33 @@ async fn save(
                 .map(|()| Ok(()))
         })
         .await;
-    match settle(answer, &scope, &KEYS) {
-        Saved::Done => saved_at(
-            visit,
-            "/settings/categories",
-            &format!("category-{}", index.unwrap_or(categories.len())),
+    settle(answer, &scope, &KEYS)
+}
+
+/// Puts the category `name` in the folder `dir`, with the checks and the write that this page's own
+/// form has. One the file has not yet is made, as Add category makes it.
+pub(super) async fn set_folder(visit: &Visit, name: &str, dir: &str) -> Saved {
+    let categories = &visit.snap.settings.categories;
+    let at = categories
+        .iter()
+        .position(|category| category.name.eq_ignore_ascii_case(name));
+    let (target, own) = match at {
+        Some(at) => (Target::Index(at), Values::of(&categories[at])),
+        None => (
+            Target::New,
+            Values {
+                name: name.to_owned(),
+                ..Values::blank()
+            },
         ),
-        Saved::Stale => stale(visit, chrome).await,
-        Saved::Failed(errors) => failed(errors).await,
-    }
+    };
+    let values = Values {
+        dir: dir.trim().to_owned(),
+        ..own
+    };
+    // The fields this sends nothing of are as they were.
+    let rest = ["was_pp", "was_priority", "was_newznab"].map(|was| (was.to_owned(), String::new()));
+    store(visit, target, &values.name, &values, &Unchanged::of(&rest)).await
 }
 
 async fn delete(

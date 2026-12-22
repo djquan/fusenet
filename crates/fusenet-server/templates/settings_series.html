@@ -6,10 +6,14 @@
 {% call m::tabs(frame.tabs, "Settings") %}{% endcall %}
 {% call m::notices(frame.notices, frame.reload, chrome.csrf) %}{% endcall %}
 <h2 class="sr-only">Series</h2>
-<form id="series-form" method="post" action="{{ save }}">
+{% for message in errors %}<p class="alert" role="alert">{{ message }}</p>
+{% endfor %}<form id="series-form" method="post" action="{{ save }}">
 <input type="hidden" name="csrf" value="{{ chrome.csrf }}">
 <div class="fields">
 {% call m::field(category) %}{% endcall %}
+<div id="series-folder" class="series-folder" hx-get="{{ here }}" hx-trigger="change from:#series-category" hx-include="#series-category" hx-select="#series-folder" hx-swap="outerHTML">{% call m::field(folder) %}{% endcall %}
+{% if let Some(path) = self.lands_view() %}<code>{{ path }}</code>
+{% endif %}</div>
 </div>
 <p class="actions"><button class="btn btn--primary" type="submit" data-busy="Saving…">Save</button></p>
 </form>

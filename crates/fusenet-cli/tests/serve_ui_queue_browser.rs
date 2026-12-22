@@ -1,0 +1,392 @@
+//! The Queue page in headless Chrome against a real `fusenet serve` and news server: what stays in
+//! its place while the queue changes (a job that is paused, the rows under a selection), Find's
+//! words, and what a phone shows first.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use crate::serve_ui_history_browser::ROW_FITS;
+use crate::support;
+
+use fusenet_testserver::Faults;
+use serde_json::{Value, json};
+use support::browser::{Browser, FACES};
+use support::sab::nzb;
+use support::stack::{Make, Stack};
+use support::ui::{Visit, set_password, stack};
+
+const PHONE: (u32, u32) = (390, 844);
+
+async fn open_queue(browser: &Browser, stack: &Stack, query: &str) {
+    let visit = Visit::of(stack).await;
+    let url = format!("http://{}", stack.serve.addr);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/queue{query}")).await;
+}
+
+async fn phone(browser: &Browser) {
+    browser
+        .call(json!({"cmd": "viewport", "width": PHONE.0, "height": PHONE.1, "mobile": true}))
+        .await;
+}
+
+/// Waits until the rows of the page are `ids`, in that order.
+async fn order_is(browser: &Browser, ids: &[&String]) {
+    let wanted = serde_json::to_string(ids).unwrap();
+    browser
+        .wait_for(
+            &format!(
+                "JSON.stringify(Array.from(document.querySelectorAll('#queue > li'), (row) => row.id.slice(4))) === {wanted:?}"
+            ),
+            20,
+        )
+        .await;
+}
+
+fn status(id: &str) -> String {
+    format!("document.querySelector('#job-{id} [data-f=status]').textContent")
+}
+
+/// Four jobs of which the first downloads, from a news server so slow that none ends while the
+/// test runs: 6 MB on four connections of 20 KB a second each.
+async fn slow_queue(name: &str) -> (Stack, [String; 4]) {
+    let stack = Stack::start(
+        name,
+        Make {
+            files: vec![
+                ("a.bin", 6_000_000),
+                ("b.bin", 6_000_000),
+                ("c.bin", 6_000_000),
+                ("d.bin", 6_000_000),
+            ],
+            part_size: 20_000,
+            faults: Faults {
+                slow_bytes_per_sec: Some(20_000),
+                ..Faults::default()
+            },
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    let mut ids = Vec::new();
+    for (file, name) in ["Alpha", "Bravo", "Charlie", "Delta"]
+        .into_iter()
+        .enumerate()
+    {
+        ids.push(stack.add_nzb(name, &stack.nzb_of(file), "").await);
+    }
+    (stack, ids.try_into().unwrap())
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_job_that_is_paused_stays_where_it_was_until_it_is_resumed_or_moved() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let (stack, [alpha, bravo, charlie, delta]) = slow_queue("queue-browser-pin").await;
+    open_queue(&browser, &stack, "").await;
+    browser
+        .wait_for(&format!("{} === 'Downloading'", status(&alpha)), 30)
+        .await;
+    order_is(&browser, &[&alpha, &bravo, &charlie, &delta]).await;
+    let button = |id: &str| format!("#job-{id} .row-actions > button:first-child");
+    let place = format!(
+        "(() => {{ const r = document.querySelector('{}').getBoundingClientRect(); return [r.right, r.top]; }})()",
+        button(&alpha)
+    );
+    let before = browser.eval(&place).await;
+
+    browser.click(&button(&alpha)).await;
+    browser
+        .wait_for(&format!("{} === 'Paused'", status(&alpha)), 20)
+        .await;
+    browser
+        .wait_for(&format!("{} === 'Downloading'", status(&bravo)), 30)
+        .await;
+    order_is(&browser, &[&alpha, &bravo, &charlie, &delta]).await;
+    assert_eq!(
+        browser.eval(&place).await,
+        before,
+        "Resume is where Pause was, though the job that runs is above it in a page made now"
+    );
+
+    // Another job is moved: the page has the queue's own order again, so that the move is seen.
+    browser
+        .click(&format!("#job-{delta} button[data-menu]"))
+        .await;
+    browser
+        .click("#row-menu button[data-act='move/first']")
+        .await;
+    order_is(&browser, &[&bravo, &delta, &alpha, &charlie]).await;
+
+    // Paused in its place, Bravo stays there too, and a Move up of the row under it is seen.
+    browser.click(&button(&bravo)).await;
+    browser
+        .wait_for(&format!("{} === 'Downloading'", status(&delta)), 30)
+        .await;
+    order_is(&browser, &[&bravo, &delta, &alpha, &charlie]).await;
+    let order = async || -> Vec<String> {
+        let queue = stack.call("mode=queue").await;
+        let slots = queue.get("queue").get("slots").arr().iter();
+        slots
+            .map(|slot| slot.get("nzo_id").str().to_owned())
+            .collect()
+    };
+    let before = order().await;
+    browser
+        .click(&format!("#job-{charlie} button[data-menu]"))
+        .await;
+    browser.click("#row-menu button[data-act='move/up']").await;
+    let mut server = order().await;
+    while server == before {
+        tokio::task::yield_now().await;
+        server = order().await;
+    }
+    let running_first: Vec<&String> = std::iter::once(&delta)
+        .chain(server.iter().filter(|id| **id != delta))
+        .collect();
+    order_is(&browser, &running_first).await;
+    browser.click(&button(&alpha)).await;
+    browser
+        .wait_for(&format!("{} === 'Queued'", status(&alpha)), 20)
+        .await;
+    browser.click(&button(&bravo)).await;
+    browser
+        .wait_for(&format!("{} === 'Queued'", status(&bravo)), 20)
+        .await;
+
+    // Paused again, and moved: it goes, and a notice says where to.
+    browser.click(&button(&alpha)).await;
+    browser
+        .wait_for(&format!("{} === 'Paused'", status(&alpha)), 20)
+        .await;
+    browser
+        .click(&format!("#job-{alpha} button[data-menu]"))
+        .await;
+    browser
+        .click("#row-menu button[data-act='move/last']")
+        .await;
+    order_is(&browser, &[&delta, &charlie, &bravo, &alpha]).await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('notice-text').textContent")
+            .await,
+        "Alpha is at the bottom."
+    );
+    browser.assert_clean("a paused job").await;
+}
+
+#[tokio::test]
+async fn a_selection_moves_no_row_and_the_bar_over_it_stays_on_the_screen() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let stack = stack("queue-browser-select", true, "").await;
+    for n in 0..12 {
+        stack
+            .add_nzb(&format!("Job.{n:02}"), &nzb(&format!("pick{n}"), None), "")
+            .await;
+    }
+    open_queue(&browser, &stack, "").await;
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 12", 15)
+        .await;
+    for (narrow, face) in [
+        (false, "own"),
+        (true, "own"),
+        (true, "wide"),
+        (true, "large"),
+    ] {
+        if narrow {
+            phone(&browser).await;
+            browser.face(face).await;
+        }
+        let tops = "Array.from(document.querySelectorAll('#queue > li'), (row) => row.getBoundingClientRect().top)";
+        let before = browser.eval(tops).await;
+        browser.click("#queue > li:first-child .pick").await;
+        browser
+            .wait_for("document.getElementById('bulk').hidden === false", 5)
+            .await;
+        assert_eq!(browser.eval(tops).await, before, "narrow: {narrow}, {face}");
+        let bar = browser
+            .eval(
+                "(() => { const r = document.getElementById('bulk').getBoundingClientRect(); \
+                 const nav = document.querySelector('.nav').getBoundingClientRect(); \
+                 const floor = innerWidth < 760 ? nav.top : innerHeight; \
+                 return [r.left >= 0 && r.right <= innerWidth && r.bottom <= floor && r.top > 0, document.documentElement.scrollWidth <= innerWidth]; })()",
+            )
+            .await;
+        assert_eq!(bar, json!([true, true]), "narrow: {narrow}, {face}");
+        // The last row can be scrolled clear of the bar.
+        let clear = browser
+            .eval(
+                "(() => { scrollTo({ top: document.body.scrollHeight, behavior: 'instant' }); \
+                 const last = document.querySelector('#queue > li:last-child').getBoundingClientRect(); \
+                 const clear = last.bottom <= document.getElementById('bulk').getBoundingClientRect().top; \
+                 scrollTo({ top: 0, behavior: 'instant' }); return clear; })()",
+            )
+            .await;
+        assert_eq!(clear, true, "narrow: {narrow}, {face}");
+        browser.click("#bulk [data-bulk=clear]").await;
+        browser
+            .wait_for("document.getElementById('bulk').hidden === true", 5)
+            .await;
+    }
+    browser.assert_clean("a selection").await;
+}
+
+/// The controls over a phone's jobs that stand on one another.
+const ABOVE_THE_LIST: &str = "(() => { \
+    const all = Array.from(document.querySelectorAll('#queue-controls :is(.btn, .state), #queue-bar :is(input, select, .count)')) \
+      .filter((e) => e.checkVisibility()).map((e) => [e.textContent.trim().slice(0, 20), e.getBoundingClientRect()]); \
+    return all.flatMap(([a, r], n) => all.slice(n + 1).filter(([, s]) => r.left < s.right - 1.5 && s.left < r.right - 1.5 && r.top < s.bottom - 1 && s.top < r.bottom - 1) \
+      .map(([b]) => `${a} / ${b}`)); })()";
+
+#[tokio::test]
+async fn find_takes_words_in_any_order_and_a_phone_starts_with_its_jobs() {
+    let Some(browser) = Browser::start(PHONE.0, PHONE.1, "light").await else {
+        return;
+    };
+    let stack = stack(
+        "queue-browser-phone",
+        true,
+        "[[category]]\nname = \"tv\"\ndir = \"tv\"\n",
+    )
+    .await;
+    for (n, name) in [
+        "Quiet.Quay.S01E01",
+        "Midnight.at.the.Paper.Mill.S03E05.720p.WEB.h264-FERRY",
+        "Quay.Lights.2021",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        stack
+            .add_nzb(name, &nzb(&format!("words{n}"), None), "&priority=1")
+            .await;
+    }
+    open_queue(&browser, &stack, "").await;
+    phone(&browser).await;
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 3", 15)
+        .await;
+
+    // Without a news server the page says so over the list; that line is no part of the layout.
+    let first = "(() => { document.querySelector('#queue-controls .alert')?.remove(); return document.querySelector('#queue > li').getBoundingClientRect().top; })()";
+    for state in ["running", "paused"] {
+        let top = browser.eval(first).await;
+        assert!(top.as_f64().unwrap() <= 360.0, "{state}: {top}");
+        let width = browser.eval("document.documentElement.scrollWidth").await;
+        assert_eq!(width, PHONE.0, "{state}");
+        if state == "running" {
+            browser.click(".pause details > summary").await;
+            browser
+                .click("#queue-controls button[hx-post$='/pause/60']")
+                .await;
+            browser
+                .wait_for("document.querySelector('.state--paused') !== null", 10)
+                .await;
+        }
+    }
+    // The longest state, a long category, a priority and the numbers of a job that downloads.
+    let busy = "(() => { const row = document.querySelector('#queue > li'); const set = (f, words) => { const e = row.querySelector(`[data-f=${f}]`); e.textContent = words; e.classList.remove('wide'); }; \
+        set('note', ''); set('status', 'Downloading'); set('category', 'documentaries'); set('priority', 'High'); set('pct', '31.2%'); set('size', '43.4 GB'); set('eta', '12:40:10'); return true; })()";
+    // What is not said whole, where it is cut: a state word, or a size, which cut is another size.
+    let cut = "(() => { const row = document.querySelector('#queue > li'); const box = (q) => row.querySelector(q).getBoundingClientRect(); \
+        const facts = box('.row-facts'), chip = box('.chip'), room = box('.job-num--size'), size = box('.job-num--size [data-f=size]'); \
+        const tops = ['.job-wire b', '.job-num--rate [data-f=eta]'].map((q) => Math.round(box(q).top)); \
+        return [chip.right > facts.right + 0.5, size.top < room.bottom - 1 && size.right > room.right + 0.5, tops[0] !== tops[1]]; })()";
+    for state in ["as it is", "busy"] {
+        if state == "busy" {
+            browser.eval(busy).await;
+        }
+        for face in FACES {
+            browser.face(face).await;
+            assert_eq!(
+                browser.eval(&format!("({ROW_FITS})('#queue')")).await,
+                Value::Array(Vec::new()),
+                "{state}: {face}"
+            );
+            browser.assert_on_screen(face).await;
+            assert_eq!(
+                browser.eval(ABOVE_THE_LIST).await,
+                json!([]),
+                "{state}: {face}"
+            );
+            if state == "busy" {
+                assert_eq!(
+                    browser.eval(cut).await,
+                    json!([false, false, false]),
+                    "{face}"
+                );
+            }
+        }
+        browser.face("own").await;
+    }
+    for menu in [".add-link", ".pause details", ".speed-menu"] {
+        browser.click(&format!("{menu} > summary")).await;
+        let fits = browser
+            .eval(&format!(
+                "(() => {{ const r = document.querySelector('{menu} .menu-items').getBoundingClientRect(); return [r.width > 0 && r.left >= 0 && r.right <= innerWidth, document.documentElement.scrollWidth]; }})()"
+            ))
+            .await;
+        assert_eq!(fits, json!([true, PHONE.0]), "{menu}");
+        browser.press("Escape").await;
+    }
+
+    let shown = "Array.from(document.querySelectorAll('#queue > li:not([hidden]) [data-f=name]'), (name) => name.textContent)";
+    for (typed, names) in [
+        ("quiet quay", json!(["Quiet.Quay.S01E01"])),
+        ("QUAY  quiet ", json!(["Quiet.Quay.S01E01"])),
+        ("quiet.quay", json!(["Quiet.Quay.S01E01"])),
+        ("quay", json!(["Quiet.Quay.S01E01", "Quay.Lights.2021"])),
+        ("quay mill", json!([])),
+    ] {
+        browser
+            .eval(&format!(
+                "(() => {{ const box = document.getElementById('queue-search'); box.value = {typed:?}; box.dispatchEvent(new Event('input', {{ bubbles: true }})); return true; }})()"
+            ))
+            .await;
+        browser
+            .wait_for(
+                &format!("JSON.stringify({shown}) === {:?}", names.to_string()),
+                5,
+            )
+            .await;
+    }
+    browser.assert_clean("the Queue on a phone").await;
+}
+
+/// The answer to a choice may come after the stream has drawn the controls again, which keeps what
+/// is open, so the menu cannot wait for it to close.
+#[tokio::test]
+async fn a_menu_over_the_jobs_closes_as_its_choice_is_made() {
+    let Some(browser) = Browser::start(PHONE.0, PHONE.1, "light").await else {
+        return;
+    };
+    let stack = stack("queue-browser-menus", true, "").await;
+    open_queue(&browser, &stack, "").await;
+    phone(&browser).await;
+    let pick = |menu: &str, choice: &str| {
+        format!(
+            "(() => {{ const menu = document.querySelector('{menu}'); menu.open = true; \
+             menu.querySelector(`{choice}`).click(); \
+             return [menu.open, document.activeElement === menu.querySelector('summary')]; }})()"
+        )
+    };
+    for (menu, choice) in [
+        (".pause details", "button[hx-post$='/pause/60']"),
+        (".speed-menu", "button[value='5M']"),
+    ] {
+        let seen = browser.eval(&pick(menu, choice)).await;
+        assert_eq!(seen, json!([false, true]), "{menu}");
+        browser
+            // The answer has drawn the controls again, and htmx has taken up their buttons.
+            .wait_for(
+                "!document.querySelector('.htmx-request, .htmx-added, .htmx-settling')",
+                5,
+            )
+            .await;
+    }
+    browser.assert_clean("the menus over the jobs").await;
+}

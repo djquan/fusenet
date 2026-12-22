@@ -9,7 +9,7 @@ use fusenet_tv::choose::{SeasonFacts, Show, Wants};
 use fusenet_tv::title::key;
 
 use crate::domain::{EpisodeId, EpisodeState, SeriesId, Timestamp, episode_state, has_aired};
-use crate::store::{SeriesCounts, SeriesEpisodes, SeriesRow, SettledGrab};
+use crate::store::{LastSearch, SeriesCounts, SeriesEpisodes, SeriesRow, SettledGrab};
 
 /// One line of the list of shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +68,39 @@ pub struct ShowDetail {
     pub episodes: Vec<EpisodeView>,
     /// Its specials with no number, by air date, each with what it is now.
     pub specials: Vec<SpecialView>,
+    /// The last search of the show as a whole that ended in the last week.
+    pub search: Option<LastSearch>,
+    /// The same of each season that was searched for by itself.
+    pub season_searches: BTreeMap<u16, LastSearch>,
+}
+
+/// The show that grabbed a job, for the pages that list the job.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct ShowOfJob {
+    /// The show.
+    pub series: SeriesId,
+    /// Its title.
+    pub title: String,
+    /// The first episode the grab holds.
+    pub episode: EpisodeId,
+}
+
+impl ShowOfJob {
+    /// The address of the episode's row on the page of the show, below the site's own base.
+    pub fn path(&self) -> String {
+        format!("/series/{}#episode-{}", self.series, self.episode)
+    }
+}
+
+/// A page of the shows that want an episode.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Wanted {
+    /// The shows of the page, each with all its episodes.
+    pub shows: Vec<ShowDetail>,
+    /// How many shows want an episode.
+    pub shows_in_all: u32,
+    /// How many episodes they want.
+    pub episodes: u32,
 }
 
 /// What the watcher needs to look for the episodes of one show, read together.
@@ -86,18 +119,64 @@ pub struct Hunt {
     /// The row of every episode the show has, by season and number: what a pick of the choice,
     /// which names episodes by those, is recorded with.
     pub episodes: BTreeMap<(u16, u16), EpisodeId>,
-    /// The release titles that failed for the show, which no release may have again.
+    /// The titles no release may have: those that failed for the show, or, for an episode a
+    /// person asked for, those another show has and those being fetched.
     pub blocked: HashSet<String>,
 }
 
+/// Whose rules say which episodes a look at a show is for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(super) enum Named {
+    /// The show's: the episodes it wants.
+    Wants,
+    /// A person's who named a season: its aired episodes that are missing, the monitored ones of
+    /// it when it has any and every one when it has none. Whether the show is watched does not
+    /// matter.
+    Season(u16),
+    /// A person's who named an episode: that one, if it aired and is missing.
+    Episode(EpisodeId),
+}
+
+impl Named {
+    /// Whether the rules name the episode, whatever it is now.
+    fn names(self, episode: &EpisodeView, all: &[EpisodeView]) -> bool {
+        match self {
+            Self::Wants => episode.monitored,
+            Self::Season(season) => {
+                let none_monitored = || {
+                    all.iter()
+                        .all(|other| other.season != season || !other.monitored)
+                };
+                episode.season == season && (episode.monitored || none_monitored())
+            }
+            Self::Episode(id) => episode.id == id,
+        }
+    }
+
+    /// Whether an episode the rules name is looked for while it is in `state`.
+    fn looks_for(self, state: &EpisodeState) -> bool {
+        match self {
+            Self::Wants => *state == EpisodeState::Wanted,
+            Self::Season(_) | Self::Episode(_) => {
+                matches!(state, EpisodeState::Wanted | EpisodeState::Unmonitored)
+            }
+        }
+    }
+}
+
 impl Hunt {
-    pub(super) fn of(rows: &SeriesEpisodes, blocked: HashSet<String>, now: Timestamp) -> Self {
+    pub(super) fn of(
+        rows: &SeriesEpisodes,
+        blocked: HashSet<String>,
+        now: Timestamp,
+        named: Named,
+    ) -> Self {
         Self {
             id: rows.series.id,
             title: rows.series.title.clone(),
             folder: rows.series.folder.clone(),
             show: choose_show(&rows.series),
-            wants: wants(&views(rows, now), now),
+            wants: wants(&views(rows, now), now, named),
             episodes: rows
                 .episodes
                 .iter()
@@ -129,6 +208,8 @@ pub struct EpisodeView {
     pub last: Option<SettledGrab>,
     /// Where its file is, below the library.
     pub file: Option<PathBuf>,
+    /// The last search for it, of the episode, its season or its show, whoever asked.
+    pub search: Option<LastSearch>,
 }
 
 /// A special with no number, with what it is now: never wanted, so `Unaired`, `Unmonitored` or
@@ -180,6 +261,7 @@ pub(super) fn views(rows: &SeriesEpisodes, now: Timestamp) -> Vec<EpisodeView> {
             monitored: episode.monitored,
             last: rows.settled.get(&episode.id).cloned(),
             file: episode.file.as_ref().map(|file| file.path.clone()),
+            search: episode.search,
             state: episode_state(
                 episode.aired,
                 rows.series.monitored && episode.monitored,
@@ -191,20 +273,23 @@ pub(super) fn views(rows: &SeriesEpisodes, now: Timestamp) -> Vec<EpisodeView> {
         .collect()
 }
 
-/// What the show wants: the episodes that are [`EpisodeState::Wanted`], and for each season how
-/// many of its episodes are monitored and whether every one of them has aired.
-pub(super) fn wants(views: &[EpisodeView], now: Timestamp) -> Wants {
+/// What is looked for by the rules of `named`: its episodes, and for each season how many a pack
+/// of it must bring for the pack to be taken, and whether every episode of it has aired. A pack
+/// must bring every episode the rules name, and one is never taken for a single episode of a
+/// longer season that a person asked for.
+pub(super) fn wants(views: &[EpisodeView], now: Timestamp, named: Named) -> Wants {
     let mut seasons: BTreeMap<u16, SeasonFacts> = BTreeMap::new();
     let mut episodes = BTreeSet::new();
     for episode in views {
-        if episode.state == EpisodeState::Wanted {
+        let is_named = named.names(episode, views);
+        if is_named && named.looks_for(&episode.state) {
             episodes.insert((episode.season, episode.number));
         }
         let facts = seasons.entry(episode.season).or_insert(SeasonFacts {
             monitored: 0,
             aired: true,
         });
-        facts.monitored += u32::from(episode.monitored);
+        facts.monitored += u32::from(is_named || matches!(named, Named::Episode(_)));
         facts.aired &= has_aired(episode.aired, now);
     }
     Wants { episodes, seasons }
@@ -283,6 +368,7 @@ mod tests {
             aired: aired.map(Timestamp::from_secs),
             monitored,
             file: None,
+            search: None,
         }
     }
 
@@ -303,6 +389,8 @@ mod tests {
             episodes,
             specials: Vec::new(),
             settled: HashMap::new(),
+            search: None,
+            season_searches: BTreeMap::new(),
             grabs: grabs
                 .iter()
                 .map(|(episode, nzo)| (EpisodeId::new(*episode), NzoId::parse(nzo).unwrap()))
@@ -358,7 +446,7 @@ mod tests {
             &[(3, "SABnzbd_nzo_aaaaaaaa")],
         );
         let now = Timestamp::from_secs(NOW);
-        let wants = wants(&views(&rows, now), now);
+        let wants = wants(&views(&rows, now), now, Named::Wants);
         assert_eq!(
             wants.episodes.into_iter().collect::<Vec<_>>(),
             [(1, 2), (2, 1)],
@@ -390,6 +478,60 @@ mod tests {
     }
 
     #[test]
+    fn a_person_who_names_a_season_or_an_episode_is_given_it_whatever_is_monitored() {
+        let mut had = episode(1, 1, 1, Some(10), false);
+        had.file = Some(file());
+        let mut rows = snapshot(
+            vec![
+                had,
+                episode(2, 1, 2, Some(10), false),
+                episode(3, 1, 3, Some(10), false),
+                episode(4, 1, 4, Some(10), false),
+                episode(5, 2, 1, Some(10), true),
+                episode(6, 2, 2, Some(10), false),
+                episode(7, 2, 3, Some(2_000), true),
+            ],
+            &[(4, "SABnzbd_nzo_aaaaaaaa")],
+        );
+        let now = Timestamp::from_secs(NOW);
+        for watched in [true, false] {
+            rows.series.monitored = watched;
+            let look = |named| wants(&views(&rows, now), now, named);
+            let named = |named| look(named).episodes.into_iter().collect::<Vec<_>>();
+            assert_eq!(
+                named(Named::Season(1)),
+                [(1, 2), (1, 3)],
+                "none is monitored: every one but the had and the grabbed"
+            );
+            assert_eq!(
+                named(Named::Season(2)),
+                [(2, 1)],
+                "one is monitored: that one, and not the one to come"
+            );
+            assert_eq!(named(Named::Episode(EpisodeId::new(6))), [(2, 2)]);
+            for (id, why) in [
+                (1, "had"),
+                (4, "grabbed"),
+                (7, "to come"),
+                (99, "not there"),
+            ] {
+                assert_eq!(named(Named::Episode(EpisodeId::new(id))), [], "{why}");
+            }
+            let monitored = |named, season| look(named).seasons[&season].monitored;
+            assert_eq!(
+                monitored(Named::Season(1), 1),
+                4,
+                "a pack must bring all four, and one is here"
+            );
+            assert_eq!(
+                monitored(Named::Episode(EpisodeId::new(2)), 1),
+                4,
+                "a pack is not for one episode"
+            );
+        }
+    }
+
+    #[test]
     fn a_season_with_an_undated_episode_has_not_aired() {
         let rows = snapshot(
             vec![
@@ -399,7 +541,7 @@ mod tests {
             &[],
         );
         let now = Timestamp::from_secs(NOW);
-        assert!(!wants(&views(&rows, now), now).seasons[&1].aired);
+        assert!(!wants(&views(&rows, now), now, Named::Wants).seasons[&1].aired);
     }
 
     #[test]

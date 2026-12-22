@@ -134,6 +134,37 @@ async fn refused_logins_hold_every_queued_job_and_an_ask_of_the_servers_releases
     all_complete(&rig, &ids).await;
 }
 
+/// What System lists of a server is the name the settings give it and what went wrong in the
+/// words of the pages, never the engine's number for it.
+#[tokio::test]
+async fn a_warning_of_a_server_calls_it_by_its_name() {
+    let probe = source(&FILES, 50_000);
+    let drops = Faults {
+        disconnect_mid_body: all_ids(&probe).into_iter().collect(),
+        ..Faults::default()
+    };
+    let refuses = Faults {
+        auth_fail: true,
+        ..Faults::default()
+    };
+    for (faults, text) in [
+        (
+            drops,
+            "news failed every request. fusenet tries again in 1 minute.",
+        ),
+        (refuses, "news cannot log in. Wrong user name or password."),
+    ] {
+        let (rig, _) = held_queue(faults).await;
+        let warnings = rig.store.recent_warnings(50).await.unwrap();
+        let of_servers: std::collections::BTreeSet<&str> = warnings
+            .iter()
+            .filter(|warning| warning.kind == "server")
+            .map(|warning| warning.text.as_str())
+            .collect();
+        assert_eq!(of_servers, [text].into());
+    }
+}
+
 #[tokio::test]
 async fn a_server_that_logs_in_and_drops_every_body_holds_every_queued_job_until_it_delivers() {
     let probe = source(&FILES, 50_000);

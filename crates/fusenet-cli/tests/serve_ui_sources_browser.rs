@@ -82,7 +82,7 @@ fn base(fleet: &Fleet) -> String {
 
 /// What the page's results hold, for what the browser made of them.
 const DOM: &str = "JSON.stringify({
-  titles: Array.from(document.querySelectorAll('#results .result-title')).map((e) => e.textContent),
+  titles: Array.from(document.querySelectorAll('#results .row-name')).map((e) => e.textContent),
   badges: Array.from(document.querySelectorAll('#results [data-f=sources]')).map((e) => e.textContent),
   names: Array.from(document.querySelectorAll('#results [data-f=source-names]')).map((e) => e.textContent),
   copies: document.querySelectorAll('#results tr.copy').length,
@@ -206,7 +206,7 @@ async fn the_disclosure_opens_a_copy_grabs_alone_and_the_row_follows_it_with_no_
     open_search(&browser, &fleet, &visit).await;
     let title = fleet.spec(1).title(2);
     let row = format!(
-        "Array.from(document.querySelectorAll('#results tr.release')).find((li) => li.querySelector('.result-title').textContent === {})",
+        "Array.from(document.querySelectorAll('#results tr.release')).find((li) => li.querySelector('.row-name').textContent === {})",
         serde_json::to_string(&title).unwrap()
     );
     assert_eq!(
@@ -268,7 +268,7 @@ async fn the_disclosure_opens_a_copy_grabs_alone_and_the_row_follows_it_with_no_
     // The one-click Grab of another episode, with the best copy taken down.
     let second = fleet.spec(1).title(3);
     let row = format!(
-        "Array.from(document.querySelectorAll('#results tr.release')).find((li) => li.querySelector('.result-title').textContent === {})",
+        "Array.from(document.querySelectorAll('#results tr.release')).find((li) => li.querySelector('.row-name').textContent === {})",
         serde_json::to_string(&second).unwrap()
     );
     fleet.indexer(2).set_faults(IndexerFaults {
@@ -305,7 +305,7 @@ async fn the_disclosure_opens_a_copy_grabs_alone_and_the_row_follows_it_with_no_
         });
     }
     let fourth = format!(
-        "Array.from(document.querySelectorAll('#results tr.release')).find((li) => li.querySelector('.result-title').textContent === {})",
+        "Array.from(document.querySelectorAll('#results tr.release')).find((li) => li.querySelector('.row-name').textContent === {})",
         serde_json::to_string(&fleet.spec(1).title(4)).unwrap()
     );
     browser
@@ -819,7 +819,7 @@ async fn edit_opens_from_the_row_and_the_delete_inside_it_asks_by_name_and_says_
         )
         .await;
     let edit = "#indexer-4 [data-act=edit]";
-    let form = "document.querySelector('#indexer-4 .indexer-edit')";
+    let form = "document.querySelector('#indexer-4 .item-edit-box form')";
     let place = format!(
         "JSON.stringify((() => {{ const r = document.querySelector('{edit}').getBoundingClientRect(); return [Math.round(r.left), Math.round(r.top)]; }})())"
     );
@@ -855,7 +855,7 @@ async fn edit_opens_from_the_row_and_the_delete_inside_it_asks_by_name_and_says_
     );
     assert_eq!(
         browser
-            .eval("document.querySelector('#indexer-4 details.indexer-edit-box').open")
+            .eval("document.querySelector('#indexer-4 details.item-edit-box').open")
             .await,
         true
     );
@@ -865,7 +865,7 @@ async fn edit_opens_from_the_row_and_the_delete_inside_it_asks_by_name_and_says_
         .await;
 
     browser
-        .click("#indexer-4 .indexer-edit-box [data-act=delete]")
+        .click("#indexer-4 .item-edit-box [data-act=delete]")
         .await;
     assert_eq!(
         browser.question().await,
@@ -880,7 +880,7 @@ async fn edit_opens_from_the_row_and_the_delete_inside_it_asks_by_name_and_says_
         "No leaves the form as it was"
     );
     browser
-        .click("#indexer-4 .indexer-edit-box [data-act=delete]")
+        .click("#indexer-4 .item-edit-box [data-act=delete]")
         .await;
     browser.confirm().await;
     browser
@@ -950,7 +950,7 @@ async fn a_refused_edit_marks_its_field_and_a_failed_add_offers_add_anyway_in_a_
         .await;
     browser.click("#indexer-1 [data-act=edit]").await;
     browser
-        .eval("document.querySelector('#indexer-1 [name=priority]').value = '99'; document.querySelector('#indexer-1 .indexer-edit button[type=submit]').click(); true")
+        .eval("document.querySelector('#indexer-1 [name=priority]').value = '99'; document.querySelector('#indexer-1 .item-edit-box form button[type=submit]').click(); true")
         .await;
     browser
         .wait_for(
@@ -960,7 +960,7 @@ async fn a_refused_edit_marks_its_field_and_a_failed_add_offers_add_anyway_in_a_
         .await;
     assert_eq!(
         browser
-            .eval("document.querySelector('#indexer-1 .indexer-edit').checkVisibility()")
+            .eval("document.querySelector('#indexer-1 .item-edit-box form').checkVisibility()")
             .await,
         true,
         "the form is open with the message under the field"

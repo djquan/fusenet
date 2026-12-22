@@ -147,7 +147,7 @@ pub struct ResultRow {
     /// when none says.
     pub grabs: String,
     pub category: String,
-    /// The category a grab would put the job in.
+    /// The category a grab would put the job in, or the one the job that has it is in.
     pub lands: String,
     /// The release's page, when its indexer gave an http or https one.
     pub info: Option<String>,
@@ -282,6 +282,13 @@ pub struct Found {
     /// `Previous 50` and `Next 10`: how many releases the link goes to.
     pub prev_label: String,
     pub next_label: String,
+}
+
+impl Found {
+    /// Whether there is a page before this one or after it.
+    pub fn paged(&self) -> bool {
+        self.prev.is_some() || self.next.is_some()
+    }
 }
 
 /// What the page shows below its form.

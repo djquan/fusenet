@@ -105,6 +105,18 @@ struct Page<'a> {
     download: String,
 }
 
+impl Page<'_> {
+    /// How many lines the page holds, and that they are the newest when the log may have more.
+    fn count_text(&self) -> String {
+        match self.lines.as_deref().map(<[Line]>::len) {
+            None => "There is no log file.".to_owned(),
+            Some(1) => "1 line".to_owned(),
+            Some(LINES) => format!("Newest {LINES} lines"),
+            Some(n) => format!("{n} lines"),
+        }
+    }
+}
+
 pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
     let startup = visit.app.startup();
     let logs = startup.logs.clone();

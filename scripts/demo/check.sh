@@ -5,6 +5,9 @@
 #
 # usage: scripts/demo/check.sh [URL]
 set -uo pipefail
+# grep that reads all of its input: -q stops at the first match, and pipefail then takes the broken
+# pipe of what writes to it for a failure.
+grep_all() { grep "$@" > /dev/null; }
 . "$(dirname "$0")/common.sh"
 
 url=${1:-$URL}
@@ -29,7 +32,7 @@ for part in $PARTS; do
   check "$(unit_of "$part") is active" systemctl --user is-active --quiet "$(unit_of "$part")"
 done
 
-login_form() { curl -s -m 20 "$url/login" | grep -q 'name="password"'; }
+login_form() { curl -s -m 20 "$url/login" | grep_all 'name="password"'; }
 check "GET /login shows the password form" login_form
 sign_in() { # PASSWORD: prints the session cookie it gets, if any
   curl -si -m 20 -H "Origin: $url" --data-urlencode "password=$1" "$url/login" |
@@ -39,12 +42,12 @@ cookie=$(sign_in "$PASSWORD")
 check "the password $PASSWORD signs in" test -n "$cookie"
 check "a wrong password does not" test -z "$(sign_in wrong-password)"
 page() { curl -s -m 30 -b "fusenet_session=$cookie" "$url$1"; }
-page_has() { page "$1" | grep -qF "$2"; }
+page_has() { page "$1" | grep_all -F "$2"; }
 status_of() { curl -s -m 30 -o /dev/null -w '%{http_code}' -b "fusenet_session=$cookie" "$url$1"; }
 # videos SHOW: how many videos the library holds of the show.
 videos() { find "$STATE/library" -path "$STATE/library/$1 (*" -name '*.mkv' | wc -l; }
 at_least() { [ "$(videos "$1")" -ge "$2" ]; }
-shows_have() { page "/series/$1" | grep -q 'state--have'; }
+shows_have() { page "/series/$1" | grep_all 'state--have'; }
 
 check "/series lists Night Harbor" page_has /series 'Night Harbor'
 check "/series lists The Quiet Coast" page_has /series 'The Quiet Coast'
@@ -52,7 +55,7 @@ check "Night Harbor has its 12 aired episodes in the library within 2 minutes" w
 check "its show page says Have" wait_until 60 shows_have 1
 check "The Quiet Coast has both season packs, 12 episodes, in the library within 2 minutes" \
   wait_until 120 at_least 'The Quiet Coast' 12
-uk_downloaded() { find "$STATE/library" "$STATE/complete" "$STATE/work" -name 'Night.Harbor.UK*' | grep -q .; }
+uk_downloaded() { find "$STATE/library" "$STATE/complete" "$STATE/work" -name 'Night.Harbor.UK*' | grep_all .; }
 check "the British Night Harbor was never downloaded" not uk_downloaded
 check "/queue holds the paused album" page_has /queue 'Marrow.Bay'
 check "/history holds the film" page_has /history 'Paper.Lanterns'

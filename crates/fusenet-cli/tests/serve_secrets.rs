@@ -403,7 +403,12 @@ async fn the_setup_page_holds_no_secret_and_the_setup_form_is_not_logged() {
         !log.contains(UI_PASSWORD) && !log.contains(NEWS_PASSWORD),
         "{log}"
     );
-    assert!(!refused.text().contains(UI_PASSWORD) && !refused.text().contains(NEWS_PASSWORD));
+    assert_eq!(refused.header("cache-control"), Some("no-store"));
+    let after = serve.get("/setup").await.text();
+    assert!(
+        !after.contains(UI_PASSWORD) && !after.contains(NEWS_PASSWORD),
+        "what one refused answer gives back to who typed it, no other page has"
+    );
 }
 
 #[tokio::test]

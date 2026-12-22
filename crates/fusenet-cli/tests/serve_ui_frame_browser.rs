@@ -1076,7 +1076,7 @@ async fn escape_closes_every_menu_that_opens_with_a_click_and_the_first_tab_reac
     );
 
     for (what, summary) in [
-        ("Add by link", ".add-link > summary"),
+        ("Link or options", ".add-link > summary"),
         (
             "Pause for",
             "#queue-live details.menu:not(.add-link) > summary",
@@ -1121,7 +1121,7 @@ async fn escape_closes_every_menu_that_opens_with_a_click_and_the_first_tab_reac
 }
 
 #[tokio::test]
-async fn on_a_phone_every_settings_and_system_tab_is_on_the_screen() {
+async fn on_a_phone_the_tabs_are_one_line_that_starts_at_the_current_one() {
     let Some(browser) = Browser::start(390, 844, "light").await else {
         return;
     };
@@ -1130,13 +1130,12 @@ async fn on_a_phone_every_settings_and_system_tab_is_on_the_screen() {
         .await;
     let (_fleet, visit, url) = fleet("frame-tabs").await;
     browser.sign_in(&url, &visit.session).await;
-    for path in ["/settings/servers", "/settings/security", "/system/status"] {
+    for path in ["/settings/servers", "/settings/import", "/system/status"] {
         browser.goto(&format!("{url}{path}")).await;
         let tabs = browser
             .eval(
                 "JSON.stringify({ count: document.querySelectorAll('.tabs a').length, \
-                 right: Math.max(...Array.from(document.querySelectorAll('.tabs a')).map((a) => a.getBoundingClientRect().right)), \
-                 left: Math.min(...Array.from(document.querySelectorAll('.tabs a')).map((a) => a.getBoundingClientRect().left)), \
+                 starts: document.querySelector('.tabs a[aria-current]').getBoundingClientRect().left, \
                  rows: new Set(Array.from(document.querySelectorAll('.tabs a')).map((a) => Math.round(a.getBoundingClientRect().top))).size, \
                  scrolls: document.querySelector('.tabs').scrollWidth > document.querySelector('.tabs').clientWidth, \
                  current: document.querySelector('.tabs a[aria-current]').getBoundingClientRect().right, \
@@ -1145,22 +1144,17 @@ async fn on_a_phone_every_settings_and_system_tab_is_on_the_screen() {
             .await;
         let tabs: Value = serde_json::from_str(tabs.as_str().unwrap()).unwrap();
         assert!(tabs["count"].as_u64().unwrap() >= 2, "{path}: {tabs}");
-        assert!(
-            tabs["right"].as_f64().unwrap() <= 390.0 && tabs["left"].as_f64().unwrap() >= 0.0,
-            "{path}: no tab is off the screen: {tabs}"
+        assert_eq!(tabs["rows"], 1, "{path}: {tabs}");
+        assert_eq!(
+            tabs["scrolls"],
+            tabs["count"].as_u64().unwrap() > 4,
+            "{path}: a finger moves the line when it is longer than the screen: {tabs}"
         );
-        assert_eq!(tabs["scrolls"], false, "{path}: nothing to scroll: {tabs}");
-        assert_eq!(tabs["page"], false, "{path}: {tabs}");
+        assert_eq!(tabs["page"], false, "{path}: the page does not: {tabs}");
         assert!(
-            tabs["current"].as_f64().unwrap() <= 390.0,
+            tabs["current"].as_f64().unwrap() <= 390.0 && tabs["starts"].as_f64().unwrap() >= 0.0,
             "{path}: the current tab shows whole: {tabs}"
         );
-        if tabs["count"].as_u64().unwrap() > 4 {
-            assert!(
-                tabs["rows"].as_u64().unwrap() >= 2,
-                "{path}: the tabs went on to a second line: {tabs}"
-            );
-        }
     }
     photograph(&browser, "tabs", 390, 844).await;
     browser.assert_clean("the tabs on a phone").await;
@@ -1318,7 +1312,7 @@ async fn on_a_phone_a_target_is_big_enough_for_a_thumb() {
     let [w, h]: [f64; 2] = serde_json::from_value(got).unwrap();
     assert!(w >= 20.0 && h >= 20.0, "Failed only is {w} by {h}");
     let tabs = browser
-        .eval("Math.min(...Array.from(document.querySelectorAll('.tabs-lite a')).map((a) => a.getBoundingClientRect().height))")
+        .eval("Math.min(...Array.from(document.querySelectorAll('.tabs a')).map((a) => a.getBoundingClientRect().height))")
         .await;
     assert!(
         tabs.as_f64().unwrap() >= 44.0,
@@ -1327,7 +1321,7 @@ async fn on_a_phone_a_target_is_big_enough_for_a_thumb() {
     browser.goto(&format!("{url}/queue")).await;
     for (what, selector) in [
         ("Add NZB", "#add-pick"),
-        ("Add by link", ".add-link > summary"),
+        ("Link or options", ".add-link > summary"),
         (
             "Pause for",
             "#queue-live details.menu:not(.add-link) > summary",

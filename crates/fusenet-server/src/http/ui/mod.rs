@@ -267,6 +267,9 @@ async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
 }
 
 async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
+    if let Some(job) = history::followed(ctx.request.path()) {
+        return history::ended(&Visit::of(&ctx), &job).await;
+    }
     match pages::of(ctx.request.path()) {
         Page::Queue => {
             let chrome = frame(&ctx, &entry, Some(Nav::Queue)).await;
@@ -281,10 +284,10 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
             search::page(&Visit::of(&ctx), &chrome).await
         }
         Page::SearchState(release) => search::state(&Visit::of(&ctx), release).await,
-        Page::Series(series::Place::Grabbed(show)) => series::grabbed(&Visit::of(&ctx), show).await,
-        Page::Series(series::Place::Search(target)) => {
-            series::search_state(&Visit::of(&ctx), target).await
+        Page::Series(series::Place::ShowLive(show)) => {
+            series::show_live(&Visit::of(&ctx), show).await
         }
+        Page::Series(series::Place::WantedLive) => series::wanted_live(&Visit::of(&ctx)).await,
         Page::Series(series::Place::List) => {
             let chrome = frame(&ctx, &entry, Some(Nav::Series)).await;
             series::page(&Visit::of(&ctx), &chrome).await

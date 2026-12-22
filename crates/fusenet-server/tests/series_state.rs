@@ -6,7 +6,9 @@
 
 use crate::series_kit;
 
-use fusenet_server::domain::{EpisodeId, EpisodeState, Monitor, SeriesId, SeriesTarget};
+use fusenet_server::domain::{
+    BlockReason, EpisodeId, EpisodeState, Monitor, SeriesId, SeriesTarget,
+};
 use fusenet_server::series::SeriesError;
 use fusenet_server::store::{SearchScope, Settlement};
 use fusenet_testserver::FakeShow;
@@ -19,6 +21,33 @@ async fn rig() -> Rig {
     let rig = Rig::start(Vec::new()).await;
     rig.tvmaze.set_shows(vec![office(rig.now())]);
     rig
+}
+
+/// The same with an indexer in the settings, which nothing here asks: `on` or not.
+async fn rig_with_indexer(on: bool) -> Rig {
+    let indexer = format!(
+        "\n[[indexer]]\nid = 3\nname = \"Fake\"\nurl = \"http://127.0.0.1:9\"\n\
+         api_key = \"0123456789abcdef0123456789abcdef\"\nallow_private = true\nenabled = {on}\n"
+    );
+    let rig = Rig::with_settings(Vec::new(), &indexer).await;
+    rig.tvmaze.set_shows(vec![office(rig.now())]);
+    rig
+}
+
+#[tokio::test]
+async fn a_search_asked_for_with_no_indexer_on_is_refused_and_queues_nothing() {
+    for rig in [rig().await, rig_with_indexer(false).await] {
+        let id = rig.series.add(OFFICE, how(Monitor::None)).await.unwrap();
+        let error = rig
+            .series
+            .ask_search(SeriesTarget::Show(id))
+            .await
+            .unwrap_err();
+        assert!(matches!(error, SeriesError::NoIndexer), "{error:?}");
+        assert_eq!(error.to_string(), "No indexer is on.");
+        assert!(rig.series.wake().notified().now_or_never().is_none());
+        assert_eq!(rig.rows("series_search"), 0);
+    }
 }
 
 fn states(detail: &fusenet_server::series::ShowDetail) -> Vec<(u16, u16, EpisodeState)> {
@@ -56,7 +85,11 @@ async fn the_list_has_each_show_with_the_counts_of_its_episodes_and_the_next_air
     assert_eq!((office.had, office.aired), (0, 3));
     assert_eq!(office.next_air, Some(at(now + 10 * DAY)));
     assert_eq!(list[0].id, quiet);
-    assert_eq!((list[0].had, list[0].aired, list[0].next_air), (0, 0, None));
+    assert_eq!(
+        (list[0].had, list[0].aired, list[0].next_air),
+        (0, 1, None),
+        "an episode nobody monitors aired all the same"
+    );
     assert!(
         list[0].monitored,
         "a show added to monitor no episode is watched: an episode monitored later is wanted"
@@ -74,12 +107,12 @@ async fn the_list_has_each_show_with_the_counts_of_its_episodes_and_the_next_air
         .await
         .unwrap();
     let list = rig.series.list().await.unwrap();
-    assert_eq!((list[1].had, list[1].aired), (1, 2));
+    assert_eq!((list[1].had, list[1].aired), (1, 3));
     rig.clock.advance(11 * DAY);
     let list = rig.series.list().await.unwrap();
     assert_eq!(
         (list[1].had, list[1].aired, list[1].next_air),
-        (1, 3, None),
+        (1, 4, None),
         "the episode with no date is not next"
     );
 }
@@ -359,7 +392,7 @@ async fn a_hunt_has_what_the_watcher_needs_of_a_show_in_one_read() {
             rig.clock.now(),
             Settlement {
                 files: Vec::new(),
-                block: Some("the job failed".to_owned()),
+                block: Some(BlockReason::Failed(None)),
             },
         )
         .await
@@ -478,7 +511,11 @@ async fn monitoring_a_show_a_season_or_an_episode_follows_the_target() {
         "no episode of a show that is not watched is wanted"
     );
     assert!(rig.series.hunt(id).await.unwrap().wants.episodes.is_empty());
-    assert_eq!(rig.series.list().await.unwrap()[0].aired, 0);
+    assert_eq!(
+        rig.series.list().await.unwrap()[0].aired,
+        3,
+        "a show that is not watched has aired as much as it did"
+    );
     rig.series
         .set_monitored(SeriesTarget::Show(id), true)
         .await
@@ -552,7 +589,7 @@ async fn monitoring_what_is_not_there_is_not_found() {
 
 #[tokio::test]
 async fn asking_for_a_search_queues_a_row_and_wakes_the_watcher_once_for_the_same_ask() {
-    let rig = rig().await;
+    let rig = rig_with_indexer(true).await;
     let id = rig.series.add(OFFICE, how(Monitor::None)).await.unwrap();
     let wake = rig.series.wake();
     assert!(wake.notified().now_or_never().is_none());
@@ -594,7 +631,7 @@ async fn asking_for_a_search_queues_a_row_and_wakes_the_watcher_once_for_the_sam
 
 #[tokio::test]
 async fn asking_for_a_search_of_what_is_not_there_is_not_found_and_wakes_nobody() {
-    let rig = rig().await;
+    let rig = rig_with_indexer(true).await;
     let id = rig.series.add(OFFICE, how(Monitor::None)).await.unwrap();
     for target in [
         SeriesTarget::Show(SeriesId::new(99)),
@@ -615,7 +652,7 @@ async fn asking_for_a_search_of_what_is_not_there_is_not_found_and_wakes_nobody(
 
 #[tokio::test]
 async fn removing_a_show_leaves_nothing_of_it_in_any_table_and_not_its_files() {
-    let rig = rig().await;
+    let rig = rig_with_indexer(true).await;
     let id = rig.add_all(OFFICE).await;
     let e1 = episode(&rig, id, 1, 1).await;
     let e2 = episode(&rig, id, 1, 2).await;
@@ -626,7 +663,7 @@ async fn removing_a_show_leaves_nothing_of_it_in_any_table_and_not_its_files() {
             rig.clock.now(),
             fusenet_server::store::Settlement {
                 files: vec![(e1.id, file(e1.id))],
-                block: Some("no video for S01E02".to_owned()),
+                block: Some(BlockReason::NoVideo("S01E02".to_owned())),
             },
         )
         .await

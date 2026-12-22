@@ -8,7 +8,9 @@ use crate::jobs_kit;
 
 use common::{TempDir, nzo};
 use fusenet_server::domain::{CategoryName, FailKind, JobRow, NzoId, Outcome, Phase, PhaseKind};
-use fusenet_server::store::{HISTORY_LIMIT, HistoryQuery, Removal, Store, StoreError};
+use fusenet_server::store::{
+    Counted, HISTORY_LIMIT, HistoryQuery, Removal, Store, StoreError, Taking,
+};
 use jobs_kit::{Stage, add_waiting, at, completion, failure, open, post_input, reach, read};
 use rusqlite::Connection;
 
@@ -286,6 +288,140 @@ async fn history_filters_by_category_search_ids_and_failure() {
         (1, vec![nzo(1)]),
         "the filters all apply"
     );
+    store.shutdown().await.unwrap();
+}
+
+async fn named(store: &Store, dir: &TempDir, names: &[&str]) {
+    let db = Connection::open(dir.path().join("fusenet.db")).unwrap();
+    for (n, name) in (1..).zip(names) {
+        finish(store, n, i64::from(n), true).await;
+        db.execute(
+            "UPDATE job SET name = ?1 WHERE nzo_id = ?2",
+            [name, nzo(n).as_str()],
+        )
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn words_are_found_in_any_order_and_case_and_search_keeps_the_meaning_the_api_gives_it() {
+    let dir = TempDir::new("history-words");
+    let store = open(&dir);
+    named(
+        &store,
+        &dir,
+        &[
+            "Midnight.at.the.Paper.Mill.S01E04",
+            "Paper.Lanterns.2022",
+            "Mill Road [1080p] 100%",
+            "Élan.Vital.2019",
+        ],
+    )
+    .await;
+    let found = async |query: HistoryQuery| ids(store.history(query).await.unwrap().jobs);
+    let words = |text: &str| HistoryQuery {
+        words: text.split_whitespace().map(str::to_owned).collect(),
+        ..query()
+    };
+    for (text, expected) in [
+        ("paper mill", vec![nzo(1)]),
+        ("mill PAPER", vec![nzo(1)]),
+        ("paper.mill", vec![nzo(1)]),
+        ("paper", vec![nzo(2), nzo(1)]),
+        ("mill", vec![nzo(3), nzo(1)]),
+        ("paper lighthouse", vec![]),
+        ("élan", vec![nzo(4)]),
+        ("ÉLAN vital", vec![nzo(4)]),
+        ("[1080p]", vec![nzo(3)]),
+        ("0% road", vec![nzo(3)]),
+        ("*", vec![]),
+        ("?", vec![]),
+        ("[a-z]", vec![]),
+        ("", vec![nzo(4), nzo(3), nzo(2), nzo(1)]),
+    ] {
+        assert_eq!(found(words(text)).await, expected, "{text:?}");
+    }
+    for (text, expected) in [("paper mill", vec![]), ("PAPER.mill", vec![nzo(1)])] {
+        let search = HistoryQuery {
+            search: Some(text.to_owned()),
+            ..query()
+        };
+        assert_eq!(found(search).await, expected, "search={text:?}");
+    }
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn a_bulk_act_takes_the_jobs_that_were_counted_or_none() {
+    let dir = TempDir::new("history-counted");
+    let store = open(&dir);
+    for n in 1..=3 {
+        finish(&store, n, i64::from(n) * 100, false).await;
+    }
+    let locked = add_waiting(&store, 4).await;
+    // `failure` ends at 400.
+    store
+        .fail(&locked, failure(FailKind::WrongPassword))
+        .await
+        .unwrap();
+    finish(&store, 5, 500, true).await;
+    let count = async |taking| store.count_history(query(), taking).await.unwrap();
+    let take = async |taking, counted| {
+        store
+            .counted_history(query(), taking, counted)
+            .await
+            .unwrap()
+    };
+
+    let failed = count(Taking::Failed).await;
+    let retryable = count(Taking::Retryable).await;
+    let completed = count(Taking::Completed).await;
+    assert_eq!((failed.jobs, retryable.jobs, completed.jobs), (4, 3, 1));
+    assert_eq!(
+        Counted::parse(&failed.to_string()),
+        Some(failed),
+        "the page writes it into a button and reads it back"
+    );
+    for odd in ["", "4", "4.400", "4.400.zz", "4.400.1.1", "-1.400.1"] {
+        assert_eq!(Counted::parse(odd), None, "{odd:?}");
+    }
+    let all = Some(vec![nzo(4), nzo(3), nzo(2), nzo(1)]);
+    assert_eq!(take(Taking::Failed, failed).await, all);
+    assert_eq!(
+        take(Taking::Retryable, retryable).await,
+        Some(vec![nzo(3), nzo(2), nzo(1)])
+    );
+    assert_eq!(
+        take(Taking::Completed, failed).await,
+        None,
+        "a count of others"
+    );
+
+    finish(&store, 6, 600, false).await;
+    assert_eq!(
+        take(Taking::Failed, failed).await,
+        all,
+        "a job that failed after the count is not taken, and does not stop the act"
+    );
+
+    // One that joins with a time from before the count: it was in the archive.
+    let old = finish(&store, 7, 150, false).await;
+    assert_eq!(take(Taking::Failed, failed).await, None);
+    store
+        .delete_history(std::slice::from_ref(&old), Removal::Archive)
+        .await
+        .unwrap();
+    assert_eq!(take(Taking::Failed, failed).await, all);
+
+    // As many as before, and another one: the number alone would not tell.
+    store
+        .delete_history(&[nzo(2)], Removal::Delete)
+        .await
+        .unwrap();
+    assert_eq!(take(Taking::Failed, failed).await, None);
+    store.unarchive(&old).await.unwrap();
+    assert_eq!(count(Taking::Failed).await.jobs, 5);
+    assert_eq!(take(Taking::Failed, failed).await, None);
     store.shutdown().await.unwrap();
 }
 
@@ -608,6 +744,66 @@ async fn a_retry_makes_the_new_row_last_and_a_taken_id_leaves_the_old_row_in_his
     assert_eq!(fresh.added, at(100));
     let order = ids(store.queue(0, 10).await.unwrap());
     assert_eq!(order, [nzo(2), nzo(3), nzo(4)], "last in the queue");
+    store.shutdown().await.unwrap();
+}
+
+#[tokio::test]
+async fn many_retries_are_one_write_in_the_order_asked_and_their_links_are_due_a_second_apart() {
+    let dir = TempDir::new("history-retry-each");
+    let store = open(&dir);
+    let nzb = reach(&store, 1, Stage::Failed).await;
+    let link = reach(&store, 2, Stage::FailedFetch).await;
+    let done = reach(&store, 3, Stage::Completed).await;
+    let other_link = reach(&store, 4, Stage::FailedFetch).await;
+    let waits = reach(&store, 5, Stage::Waiting).await;
+    let before = [read(&store, &nzb).await, read(&store, &link).await];
+
+    let taken = store
+        .retry_each(
+            vec![(nzb.clone(), nzo(11)), (link.clone(), waits.clone())],
+            at(100),
+        )
+        .await
+        .unwrap_err();
+    assert!(matches!(taken, StoreError::DuplicateNzoId(id) if id == waits));
+    assert_eq!(
+        [read(&store, &nzb).await, read(&store, &link).await],
+        before,
+        "the first job is as it was too: they change places together or not at all"
+    );
+    assert_eq!(store.job(&nzo(11)).await.unwrap(), None);
+
+    let commands = store.stats().commands;
+    let made = store
+        .retry_each(
+            vec![
+                (other_link.clone(), nzo(14)),
+                (done.clone(), nzo(13)),
+                (nzo(99), nzo(19)),
+                (nzb.clone(), nzo(11)),
+                (link.clone(), nzo(12)),
+            ],
+            at(100),
+        )
+        .await
+        .unwrap();
+    assert_eq!(
+        made,
+        [nzo(14), nzo(11), nzo(12)],
+        "a completed job and one that is not there are passed over"
+    );
+    assert_eq!(store.stats().commands, commands + 1);
+    assert!(store.job(&done).await.unwrap().is_some());
+    for old in [&nzb, &link, &other_link] {
+        assert_eq!(store.job(old).await.unwrap(), None, "{old}");
+    }
+    let due = async |id: NzoId| match read(&store, &id).await.phase {
+        Phase::Grabbing { next_try, .. } => next_try,
+        phase => panic!("{id} is not fetching: {phase:?}"),
+    };
+    assert_eq!([due(nzo(14)).await, due(nzo(12)).await], [at(100), at(101)]);
+    let order = ids(store.queue(0, 10).await.unwrap());
+    assert_eq!(order, [waits, nzo(14), nzo(11), nzo(12)]);
     store.shutdown().await.unwrap();
 }
 

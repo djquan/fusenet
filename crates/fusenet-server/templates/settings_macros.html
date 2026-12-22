@@ -34,7 +34,7 @@
 {%- endmacro -%}
 
 {%- macro field(f) -%}
-<div class="field{% if f.is_check() %} field--check{% endif %}{% if !f.error.is_empty() %} field--bad{% endif %}">
+<div class="field{% if f.is_check() %} field--check{% endif %}">
 {%- if f.is_check() -%}
 <label for="{{ f.id }}"><input id="{{ f.id }}" type="checkbox" name="{{ f.name }}" value="on"{% if f.checked %} checked{% endif %}{% if !f.error.is_empty() %} aria-invalid="true" autofocus aria-describedby="{{ f.id }}-note"{% endif %}> {{ f.label }}</label>
 {%- else -%}
@@ -50,7 +50,7 @@
 {%- if !f.error.is_empty() %}<span class="field-error" id="{{ f.id }}-note">{{ f.error }}</span>
 {%- else if !f.hint.is_empty() %}<span class="hint" id="{{ f.id }}-note">{{ f.hint }}</span>
 {%- endif %}
-{%- for h in f.by_kind %}<span class="hint kind-hint" data-kind="{{ h.kind }}">{{ h.text }}</span>{% endfor %}
+{%- if f.error.is_empty() %}{% for h in f.by_kind %}<span class="hint kind-hint" data-kind="{{ h.kind }}">{{ h.text }}</span>{% endfor %}{% endif %}
 {%- call was(f) %}{% endcall %}
 </div>
 {%- endmacro -%}
@@ -64,7 +64,7 @@
     number, and the number is off while the choice is `off` (the page's script does that when the
     choice changes). The unit after the number follows the choice: History's days or jobs. -#}
 {%- macro field_pair(id, which, count, off) -%}
-<div class="field field--pair{% if !which.error.is_empty() || !count.error.is_empty() %} field--bad{% endif %}" id="{{ id }}">
+<div class="field field--pair" id="{{ id }}">
 <label for="{{ which.id }}">{{ which.label }}</label>
 <span class="pair"><select id="{{ which.id }}" name="{{ which.name }}" data-enables="{{ count.id }}" data-off="{{ off }}"{% if !which.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ which.id }}-note">{% for choice in which.choices %}<option value="{{ choice.value }}"{% if choice.selected %} selected{% endif %}>{{ choice.label }}</option>{% endfor %}</select>
 <input id="{{ count.id }}" type="text" name="{{ count.name }}" value="{{ count.value }}" inputmode="numeric" autocomplete="off" spellcheck="false" aria-label="{{ count.label }}"{% if count.disabled %} disabled{% endif %}{% if !count.error.is_empty() %} aria-invalid="true" autofocus{% endif %} aria-describedby="{{ count.id }}-note"><span class="unit" data-when="days">days</span><span class="unit" data-when="number">jobs</span></span>
@@ -78,7 +78,12 @@
 {#- A list row's facts: what the page knows of an item, which a visitor reads without opening
     its form. -#}
 {%- macro facts(card) -%}
-<dl class="item-facts">{% for fact in card.facts %}<div><dt>{{ fact.label }}</dt><dd>{{ fact.value }}</dd></div>{% endfor %}</dl>
+<dl class="item-facts">{% for fact in card.facts %}{% call one_fact(fact) %}{% endcall %}{% endfor %}</dl>
+{%- endmacro -%}
+
+{#- A value that is only the default is quiet, with what the default is in its title. -#}
+{%- macro one_fact(fact) -%}
+<div{% if fact.quiet %} class="is-default"{% else if fact.counted %} class="is-counted"{% endif %}><dt>{{ fact.label }}</dt><dd{% if !fact.title.is_empty() %} title="{{ fact.title }}"{% endif %}>{{ fact.value }}</dd></div>
 {%- endmacro -%}
 
 {#- A server's form, which is behind its row's Edit and behind the button that adds one. -#}
@@ -107,11 +112,13 @@
     off swap the row with htmx, and post the page without it. The swap keeps the form as it is
     (`hx-preserve`), open and with what was typed. -#}
 {%- macro server_item(card, csrf, reload_action) -%}
-<li class="item{% if !card.enabled %} item--off{% endif %}" id="{{ card.anchor }}">
+<li class="item{% if !card.enabled %} item--off{% endif %}"{% if !card.mend.is_empty() %} data-mend="{{ card.mend }}"{% endif %} id="{{ card.anchor }}">
 <div class="item-id"><div class="item-title"><span class="item-name">{{ card.title }}</span><span class="chip chip--{% if card.enabled %}on{% else %}off{% endif %}">{% if card.enabled %}On{% else %}Off{% endif %}</span></div>
-<span class="item-sub">{{ card.address }}</span>
-{%- if card.tested.is_none() %}{% if let Some(health) = card.health %}<span class="item-health item-health--{{ health.look }}" data-f="health">{{ health.lead }} <time datetime="{{ health.at.iso }}" data-ts="{{ health.at.secs }}">{{ health.at.iso }}</time>{% if !health.problem.is_empty() %}: {{ health.problem }}{% endif %}</span>{% endif %}{% endif %}</div>
+<span class="item-sub">{{ card.address }}</span></div>
 {% call facts(card) %}{% endcall %}
+{%- if card.tested.is_none() %}{% if let Some(health) = card.health %}
+<span class="item-health item-health--{{ health.look }}" data-f="health">{{ health.lead }} <time datetime="{{ health.at.iso }}" data-ts="{{ health.at.secs }}">{{ health.at.iso }}</time>{% if !health.problem.is_empty() %}: {{ health.problem }}{% endif %}</span>
+{%- endif %}{% endif %}
 <div class="item-actions">
 <button class="btn btn--quiet" type="submit" form="form-{{ card.anchor }}" formaction="{{ card.test }}" name="where" value="row" data-act="test" data-busy="Testing…" hx-post="{{ card.test }}" hx-include="#form-{{ card.anchor }} [name=was]" hx-target="#{{ card.anchor }}" hx-swap="outerHTML">Test<span class="sr-only"> {{ card.title }}</span></button>
 <details class="item-edit-box" id="edit-{{ card.anchor }}" hx-preserve{% if card.open %} open{% endif %}>
@@ -148,7 +155,7 @@
 {%- macro category_item(card, csrf, reload_action) -%}
 <li class="item item--row" id="{{ card.anchor }}">
 <div class="item-id"><div class="item-title"><span class="item-name">{{ card.title }}</span></div></div>
-<dl class="item-facts"><div><dt>Folder</dt><dd><code>{{ card.lands_view() }}</code></dd></div>{% for fact in card.facts %}<div><dt>{{ fact.label }}</dt><dd>{{ fact.value }}</dd></div>{% endfor %}</dl>
+<dl class="item-facts"><div><dt>Folder</dt><dd><code>{{ card.lands_view() }}</code></dd></div>{% for fact in card.facts %}{% call one_fact(fact) %}{% endcall %}{% endfor %}</dl>
 <div class="item-actions"><details class="item-edit-box"{% if card.open %} open{% endif %}>
 <summary class="btn btn--quiet"><span class="edit-word">Edit</span><span class="close-word">Close</span><span class="sr-only"> {{ card.title }}</span></summary>
 {% call category_form(card, csrf, reload_action) %}{% endcall %}
@@ -181,7 +188,7 @@
 {#- An app's row: its name, where it is, how it stands and what it last did, with its form behind
     Edit. Disconnect is in the form, because it removes what fusenet added to the app. -#}
 {%- macro app_item(card, csrf, reload_action) -%}
-<li class="item{% if card.off %} item--off{% endif %}" id="{{ card.anchor }}">
+<li class="item{% if card.off %} item--off{% endif %}"{% if !card.mend.is_empty() %} data-mend="{{ card.mend }}"{% endif %} id="{{ card.anchor }}">
 <div class="item-id"><div class="item-title"><span class="item-name">{{ card.title }}</span>{% if !card.kind_chip.is_empty() %}<span class="chip">{{ card.kind_chip }}</span>{% endif %}<span class="chip chip--{{ card.standing.chip }}" data-f="status">{{ card.standing.label }}</span></div>
 <span class="item-sub">{{ card.address }}</span></div>
 <div class="item-says">{% for say in card.standing.says %}<p class="standing{% if say.bad %} standing--bad{% endif %}" data-f="{{ say.kind }}">{{ say.lead }}{% if let Some(at) = say.at %} <time datetime="{{ at.iso }}" data-ts="{{ at.secs }}">{{ at.iso }}</time>{% endif %}{{ say.text }}{% if let Some(then) = say.then %} {{ then.0 }} <time datetime="{{ then.1.iso }}" data-ts="{{ then.1.secs }}">{{ then.1.iso }}</time>.{% endif %}</p>{% endfor %}</div>

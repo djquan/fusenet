@@ -99,14 +99,9 @@ pub async fn notices(visit: &Visit) -> Vec<Notice> {
         else {
             continue;
         };
-        let what = if problem.login {
-            "cannot log in"
-        } else {
-            "cannot be reached"
-        };
         notices.push(
             Notice::at(
-                format!("{name} {what}. {}", problem.text),
+                problem.of_server(&name),
                 format!("{servers_page}#server-{index}"),
                 "Edit server",
             )
@@ -140,7 +135,12 @@ pub async fn notices(visit: &Visit) -> Vec<Notice> {
                 _ => format!("{}: {}", cfg.name, standing.error),
             };
             notices.push(
-                Notice::at(text, visit.at("/settings/indexers"), "Open Indexers").about(&cfg.name),
+                Notice::at(
+                    text,
+                    visit.at(&format!("/settings/indexers#indexer-{}", cfg.id.get())),
+                    "Open Indexers",
+                )
+                .about(&cfg.name),
             );
         }
     }

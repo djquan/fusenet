@@ -7,7 +7,7 @@
 #   <complete_dir>/series/Show (2013)/Season 01/Show (2013) - S01E01 - Episode 1 [1080p WEB-DL].mkv
 # byte for byte as it was posted, and the show page says Have. The episode that has not aired is never
 # asked for and never downloaded, though the indexer lists a release for it. Removing the show keeps the
-# file. Needs:
+# file, and adding it again has it without another download. Needs:
 #   PAYLOAD="Show.S01E01.1080p.WEB.h264-FUSE.mkv:300000" scripts/launch.sh --serve --serve-news --serve-indexer --serve-tvmaze
 # Writes evidence/series-*/ in the run directory.
 #
@@ -51,7 +51,7 @@ episode_states() {
 html = sys.stdin.read()
 for row in re.findall(r"<tr class=\"episode\".*?</tr>", html, re.S):
     number = re.search(r"col-number[^>]*>(\d+)<", row).group(1)
-    word = re.search(r"class=\"state state--(\w+)\"", row).group(1)
+    word = re.search(r"class=\"state state--(\w+)[ \"]", row).group(1)
     print(number, word)'
 }
 
@@ -99,10 +99,10 @@ wait_until 60 shows_have
 page /series/1 > "$d/show.html"
 episode_states < "$d/show.html" > "$d/show-states.txt"
 expect "the show page says Have for episode 1, with its quality, and Unaired for episode 2" \
-  sh -c "[ \"\$(cat '$d/show-states.txt')\" = \"\$(printf '1 have\n2 unaired')\" ] && grep -q 'state-quality\">1080p WEB-DL<' '$d/show.html'"
+  sh -c "[ \"\$(cat '$d/show-states.txt')\" = \"\$(printf '1 have\n2 unaired')\" ] && grep -q 'state-quality\">1080p<.*> WEB-DL<' '$d/show.html'"
 page /series > "$d/series-list.html"
 expect "the list says 1 series, with 1 of 1 aired episodes had" \
-  sh -c "grep -q 'data-f=\"total\">1 series<' '$d/series-list.html' && grep -q 'col-count[^>]*>1/1<' '$d/series-list.html'"
+  sh -c "grep -q 'data-f=\"total\">1 series<' '$d/series-list.html' && grep -q 'col-count.*>1/1<' '$d/series-list.html'"
 
 # --- what the grab was
 db "SELECT nzo_id FROM series_grab" > "$d/grab-jobs.txt"
@@ -150,6 +150,19 @@ expect "no show, episode or grab row is left" \
   test "$(db 'SELECT (SELECT COUNT(*) FROM series), (SELECT COUNT(*) FROM episode), (SELECT COUNT(*) FROM series_grab)')" = '0|0|0'
 expect "the file is still in the library, as it was" cmp -s "$episode" "$RUN/payload/$posted"
 expect "the show's page is gone: 404" test "$(curl -s -m 30 -o /dev/null -w '%{http_code}' -b "fusenet_session=$session" "$WEB_URL/series/1")" = 404
+
+# --- adding it again takes the file that stayed
+expect "the show is added again, as another row" \
+  test "$(post /series/add/1001 resolution=1080p monitor=all)" = "303 $WEB_URL/series/2"
+expect "episode 1 is had at once, from the file in its folder, at the quality its name says" \
+  test "$(db "SELECT file, file_size, file_quality FROM episode WHERE series = 2 AND number = 1")" = 'Show (2013)/Season 01/Show (2013) - S01E01 - Episode 1 [1080p WEB-DL].mkv|300000|1080p WEB-DL'
+search_over() { test "$(db 'SELECT note FROM series_search WHERE series = 2 AND finished IS NOT NULL')" = 'nothing wanted'; }
+wait_until 60 search_over
+expect "the search of the show it queued is over, as nothing wanted" search_over
+watcher_requests "$d/indexer-requests-after-readd.txt"
+expect "and no NZB was fetched for it" \
+  test "$(grep '^download ' "$d/indexer-requests-after-readd.txt" | cut -d' ' -f2 | tr '\n' ' ')" = 'tvdb81189s1e1 '
+expect "the file is as it was" cmp -s "$episode" "$RUN/payload/$posted"
 
 expect "no indexer key is in a log, an output or a database page of the server" \
   sh -c "! grep -rqF '$INDEXER_KEY' '$WEB_DIR/fusenet.db'* '$WEB_DIR/logs' '$RUN/web.out' '$RUN/web.err'"

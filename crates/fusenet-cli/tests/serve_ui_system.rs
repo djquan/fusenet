@@ -36,6 +36,19 @@ async fn post(stack: &Stack, visit: &Visit, path: &str) -> Resp {
         .await
 }
 
+/// The number beside the heading of a list: an empty one shows its count and nothing else.
+fn count_of(html: &str, id: &str) -> String {
+    support::markup::unescape(
+        section(html, id)
+            .split("<span class=\"count\">")
+            .nth(1)
+            .unwrap_or_else(|| panic!("{id} has no count"))
+            .split("</span>")
+            .next()
+            .unwrap(),
+    )
+}
+
 /// The part of the page that is the section with this id.
 fn section<'a>(html: &'a str, id: &str) -> &'a str {
     let marker = format!("<section class=\"panel\" id=\"{id}\">");
@@ -89,7 +102,7 @@ async fn the_page_says_what_the_server_is_and_where_its_files_and_disks_are() {
         assert!(html.contains(&format!(">{tab}</a>")), "{tab}");
     }
     assert!(
-        section(&html, "health").contains("Nothing."),
+        count_of(&html, "health") == "0",
         "a healthy server has nothing to say: {}",
         section(&html, "health")
     );
@@ -168,7 +181,7 @@ async fn what_needs_attention_is_listed_with_where_to_fix_it() {
     std::fs::write(&stack.serve.config, &text).unwrap();
     stack.serve.reload().await;
     let html = system(&stack, &visit).await;
-    assert!(section(&html, "health").contains("Nothing."));
+    assert!(count_of(&html, "health") == "0");
     assert_eq!(readout(&html, "Downloader"), "Running");
 
     let moved = text.replace("~/dl/incomplete", "~/dl/elsewhere");
@@ -245,7 +258,7 @@ async fn warnings_are_listed_newest_first_as_text_and_clear_removes_them() {
         (stack, visit)
     };
     let empty = system(&stack, &visit).await;
-    assert!(section(&empty, "warnings").contains("None."));
+    assert!(count_of(&empty, "warnings") == "0");
     assert!(!empty.contains("Clear warnings"));
 
     let bad_key = stack
@@ -263,6 +276,7 @@ async fn warnings_are_listed_newest_first_as_text_and_clear_removes_them() {
 
     let html = system(&stack, &visit).await;
     let warnings = section(&html, "warnings");
+    assert_eq!(count_of(&html, "warnings"), "2");
     assert_eq!(warnings.matches("<li>").count(), 2, "{warnings}");
     assert!(
         warnings.contains("data-ts=\""),
@@ -282,7 +296,7 @@ async fn warnings_are_listed_newest_first_as_text_and_clear_removes_them() {
             .ends_with("/system/status")
     );
     assert!(stack.warnings().is_empty());
-    assert!(section(&system(&stack, &visit).await, "warnings").contains("None."));
+    assert!(count_of(&system(&stack, &visit).await, "warnings") == "0");
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -384,7 +398,7 @@ async fn the_orphans_page_lists_the_folder_no_job_owns_and_not_the_one_a_job_is_
     );
     assert!(!html.contains("not built yet"));
     assert!(
-        section(&html, "orphans").contains("No leftover folders"),
+        section(&html, "orphans").contains(">0 leftover folders</h2>"),
         "{}",
         section(&html, "orphans")
     );
@@ -453,7 +467,7 @@ async fn delete_removes_one_orphan_and_says_so_and_a_folder_a_job_owns_is_refuse
     assert!(dirs(&stack).contains(&owned));
     let list = gone.text();
     assert!(
-        list.contains("id=\"orphans\"") && list.contains("No leftover folders"),
+        list.contains("id=\"orphans\"") && list.contains(">0 leftover folders</h2>"),
         "the answer is the list, with nothing left: {list}"
     );
     assert!(!list.contains("<nav"), "a piece of the page, not the page");
@@ -519,7 +533,7 @@ async fn delete_all_removes_every_orphan_and_no_folder_of_a_job() {
         "{left:?}"
     );
     assert!(left.contains(&owned), "the job's folder stays: {left:?}");
-    assert!(answer.text().contains("No leftover folders"));
+    assert!(answer.text().contains(">0 leftover folders</h2>"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
@@ -713,7 +727,7 @@ async fn the_page_holds_the_last_500_lines_and_says_so() {
         lines[499]
     );
     assert!(!html.contains("seeded line number 700<"));
-    assert!(html.contains("The newest 500 lines"), "{html}");
+    assert!(html.contains(">Newest 500 lines<"), "{html}");
 }
 
 #[tokio::test]
@@ -1130,7 +1144,7 @@ async fn an_indexer_that_is_held_or_whose_key_is_refused_is_listed_with_a_link_t
     let health = section(&html, "health");
     assert!(
         health.contains("<p>Fake 1: The API key was refused.</p>")
-            && health.contains("href=\"/settings/indexers\""),
+            && health.contains("href=\"/settings/indexers#indexer-1\""),
         "the error says it, so the chip is not said again: {health}"
     );
     assert!(

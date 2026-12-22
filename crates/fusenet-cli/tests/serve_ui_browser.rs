@@ -17,7 +17,7 @@ use fusenet_testserver::{
     Faults, IndexerConfig, IndexerFaults, IndexerServer, Release, dated_episodes,
 };
 use serde_json::{Value, json};
-use support::browser::Browser;
+use support::browser::{Browser, FACES};
 use support::fleet::{Fleet, Spec};
 use support::indexers::NEWEST;
 use support::origin::{Origin, Page};
@@ -367,6 +367,52 @@ async fn a_test_that_fails_on_the_first_run_page_says_why_and_keeps_everything_t
     first
         .typed_still(&browser, "after a test with a wrong token")
         .await;
+}
+
+/// flows-01: with a script the first-run page marks the field too.
+#[tokio::test]
+async fn a_test_on_the_first_run_page_marks_the_field_it_fails_on_until_the_next_one() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let first = FirstRun::start("browser-setup-test-login").await;
+    first.type_into(&browser).await;
+    let login = async |user: &str, password: &str| {
+        browser
+            .eval(&format!(
+                "document.getElementById('server_username').value = {user:?}; \
+                 document.getElementById('server_password').value = {password:?}; true"
+            ))
+            .await;
+        browser.click("button[value=test]").await;
+    };
+    let marked = crate::serve_ui_settings_browser::marked("server_username");
+    login("", "").await;
+    browser
+        .wait_for("document.activeElement.id === 'server_username'", 15)
+        .await;
+    assert_eq!(
+        browser.eval(&marked).await,
+        json!([
+            "The server needs a user name and password.",
+            true,
+            true,
+            true
+        ])
+    );
+    login(support::USER, support::PASSWORD).await;
+    browser
+        .wait_for(
+            "document.body.innerText.includes('Connected and logged in (')",
+            15,
+        )
+        .await;
+    let after = browser.eval(&marked).await;
+    assert_eq!((&after[0], &after[2]), (&json!(""), &json!(false)));
+    first
+        .typed_still(&browser, "after a test that marked a field")
+        .await;
+    browser.assert_clean("a mark on the first-run page").await;
 }
 
 #[tokio::test]
@@ -1544,7 +1590,7 @@ async fn files_chosen_in_the_picker_or_dropped_on_the_page_are_added_and_each_an
 /// What the DOM of the Search page holds: each title as the page's text, and anything that is not
 /// the markup the template writes.
 const SEARCH_DOM: &str = "JSON.stringify({
-  titles: Array.from(document.querySelectorAll('#results .result-title')).map((e) => e.textContent),
+  titles: Array.from(document.querySelectorAll('#results .row-name')).map((e) => e.textContent),
   rows: document.querySelectorAll('#results tr.release').length,
   images: document.querySelectorAll('img').length,
   svgs: document.querySelectorAll('svg').length,
@@ -1594,7 +1640,7 @@ async fn wait_ready(browser: &Browser, selector: &str) {
 /// The row of the Search page titled `title`, as an expression.
 fn result_of(title: &str) -> String {
     format!(
-        "Array.from(document.querySelectorAll('#results tr.release')).find((li) => li.querySelector('.result-title').textContent === {})",
+        "Array.from(document.querySelectorAll('#results tr.release')).find((li) => li.querySelector('.row-name').textContent === {})",
         serde_json::to_string(title).unwrap()
     )
 }
@@ -1739,10 +1785,7 @@ async fn hostile_titles_and_comments_an_indexer_sends_are_text_on_the_search_pag
 
     // One click: the token goes with it, the answer is the row's state, and the state follows the job.
     browser
-        .eval(&format!(
-            "{}.querySelector('button[data-grab]').click(); true",
-            result_of("Fine.S01E01")
-        ))
+        .click("#results button[data-grab][aria-label='Grab Fine.S01E01']")
         .await;
     browser
         .wait_for(
@@ -1860,10 +1903,10 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
         .await;
 
     // A bad edit says what is wrong on the field and keeps the form as it was typed.
-    wait_ready(&browser, "#indexer-3 form.indexer-edit").await;
+    wait_ready(&browser, "#indexer-3 .item-edit-box form").await;
     browser.click("#indexer-3 summary[data-act=edit]").await;
     browser
-        .eval("(() => { const f = document.querySelector('#indexer-3 form.indexer-edit'); f.querySelector('[name=priority]').value = '0'; f.requestSubmit(); return true; })()")
+        .eval("(() => { const f = document.querySelector('#indexer-3 .item-edit-box form'); f.querySelector('[name=priority]').value = '0'; f.requestSubmit(); return true; })()")
         .await;
     browser
         .wait_for(
@@ -1873,16 +1916,16 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
         .await;
     assert_eq!(
         browser
-            .eval("document.querySelector('#indexer-3 form.indexer-edit [name=priority]').value")
+            .eval("document.querySelector('#indexer-3 .item-edit-box form [name=priority]').value")
             .await,
         "0",
         "the form keeps what was typed"
     );
     // The answer replaced the row: its form is sent by htmx once htmx has taken it up, and a
     // form sent before that would post by itself, with no token in the answer to carry.
-    wait_ready(&browser, "#indexer-3 form.indexer-edit").await;
+    wait_ready(&browser, "#indexer-3 .item-edit-box form").await;
     browser
-        .eval("(() => { const f = document.querySelector('#indexer-3 form.indexer-edit'); f.querySelector('[name=priority]').value = '7'; f.querySelector('[name=name]').value = 'Delta 7'; f.requestSubmit(); return true; })()")
+        .eval("(() => { const f = document.querySelector('#indexer-3 .item-edit-box form'); f.querySelector('[name=priority]').value = '7'; f.querySelector('[name=name]').value = 'Delta 7'; f.requestSubmit(); return true; })()")
         .await;
     browser
         .wait_for(
@@ -1911,7 +1954,7 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
 }
 
 #[tokio::test]
-async fn a_link_added_in_the_browser_goes_into_the_category_picked_beside_it() {
+async fn a_link_added_in_the_browser_goes_into_the_category_picked_under_it() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {
         return;
     };
@@ -1959,8 +2002,8 @@ async fn a_link_added_in_the_browser_goes_into_the_category_picked_beside_it() {
         browser
             .eval("document.getElementById('add-cat').value")
             .await,
-        "music",
-        "the choice stays for the next file or link"
+        "",
+        "the choice is for one add: the next one, out of sight behind its button, does not take it"
     );
     browser.assert_clean("adding a link into a category").await;
 }
@@ -2259,7 +2302,7 @@ async fn a_batch_of_files_gives_one_notice_and_the_failures_wait_behind_one_disc
 }
 
 #[tokio::test]
-async fn a_link_and_a_file_take_the_options_beside_them_and_the_link_says_so_in_a_notice() {
+async fn a_link_and_a_file_take_the_options_of_the_panel_and_the_link_says_so_in_a_notice() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {
         return;
     };
@@ -2275,22 +2318,29 @@ async fn a_link_and_a_file_take_the_options_beside_them_and_the_link_says_so_in_
     browser.sign_in(&url, &visit.session).await;
     browser.goto(&format!("{url}/queue")).await;
     browser
-        .wait_for("document.getElementById('add-options') !== null", 15)
+        .wait_for("document.getElementById('add-cat') !== null", 15)
         .await;
     assert_eq!(
         browser
             .eval("document.querySelector('#add-cat option').textContent")
             .await,
-        "Category: Automatic"
+        "Automatic"
     );
     assert_eq!(
         browser
-            .eval("document.getElementById('add-options').checkVisibility()")
+            .eval("document.getElementById('add-cat').checkVisibility()")
             .await,
         false,
         "the options are behind their disclosure"
     );
-    browser.click("details.add-options > summary").await;
+    browser.click("details.add-link > summary").await;
+    assert_eq!(
+        browser
+            .eval("(() => { const cat = document.getElementById('add-cat'); const r = cat.getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === cat; })()")
+            .await,
+        true,
+        "the category is in the panel with the link, not under it"
+    );
     browser
         .eval("(() => { document.getElementById('add-priority').value = '1'; document.getElementById('add-password').value = 'hunter2'; document.getElementById('add-name').value = 'Chosen.Name'; return true; })()")
         .await;
@@ -2313,9 +2363,8 @@ async fn a_link_and_a_file_take_the_options_beside_them_and_the_link_says_so_in_
             .eval("document.getElementById('add-priority').value + document.getElementById('add-password').value + document.getElementById('add-name').value")
             .await,
         "",
-        "the options are for one add: the next one, out of sight behind Options, does not take them"
+        "the options are for one add: the next one, out of sight behind the button, does not take them"
     );
-    browser.click("details.add-link > summary").await;
     browser
         .eval(&format!(
             "(() => {{ document.getElementById('add-priority').value = '1'; document.getElementById('add-password').value = 'hunter2'; const f = document.getElementById('add-form'); f.querySelector('[name=url]').value = {}; f.requestSubmit(); return true; }})()",
@@ -2906,11 +2955,11 @@ async fn at_two_thousand_pixels_a_long_name_is_not_cut_and_the_tab_says_what_the
     browser.sign_in(&url, &visit.session).await;
     browser.goto(&format!("{url}/queue")).await;
     browser
-        .wait_for("document.querySelector('#queue .job-name') !== null", 15)
+        .wait_for("document.querySelector('#queue .row-name') !== null", 15)
         .await;
     assert_eq!(
         browser
-            .eval("(() => { const e = document.querySelector('#queue .job-name'); return e.scrollWidth <= e.clientWidth; })()")
+            .eval("(() => { const e = document.querySelector('#queue .row-name'); return e.scrollWidth <= e.clientWidth; })()")
             .await,
         true,
         "the whole name is on the page at 2000 px"
@@ -3141,7 +3190,7 @@ async fn a_show_is_added_with_nothing_set_first_and_its_episodes_are_listed_and_
     let Some(browser) = Browser::start(1280, 900, "light").await else {
         return;
     };
-    let world = World::fresh("browser-series").await;
+    let world = World::fresh_with_indexer("browser-series").await;
     let url = base(&world.stack);
     browser.sign_in(&url, &world.visit.session).await;
 
@@ -3199,9 +3248,15 @@ async fn a_show_is_added_with_nothing_set_first_and_its_episodes_are_listed_and_
     browser.assert_clean("after Add").await;
     assert_eq!(
         browser
-            .eval("Array.from(document.querySelectorAll('#show .show-facts dd')).map((e) => e.textContent).join('|')")
+            .eval("Array.from(document.querySelectorAll('#show-facts dd')).map((e) => e.textContent).join('|')")
             .await,
-        "NBC|Ended|720p|0/3|526"
+        "NBC|Ended|0/3|526"
+    );
+    assert_eq!(
+        browser
+            .eval("document.getElementById('show-resolution').value")
+            .await,
+        "720p"
     );
     assert_eq!(
         browser
@@ -3221,7 +3276,7 @@ async fn a_show_is_added_with_nothing_set_first_and_its_episodes_are_listed_and_
     world.grab(1, diversity, &release);
     browser.goto(&format!("{url}/series/1")).await;
     assert_eq!(browser.eval(&state(pilot)).await, "Have");
-    assert_eq!(browser.eval(&state(diversity)).await, "Grabbed");
+    assert_eq!(browser.eval(&state(diversity)).await, "Paused");
     assert_eq!(browser.eval(&state(dundies)).await, "Wanted");
     photograph_series(&browser, "show").await;
     photograph_series_on_a_phone(&browser, "show").await;
@@ -3255,10 +3310,10 @@ async fn a_show_is_added_with_nothing_set_first_and_its_episodes_are_listed_and_
     );
     assert_eq!(
         browser
-            .eval("document.querySelector('#show-facts div:nth-last-child(2) dd').textContent")
+            .eval("document.getElementById('show-count').textContent")
             .await,
-        "2/2",
-        "the show's count follows its episode"
+        "2/3",
+        "the show's count is of what aired, monitored or not"
     );
     assert_eq!(
         browser
@@ -3289,7 +3344,7 @@ async fn a_show_is_added_with_nothing_set_first_and_its_episodes_are_listed_and_
         .await;
     browser
         .wait_for(
-            &format!("document.querySelector('#episode-{dundies} .col-search button')?.textContent === 'Searching…'"),
+            &format!("document.querySelector('#episode-{dundies} .col-act button')?.textContent === 'Searching…'"),
             15,
         )
         .await;
@@ -3421,9 +3476,96 @@ async fn the_newest_season_is_first_and_a_season_with_nothing_to_do_opens_on_a_c
     browser.assert_clean("the seasons of a show").await;
 }
 
-/// How many elements of the page ask the server on a timer about its rows: a row that asks for
-/// itself, or the page's poller. (A busy Search asks about its search.)
-const POLLERS: &str = "document.querySelectorAll('tr[hx-trigger], [hx-trigger*=\"every\"][hx-get*=\"/grabbed\"]').length";
+/// The auditor folded a season and opened another, and both the show's own toggle and a reload undid it
+/// (series-12). A link to an episode of a folded season opened the show at its top (series-17).
+#[tokio::test]
+async fn a_season_stays_as_it_was_left_and_a_link_to_an_episode_opens_its_season() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-folds").await;
+    let id = world.add(526, "any", "all").await;
+    let (pilot, diversity) = (world.episode(id, 1, 1), world.episode(id, 1, 2));
+    world.give_file(pilot, "1080p WEB-DL");
+    world.give_file(diversity, "720p");
+    let url = base(&world.stack);
+    let show = format!("{url}/series/{id}");
+    browser.sign_in(&url, &world.visit.session).await;
+    let folds =
+        "[...document.querySelectorAll('.season')].map((s) => `${s.id}:${s.open}`).join(' ')";
+    browser.goto(&show).await;
+    assert_eq!(browser.eval(folds).await, "season-2:true season-1:false");
+
+    // Nothing is wanted once the show is off, which would fold season 2 on a page drawn afresh.
+    browser.click("#monitor-show").await;
+    let off = "document.getElementById('monitor-show').getAttribute('aria-pressed') === 'false'";
+    browser.wait_for(off, 15).await;
+    assert_eq!(browser.eval(folds).await, "season-2:true season-1:false");
+
+    browser.click("#season-2-head h2").await;
+    browser.click("#season-1-head h2").await;
+    let left = "season-2:false season-1:true";
+    assert_eq!(browser.eval(folds).await, left);
+    browser.click("#monitor-show").await;
+    browser.wait_for(&off.replace("false", "true"), 15).await;
+    assert_eq!(
+        browser.eval(folds).await,
+        left,
+        "the show's toggle keeps them"
+    );
+    browser.goto(&show).await;
+    assert_eq!(browser.eval(folds).await, left, "and so does a load");
+
+    let dundies = world.episode(id, 2, 1);
+    browser.goto(&format!("{url}/series")).await;
+    browser.goto(&format!("{show}#episode-{dundies}")).await;
+    let there = format!(
+        "(() => {{ const r = document.getElementById('episode-{dundies}').getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; }})()"
+    );
+    browser.wait_for(&there, 15).await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('season-2').open")
+            .await,
+        true
+    );
+    browser.assert_clean("the folds of a show").await;
+}
+
+#[tokio::test]
+async fn the_folder_of_settings_series_follows_the_category_that_is_chosen() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::fresh("browser-series-folder").await;
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/settings/series")).await;
+    let folder = "document.getElementById('series-dir').value";
+    assert_eq!(browser.eval(folder).await, "series");
+    browser
+        .eval("(() => { const c = document.getElementById('series-category'); c.value = 'movies'; c.dispatchEvent(new Event('change', { bubbles: true })); return true; })()")
+        .await;
+    browser
+        .wait_for(&format!("{folder} === 'movies'"), 15)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('series-category').value")
+            .await,
+        "movies",
+        "the choice stays"
+    );
+    browser.click("#series-form button[type=submit]").await;
+    browser
+        .wait_for("document.querySelector('[data-done]') !== null", 15)
+        .await;
+    assert_eq!(browser.eval(folder).await, "movies");
+    browser.assert_clean("Settings, Series").await;
+}
+
+/// How many elements of the page ask the server on a timer.
+const POLLERS: &str = "document.querySelectorAll('[hx-trigger*=\"every\"]').length";
 
 #[tokio::test]
 async fn one_poller_follows_every_grabbed_row_of_a_show_in_the_browser() {
@@ -3431,7 +3573,7 @@ async fn one_poller_follows_every_grabbed_row_of_a_show_in_the_browser() {
         return;
     };
     let world = World::start("browser-series-poll").await;
-    let id = world.add(526, "any", "all").await;
+    let id = world.add(526, "any", "none").await;
     let (diversity, dundies) = (world.episode(id, 1, 2), world.episode(id, 2, 1));
     let first = world.paused_job("First.Job").await;
     let second = world.paused_job("Second.Job").await;
@@ -3441,8 +3583,8 @@ async fn one_poller_follows_every_grabbed_row_of_a_show_in_the_browser() {
     browser.sign_in(&url, &world.visit.session).await;
     browser.goto(&format!("{url}/series/{id}")).await;
     let state = |id: i64| format!("document.querySelector('#episode-{id} .state')?.textContent");
-    assert_eq!(browser.eval(&state(diversity)).await, "Grabbed");
-    assert_eq!(browser.eval(&state(dundies)).await, "Grabbed");
+    assert_eq!(browser.eval(&state(diversity)).await, "Paused");
+    assert_eq!(browser.eval(&state(dundies)).await, "Paused");
     assert_eq!(
         browser.eval(POLLERS).await,
         1,
@@ -3454,7 +3596,7 @@ async fn one_poller_follows_every_grabbed_row_of_a_show_in_the_browser() {
     browser
         .wait_for(&format!("{} === 'Have'", state(diversity)), 20)
         .await;
-    assert_eq!(browser.eval(&state(dundies)).await, "Grabbed");
+    assert_eq!(browser.eval(&state(dundies)).await, "Paused");
     assert_eq!(browser.eval(POLLERS).await, 1);
     assert_eq!(
         browser
@@ -3475,7 +3617,7 @@ async fn one_poller_follows_every_grabbed_row_of_a_show_in_the_browser() {
     );
     assert_eq!(
         browser
-            .eval("document.querySelector('#show-facts div:nth-last-child(2) dd').textContent")
+            .eval("document.getElementById('show-count').textContent")
             .await,
         "2/3"
     );
@@ -3531,7 +3673,7 @@ async fn a_search_button_waits_for_its_search_and_a_notice_says_what_it_found_in
     let Some(browser) = Browser::start(1280, 900, "light").await else {
         return;
     };
-    let world = World::start("browser-series-search").await;
+    let world = World::with_indexer("browser-series-search").await;
     let id = world.add(526, "any", "none").await;
     let url = base(&world.stack);
     browser.sign_in(&url, &world.visit.session).await;
@@ -3543,13 +3685,56 @@ async fn a_search_button_waits_for_its_search_and_a_notice_says_what_it_found_in
     browser
         .wait_for(&format!("{button}?.textContent === 'Searching…'"), 15)
         .await;
-    world.finish_search(world.search_id(id, Some(1), None), 2, None);
+    // The search grabs one episode of the two. Every row it touched, the state of each and what the
+    // page asks next follow it with no reload, and no other row is drawn or moves.
+    let (pilot, diversity) = (world.episode(id, 1, 1), world.episode(id, 1, 2));
+    let places = "JSON.stringify([...document.querySelectorAll('tr.episode, .season-head button')].map((e) => Math.round(e.getBoundingClientRect().top)))";
+    let before = browser.eval(places).await;
+    browser
+        .eval("window.__other = document.querySelector('#season-2 tr.episode'); true")
+        .await;
+    let release = world.paused_job("Release").await;
+    world.grab(id, pilot, &release);
+    world.searched(pilot);
+    world.searched(diversity);
+    world.finish_search(world.search_id(id, Some(1), None), 1, None);
     browser
         .wait_for(
-            "document.getElementById('notice-text')?.textContent === 'Season 1: 2 grabbed'",
+            "document.getElementById('notice-text')?.textContent === 'Season 1: 1 episode grabbed'",
             15,
         )
         .await;
+    let state = |id: i64| {
+        format!(
+            "document.querySelector('#episode-{id} .col-state').textContent.replace(/\\s+/g, ' ').trim()"
+        )
+    };
+    assert_eq!(browser.eval(&state(pilot)).await, "Paused");
+    // A row says what the last search for it came to, in the visitor's own time.
+    browser
+        .wait_for(
+            &format!("{} === 'UnmonitoredNot found just now'", state(diversity)),
+            5,
+        )
+        .await;
+    assert_eq!(
+        browser.eval(places).await,
+        before,
+        "nothing moved under a finger"
+    );
+    assert_eq!(browser.eval("window.__other.isConnected").await, true);
+    world.give_file(pilot, "1080p WEB-DL");
+    world.settle(&release);
+    browser
+        .wait_for(&format!("{} === 'Have1080p WEB-DL'", state(pilot)), 15)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('season-1-count').textContent + ' ' + document.getElementById('show-count').textContent")
+            .await,
+        "1/2 1/3"
+    );
+    assert_eq!(browser.eval(places).await, before, "nor as the file landed");
     assert_eq!(
         browser.eval(&format!("{button}.textContent")).await,
         "Search"
@@ -3565,7 +3750,7 @@ async fn the_shows_sort_by_a_header_and_the_tabs_list_what_is_wanted_and_upcomin
     let Some(browser) = Browser::start(1280, 900, "light").await else {
         return;
     };
-    let world = World::start("browser-series-tabs").await;
+    let world = World::with_indexer("browser-series-tabs").await;
     world.add(335, "any", "all").await;
     let office = world.add(526, "any", "all").await;
     world.add(4000, "any", "all").await;
@@ -3602,7 +3787,7 @@ async fn the_shows_sort_by_a_header_and_the_tabs_list_what_is_wanted_and_upcomin
     browser
         .wait_for(
             &format!(
-                "document.querySelector('#wanted [hx-get^=\"/series/{office}/episode/{pilot}/search\"]')?.textContent === 'Searching…'"
+                "document.querySelector('#wanted #search-series-{office}-episode-{pilot}')?.textContent === 'Searching…'"
             ),
             15,
         )
@@ -3621,32 +3806,33 @@ async fn the_shows_sort_by_a_header_and_the_tabs_list_what_is_wanted_and_upcomin
     browser.assert_clean("the tabs of Series").await;
 }
 
-/// What the rows of a show's page look like on a phone: for each, its buttons' sizes, and how far
-/// its state, toggle and Search are from one line.
+/// What the rows of a list of Series look like on a phone: where the first starts, and for each its
+/// height, how many of its buttons and links are smaller than a finger, and its text.
 const PHONE_ROWS: &str = r"(() => {
-  const middle = (e) => { const r = e.getBoundingClientRect(); return r.top + r.height / 2; };
-  const rows = [];
-  for (const tr of document.querySelectorAll('tr.episode')) {
-    const state = tr.querySelector('.col-state .state');
-    const buttons = Array.from(tr.querySelectorAll('button')).map((b) => b.getBoundingClientRect());
-    const off = Array.from(tr.querySelectorAll('button')).map((b) => Math.abs(middle(b) - middle(state)));
-    rows.push({
-      id: tr.id,
-      small: buttons.filter((r) => r.height < 44 || r.width < 44).length,
-      apart: off.length ? Math.max(...off) : 0,
-    });
-  }
-  return rows;
+  const rows = [...document.querySelectorAll('.series-table > tbody > tr')].filter((tr) => tr.checkVisibility());
+  return {
+    first: rows[0].getBoundingClientRect().top + scrollY,
+    wide: document.documentElement.scrollWidth - innerWidth,
+    rem: parseFloat(getComputedStyle(document.documentElement).fontSize),
+    rows: rows.map((tr) => ({
+      text: tr.innerText.replace(/\\s+/g, ' '),
+      lines: Math.round(tr.querySelector('.col-title').getBoundingClientRect().height / parseFloat(getComputedStyle(tr).lineHeight)),
+      height: tr.getBoundingClientRect().height,
+      small: [...tr.querySelectorAll('button, summary, a, select')].map((e) => e.getBoundingClientRect())
+        .filter((r) => r.height < 43.9 || r.width < 40).length,
+    })),
+  };
 })()";
 
+/// The audit measured rows of 169 px, and lists that began half way down a phone (D59, D60).
 #[tokio::test]
-async fn on_a_phone_each_row_keeps_its_state_and_buttons_on_one_line_and_every_button_is_a_finger_wide()
- {
+async fn on_a_phone_the_list_is_the_page_and_a_row_is_dense_with_targets_a_finger_wide() {
     let Some(browser) = Browser::start(390, 844, "light").await else {
         return;
     };
     let world = World::start("browser-series-phone").await;
     let id = world.add(526, "any", "all").await;
+    world.add(4000, "any", "all").await;
     let (pilot, diversity, dundies) = (
         world.episode(id, 1, 1),
         world.episode(id, 1, 2),
@@ -3656,37 +3842,200 @@ async fn on_a_phone_each_row_keeps_its_state_and_buttons_on_one_line_and_every_b
     let waiting = world.paused_job("Waiting.Job").await;
     world.grab(id, diversity, &waiting);
     world.settled_grab(id, dundies, "SABnzbd_nzo_deadbeef", "no video for S02E01");
+    world.searched(dundies);
     let url = base(&world.stack);
     browser.sign_in(&url, &world.visit.session).await;
     browser
         .call(json!({"cmd": "viewport", "width": 390, "height": 844, "scale": 2, "mobile": true}))
         .await;
-    browser.goto(&format!("{url}/series/{id}")).await;
-    let rows = browser.eval(PHONE_ROWS).await;
-    let rows = rows.as_array().unwrap();
-    assert_eq!(rows.len(), 4);
-    for row in rows {
-        assert_eq!(row["small"], 0, "a button smaller than a finger: {row}");
-        assert!(
-            row["apart"].as_f64().unwrap() <= 2.0,
-            "a row's state and buttons are on one line: {row}"
+    for (path, rows) in [
+        ("/series".to_owned(), 2),
+        ("/series/wanted".to_owned(), 2),
+        ("/series/upcoming".to_owned(), 2),
+        ("/series/add?q=office".to_owned(), 2),
+        (format!("/series/{id}"), 4),
+    ] {
+        browser.goto(&format!("{url}{path}")).await;
+        let seen = browser.eval(PHONE_ROWS).await;
+        assert!(seen["first"].as_f64().unwrap() <= 300.0, "{path}: {seen}");
+        assert_eq!(seen["wide"], 0, "{path}: nothing is wider than the phone");
+        assert_eq!(
+            seen["rows"].as_array().unwrap().len(),
+            rows,
+            "{path}: {seen}"
         );
+        for face in FACES {
+            browser.face(face).await;
+            let seen = browser.eval(PHONE_ROWS).await;
+            for row in seen["rows"].as_array().unwrap() {
+                let most = if row["lines"] == 1 { 6.0 } else { 7.5 };
+                assert!(
+                    row["height"].as_f64().unwrap() <= most * seen["rem"].as_f64().unwrap(),
+                    "{path}: {face}: {row}"
+                );
+                assert_eq!(
+                    row["small"], 0,
+                    "{path}: {face}: smaller than a finger: {row}"
+                );
+            }
+            browser.assert_on_screen(&format!("{path}: {face}")).await;
+        }
+        browser.face("own").await;
     }
     assert_eq!(
         browser
-            .eval("Array.from(document.querySelectorAll('.show-actions button, .season-head button')).filter((b) => b.getBoundingClientRect().height < 44).length")
+            .eval("Array.from(document.querySelectorAll('.show-head button, .show-head select, .season-head button')).filter((b) => b.getBoundingClientRect().height < 44).length")
             .await,
         0,
-        "the show's and the seasons' buttons too"
+        "the show's and the seasons' controls too"
     );
+    browser.assert_clean("Series on a phone").await;
+}
+
+/// How tall the first episode is in each of the faces, and whether its state is said whole.
+async fn first_episode(browser: &Browser) -> Vec<Value> {
+    let mut seen = Vec::new();
+    for face in FACES {
+        browser.face(face).await;
+        seen.push(
+            browser
+                .eval(
+                    "(() => { const row = document.querySelector('tr.episode'); \
+                     const [state, box] = ['.col-state > .state', '.toggle'].map((q) => row.querySelector(q).getBoundingClientRect()); \
+                     return [row.getBoundingClientRect().height, state.right <= box.left]; })()",
+                )
+                .await,
+        );
+        assert_eq!(seen.last().unwrap()[1], true, "{face}: {seen:?}");
+    }
+    browser.face("own").await;
+    seen
+}
+
+/// Rows were of two heights, a box stood in a box (D61), and no toggle stood over another.
+#[tokio::test]
+async fn the_rows_of_a_season_have_one_height_and_its_controls_stand_in_columns() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-rows").await;
+    let id = world.add(526, "any", "all").await;
+    world.give_file(world.episode(id, 1, 1), "1080p WEB-DL");
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    for (width, mobile) in [(1280, false), (2000, false), (390, true)] {
+        browser
+            .call(json!({"cmd": "viewport", "width": width, "height": 900, "scale": 1, "mobile": mobile}))
+            .await;
+        browser.goto(&format!("{url}/series/{id}")).await;
+        let seen = browser
+            .eval(
+                "(() => { const all = (q, f) => [...new Set([...document.querySelectorAll(q)].map((e) => Math.round(f(e))))]; \
+                 return { heights: all('tr.episode', (e) => e.getBoundingClientRect().height), \
+                   boxes: all('.seasons .toggle', (e) => e.getBoundingClientRect().right), \
+                   acts: all('.seasons :is(.season-actions, .col-act) .btn', (e) => e.getBoundingClientRect().left), \
+                   edges: all('.toggle', (e) => parseFloat(getComputedStyle(e).borderTopWidth)) }; })()",
+            )
+            .await;
+        for column in ["heights", "boxes", "acts"] {
+            assert_eq!(
+                seen[column].as_array().unwrap().len(),
+                1,
+                "{width}: {column}: {seen}"
+            );
+        }
+        assert_eq!(seen["edges"], json!([0]), "a toggle is its box alone");
+    }
+
+    // On a phone an episode with no date has its state where the others have their date.
+    let severance = world.add(4000, "any", "all").await;
+    browser.goto(&format!("{url}/series/{severance}")).await;
+    let lefts = browser
+        .eval(
+            "[...document.querySelectorAll('tr.episode')].map((row) => { const [title, aired, state] = ['.col-title', '.col-aired time', '.col-state > .state'].map((q) => row.querySelector(q)?.getBoundingClientRect().left); return aired === undefined ? state - title : aired - title; })",
+        )
+        .await;
+    assert_eq!(lefts, json!([0, 0, 0, 0, 0]));
+
+    // On a phone a file that lands beside a long date moves no row.
+    let uk = world.add(527, "any", "all").await;
+    browser.goto(&format!("{url}/series/{uk}")).await;
+    let wanted = first_episode(&browser).await;
+    world.searched(world.episode(uk, 1, 1));
+    browser.goto(&format!("{url}/series/{uk}")).await;
+    browser
+        .wait_for(
+            "document.querySelector('.state-note')?.textContent === 'Not found just now'",
+            5,
+        )
+        .await;
+    assert_eq!(
+        first_episode(&browser).await,
+        wanted,
+        "nor does what a search came to"
+    );
+    world.give_file(world.episode(uk, 1, 1), "1080p WEB-DL");
+    browser.goto(&format!("{url}/series/{uk}")).await;
+    browser
+        .eval("document.getElementById('season-1').open = true; true")
+        .await;
+    assert_eq!(first_episode(&browser).await, wanted);
+    browser.goto(&format!("{url}/series/{id}")).await;
+
+    // The file is one click away, under its row, and the row is what it was once it is shut.
+    let height =
+        "document.querySelector('.episode-panel').closest('tr').getBoundingClientRect().height";
+    let before = browser.eval(height).await.as_f64().unwrap();
     assert_eq!(
         browser
-            .eval("document.documentElement.scrollWidth <= innerWidth")
+            .eval("document.querySelector('.episode-detail').checkVisibility()")
             .await,
-        true,
-        "nothing is wider than the phone"
+        false
     );
-    browser.assert_clean("a show on a phone").await;
+    browser
+        .eval("document.getElementById('season-1').open = true; true")
+        .await;
+    browser.click(".episode-panel > summary").await;
+    assert_eq!(
+        browser
+            .eval("document.querySelector('.episode-detail dd').innerText")
+            .await,
+        "Season 01/a.mkv"
+    );
+    assert!(browser.eval(height).await.as_f64().unwrap() > before);
+    browser.assert_clean("the rows of a season").await;
+}
+
+/// An air date says its day; its time is in the title, and beside it only today and tomorrow (D38).
+#[tokio::test]
+async fn an_air_date_says_its_day_and_a_time_only_today_and_tomorrow() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-days").await;
+    let id = world.add(526, "any", "all").await;
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    // The clock of the page is noon, so that an hour more or less is the same day.
+    let noon = "new Date().setHours(12, 0, 0, 0) / 1000";
+    browser.goto(&format!("{url}/series/{id}")).await;
+    let said = |days: i64| {
+        format!(
+            "(() => {{ const time = document.querySelector('.col-aired time'); time.dataset.ts = {noon} + {days} * 86400; \
+             document.body.dispatchEvent(new CustomEvent('htmx:load', {{ detail: {{}} }})); return time.textContent + '|' + time.title; }})()"
+        )
+    };
+    for (days, word) in [(0, "Today 12:00"), (1, "Tomorrow 12:00")] {
+        let text = browser.eval(&said(days)).await;
+        assert!(text.as_str().unwrap().starts_with(word), "{text}");
+    }
+    for days in [-1, 2, 400] {
+        let text = browser.eval(&said(days)).await;
+        let (day, title) = text.as_str().unwrap().split_once('|').unwrap();
+        assert!(!day.contains(':'), "{day}");
+        assert!(title.contains("12:00:00"), "{title}");
+    }
+    browser.assert_clean("the days").await;
 }
 
 /// What the focus is on, as a test names it: the element's id, or its label.
@@ -3846,7 +4195,7 @@ async fn a_search_button_pressed_from_the_keyboard_keeps_the_focus_while_it_wait
     let Some(browser) = Browser::start(1280, 900, "light").await else {
         return;
     };
-    let world = World::start("browser-series-search-focus").await;
+    let world = World::with_indexer("browser-series-search-focus").await;
     let id = world.add(526, "any", "none").await;
     let url = base(&world.stack);
     browser.sign_in(&url, &world.visit.session).await;

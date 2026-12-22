@@ -21,10 +21,10 @@
 <dl class="keys">
 {% for key in keys %}<div class="key">
 <dt>{{ key.label }}</dt>
-<dd><span class="key-line"><code class="key-value">{{ key.value }}</code><button class="btn btn--quiet" type="button" data-copy aria-label="Copy the {{ key.label }}">Copy</button></span>
+<dd><span class="key-line"><code class="key-value">{{ key.value }}</code><button class="btn btn--quiet" type="button" data-copy aria-label="Copy the {{ key.named }}">Copy</button></span>
 {% if !key.note.is_empty() %}<span class="hint">{{ key.note }}</span>{% endif %}
 {% if !key.error.is_empty() %}<span class="field-error">{{ key.error }}</span>{% endif %}
-{% if key.can_rotate %}<form class="inline" method="post" action="{{ key.rotate }}"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn" type="submit" hx-post="{{ key.rotate }}" hx-confirm="{{ key.confirm }}" data-busy="Making…">Make a new {{ key.label }}</button></form>{% endif %}
+{% if key.can_rotate %}<form class="inline" method="post" action="{{ key.rotate }}"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn" type="submit" hx-post="{{ key.rotate }}" hx-confirm="{{ key.confirm }}" data-busy="Making…">Make a new {{ key.named }}</button></form>{% endif %}
 </dd>
 </div>
 {% endfor %}</dl>

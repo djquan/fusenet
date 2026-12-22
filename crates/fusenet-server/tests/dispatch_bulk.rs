@@ -28,7 +28,6 @@ fn bulk(which: Which) -> HistoryBulk {
         search: None,
         archive: true,
         failed_files: Files::Keep,
-        archived_too: true,
     }
 }
 
@@ -104,7 +103,6 @@ async fn a_page_of_finished_rows_leaves_history_in_one_write_and_not_one_for_eac
             &rig,
             HistoryBulk {
                 archive,
-                archived_too: !archive,
                 ..bulk(Which::Completed)
             },
         )

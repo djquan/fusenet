@@ -6,7 +6,8 @@
 //
 //   hx-confirm="Delete Alpha?"      htmx asks in the page's own dialog before it sends
 //   data-confirm="Delete Alpha?"    a plain form or a row's button asks the same way (the label
-//                                   of the button is the dialog's yes, or data-confirm-yes)
+//                                   of the button is the dialog's yes, or data-confirm-yes, and
+//                                   is red unless data-confirm-safe says nothing is lost)
 //   data-busy="Testing…"            the button says so, and is off, while its request runs
 //   HX-Trigger: {"notice": ...}     what the server answers with to have a notice shown
 (() => {
@@ -49,11 +50,12 @@
     if (text) say(text, kind === 'ok' ? 'ok' : 'error');
   });
 
-  // A swap the page did not ask for (the stream, History's refresh, a poll) keeps what the person
-  // has open, typed and focused in what it replaces. Each is found again in the new markup by the
-  // id of its nearest ancestor that has one, and its place among that ancestor's elements of its
-  // kind. The focus leaves before the swap: Chrome otherwise scrolls the page to keep the focused
-  // element where it was, which inserting the new markup above it moves down.
+  // A swap the person did not ask for (the stream, a poll, what a page fetches as it opens) keeps
+  // what the person has open, typed and focused in what it replaces, and the place of the row they
+  // look at. Each is found again in the new markup by the id of its nearest ancestor that has one,
+  // and its place among that ancestor's elements of its kind. The focus leaves before the swap:
+  // Chrome otherwise scrolls the page to keep the focused element where it was, which inserting the
+  // new markup above it moves down.
   const keyOf = (element) => {
     const owner = element.closest('[id]');
     if (!owner) return null;
@@ -66,24 +68,59 @@
     const owner = document.getElementById(id);
     return at < 0 ? owner : owner?.getElementsByTagName(tag)[at];
   };
+  // A list the page scrolled into keeps its place: of the rows on the screen, the first that is
+  // still there after a change goes back to the height it had. `moved` are ids of rows that the
+  // change itself moves. At the very top nothing is held, so what is new comes into view.
+  const hold = (moved = new Set()) => {
+    const rows = document.querySelectorAll('#history > li, #queue > li');
+    if (window.scrollY <= 0) return () => {};
+    const seen = [];
+    for (const row of rows) {
+      const { top, bottom } = row.getBoundingClientRect();
+      if (top >= window.innerHeight) break;
+      if (bottom > 0 && !row.hidden && !moved.has(row.id)) seen.push([row.id, top]);
+    }
+    return () => {
+      for (const [id, top] of seen) {
+        const row = document.getElementById(id);
+        if (!row) continue;
+        window.scrollBy({ top: row.getBoundingClientRect().top - top, behavior: 'instant' });
+        return;
+      }
+    };
+  };
+  // Whether a person changed a field: a file chosen does not count.
+  const altered = (field) => {
+    if (field.type === 'file') return false;
+    if (field.type === 'checkbox' || field.type === 'radio') return field.checked !== field.defaultChecked;
+    if (field.tagName === 'SELECT') return [...field.options].some((option) => option.selected !== option.defaultSelected);
+    return field.defaultValue !== undefined && field.value !== field.defaultValue;
+  };
   const keep = (root) => {
     if (!(root instanceof Element)) return;
     const open = [...root.querySelectorAll('details[open]')].map(keyOf);
-    const typed = [...root.querySelectorAll('input, textarea')]
-      .filter((field) => field.value !== field.defaultValue)
-      .map((field) => [keyOf(field), field.value]);
+    const typed = [...root.querySelectorAll('input, textarea, select')]
+      .filter(altered)
+      .map((field) => [keyOf(field), field.value, field.checked]);
     const focused = root.contains(document.activeElement) ? keyOf(document.activeElement) : null;
     if (focused) document.activeElement.blur();
+    const settle = hold();
     queueMicrotask(() => {
+      localize(document);
       for (const key of open) {
         const details = findKey(key);
         if (details) details.open = true;
       }
-      for (const [key, value] of typed) {
+      settle();
+      for (const [key, value, checked] of typed) {
         const field = findKey(key);
-        if (field) field.value = value;
+        if (!field) continue;
+        field.value = value;
+        if (checked !== undefined) field.checked = checked;
       }
-      findKey(focused)?.focus({ preventScroll: true });
+      const again = findKey(focused);
+      if (again) again.focus({ preventScroll: true });
+      else if (focused?.[0] === 'history-acts') focusListHead();
     });
   };
   // A message of the stream is swapped while it is handled, and a background request's out of
@@ -97,7 +134,9 @@
   body.addEventListener('htmx:beforeSwap', (event) => {
     const asker = event.detail.requestConfig?.elt;
     if (!event.detail.shouldSwap) return;
-    if (asker !== body && !asker?.matches('[hx-trigger*="sse:"], [hx-trigger*="every "]')) return;
+    // A row that leaves, or adds a line over the list, moves no other.
+    if (asker?.matches('#history > li, #queue > li')) queueMicrotask(hold(new Set([asker.id])));
+    if (asker !== body && !asker?.matches('[hx-trigger*="sse:"], [hx-trigger*="every "], [hx-trigger="load"]')) return;
     quietly();
     keep(event.detail.target);
   });
@@ -110,10 +149,6 @@
     const { elt, successful } = event.detail;
     if (!successful || elt.id !== 'add-form') return;
     elt.reset();
-    for (const input of ['add-password', 'add-name']) {
-      const field = document.getElementById(input);
-      if (field) field.value = '';
-    }
     elt.closest('details')?.removeAttribute('open');
   });
 
@@ -150,6 +185,8 @@
     answer(dialog.returnValue === 'yes');
     document.getElementById('confirm-text').textContent = question;
     yes.textContent = verbOf(trigger);
+    yes.classList.toggle('btn--confirm', !('confirmSafe' in (trigger?.dataset ?? {})));
+    yes.classList.toggle('btn--primary', 'confirmSafe' in (trigger?.dataset ?? {}));
     dialog.returnValue = '';
     waiting = resolve;
     back = from;
@@ -222,23 +259,45 @@
     for (const button of [...busy.keys()]) clearBusy(button);
   });
 
+  // The jobs of the Queue that were paused on this page, which keep their place in the list, each
+  // with whether its row has said so yet.
+  const pinned = new Map();
+
   // The action of a row: its buttons post from here, and not from an hx-post each: a queue has
   // hundreds of rows, and htmx sets up every attribute again each time a list is swapped in. The
   // answer replaces the row (and is empty for a row that is gone).
   // The question of a button names the job it is about: {name} is the row's name and {path}
   // its folder.
   const worded = (question, row) => question
-    .replaceAll('{name}', row.querySelector('[data-f="name"]')?.textContent ?? '')
-    .replaceAll('{path}', row.dataset.path ?? '');
+    .replaceAll('{name}', row?.querySelector('[data-f="name"]')?.textContent ?? '')
+    .replaceAll('{path}', row?.dataset.path ?? '');
+  // A bulk act of History takes its own button away. The focus goes to the More it was behind, or to
+  // the count where there is none.
+  const focusListHead = () => {
+    const more = document.querySelector('#history-acts summary');
+    (more?.checkVisibility() ? more : document.getElementById('history-count'))?.focus();
+  };
+  // A button that belongs to no row posts and swaps nothing: the stream brings what changed. It
+  // posts what it was when it asked, though the list may have replaced it since.
   // An item of the row menu is hidden by the time it asks, so the dialog gives the focus to the
   // row's More. A row that the answer replaces or takes away gives it to its new self, or to the
   // row that took its place.
   const act = async (url, confirmation, row, trigger, values) => {
     const from = trigger?.closest('#row-menu') ? row.querySelector('[data-menu]') : trigger;
     if (confirmation && !(await ask(worded(confirmation, row), trigger, from))) return;
+    if (!row) {
+      await htmx.ajax('POST', url, { source: trigger.isConnected ? trigger : body, swap: 'none', values });
+      if (document.activeElement === body) focusListHead();
+      return;
+    }
+    const id = row.id.slice(4);
+    if (url.endsWith('/pause')) pin([id]);
+    else if (/\/(move|priority)\//.test(url)) unpinAll();
     const target = document.getElementById(row.id) || row;
     const next = target.nextElementSibling ?? target.previousElementSibling;
     await htmx.ajax('POST', url, { source: target, target, swap: 'outerHTML', values });
+    // A pause that was refused holds nothing.
+    if (pinned.get(id) === false && !document.getElementById(row.id)?.querySelector('[data-post$="/resume"]')) unpin([id]);
     if (!target.isConnected && document.activeElement === body) {
       (document.getElementById(row.id) ?? next)?.querySelector('[data-menu]')?.focus();
     }
@@ -259,7 +318,7 @@
   const closeMenu = (refocus = false) => {
     if (!menu || menu.hidden) return;
     menu.hidden = true;
-    const more = menuRow?.querySelector('[data-menu]');
+    const more = (document.getElementById(menuRow?.id) ?? menuRow)?.querySelector('[data-menu]');
     more?.setAttribute('aria-expanded', 'false');
     if (refocus) more?.focus();
     menuRow = null;
@@ -327,10 +386,13 @@
 
   // The same for a failed job of History that is retried with a password.
   const retryJob = document.getElementById('retry-job');
-  const openRetry = (row) => {
-    retryJob.dataset.row = row.id;
-    document.getElementById('retry-password').value = '';
+  const openRetry = (button) => {
+    retryJob.dataset.row = button.closest('li').id;
+    document.getElementById('retry-title').textContent = button.getAttribute('aria-label');
+    const password = document.getElementById('retry-password');
+    password.value = button.dataset.retryPassword;
     retryJob.showModal();
+    password.select();
   };
   retryJob?.addEventListener('click', (event) => {
     if (event.target.closest('button[value="no"]') || event.target === retryJob) retryJob.close();
@@ -347,25 +409,14 @@
   // The row button of a job whose archive needs a password opens the same dialog.
   body.addEventListener('click', (event) => {
     const button = event.target.closest('button[data-retry-password]');
-    if (button && retryJob) openRetry(button.closest('li'));
+    if (button && retryJob) openRetry(button);
   });
-
-  // The line a Retry leaves ("Retrying X. It is in the queue.") stays while it is true: it goes
-  // when the new job's row is in the list, whether it completed or failed again.
-  const retrying = document.getElementById('retrying');
-  if (retrying) {
-    body.addEventListener('htmx:afterSettle', () => {
-      for (const line of retrying.querySelectorAll('li[data-job]')) {
-        if (document.getElementById(line.dataset.job)) line.remove();
-      }
-    });
-  }
 
   body.addEventListener('click', (event) => {
     const target = event.target;
     const more = target.closest('button[data-menu]');
     if (more) {
-      const wasOpen = menuRow === more.closest('li') && !menu.hidden;
+      const wasOpen = menuRow?.id === more.closest('li').id && !menu.hidden;
       closeMenu();
       if (!wasOpen) openMenu(more);
       return;
@@ -374,8 +425,7 @@
     if (opener && menuRow) {
       const row = document.getElementById(menuRow.id) || menuRow;
       closeMenu();
-      if (opener.dataset.open === 'retry-job') openRetry(row);
-      else openEdit(row);
+      openEdit(row);
       return;
     }
     const item = menu && target.closest('#row-menu button[data-act]');
@@ -397,7 +447,6 @@
   // The menus of a page that open with a click (Pause for, Add by link) close when you press
   // anywhere else, and with Escape, which puts the focus back on what opened them. Escape closes
   // the edit form of a list's row the same way. A dialog that is open takes the Escape itself.
-  const openDetails = () => document.querySelectorAll('details.menu[open]');
   document.addEventListener('keydown', (event) => {
     if (event.key !== 'Escape' || document.querySelector('dialog[open]')) return;
     if (menu && !menu.hidden) {
@@ -410,21 +459,25 @@
     }
   });
   document.addEventListener('click', (event) => {
-    for (const details of openDetails()) {
+    for (const details of document.querySelectorAll('details.menu[open]')) {
       if (!details.contains(event.target)) details.open = false;
     }
+  });
+
+  // A choice of a menu closes it at once. The stream may draw the menu again before the answer
+  // does, and that keeps what is open. The form that adds a job stays, for what it is refused for.
+  body.addEventListener('htmx:beforeRequest', ({ detail: { elt } }) => {
+    const opened = elt.id === 'add-form' ? null : elt.closest('details.menu[open]');
+    if (!opened) return;
+    opened.open = false;
+    opened.querySelector('summary').focus({ preventScroll: true });
   });
 
   // A settings form that was typed in and is left with the link of another page asks first.
   // A form that is sent is not left behind: it is posted. A file chosen is not typed: Import
   // reads it as soon as it is sent, and choosing it again costs nothing.
   let sending = false;
-  const edited = (form) => [...form.elements].some((field) => {
-    if (field.type === 'file') return false;
-    if (field.type === 'checkbox' || field.type === 'radio') return field.checked !== field.defaultChecked;
-    if (field.tagName === 'SELECT') return [...field.options].some((option) => option.selected !== option.defaultSelected);
-    return field.defaultValue !== undefined && field.value !== field.defaultValue;
-  });
+  const edited = (form) => [...form.elements].some(altered);
   // The attribute, as a field named action (the first-run page's buttons) hides the property.
   const guarded = () => [...document.querySelectorAll('main form[method="post"]')]
     .filter((form) => new URL(form.getAttribute('action') ?? '', location.href).pathname.startsWith(`${base}/settings/`));
@@ -454,6 +507,7 @@
   const heardAgain = () => {
     if (!offline || offline.hidden) return;
     offline.hidden = true;
+    body.classList.remove('is-offline');
     document.title = title;
     clearInterval(probe);
     for (const readout of document.querySelectorAll('.stale')) {
@@ -466,6 +520,7 @@
   const lostContact = () => {
     if (!offline || !offline.hidden || leaving) return;
     offline.hidden = false;
+    body.classList.add('is-offline');
     title = document.title;
     document.title = 'Offline - fusenet';
     for (const readout of document.querySelectorAll(live)) {
@@ -504,11 +559,10 @@
     const pick = document.getElementById('add-pick');
     const endpoint = upload?.dataset.action ?? `${base}/queue/upload`;
     const token = upload?.dataset.csrf ?? JSON.parse(body.getAttribute('hx-headers') ?? '{}')['X-CSRF-Token'];
-    const noticeLink = document.getElementById('notice');
     let linkedFor = null;
     new MutationObserver(() => {
       if (linkedFor !== null && noticeText.textContent !== linkedFor) {
-        noticeLink.querySelector('#notice-link')?.remove();
+        document.getElementById('notice-link')?.remove();
         linkedFor = null;
       }
     }).observe(noticeText, { childList: true, characterData: true, subtree: true });
@@ -617,10 +671,7 @@
           pick.disabled = false;
         }
         watching = Date.now() + 20000;
-        for (const input of ['add-priority', 'add-password', 'add-name']) {
-          const field = document.getElementById(input);
-          if (field) field.value = '';
-        }
+        document.getElementById('add-form')?.reset();
         if (problems && (failures.length > 1 || (added > 0 && failures.length))) {
           for (const failure of failures) {
             const item = document.createElement('li');
@@ -709,12 +760,12 @@
     };
     let mixed = false;
     const refresh = () => {
-      const needle = search.value.trim().toLowerCase();
+      const words = search.value.toLowerCase().split(/\s+/);
       const rows = Array.from(queueList.children);
       let shown = 0;
       for (const row of rows) {
         const name = row.querySelector('[data-f="name"]')?.textContent.toLowerCase() ?? '';
-        const show = (!needle || name.includes(needle)) && (!filter.value || row.dataset.cat === filter.value);
+        const show = words.every((word) => name.includes(word)) && (!filter.value || row.dataset.cat === filter.value);
         row.hidden = !show;
         if (show) shown += 1;
         else picked.delete(idOf(row));
@@ -726,6 +777,7 @@
         ? `${rows.length} ${rows.length === 1 ? 'job' : 'jobs'}`
         : `${shown} of ${rows.length} jobs`;
       bar.hidden = picked.size === 0;
+      body.classList.toggle('is-picking', picked.size > 0);
       document.getElementById('bulk-count').textContent = `${picked.size} selected`;
       all.checked = shown > 0 && picked.size === shown;
       mixed = picked.size > 0 && picked.size < shown;
@@ -789,12 +841,25 @@
         if (!(await ask(question, button))) return;
       }
       button.closest('details')?.removeAttribute('open');
+      if (what === 'pause') pin(ids);
+      else if (what === 'priority') unpinAll();
       const values = { ids: ids.join(',') };
       if ('value' in button.dataset) values.value = button.dataset.value;
       htmx.ajax('POST', `${base}/queue/bulk/${what}`, { source: bar, target: queueList, swap: 'none', values });
     });
     refresh();
   }
+
+  // History changed while its list was being fetched: the list says at which count of the changes
+  // it was read, and is fetched again until that is the last one the stream told.
+  let told = 0;
+  body.addEventListener('sse:history', (event) => { told = Number(event.detail.data); });
+  body.addEventListener('htmx:afterSettle', () => {
+    const results = document.getElementById('history-results');
+    if (results && Number(results.dataset.seen) < told) {
+      htmx.trigger(results.querySelector('[hx-get]'), 'sse:history', { data: told });
+    }
+  });
 
   // The filters of History put only what is set in the address.
   body.addEventListener('htmx:configRequest', (event) => {
@@ -804,32 +869,30 @@
     }
   });
 
-  // The Copy button of a History row's folder.
-  body.addEventListener('click', async (event) => {
-    const button = event.target.closest('button[data-copy-path]');
-    if (!button) return;
-    try {
-      await navigator.clipboard.writeText(button.dataset.copyPath);
-      say('Folder copied.', 'ok');
-    } catch {
-      say('This browser did not allow the copy.');
-    }
-  });
-
   // A time is written in UTC by the server, and in the visitor's own time here, for each <time>
   // the page has and each one that is swapped in. A time under a day old is said as how long ago
-  // it was, and the full time is its title.
+  // it was, and the full time is its title. An air date (data-day) says its day, with the time beside
+  // it only today and tomorrow.
   const ago = (seconds) => {
     if (seconds < 60) return 'just now';
     if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
     return `${Math.floor(seconds / 3600)} h ago`;
+  };
+  const day = (at) => {
+    const today = new Date();
+    const ahead = Math.round((new Date(at).setHours(12, 0, 0, 0) - new Date().setHours(12, 0, 0, 0)) / 864e5);
+    if (ahead === 0 || ahead === 1) {
+      return `${ahead ? 'Tomorrow' : 'Today'} ${at.toLocaleTimeString(undefined, { timeStyle: 'short' })}`;
+    }
+    const year = at.getFullYear() === today.getFullYear() ? undefined : 'numeric';
+    return at.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year });
   };
   const localize = (root) => {
     const now = Date.now();
     for (const time of root.querySelectorAll?.('time[data-ts]') ?? []) {
       const at = new Date(Number(time.dataset.ts) * 1000);
       const age = (now - at.getTime()) / 1000;
-      const text = age >= 0 && age < 86400
+      const text = 'day' in time.dataset ? day(at) : age >= 0 && age < 86400
         ? ago(age)
         : at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
       if (time.textContent !== text) time.textContent = text;
@@ -840,6 +903,15 @@
   body.addEventListener('htmx:load', (event) => localize(event.target));
   setInterval(() => localize(document), 30000);
 
+  // A line of facts that a narrow page may cut has all of them in its title.
+  const lines = '.release-facts, .release-lands, .result-job, .state-notes, .job .row-facts, .entry .row-facts';
+  body.addEventListener('pointerover', (event) => {
+    const line = event.target.closest(lines);
+    if (!line) return;
+    const facts = Array.from(line.children, (fact) => fact.textContent.trim()).filter(Boolean);
+    line.title = facts.join(', ') || line.textContent;
+  });
+
   // An indexer was added: the list is made again with the forms shut, and the focus goes back to
   // the button that opened them, where the notice says what was added.
   body.addEventListener('htmx:load', (event) => {
@@ -847,6 +919,41 @@
     document.querySelector('#indexer-new > summary')?.focus();
     document.querySelector('#indexers [data-fresh]')?.scrollIntoView({ block: 'nearest' });
   });
+
+  // A link that names a row of Settings (#server-1, #indexer-2, #app-0) opens that row's form at
+  // what is wrong (the row's data-mend), or at its own button when nothing is. An indexer nobody has
+  // tested is drawn again with what its test found, and is gone to again then. The focus is never
+  // taken from a person who is typing, and a row that a button of the page just changed (`told` in
+  // the state of the address) stays shut.
+  let named = null;
+  const goToNamed = () => {
+    const row = named && document.getElementById(named.id);
+    const form = row?.querySelector('.item-edit-box');
+    if (!form) return;
+    const wrong = document.getElementById(row.dataset.mend);
+    const to = wrong && !wrong.disabled ? wrong : form.querySelector('summary');
+    if (!named.opened && (form.contains(wrong) || !wrong)) form.open = true;
+    const at = document.activeElement;
+    const typing = at.matches('input, select, textarea') && (at.id !== named.focused || altered(at));
+    const shut = named.opened && !form.open;
+    if (!typing && !shut) {
+      if (!named.opened) row.scrollIntoView();
+      to.focus();
+      to.select?.();
+      named.focused = to.id;
+    }
+    named.opened = true;
+    if (!row.matches('[hx-trigger]')) named = null;
+  };
+  const nameRow = () => {
+    const id = location.hash.slice(1);
+    named = id && !history.state?.told ? { id } : null;
+    goToNamed();
+  };
+  // Once the browser itself has gone to the row, which takes the focus from what has it.
+  window.addEventListener('load', nameRow);
+  window.addEventListener('hashchange', nameRow);
+  body.addEventListener('htmx:load', goToNamed);
 
   // A form of the Indexers page that is refused answers with the form itself and a 422, with the
   // sentence on its field: that answer is swapped in, and is no error for the notice.
@@ -858,11 +965,33 @@
     }
   });
 
+  // A Test that fails on a field answers with that field's note, which goes under it, as the page
+  // without a script has it, until the next Test of the form. A person who types keeps the focus.
+  body.addEventListener('htmx:afterSwap', (event) => {
+    const result = event.target;
+    const form = result.matches('.test-result') && result.closest('form');
+    if (!form) return;
+    const fieldOf = (note) => document.getElementById(note.id.slice(0, -'-note'.length));
+    for (const old of form.querySelectorAll('.field-error[data-tested]')) {
+      fieldOf(old).removeAttribute('aria-invalid');
+      old.remove();
+    }
+    for (const note of result.querySelectorAll('.field-error')) {
+      const field = fieldOf(note);
+      note.dataset.tested = '';
+      field.after(note);
+      field.setAttribute('aria-invalid', 'true');
+      field.setAttribute('aria-describedby', note.id);
+      if (!document.activeElement.matches('input, select, textarea')) field.focus();
+    }
+    if (!result.firstElementChild) result.replaceChildren();
+  });
+
   // The list of indexers asks for itself every 30 seconds, so that a hold counts down and ends,
   // unless a form is open or a request is at work.
   if (document.getElementById('indexers')) {
     setInterval(() => {
-      const busy = document.querySelector('#indexers-panel .htmx-request, #indexer-new[open], .indexer-edit-box[open]');
+      const busy = document.querySelector('#indexers-panel .htmx-request, #indexer-new[open], #indexers .item-edit-box[open]');
       if (document.hidden || busy || !document.getElementById('indexers')) return;
       htmx.ajax('GET', location.pathname, { target: '#indexers', select: '#indexers', swap: 'outerHTML' });
     }, 30000);
@@ -871,12 +1000,12 @@
   // The Search form. On a phone the filters are behind a disclosure; on a desktop they are all
   // there. A Season and Episode that the category hides are not sent, and a search that waits for
   // its indexers says so.
+  const phone = matchMedia('(max-width: 47.5rem)');
   const searchForm = document.getElementById('search-form');
   if (searchForm) {
     const indexer = document.getElementById('search-indexer');
     const status = document.getElementById('search-status');
     const filters = searchForm.querySelector('details.search-filters');
-    const phone = matchMedia('(max-width: 47.5rem)');
     const fit = () => { filters.open = !phone.matches; };
     phone.addEventListener('change', fit);
     fit();
@@ -897,14 +1026,66 @@
 
   // The indexers a search could not reach are one line on a phone, which opens to name them; on a
   // desktop they are listed. The results come after the page, so each that comes is fitted too.
-  const notesPhone = matchMedia('(max-width: 47.5rem)');
   const fitNotes = () => {
     const notes = document.getElementById('search-notes');
-    if (notes) notes.open = !notesPhone.matches;
+    if (notes) notes.open = !phone.matches;
   };
-  notesPhone.addEventListener('change', fitNotes);
+  phone.addEventListener('change', fitNotes);
   body.addEventListener('htmx:load', fitNotes);
   fitNotes();
+
+  // The results of a search come after its page, so the browser that comes back to it, or reads it
+  // again, has nothing to scroll down to. The address keeps how far down the page was, and the page
+  // goes there when the results are in, unless the person has moved it by then.
+  const awaited = document.querySelector('#search-results[aria-busy]');
+  if (searchForm) {
+    const back = history.state?.top ?? 0;
+    let landed = !awaited;
+    let writing = 0;
+    const note = () => {
+      clearTimeout(writing);
+      if (landed && (history.state?.top ?? 0) !== scrollY) history.replaceState({ ...history.state, top: scrollY }, '');
+    };
+    const move = () => { landed = true; };
+    for (const type of ['wheel', 'touchmove', 'keydown']) window.addEventListener(type, move, { once: true, passive: true });
+    window.addEventListener('scroll', () => {
+      clearTimeout(writing);
+      writing = setTimeout(note, 200);
+    }, { passive: true });
+    window.addEventListener('pagehide', note);
+    body.addEventListener('htmx:load', (event) => {
+      if (landed || event.target.id !== 'search-results') return;
+      landed = true;
+      scrollTo({ top: back, behavior: 'instant' });
+    });
+  }
+
+  // A filter that changes the address in place (History, Add show) is a step of the browser's
+  // history. htmx keeps no copy of the page, whose rows hold passwords: Back and Forward load it
+  // again, and it goes to where it was left, which the browser forgets when the list it leaves is
+  // the shorter one.
+  const stored = (key) => JSON.parse(sessionStorage.getItem(key) ?? 'null');
+  let seenAt = scrollY;
+  window.addEventListener('scroll', () => { seenAt = scrollY; }, { passive: true });
+  body.addEventListener('htmx:beforeHistorySave', (event) => {
+    sessionStorage.setItem('places', JSON.stringify({ ...stored('places'), [event.detail.path]: seenAt }));
+  });
+  window.addEventListener('popstate', (event) => {
+    if (event.state?.htmx) sessionStorage.setItem('returning', 'true');
+  });
+  if (stored('returning')) {
+    sessionStorage.removeItem('returning');
+    history.scrollRestoration = 'manual';
+    scrollTo({ top: stored('places')?.[location.pathname + location.search] ?? 0, behavior: 'instant' });
+    // Not before: the browser puts its own place back as late as the end of the load.
+    window.addEventListener('pagehide', () => { history.scrollRestoration = 'auto'; });
+  }
+
+  // The tabs of a section are one line on a phone, which starts at the current one.
+  for (const tab of document.querySelectorAll('.tabs a[aria-current]')) {
+    const line = tab.parentElement;
+    line.scrollLeft = tab.offsetLeft - line.offsetLeft - (line.clientWidth - tab.offsetWidth) / 2;
+  }
 
   // The numbers of the live stream: a message a second at most, naming only what moved.
   const write = (root, field, text) => {
@@ -960,30 +1141,106 @@
       fetching = false;
     }
   };
+  // The rows in the server's order, while a paused row is held out of it.
+  let order = null;
+  const rowIds = (list) => Array.from(list.children, (row) => row.id.slice(4));
+  // `order` with the jobs that left out of it, and those that joined at its end.
+  const sync = (list) => {
+    const here = rowIds(list);
+    const known = new Set(order);
+    order = [...order.filter((id) => document.getElementById(`job-${id}`)), ...here.filter((id) => !known.has(id))];
+  };
+  // Puts the rows in `order`, but for the held ones, which stay where they are in the list.
+  const arrange = (list) => {
+    const here = rowIds(list);
+    const wanted = order.filter((id) => !pinned.has(id));
+    here.forEach((id, at) => { if (pinned.has(id)) wanted.splice(at, 0, id); });
+    wanted.forEach((id, at) => {
+      const row = document.getElementById(`job-${id}`);
+      if (list.children[at] !== row) list.insertBefore(row, list.children[at] ?? null);
+    });
+    if (pinned.size === 0) order = null;
+  };
   const place = (steps) => {
     const list = document.getElementById('queue');
     if (!list) return;
     // A row that is moved loses the focus, which goes back to it.
     const focused = document.activeElement;
-    for (const [id, after] of steps) {
-      const row = document.getElementById(`job-${id}`);
-      if (!row) continue;
-      const anchor = after === null ? null : document.getElementById(`job-${after}`);
-      if (after !== null && !anchor) {
-        fetchList();
-        return;
+    const settle = hold(new Set(steps.map(([id]) => `job-${id}`).filter((id) => !pinned.has(id.slice(4)))));
+    if (order) {
+      sync(list);
+      for (const [id, after] of steps) {
+        const from = order.indexOf(id);
+        if (from < 0) continue;
+        if (after !== null && !order.includes(after)) {
+          pinned.clear();
+          order = null;
+          fetchList();
+          return;
+        }
+        order.splice(from, 1);
+        order.splice(after === null ? 0 : order.indexOf(after) + 1, 0, id);
       }
-      list.insertBefore(row, anchor ? anchor.nextSibling : list.firstChild);
+      arrange(list);
+    } else {
+      for (const [id, after] of steps) {
+        const row = document.getElementById(`job-${id}`);
+        if (!row) continue;
+        const anchor = after === null ? null : document.getElementById(`job-${after}`);
+        if (after !== null && !anchor) {
+          fetchList();
+          return;
+        }
+        list.insertBefore(row, anchor ? anchor.nextSibling : list.firstChild);
+      }
     }
+    settle();
     if (focused !== document.activeElement && focused.isConnected) focused.focus({ preventScroll: true });
   };
 
+  // A job that is paused here keeps its place while the page is open, so that its Resume is where
+  // its Pause was, though the server's order puts the job that runs above it. It takes the place
+  // the server gives it when it is resumed, and when any job is moved: a move is seen in the order
+  // the server has, and can be none in another.
+  const pin = (ids) => {
+    const list = document.getElementById('queue');
+    if (order === null) order = rowIds(list);
+    for (const id of ids) pinned.set(id, false);
+  };
+  const unpin = (ids) => {
+    const held = ids.filter((id) => pinned.delete(id));
+    const list = document.getElementById('queue');
+    if (held.length === 0 || !list) return;
+    const settle = hold(new Set(held.map((id) => `job-${id}`)));
+    sync(list);
+    arrange(list);
+    settle();
+  };
+  const unpinAll = () => unpin([...pinned.keys()]);
+  // A pin holds from the click, before the server says the job is paused, and ends when the job
+  // was paused and is not any more.
+  const recheck = () => {
+    const over = [];
+    for (const [id, paused] of pinned) {
+      const row = document.getElementById(`job-${id}`);
+      const now = row?.querySelector('[data-post$="/resume"]') != null;
+      if (now) pinned.set(id, true);
+      else if (paused || !row) over.push(id);
+    }
+    unpin(over);
+  };
   // The numbers, the ids of the jobs that left and the rows that changed place are applied here,
   // before htmx sees the message, and htmx is told not to swap it: a message that is not markup
   // has nothing to swap, and the swap costs more than the write. A row that is already gone is
   // nothing to remove.
   body.addEventListener('htmx:sseBeforeMessage', (event) => {
     const { type, data } = event.detail;
+    // The whole list, as after a lost connection, is in the server's order.
+    if (type === 'queue' && data.startsWith('<ol')) {
+      pinned.clear();
+      order = null;
+    }
+    if (type === 'queue' || type === 'gone') queueMicrotask(recheck);
     if (type !== 'numbers' && type !== 'gone' && type !== 'place' && type !== 'notice') return;
     event.preventDefault();
     try {
@@ -991,7 +1248,11 @@
       if (type === 'numbers') apply(message);
       else if (type === 'place') place(message);
       else if (type === 'notice') say(message.text, message.kind);
-      else for (const id of message) document.getElementById(`job-${id}`)?.remove();
+      else {
+        const settle = hold(new Set(message.map((id) => `job-${id}`)));
+        for (const id of message) document.getElementById(`job-${id}`)?.remove();
+        settle();
+      }
     } catch (error) {
       console.error(`a ${type} message that does not parse`, error);
     }
@@ -1083,7 +1344,7 @@
 
 // Settings. A choice that has a number beside it turns the number off when its choice has none
 // (data-enables names the number, data-off the choice without one), and a Copy button puts the
-// text of the key beside it on the clipboard.
+// text of the key, or of History's folder, beside it on the clipboard.
 (() => {
   'use strict';
 
@@ -1113,7 +1374,7 @@
   const resting = new WeakMap();
   document.addEventListener('click', async (event) => {
     const button = event.target.closest?.('button[data-copy]');
-    const source = button?.closest('dd')?.querySelector('.key-value');
+    const source = button?.closest('dd')?.querySelector('code');
     if (!source) return;
     if (!resting.has(button)) resting.set(button, button.textContent);
     button.textContent = await copy(source) ? 'Copied' : 'Select it and press Ctrl+C';
@@ -1129,9 +1390,9 @@
     const own = new URL(here, location.href).pathname;
     if (address.pathname.startsWith(`${own}/`)) {
       history.replaceState(null, '', own);
-    } else if (document.querySelector('[data-done]')) {
-      for (const key of ['saved', 'done', 'name']) address.searchParams.delete(key);
-      history.replaceState(null, '', `${address.pathname}${address.search}${address.hash}`);
+    } else if (document.querySelector('[data-done]') || address.searchParams.has('ran')) {
+      for (const key of ['saved', 'done', 'name', 'ran']) address.searchParams.delete(key);
+      history.replaceState({ told: true }, '', `${address.pathname}${address.search}${address.hash}`);
     }
   }
 })();
@@ -1161,7 +1422,7 @@
     count.dataset.all ??= count.textContent;
     count.textContent = level.value === '' && text === ''
       ? count.dataset.all
-      : `${shown} of ${lines.length} lines match.`;
+      : `${shown} of ${lines.length} lines`;
   };
 
   // The filters live in the address, so a reload or a shared link keeps them.
@@ -1185,4 +1446,55 @@
   document.body.addEventListener('htmx:load', (event) => {
     if (event.target.id === 'log-body') apply();
   });
+})();
+
+// Series. A season, and a show of Wanted, stays folded or open as the person left it: over the swap
+// of the show's own toggle, and in this tab over a reload. A link that names an episode opens the
+// season it is in.
+(() => {
+  'use strict';
+
+  if (!document.querySelector('.seasons')) return;
+  const all = () => document.querySelectorAll('.seasons > .season');
+  const fold = (left) => {
+    for (const season of all()) if (season.id in left) season.open = left[season.id];
+  };
+
+  const key = `folds ${location.pathname}`;
+  let chosen = {};
+  try {
+    chosen = JSON.parse(sessionStorage.getItem(key)) ?? {};
+  } catch { /* no storage: a reload has the folds of the page */ }
+  document.addEventListener('click', (event) => {
+    const head = event.target.closest('.season-head');
+    if (!head || event.target.closest('button')) return;
+    // The click folds or unfolds it after this.
+    setTimeout(() => {
+      chosen[head.parentElement.id] = head.parentElement.open;
+      try {
+        sessionStorage.setItem(key, JSON.stringify(chosen));
+      } catch { /* the same */ }
+    });
+  });
+
+  let before = {};
+  document.body.addEventListener('htmx:beforeSwap', (event) => {
+    if (event.detail.target.id !== 'seasons') return;
+    before = Object.fromEntries([...all()].map((season) => [season.id, season.open]));
+  });
+  document.body.addEventListener('htmx:afterSwap', (event) => {
+    if (event.detail.target.id === 'seasons') fold(before);
+  });
+
+  const goToNamed = () => {
+    const row = document.getElementById(location.hash.slice(1));
+    const season = row?.closest('.season');
+    if (!season) return;
+    season.open = true;
+    row.scrollIntoView({ block: 'center' });
+  };
+  fold(chosen);
+  // A page that is loaded again, or come back to, is where the person left it.
+  if (performance.getEntriesByType('navigation')[0]?.type === 'navigate') goToNamed();
+  window.addEventListener('hashchange', goToNamed);
 })();

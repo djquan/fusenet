@@ -157,6 +157,44 @@ async fn a_first_run_with_no_config_and_no_server_ends_with_the_engine_running_a
     assert!(news.stats().auth_successes > before);
     assert!(!serve.status().await.get("auth").get("password_set").bool());
 
+    // With no login given, a server that wants one fails on the User name, and one that does not
+    // is connected to, with no word of a login.
+    let mut nameless = setup_form(&token, &news, "", folders, "test");
+    for (name, value) in &mut nameless {
+        if name.starts_with("server_user") || name.starts_with("server_pass") {
+            value.clear();
+        }
+    }
+    let wanted = "The server needs a user name and password.";
+    let page = serve.send(&post_setup(&nameless)).await.text();
+    assert!(
+        page.contains(&format!(
+            "<span class=\"field-error\" id=\"server_username-note\">{wanted}</span>"
+        )),
+        "{page}"
+    );
+    let piece = serve
+        .send(&post_setup(&nameless).header("HX-Request", "true"))
+        .await
+        .text();
+    assert!(
+        piece.contains(wanted) && !piece.contains("Connected"),
+        "{piece}"
+    );
+    let open = TestServer::start(ServerConfig::new(files_source(&[("a.bin", 1_000)], 1_000)))
+        .await
+        .unwrap();
+    for (name, value) in &mut nameless {
+        if *name == "server_port" {
+            *value = open.addr().port().to_string();
+        }
+    }
+    let page = serve.send(&post_setup(&nameless)).await.text();
+    assert!(
+        page.contains(">Connected (") && !page.contains("logged in"),
+        "{page}"
+    );
+
     // Save: the password, the server and the folders, and the engine with no restart.
     let saved = serve
         .send(&post_setup(&setup_form(&token, &news, "", folders, "save")))
@@ -743,7 +781,7 @@ async fn the_first_run_page_says_which_password_is_which_and_leaves_the_port_and
 }
 
 #[tokio::test]
-async fn a_refused_first_run_keeps_the_token_names_every_mistake_on_its_field_and_masks_the_news_password()
+async fn a_refused_first_run_keeps_the_token_names_every_mistake_on_its_field_and_keeps_what_was_typed()
  {
     let news = news_server().await;
     let serve = Serve::start("first-run-refused", Opts::default()).await;
@@ -797,13 +835,39 @@ async fn a_refused_first_run_keeps_the_token_names_every_mistake_on_its_field_an
         "the cursor goes to the first field at fault"
     );
     assert!(input_tag(&page, "password").contains("autofocus"));
+    for (field, typed) in [
+        ("password", "short"),
+        ("confirm", "different"),
+        ("server_password", PASSWORD),
+    ] {
+        assert!(
+            input_tag(&page, field).contains(&format!("value=\"{typed}\"")),
+            "{field} is still typed in: {page}"
+        );
+    }
+    assert_eq!(refused.header("cache-control"), Some("no-store"));
+    let fresh = serve.get("/setup").await.text();
+    assert!(!fresh.contains(token.as_str()));
+    for secret in [PASSWORD, "different"] {
+        assert!(!fresh.contains(secret), "only the refused answer has it");
+        assert!(!serve.log().contains(secret), "no log has it");
+    }
+
+    // Test, with no script, is no refusal: its page has the mask, which the next save reads.
+    let mut tested = with(&[("password", "short")]);
+    tested.retain(|(name, _)| *name != "action");
+    tested.push(("action", "test".to_owned()));
+    let tested = serve.send(&post_setup(&tested)).await;
+    assert_eq!(tested.status, 200);
+    let page = tested.text();
     assert!(
         input_tag(&page, "server_password").contains(&format!("value=\"{MASK}\"")),
-        "the news server's password comes back as the mask: {page}"
+        "{page}"
     );
-    for secret in [PASSWORD, "short", "different"] {
-        assert!(!page.contains(secret), "{secret} came back");
-    }
+    assert!(
+        !page.contains(PASSWORD) && !page.contains("short"),
+        "{page}"
+    );
 
     let saved = serve
         .send(&post_setup(&with(&[("server_password", MASK)])))

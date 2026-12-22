@@ -67,19 +67,43 @@ pub struct Problem {
     pub lockout: bool,
 }
 
+impl Problem {
+    /// The problem as a sentence about the server called `name`: "Kestrel News cannot log in.
+    /// Wrong user name or password."
+    pub fn of_server(&self, name: &str) -> String {
+        let what = if self.login {
+            "cannot log in"
+        } else {
+            "cannot be reached"
+        };
+        format!("{name} {what}. {}", self.text)
+    }
+}
+
 /// What a probe found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Probe {
-    /// The server accepted the connection and the login in `ms` milliseconds.
+    /// The server accepted the connection, and the login if there is one.
     Ok {
-        /// How long connecting and logging in took.
+        /// How long that took, in milliseconds.
         ms: u64,
+        /// Whether a login was made, as against a server that wants none.
+        logged_in: bool,
     },
     /// It did not.
     Failed(Problem),
 }
 
 impl Probe {
+    /// What to say on the User name of a form whose `login` was tried: the server wants one, and
+    /// the form has none.
+    pub fn login_needed(&self, login: Option<&(String, String)>) -> Option<&str> {
+        match self {
+            Self::Failed(problem) if problem.lockout && login.is_none() => Some(&problem.text),
+            _ => None,
+        }
+    }
+
     /// The words of a failure ahead of its time: "Cannot log in: Wrong user name or password."
     /// "Cannot connect: Nothing answers at news.example.com:563."
     pub fn headline(&self) -> String {
@@ -126,6 +150,7 @@ pub async fn probe(target: &Target) -> Probe {
         Ok(Ok(check)) => match check.outcome {
             Ok(()) => Probe::Ok {
                 ms: u64::try_from(check.elapsed.as_millis()).unwrap_or(u64::MAX),
+                logged_in: target.login.is_some(),
             },
             Err(failure) => Probe::Failed(problem_of(&failure, target, started.elapsed())),
         },
@@ -148,6 +173,9 @@ pub async fn probe(target: &Target) -> Probe {
 pub fn problem_of(failure: &ServerFailure, target: &Target, waited: Duration) -> Problem {
     let (host, port) = (target.host.clone(), target.port);
     let (text, next, login) = match failure {
+        ServerFailure::AuthFailed(_) if target.login.is_none() => {
+            (Phrase::LoginNeeded, String::new(), true)
+        }
         ServerFailure::AuthFailed(_) => (
             Phrase::WrongLogin,
             "Check the user name and the password.".to_owned(),
@@ -326,11 +354,11 @@ impl Known {
         }
     }
 
-    /// Whether an outcome made with `made_from` is about the server `name` as it is now.
-    fn current(&self, name: &str, made_from: [u8; 32]) -> bool {
+    /// The server `name`, when an outcome made with `made_from` is about it as it is now.
+    fn current(&self, name: &str, made_from: [u8; 32]) -> Option<&NewsServer> {
         self.servers
             .iter()
-            .any(|server| server.name == name && server.login == made_from)
+            .find(|server| server.name == name && server.login == made_from)
     }
 
     /// Whether `server`, as it is now, refused the login.
@@ -439,7 +467,7 @@ impl ServerStatus {
             .entries
             .get(name)
             .is_some_and(|entry| begun.is_some_and(|Mark(at)| entry.noted > at));
-        if newer || !known.current(name, made_from) {
+        if newer || known.current(name, made_from).is_none() {
             return;
         }
         let before = known.refusals();
@@ -455,14 +483,15 @@ impl ServerStatus {
     /// login. A save of another login, a Test, or a probe that logs in ends a refusal.
     pub fn note_working(&self, name: &str, made_from: [u8; 32]) {
         let mut known = self.known();
-        if !known.current(name, made_from) {
+        let Some(server) = known.current(name, made_from) else {
             return;
-        }
+        };
+        let logged_in = server.config.credentials.is_some();
         let before = known.refusals();
         if known.entries.get(name).is_some_and(
             |entry| matches!(&entry.checked.probe, Probe::Failed(problem) if !problem.lockout),
         ) {
-            let entry = known.entry(Probe::Ok { ms: 0 }, made_from);
+            let entry = known.entry(Probe::Ok { ms: 0, logged_in }, made_from);
             known.entries.insert(name.to_owned(), entry);
         }
         self.tell_returned(&known, &before);
@@ -626,6 +655,13 @@ mod tests {
         }
     }
 
+    fn worked(ms: u64) -> Probe {
+        Probe::Ok {
+            ms,
+            logged_in: true,
+        }
+    }
+
     fn failed(probe: Probe) -> Problem {
         match probe {
             Probe::Failed(problem) => problem,
@@ -675,12 +711,24 @@ mod tests {
 
     #[test]
     fn a_refused_login_and_a_full_server_are_logins_and_only_the_refused_login_can_lock_out() {
-        let t = target("news.example.com", 563, true);
+        let mut t = target("news.example.com", 563, true);
+        t.login = Some(("user".into(), "password".into()));
         let waited = Duration::from_secs(3);
         let wrong = problem_of(&ServerFailure::AuthFailed("481 no".into()), &t, waited);
         assert_eq!(wrong.text, "Wrong user name or password.");
         assert!(wrong.login);
         assert!(wrong.lockout);
+        t.login = None;
+        let wanted = problem_of(&ServerFailure::AuthFailed("480 login".into()), &t, waited);
+        assert_eq!(wanted.text, "The server needs a user name and password.");
+        assert!(wanted.login && wanted.lockout);
+        let found = Probe::Failed(wanted);
+        assert!(found.login_needed(None).is_some());
+        assert!(
+            found
+                .login_needed(Some(&("u".into(), "p".into())))
+                .is_none()
+        );
         let full = problem_of(&ServerFailure::ConnectionLimit("502".into()), &t, waited);
         assert_eq!(full.text, "The server refused: too many connections.");
         assert!(full.login);
@@ -738,9 +786,9 @@ mod tests {
         let status = ServerStatus::default();
         let (a, b) = (server("a", "a.example", "p"), server("b", "b.example", "p"));
         status.follow(vec![a.clone(), b.clone()]);
-        status.record("a", a.login, Probe::Ok { ms: 5 });
+        status.record("a", a.login, worked(5));
         status.record("b", b.login, refused_login(&b));
-        assert_eq!(status.get("a").unwrap().probe, Probe::Ok { ms: 5 });
+        assert_eq!(status.get("a").unwrap().probe, worked(5));
         let failing = status.failing();
         assert_eq!(failing.len(), 1);
         assert_eq!(failing[0].0, "b");
@@ -752,7 +800,7 @@ mod tests {
         let status = ServerStatus::default();
         let a = server("a", "a.example", "p");
         status.follow(vec![a.clone()]);
-        status.record("a", a.login, Probe::Ok { ms: 5 });
+        status.record("a", a.login, worked(5));
         let lost = problem_of(
             &ServerFailure::Unreachable("connection refused".into()),
             &a.target(),
@@ -791,13 +839,13 @@ mod tests {
         status.follow(vec![a.clone()]);
         let begun = status.mark();
         status.record("a", a.login, refused_login(&a));
-        status.record_since("a", a.login, Probe::Ok { ms: 5 }, begun);
+        status.record_since("a", a.login, worked(5), begun);
         assert!(status.usable().is_empty(), "{:?}", status.get("a"));
 
         let begun = status.mark();
-        status.record_since("a", a.login, Probe::Ok { ms: 5 }, begun);
+        status.record_since("a", a.login, worked(5), begun);
         assert_eq!(names(&status.usable()), ["a"]);
-        assert_eq!(status.get("a").unwrap().probe, Probe::Ok { ms: 5 });
+        assert_eq!(status.get("a").unwrap().probe, worked(5));
 
         // A probe that found nothing known of the server notes what it found.
         let b = server("b", "b.example", "p");
@@ -840,7 +888,7 @@ mod tests {
         assert!(status.get("news").is_none());
         assert_eq!(names(&status.usable()), ["news"]);
         status.note_working("news", old.login);
-        status.record("gone", old.login, Probe::Ok { ms: 1 });
+        status.record("gone", old.login, worked(1));
         assert!(
             status.get("gone").is_none(),
             "a server the settings do not have"
@@ -876,7 +924,7 @@ mod tests {
         assert!(!returned.has_changed().unwrap());
 
         // A Test of a that logs in ends its refusal, and says so.
-        status.record("a", a.login, Probe::Ok { ms: 3 });
+        status.record("a", a.login, worked(3));
         assert_eq!(names(&status.usable()), ["a"]);
         assert!(returned.has_changed().unwrap());
         returned.mark_unchanged();

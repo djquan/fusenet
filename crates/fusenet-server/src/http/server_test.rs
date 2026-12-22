@@ -23,7 +23,7 @@
 
 use std::net::IpAddr;
 
-use fusenet::{Credentials, ServerConfig, TlsMode, Tuning};
+use fusenet::{Credentials, ServerConfig, ServerFailure, TlsMode, Tuning};
 
 use super::api::Call;
 use super::sab::SabAnswer;
@@ -89,6 +89,9 @@ async fn check(snap: &Snapshot, test: &ServerTest, password: &str) -> Outcome {
     match fusenet::check_server(&server, &tuning).await {
         Ok(check) => match check.outcome {
             Ok(()) => Outcome::Accepted,
+            Err(ServerFailure::AuthFailed(_)) if server.credentials.is_none() => {
+                Outcome::LoginNeeded
+            }
             Err(failure) => Outcome::of(&failure),
         },
         Err(_) => Outcome::Invalid,

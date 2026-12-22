@@ -87,14 +87,12 @@ pub struct ServerRow {
     pub articles: String,
 }
 
-/// "224 of 256 asked (88%)": the articles a server had of those it was asked for.
+/// "224 of 256 asked (87%)": the articles a server had of those it was asked for. The percent is
+/// rounded down, so 100% is every one of them.
 fn articles(found: u64, asked: u64) -> String {
     match asked {
         0 => "0 of 0 asked".to_owned(),
-        asked => format!(
-            "{found} of {asked} asked ({}%)",
-            (found * 100 + asked / 2) / asked
-        ),
+        asked => format!("{found} of {asked} asked ({}%)", found * 100 / asked),
     }
 }
 
@@ -329,7 +327,12 @@ mod tests {
 
     #[test]
     fn articles_found_are_counted_against_those_asked_for() {
-        assert_eq!(articles(224, 256), "224 of 256 asked (88%)");
+        assert_eq!(articles(224, 256), "224 of 256 asked (87%)");
+        assert_eq!(
+            articles(1297, 1302),
+            "1297 of 1302 asked (99%)",
+            "100% is every one"
+        );
         assert_eq!(articles(0, 0), "0 of 0 asked");
         assert_eq!(articles(3, 3), "3 of 3 asked (100%)");
     }

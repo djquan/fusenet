@@ -10,7 +10,7 @@
 {%- if !mark.label.is_empty() -%}
 <span class="result-job">
 {%- if mark.job.is_empty() -%}<span class="chip chip--{{ mark.look }}"><span data-f="mark">{{ mark.label }}</span></span>
-{%- else -%}<a class="chip chip--{{ mark.look }}" href="{{ base }}{% if mark.poll %}/queue#job-{{ mark.job }}{% else %}/history{% endif %}"><span data-f="mark">{{ mark.label }}</span>{% if !mark.category.is_empty() %} <span data-f="into">in {{ mark.category }}</span>{% endif %}</a>
+{%- else -%}<a class="chip chip--{{ mark.look }}" href="{{ base }}{% if mark.poll %}/queue#job-{{ mark.job }}{% else %}/history{% endif %}"><span data-f="mark">{{ mark.label }}</span>{% if !mark.category.is_empty() %} <span class="result-into" data-f="into">in {{ mark.category }}</span>{% endif %}</a>
 {%- endif -%}
 {%- if !mark.percent.is_empty() -%}<span class="result-pct" data-f="pct">{{ mark.percent }}</span>{%- endif -%}
 </span>
@@ -21,7 +21,7 @@
 {%- if !mark.via.is_empty() -%}<span class="result-via" data-f="via">{{ mark.via }}</span>{%- endif -%}
 {%- if !mark.blocked.is_empty() -%}<span class="result-blocked" data-f="blocked">{{ mark.blocked }}</span>{%- endif -%}
 {%- if mark.offer -%}
-<span class="grab-split"><button class="btn{% if mark.label.is_empty() && mark.refused.is_none() %} btn--primary{% endif %}" type="button" data-grab aria-label="{% if mark.label.is_empty() && mark.refused.is_none() %}Grab{% else %}Grab again{% endif %} {{ title }}" hx-post="{{ base }}/search/grab/{{ id }}{% if !others.is_empty() %}?others={{ others }}{% endif %}" hx-target="closest .result-state" hx-swap="outerHTML">{% if mark.label.is_empty() && mark.refused.is_none() %}Grab{% else %}Grab again{% endif %}</button>
+<span class="grab-split"><button class="btn{% if mark.label.is_empty() && mark.refused.is_none() %} btn--act{% endif %}" type="button" data-grab aria-label="{% if mark.label.is_empty() && mark.refused.is_none() %}Grab{% else %}Grab again{% endif %} {{ title }}" hx-post="{{ base }}/search/grab/{{ id }}{% if !others.is_empty() %}?others={{ others }}{% endif %}" hx-target="closest .result-state" hx-swap="outerHTML">{% if mark.label.is_empty() && mark.refused.is_none() %}Grab{% else %}Grab again{% endif %}</button>
 {%- if !into.is_empty() -%}
 <details class="menu grab-menu"><summary class="btn" aria-label="Grab {{ title }} into another category">▾</summary>
 <div class="menu-items" role="group" aria-label="Grab into"><p class="menu-title">Grab into</p>
@@ -48,8 +48,14 @@
 <caption class="sr-only">Sources, in the order a grab tries them</caption>
 <thead><tr><th scope="col">Source</th><th scope="col">Age</th><th scope="col">Size</th><th scope="col">Grabs</th><th scope="col"><span class="sr-only">Grab this copy</span></th></tr></thead>
 <tbody>
-{% for copy in row.copies %}<tr class="copy" data-copy="{{ copy.id }}"><td data-f="copy-indexer">{{ copy.indexer }}</td><td data-f="copy-age">{{ copy.age }}</td><td data-f="copy-size">{{ copy.size }}</td><td data-f="copy-grabs">{{ copy.grabs }}</td><td class="copy-act">{% if row.mark.offer %}<button class="btn" type="button" data-copy-grab aria-label="Grab {{ row.title }} from {{ copy.indexer }}" hx-post="{{ base }}/search/grab/{{ row.id }}?others={{ row.others }}&#38;only={{ copy.id }}" hx-target="#state-{{ row.id }}" hx-swap="outerHTML">Grab</button>{% endif %}</td></tr>
+{% for copy in row.copies %}<tr class="copy" data-copy="{{ copy.id }}"><td data-f="copy-indexer">{{ copy.indexer }}</td><td data-f="copy-age">{{ copy.age }}</td><td data-f="copy-size">{{ copy.size }}</td><td data-f="copy-grabs">{{ copy.grabs }}</td><td class="copy-act">{% if row.mark.offer %}<button class="btn btn--quiet" type="button" data-copy-grab aria-label="Grab {{ row.title }} from {{ copy.indexer }}" hx-post="{{ base }}/search/grab/{{ row.id }}?others={{ row.others }}&#38;only={{ copy.id }}" hx-target="#state-{{ row.id }}" hx-swap="outerHTML">Grab</button>{% endif %}</td></tr>
 {% endfor %}</tbody>
 </table>
 </details>
+{%- endmacro -%}
+
+
+{#- The links to the pages before and after this one, over the results and under them. -#}
+{%- macro pages(base, found) -%}
+<nav class="pages list-acts" aria-label="Pages of results">{% if let Some(prev) = found.prev %}<a class="page-prev btn btn--quiet" href="{{ base }}/search?{{ prev }}">{{ found.prev_label }}</a>{% endif %}{% if let Some(next) = found.next %}<a class="page-next btn btn--quiet" href="{{ base }}/search?{{ next }}">{{ found.next_label }}</a>{% endif %}</nav>
 {%- endmacro -%}

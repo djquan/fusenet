@@ -4,37 +4,54 @@
     markup that replaces it, so the focus stays on it. -#}
 
 {%- macro state(base, s) -%}
-{%- if let Some(job) = s.job -%}<a class="state state--{{ s.look }}" href="{{ base }}{{ job }}">{{ s.word }}</a>
-{%- else -%}<span class="state state--{{ s.look }}">{{ s.word }}</span>
+{%- if !s.word.is_empty() -%}
+{%- if let Some(job) = s.job -%}<a class="state state--{{ s.look }}{% if !s.chip.is_empty() %} chip chip--{{ s.chip }}{% endif %}" href="{{ base }}{{ job }}">{{ s.word }}</a>
+{%- else -%}<span class="state state--{{ s.look }}{% if !s.chip.is_empty() %} chip chip--{{ s.chip }}{% endif %}">{{ s.word }}</span>
 {%- endif -%}
-{%- if let Some(quality) = s.quality -%}<span class="state-quality">{{ quality }}</span>{%- endif -%}
-{%- if let Some(note) = s.note -%}
+{%- endif -%}
+{%- if let Some((resolution, source)) = s.quality -%}<span class="state-quality">{{ resolution }}{% if !source.is_empty() %}<span class="state-source"> {{ source }}</span>{% endif %}</span>{%- endif -%}
+{%- if !s.notes.is_empty() -%}<span class="state-notes">
+{%- for note in s.notes -%}
 {%- if let Some(href) = note.href -%}<a class="state-note" href="{{ base }}{{ href }}">{{ note.text }}</a>
-{%- else -%}<span class="state-note">{{ note.text }}</span>
+{%- else -%}<span class="state-note">{{ note.text }}{% if note.at.is_some() %} {% call when(note.at) %}{% endcall %}{% endif %}</span>
 {%- endif -%}
+{%- endfor -%}
+</span>{%- endif -%}
+{%- endmacro -%}
+
+{#- A Search button, with an id that keeps the focus on it across its swaps. While its search waits
+    it is busy, until the page's poller finds the search over and draws it again. -#}
+{%- macro search_button(base, b, oob) -%}
+{%- if b.waiting -%}
+<button id="{{ b.dom_id() }}" class="btn btn--quiet" type="button" aria-disabled="true" aria-busy="true"{% if oob %} hx-swap-oob="true"{% endif %} aria-label="Search {{ b.label }}">Searching…</button>
+{%- else -%}
+<button id="{{ b.dom_id() }}" class="btn btn--quiet" type="button" hx-post="{{ base }}{{ b.path }}" hx-target="this" hx-swap="outerHTML"{% if oob %} hx-swap-oob="true"{% endif %} aria-label="Search {{ b.label }}">Search</button>
 {%- endif -%}
 {%- endmacro -%}
 
-{#- A Search button, with an id that keeps the focus on it across its swaps. While its search waits it is busy, and asks every two seconds whether the
-    search has run: the answer is 204 until it has, and then the button again, with a notice of
-    what the search came to. -#}
-{%- macro search_button(base, b) -%}
-{%- if let Some(id) = b.waiting -%}
-<button id="{{ b.dom_id() }}" class="btn{% if b.quiet %} btn--quiet{% endif %}" type="button" aria-disabled="true" aria-busy="true" hx-get="{{ base }}{{ b.path }}?id={{ id }}" hx-trigger="every 2s" hx-target="this" hx-swap="outerHTML" aria-label="Search {{ b.label }}">Searching…</button>
-{%- else -%}
-<button id="{{ b.dom_id() }}" class="btn{% if b.quiet %} btn--quiet{% endif %}" type="button" hx-post="{{ base }}{{ b.path }}" hx-target="this" hx-swap="outerHTML" aria-label="Search {{ b.label }}">Search</button>
+{#- What the poller of a page takes away: the rows of episodes that are no longer the show's. -#}
+{%- macro gone(ids) -%}
+{% for id in ids %}<tr id="episode-{{ id }}" hx-swap-oob="delete"></tr>{% endfor %}
+{%- endmacro -%}
+
+{#- What an episode offers: its Search, or for one that is here its Details, which open under the
+    row, or for a special nobody can monitor a search by name. -#}
+{%- macro episode_act(base, e) -%}
+{%- if let Some(search) = e.search -%}{% call search_button(base, search, false) %}{% endcall %}
+{%- else if e.file.is_some() -%}<details class="episode-panel" id="details-{{ e.id }}"><summary class="btn btn--quiet">Details<span class="sr-only"> {{ e.name }}</span></summary><dl class="facts episode-detail"><div><dt>File</dt><dd>{{ e.file_breaks() }}</dd></div></dl></details>
+{%- else if let Some(query) = e.by_name -%}<a class="btn btn--quiet" href="{{ base }}/search?{{ query }}">Search<span class="sr-only"> {{ e.title }}</span></a>
 {%- endif -%}
 {%- endmacro -%}
 
 {#- A row of a season. The answer of the page's poller sends it out of band once it changed. -#}
 {%- macro episode_row(base, e, oob) -%}
 <tr class="episode" id="episode-{{ e.id }}"{% if oob %} hx-swap-oob="true"{% endif %}>
-<td class="col-number" data-label="Episode">{% if let Some(number) = e.number %}{{ number }}{% endif %}</td>
-<td class="col-title"><span class="episode-title">{{ e.title }}</span>{% if let Some(file) = e.file %}<span class="episode-file">{{ file }}</span>{% endif %}</td>
-<td class="col-aired" data-label="Air date">{% if let Some(when) = e.aired %}<time datetime="{{ when.iso }}" data-ts="{{ when.secs }}">{{ when.text }}</time>{% endif %}</td>
+<td class="col-number">{% if let Some(number) = e.number %}{{ number }}{% endif %}</td>
+<td class="col-title">{{ e.title }}</td>
+<td class="col-aired">{% call day(e.aired) %}{% endcall %}</td>
 <td class="col-state">{% call state(base, e.state) %}{% endcall %}</td>
-<td class="col-monitor">{% if e.number.is_some() %}<button id="monitor-{{ e.id }}" class="btn btn--quiet toggle" type="button" aria-pressed="{{ e.monitored }}" hx-post="{{ base }}/series/{{ e.show }}/episode/{{ e.id }}/{% if e.monitored %}unmonitor{% else %}monitor{% endif %}"><span class="sr-only">Monitored {{ e.name }}</span></button>{% endif %}</td>
-<td class="col-search">{% if let Some(search) = e.search %}{% call search_button(base, search) %}{% endcall %}{% endif %}</td>
+<td class="col-monitor">{% if e.number.is_some() %}<button id="monitor-{{ e.id }}" class="toggle" type="button" aria-pressed="{{ e.monitored }}" hx-post="{{ base }}/series/{{ e.show }}/episode/{{ e.id }}/{% if e.monitored %}unmonitor{% else %}monitor{% endif %}"><span class="sr-only">Monitored {{ e.name }}</span></button>{% endif %}</td>
+<td class="col-act">{% call episode_act(base, e) %}{% endcall %}</td>
 </tr>
 {%- endmacro -%}
 
@@ -44,13 +61,23 @@
 {%- macro season_head(base, season, oob) -%}
 <summary class="season-head" id="season-{{ season.number }}-head"{% if oob %} hx-swap-oob="true"{% endif %}>
 <h2>{{ season.name }}</h2>
-<span class="season-count">{{ season.count() }}</span>
+{% call season_count(season, false) %}{% endcall %}
 {% if let Some(search) = season.search %}<span class="season-actions">
-{% call search_button(base, search) %}{% endcall %}
-<button id="monitor-season-{{ season.number }}" class="btn btn--quiet toggle" type="button" aria-pressed="{{ season.monitored }}" hx-post="{{ base }}/series/{{ season.show }}/season/{{ season.number }}/{% if season.monitored %}unmonitor{% else %}monitor{% endif %}" hx-target="#season-{{ season.number }}-rows" hx-swap="outerHTML">Monitored<span class="sr-only"> {{ season.name }}</span></button>
+<button id="monitor-season-{{ season.number }}" class="toggle" type="button" aria-pressed="{{ season.monitored }}" hx-post="{{ base }}/series/{{ season.show }}/season/{{ season.number }}/{% if season.monitored %}unmonitor{% else %}monitor{% endif %}" hx-target="#season-{{ season.number }}-rows" hx-swap="outerHTML"><span class="toggle-word">Monitored</span><span class="sr-only"> {{ season.name }}</span></button>
+{% call search_button(base, search, false) %}{% endcall %}
 </span>
 {% endif %}
 </summary>
+{%- endmacro -%}
+
+{#- How many of the aired episodes of a season are here. The page's poller sends it out of band. -#}
+{%- macro season_count(season, oob) -%}
+<span class="season-count had" id="season-{{ season.number }}-count"{% if oob %} hx-swap-oob="true"{% endif %}>{% call fuse(season.had, season.aired) %}{% endcall %}{{ season.count() }}</span>
+{%- endmacro -%}
+
+{#- How far the aired episodes of something are here, as the fuse beside its number. -#}
+{%- macro fuse(had, aired) -%}
+{%- if aired > 0 -%}<progress max="{{ aired }}" value="{{ had }}" aria-hidden="true"></progress>{%- endif -%}
 {%- endmacro -%}
 
 {#- The rows of a season: what its own toggle answers with, so that the season stays folded or
@@ -65,56 +92,121 @@
 <details class="season" id="season-{{ season.number }}"{% if !season.folded %} open{% endif %}>
 {% call season_head(base, season, false) %}{% endcall %}
 <table class="series-table episodes">
-<thead><tr><th scope="col" class="col-number">#</th><th scope="col" class="col-title">Title</th><th scope="col" class="col-aired">Air date</th><th scope="col" class="col-state">State</th><th scope="col" class="col-monitor">Monitored</th><th scope="col" class="col-search"><span class="sr-only">Search</span></th></tr></thead>
+<thead><tr><th scope="col" class="col-number">#</th><th scope="col" class="col-title">Title</th><th scope="col" class="col-aired">Air date</th><th scope="col" class="col-state">State</th><th scope="col" class="col-monitor"><span class="sr-only">Monitored</span></th><th scope="col" class="col-act"><span class="sr-only">Search</span></th></tr></thead>
 {% call season_rows(base, season) %}{% endcall %}
 </table>
 </details>
 {%- endmacro -%}
 
-{#- The facts of a show. An answer that changes an episode sends them again out of band, so the
-    count follows the rows. -#}
-{%- macro show_facts(show, oob) -%}
-<dl class="show-facts" id="show-facts"{% if oob %} hx-swap-oob="true"{% endif %}>
+{#- The resolution a show is wanted in: a choice, which its form posts as it is made, and with its
+    button where no script runs. -#}
+{%- macro show_resolution(base, show, csrf) -%}
+<form id="resolution-form" class="show-resolution" method="post" action="{{ base }}/series/{{ show.id }}/resolution" hx-post="{{ base }}/series/{{ show.id }}/resolution" hx-trigger="change" hx-swap="none"><input type="hidden" name="csrf" value="{{ csrf }}"><label for="show-resolution">Resolution</label><select id="show-resolution" name="resolution" autocomplete="off">{% for choice in show.resolutions() %}<option value="{{ choice.0.value }}"{% if choice.1 %} selected{% endif %}>{{ choice.0.label }}</option>{% endfor %}</select><noscript><button class="btn btn--quiet" type="submit">Save</button></noscript></form>
+{%- endmacro -%}
+
+{%- macro show_facts(show) -%}
+<dl class="facts-line show-facts" id="show-facts">
 {% if !show.network.is_empty() %}<div><dt>Network</dt><dd>{{ show.network }}</dd></div>
 {% endif %}<div><dt>Status</dt><dd>{{ show.status }}</dd></div>
-<div><dt>Resolution</dt><dd>{{ show.resolution }}</dd></div>
-<div><dt>Episodes</dt><dd>{{ show.count() }}</dd></div>
+<div><dt>Episodes</dt><dd>{% call show_count(show, false) %}{% endcall %}</dd></div>
 <div><dt>TVmaze</dt><dd><a href="{{ show.link }}" rel="noreferrer noopener" target="_blank">{{ show.tvmaze }}</a></dd></div>
 </dl>
 {%- endmacro -%}
 
-{#- The page's one poller. While an episode is grabbed it asks every two seconds about the grabbed
-    rows, and its answer is nothing until one of them changed: then the rows that did, their
-    seasons' headings, the show's facts and the poller again, out of band. Once nothing is
-    grabbed it is an empty element that asks nothing. -#}
-{%- macro poller(base, show, oob) -%}
-<div id="show-poll"{% if oob %} hx-swap-oob="true"{% endif %} hidden{% if let Some(poll) = show.poll() %} hx-get="{{ base }}{{ poll }}" hx-trigger="every 2s" hx-swap="none"{% endif %}></div>
+{#- How many of the aired episodes of a show are here. An answer that changes an episode sends it
+    again out of band, so the count follows the rows, and no fact beside it is drawn again. -#}
+{%- macro show_count(show, oob) -%}
+<span class="had" id="show-count"{% if oob %} hx-swap-oob="true"{% endif %}>{% call fuse(show.had, show.aired) %}{% endcall %}{{ show.count() }}</span>
 {%- endmacro -%}
 
-{%- macro show_body(base, show) -%}
-<div id="show" class="show">
-<header class="show-head">
-<h1>{{ show.heading }}</h1>
-{% call show_facts(show, false) %}{% endcall %}
-<div class="show-actions">
-{% call search_button(base, show.search) %}{% endcall %}
-<button id="monitor-show" class="btn toggle" type="button" aria-pressed="{{ show.monitored }}" hx-post="{{ base }}/series/{{ show.id }}/{% if show.monitored %}unmonitor{% else %}monitor{% endif %}" hx-target="#show" hx-swap="outerHTML">Monitored</button>
-<button class="btn btn--quiet btn--danger" type="button" hx-post="{{ base }}/series/{{ show.id }}/remove" hx-swap="none" hx-confirm="Remove {{ show.title }}? Its files stay.">Remove</button>
-</div>
-</header>
-{% call poller(base, show, false) %}{% endcall %}
+{#- The page's one poller. While something of the page can change by itself (an episode a job
+    fetches, a search that waits) it asks every two seconds, and its answer is nothing until
+    something did: then what differs and the poller again, out of band. Else it asks once a Search
+    was asked for. -#}
+{%- macro poller(base, p, oob) -%}
+<div id="series-poll"{% if oob %} hx-swap-oob="true"{% endif %} hidden{% if !p.url.is_empty() %} hx-get="{{ base }}{{ p.url }}" hx-trigger="{% if p.moving %}every 2s, {% endif %}series-asked from:body" hx-swap="none"{% endif %}></div>
+{%- endmacro -%}
+
+{%- macro show_toggle(base, show, oob) -%}
+<button id="monitor-show" class="toggle" type="button" aria-pressed="{{ show.monitored }}" hx-post="{{ base }}/series/{{ show.id }}/{% if show.monitored %}unmonitor{% else %}monitor{% endif %}" hx-target="#seasons" hx-swap="outerHTML"{% if oob %} hx-swap-oob="true"{% endif %}><span class="toggle-word">Monitored</span></button>
+{%- endmacro -%}
+
+{#- The seasons of a show: what the show's own toggle answers with. -#}
+{%- macro seasons(base, show) -%}
+<div id="seasons" class="seasons{% if !show.monitored %} seasons--off{% endif %}">
 {% for season in show.seasons %}{% call season_section(base, season) %}{% endcall %}
 {% endfor %}</div>
 {%- endmacro -%}
 
+{%- macro show_body(base, show, csrf) -%}
+<div id="show" class="show">
+<header class="show-head">
+<div class="page-head"><h1>{{ show.heading }}</h1>
+<div class="row-actions">
+{% call show_resolution(base, show, csrf) %}{% endcall %}
+{% call show_toggle(base, show, false) %}{% endcall %}
+{% call search_button(base, show.search, false) %}{% endcall %}
+<button class="btn btn--quiet btn--danger" type="button" hx-post="{{ base }}/series/{{ show.id }}/remove" hx-swap="none" hx-confirm="Remove {{ show.title }}? Its files stay.">Remove</button>
+</div></div>
+{% call show_facts(show) %}{% endcall %}
+</header>
+{% call poller(base, show.poller(), false) %}{% endcall %}
+{% call seasons(base, show) %}{% endcall %}
+</div>
+{%- endmacro -%}
+
 {#- The heading of the Series pages, with Add. -#}
 {%- macro series_head(base) -%}
-<div class="series-head"><h1>Series</h1><a class="btn btn--primary" href="{{ base }}/series/add">Add</a></div>
+<div class="page-head"><h1>Series</h1><a class="btn btn--primary" href="{{ base }}/series/add">Add</a></div>
+{%- endmacro -%}
+
+{#- A row of Wanted: the episode of a show, whose code leads to its row on the show's page. -#}
+{%- macro wanted_row(base, e, oob) -%}
+<tr class="episode" id="episode-{{ e.id }}"{% if oob %} hx-swap-oob="true"{% endif %}>
+<td class="col-number"><a href="{{ base }}/series/{{ e.show }}#episode-{{ e.id }}">{{ e.code }}</a></td>
+<td class="col-title">{{ e.title }}</td>
+<td class="col-aired">{% call day(e.aired) %}{% endcall %}</td>
+<td class="col-state">{% call state(base, e.state) %}{% endcall %}</td>
+<td class="col-act">{% call episode_act(base, e) %}{% endcall %}</td>
+</tr>
+{%- endmacro -%}
+
+{#- How many episodes a show of Wanted wants, and how many all of them do. -#}
+{%- macro wanted_count(group, oob) -%}
+<span class="season-count" id="wanted-{{ group.show }}-count"{% if oob %} hx-swap-oob="true"{% endif %}>{{ group.count }}</span>
+{%- endmacro -%}
+
+{%- macro wanted_total(count, oob) -%}
+<p class="count" id="wanted-total" data-f="total"{% if oob %} hx-swap-oob="true"{% endif %}>{{ count }}</p>
+{%- endmacro -%}
+
+{#- A show of Wanted: its heading, which folds it, with its count and its Search, and its rows. -#}
+{%- macro wanted_group(base, group) -%}
+<details class="season" id="wanted-{{ group.show }}"{% if !group.folded() %} open{% endif %}>
+<summary class="season-head">
+<h2>{{ group.heading }}</h2>
+{% call wanted_count(group, false) %}{% endcall %}
+<span class="season-actions">{% call search_button(base, group.search, false) %}{% endcall %}</span>
+</summary>
+<table class="series-table episodes episodes--wanted">
+<thead><tr><th scope="col" class="col-number">Episode</th><th scope="col" class="col-title">Title</th><th scope="col" class="col-aired">Air date</th><th scope="col" class="col-state">State</th><th scope="col" class="col-act"><span class="sr-only">Search</span></th></tr></thead>
+<tbody>
+{% for e in group.rows %}{% call wanted_row(base, e, false) %}{% endcall %}
+{% endfor %}</tbody>
+</table>
+{% if group.more() > 0 %}<a class="more-rows" href="{{ base }}/series/{{ group.show }}">{{ group.more() }} more</a>
+{% endif %}</details>
 {%- endmacro -%}
 
 {#- A header of the list of shows: a link that sorts by it, and the way it sorts while it does. -#}
 {%- macro sort_header(class, h, label) -%}
 <th scope="col" class="{{ class }}"{% if !h.aria.is_empty() %} aria-sort="{{ h.aria }}"{% endif %}><a href="{{ h.href }}">{{ label }}</a></th>
+{%- endmacro -%}
+
+{#- The day of an air date, which the page's script writes in the visitor's own time: the time of the
+    day is in its title, and beside it today and tomorrow. -#}
+{%- macro day(at) -%}
+{%- if let Some(when) = at -%}<time datetime="{{ when.iso }}" data-ts="{{ when.secs }}" data-day>{{ when.text }}</time>{%- endif -%}
 {%- endmacro -%}
 
 {#- A time, which the page's script writes in the visitor's own time. -#}

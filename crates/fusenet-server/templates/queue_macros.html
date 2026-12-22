@@ -9,20 +9,29 @@
     `data-confirm`), which one listener in app.js posts with htmx.ajax and swaps over the row.
     Its More button opens the one menu of the page (`#row-menu` in queue.html), which app.js
     puts beside it, so no row carries the menu's dozen elements. -#}
+{#- A job's category, which links to the episode the job is of when a show grabbed it. History
+    prints it too. -#}
+{%- macro category(label, show, base) -%}
+{%- if let Some(show) = show -%}
+<a data-f="category" href="{{ base }}{{ show.path() }}" title="{{ show.title }}">{{ label }}</a>
+{%- else -%}
+<span data-f="category">{{ label }}</span>
+{%- endif -%}
+{%- endmacro -%}
+
 {%- macro job(row, base, oob) -%}
 <li class="job job--{{ row.look() }}" id="job-{{ row.id }}" data-cat="{{ row.fixed.category }}"{% if oob %} hx-swap-oob="true"{% endif %}>
 <input class="pick" type="checkbox" aria-label="Select {{ row.fixed.name }}" data-pick>
 <div class="job-id">
-{%- if row.fixed.next -%}<span class="job-next">Next in line</span>{%- endif -%}
-<span class="job-name" title="{{ row.fixed.name }}" data-f="name">{{ row.name_breaks() }}</span>
-<span class="job-meta"><span class="chip" data-f="status">{{ row.status_label() }}</span><span data-f="category">{{ row.category_label() }}</span><span data-f="priority">{{ row.priority_name() }}</span><span class="job-note" data-f="note">{{ row.note() }}</span></span>
+<span class="row-name" title="{{ row.fixed.name }}" data-f="name">{{ row.name_breaks() }}</span>
+<span class="row-facts"><span class="chip" data-f="status">{{ row.status_label() }}</span>{% if row.fixed.next %}<span class="job-next">Next in line</span>{% endif %}{% call category(row.category_label(), row.fixed.show, base) %}{% endcall %}<span{% if row.has_normal_priority() %} class="wide"{% endif %} data-f="priority">{{ row.priority_name() }}</span><span class="job-note" data-f="note">{{ row.note() }}</span></span>
 </div>
 {%- if !row.is_grabbing() -%}
 <div class="job-wire"><progress max="1000"{% if let Some(bar) = row.bar() %} value="{{ bar }}"{% endif %} data-f="bar" aria-label="Progress of {{ row.fixed.name }}"></progress><b data-f="pct">{{ row.percent() }}</b></div>
 <div class="job-num job-num--size"><span data-f="done">{{ row.done_text() }}</span><span class="of"><span class="of-sep"> of </span><span data-f="size">{{ row.size_text() }}</span></span></div>
 {%- endif -%}
 <div class="job-num job-num--rate"><span data-f="speed">{{ row.speed_text() }}</span><span class="of" data-f="eta">{{ row.eta_text() }}</span></div>
-<div class="job-actions">
+<div class="row-actions">
 {%- if !row.is_post() -%}
 {%- if row.fixed.paused -%}
 <button class="btn btn--quiet" type="button" data-post="{{ base }}/queue/{{ row.id }}/resume" aria-label="Resume {{ row.fixed.name }}">Resume</button>
@@ -38,14 +47,14 @@
 {%- macro controls(c, base, oob) -%}
 <div id="queue-controls" class="controls"{% if oob %} hx-swap-oob="true"{% endif %}>
 <div class="controls-row">
+<div class="pause">
 {%- if c.paused -%}
-<button class="btn btn--primary" type="button" hx-post="{{ base }}/queue/resume" hx-target="#queue-controls" hx-swap="outerHTML">Resume</button>
-<span class="state state--paused">{% if c.minutes_left.is_some() %}Paused, {{ c.left_text() }} left{% else %}Paused{% endif %}</span>
+<button class="btn" type="button" hx-post="{{ base }}/queue/resume" hx-target="#queue-controls" hx-swap="outerHTML">Resume</button>
 {%- else -%}
 <button class="btn" type="button" hx-post="{{ base }}/queue/pause" hx-target="#queue-controls" hx-swap="outerHTML">Pause</button>
 {%- endif -%}
 <details class="menu">
-<summary class="btn btn--quiet">Pause for</summary>
+<summary class="btn btn--quiet"><span class="wide">Pause for</span></summary>
 <div class="menu-items">
 <button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/pause/5" hx-target="#queue-controls" hx-swap="outerHTML">5 minutes</button>
 <button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/pause/15" hx-target="#queue-controls" hx-swap="outerHTML">15 minutes</button>
@@ -53,6 +62,10 @@
 <button class="btn btn--quiet" type="button" hx-post="{{ base }}/queue/pause/60" hx-target="#queue-controls" hx-swap="outerHTML">1 hour</button>
 </div>
 </details>
+</div>
+{%- if c.paused -%}
+<span class="state state--paused">{% if c.minutes_left.is_some() %}Paused, {{ c.left_text() }} left{% else %}Paused{% endif %}</span>
+{%- endif -%}
 <details class="menu speed-menu">
 <summary class="btn btn--quiet">Speed: {{ c.speed_label() }}</summary>
 <div class="menu-items">
@@ -78,7 +91,7 @@
 <p class="alert">{{ disk.sentence() }} <a class="btn" href="{{ base }}/settings/downloads#d-download_free">Edit limit</a></p>
 {%- endif -%}
 {%- if !c.engine -%}
-<p class="alert alert--info">There is no news server. <a class="btn btn--primary" href="{{ base }}/settings/servers">Add server</a></p>
+<p class="alert alert--info">There is no news server. <a class="btn" href="{{ base }}/settings/servers">Add server</a></p>
 {%- endif -%}
 {%- for held in c.holds -%}
 <p class="alert">{{ held.jobs }} held: {{ held.why }}.</p>

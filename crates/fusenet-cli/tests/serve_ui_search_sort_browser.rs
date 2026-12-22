@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use fusenet_testserver::dated_episodes;
 use serde_json::{Value, json};
-use support::browser::Browser;
+use support::browser::{Browser, FACES};
 use support::fleet::{Fleet, Spec};
 use support::ui::{Visit, set_password};
 
@@ -87,7 +87,7 @@ fn base(fleet: &Fleet) -> String {
 }
 
 /// The titles of the rows, as the browser shows them, in order.
-const TITLES: &str = "JSON.stringify(Array.from(document.querySelectorAll('#results tr.release .result-title')).map((e) => e.textContent))";
+const TITLES: &str = "JSON.stringify(Array.from(document.querySelectorAll('#results tr.release .row-name')).map((e) => e.textContent))";
 
 async fn titles(browser: &Browser) -> Vec<String> {
     let text = browser.eval(TITLES).await;
@@ -109,6 +109,7 @@ const fn r(n: usize) -> (usize, usize) {
     (4, n)
 }
 
+/// The results of `query`, once the page has settled on them: until then a scroll is not a visitor's.
 async fn open(browser: &Browser, fleet: &Fleet, visit: &Visit, query: &str) {
     let url = base(fleet);
     browser.sign_in(&url, &visit.session).await;
@@ -117,7 +118,8 @@ async fn open(browser: &Browser, fleet: &Fleet, visit: &Visit, query: &str) {
         .await;
     browser
         .wait_for(
-            "document.querySelectorAll('#results tr.release').length === 8",
+            "document.querySelectorAll('#results tr.release').length === 8 \
+             && document.querySelector('.htmx-added, .htmx-settling') === null",
             30,
         )
         .await;
@@ -278,9 +280,7 @@ async fn a_grab_in_a_sorted_table_leaves_the_rows_where_they_are() {
     open(&browser, &fleet, &visit, "&sort=grabs&order=desc").await;
     sorted_by(&browser, "grabs", "desc").await;
     let order = titles(&browser).await;
-    browser
-        .eval("document.querySelector('#results tr.release [data-grab]').click(); true")
-        .await;
+    browser.click("#results tr.release [data-grab]").await;
     browser
         .wait_for(
             "document.querySelector('#results tr.release [data-f=mark]')?.textContent === 'Completed'",
@@ -356,10 +356,12 @@ async fn the_table_fits_a_laptop_with_its_title_wide_and_every_sort_link_works_o
             );
             let cells = browser
                 .eval(
-                    "JSON.stringify(['title', 'indexer', 'age', 'size', 'grabs'].map((f) => { \
-                       const e = document.querySelector('#results tr.release [data-f=' + f + ']'); \
-                       const r = e.getBoundingClientRect(); \
-                       return [f, r.width > 0 && r.height > 0 && r.right <= innerWidth + 1]; }))",
+                    "(() => { const row = document.querySelector('#results tr.release'); \
+                       const shown = Array.from(row.querySelectorAll('span, a, td')).filter((e) => { const r = e.getBoundingClientRect(); \
+                         return e.childElementCount === 0 && r.width > 0 && r.height > 0 && r.right <= innerWidth + 1; }).map((e) => e.textContent.trim()); \
+                       return JSON.stringify(['title', 'indexer', 'age', 'size', 'grabs'].map((f) => { \
+                         const text = row.querySelector('[data-f=' + f + ']').textContent; \
+                         return [f, f === 'title' ? row.querySelector('.row-name').getBoundingClientRect().width > 0 : shown.some((s) => s === text || s === text + ' ' + f)]; })); })()",
                 )
                 .await;
             let cells: Value = serde_json::from_str(cells.as_str().unwrap()).unwrap();
@@ -369,7 +371,7 @@ async fn the_table_fits_a_laptop_with_its_title_wide_and_every_sort_link_works_o
             );
             browser.assert_clean(&format!("{what}: the table")).await;
             browser
-                .eval("document.querySelector('.result-count').scrollIntoView(); true")
+                .eval("document.querySelector('.list-head .count').scrollIntoView(); true")
                 .await;
             browser
                 .call(json!({"cmd": "screenshot", "path": evidence().join(format!("{device}-{scheme}.png"))}))
@@ -386,7 +388,7 @@ async fn the_table_fits_a_laptop_with_its_title_wide_and_every_sort_link_works_o
                 "{what}: a click on Size sorts"
             );
             browser
-                .eval("document.querySelector('.result-count').scrollIntoView(); true")
+                .eval("document.querySelector('.list-head .count').scrollIntoView(); true")
                 .await;
             browser
                 .call(json!({"cmd": "screenshot", "path": evidence().join(format!("{device}-sorted-{scheme}.png"))}))
@@ -486,7 +488,7 @@ async fn a_long_dotted_name_breaks_at_its_dots_so_the_table_fits_a_desktop_and_g
         .eval(
             "(() => { const grab = document.querySelector('#results tr.release [data-grab]').getBoundingClientRect(); \
              return JSON.stringify({ wide: document.documentElement.scrollWidth, inner: innerWidth, \
-               right: grab.right, title: document.querySelector('#results .result-title').textContent }); })()",
+               right: grab.right, title: document.querySelector('#results .row-name').textContent }); })()",
         )
         .await;
     let fit: Value = serde_json::from_str(fit.as_str().unwrap()).unwrap();
@@ -560,4 +562,161 @@ async fn on_a_phone_the_failures_fold_into_one_line_and_the_first_result_is_abov
         "the first result shows above the bottom bar: {seen}"
     );
     browser.assert_clean("failures on a phone").await;
+}
+
+#[tokio::test]
+async fn back_and_reload_return_to_the_release_that_was_on_the_screen() {
+    let Some(browser) = Browser::start(390, 500, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("search-place").await;
+    open(&browser, &fleet, &visit, "S01").await;
+    let loaded = "document.querySelectorAll('#results tr.release').length === 8";
+    browser.eval("scrollTo(0, 400); true").await;
+    browser
+        .wait_for("scrollY === 400 && history.state?.top === 400", 15)
+        .await;
+    browser
+        .eval("window.__left = true; document.querySelector('.nav a[href$=\"/history\"]').click(); true")
+        .await;
+    browser
+        .wait_for("location.pathname === '/history' && !window.__left", 15)
+        .await;
+    browser.eval("history.back(); true").await;
+    browser
+        .wait_for(&format!("location.pathname === '/search' && {loaded}"), 30)
+        .await;
+    browser.wait_for("scrollY === 400", 5).await;
+
+    browser
+        .eval("window.__left = true; location.reload(); true")
+        .await;
+    browser
+        .wait_for(&format!("!window.__left && {loaded}"), 30)
+        .await;
+    browser.wait_for("scrollY === 400", 5).await;
+
+    // Another search is another page, which starts at its top.
+    browser.click("th a[data-sort=size]").await;
+    sorted_by(&browser, "size", "desc").await;
+    assert_eq!(browser.eval("scrollY").await, 0);
+    browser.assert_clean("the place in the results").await;
+}
+
+/// A phone's results: how far down the first release starts, the size of the text, and of each row its
+/// height, whether several indexers list it, the lines of its name, and the height of its buttons.
+const ROWS: &str = "(() => { const rows = Array.from(document.querySelectorAll('#results tr.release')); \
+    return { first: rows[0].getBoundingClientRect().top + scrollY, wide: document.documentElement.scrollWidth > innerWidth, \
+      rem: parseFloat(getComputedStyle(document.documentElement).fontSize), \
+      rows: rows.map((row) => { const name = document.createRange(); name.selectNodeContents(row.querySelector('.row-name')); \
+        return { height: row.getBoundingClientRect().height, copies: row.querySelector('.result-sources') !== null, \
+          lines: new Set(Array.from(name.getClientRects()).map((r) => Math.round(r.top))).size, \
+          small: Array.from(row.querySelectorAll('.col-state .btn')).filter((b) => b.checkVisibility() && b.getBoundingClientRect().height < 44).length, \
+          says: row.innerText.replace(/\\s+/g, ' ') }; }) }; })()";
+
+#[tokio::test]
+async fn on_a_phone_the_results_start_near_the_top_and_a_release_is_a_short_row() {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("search-phone-rows").await;
+    browser
+        .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
+        .await;
+    open(&browser, &fleet, &visit, "S01").await;
+    // The word for a job's state is said whole, and the headers to sort by stand apart.
+    let cut = "(() => { const box = (e) => e.getBoundingClientRect(); \
+        const heads = Array.from(document.querySelectorAll('#results thead a')).map(box); \
+        return [...Array.from(document.querySelectorAll('#results [data-f=mark]')).filter((e) => box(e).right > box(e.closest('.result-job')).right + 0.5).map((e) => e.textContent), \
+          ...heads.slice(1).filter((r, n) => r.left < heads[n].right).map((r) => r.left)]; })()";
+    // One release that a job has, whose row offers it again, among the ones nobody has.
+    browser.click("#results [data-grab]").await;
+    browser
+        .wait_for(
+            "document.querySelector('#results [data-f=mark]')?.textContent === 'Completed'",
+            60,
+        )
+        .await;
+    for face in FACES {
+        browser.face(face).await;
+        let seen = browser.eval(ROWS).await;
+        assert_eq!(seen["wide"], false, "{face}: {seen}");
+        let rem = seen["rem"].as_f64().unwrap();
+        let mut alone = Vec::new();
+        for row in seen["rows"].as_array().unwrap() {
+            let most = if row["lines"] == 1 { 6.0 } else { 7.5 };
+            let height = row["height"].as_f64().unwrap();
+            assert!(height <= most * rem, "{face}: {row}");
+            assert_eq!(row["small"], 0, "{face}: {row}");
+            if row["copies"] == false {
+                alone.push(height);
+            }
+        }
+        assert!(
+            alone.iter().all(|height| (height - alone[0]).abs() < 0.5),
+            "{face}: the row of a release that a job has is as tall as the rest: {seen}"
+        );
+        assert_eq!(browser.eval(cut).await, json!([]), "{face}");
+        browser.assert_on_screen(face).await;
+    }
+    browser.face("own").await;
+    let seen = browser.eval(ROWS).await;
+    assert!(seen["first"].as_f64().unwrap() <= 360.0, "{seen}");
+    let says = |text: &str| {
+        seen["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["says"].as_str().unwrap().contains(text))
+            .count()
+    };
+    assert_eq!(says("Goes in tv"), 7, "where a grab would land: {seen}");
+    assert_eq!(says("Completed in tv"), 1, "where the job is: {seen}");
+    assert_eq!(says("30 grabs"), 1, "{seen}");
+    // What a line cuts is in its title.
+    assert_eq!(
+        browser
+            .eval("(() => { const line = document.querySelector('.release-facts'); line.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })); return line.title; })()")
+            .await,
+        "Fake 4, 1h, 50.0 MB, 30 grabs"
+    );
+    browser.assert_clean("a phone's results").await;
+}
+
+#[tokio::test]
+async fn on_a_desktop_a_release_a_job_has_is_as_tall_as_the_rest_and_its_line_is_one() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("search-row-heights").await;
+    open(&browser, &fleet, &visit, "S01").await;
+    browser
+        .wait_for(
+            "document.querySelector('#results [data-grab]') !== null",
+            30,
+        )
+        .await;
+    browser.click("#results [data-grab]").await;
+    browser
+        .wait_for(
+            "document.querySelector('#results [data-regrab]') !== null",
+            60,
+        )
+        .await;
+    let seen = browser
+        .eval(
+            "(() => { const mid = (e) => { const r = e.getBoundingClientRect(); return (r.top + r.bottom) / 2; }; \
+             const row = document.querySelector('tr.release:has([data-regrab])'); \
+             const alone = Array.from(document.querySelectorAll('tr.release:not(:has(.result-sources))')); \
+             return { heights: [...new Set(alone.map((e) => Math.round(e.getBoundingClientRect().height)))], \
+               apart: Math.abs(mid(row.querySelector('[data-f=mark]')) - mid(row.querySelector('[data-regrab]'))), \
+               name: Math.abs(mid(row.querySelector('.row-name')) - mid(row.querySelector('[data-regrab]'))), \
+               lands: row.querySelector('[data-f=lands]').textContent }; })()",
+        )
+        .await;
+    assert_eq!(seen["heights"].as_array().unwrap().len(), 1, "{seen}");
+    assert!(seen["apart"].as_f64().unwrap() <= 3.0, "{seen}");
+    assert!(seen["name"].as_f64().unwrap() <= 3.0, "{seen}");
+    assert_eq!(seen["lands"], "tv", "Goes in says where the job is");
+    browser.assert_clean("the heights of the rows").await;
 }

@@ -280,6 +280,7 @@ Every way a key can change passes through `Live::apply`, so this one place sees 
 | A password of stars and no server of that name in the settings | `Password masked in ******, please re-enter` |
 | Logged in | `Connection Successful!` (`result` true) |
 | Login refused | `Authentication failed, check username/password.` |
+| The request has no login and the server wants one | `Server requires username and password.` |
 | No room on the server | `Too many connections, please pause downloading or try again later` |
 | Time out | `Timed out` with `ssl` or on port 119, else `Timed out: Try enabling SSL or connecting on a different port.` |
 | TLS handshake fails | `Unknown SSL protocol: Try disabling SSL or connecting on a different port.` |
@@ -316,7 +317,7 @@ The rules that keep it from being a way to reach what the server can reach and t
 
 Where this differs from 4.5.4:
 
-- A server that wants a login and is given none is let in. The engine's check stops at the greeting when it has no login to send, and 4.5.4 sends `ARTICLE` to find out.
+- With no login to send, 4.5.4 asks for an article nobody posted with `ARTICLE` to find out whether the server wants one, and the engine's check asks with `STAT`, which brings no body.
 - A name that resolves is resolved again by the engine when it connects, so a name whose answer changes between the two lookups is the limit of the check. The full key reaches private addresses through `addurl` anyway (HP12), so what this closes is a new way to learn which ports listen, and what is left is a name that changes its answer within a second.
 - `ssl_verify` and `ssl_ciphers` are ignored, and a server of the settings with its own `ca_file` is tested against the platform's roots, since the request has no field for it.
 

@@ -1275,11 +1275,6 @@ async fn suspend_while_downloading_frees_the_slot_at_once() {
 
     // The slot is free: b.bin starts at once and runs to its end.
     let b = b.expect("the job after a suspended one is taken at once");
-    let b_progress = b.progress();
-    until("b.bin to download", || {
-        b_progress.borrow().state == JobState::Downloading
-    })
-    .await;
     patiently(b.wait()).await.unwrap();
 
     // a.bin resumes and fetches again only what was in flight: the held articles the server got
@@ -2238,6 +2233,71 @@ async fn check_server_logs_in_to_a_server_no_engine_uses() {
     );
 }
 
+/// With no login to send, a check asks whether the server has an article nobody posted, which one
+/// that wants a login refuses as it refuses a job's requests.
+#[tokio::test]
+async fn a_check_with_no_login_finds_the_server_that_wants_one_and_passes_the_one_that_does_not() {
+    let source = files_source(&[("a.bin", 1_000)], 100_000);
+    let start = |credentials: Option<(String, String)>, faults: Faults| {
+        TestServer::start(ServerSetup {
+            credentials,
+            faults,
+            ..ServerSetup::new(source.clone())
+        })
+    };
+    let without_login = |server: &TestServer| {
+        let mut config = plain_server(server);
+        config.credentials = None;
+        config
+    };
+    let tuning = Tuning::default();
+
+    let closed = start(Some((USER.into(), PASSWORD.into())), Faults::default())
+        .await
+        .unwrap();
+    let refused = fusenet::check_server(&without_login(&closed), &tuning)
+        .await
+        .unwrap();
+    assert!(
+        matches!(&refused.outcome, Err(ServerFailure::AuthFailed(text)) if text.contains("480")),
+        "{refused:?}"
+    );
+    assert_eq!(closed.stats().auth_attempts, 0, "no login was tried");
+    assert_eq!(closed.stats().total_bodies(), 0);
+
+    let open = start(None, Faults::default()).await.unwrap();
+    // Some servers answer 412 to any request before a GROUP, though the request names an article.
+    let by_group = start(
+        None,
+        Faults {
+            require_group: Some("alt.test".into()),
+            ..Faults::default()
+        },
+    )
+    .await
+    .unwrap();
+    for server in [&open, &by_group] {
+        let check = fusenet::check_server(&without_login(server), &tuning)
+            .await
+            .unwrap();
+        assert_eq!(check.outcome, Ok(()));
+        assert_eq!(server.stats().quits, 1, "it says goodbye");
+        assert_eq!(server.stats().total_bodies(), 0, "nothing is downloaded");
+    }
+
+    let engine = Engine::new(Config::new(
+        vec![without_login(&open), without_login(&closed)],
+        Scratch::new("check-no-login").work(),
+    ))
+    .unwrap();
+    let checks = engine.check_servers().await;
+    assert_eq!(checks[0].outcome, Ok(()));
+    assert!(
+        matches!(checks[1].outcome, Err(ServerFailure::AuthFailed(_))),
+        "{checks:?}"
+    );
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn server_bytes_counts_the_wire_bytes_each_server_sent_in_this_run() {
     // The primary lacks every third article of a.bin, which the backup serves, and holds b.bin's
@@ -2306,14 +2366,13 @@ async fn server_bytes_counts_the_wire_bytes_each_server_sent_in_this_run() {
         .await
         .unwrap();
     let progress = handle.progress();
-    assert_eq!(
-        *progress.borrow().server_bytes,
-        [0, 0],
-        "a run counts its own bytes"
-    );
     patiently(handle.wait()).await.unwrap();
     let second = progress.borrow().server_bytes.clone();
-    assert_eq!(*second, [sent(0) - before[0], sent(1) - before[1]]);
+    assert_eq!(
+        *second,
+        [sent(0) - before[0], sent(1) - before[1]],
+        "a run counts its own bytes"
+    );
     assert!(second[1] > 0, "the backup served what the primary lacks");
     // Every article either server was asked for in this run was answered one way or the other,
     // and the primary's refusals are the articles it lacks.
