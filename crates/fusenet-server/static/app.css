@@ -2475,12 +2475,12 @@ progress::-moz-progress-bar {
   }
 }
 
-/* History on a phone: the list's own line, as the Queue has it, and a row as the Queue's, with a
-   mark for Details.
+/* History on a phone: the list's own line, as the Queue has it, and a row as the Queue's. The size
+   of a failed job is in its Details, so that the three buttons leave its facts two lines.
 
      Name.Of.The.Job.S01E01.1080p
-     Missing articles  tv            | > | Retry | More |
-     432.2 KB  23 min ago            |   |       |      | */
+     Missing articles  tv      | Details | Retry | More |
+     23 min ago                |         |       |      | */
 
 @media (max-width: 47.5rem) {
   .facts > div,
@@ -2562,24 +2562,20 @@ progress::-moz-progress-bar {
 
   .entry-panel > summary {
     grid-area: 2 / 2;
-    font-size: 0;
-  }
-
-  .entry-panel > summary::after {
-    content: "\25B8";
-    font-size: var(--text-body);
-  }
-
-  .entry-panel[open] > summary::after {
-    content: "\25BE";
   }
 
   .entry-panel::details-content {
     grid-row: 3;
   }
 
+  .entry > .row-actions > .btn,
+  .entry-panel > summary {
+    padding-inline: var(--space-2);
+  }
+
   /* The headline says that it failed, and why. */
-  .chip:has(+ .entry-headline) {
+  .chip:has(+ .entry-headline),
+  .entry-headline ~ [data-f="size"] {
     display: none;
   }
 }

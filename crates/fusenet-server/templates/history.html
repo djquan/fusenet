@@ -41,6 +41,7 @@
 <div><dt>Name</dt><dd>{{ entry.name_breaks() }}</dd></div>
 <div><dt>Category</dt><dd>{% call q::category(entry.category_label(), entry.show, chrome.base) %}{% endcall %}</dd></div>
 <div><dt>Priority</dt><dd>{{ entry.priority }}</dd></div>
+<div><dt>Size</dt><dd>{{ entry.size_text() }}</dd></div>
 {% if let Some(took) = entry.took_text() %}<div><dt>Took</dt><dd data-f="took">{{ took }}</dd></div>{% endif %}
 <div><dt>Source</dt><dd class="entry-source" data-f="source">{{ entry.source }}</dd></div>
 {% if let Some(reason) = entry.reason() %}<div><dt>Why it failed</dt><dd data-f="reason">{{ reason }}{% if let Some(raw) = entry.raw_message() %}<span class="entry-message" data-f="message">{{ raw }}</span>{% endif %}</dd></div>{% endif %}
