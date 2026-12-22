@@ -765,12 +765,30 @@ async fn an_upgrade_that_is_fetched_while_the_disk_is_away_is_not_filed_below_it
     assert_eq!(recorded(&w, id).await[0].1, Path::new(PILOT_720));
 }
 
+/// A show that has no file yet has none whose folder could be missed.
+#[tokio::test]
+async fn the_first_file_of_a_show_waits_while_the_library_is_an_empty_mount_point() {
+    let (mut w, id) = with_720().await;
+    w.app.series().remove(id).await.unwrap();
+    let away = w.library.with_extension("away");
+    fs::rename(&w.library, &away).unwrap();
+    fs::create_dir(&w.library).unwrap();
+    list(&w, &[P1080]);
+    w.add_up_to(OFFICE, Resolution::R1080).await;
+    w.step().await;
+    assert!(w.live_grabs().await.is_empty(), "nothing is grabbed");
+    assert_eq!(files_below(&w.library), [""; 0]);
+    fs::remove_dir(&w.library).unwrap();
+    fs::rename(&away, &w.library).unwrap();
+}
+
 /// The new file is in its place and the old one cannot leave: both are whole, it is said once, and
 /// the next step that can moves it.
 #[tokio::test]
 async fn a_replaced_file_that_cannot_leave_stays_and_is_moved_once_it_can() {
     let (mut w, _, _) = with_1080_fetched().await;
     let kept = w.library.join(INCOMING).join(REPLACED);
+    fs::remove_dir(&kept).unwrap();
     fs::write(&kept, b"a file where the folder goes").unwrap();
     for _ in 0..3 {
         w.step().await;

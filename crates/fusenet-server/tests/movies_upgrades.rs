@@ -400,7 +400,10 @@ async fn an_upgrade_waits_while_the_disk_of_the_file_is_away() {
     fs::rename(&away, &w.library).unwrap();
     assert_eq!(on_the_mount_point, [""; 0]);
     sound(&w).await;
-    assert_eq!(w.warnings().len(), 1, "{:?}", w.warnings());
+    let warnings = w.warnings();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings[0].contains("could not be imported"));
+    assert!(warnings[1].contains("no movie is grabbed"));
 
     w.advance(DAY);
     w.step().await;
@@ -772,6 +775,7 @@ async fn a_replaced_file_that_cannot_leave_stays_and_is_moved_once_it_can() {
     let (mut w, _, _) = with_1080_fetched().await;
     let (sd, hd) = (path(&w, 1, "720p"), path(&w, 1, "1080p"));
     let kept = w.library.join(INCOMING).join(REPLACED);
+    fs::remove_dir(&kept).unwrap();
     fs::write(&kept, b"a file where the folder goes").unwrap();
     let mut shows = fusenet_server::series::Watch::new(w.app.clone()).stepped();
     for _ in 0..3 {
@@ -1158,6 +1162,7 @@ async fn an_import_that_runs_again_tells_the_new_file_from_those_that_gave_way()
     w.step().await;
     import(&mut w).await;
     let kept = w.library.join(INCOMING).join(REPLACED);
+    fs::remove_dir(&kept).unwrap();
     fs::write(&kept, b"in the way").unwrap();
     let bring = async |w: &mut World, file: usize| {
         offer(w, file);
