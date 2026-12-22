@@ -125,6 +125,52 @@ async fn what_comes_is_what_airs_after_now_and_within_the_days_asked_for() {
     assert_eq!(week.coming[1].airs, Airs::On(day("2024-01-16")));
 }
 
+/// A day with no time is told of as coming until it is over, also in the Americas, where it goes on after
+/// the moment that TVmaze or TMDB has for it.
+#[tokio::test]
+async fn a_day_with_no_time_goes_on_coming_until_it_is_over() {
+    let rig = Rig::new();
+    rig.show(1, "Harbor Lights", &[NOW - 17 * 3_600, NOW - 19 * 3_600])
+        .await;
+    rig.movie(1, "Out today", "digital", &(NOW - 29 * 3_600).to_string());
+    rig.movie(
+        2,
+        "Out yesterday",
+        "digital",
+        &(NOW - 31 * 3_600).to_string(),
+    );
+    let upcoming = || async {
+        let upcoming = rig.store.upcoming_episodes(at(NOW), at(NOW + DAY)).await;
+        upcoming
+            .unwrap()
+            .iter()
+            .map(|row| row.number)
+            .collect::<Vec<_>>()
+    };
+    let week = rig.week().await;
+    assert_eq!(week.coming.len(), 0, "an episode with a time has aired");
+    let days: Vec<_> = week
+        .coming_movies
+        .iter()
+        .map(|movie| movie.title.as_str())
+        .collect();
+    assert_eq!(days, ["Out today"]);
+    rig.sql("UPDATE episode SET timed = 0, airdate = '2024-01-14'");
+    let coming: Vec<_> = rig
+        .week()
+        .await
+        .coming
+        .iter()
+        .map(|row| row.episode.number)
+        .collect();
+    assert_eq!((coming, upcoming().await), (vec![1], vec![1]));
+    rig.sql("UPDATE episode SET file = 'x'");
+    assert_eq!(
+        (rig.week().await.coming.len(), upcoming().await.len()),
+        (0, 0)
+    );
+}
+
 #[tokio::test]
 async fn a_movie_arrives_comes_and_is_wanted_as_its_dates_and_its_file_say() {
     let rig = Rig::new();
@@ -143,14 +189,14 @@ async fn a_movie_arrives_comes_and_is_wanted_as_its_dates_and_its_file_say() {
         &format!("{}, {}, {}", on(-50), on(30), on(5)),
     );
     rig.movie(4, "Later", "digital", &on(9));
-    rig.movie(5, "Out", "digital", &on(0));
+    rig.movie(5, "Out", "digital", &on(-3));
     rig.movie(6, "Out for ninety days", "cinemas", &on(-90));
-    rig.movie(7, "Coming down", "digital", &on(-1));
+    rig.movie(7, "Coming down", "digital", &on(-3));
     rig.sql(
         "INSERT INTO movie_grab (nzo_id, movie, indexer, guid, title, quality, grabbed) \
          SELECT 'job', id, 1, 'g', 't', 'q', 1 FROM movie WHERE tmdb = 7",
     );
-    rig.movie(8, "Not wanted", "digital", &on(-1));
+    rig.movie(8, "Not wanted", "digital", &on(-3));
     rig.sql("UPDATE movie SET monitored = 0 WHERE tmdb = 8");
     let week = rig.week().await;
     let titles: Vec<&str> = week
