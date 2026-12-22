@@ -949,4 +949,27 @@ mod tests {
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
     }
+
+    /// Runs only with `FUSENET_TEST_TWO_MOUNTS` naming two folders, `a:b`, that are mounts of their
+    /// own of one filesystem, as the volumes of a container are:
+    /// `sudo unshare -m sh -c 'mount --bind /d/a /d/a; mount --bind /d/b /d/b; ...'`.
+    #[test]
+    fn two_mounts_of_one_filesystem_need_room_for_a_copy() {
+        let Some(mounts) = std::env::var_os("FUSENET_TEST_TWO_MOUNTS") else {
+            return;
+        };
+        let mounts: Vec<_> = std::env::split_paths(&mounts).collect();
+        let [work, output] = &mounts[..] else {
+            panic!("two folders, a:b");
+        };
+        std::fs::write(work.join("linked"), b"").unwrap();
+        let linked = std::fs::hard_link(work.join("linked"), output.join("linked"));
+        std::fs::remove_file(work.join("linked")).unwrap();
+        let error = linked.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::CrossesDevices);
+
+        let (room, disks) = measure(&work.join("job"), &output.join("job"), work);
+        assert!(!matches!(room, Room::Linked(_)), "{room:?}");
+        assert!(disks.copy.is_some());
+    }
 }
