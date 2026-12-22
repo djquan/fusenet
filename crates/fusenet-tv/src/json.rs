@@ -6,9 +6,6 @@ use std::marker::PhantomData;
 use serde::Deserialize;
 use serde::de::{Deserializer, IgnoredAny, SeqAccess, Visitor};
 
-/// The longest text that is kept whole, in bytes.
-pub(crate) const MAX_TEXT_BYTES: usize = 500;
-
 /// A list that keeps its first `LIMIT` items, and says whether it had more. The items after
 /// the limit are skipped without being built, so a flood of tiny elements costs time and not
 /// memory.
@@ -49,19 +46,4 @@ impl<'de, T: Deserialize<'de>, const LIMIT: usize> Deserialize<'de> for Capped<T
 
         deserializer.deserialize_seq(Items(PhantomData))
     }
-}
-
-/// A text on one line with no control character, cut to [`MAX_TEXT_BYTES`]. `None` for one that
-/// is empty.
-pub(crate) fn text(text: Option<String>) -> Option<String> {
-    let line: String = text?
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let mut end = line.len().min(MAX_TEXT_BYTES);
-    while !line.is_char_boundary(end) {
-        end -= 1;
-    }
-    let line = line[..end].trim();
-    (!line.is_empty()).then(|| line.to_owned())
 }

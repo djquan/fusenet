@@ -4,8 +4,8 @@
 
 use fusenet_tv::AirDate;
 use fusenet_tv::tvmaze::{
-    Episode, MAX_BYTES, MAX_EPISODES, MAX_HITS, MAX_NAME_BYTES, MAX_TITLE_BYTES, MAX_TITLES,
-    ReadError, Show, read_episodes, read_search, read_show, read_titles,
+    Episode, MAX_BYTES, MAX_EPISODES, MAX_HITS, MAX_TITLE_BYTES, MAX_TITLES, ReadError, Show,
+    read_episodes, read_search, read_show, read_titles,
 };
 use std::collections::BTreeMap;
 
@@ -887,32 +887,6 @@ fn the_errors_say_what_went_wrong() {
     );
     let json = read_show(b"{").unwrap_err().to_string();
     assert!(json.contains("TVmaze"), "{json}");
-}
-
-/// Every name is stored, and is on each page that lists it: one of 8 MiB would be too.
-#[test]
-fn a_name_is_one_line_cut_to_a_length_and_an_address_that_is_too_long_is_none() {
-    let long = "é".repeat(100_000);
-    let show = serde_json::json!({
-        "id": 1, "name": format!("A\n{long}"), "status": long, "url": long,
-        "network": { "name": long }, "externals": { "imdb": long },
-        "_embedded": { "episodes": [{ "id": 2, "season": 1, "number": 1, "name": long }] },
-    });
-    let read = read_show(show.to_string().as_bytes()).unwrap();
-    assert!(read.name.starts_with("A éé"), "{:?}", &read.name[..8]);
-    let network = read.network.unwrap();
-    let status = read.status.unwrap();
-    for name in [&read.name, &network, &status, &read.episodes[0].name] {
-        assert!(
-            (MAX_NAME_BYTES - 1..=MAX_NAME_BYTES).contains(&name.len()),
-            "{} bytes",
-            name.len()
-        );
-    }
-    assert_eq!((read.url, read.imdb), (None, None));
-    let search = serde_json::json!([{ "score": 1, "show": show }]);
-    let hits = read_search(search.to_string().as_bytes()).unwrap();
-    assert!(hits[0].show.name.len() <= MAX_NAME_BYTES);
 }
 
 #[test]
