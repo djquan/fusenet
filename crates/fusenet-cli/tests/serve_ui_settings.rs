@@ -100,15 +100,21 @@ fn add_open(html: &str, id: &str) -> bool {
         .any(|word| word == "open")
 }
 
-/// The text of the `<dd>` of the fact labelled `label` in `html`, with its tags taken off.
+/// The text of the `<dd>` of the fact labelled `label` in `html`, with its tags taken off. One
+/// that is only the default has what that is now, which is in its title, after it: "Default (High)".
 fn fact(html: &str, label: &str) -> String {
-    let marker = format!("<dt>{label}</dt><dd>");
+    let marker = format!("<dt>{label}</dt><dd");
     let rest = html
         .split(&marker)
         .nth(1)
         .unwrap_or_else(|| panic!("no fact {label} in {html}"));
+    let (attrs, rest) = rest.split_once('>').unwrap();
     let text = rest.split("</dd>").next().unwrap();
-    text.replace("<code>", "").replace("</code>", "")
+    let text = text.replace("<code>", "").replace("</code>", "");
+    match attrs.strip_prefix(" title=\"") {
+        Some(title) => format!("{text} ({})", title.trim_end_matches('"')),
+        None => text,
+    }
 }
 
 /// The words of the `<summary>` of the first disclosure in `html`, with its tags taken off.
@@ -2713,6 +2719,8 @@ async fn the_security_page_has_no_example_that_looks_like_a_setting_and_asks_bef
     let stack = stack("settings-security-words", false, "").await;
     let visit = Visit::another(&stack, "/settings/security").await;
     let html = page(&stack, &visit, "/settings/security").await;
+    assert!(html.contains(">Make a new feed key</button>"), "{html}");
+    assert!(html.contains(">Make a new API key</button>"), "{html}");
     assert_eq!(
         html.matches("placeholder=\"").count(),
         html.matches("placeholder=\"\"").count(),
