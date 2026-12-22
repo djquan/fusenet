@@ -650,28 +650,51 @@ mod tests {
         store.sql(count).await.unwrap()
     }
 
-    /// Every page asks when an indexer began to fail, for as long as it fails.
+    /// Every page asks when an indexer began to fail, for as long as it fails, among 90 days of
+    /// events of busy ones: it reads few of them, whichever way the indexer fails.
     #[cfg(target_os = "linux")]
     #[tokio::test]
-    async fn when_an_indexer_began_to_fail_is_read_from_its_last_good_request_on() {
+    async fn when_an_indexer_began_to_fail_is_read_from_few_events_however_long_it_has_failed() {
         let dir = TempDir::new("failing-reads");
         let lock = DataDirLock::acquire(dir.path()).unwrap();
         let store = Store::open(lock).unwrap();
+        // Indexers 1 to 4 answer all the while. 5 answered until 20,000 and failed now and then
+        // since, 6 never answered, 7 failed once at 20,001 and was not asked again, and 8 began to
+        // fail at the end.
         let fill = |conn: &Connection| {
             conn.execute_batch(
-                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50000) \
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60000), \
+                 one(id) AS (VALUES (1), (2), (3), (4), (5), (6), (7), (8)), \
+                 asked(id, at, ok) AS (SELECT id, i, CASE id WHEN 5 THEN i <= 20000 WHEN 6 THEN 0 \
+                     WHEN 7 THEN i <= 20000 WHEN 8 THEN i <= 59980 ELSE 1 END \
+                   FROM n CROSS JOIN one ON i % 8 = id - 1) \
                  INSERT INTO indexer_event (indexer_id, at, kind, ok, millis, user_agent) \
-                   SELECT i % 5 + 1, i, 'rss', i <= 49990, 120, 'fusenet' FROM n;",
+                   SELECT id, at, CASE WHEN at % 3 THEN 'rss' ELSE 'query' END, ok, 120, 'fusenet' \
+                   FROM asked WHERE ok OR id = 8 OR at % 1000 = id - 1 AND (id <> 7 OR at < 21000) \
+                   ORDER BY at;",
             )?;
             Ok(())
         };
         store.sql(fill).await.unwrap();
-        let before = writer_reads(&store).await;
-        let span = store.sql(|conn| events::failure_span(conn, 1)).await;
-        let (first, last) = (49_995, 50_000);
-        assert_eq!(span.unwrap(), Some(FailureSpan { first, last }));
-        let reads = writer_reads(&store).await - before;
-        assert!(reads < 50, "{reads} reads for two failures");
+        let now = Timestamp::from_secs(60_000);
+        for (indexer, first, last) in [
+            (5, 20_004, 59_004),
+            (6, 5, 59_005),
+            (7, 20_006, 20_006),
+            (8, 59_983, 59_999),
+        ] {
+            let before = writer_reads(&store).await;
+            let span = store
+                .sql(move |conn| events::failure_span(conn, indexer, now))
+                .await;
+            assert_eq!(
+                span.unwrap(),
+                Some(FailureSpan { first, last }),
+                "{indexer}"
+            );
+            let reads = writer_reads(&store).await - before;
+            assert!(reads < 100, "{reads} reads for indexer {indexer}");
+        }
     }
 
     /// The step of every minute looks for the episodes that are due among those that are missing. By
