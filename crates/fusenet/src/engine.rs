@@ -8,7 +8,9 @@ use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
-use fusenet_nntp::{ArticleId, BodyError, Connector, DiscardBody, ErrorKind};
+use fusenet_nntp::{
+    ArticleId, BodyError, Connection, Connector, DiscardBody, ErrorKind, NntpStream,
+};
 use fusenet_nzb::Nzb;
 use tokio::sync::{Semaphore, broadcast, mpsc, oneshot, watch};
 use tokio::task::JoinSet;
@@ -485,7 +487,8 @@ impl Engine {
     }
 
     /// Connects to every configured server at once and logs in, as a job's connections do, and
-    /// says what each answered. Nothing is downloaded, and no job is started or disturbed.
+    /// says what each answered. A server with no login configured is asked whether it wants one.
+    /// Nothing is downloaded, and no job is started or disturbed.
     ///
     /// The results are in the order of the configuration.
     pub async fn check_servers(&self) -> Vec<ServerCheck> {
@@ -569,8 +572,9 @@ impl Engine {
 }
 
 /// Connects and logs in to one server that need not be configured yet, as a job's connections
-/// do with the timeouts of `tuning`, and says what it answered. Nothing is downloaded. The
-/// check's server id is 0. A server [`Engine::new`] would refuse is refused here the same way.
+/// do with the timeouts of `tuning`, and says what it answered. A server given no login is asked
+/// whether it wants one, and one that does is [`ServerFailure::AuthFailed`]. Nothing is
+/// downloaded. The check's server id is 0. A server [`Engine::new`] would refuse is refused here the same way.
 pub async fn check_server(
     server: &ServerConfig,
     tuning: &Tuning,
@@ -581,13 +585,22 @@ pub async fn check_server(
     Ok(log_in(id, &connector).await)
 }
 
-/// Connects to the server and logs in on a connection of its own, then says goodbye.
+/// The article a check with no login asks for. Nobody posts under `invalid` (RFC 2606).
+const NO_ARTICLE: &str = "check@fusenet.invalid";
+
+/// Connects to the server and logs in on a connection of its own, then says goodbye. With no
+/// login to send, it asks whether the server wants one ([`serves_anyone`]).
 async fn log_in(server: ServerId, connector: &Connector) -> ServerCheck {
     let started = Instant::now();
     let outcome = match connector.connect().await {
-        Ok(connection) => {
+        Ok(mut connection) => {
+            let served = if connector.logs_in() {
+                Ok(())
+            } else {
+                serves_anyone(&mut connection).await
+            };
             let _ = connection.quit().await;
-            Ok(())
+            served
         }
         Err(error) => Err(failure_from(&error)),
     };
@@ -595,6 +608,27 @@ async fn log_in(server: ServerId, connector: &Connector) -> ServerCheck {
         server,
         outcome,
         elapsed: started.elapsed(),
+    }
+}
+
+/// Whether the server answers a client that did not log in. A server says that it wants a login
+/// with `480`, and only to a command that needs one: the greeting says nothing of it, and `DATE`
+/// and `CAPABILITIES` are answered to anyone (INN's `nnrpd` does). `STAT` needs a login wherever
+/// `BODY` does, and its answer is one line even if the article is there. Any answer about the
+/// article, the group or the command itself comes from a server that let the client ask.
+async fn serves_anyone(connection: &mut Connection<NntpStream>) -> Result<(), ServerFailure> {
+    let Some(article) = ArticleId::parse(NO_ARTICLE) else {
+        return Ok(());
+    };
+    match connection.stat(&article, None).await {
+        Ok(_) => Ok(()),
+        Err(error)
+            if error.kind == ErrorKind::ArticleMissing
+                || matches!(error.code, Some(412 | 500 | 501 | 503)) =>
+        {
+            Ok(())
+        }
+        Err(error) => Err(failure_from(&error)),
     }
 }
 

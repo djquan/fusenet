@@ -63,6 +63,12 @@ struct NewServer {
     password: Option<String>,
 }
 
+impl NewServer {
+    fn login(&self) -> Option<(String, String)> {
+        self.username.clone().zip(self.password.clone())
+    }
+}
+
 pub async fn handle(mut ctx: Ctx) -> Response<Body> {
     if ctx.snap.password_set() {
         return reply::redirect(&ctx.at("/"));
@@ -150,6 +156,11 @@ pub async fn handle(mut ctx: Ctx) -> Response<Body> {
     if asked == Asked::Test {
         let found = test_server(submitted.server.as_ref()).await;
         let form = submitted.form.masked(&ctx, &news_password);
+        let login = submitted.server.as_ref().and_then(NewServer::login);
+        if let Some(needed) = found.login_needed(login.as_ref()) {
+            let errors = [SetupError::on("server_username", needed)];
+            return stay(&ctx, &action, StatusCode::OK, &errors, None, &form);
+        }
         return stay(&ctx, &action, StatusCode::OK, &[], Some(&found), &form);
     }
     save(ctx, submitted, &action).await
@@ -384,7 +395,7 @@ async fn test_server(server: Option<&NewServer>) -> Probe {
         host: server.host.clone(),
         port: server.port,
         tls: server.tls,
-        login: server.username.clone().zip(server.password.clone()),
+        login: server.login(),
     })
     .await
 }

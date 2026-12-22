@@ -219,7 +219,8 @@ pub struct StageTimings {
 pub struct ServerCheck {
     /// The server.
     pub server: ServerId,
-    /// `Ok` if it accepted the connection and the login, else why not.
+    /// `Ok` if it accepted the connection and the login, or wants no login when none is
+    /// configured, else why not.
     pub outcome: Result<(), ServerFailure>,
     /// How long connecting and logging in took, or took to fail.
     pub elapsed: Duration,

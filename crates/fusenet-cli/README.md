@@ -8,7 +8,7 @@ The `fusenet` command. It reads a TOML config file, hands an NZB to the [`fusene
 | --- | --- |
 | `fusenet download <FILE>` | Downloads the post, verifies and repairs it with PAR2, and unpacks its RAR sets into `<output>/<job name>/` |
 | `fusenet inspect <FILE>` | Prints the NZB's files, sizes, PAR2 blocks, groups and warnings. It does not connect to anything |
-| `fusenet config check` | Connects and logs in to each configured server and says what each answered. Exits 0 when every server can be used, 3 when one cannot |
+| `fusenet config check` | Connects and logs in to each configured server and says what each answered. A server with no login in the file is asked whether it wants one. Exits 0 when every server can be used, 3 when one cannot |
 | `fusenet serve` | Runs the web server of [`fusenet-server`](../fusenet-server/README.md) until SIGTERM or SIGINT stops it. See [`fusenet serve`](#fusenet-serve) |
 | `fusenet auth set-password`, `fusenet auth rotate-key` | Change the web server's UI password or one of its API keys from a shell, and ask a running server to reload. See [`fusenet auth`](#fusenet-auth) |
 | `fusenet import sabnzbd <ini>`, `fusenet import prowlarr <backup>` | Bring the servers, categories, keys, indexers and apps of SABnzbd and Prowlarr into the config file, and ask a running server to reload. See [`fusenet import`](#fusenet-import) |

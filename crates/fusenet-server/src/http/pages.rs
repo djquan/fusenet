@@ -301,14 +301,18 @@ mod tests {
             page.find("class=\"actions\"") < page.find("id=\"setup-result\""),
             "the result is under the buttons"
         );
+        let found = Probe::Ok {
+            ms: 12,
+            logged_in: true,
+        };
         let after = setup(
             &first_run,
             "/setup",
             &[],
-            Some(&Probe::Ok { ms: 12 }),
+            Some(&found),
             &SetupForm::default(),
         );
-        let piece = setup_result(&[], Some(&Probe::Ok { ms: 12 }));
+        let piece = setup_result(&[], Some(&found));
         assert!(after.contains(&piece), "{after}");
         assert_eq!(setup_result(&[], None), "");
     }

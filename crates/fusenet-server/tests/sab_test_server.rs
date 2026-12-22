@@ -333,6 +333,10 @@ mod the_words_of_every_outcome {
                 "Authentication failed, check username/password.",
             ),
             (
+                Outcome::LoginNeeded,
+                "Server requires username and password.",
+            ),
+            (
                 Outcome::TooManyConnections,
                 "Too many connections, please pause downloading or try again later",
             ),

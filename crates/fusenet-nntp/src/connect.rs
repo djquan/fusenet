@@ -155,6 +155,11 @@ impl Connector {
         })
     }
 
+    /// Whether [`connect`](Self::connect) logs in.
+    pub fn logs_in(&self) -> bool {
+        self.credentials.is_some()
+    }
+
     /// Connects, completes the TLS handshake if there is one, reads the greeting and
     /// authenticates, each stage under its timeout.
     pub async fn connect(&self) -> Result<Connection<NntpStream>, NntpError> {

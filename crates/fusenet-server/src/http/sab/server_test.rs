@@ -9,9 +9,8 @@
 //! no address a name resolved to, no text of a remote server.
 //!
 //! What differs from 4.5.4: it does not probe ports 80, 119 and 563 to guess what a failed
-//! connection was meant to be; `ssl_verify` and `ssl_ciphers` are read by nobody (the check always
-//! verifies the certificate, against the platform's roots); and a server that wants a login and is
-//! given none is let in, since the check stops at the greeting when it has nothing to send.
+//! connection was meant to be; and `ssl_verify` and `ssl_ciphers` are read by nobody (the check
+//! always verifies the certificate, against the platform's roots).
 
 use std::fmt;
 use std::time::Duration;
@@ -133,6 +132,7 @@ impl ServerTest {
         let message = match outcome {
             Outcome::Accepted => "Connection Successful!".to_owned(),
             Outcome::AuthFailed => "Authentication failed, check username/password.".to_owned(),
+            Outcome::LoginNeeded => "Server requires username and password.".to_owned(),
             Outcome::TooManyConnections => {
                 "Too many connections, please pause downloading or try again later".to_owned()
             }
@@ -170,6 +170,8 @@ pub enum Outcome {
     Accepted,
     /// The login was refused.
     AuthFailed,
+    /// The server wants a login and the request has none.
+    LoginNeeded,
     /// The server has no room for another connection.
     TooManyConnections,
     /// The server did not answer in time.
