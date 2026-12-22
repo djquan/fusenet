@@ -3765,6 +3765,37 @@ async fn an_episode_of_a_season_that_is_opened_is_followed() {
     browser.assert_clean("a season that is followed").await;
 }
 
+/// A season that was opened while the server was away has its rows once it is back, and one that was
+/// closed again meanwhile is not asked for.
+#[tokio::test]
+async fn an_opened_season_asks_for_its_rows_again_until_it_has_them() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-long-away").await;
+    let id = world.add(4100, "any", "none").await;
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    browser
+        .eval("window.failed = 0; document.addEventListener('htmx:sendError', () => { failed += 1; }); true")
+        .await;
+    let offline = |on: bool| json!({"cmd": "offline", "on": on});
+    browser.call(offline(true)).await;
+    browser.click("#season-4-head h2").await;
+    browser.click("#season-3-head h2").await;
+    browser.wait_for("failed > 0", 15).await;
+    browser.click("#season-3-head h2").await;
+    let failed = browser.eval("failed").await.as_u64().unwrap();
+    browser.wait_for(&format!("failed > {failed}"), 30).await;
+    browser.call(offline(false)).await;
+    let rows = |season: u8| {
+        format!("document.querySelectorAll('#season-{season}-rows > .episode').length")
+    };
+    browser.wait_for(&format!("{} === 25", rows(4)), 30).await;
+    assert_eq!(browser.eval(&rows(3)).await, 0, "it was closed again");
+}
+
 /// A look of the poller that was on its way when a season was opened knows nothing of the rows that
 /// came meanwhile, and has the page follow them from what it saw itself.
 #[tokio::test]

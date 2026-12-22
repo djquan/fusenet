@@ -28,6 +28,7 @@
 //                                 machine's font with the browser's text set a fifth larger
 //   throttle rate                 CPU throttling, 1 for none
 //   network mbits ms              a connection of that many Mbit/s each way and that round trip
+//   offline on                    whether no request reaches the server, as when it is away
 //   hold pattern [first]          keeps the requests whose address matches (`*/live?*`) in the browser,
 //                                 the first so many of them or all
 //   held                          how many it has kept so far
@@ -170,6 +171,7 @@ const commands = {
     });
     return true;
   },
+  offline: ({ on }) => send('Network.emulateNetworkConditions', { offline: on, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }).then(() => true),
   async hold({ pattern, first = Infinity }) {
     keeping = { first, kept: [] };
     await send('Fetch.enable', { patterns: [{ urlPattern: pattern }] });
