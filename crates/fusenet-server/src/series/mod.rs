@@ -6,8 +6,8 @@
 //! are its own).
 //!
 //! ```text
-//!   Series pages ──► add, remove, set_monitored, ask_search, set_category ─┐
-//!                    list, detail                                          │
+//!   Series pages ──► add, remove, set_monitored, set_resolution, ─────────┐
+//!                    ask_search, set_category, list, detail                │
 //!   watcher ───────► refresh_due, hunt, the store's grabs ─────────────────┤
 //!        ▲                                                                 ▼
 //!        └── wake() ◄── ask_search, add of a whole show        Series ──► Store, ConfigWriter
@@ -33,6 +33,7 @@ mod watch;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use fusenet_tv::choose::ResolutionFilter;
 use tokio::sync::Notify;
 
 pub use add::{REFRESH_EVERY_SECS, REFRESH_PER_CALL, RefreshReport};
@@ -129,6 +130,21 @@ impl Series {
     /// [`ask_search`](Self::ask_search) does.
     pub async fn set_monitored(&self, target: SeriesTarget, on: bool) -> Result<(), SeriesError> {
         if self.inner.store.set_series_monitored(target, on).await? {
+            Ok(())
+        } else {
+            Err(SeriesError::NotFound)
+        }
+    }
+
+    /// Wants the show in `resolution` from now on. It says what later grabs may be of: the files
+    /// that are here stay, and nothing is searched for because of it.
+    pub async fn set_resolution(
+        &self,
+        id: SeriesId,
+        resolution: ResolutionFilter,
+    ) -> Result<(), SeriesError> {
+        let store = &self.inner.store;
+        if store.set_series_resolution(id, resolution).await? {
             Ok(())
         } else {
             Err(SeriesError::NotFound)

@@ -357,6 +357,22 @@ impl Store {
             .await
     }
 
+    /// Wants the show in `resolution` from now on: a release grabbed later is of it. What the
+    /// show has stays, and nothing is searched for. `false` when no such show is stored.
+    pub async fn set_series_resolution(
+        &self,
+        id: SeriesId,
+        resolution: ResolutionFilter,
+    ) -> Result<bool, StoreError> {
+        self.sql(move |conn| {
+            Ok(conn
+                .prepare("UPDATE series SET resolution = ?2 WHERE id = ?1")?
+                .execute(params![id.get(), resolution.to_string()])?
+                > 0)
+        })
+        .await
+    }
+
     /// Removes a show with its episodes, grabs, blocks and queued searches. The files it had
     /// stay where they are. `false` when no such show is stored.
     pub async fn remove_series(&self, id: SeriesId) -> Result<bool, StoreError> {
