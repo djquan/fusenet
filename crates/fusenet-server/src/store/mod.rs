@@ -646,6 +646,30 @@ mod tests {
         store.sql(count).await.unwrap()
     }
 
+    /// Every page asks when an indexer began to fail, for as long as it fails.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn when_an_indexer_began_to_fail_is_read_from_its_last_good_request_on() {
+        let dir = TempDir::new("failing-reads");
+        let lock = DataDirLock::acquire(dir.path()).unwrap();
+        let store = Store::open(lock).unwrap();
+        let fill = |conn: &Connection| {
+            conn.execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 50000) \
+                 INSERT INTO indexer_event (indexer_id, at, kind, ok, millis, user_agent) \
+                   SELECT i % 5 + 1, i, 'rss', i <= 49990, 120, 'fusenet' FROM n;",
+            )?;
+            Ok(())
+        };
+        store.sql(fill).await.unwrap();
+        let before = writer_reads(&store).await;
+        let span = store.sql(|conn| events::failure_span(conn, 1)).await;
+        let (first, last) = (49_995, 50_000);
+        assert_eq!(span.unwrap(), Some(FailureSpan { first, last }));
+        let reads = writer_reads(&store).await - before;
+        assert!(reads < 50, "{reads} reads for two failures");
+    }
+
     /// The step of every minute looks for the episodes that are due among those that are missing. By
     /// an index of every episode it reads a page of the table for each one, wherever it is.
     #[cfg(target_os = "linux")]

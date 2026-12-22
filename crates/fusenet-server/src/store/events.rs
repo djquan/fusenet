@@ -1,7 +1,7 @@
 //! Reads over `indexer_event` for Prowlarr's API: when an indexer's failing streak began and when
 //! it last failed. The events are written by the indexer client (`indexers.rs`).
 
-use rusqlite::params;
+use rusqlite::{Connection, params};
 
 use super::{EventKind, Store, StoreError};
 
@@ -20,18 +20,25 @@ impl Store {
     pub async fn failure_span(&self, indexer_id: u16) -> Result<Option<FailureSpan>, StoreError> {
         self.inner
             .readers
-            .read(move |conn| {
-                let (first, last): (Option<i64>, Option<i64>) = conn
-                    .prepare(
-                        "SELECT MIN(at), MAX(at) FROM indexer_event \
-                         WHERE indexer_id = ?1 AND ok = 0 AND id > COALESCE( \
-                           (SELECT MAX(id) FROM indexer_event WHERE indexer_id = ?1 AND ok = 1), 0)",
-                    )?
-                    .query_row(params![indexer_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
-                Ok(first.zip(last).map(|(first, last)| FailureSpan { first, last }))
-            })
+            .read(move |conn| failure_span(conn, indexer_id))
             .await
     }
+}
+
+pub(super) fn failure_span(
+    conn: &Connection,
+    indexer_id: u16,
+) -> Result<Option<FailureSpan>, StoreError> {
+    let (first, last): (Option<i64>, Option<i64>) = conn
+        .prepare(
+            "SELECT MIN(at), MAX(at) FROM indexer_event \
+             WHERE indexer_id = ?1 AND ok = 0 AND id > COALESCE( \
+               (SELECT MAX(id) FROM indexer_event WHERE indexer_id = ?1 AND ok = 1), 0)",
+        )?
+        .query_row(params![indexer_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
+    Ok(first
+        .zip(last)
+        .map(|(first, last)| FailureSpan { first, last }))
 }
 
 /// Which events a read looks at: those from `from` to `to`, both included, of these indexers.
