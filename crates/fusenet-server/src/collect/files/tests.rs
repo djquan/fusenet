@@ -370,3 +370,26 @@ fn only_a_folder_directly_in_the_incoming_folder_is_removed() {
     assert!(library.exists(), "never the library");
     remove_finished(Path::new("/")).unwrap();
 }
+
+/// Unraid's user shares keep a file that is removed while it is open under another name, and its
+/// folder then refuses to go. A folder nobody may write in refuses the same way here.
+#[test]
+fn a_folder_that_cannot_go_keeps_nothing_else_of_its_job() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new("import-remove-held");
+    let job = tmp.path().join("library/.fusenet/Show.S01E01");
+    for number in 0..40 {
+        write(&job.join(format!("folder-{number:02}/a.nfo")), b"x");
+        write(&job.join(format!("file-{number:02}.nfo")), b"x");
+    }
+    let held = job.join("folder-20");
+    fs::set_permissions(&held, fs::Permissions::from_mode(0o555)).unwrap();
+    let removed = remove_finished(&job);
+    fs::set_permissions(&held, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(removed.is_err());
+    let left: Vec<_> = fs::read_dir(&job)
+        .unwrap()
+        .map(|entry| entry.unwrap().file_name())
+        .collect();
+    assert_eq!(left, ["folder-20"]);
+}

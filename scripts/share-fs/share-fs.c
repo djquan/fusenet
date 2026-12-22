@@ -279,6 +279,17 @@ static int do_mkdir(const char *path, mode_t mode)
 	return mkdir(real, mode) ? -errno : own(real);
 }
 
+static int do_mknod(const char *path, mode_t mode, dev_t device)
+{
+	char real[PATH_MAX];
+	int disk = turn();
+	int made = make_parent(disk, path);
+	if (made)
+		return made;
+	at(real, disk, path);
+	return mknod(real, mode, device) ? -errno : own(real);
+}
+
 static int do_unlink(const char *path)
 {
 	char real[PATH_MAX];
@@ -450,7 +461,7 @@ static void *do_init(struct fuse_conn_info *conn, struct fuse_config *config)
 static const struct fuse_operations operations = {
 	.init = do_init, .getattr = do_getattr, .readdir = do_readdir, .create = do_create,
 	.open = do_open, .read = do_read, .write = do_write, .release = do_release,
-	.fsync = do_fsync, .fsyncdir = do_fsyncdir, .truncate = do_truncate, .mkdir = do_mkdir,
+	.fsync = do_fsync, .fsyncdir = do_fsyncdir, .truncate = do_truncate, .mkdir = do_mkdir, .mknod = do_mknod,
 	.unlink = do_unlink, .rmdir = do_rmdir, .symlink = do_symlink, .readlink = do_readlink,
 	.rename = do_rename, .link = do_link, .chmod = do_chmod, .chown = do_chown,
 	.utimens = do_utimens, .statfs = do_statfs, .getxattr = do_getxattr,
