@@ -333,6 +333,7 @@ The status of a download, in the order the checks run (HP7):
 | The indexer answers 404, 410 or error 300 | 404, error 300, the grab failed, the indexer not held |
 | 200 with a body that is no NZB | 404, error 300 with the reason, the indexer not held |
 | The indexer's error 100 to 199 or 401 or 403 | 403 with its error, and the indexer is held until it is edited |
+| A 403 with a page of HTML, as Cloudflare sends in the indexer's place | 502, and the indexer is backed off: its key was not refused |
 | 429, or `Request limit reached` | 429 with its `Retry-After`, and the indexer is held until then |
 | No answer, 5xx, or a link the client refuses (HP12) | 502, error 900; the indexer is backed off for no answer, not for a refused link |
 
@@ -395,7 +396,7 @@ flowchart LR
 
 | `Hold` | Set by | Indexers chip (look) | Line under it |
 | --- | --- | --- | --- |
-| `Backoff { until }` | no answer, a 5xx, error 900, a page that is no Newznab | `Failing` (bad) | {last_error} fusenet asks it again in {wait}. |
+| `Backoff { until }` | no answer, a 5xx, error 900, a page that is no Newznab, a firewall's 403 page | `Failing` (bad) | {last_error} fusenet asks it again in {wait}. |
 | `Limit { until }` | a 429 or the limit error | `Limit reached` (wait) | The indexer says its request limit is reached. fusenet asks it again in {wait}. |
 | `Auth` | 401, 403, an error 100 to 199; lifted by an edit, a test or a restart | `Key refused` (bad) | {last_error} |
 
