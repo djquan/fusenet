@@ -3199,7 +3199,7 @@ async fn a_show_is_added_with_nothing_set_first_and_its_episodes_are_listed_and_
     browser.assert_clean("after Add").await;
     assert_eq!(
         browser
-            .eval("Array.from(document.querySelectorAll('#show-facts dd')).map((e) => e.textContent).join('|')")
+            .eval("Array.from(document.querySelectorAll('#show-facts dd')).map((e) => e.querySelector('select')?.value ?? e.textContent).join('|')")
             .await,
         "NBC|Ended|720p|0/3|526"
     );
@@ -3255,7 +3255,7 @@ async fn a_show_is_added_with_nothing_set_first_and_its_episodes_are_listed_and_
     );
     assert_eq!(
         browser
-            .eval("document.querySelector('#show-facts div:nth-last-child(2) dd').textContent")
+            .eval("document.getElementById('show-count').textContent")
             .await,
         "2/3",
         "the show's count is of what aired, monitored or not"
@@ -3475,7 +3475,7 @@ async fn one_poller_follows_every_grabbed_row_of_a_show_in_the_browser() {
     );
     assert_eq!(
         browser
-            .eval("document.querySelector('#show-facts div:nth-last-child(2) dd').textContent")
+            .eval("document.getElementById('show-count').textContent")
             .await,
         "2/3"
     );

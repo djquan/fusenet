@@ -1179,7 +1179,7 @@ async fn adding_from_a_row_goes_to_the_show_whichever_way_the_form_is_sent() {
     assert!(list.contains("<p class=\"count\" data-f=\"total\">1 series</p>"));
     assert!(list.contains("<a href=\"/series/1\">The Office (2005)</a>"));
     let show = world.get("/series/1").await.text();
-    assert!(show.contains("<dt>Resolution</dt><dd>1080p</dd>"), "{show}");
+    assert_eq!(resolution(&show), "1080p");
 
     let plain = world
         .form(
@@ -1190,7 +1190,7 @@ async fn adding_from_a_row_goes_to_the_show_whichever_way_the_form_is_sent() {
     assert_eq!(plain.status, 303);
     assert_eq!(plain.header("location"), Some("/series/2"));
     let defaults = world.get("/series/2").await.text();
-    assert!(defaults.contains("<dt>Resolution</dt><dd>Any</dd>"));
+    assert_eq!(resolution(&defaults), "any");
 
     let again = world.htmx("/series/add/526", &[]).await;
     assert_eq!(again.status, 200);
@@ -1257,12 +1257,12 @@ async fn a_show_page_has_a_table_for_each_season_and_the_state_of_each_episode()
     for fact in [
         "<dt>Network</dt><dd>NBC</dd>",
         "<dt>Status</dt><dd>Ended</dd>",
-        "<dt>Resolution</dt><dd>Any</dd>",
-        "<dt>Episodes</dt><dd>0/3</dd>",
         "<dt>TVmaze</dt><dd><a href=\"https://www.tvmaze.com/shows/526\" rel=\"noreferrer noopener\" target=\"_blank\">526</a></dd>",
     ] {
         assert!(html.contains(fact), "{fact}: {html}");
     }
+    assert_eq!(resolution(&html), "any");
+    assert_eq!(show_count(&html), "0/3");
     assert!(html.contains("<details class=\"season\" id=\"season-1\" open>"));
     assert!(html.contains("<details class=\"season\" id=\"season-2\" open>"));
     assert!(html.contains("<h2>Season 1</h2>"));
@@ -1300,7 +1300,7 @@ async fn a_show_page_has_a_table_for_each_season_and_the_state_of_each_episode()
             "hx-get=\"/series/{id}/search?id=1\" hx-trigger=\"every 2s\" hx-target=\"this\" hx-swap=\"outerHTML\" aria-label=\"Search The Office\">Searching…</button>"
         ),
         format!(
-            "hx-post=\"/series/{id}/unmonitor\" hx-target=\"#show\" hx-swap=\"outerHTML\">Monitored</button>"
+            "hx-post=\"/series/{id}/unmonitor\" hx-target=\"#seasons\" hx-swap=\"outerHTML\">Monitored</button>"
         ),
         format!(
             "hx-post=\"/series/{id}/remove\" hx-swap=\"none\" hx-confirm=\"Remove The Office? Its files stay.\">Remove</button>"
@@ -1384,7 +1384,7 @@ async fn a_special_with_no_number_is_listed_under_the_specials_and_has_no_button
         1,
         "it is stored"
     );
-    assert!(html.contains("<dt>Episodes</dt><dd>0/1</dd>"), "{html}");
+    assert_eq!(show_count(&html), "0/1");
 }
 
 /// The reviewer's long show listed its specials and Season 1 first, and the season airing now 32
@@ -1501,7 +1501,7 @@ async fn an_episode_that_has_a_file_or_a_grab_says_so_and_one_poller_follows_the
         "1/2",
         "one file of two that are wanted"
     );
-    assert!(html.contains("<dt>Episodes</dt><dd>1/3</dd>"));
+    assert_eq!(show_count(&html), "1/3");
 
     let quiet = world.htmx_get(&url).await;
     assert_eq!(
@@ -1533,7 +1533,7 @@ async fn an_episode_that_has_a_file_or_a_grab_says_so_and_one_poller_follows_the
     );
     assert_eq!(season_count(&changed, 1), "2/2");
     assert!(!changed.contains("id=\"season-2-head\""));
-    assert_eq!(episodes_fact(&changed).as_deref(), Some("2/3"));
+    assert_eq!(sent_count(&changed).as_deref(), Some("2/3"));
     assert!(changed.contains("<div id=\"show-poll\" hx-swap-oob=\"true\""));
     let (url, _) = poller(&changed).expect("one row is grabbed still");
     assert_eq!(url, format!("/series/{id}/grabbed?history={dundies}"));
@@ -1783,18 +1783,15 @@ async fn monitoring_an_episode_a_season_or_the_show_answers_with_what_changed() 
     assert_eq!(show.status, 200);
     let html = show.text();
     assert!(
-        html.starts_with("<div id=\"show\" class=\"show\">"),
-        "{html}"
+        html.starts_with("<div id=\"seasons\""),
+        "the seasons, and not the resolution, which may be open: {html}"
     );
     assert_eq!(
         states(&html),
         ["Unmonitored", "Unmonitored", "Unmonitored", "Unaired"]
     );
     assert!(!pressed(&html, "monitor-show"));
-    assert!(
-        html.contains("<h1>The Office (2005)</h1>"),
-        "the whole show comes back"
-    );
+    assert_eq!(sent_count(&html).as_deref(), Some("0/3"));
     let theirs = world.get(&format!("/series/{other}")).await.text();
     assert_eq!(states(&theirs), ["Wanted"], "another show was left alone");
     let all = world.htmx(&format!("/series/{id}/monitor"), &[]).await;
@@ -1868,24 +1865,93 @@ async fn the_shows_toggle_watches_the_show_and_leaves_each_episodes_own_choice()
         ["Unmonitored", "Unmonitored", "Unmonitored", "Unaired"]
     );
     assert_eq!(toggles(&html), [false, false, true, true]);
-    assert!(html.contains("<dt>Episodes</dt><dd>0/3</dd>"), "{html}");
+    assert_eq!(show_count(&html), "0/3");
     world.htmx(&format!("/series/{id}/monitor"), &[]).await;
     let html = page().await;
     assert_eq!(
         states(&html),
         ["Unmonitored", "Unmonitored", "Wanted", "Unaired"]
     );
-    assert!(html.contains("<dt>Episodes</dt><dd>0/3</dd>"), "{html}");
+    assert_eq!(show_count(&html), "0/3");
 }
 
-/// The show's facts as an answer sends them out of band: what its `Episodes` says.
-fn episodes_fact(answer: &str) -> Option<String> {
-    let facts = between(
+/// The count of the show's episodes, as its page says it.
+fn show_count(page: &str) -> String {
+    between(page, "<span id=\"show-count\">", "</span>")
+        .unwrap()
+        .to_owned()
+}
+
+/// The same as an answer sends it out of band.
+fn sent_count(answer: &str) -> Option<String> {
+    between(
         answer,
-        "<dl class=\"facts-line\" id=\"show-facts\" hx-swap-oob=\"true\">",
-        "</dl>",
-    )?;
-    between(facts, "<dt>Episodes</dt><dd>", "</dd>").map(str::to_owned)
+        "<span id=\"show-count\" hx-swap-oob=\"true\">",
+        "</span>",
+    )
+    .map(str::to_owned)
+}
+
+/// The resolution the select of a show's page has chosen.
+fn resolution(page: &str) -> String {
+    let select = between(page, "<select id=\"show-resolution\"", "</select>").unwrap();
+    let chosen: Vec<&str> = select
+        .split("<option value=\"")
+        .filter(|option| option.contains(" selected>"))
+        .map(|option| option.split('"').next().unwrap())
+        .collect();
+    assert_eq!(chosen.len(), 1, "{select}");
+    chosen[0].to_owned()
+}
+
+/// The auditor could change the resolution of a show only by removing it and adding it again.
+#[tokio::test]
+async fn the_resolution_of_a_show_is_a_choice_on_its_page_whichever_way_it_is_sent() {
+    let world = World::start("series-resolution").await;
+    let id = world.add(526, "any", "none").await;
+    let path = format!("/series/{id}/resolution");
+    let page = world.get(&format!("/series/{id}")).await.text();
+    let form = between(&page, "<form id=\"resolution-form\"", "</form>").unwrap();
+    for part in [
+        format!("method=\"post\" action=\"{path}\" hx-post=\"{path}\" hx-trigger=\"change\""),
+        format!("name=\"csrf\" value=\"{}\"", world.visit.token),
+        "<noscript><button".to_owned(),
+    ] {
+        assert!(form.contains(&part), "{part}: {form}");
+    }
+    assert!(page.contains("<label for=\"show-resolution\">Resolution</label>"));
+
+    let chosen = world.htmx(&path, &[("resolution", "720p")]).await;
+    assert_eq!(
+        (chosen.status, chosen.text().as_str()),
+        (204, ""),
+        "the select shows the choice already"
+    );
+    assert_eq!(
+        notice(&chosen),
+        serde_json::json!({"notice": {"kind": "ok", "text": "Resolution: 720p"}})
+    );
+    let show = || async { world.get(&format!("/series/{id}")).await.text() };
+    assert_eq!(resolution(&show().await), "720p");
+    assert_eq!(world.searches(), [], "nothing is searched for because of it");
+
+    let plain = world.form(&path, &[("resolution", "1080p")]).await;
+    assert_eq!(plain.status, 303);
+    assert_eq!(
+        plain.header("location"),
+        Some(format!("/series/{id}").as_str())
+    );
+    assert_eq!(resolution(&show().await), "1080p");
+
+    for wrong in ["", "4k", "unknown"] {
+        let refused = world.htmx(&path, &[("resolution", wrong)]).await;
+        assert_eq!(refused.status, 400, "{wrong:?}");
+    }
+    assert_eq!(resolution(&show().await), "1080p");
+    let nobody = world
+        .htmx("/series/999/resolution", &[("resolution", "any")])
+        .await;
+    assert_eq!(nobody.status, 404);
 }
 
 /// The facts beside the rows an answer changed are read with them.
@@ -1898,19 +1964,15 @@ async fn a_toggle_sends_the_shows_count_of_episodes_which_monitoring_does_not_ch
         .htmx(&format!("/series/{id}/episode/{pilot}/unmonitor"), &[])
         .await
         .text();
-    assert_eq!(episodes_fact(&off).as_deref(), Some("0/3"), "{off}");
+    assert_eq!(sent_count(&off).as_deref(), Some("0/3"), "{off}");
     world.give_file(pilot, "1080p WEB-DL");
     let season = world
         .htmx(&format!("/series/{id}/season/1/unmonitor"), &[])
         .await
         .text();
-    assert_eq!(episodes_fact(&season).as_deref(), Some("1/3"), "{season}");
+    assert_eq!(sent_count(&season).as_deref(), Some("1/3"), "{season}");
     let page = world.get(&format!("/series/{id}")).await.text();
-    assert!(
-        page.contains("<dl class=\"facts-line\" id=\"show-facts\">"),
-        "the page's facts are what an answer replaces: {page}"
-    );
-    assert!(page.contains("<dt>Episodes</dt><dd>1/3</dd>"));
+    assert_eq!(show_count(&page), "1/3");
 }
 
 #[tokio::test]
