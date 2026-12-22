@@ -9,7 +9,7 @@ use crate::series_kit;
 use fusenet_server::domain::{EpisodeState, Monitor, SeriesId, SeriesTarget};
 use fusenet_server::series::{REFRESH_EVERY_SECS, REFRESH_PER_CALL, SeriesError, TvmazeError};
 use fusenet_server::store::Refreshed;
-use fusenet_testserver::{FakeShow, TvmazeFaults};
+use fusenet_testserver::{FakeShow, HttpFaults};
 use series_kit::{DAY, OFFICE, Rig, at, episode, grab, how, import, office};
 
 const HOUR: i64 = 3_600;
@@ -231,9 +231,9 @@ async fn a_refresh_that_tvmaze_refuses_changes_nothing() {
     rig.tvmaze.set_shows(vec![office_with_one_more(now)]);
     rig.clock.advance(HOUR);
 
-    rig.tvmaze.set_faults(TvmazeFaults {
+    rig.tvmaze.set_faults(HttpFaults {
         too_many: 1,
-        ..TvmazeFaults::default()
+        ..HttpFaults::default()
     });
     assert!(matches!(
         rig.series.refresh(id).await,
@@ -241,9 +241,9 @@ async fn a_refresh_that_tvmaze_refuses_changes_nothing() {
     ));
     assert_eq!(rig.series.detail(id).await.unwrap().unwrap(), before);
 
-    rig.tvmaze.set_faults(TvmazeFaults {
+    rig.tvmaze.set_faults(HttpFaults {
         error: true,
-        ..TvmazeFaults::default()
+        ..HttpFaults::default()
     });
     assert!(matches!(
         rig.series.refresh(id).await,
@@ -251,7 +251,7 @@ async fn a_refresh_that_tvmaze_refuses_changes_nothing() {
     ));
     assert_eq!(rig.series.detail(id).await.unwrap().unwrap(), before);
 
-    rig.tvmaze.set_faults(TvmazeFaults::default());
+    rig.tvmaze.set_faults(HttpFaults::default());
     assert_eq!(rig.series.refresh(id).await.unwrap(), counts(1, 0, 0));
 }
 
@@ -416,9 +416,9 @@ async fn a_failure_that_says_tvmaze_is_down_stops_the_call_and_the_show_waits_fi
     rig.clock.advance(REFRESH_EVERY_SECS);
     let asked = rig.tvmaze.requests().len();
 
-    rig.tvmaze.set_faults(TvmazeFaults {
+    rig.tvmaze.set_faults(HttpFaults {
         error: true,
-        ..TvmazeFaults::default()
+        ..HttpFaults::default()
     });
     let report = rig.series.refresh_due(rig.clock.now()).await;
     assert!(report.refreshed.is_empty());
@@ -431,7 +431,7 @@ async fn a_failure_that_says_tvmaze_is_down_stops_the_call_and_the_show_waits_fi
     assert_eq!(rig.tvmaze.requests().len(), asked + 1);
 
     // TVmaze is back. The show that failed is left alone for fifteen minutes; the others are read.
-    rig.tvmaze.set_faults(TvmazeFaults::default());
+    rig.tvmaze.set_faults(HttpFaults::default());
     rig.clock.advance(14 * 60);
     let report = rig.series.refresh_due(rig.clock.now()).await;
     assert_eq!(

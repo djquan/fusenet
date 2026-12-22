@@ -3,101 +3,20 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+mod http;
+
 use std::collections::BTreeSet;
-use std::net::SocketAddr;
 use std::time::Duration;
 
-use fusenet_testserver::{FakeShow, TvmazeConfig, TvmazeFaults, TvmazeServer};
+use fusenet_testserver::{FakeShow, HttpFaults, TvmazeConfig, TvmazeServer};
+use http::{Reply, WAIT, send};
 use serde_json::Value;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpStream;
 
-const WAIT: Duration = Duration::from_secs(20);
-
 /// 2013-09-25T00:00:00Z.
 const ALPHA_PILOT: i64 = 1_380_067_200;
 const DAY: i64 = 86_400;
-
-struct Reply {
-    status: u16,
-    headers: Vec<(String, String)>,
-    body: Vec<u8>,
-}
-
-impl Reply {
-    fn header(&self, name: &str) -> Option<&str> {
-        self.headers
-            .iter()
-            .find(|(known, _)| known.eq_ignore_ascii_case(name))
-            .map(|(_, value)| value.as_str())
-    }
-
-    fn json(&self) -> Value {
-        serde_json::from_slice(&self.body)
-            .unwrap_or_else(|error| panic!("{error}: {:?}", String::from_utf8_lossy(&self.body)))
-    }
-}
-
-async fn send(addr: SocketAddr, method: &str, target: &str) -> Reply {
-    let mut stream = TcpStream::connect(addr).await.unwrap();
-    let request =
-        format!("{method} {target} HTTP/1.1\r\nHost: {addr}\r\nConnection: close\r\n\r\n");
-    stream.write_all(request.as_bytes()).await.unwrap();
-    let mut raw = Vec::new();
-    tokio::time::timeout(WAIT, stream.read_to_end(&mut raw))
-        .await
-        .expect("no answer")
-        .unwrap();
-    let split = raw
-        .windows(4)
-        .position(|window| window == b"\r\n\r\n")
-        .unwrap_or_else(|| panic!("no header end in {:?}", String::from_utf8_lossy(&raw)));
-    let head = String::from_utf8(raw[..split].to_vec()).unwrap();
-    let mut lines = head.split("\r\n");
-    let status = lines
-        .next()
-        .unwrap()
-        .split(' ')
-        .nth(1)
-        .unwrap()
-        .parse()
-        .unwrap();
-    let headers = lines
-        .map(|line| {
-            let (name, value) = line.split_once(':').unwrap();
-            (name.trim().to_owned(), value.trim().to_owned())
-        })
-        .collect();
-    Reply {
-        status,
-        headers,
-        body: decode_chunks(&raw[split + 4..], &head),
-    }
-}
-
-/// The body, with chunked transfer coding undone if the head says it is used.
-fn decode_chunks(body: &[u8], head: &str) -> Vec<u8> {
-    if !head
-        .to_ascii_lowercase()
-        .contains("transfer-encoding: chunked")
-    {
-        return body.to_vec();
-    }
-    let mut out = Vec::new();
-    let mut rest = body;
-    loop {
-        let line_end = rest.windows(2).position(|w| w == b"\r\n").unwrap();
-        let size =
-            usize::from_str_radix(std::str::from_utf8(&rest[..line_end]).unwrap().trim(), 16)
-                .unwrap();
-        rest = &rest[line_end + 2..];
-        if size == 0 {
-            return out;
-        }
-        out.extend_from_slice(&rest[..size]);
-        rest = &rest[size + 2..];
-    }
-}
 
 async fn get(server: &TvmazeServer, target: &str) -> Reply {
     send(server.addr(), "GET", target).await
@@ -146,8 +65,8 @@ async fn start() -> TvmazeServer {
         .unwrap()
 }
 
-fn faults(change: impl FnOnce(&mut TvmazeFaults)) -> TvmazeFaults {
-    let mut faults = TvmazeFaults::default();
+fn faults(change: impl FnOnce(&mut HttpFaults)) -> HttpFaults {
+    let mut faults = HttpFaults::default();
     change(&mut faults);
     faults
 }
@@ -618,7 +537,7 @@ async fn an_error_fault_answers_500_until_it_is_cleared() {
     ] {
         assert_eq!(get(&server, target).await.status, 500, "{target}");
     }
-    server.set_faults(TvmazeFaults::default());
+    server.set_faults(HttpFaults::default());
     assert_eq!(get(&server, "/shows/1001").await.status, 200);
     server.shutdown().await;
 }
@@ -656,7 +575,7 @@ async fn a_held_request_is_seen_and_answered_only_when_the_hold_is_lifted() {
     assert!(!waiting.is_finished(), "answered while held");
     assert_eq!(server.requests(), ["/shows/1001"]);
 
-    server.set_faults(TvmazeFaults::default());
+    server.set_faults(HttpFaults::default());
     let reply = tokio::time::timeout(WAIT, waiting).await.unwrap().unwrap();
     assert_eq!(reply.status, 200);
     assert_eq!(reply.json()["name"], "Alpha");

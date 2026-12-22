@@ -10,7 +10,7 @@ use fusenet_config::Settings;
 use fusenet_server::domain::{AddHow, EpisodeState, Monitor, SeriesId};
 use fusenet_server::series::{SeriesError, TvmazeError};
 use fusenet_server::store::SearchScope;
-use fusenet_testserver::{FakeShow, TvmazeFaults};
+use fusenet_testserver::{FakeShow, HttpFaults};
 use fusenet_tv::Resolution;
 use fusenet_tv::choose::ResolutionFilter;
 use futures_util::FutureExt;
@@ -368,9 +368,9 @@ async fn a_show_tvmaze_does_not_know_is_not_found_and_nothing_is_stored() {
 #[tokio::test]
 async fn a_tvmaze_that_says_too_many_gives_rate_limited_and_nothing_is_stored() {
     let rig = rig().await;
-    rig.tvmaze.set_faults(TvmazeFaults {
+    rig.tvmaze.set_faults(HttpFaults {
         too_many: 1,
-        ..TvmazeFaults::default()
+        ..HttpFaults::default()
     });
     assert!(matches!(
         rig.series.add(OFFICE, how(Monitor::All)).await,
@@ -392,9 +392,9 @@ async fn a_tvmaze_that_says_too_many_gives_rate_limited_and_nothing_is_stored() 
 #[tokio::test]
 async fn a_tvmaze_that_fails_gives_its_status_and_a_search_the_same() {
     let rig = rig().await;
-    rig.tvmaze.set_faults(TvmazeFaults {
+    rig.tvmaze.set_faults(HttpFaults {
         error: true,
-        ..TvmazeFaults::default()
+        ..HttpFaults::default()
     });
     assert!(matches!(
         rig.series.add(OFFICE, how(Monitor::All)).await,

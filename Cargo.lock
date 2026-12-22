@@ -855,6 +855,7 @@ dependencies = [
  "fusenet-newznab",
  "fusenet-nzb",
  "fusenet-yenc",
+ "futures-util",
  "rustls",
  "serde_json",
  "serde_urlencoded",

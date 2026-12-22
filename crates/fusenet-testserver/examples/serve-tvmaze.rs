@@ -32,7 +32,8 @@ usage: serve-tvmaze [options]
                          of objects with id, name, and optionally premiered, ended, status,
                          network, web_channel, country (null for none, US if left out), tvdb,
                          updated and episodes, each with season, title, number (none for a
-                         special) and airstamp (seconds since 1970, none for no date)
+                         special), airstamp (seconds since 1970, none for no date) and untimed
+                         (true for an episode TVmaze gives no time of day)
   --requests-file FILE   write one line for each request the server gets, as it gets it:
                          the path and query";
 
@@ -212,6 +213,9 @@ fn show_from(entry: &Value) -> Result<FakeShow, String> {
             Some(number) => show.episode(season, number, title, airstamp),
             None => show.special(season, title, airstamp),
         };
+        if episode.get("untimed").and_then(Value::as_bool) == Some(true) {
+            show = show.untimed();
+        }
     }
     Ok(show)
 }
@@ -345,7 +349,8 @@ mod tests {
                "episodes": [
                  {"season": 1, "number": 1, "title": "One", "airstamp": 1704153600},
                  {"season": 1, "title": "A Christmas", "airstamp": 1704240000},
-                 {"season": 2, "number": 1, "title": "Later"}
+                 {"season": 2, "number": 1, "title": "Later"},
+                 {"season": 2, "number": 2, "title": "Streamed", "airstamp": 1704326400, "untimed": true}
                ]},
               {"id": 8, "name": "Plain", "country": null}
             ]"#,
@@ -362,7 +367,9 @@ mod tests {
             .updated(5)
             .episode(1, 1, "One", Some(1_704_153_600))
             .special(1, "A Christmas", Some(1_704_240_000))
-            .episode(2, 1, "Later", None);
+            .episode(2, 1, "Later", None)
+            .episode(2, 2, "Streamed", Some(1_704_326_400))
+            .untimed();
         let plain = FakeShow::new(8, "Plain", None).country(None);
         assert_eq!(format!("{:?}", shows), format!("{:?}", [full, plain]));
     }

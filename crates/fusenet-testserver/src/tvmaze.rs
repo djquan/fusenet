@@ -3,18 +3,14 @@
 
 use std::io;
 use std::net::SocketAddr;
-use std::sync::{Arc, Mutex, PoisonError, RwLock};
-use std::time::Duration;
+use std::sync::{Arc, PoisonError, RwLock};
 
-use axum::Router;
 use axum::body::Body;
-use axum::extract::State;
-use axum::http::{HeaderName, HeaderValue, Method, Request, Response, StatusCode, header};
+use axum::http::{Method, Response, StatusCode, header};
 use fusenet_newznab::civil_from_days;
 use serde_json::{Value, json};
-use tokio::net::TcpListener;
-use tokio::sync::watch;
-use tokio::task::JoinHandle;
+
+use crate::web::{Asked, Fake, HttpFaults, Service, json_reply, reply};
 
 const SECONDS_PER_DAY: i64 = 86_400;
 const DEFAULT_UPDATED: i64 = 1_700_000_000;
@@ -26,6 +22,7 @@ struct FakeEpisode {
     number: Option<u32>,
     title: String,
     airstamp: Option<i64>,
+    timed: bool,
 }
 
 /// A show as the fake TVmaze lists it.
@@ -129,7 +126,18 @@ impl FakeShow {
             number: Some(number),
             title: title.into(),
             airstamp,
+            timed: true,
         });
+        self
+    }
+
+    /// The episode added last has no time of day, as TVmaze lists what is streamed: its `airtime`
+    /// is empty, and its `airstamp` a moment of the day all the same.
+    #[must_use]
+    pub fn untimed(mut self) -> Self {
+        if let Some(episode) = self.episodes.last_mut() {
+            episode.timed = false;
+        }
         self
     }
 
@@ -142,24 +150,10 @@ impl FakeShow {
             number: None,
             title: title.into(),
             airstamp,
+            timed: true,
         });
         self
     }
-}
-
-/// What goes wrong. Everything defaults to "nothing", and [`TvmazeServer::set_faults`] swaps the
-/// whole set while the server runs; the next request sees it.
-#[derive(Debug, Clone, Default)]
-pub struct TvmazeFaults {
-    /// The next this many requests are answered `429`. Each one counts down, so the count a
-    /// test set is what a client had to retry through.
-    pub too_many: u32,
-    /// Every request is answered `500`, once `too_many` is spent.
-    pub error: bool,
-    /// Requests are recorded as they arrive and then not answered until
-    /// [`TvmazeServer::set_faults`] gives a set without this. A test holds a client in the
-    /// middle of a call this way.
-    pub hold: bool,
 }
 
 /// How a [`TvmazeServer`] starts.
@@ -168,7 +162,7 @@ pub struct TvmazeConfig {
     /// What TVmaze knows.
     pub shows: Vec<FakeShow>,
     /// What is wrong at the start.
-    pub faults: TvmazeFaults,
+    pub faults: HttpFaults,
 }
 
 impl TvmazeConfig {
@@ -176,51 +170,8 @@ impl TvmazeConfig {
     pub fn new(shows: Vec<FakeShow>) -> Self {
         Self {
             shows,
-            faults: TvmazeFaults::default(),
+            faults: HttpFaults::default(),
         }
-    }
-}
-
-struct Shared {
-    origin: String,
-    shows: RwLock<Arc<Vec<FakeShow>>>,
-    faults: Mutex<TvmazeFaults>,
-    seen: Mutex<Vec<String>>,
-    stopped: watch::Receiver<bool>,
-}
-
-impl Shared {
-    fn shows(&self) -> Arc<Vec<FakeShow>> {
-        let guard = self.shows.read().unwrap_or_else(PoisonError::into_inner);
-        Arc::clone(&guard)
-    }
-
-    fn held(&self) -> bool {
-        self.faults
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .hold
-    }
-
-    /// Waits while the faults hold requests, unless the server is told to stop first.
-    async fn hold(&self) {
-        let mut stopped = self.stopped.clone();
-        while self.held() && !*stopped.borrow() {
-            tokio::select! {
-                () = tokio::time::sleep(Duration::from_millis(10)) => {}
-                _ = stopped.wait_for(|stop| *stop) => {}
-            }
-        }
-    }
-
-    /// The status a fault answers the request with, spending one `too_many`.
-    fn failure(&self) -> Option<u16> {
-        let mut faults = self.faults.lock().unwrap_or_else(PoisonError::into_inner);
-        if faults.too_many > 0 {
-            faults.too_many -= 1;
-            return Some(429);
-        }
-        faults.error.then_some(500)
     }
 }
 
@@ -231,162 +182,118 @@ impl Shared {
 /// which answers `301` to the show's own address, as `api.tvmaze.com` does. As there, a special
 /// is listed only by `/shows/{id}/episodes?specials=1`, never embedded. A search finds the shows
 /// whose name holds every word of `q`, best score first. Every route is subject to the
-/// [`TvmazeFaults`].
+/// [`HttpFaults`].
 pub struct TvmazeServer {
-    addr: SocketAddr,
-    shared: Arc<Shared>,
-    stop: watch::Sender<bool>,
-    serving: JoinHandle<()>,
+    fake: Fake<Shows>,
 }
+
+/// What TVmaze knows.
+struct Shows(RwLock<Arc<Vec<FakeShow>>>);
 
 impl TvmazeServer {
     /// Binds a port and starts serving.
     pub async fn start(config: TvmazeConfig) -> io::Result<Self> {
-        let listener = TcpListener::bind(("127.0.0.1", 0)).await?;
-        let addr = listener.local_addr()?;
-        let (stop, stopped) = watch::channel(false);
-        let shared = Arc::new(Shared {
-            origin: format!("http://{addr}"),
-            shows: RwLock::new(Arc::new(config.shows)),
-            faults: Mutex::new(config.faults),
-            seen: Mutex::new(Vec::new()),
-            stopped: stopped.clone(),
-        });
-        let router = Router::new()
-            .fallback(handle)
-            .with_state(Arc::clone(&shared));
-        let mut graceful = stopped;
-        let serving = tokio::spawn(async move {
-            let _ = axum::serve(listener, router)
-                .with_graceful_shutdown(async move {
-                    let _ = graceful.wait_for(|stop| *stop).await;
-                })
-                .await;
-        });
-        Ok(Self {
-            addr,
-            shared,
-            stop,
-            serving,
-        })
+        let shows = Shows(RwLock::new(Arc::new(config.shows)));
+        let fake = Fake::start(shows, config.faults).await?;
+        Ok(Self { fake })
     }
 
     /// The address it listens on.
     pub fn addr(&self) -> SocketAddr {
-        self.addr
+        self.fake.addr()
     }
 
     /// `http://127.0.0.1:PORT`, which is what `[series] metadata_url` points at.
     pub fn url(&self) -> String {
-        self.shared.origin.clone()
+        self.fake.url()
     }
 
     /// Replaces what TVmaze knows. The next request sees the new shows.
     pub fn set_shows(&self, shows: Vec<FakeShow>) {
-        let mut slot = self
-            .shared
-            .shows
-            .write()
-            .unwrap_or_else(PoisonError::into_inner);
-        *slot = Arc::new(shows);
+        let slot = &self.fake.service().0;
+        *slot.write().unwrap_or_else(PoisonError::into_inner) = Arc::new(shows);
     }
 
     /// Replaces the faults. The next request sees the new set, with its own `too_many` count.
-    pub fn set_faults(&self, faults: TvmazeFaults) {
-        *self
-            .shared
-            .faults
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner) = faults;
+    pub fn set_faults(&self, faults: HttpFaults) {
+        self.fake.set_faults(faults);
     }
 
     /// The path and query of every request received so far, in order, whatever it was answered
     /// with.
     pub fn requests(&self) -> Vec<String> {
-        self.shared
-            .seen
-            .lock()
-            .unwrap_or_else(PoisonError::into_inner)
-            .clone()
+        self.fake.requests()
     }
 
     /// Stops listening, wakes a request that is held, and waits until the server has stopped.
     pub async fn shutdown(self) {
-        let _ = self.stop.send(true);
-        let _ = self.serving.await;
+        self.fake.shutdown().await;
     }
 }
 
-async fn handle(State(shared): State<Arc<Shared>>, request: Request<Body>) -> Response<Body> {
-    let uri = request.uri();
-    let target = uri
-        .path_and_query()
-        .map_or_else(|| uri.path().to_owned(), ToString::to_string);
-    shared
-        .seen
-        .lock()
-        .unwrap_or_else(PoisonError::into_inner)
-        .push(target);
-    if request.method() != Method::GET {
-        return error(405);
-    }
-    shared.hold().await;
-    if let Some(status) = shared.failure() {
-        return error(status);
-    }
-    let query: Vec<(String, String)> =
-        serde_urlencoded::from_str(uri.query().unwrap_or_default()).unwrap_or_default();
-    let param = |name: &str| {
-        query
-            .iter()
-            .rev()
-            .find(|(known, _)| known == name)
-            .map(|(_, value)| value.as_str())
-    };
-    let shows = shared.shows();
-    match uri.path() {
-        "/search/shows" => match param("q") {
-            Some(q) => json_reply(200, &search(&shows, q)),
-            None => error(400),
-        },
-        "/lookup/shows" => {
-            let found = param("thetvdb")
-                .and_then(|text| text.parse::<u32>().ok())
-                .and_then(|tvdb| shows.iter().find(|show| show.tvdb == Some(tvdb)));
-            match found {
-                Some(show) => {
-                    let location = format!("{}/shows/{}", shared.origin, show.id);
-                    reply(301, &[(header::LOCATION, &location)], Vec::new())
-                }
-                None => error(404),
-            }
+impl Service for Shows {
+    fn answer(&self, origin: &str, asked: &Asked) -> Response<Body> {
+        if asked.method != Method::GET {
+            return self.error(405);
         }
-        path => {
-            let (id, list) = match path
-                .strip_prefix("/shows/")
-                .map(|rest| rest.split_once('/'))
-            {
-                Some(Some((id, "episodes"))) => (Some(id), true),
-                Some(None) => (path.strip_prefix("/shows/"), false),
-                Some(Some(_)) | None => (None, false),
-            };
-            let found = id
-                .and_then(|id| id.parse::<u32>().ok())
-                .and_then(|id| shows.iter().find(|show| show.id == id));
-            match found {
-                Some(show) if list => {
-                    json_reply(200, &episodes_json(show, param("specials") == Some("1")))
-                }
-                Some(show) => {
-                    let mut document = show_json(show);
-                    if param("embed") == Some("episodes") {
-                        document["_embedded"] = json!({ "episodes": episodes_json(show, false) });
+        let shows = Arc::clone(&self.0.read().unwrap_or_else(PoisonError::into_inner));
+        match asked.path.as_str() {
+            "/search/shows" => match asked.param("q") {
+                Some(q) => json_reply(200, &search(&shows, q)),
+                None => self.error(400),
+            },
+            "/lookup/shows" => {
+                let found = asked
+                    .param("thetvdb")
+                    .and_then(|text| text.parse::<u32>().ok())
+                    .and_then(|tvdb| shows.iter().find(|show| show.tvdb == Some(tvdb)));
+                match found {
+                    Some(show) => {
+                        let location = format!("{origin}/shows/{}", show.id);
+                        reply(301, &[(header::LOCATION, &location)], Vec::new())
                     }
-                    json_reply(200, &document)
+                    None => self.error(404),
                 }
-                None => error(404),
+            }
+            path => {
+                let rest = path.strip_prefix("/shows/").unwrap_or_default();
+                let (id, list) = match rest.split_once('/') {
+                    Some((id, "episodes")) => (id, true),
+                    Some(_) => ("", false),
+                    None => (rest, false),
+                };
+                let found = id
+                    .parse::<u32>()
+                    .ok()
+                    .and_then(|id| shows.iter().find(|show| show.id == id));
+                match found {
+                    Some(show) if list => json_reply(
+                        200,
+                        &episodes_json(show, asked.param("specials") == Some("1")),
+                    ),
+                    Some(show) => {
+                        let mut document = show_json(show);
+                        if asked.param("embed") == Some("episodes") {
+                            document["_embedded"] =
+                                json!({ "episodes": episodes_json(show, false) });
+                        }
+                        json_reply(200, &document)
+                    }
+                    None => self.error(404),
+                }
             }
         }
+    }
+
+    fn error(&self, status: u16) -> Response<Body> {
+        let name = StatusCode::from_u16(status)
+            .ok()
+            .and_then(|code| code.canonical_reason())
+            .unwrap_or_default();
+        json_reply(
+            status,
+            &json!({ "name": name, "code": 0, "message": "", "status": status }),
+        )
     }
 }
 
@@ -505,6 +412,7 @@ fn episodes_json(show: &FakeShow, specials: bool) -> Value {
                     || (String::new(), String::new(), Value::Null),
                     |seconds| {
                         let (date, time, stamp) = civil(seconds);
+                        let time = if episode.timed { time } else { String::new() };
                         (date, time, Value::String(stamp))
                     },
                 );
@@ -552,35 +460,4 @@ fn civil(seconds: i64) -> (String, String, String) {
         format!("{hour:02}:{minute:02}"),
         format!("{year:04}-{month:02}-{day:02}T{hour:02}:{minute:02}:{second:02}+00:00"),
     )
-}
-
-fn error(status: u16) -> Response<Body> {
-    let name = StatusCode::from_u16(status)
-        .ok()
-        .and_then(|code| code.canonical_reason())
-        .unwrap_or_default();
-    json_reply(
-        status,
-        &json!({ "name": name, "code": 0, "message": "", "status": status }),
-    )
-}
-
-fn json_reply(status: u16, document: &Value) -> Response<Body> {
-    reply(
-        status,
-        &[(header::CONTENT_TYPE, "application/json; charset=UTF-8")],
-        document.to_string().into_bytes(),
-    )
-}
-
-fn reply(status: u16, headers: &[(HeaderName, &str)], body: Vec<u8>) -> Response<Body> {
-    let mut response = Response::new(Body::from(body));
-    *response.status_mut() =
-        StatusCode::from_u16(status).unwrap_or(StatusCode::INTERNAL_SERVER_ERROR);
-    for (name, value) in headers {
-        if let Ok(value) = HeaderValue::from_str(value) {
-            response.headers_mut().insert(name.clone(), value);
-        }
-    }
-    response
 }

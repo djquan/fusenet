@@ -11,7 +11,7 @@ use std::path::PathBuf;
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use fusenet_testserver::{
-    FakeShow, IndexerConfig, IndexerFaults, IndexerServer, Release, TvmazeConfig, TvmazeFaults,
+    FakeShow, HttpFaults, IndexerConfig, IndexerFaults, IndexerServer, Release, TvmazeConfig,
     TvmazeServer,
 };
 use rusqlite::{Connection, params};
@@ -1399,9 +1399,9 @@ async fn a_hit_that_is_watched_already_links_to_its_show() {
 #[tokio::test]
 async fn a_search_that_tvmaze_cannot_answer_says_so_in_the_pages_words_for_a_failed_call() {
     let world = World::start("series-search-down").await;
-    world.tvmaze.set_faults(TvmazeFaults {
+    world.tvmaze.set_faults(HttpFaults {
         error: true,
-        ..TvmazeFaults::default()
+        ..HttpFaults::default()
     });
     let page = world.get("/series/add?q=office").await;
     assert_eq!(page.status, 200);
@@ -1418,7 +1418,7 @@ async fn a_search_that_tvmaze_cannot_answer_says_so_in_the_pages_words_for_a_fai
     );
     assert!(!html.contains("<table"));
 
-    world.tvmaze.set_faults(TvmazeFaults::default());
+    world.tvmaze.set_faults(HttpFaults::default());
     let hostile = world
         .get(&format!(
             "/series/add?q={}",
@@ -1511,9 +1511,9 @@ async fn an_add_that_is_wrong_or_that_tvmaze_cannot_answer_adds_nothing_and_says
     let unknown = world.htmx("/series/add/4242", &[]).await;
     assert_eq!(unknown.status, 404, "{}", unknown.text());
     assert!(unknown.text().contains("TVmaze"), "{}", unknown.text());
-    world.tvmaze.set_faults(TvmazeFaults {
+    world.tvmaze.set_faults(HttpFaults {
         too_many: 1,
-        ..TvmazeFaults::default()
+        ..HttpFaults::default()
     });
     let busy = world.htmx("/series/add/526", &[]).await;
     assert_eq!(busy.status, 502);
@@ -1522,9 +1522,9 @@ async fn an_add_that_is_wrong_or_that_tvmaze_cannot_answer_adds_nothing_and_says
         "{}",
         busy.text()
     );
-    world.tvmaze.set_faults(TvmazeFaults {
+    world.tvmaze.set_faults(HttpFaults {
         error: true,
-        ..TvmazeFaults::default()
+        ..HttpFaults::default()
     });
     let down = world.htmx("/series/add/526", &[]).await;
     assert_eq!(down.status, 502);
