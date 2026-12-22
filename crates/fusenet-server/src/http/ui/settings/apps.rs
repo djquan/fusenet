@@ -20,7 +20,7 @@ use askama::Template;
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
 use fusenet_config::toml_edit::{DocumentMut, Table, Value};
-use fusenet_config::{App, AppKind, HttpUrl, MASK, SecretSource, SyncMode, WriteError};
+use fusenet_config::{App, AppKind, HttpUrl, MASK, SecretSource, SyncMode, ValueError, WriteError};
 
 use super::form::{Errors, Field, NO_ERRORS, Rejected, Saved, Stamp, secret_note, settle};
 use super::{Done, Frame, Who, done_at};
@@ -266,15 +266,24 @@ fn check(values: &Values, existing: Option<&App>, taken: &[String]) -> Result<Ch
     })
 }
 
-/// An address from what was typed: `Ok(None)` for nothing, and the file's own words when it is
-/// not one.
+/// An address from what was typed: `Ok(None)` for nothing. `sonarr:8989`, which is what people
+/// type, is `http://sonarr:8989`.
 fn parsed(text: &str) -> Result<Option<HttpUrl>, String> {
     if text.is_empty() {
         return Ok(None);
     }
-    text.parse::<HttpUrl>()
-        .map(Some)
-        .map_err(|error| error.to_string())
+    let scheme = text.split_once("://").map(|(scheme, _)| scheme);
+    let is_http =
+        |scheme: &str| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
+    match scheme {
+        None => match format!("http://{text}").parse() {
+            Ok(url) => Ok(Some(url)),
+            Err(_) => text.parse().map(Some),
+        },
+        Some(scheme) if is_http(scheme) => text.parse().map(Some),
+        Some(_) => return Err("Start the address with http:// or https://.".to_owned()),
+    }
+    .map_err(|error: ValueError| error.to_string())
 }
 
 /// Writes `change` into the `[[app]]` table at `index`, or into a new one at the end, and makes
@@ -686,6 +695,7 @@ fn card(
     errors: &Errors,
     runs: Option<&Runs>,
 ) -> Card {
+    let errors = &errors.in_words();
     let (prefix, anchor, path) = match index {
         Some(i) => (format!("a{i}"), format!("app-{i}"), i.to_string()),
         None => ("anew".to_owned(), "app-new".to_owned(), "new".to_owned()),
