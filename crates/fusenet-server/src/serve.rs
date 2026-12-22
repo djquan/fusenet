@@ -326,6 +326,13 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
                 .any(|range| range.contains(ip))
         })
     };
+    // Before the first request is answered: whoever sees the server up may signal it, and a
+    // signal nothing waits for kills the process.
+    let mut terminate =
+        signal(SignalKind::terminate()).map_err(io_error("cannot listen for SIGTERM"))?;
+    let mut interrupt =
+        signal(SignalKind::interrupt()).map_err(io_error("cannot listen for SIGINT"))?;
+    let mut hangup = signal(SignalKind::hangup()).map_err(io_error("cannot listen for SIGHUP"))?;
     let (stop, stopped) = oneshot::channel::<()>();
     let limits = Limits::default();
     let stop_listening = async move {
@@ -357,11 +364,6 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
     Watch::new(app.clone()).spawn();
     tracing::info!(%listen, "listening");
 
-    let mut terminate =
-        signal(SignalKind::terminate()).map_err(io_error("cannot listen for SIGTERM"))?;
-    let mut interrupt =
-        signal(SignalKind::interrupt()).map_err(io_error("cannot listen for SIGINT"))?;
-    let mut hangup = signal(SignalKind::hangup()).map_err(io_error("cannot listen for SIGHUP"))?;
     let stopped = loop {
         tokio::select! {
             _ = terminate.recv() => break Stopped::Shutdown,

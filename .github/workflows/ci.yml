@@ -45,6 +45,9 @@ jobs:
 
   test:
     runs-on: ubuntu-latest
+    env:
+      # Two for each of the runner's four CPUs: most of a test is waiting for a server or a page.
+      RUST_TEST_THREADS: "8"
     steps:
       - name: The runner's CPUs, memory and free disk
         run: |

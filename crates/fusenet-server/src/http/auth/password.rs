@@ -7,8 +7,7 @@
 use std::io;
 use std::sync::Arc;
 
-use pbkdf2::pbkdf2_hmac_array;
-use pbkdf2::sha2::Sha256;
+use fusenet_config::password_digest;
 use tokio::sync::Semaphore;
 
 use super::ct_eq;
@@ -52,7 +51,7 @@ pub fn check_new_sentence(password: &str) -> Result<(), String> {
 pub fn hash(password: &str) -> io::Result<String> {
     let mut salt = [0u8; SALT_LEN];
     getrandom::fill(&mut salt).map_err(io::Error::other)?;
-    let digest = pbkdf2_hmac_array::<Sha256, HASH_LEN>(password.as_bytes(), &salt, ROUNDS);
+    let digest = password_digest(password.as_bytes(), &salt, ROUNDS);
     Ok(format!("{SCHEME}${ROUNDS}${}${}", hex(&salt), hex(&digest)))
 }
 
@@ -62,7 +61,7 @@ pub fn verify(password: &str, stored: &str) -> bool {
     let Some((rounds, salt, expected)) = parse(stored) else {
         return false;
     };
-    let digest = pbkdf2_hmac_array::<Sha256, HASH_LEN>(password.as_bytes(), &salt, rounds);
+    let digest = password_digest(password.as_bytes(), &salt, rounds);
     ct_eq(&digest, &expected)
 }
 
@@ -160,7 +159,7 @@ mod tests {
     fn pbkdf2_sha256_matches_the_published_vector() {
         // RFC 7914 section 11: PBKDF2-HMAC-SHA-256, "passwd", "salt", c = 1, dkLen = 64; the
         // first 32 bytes are the output this module compares.
-        let digest = pbkdf2_hmac_array::<Sha256, 32>(b"passwd", b"salt", 1);
+        let digest = password_digest(b"passwd", b"salt", 1);
         assert_eq!(
             hex(&digest),
             "55ac046e56e3089fec1691c22544b605f94185216dde0465e68b9d57c20dacbc"
@@ -193,7 +192,7 @@ mod tests {
 
     #[test]
     fn the_rounds_come_from_the_stored_hash() {
-        let digest = pbkdf2_hmac_array::<Sha256, 32>(b"pw12345678", b"saltsalt", 5);
+        let digest = password_digest(b"pw12345678", b"saltsalt", 5);
         let stored = format!("pbkdf2-sha256$5${}${}", hex(b"saltsalt"), hex(&digest));
         assert!(verify("pw12345678", &stored));
         assert!(!verify("pw12345679", &stored));

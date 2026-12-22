@@ -1,21 +1,39 @@
 #!/usr/bin/env bash
-# Runs every journey once, one after another: launch with the flags its row of the SKILL.md
-# table names, doctor, drive, cleanup. Prints each journey's output and ends with a table of
-# assertion counts. Exits 1 if any journey fails or a launch or doctor step does not work.
+# Runs every journey once, JOBS at a time (4 unless it is set): launch with the flags its row of
+# the SKILL.md table names, doctor, drive, cleanup. Each has ports and directories of its own.
+# Prints each journey's output, in the order below, and ends with a table of assertion counts.
+# Exits 1 if any journey fails or a launch or doctor step does not work.
 #
-# usage: scripts/all.sh [script.sh ...]   with names, only the journeys of those scripts
+# usage: [JOBS=N] scripts/all.sh [script.sh ...]   with names, only the journeys of those scripts
 set -uo pipefail
 here=$(cd "$(dirname "$0")" && pwd)
 . "$here/common.sh"
 
 only=("$@")
-summary=$(mktemp)
-current=
-trap '[ -z "$current" ] || "$here/cleanup.sh" "$current" > /dev/null 2>&1; rm -f "$summary"' EXIT
-overall=0
+jobs=${JOBS:-4}
+# N.out is what the Nth journey printed, and N.row its row of the table.
+logs=$(mktemp -d)
+count=0
+trap 'kill $(jobs -p) 2> /dev/null; wait; rm -rf "$logs"' EXIT
+trap 'exit 130' INT TERM
 
 # run SCRIPT [VAR=value ...] [-- launch.sh arguments ...]
 run() {
+  if [ ${#only[@]} -gt 0 ]; then
+    case " ${only[*]} " in *" $1 "*) ;; *) return 0 ;; esac
+  fi
+  while [ "$(jobs -rp | wc -l)" -ge "$jobs" ]; do wait -n; done
+  count=$((count + 1))
+  journey "$logs/$count.row" "$@" > "$logs/$count.out" 2>&1 &
+}
+
+# journey ROW-FILE SCRIPT ...: one journey, in a shell of its own.
+journey() (
+  summary=$1
+  shift
+  current=
+  trap '[ -z "$current" ] || "$here/cleanup.sh" "$current" > /dev/null 2>&1' EXIT
+  trap 'exit 130' INT TERM
   local script=$1 envs=() out status pass fail
   shift
   while [ $# -gt 0 ] && [ "$1" != -- ]; do
@@ -23,9 +41,6 @@ run() {
     shift
   done
   if [ "${1:-}" = -- ]; then shift; fi
-  if [ ${#only[@]} -gt 0 ]; then
-    case " ${only[*]} " in *" $script "*) ;; *) return 0 ;; esac
-  fi
   echo
   echo "=== $script ${envs[*]:-} -- $*"
   out=$(mktemp)
@@ -33,9 +48,8 @@ run() {
     cat "$out"
     rm -f "$out"
     echo "RESULT: FAIL (launch)"
-    echo "$script ${envs[*]:-}|launch failed|-|-" >> "$summary"
-    overall=1
-    return 0
+    echo "$script ${envs[*]:-}|launch failed|-|-" > "$summary"
+    return 1
   fi
   current=$(sed -n 's/^RUN=//p' "$out")
   rm -f "$out"
@@ -49,11 +63,12 @@ run() {
   fi
   pass=$(grep -c '^PASS' "$current/evidence/all-$script.txt" 2> /dev/null)
   fail=$(grep -c '^FAIL' "$current/evidence/all-$script.txt" 2> /dev/null)
-  echo "$script ${envs[*]:-}|$([ "$status" = 0 ] && echo PASS || echo FAIL)|${pass:-0}|${fail:-0}" >> "$summary"
-  if [ "$status" != 0 ]; then overall=1; fi
-  "$here/cleanup.sh" "$current" || overall=1
+  echo "$script ${envs[*]:-}|$([ "$status" = 0 ] && echo PASS || echo FAIL)|${pass:-0}|${fail:-0}" > "$summary"
+  "$here/cleanup.sh" "$current" || {
+    echo "$script ${envs[*]:-}|cleanup failed|${pass:-0}|${fail:-0}" > "$summary"
+  }
   current=
-}
+)
 
 lost_alpha=()
 for article in $(seq 15); do lost_alpha+=(--missing "0.$article@fusenet.test"); done
@@ -118,8 +133,14 @@ run serve-connect-app.sh FIXTURE=sonarr-import-video -- --serve --serve-news --s
 run serve-import.sh -- --serve
 run series.sh PAYLOAD="Show.S01E01.1080p.WEB.h264-FUSE.mkv:300000" -- --serve --serve-news --serve-indexer --serve-tvmaze
 
+wait
+overall=0
+for n in $(seq "$count"); do
+  cat "$logs/$n.out"
+  grep -q '|PASS|' "$logs/$n.row" 2> /dev/null || overall=1
+done
 echo
 echo "journey|result|assertions passed|assertions failed"
-cat "$summary"
+for n in $(seq "$count"); do cat "$logs/$n.row" 2> /dev/null || echo "journey $n|did not end|-|-"; done
 echo "all journeys: $([ "$overall" = 0 ] && echo pass || echo FAIL)"
 exit "$overall"
