@@ -168,7 +168,8 @@ impl Store {
 
     /// The message that is due longest of those to one of `destinations`, with a try counted and
     /// the next one put off by `wait` seconds of the tries so far. `None` when none is due. A
-    /// message that was tried `most` times and not ended, as a crash leaves one, is given up.
+    /// message that was tried `most` times and not ended, as a crash leaves one, is given up. One due
+    /// further off than the longest wait was put off by a clock that was ahead, and is due.
     pub async fn claim_message(
         &self,
         destinations: Vec<String>,
@@ -324,19 +325,20 @@ fn claim(
     most: u32,
     wait: fn(u32) -> i64,
 ) -> Result<Option<ClaimedMessage>, StoreError> {
+    let latest = now.secs().saturating_add(wait(most));
     conn.prepare(
         "UPDATE notice_message SET ended = ?1, error = 'fusenet stopped while it was sent.' \
-         WHERE ended IS NULL AND due <= ?1 AND tries >= ?2",
+         WHERE ended IS NULL AND (due <= ?1 OR due > ?3) AND tries >= ?2",
     )?
-    .execute(params![now.secs(), most])?;
+    .execute(params![now.secs(), most, latest])?;
     let found = conn
         .prepare(
             "SELECT id, destination, data, at, tries FROM notice_message \
-             WHERE ended IS NULL AND due <= ?1 \
+             WHERE ended IS NULL AND (due <= ?1 OR due > ?3) \
                AND destination IN (SELECT value FROM json_each(?2)) \
              ORDER BY due, id LIMIT 1",
         )?
-        .query_row(params![now.secs(), names(destinations)], |row| {
+        .query_row(params![now.secs(), names(destinations), latest], |row| {
             Ok((
                 row.get::<_, i64>(0)?,
                 row.get::<_, String>(1)?,

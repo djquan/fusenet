@@ -13,7 +13,7 @@ use crate::plain;
 pub const DEFAULT_LIMIT_WAIT: u64 = 3600;
 
 /// The longest wait a `Retry-After` can ask for, in seconds: a day.
-const MAX_WAIT: u64 = 86_400;
+pub const MAX_WAIT: u64 = 86_400;
 
 /// What an upstream answer says about the request and about the indexer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
