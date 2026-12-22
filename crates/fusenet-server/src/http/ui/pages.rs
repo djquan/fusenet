@@ -136,7 +136,9 @@ mod tests {
     fn the_rail_lists_its_sections_and_the_indexers_are_a_page_of_settings() {
         assert_eq!(
             Nav::shown().map(Nav::label).collect::<Vec<_>>(),
-            ["Queue", "Search", "Series", "History", "Settings", "System"]
+            [
+                "Queue", "Search", "Series", "Movies", "History", "Settings", "System"
+            ]
         );
         assert!(
             matches!(of("/settings/indexers"), Page::Settings(which) if which.name() == "indexers"),
@@ -161,6 +163,7 @@ mod tests {
                 | (Nav::History, Page::History)
                 | (Nav::Search, Page::Search)
                 | (Nav::Series, Page::Series(Place::List))
+                | (Nav::Movies, Page::Movies(movies::Place::List))
                 | (Nav::Settings, Page::Settings(_))
                 | (Nav::System, Page::System) => {}
                 (_, other) => panic!("{} is {other:?}", nav.path()),

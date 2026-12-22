@@ -1,0 +1,5 @@
+{%- if let Some(tested) = tested -%}{%- match tested -%}{%- when Ok with (ms) -%}
+<p class="alert alert--ok" role="status">Connected ({{ ms }} ms).</p>
+{%- when Err with (text) -%}
+<p class="alert" role="alert">{{ text }}</p>
+{%- endmatch -%}{%- endif -%}

@@ -508,27 +508,28 @@ impl Store {
     }
 
     /// Asks for a search of the movie, unless one waits already: then that one is a person's from
-    /// now on if a person asks. `false` when no such movie is stored.
+    /// now on if a person asks. Says which search it is, or `None` when no such movie is stored.
     pub async fn queue_movie_search(
         &self,
         movie: MovieId,
         now: Timestamp,
         asker: Asker,
-    ) -> Result<bool, StoreError> {
+    ) -> Result<Option<SearchId>, StoreError> {
         self.sql(move |conn| {
+            let values = params![
+                movie.get(),
+                now.secs(),
+                (asker == Asker::Person).then_some(BY_PERSON),
+            ];
             Ok(conn
                 .prepare(
                     "INSERT INTO movie_search (movie, asked, note) \
                      SELECT id, ?2, ?3 FROM movie WHERE id = ?1 \
                      ON CONFLICT (movie) WHERE finished IS NULL \
-                     DO UPDATE SET note = COALESCE(excluded.note, note)",
+                     DO UPDATE SET note = COALESCE(excluded.note, note) RETURNING id",
                 )?
-                .execute(params![
-                    movie.get(),
-                    now.secs(),
-                    (asker == Asker::Person).then_some(BY_PERSON),
-                ])?
-                > 0)
+                .query_row(values, |row| row.get(0).map(SearchId::new))
+                .optional()?)
         })
         .await
     }

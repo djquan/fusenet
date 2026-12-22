@@ -187,17 +187,18 @@ impl Movies {
 
     /// Asks the watcher to search for the movie now, and wakes it, whatever its dates say, whether
     /// or not it is monitored, held or its releases are blocked. The ask is a row of the queue, so
-    /// it survives a restart, and it always ends. With no indexer on it is refused with
+    /// it survives a restart, and it always ends. Says which search it is. With no indexer on it is refused with
     /// [`MovieError::NoIndexer`] and queues nothing.
-    pub async fn ask_search(&self, id: MovieId) -> Result<(), MovieError> {
+    pub async fn ask_search(&self, id: MovieId) -> Result<SearchId, MovieError> {
         if !has_indexer(&self.inner.live.snapshot()) {
             return Err(MovieError::NoIndexer);
         }
         let now = self.inner.clock.now();
         let store = &self.inner.store;
-        found(store.queue_movie_search(id, now, Asker::Person).await?)?;
+        let search = store.queue_movie_search(id, now, Asker::Person).await?;
+        let search = search.ok_or(MovieError::NotFound)?;
         self.inner.wake.notify_one();
-        Ok(())
+        Ok(search)
     }
 
     /// Every watched movie by title, with what it is now.

@@ -157,7 +157,7 @@ The show page: the resolution select gains the tick **Accept lower until it is f
 
 ## Movies
 
-**Built.** Migration 016 (`movie`, `movie_grab`, `movie_block`, `movie_search`). `domain::movie`: `ReleaseDates::{home, sought_from}`, `MovieState`, `movie_state`. The job of a movie: `GrabOrigin::Movie`, `LibraryPick::Movie(MoviePick)`, its grab written with the job and carried over by a retry. `movies::Movies` with `library`, `has_key`, `clock` and `wake`. `[movies]`: `category`, `rss_every`, `api_key`, `region`, `metadata_url`, written by `settings::set_movies`; `Snapshot::movies_key`. The places and buttons of `/movies` and `/settings/movies` are parsed.
+**Built**, all but an upgrade, Replace and the tick that asks for them (lane 6). Migration 016 (`movie`, `movie_grab`, `movie_block`, `movie_search`). `domain::movie`: `ReleaseDates::{home, sought_from}`, `MovieState`, `movie_state`. The job of a movie: `GrabOrigin::Movie`, `LibraryPick::Movie(MoviePick)`, its grab written with the job and carried over by a retry. `movies::Movies` with `library`, `has_key`, `clock` and `wake`. `[movies]`: `category`, `rss_every`, `api_key`, `region`, `metadata_url`, written by `settings::set_movies`; `Snapshot::movies_key`. The places and buttons of `/movies` and `/settings/movies` are parsed.
 
 A movie's state is the first of these that holds:
 
@@ -173,42 +173,22 @@ A movie's state is the first of these that holds:
 
 Dates are those of `region`: cinemas is the first of type 3, else 2, else TMDB's `release_date`; digital is type 4 or 6; physical is type 5. It is sought from the earlier of digital and physical, or 90 days after cinemas. A premiere (1) counts as nothing.
 
-**Lane.**
+`fusenet_tv::tmdb` and `fusenet_tv::movie` read TMDB's answers and the names of releases and choose one, and `movies::{Movies, Watch}` is the service and its watcher.
 
-```rust
-// fusenet-tv/src/tmdb.rs, movie.rs: pure
-pub fn read_search(bytes: &[u8]) -> Result<Vec<MovieHit>, ReadError>;
-pub fn read_movie(bytes: &[u8], region: &str) -> Result<Movie, ReadError>;
-pub fn parse(title: &str) -> Option<MovieRelease>;   // title, year, quality, revision, unwatchable
-pub fn choose(movie: &Wanted, held: Option<&Held>, offers: &[Offer], now: i64) -> Option<Pick>;
-// server: movies/
-impl Movies {
-    pub async fn lookup(&self, q: &str) -> Result<Vec<MovieHit>, MovieError>;
-    pub async fn add(&self, tmdb: u32, how: AddMovie) -> Result<MovieId, MovieError>;   // AddMovie { wish, monitored }
-    pub async fn refresh_due(&self, now: Timestamp) -> RefreshReport;                   // 24 h, 10 a call
-    pub async fn remove(&self, id: MovieId) -> Result<(), MovieError>;
-    pub async fn set_monitored(&self, id: MovieId, on: bool) -> Result<(), MovieError>;
-    pub async fn set_wish(&self, id: MovieId, wish: Wish) -> Result<(), MovieError>;
-    pub async fn ask_search(&self, id: MovieId) -> Result<(), MovieError>;
-    pub async fn list(&self) -> Result<Vec<MovieView>, MovieError>;
-    pub async fn detail(&self, id: MovieId) -> Result<Option<MovieView>, MovieError>;
-    pub async fn check_key(&self, key: &str) -> Result<(), TmdbError>;                  // /3/authentication
-}
-```
-
-- **A release name.** The year is the last word of 1900 to 2099 before the first word of quality that has a word before it, so `Blade.Runner.2049.2017`, `1917.2019` and `Wonder.Woman.1984.2020` are read right. A name that numbers an episode or a season is no movie's.
-- **Never taken:** `CAM`, `HDCAM`, `CAMRip`, `TS`, `HDTS`, `TELESYNC`, `TC`, `HDTC`, `TELECINE`, `SCR`, `SCREENER`, `DVDSCR`, `BDSCR`, `WORKPRINT`, `WP` and `3D`, each as a word after the year, so the film `Cam` (2018) can be had.
+- **A release name.** The year is the last word of 1900 to 2099 before the first word of quality that has a word before it, so `Blade.Runner.2049.2017`, `1917.2019` and `Wonder.Woman.1984.2020` are read right. A name that numbers an episode or a season is no movie's, nor is one that says nothing of a picture (a soundtrack, a book).
+- **Never taken:** `CAM`, `HDCAM`, `CAMRip`, `TS`, `HDTS`, `TELESYNC`, `TC`, `HDTC`, `TELECINE`, `SCR`, `SCREENER`, `DVDSCR`, `BDSCR`, `WORKPRINT`, `WP` and `3D`, in every spelling, each as a word after the year, or in the title when the title is not the movie's own, so the film `Cam` (2018) can be had and `Movie.TS.2024` cannot. Neither are the files of a disc (`COMPLETE.BLURAY`, `DVD9`), which hold no video the library takes, a trilogy or a collection, a trailer, the extras alone.
+- **A dub** (`GERMAN`, `FRENCH` with no `MULTi`, `DL` or English beside it) is taken only for a movie whose own language is not English: `movie.original` is set for each of those, also when the two titles are the same.
 - **It is this movie** when an id both have is equal and the name's year is within one of the movie's; or, with no id in common, when the title's key is the title's or the original title's and the year is the movie's `year` or `year_was`. A name with no year needs an id. The key of a movie's title keeps a year that ends it (`Wonder Woman 1984`), unlike `title::key`.
 - **A movie whose year moves:** `year_was` keeps the one before, so releases named by either match. The folder follows the title and the year until something is grabbed or filed, then never.
-- **Asked** as Radarr asks: `t=movie&cat=2000` with `tmdbid` and `imdbid`, and when nothing is chosen `t=search` with `q=Title Year`. The feed is `t=movie&cat=2000` every `rss_every`, while a movie is wanted.
-- **When:** an hour, a day, a week and thirty days after the day it is sought from, then every thirty days. A person's Search always asks, whatever the date, and ends.
+- **Asked** as Radarr asks: `t=movie&cat=2000` with `tmdbid` and `imdbid`, and when nothing is grabbed `t=search` with `q=Title Year`, then the same with the original title. The feed is `t=movie&cat=2000` every `rss_every`, while a movie is wanted.
+- **When:** an hour, a day, a week and thirty days after the day it is sought from, then every thirty days. A person's Search always asks, whatever the date, and ends. It may take a release that was blocked, when there is no other.
 - **Filed** as `Title (Year)/Title (Year) [quality].ext`, the largest video that is no sample. A second large video is left with the job's folder. No video blocks the release.
-- **A movie TMDB no longer has** (404) stays as it is and is logged once. A 429 or a 5xx ends the step's reads for 15 minutes.
+- **A movie TMDB no longer has** (404) stays as it is and is logged once. A 429 or a 5xx ends the step's reads for 15 minutes, as does a key TMDB refuses, which is written once as a warning; a new key or region ends the wait. A date that is gone is taken away; a year that is gone stays, as releases are matched by it.
 - **The settling** writes `Event::movie_ready` in its commit, for a movie that had no file.
 
 Pages, each like its Series twin: `/movies` (tabs Movies, Wanted, Upcoming; title, year, state; Add), `/movies/add` (search, hits with year and a TMDB link, resolution and Add), `/movies/{id}` (facts, state, Monitored, resolution, Search, Remove, Details with the file and the last grab), `/movies/wanted`, `/movies/upcoming` (the next 90 days, cinemas and home apart). **Settings, Movies** holds the key (masked, with Test), the region and the category with its folder. The credit is TMDB's logo and the notice above, at the foot of the Movies pages: the terms ask for both, so the notice is the one sentence this feature adds, by N5.
 
-**Tests:** `fusenet-tv` tables of release names and captured TMDB answers in `fixtures/tmdb/`; fuzz targets `movie_title` and `tmdb_movie`; the service and the watcher against `TmdbServer`, the fake indexer and news server; each edge above. **Journey** `movies.sh`: Add with no key goes to Settings, the key passes Test, the save goes on to the search, a movie out at home lands in the library, one in cinemas is not asked for, a CAM release is left alone.
+**Tests:** `fusenet-tv` a table of release names, and answers in the shape of TMDB's reference in `fixtures/tmdb/` (none is captured, as TMDB answers only with a key); fuzz targets `movie_title` and `tmdb_movie`; the service and the watcher against `TmdbServer`, the fake indexer and news server; each edge above. **Journey** `movies.sh`: Add with no key goes to Settings, the key passes Test, the save goes on to the search, a movie out at home lands in the library, one in cinemas is not asked for, a CAM release is left alone.
 
 ## Home and navigation
 

@@ -1,15 +1,40 @@
 //! The Movies pages: the watched movies, the search that adds one, what is wanted and what comes
-//! (`docs/features/plan.md`).
+//! (`docs/features/plan.md`). They call the `Movies` service and hold no state of their own.
+//!
+//! ```text
+//!   GET  /movies?sort=                   every movie, and /movies/wanted those that are wanted
+//!   GET  /movies/upcoming                the days that come in the next 90
+//!   GET  /movies/add?q=                  Movies::lookup ──► hits, each with its Add
+//!   GET  /movies/{id}                    a movie
+//!   GET  /movies/live?rows= | /movies/{id}/live?rows=   the poller of a page: what differs now
+//!   POST /movies/add/{tmdb}              Movies::add ──► /movies/{id}
+//!   POST /movies/{id}/remove | search | monitor | unmonitor | wish
+//! ```
+//!
+//! With no key of TMDB, Add goes to Settings, Movies, and a save from there comes back.
+
+pub mod model;
+pub mod view;
 
 use axum::body::Body;
-use axum::http::Response;
+use axum::http::{HeaderValue, Response, StatusCode};
+use fusenet_tv::choose::ResolutionFilter;
+use fusenet_tv::upgrade::Wish;
 
+use super::notice::{Kind, with_notice};
+use super::series::model::{Job, Jobs, resolution, resolution_label, upcoming_count, wanted_count};
+use super::settings::go;
 use super::{Chrome, Visit};
-use crate::domain::MovieId;
+use crate::domain::{MovieId, MovieState, Outcome, Phase, SearchId, SearchNote, Timestamp};
+use crate::http::ctx::field;
+use crate::http::pages::render;
+use crate::http::reply;
+use crate::movies::{AddMovie, MovieError, MovieView, TmdbError, UPCOMING_DAYS};
+use model::{Hit, Movie, Shown, Sort};
 
 /// Whether the pages are there. While they are not, the navigation has no Movies and each address
 /// of theirs is not found.
-pub const BUILT: bool = false;
+pub const BUILT: bool = true;
 
 /// Which of the Movies pages a path is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -26,7 +51,26 @@ pub enum Place {
     Movie(MovieId),
     /// `/movies/live`, `/movies/wanted/live` and `/movies/{id}/live`: what the poller of a page
     /// asks, not a page.
-    Live(Option<MovieId>),
+    Live(Polled),
+}
+
+/// The page whose poller asks.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Polled {
+    List,
+    Wanted,
+    Movie(MovieId),
+}
+
+impl Polled {
+    /// Where it asks.
+    fn path(self) -> String {
+        match self {
+            Self::List => "/movies/live".to_owned(),
+            Self::Wanted => "/movies/wanted/live".to_owned(),
+            Self::Movie(id) => format!("/movies/{id}/live"),
+        }
+    }
 }
 
 impl Place {
@@ -43,9 +87,10 @@ pub fn place(rest: &str) -> Option<Place> {
         ["add"] => Some(Place::Add),
         ["wanted"] => Some(Place::Wanted),
         ["upcoming"] => Some(Place::Upcoming),
-        ["live"] | ["wanted", "live"] => Some(Place::Live(None)),
+        ["live"] => Some(Place::Live(Polled::List)),
+        ["wanted", "live"] => Some(Place::Live(Polled::Wanted)),
         [id] => movie_id(id).map(Place::Movie),
-        [id, "live"] => movie_id(id).map(|id| Place::Live(Some(id))),
+        [id, "live"] => movie_id(id).map(|id| Place::Live(Polled::Movie(id))),
         _ => None,
     }
 }
@@ -98,19 +143,369 @@ fn movie_id(text: &str) -> Option<MovieId> {
     plain_number(text).map(MovieId::new)
 }
 
+fn words(error: &MovieError) -> String {
+    match error {
+        MovieError::Tmdb(error) => error.plain().to_string(),
+        other => other.to_string(),
+    }
+}
+
+/// A refusal: a sentence, with the status that says whose it is.
+pub(in crate::http::ui) fn refused(error: &MovieError) -> Response<Body> {
+    let status = match error {
+        MovieError::NotFound | MovieError::Tmdb(TmdbError::NotFound) => StatusCode::NOT_FOUND,
+        MovieError::Already(_) | MovieError::NoIndexer => StatusCode::CONFLICT,
+        MovieError::Tmdb(_) => StatusCode::BAD_GATEWAY,
+        MovieError::Config(_) | MovieError::Store(_) => {
+            tracing::warn!(%error, "a page of Movies could not do what it was asked");
+            return reply::text(
+                StatusCode::INTERNAL_SERVER_ERROR,
+                "Movies could not be changed. Try again.",
+            );
+        }
+    };
+    reply::message(status, words(error))
+}
+
+fn read_failed(error: &MovieError) -> Response<Body> {
+    tracing::warn!(%error, "the Movies page could not be read");
+    reply::text(
+        StatusCode::INTERNAL_SERVER_ERROR,
+        "Movies could not be read. Try again.",
+    )
+}
+
+fn now(visit: &Visit) -> Timestamp {
+    visit.app.movies().clock().now()
+}
+
+/// The movies as a page draws them, with the word of each job that fetches one.
+async fn draw(visit: &Visit, views: Vec<MovieView>) -> Result<Vec<Movie>, MovieError> {
+    let mut jobs = Jobs::new();
+    let grabbed: Vec<_> = views
+        .iter()
+        .filter_map(|view| match &view.state {
+            MovieState::Grabbed(job) => Some(job.clone()),
+            _ => None,
+        })
+        .collect();
+    if !grabbed.is_empty() {
+        let queue = visit.app.hub().refresh().await;
+        for id in grabbed {
+            let over = match queue.state.row(&id) {
+                Some(_) => None,
+                None => visit.app.store().job(&id).await?.map(|row| row.phase),
+            };
+            let job = match over {
+                Some(Phase::Finished(outcome)) => {
+                    Job::over(matches!(outcome, Outcome::Failed { .. }))
+                }
+                _ => Job::queued(&id, &queue.state),
+            };
+            jobs.insert(id, job);
+        }
+    }
+    let now = now(visit);
+    Ok(views
+        .into_iter()
+        .map(|view| Movie::of(view, now, &jobs))
+        .collect())
+}
+
 /// A page.
-pub async fn page(_visit: &Visit, chrome: &Chrome, _place: Place) -> Response<Body> {
-    super::not_found(chrome)
+pub async fn page(visit: &Visit, chrome: &Chrome, place: Place) -> Response<Body> {
+    let page = match place {
+        Place::List => list(visit, chrome).await,
+        Place::Wanted => wanted(visit, chrome).await,
+        Place::Upcoming => upcoming(visit, chrome).await,
+        Place::Add => add_page(visit, chrome).await,
+        Place::Movie(id) => match movie_page(visit, chrome, id).await {
+            Ok(Some(page)) => Ok(page),
+            Ok(None) => Ok(super::not_found(chrome)),
+            Err(error) => Err(error),
+        },
+        Place::Live(page) => live(visit, page).await,
+    };
+    page.unwrap_or_else(|error| read_failed(&error))
+}
+
+async fn list(visit: &Visit, chrome: &Chrome) -> Result<Response<Body>, MovieError> {
+    let mut movies = draw(visit, visit.app.movies().list().await?).await?;
+    let sort = Sort::parse(visit.params.get("sort").unwrap_or_default());
+    sort.apply(&mut movies);
+    Ok(fragment(&view::ListPage {
+        chrome,
+        name: "Movies",
+        tabs: view::tabs(&visit.base, "Movies"),
+        headers: Some(view::Headers::of(&visit.base, sort)),
+        count: model::count_text(movies.len()),
+        poller: view::poller(Polled::List, &movies),
+        movies,
+    }))
+}
+
+/// How many of `views` are wanted now, in words.
+fn wanted_text(views: &[MovieView]) -> String {
+    let wanted = views.iter().filter(|view| view.state == MovieState::Wanted);
+    wanted_count(u32::try_from(wanted.count()).unwrap_or(u32::MAX))
+}
+
+/// The movies that are out, monitored, not here and not being fetched, the one that came out last
+/// first.
+async fn wanted(visit: &Visit, chrome: &Chrome) -> Result<Response<Body>, MovieError> {
+    let mut views = visit.app.movies().list().await?;
+    views.retain(|view| view.state == MovieState::Wanted);
+    let count = wanted_text(&views);
+    let mut movies = draw(visit, views).await?;
+    model::newest_first(&mut movies);
+    Ok(fragment(&view::ListPage {
+        chrome,
+        name: "Wanted",
+        tabs: view::tabs(&visit.base, "Wanted"),
+        headers: None,
+        count,
+        poller: view::poller(Polled::Wanted, &movies),
+        movies,
+    }))
+}
+
+async fn upcoming(visit: &Visit, chrome: &Chrome) -> Result<Response<Body>, MovieError> {
+    let views = visit.app.movies().list().await?;
+    let now = now(visit);
+    let until = Timestamp::from_secs(now.secs() + UPCOMING_DAYS * 86_400);
+    let rows = model::coming(&views, now, until);
+    Ok(fragment(&view::UpcomingPage {
+        chrome,
+        tabs: view::tabs(&visit.base, "Upcoming"),
+        count: upcoming_count(rows.len(), UPCOMING_DAYS),
+        rows,
+    }))
+}
+
+/// `/movies/add`: the search, and what TMDB finds. With no key it goes where the key is entered.
+async fn add_page(visit: &Visit, chrome: &Chrome) -> Result<Response<Body>, MovieError> {
+    let movies = visit.app.movies();
+    if !movies.has_key() {
+        return Ok(go(visit, NO_KEY));
+    }
+    let q = visit.params.get("q").unwrap_or_default().trim().to_owned();
+    let (hits, error) = if q.is_empty() {
+        (None, None)
+    } else {
+        match movies.lookup(&q).await {
+            Ok(found) => {
+                let watched = visit.app.store().movies_by_tmdb().await?;
+                let hits = found.into_iter().map(|hit| {
+                    let id = watched.get(&hit.id).copied();
+                    Hit::of(hit, id)
+                });
+                (Some(hits.collect()), None)
+            }
+            Err(error) => (None, Some(words(&error))),
+        }
+    };
+    Ok(fragment(&view::AddPage::new(chrome, q, hits, error)))
+}
+
+/// Where Add goes when there is no key of TMDB.
+const NO_KEY: &str = "/settings/movies?then=add";
+
+async fn movie_page(
+    visit: &Visit,
+    chrome: &Chrome,
+    id: MovieId,
+) -> Result<Option<Response<Body>>, MovieError> {
+    Ok(open(visit, id).await?.map(|movie| {
+        fragment(&view::MoviePage {
+            chrome,
+            poller: view::poller(Polled::Movie(id), [&movie]),
+            movie: &movie,
+        })
+    }))
+}
+
+async fn open(visit: &Visit, id: MovieId) -> Result<Option<Movie>, MovieError> {
+    let view = visit.app.movies().detail(id).await?;
+    Ok(draw(visit, view.into_iter().collect()).await?.pop())
+}
+
+/// What the poller of `page` asks: the rows of the page that may change, which is every one with no
+/// file, and the search that was `asked` for since. While each is as the page has it the answer is 204. Else it is what differs and the poller,
+/// out of band, and a notice of what each search that is over came to. A row whose movie is no longer
+/// wanted stays on Wanted and says what it is now.
+async fn live(visit: &Visit, page: Polled) -> Result<Response<Body>, MovieError> {
+    let mut shown: Vec<Shown> = visit.params.list("rows").filter_map(Shown::read).collect();
+    let asked = visit.params.get("asked").and_then(read_asked);
+    if let Some((id, search)) = asked
+        && let Some(row) = shown.iter_mut().find(|row| row.id == id)
+    {
+        row.search = Some(search);
+    }
+    let movies = visit.app.movies();
+    let mut views = match page {
+        Polled::Movie(id) => movies.detail(id).await?.into_iter().collect(),
+        Polled::List | Polled::Wanted => movies.list().await?,
+    };
+    let wanted = (page == Polled::Wanted).then(|| wanted_text(&views));
+    let find = |id: MovieId| shown.iter().find(|row| row.id == id);
+    views.retain(|view| find(view.movie.id).is_some());
+    let known = draw(visit, views).await?;
+    let rows: Vec<&Movie> = known
+        .iter()
+        .filter(|movie| find(movie.id).is_none_or(|row| *row != movie.shown()))
+        .collect();
+    let gone: Vec<MovieId> = shown
+        .iter()
+        .map(|row| row.id)
+        .filter(|id| !known.iter().any(|movie| movie.id == *id))
+        .collect();
+    if rows.is_empty() && gone.is_empty() && asked.is_none() {
+        return Ok(reply::empty(StatusCode::NO_CONTENT));
+    }
+    let answer = fragment(&view::Live {
+        base: &visit.base,
+        rows,
+        gone,
+        is_page: matches!(page, Polled::Movie(_)),
+        wanted,
+        poller: view::poller(page, &known),
+    });
+    let mut said = Vec::new();
+    let mut kind = Kind::Ok;
+    for row in &shown {
+        let Some(movie) = known.iter().find(|movie| movie.id == row.id) else {
+            continue;
+        };
+        let Some(search) = row.search.filter(|id| movie.waiting != Some(*id)) else {
+            continue;
+        };
+        if let Some((_, Some(result))) = visit.app.store().movie_search_row(search).await? {
+            said.push(model::result_text(&movie.title, &result));
+            if result.note == Some(SearchNote::NoIndexerAnswered) {
+                kind = Kind::Error;
+            }
+        }
+    }
+    Ok(match said.is_empty() {
+        true => answer,
+        false => with_notice(answer, kind, &said.join(". ")),
+    })
+}
+
+/// The movie and the search of it that a poller names as `asked`: `12.5`.
+fn read_asked(text: &str) -> Option<(MovieId, SearchId)> {
+    let (movie, search) = text.split_once('.')?;
+    Some((movie_id(movie)?, SearchId::new(plain_number(search)?)))
+}
+
+fn fragment(template: &impl askama::Template) -> Response<Body> {
+    reply::html(StatusCode::OK, render(template))
 }
 
 /// A button.
 pub async fn run(
-    _visit: &Visit,
-    chrome: &Chrome,
-    _action: Action,
-    _fields: &[(String, String)],
+    visit: &Visit,
+    _chrome: &Chrome,
+    action: Action,
+    fields: &[(String, String)],
 ) -> Response<Body> {
-    super::not_found(chrome)
+    let movies = visit.app.movies();
+    let done = match action {
+        Action::Add(tmdb) => add(visit, tmdb, fields).await,
+        Action::Remove(id) => match movies.remove(id).await {
+            Ok(()) | Err(MovieError::NotFound) => Ok(go(visit, "/movies")),
+            Err(error) => Err(error),
+        },
+        Action::Search(id) => search(visit, id).await,
+        Action::Monitor(id, on) => match movies.set_monitored(id, on).await {
+            Ok(()) => Ok(go(visit, &format!("/movies/{id}"))),
+            Err(error) => Err(error),
+        },
+        Action::Wish(id) => wish(visit, id, fields).await,
+        Action::Replace(_) => Ok(reply::text(StatusCode::NOT_FOUND, "no such button")),
+    };
+    done.unwrap_or_else(|error| refused(&error))
+}
+
+fn not_valid() -> Response<Body> {
+    reply::text(StatusCode::BAD_REQUEST, "the form is not valid")
+}
+
+async fn add(
+    visit: &Visit,
+    tmdb: u32,
+    fields: &[(String, String)],
+) -> Result<Response<Body>, MovieError> {
+    let resolution = match field(fields, "resolution") {
+        "" => ResolutionFilter::Any,
+        value => match resolution(value) {
+            Some(resolution) => resolution,
+            None => return Ok(not_valid()),
+        },
+    };
+    let how = AddMovie {
+        wish: Wish {
+            resolution,
+            upgrade: false,
+        },
+        monitored: true,
+    };
+    match visit.app.movies().add(tmdb, how).await {
+        Ok(id) | Err(MovieError::Already(id)) => Ok(go(visit, &format!("/movies/{id}"))),
+        Err(MovieError::Tmdb(TmdbError::NoKey)) => Ok(go(visit, NO_KEY)),
+        Err(error) => Err(error),
+    }
+}
+
+/// Asks for a search of the movie, and answers with its button, which is busy while the search waits.
+/// The event wakes the page's poller, which finds the search over and draws the button again.
+async fn search(visit: &Visit, id: MovieId) -> Result<Response<Body>, MovieError> {
+    let movie = open(visit, id).await?.ok_or(MovieError::NotFound)?;
+    let Some(mut button) = movie.search else {
+        return Err(MovieError::NotFound);
+    };
+    let search = visit.app.movies().ask_search(id).await?;
+    if !visit.htmx {
+        return Ok(go(visit, &format!("/movies/{id}")));
+    }
+    button.waiting = true;
+    let mut answer = fragment(&view::SearchFragment {
+        base: &visit.base,
+        button: &button,
+        search: format!("{id}.{search}"),
+    });
+    let headers = answer.headers_mut();
+    headers.insert(
+        "hx-trigger-after-swap",
+        HeaderValue::from_static(view::ASKED),
+    );
+    Ok(answer)
+}
+
+/// What the resolution select of a movie's page asks. The page shows the choice already, so the
+/// answer changes nothing on it and says that it was taken.
+async fn wish(
+    visit: &Visit,
+    id: MovieId,
+    fields: &[(String, String)],
+) -> Result<Response<Body>, MovieError> {
+    let Some(resolution) = resolution(field(fields, "resolution")) else {
+        return Ok(not_valid());
+    };
+    let movies = visit.app.movies();
+    let view = movies.detail(id).await?.ok_or(MovieError::NotFound)?;
+    let upgrade = view.movie.wish.upgrade;
+    let wish = Wish {
+        resolution,
+        upgrade,
+    };
+    movies.set_wish(id, wish).await?;
+    if !visit.htmx {
+        return Ok(go(visit, &format!("/movies/{id}")));
+    }
+    let said = format!("Resolution: {}", resolution_label(resolution));
+    let answer = reply::empty(StatusCode::NO_CONTENT);
+    Ok(with_notice(answer, Kind::Ok, &said))
 }
 
 #[cfg(test)]
@@ -125,9 +520,9 @@ mod tests {
             ("wanted", Some(Place::Wanted)),
             ("upcoming", Some(Place::Upcoming)),
             ("7", Some(Place::Movie(seven))),
-            ("live", Some(Place::Live(None))),
-            ("wanted/live", Some(Place::Live(None))),
-            ("7/live", Some(Place::Live(Some(seven)))),
+            ("live", Some(Place::Live(Polled::List))),
+            ("wanted/live", Some(Place::Live(Polled::Wanted))),
+            ("7/live", Some(Place::Live(Polled::Movie(seven)))),
             ("07", None),
             ("x", None),
             ("-7", None),
