@@ -28,7 +28,7 @@ pub(super) type OfShow = (Option<LastSearch>, BTreeMap<u16, LastSearch>);
 /// The last search of the show `series` and of each season of it that ended within the week.
 pub(super) fn of_show(conn: &Connection, series: SeriesId) -> Result<OfShow, StoreError> {
     let mut statement = conn.prepare(
-        "SELECT season, finished, grabbed, note FROM series_search \
+        "SELECT season, finished, grabbed, note FROM series_search INDEXED BY series_search_series \
          WHERE series = ?1 AND episode IS NULL AND finished IS NOT NULL ORDER BY finished, id",
     )?;
     let mut rows = statement.query([series.get()])?;
@@ -79,16 +79,17 @@ impl Unanswered {
     }
 }
 
-/// The searches of the show `series`, or of every show, that could not be made.
+/// The searches of the show `series` that could not be made.
 pub(super) fn unanswered(
     conn: &Connection,
-    series: Option<SeriesId>,
+    series: SeriesId,
 ) -> Result<Vec<Unanswered>, StoreError> {
     let mut statement = conn.prepare(
-        "SELECT series, season, episode, asked, finished, note FROM series_search \
-         WHERE finished IS NOT NULL AND note IS NOT NULL AND (?1 IS NULL OR series = ?1)",
+        "SELECT series, season, episode, asked, finished, note \
+         FROM series_search INDEXED BY series_search_series \
+         WHERE finished IS NOT NULL AND note IS NOT NULL AND series = ?1",
     )?;
-    let mut rows = statement.query([series.map(SeriesId::get)])?;
+    let mut rows = statement.query([series.get()])?;
     let mut found = Vec::new();
     while let Some(row) = rows.next()? {
         let note = SearchNote::parse(&row.get::<_, String>(5)?);
@@ -163,5 +164,30 @@ impl Asked {
                 result(0, Some(SearchNote::NothingFound))
             },
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::testing::{LIBRARY_NOW, steps_of, with_library};
+
+    #[test]
+    fn the_searches_of_a_show_are_found_among_those_of_every_show_of_the_week() {
+        let (mut conn, _dir) = with_library(200);
+        conn.execute_batch(&format!(
+            "WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 1999) \
+             INSERT INTO series_search (series, season, asked, finished, grabbed, note) \
+               SELECT i % 200 + 1, CASE WHEN i % 400 >= 200 THEN i % 5 + 1 END, i, {LIBRARY_NOW} + i, 0, \
+                 'no indexer answered' FROM n;"
+        ))
+        .unwrap();
+        let steps = steps_of(&mut conn, |conn| {
+            let (show, seasons) = of_show(conn, SeriesId::new(7)).unwrap();
+            assert_eq!(show.unwrap().at.secs(), LIBRARY_NOW + 1_606);
+            assert_eq!(seasons.len(), 1);
+            assert_eq!(unanswered(conn, SeriesId::new(7)).unwrap().len(), 10);
+        });
+        assert!(steps < 1_000, "{steps} steps for 10 of 2,000 searches");
     }
 }

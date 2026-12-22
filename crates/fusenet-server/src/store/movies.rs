@@ -283,13 +283,19 @@ fn held_sql(movie: &str, now: &str) -> String {
     )
 }
 
-/// Whether nothing is under way for the movie `m` at the time `now`, in SQL: it is not held, no live
-/// grab is of it, and no search of it waits.
+/// Whether the movie `m` may be grabbed at the time `now`, in SQL: it is not held, and no live grab is
+/// of it.
+fn open_sql(now: &str) -> String {
+    format!("NOT {held} AND NOT {FETCHED}", held = held_sql("m.id", now))
+}
+
+/// Whether nothing is under way for the movie `m` at the time `now`, in SQL: it may be grabbed, and no
+/// search of it waits.
 fn free_sql(now: &str) -> String {
     format!(
-        "NOT {held} AND NOT {FETCHED} \
+        "{open} \
          AND NOT EXISTS (SELECT 1 FROM movie_search q WHERE q.movie = m.id AND q.finished IS NULL)",
-        held = held_sql("m.id", now),
+        open = open_sql(now),
     )
 }
 
@@ -731,34 +737,17 @@ impl Store {
         now: Timestamp,
         limit: u32,
     ) -> Result<usize, StoreError> {
-        self.sql(move |conn| {
-            let due = |since: &str, after: &[i64], every| {
-                due_sql("m.searched", "?1", since, after, every)
-            };
-            Ok(conn
-                .prepare(&format!(
-                    "INSERT OR IGNORE INTO movie_search (movie, asked) \
-                     SELECT id, ?1 FROM ( \
-                       SELECT m.id, {wanted} AS at FROM movie m \
-                         WHERE m.monitored = 1 AND m.file IS NULL AND {from} <= ?1 AND {free} \
-                       UNION ALL SELECT m.id, {better} FROM movie m \
-                         WHERE m.monitored = 1 AND m.file IS NOT NULL AND m.upgrade = 1 \
-                           AND m.file_first > ?1 - {WINDOW_SECS} AND m.replace_asked IS NULL \
-                           AND {had} < {wish} AND {free} \
-                       UNION ALL SELECT m.id, {another} FROM movie m \
-                         WHERE m.replace_asked IS NOT NULL AND {free}) \
-                     WHERE at <= ?1 ORDER BY at, id LIMIT ?2",
-                    from = sought_sql(),
-                    wanted = due(&sought_sql(), &SEARCH_AFTER_OUT, Some(SEARCH_EVERY)),
-                    better = due("m.file_first", &SEARCH_AFTER_FILE, None),
-                    another = due("m.replace_asked", &SEARCH_AFTER_FILE, None),
-                    had = resolution_sql("m.file_quality"),
-                    wish = resolution_sql("m.resolution"),
-                    free = free_sql("?1"),
-                ))?
-                .execute(params![now.secs(), limit])?)
-        })
-        .await
+        self.sql(move |conn| queue_due(conn, now, limit)).await
+    }
+
+    /// Whether a release of an indexer's newest could be for some movie at `now`: one that is wanted,
+    /// whose file has upgrades and is in its window, or that a person asked another file for, while
+    /// it is not held and no live grab is of it.
+    pub async fn movies_have_openings(&self, now: Timestamp) -> Result<bool, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| have_openings(conn, now))
+            .await
     }
 
     /// Takes a search out of the queue once it ran, with whether it grabbed a release and why not.
@@ -930,6 +919,50 @@ fn refresh(
             folder,
         ])?
         > 0)
+}
+
+fn queue_due(conn: &Connection, now: Timestamp, limit: u32) -> Result<usize, StoreError> {
+    let due = |since: &str, after: &[i64], every| due_sql("m.searched", "?1", since, after, every);
+    Ok(conn
+        .prepare(&format!(
+            "INSERT OR IGNORE INTO movie_search (movie, asked) \
+             SELECT id, ?1 FROM ( \
+               SELECT m.id, {wanted} AS at FROM movie m INDEXED BY movie_missing \
+                 WHERE m.monitored = 1 AND m.file IS NULL AND {from} <= ?1 AND {free} \
+               UNION ALL SELECT m.id, {better} FROM movie m INDEXED BY movie_arrived \
+                 WHERE m.monitored = 1 AND m.file IS NOT NULL AND m.upgrade = 1 \
+                   AND m.file_at > ?1 - {WINDOW_SECS} \
+                   AND m.file_first > ?1 - {WINDOW_SECS} AND m.replace_asked IS NULL \
+                   AND {had} < {wish} AND {free} \
+               UNION ALL SELECT m.id, {another} FROM movie m INDEXED BY movie_replace \
+                 WHERE m.replace_asked IS NOT NULL AND {free}) \
+             WHERE at <= ?1 ORDER BY at, id LIMIT ?2",
+            from = sought_sql(),
+            wanted = due(&sought_sql(), &SEARCH_AFTER_OUT, Some(SEARCH_EVERY)),
+            better = due("m.file_first", &SEARCH_AFTER_FILE, None),
+            another = due("m.replace_asked", &SEARCH_AFTER_FILE, None),
+            had = resolution_sql("m.file_quality"),
+            wish = resolution_sql("m.resolution"),
+            free = free_sql("?1"),
+        ))?
+        .execute(params![now.secs(), limit])?)
+}
+
+fn have_openings(conn: &Connection, now: Timestamp) -> Result<bool, StoreError> {
+    Ok(conn
+        .prepare(&format!(
+            "SELECT EXISTS (SELECT 1 FROM movie m INDEXED BY movie_missing \
+                 WHERE m.monitored = 1 AND m.file IS NULL AND {from} <= ?1 AND {open}) \
+               OR EXISTS (SELECT 1 FROM movie m INDEXED BY movie_arrived \
+                 WHERE m.monitored = 1 AND m.file IS NOT NULL AND m.upgrade = 1 \
+                   AND m.file_at > ?1 - {WINDOW_SECS} AND m.file_first > ?1 - {WINDOW_SECS} \
+                   AND {open}) \
+               OR EXISTS (SELECT 1 FROM movie m INDEXED BY movie_replace \
+                 WHERE m.replace_asked IS NOT NULL AND {open})",
+            from = sought_sql(),
+            open = open_sql("?1"),
+        ))?
+        .query_row([now.secs()], |row| row.get(0))?)
 }
 
 fn standings(conn: &Connection, id: Option<MovieId>) -> Result<Vec<MovieStanding>, StoreError> {
@@ -1379,4 +1412,89 @@ pub(super) fn follow_retry(conn: &Connection, old: &NzoId, new: &NzoId) -> Resul
     )?
     .execute(new)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::testing::{LIBRARY_NOW, steps_of, with_library};
+
+    const NOW: Timestamp = Timestamp::from_secs(LIBRARY_NOW);
+
+    /// The watcher asks both questions every minute, of a library of any size.
+    #[test]
+    fn what_is_due_and_whether_a_feed_is_read_cost_what_is_missing_and_not_what_is_here() {
+        let mut steps = Vec::new();
+        for shows in [20, 200] {
+            let (mut conn, _dir) = with_library(shows);
+            assert!(!have_openings(&conn, NOW).unwrap(), "every file is here");
+            conn.execute_batch(
+                "UPDATE movie SET file = NULL, file_at = NULL, file_first = NULL WHERE id IN (7, 17); \
+                 UPDATE movie SET replace_asked = 1 WHERE id = 27;",
+            )
+            .unwrap();
+            steps.push(steps_of(&mut conn, |conn| {
+                assert!(have_openings(conn, NOW).unwrap());
+                assert_eq!(queue_due(conn, NOW, 100).unwrap(), 3);
+            }));
+        }
+        assert!(steps[1] < steps[0] + 200, "{steps:?}");
+    }
+
+    #[test]
+    fn a_feed_is_for_a_movie_that_is_wanted_or_may_be_better_or_was_asked_for_again() {
+        let recent = LIBRARY_NOW - 13 * 86_400;
+        let missing = "file = NULL, file_at = NULL, file_first = NULL";
+        let grab = "INSERT INTO movie_grab (nzo_id, movie, indexer, guid, title, quality, grabbed, \
+                      settled, outcome) ";
+        for (change, open, why) in [
+            (String::new(), false, "it is here"),
+            (format!("SET {missing}"), true, "it is wanted"),
+            (
+                format!("SET {missing}, monitored = 0"),
+                false,
+                "it is not looked for",
+            ),
+            (
+                format!("SET {missing}, digital = {LIBRARY_NOW} + 1"),
+                false,
+                "it is not out",
+            ),
+            (
+                format!("SET upgrade = 1, file_first = {recent}, file_at = {recent}"),
+                true,
+                "a better one",
+            ),
+            (
+                format!("SET file_first = {recent}, file_at = {recent}"),
+                false,
+                "no upgrades",
+            ),
+            ("SET upgrade = 1".to_owned(), false, "its window is over"),
+            (
+                "SET replace_asked = 5, monitored = 0".to_owned(),
+                true,
+                "a person asked",
+            ),
+        ] {
+            let (conn, _dir) = with_library(1);
+            if !change.is_empty() {
+                conn.execute_batch(&format!("UPDATE movie {change} WHERE id = 2"))
+                    .unwrap();
+            }
+            assert_eq!(have_openings(&conn, NOW).unwrap(), open, "{why}");
+            conn.execute_batch(&format!(
+                "{grab} VALUES ('a', 2, 1, 'g', 't', '720p', 1, NULL, NULL)"
+            ))
+            .unwrap();
+            assert!(!have_openings(&conn, NOW).unwrap(), "it is being fetched");
+            conn.execute_batch(&format!(
+                "DELETE FROM movie_grab; \
+                 WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5) \
+                 {grab} SELECT 'b' || i, 2, 1, 'g', 't', '720p', 1, {LIBRARY_NOW} - i, 'failed' FROM n;"
+            ))
+            .unwrap();
+            assert!(!have_openings(&conn, NOW).unwrap(), "it is held");
+        }
+    }
 }

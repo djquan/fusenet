@@ -175,10 +175,10 @@ impl Watch {
             {
                 self.say(&text).await?;
             }
-            let hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching).await?;
+            let hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching);
             return hunter.end_asked(SearchNote::NoLibrary).await;
         }
-        let mut hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching).await?;
+        let mut hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching);
         hunter.backlog().await?;
         hunter.searches().await?;
         let now = self.now();

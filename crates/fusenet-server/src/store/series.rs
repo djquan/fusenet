@@ -525,7 +525,7 @@ impl Store {
                     "SELECT {EPISODE_COLUMNS} FROM episode e \
                      WHERE e.series = ?1 AND e.number IS NOT NULL ORDER BY e.season, e.number"
                 ))?;
-                let silent = unanswered(&tx, Some(id))?;
+                let silent = unanswered(&tx, id)?;
                 let episodes = statement
                     .query_map([id.get()], |row| episode_row(row, &silent))?
                     .collect::<Result<_, _>>()?;

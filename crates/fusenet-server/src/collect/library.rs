@@ -103,6 +103,7 @@ impl Library {
             return Ok(true);
         }
         let is_empty = match others {
+            Some(others) if others.is_empty() => true,
             Some(others) => {
                 let mut jobs = store.published_in(&self.root).await?;
                 let strays = strays(store).await?;

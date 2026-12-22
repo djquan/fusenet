@@ -168,7 +168,7 @@ const CALENDAR: &str = concat!(
 /// The movies that are looked for and are not here, each with whether a live grab is of it.
 const MOVIES_AWAITED: &str = "SELECT id, title, year, cinemas, digital, physical, \
        EXISTS (SELECT 1 FROM movie_grab g WHERE g.movie = movie.id AND g.settled IS NULL) \
-     FROM movie WHERE monitored = 1 AND file IS NULL ORDER BY id";
+     FROM movie INDEXED BY movie_missing WHERE monitored = 1 AND file IS NULL ORDER BY id";
 
 const CALENDAR_MOVIES: &str = "SELECT id, title, year, cinemas, digital, physical, tmdb, \
        coalesce(refreshed, added) FROM movie WHERE monitored = 1 ORDER BY id";
