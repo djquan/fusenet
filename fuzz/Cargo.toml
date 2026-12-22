@@ -125,6 +125,20 @@ doc = false
 bench = false
 
 [[bin]]
+name = "movie_title"
+path = "fuzz_targets/movie_title.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "tmdb_movie"
+path = "fuzz_targets/tmdb_movie.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
 name = "tvmaze_show"
 path = "fuzz_targets/tvmaze_show.rs"
 test = false
