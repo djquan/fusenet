@@ -5,7 +5,6 @@
 (a request for another host name) p: fusenet does not answer requests addressed to the host name elsewhere.example.com here, because a web page on another site could be using that name to reach this server (DNS rebinding).
 (every page) p: Drop NZB files to add them
 /history p: Remove
-/history p: Retry with a password
 /history title: Finished.Job
 /login?bye=1 p: You are logged out.
 /queue p: Edit

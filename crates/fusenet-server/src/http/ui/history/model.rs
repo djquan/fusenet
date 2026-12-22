@@ -16,7 +16,7 @@ use crate::http::body::Params;
 use crate::http::date::iso8601;
 use crate::http::sab::slot::priority_name;
 use crate::http::ui::fmt;
-use crate::store::HistoryQuery;
+use crate::store::{Counted, HistoryQuery};
 
 /// The most rows a page shows, unless the address asks for more.
 pub const PAGE: usize = 50;
@@ -30,7 +30,7 @@ const LONGEST_SEARCH: usize = 200;
 /// What the form and the address ask to see.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Filter {
-    /// Part of a name, in any case.
+    /// Words of a name, in any case and order.
     pub search: String,
     /// One category's name, or nothing for every category.
     pub category: String,
@@ -115,7 +115,8 @@ impl Filter {
         Some(HistoryQuery {
             start: u32::try_from(skipped).unwrap_or(u32::MAX),
             limit: self.size,
-            search: (!self.search.is_empty()).then(|| self.search.clone()),
+            search: None,
+            words: self.search.split_whitespace().map(str::to_owned).collect(),
             categories,
             nzo_ids: Vec::new(),
             failed_only: self.failed,
@@ -127,7 +128,26 @@ impl Filter {
     /// The address of `page` of this list, under `base`: only what differs from the default is in
     /// it.
     pub fn href(&self, base: &str, page: u32) -> String {
-        let mut pairs: Vec<(&str, String)> = Vec::new();
+        let mut pairs = self.pairs();
+        if self.size != PAGE as u32 {
+            pairs.push(("size", self.size.to_string()));
+        }
+        if page > 1 {
+            pairs.push(("page", page.to_string()));
+        }
+        address(&format!("{base}/history"), &pairs)
+    }
+
+    /// The address of the bulk act `path` on every page of this list, for the jobs `counted`.
+    pub fn bulk_href(&self, base: &str, path: &str, counted: Counted) -> String {
+        let mut pairs = self.pairs();
+        pairs.push(("counted", counted.to_string()));
+        address(&format!("{base}/history/bulk/{path}"), &pairs)
+    }
+
+    /// What decides which jobs the list has, as the address says it.
+    fn pairs(&self) -> Vec<(&'static str, String)> {
+        let mut pairs = Vec::new();
         if !self.search.is_empty() {
             pairs.push(("search", self.search.clone()));
         }
@@ -140,16 +160,14 @@ impl Filter {
         if self.archived {
             pairs.push(("archived", "1".to_owned()));
         }
-        if self.size != PAGE as u32 {
-            pairs.push(("size", self.size.to_string()));
-        }
-        if page > 1 {
-            pairs.push(("page", page.to_string()));
-        }
-        match serde_urlencoded::to_string(&pairs) {
-            Ok(query) if !query.is_empty() => format!("{base}/history?{query}"),
-            _ => format!("{base}/history"),
-        }
+        pairs
+    }
+}
+
+fn address(path: &str, pairs: &[(&str, String)]) -> String {
+    match serde_urlencoded::to_string(pairs) {
+        Ok(query) if !query.is_empty() => format!("{path}?{query}"),
+        _ => path.to_owned(),
     }
 }
 
@@ -172,15 +190,6 @@ pub enum Redo {
 }
 
 impl Redo {
-    /// The button's words.
-    pub fn label(self) -> &'static str {
-        match self {
-            Self::Download => "Retry",
-            Self::Password => "Retry with password…",
-            Self::Script => "Run script again",
-        }
-    }
-
     /// The button's name for a screen reader, which tells the rows apart.
     pub fn name_for(self, job: &str) -> String {
         match self {
@@ -188,6 +197,11 @@ impl Redo {
             Self::Password => format!("Retry {job} with a password"),
             Self::Script => format!("Run script again for {job}"),
         }
+    }
+
+    /// Whether the button runs the script, and downloads nothing.
+    pub fn runs_script(self) -> bool {
+        self == Self::Script
     }
 
     /// Whether the button opens the password dialog rather than posting.
@@ -349,6 +363,8 @@ pub struct Entry {
     /// The folder its failed script runs on again, while that folder is there: [`Entry::of`]
     /// takes it from the row, and the page drops it when the disk no longer has it.
     pub script_folder: Option<String>,
+    /// The password the job tried first, which the dialog that asks for one opens with.
+    pub password: String,
 }
 
 impl Entry {
@@ -422,6 +438,7 @@ impl Entry {
             script_folder: row
                 .script_folder()
                 .map(|folder| folder.to_string_lossy().into_owned()),
+            password: row.passwords.first().cloned().unwrap_or_default(),
         })
     }
 
@@ -537,9 +554,9 @@ impl Entry {
         fmt::bytes(self.size)
     }
 
-    pub fn took_text(&self) -> String {
-        self.took
-            .map_or_else(String::new, |secs| format!("took {}", fmt::duration(secs)))
+    /// How long it took, for a job that says.
+    pub fn took_text(&self) -> Option<String> {
+        self.took.map(fmt::duration)
     }
 
     /// The instant as `<time datetime>` writes it.
@@ -845,16 +862,19 @@ mod tests {
 
     #[test]
     fn the_store_is_asked_for_the_page_and_the_filters() {
-        let filter = Filter::parse(&params("search=x&category=tv&failed=1&archived=1&page=3"));
+        let filter = Filter::parse(&params(
+            "search=night+harbor&category=tv&failed=1&archived=1&page=3",
+        ));
         let query = filter.query(3).unwrap();
         assert_eq!((query.start, query.limit), (100, 50));
-        assert_eq!(query.search.as_deref(), Some("x"));
+        assert_eq!(query.words, ["night", "harbor"]);
+        assert_eq!(query.search, None, "that is how the SABnzbd API searches");
         assert_eq!(query.categories, [CategoryName::new("tv").unwrap()]);
         assert!(query.failed_only && query.archived);
         let plain = Filter::parse(&params("")).query(1).unwrap();
         assert_eq!(
-            (plain.start, plain.search, plain.categories.len()),
-            (0, None, 0)
+            (plain.start, plain.words.len(), plain.categories.len()),
+            (0, 0, 0)
         );
         let hostile = Filter {
             category: "tv\n".into(),
@@ -966,7 +986,6 @@ mod tests {
         }
         let script = Entry::of(&script).unwrap();
         assert_eq!(script.redo(), Some(Redo::Script));
-        assert_eq!(script.redo().map(Redo::label), Some("Run script again"));
         assert_eq!(script.kind(), "folder");
         assert_eq!(script.path(), "/data/complete/tv/Show");
         assert_eq!(script.folder(), Some("/data/complete/tv/Show"));
@@ -993,9 +1012,9 @@ mod tests {
         assert_eq!(entry.iso(), "2023-11-14T22:13:20Z");
         assert_eq!(entry.when_text(), "2023-11-14 22:13 UTC");
         entry.took = Some(201);
-        assert_eq!(entry.took_text(), "took 0:03:21");
+        assert_eq!(entry.took_text().as_deref(), Some("0:03:21"));
         entry.took = None;
-        assert_eq!(entry.took_text(), "");
+        assert_eq!(entry.took_text(), None);
     }
 
     #[test]

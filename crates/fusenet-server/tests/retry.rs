@@ -935,4 +935,28 @@ mod retry_all {
             total as usize
         );
     }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn of_named_jobs_retries_those_and_leaves_the_other_failures() {
+        let (rig, ids) = six_failures().await;
+        let links = links(&rig, "");
+        clear(&rig);
+
+        rig.store.distrust_journals().await.unwrap();
+        let marker = mark_work_dir(&rig.work_dir_of(&ids[1]).await);
+        let new = retrier(&rig, &links)
+            .retry_each(&[ids[1].clone(), ids[4].clone()])
+            .await
+            .unwrap();
+        assert_eq!(new.len(), 2);
+        assert!(!marker.exists(), "the work directory was discarded");
+        rig.completed(&new[0]).await;
+        rig.completed(&new[1]).await;
+        rig.assert_delivered(2, 1);
+        rig.assert_delivered(5, 4);
+        for (n, id) in ids.iter().enumerate() {
+            let left = rig.store.job(id).await.unwrap().is_some();
+            assert_eq!(left, n != 1 && n != 4, "{id}");
+        }
+    }
 }

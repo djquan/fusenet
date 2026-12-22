@@ -499,7 +499,7 @@ async fn retrying_a_failed_script_from_history_runs_it_again_on_the_folder_and_d
     assert_eq!(slot.get("fail_message").str(), "Exit(3): still down");
     assert!(
         row.contains(&format!("data-post=\"/history/{id}/retry\""))
-            && row.contains(">Run script again</button>")
+            && row.contains("><span>Run script<span class=\"wide\"> again</span></span></button>")
             && !row.contains(">Retry</button>"),
         "a failed script is run again, not downloaded again: {row}"
     );

@@ -142,6 +142,26 @@ async fn failed_in(stack: &Stack, name: &str, tag: &str, cat: &str) -> String {
     id
 }
 
+/// Where the bulk button `kind` of the page `html` posts.
+fn act_of(html: &str, kind: &str) -> String {
+    let button = html
+        .split(&format!("data-bulk=\"{kind}\" data-post=\""))
+        .nth(1)
+        .unwrap_or_else(|| panic!("no {kind}: {html}"));
+    support::markup::unescape(button.split('"').next().unwrap())
+}
+
+/// The bulk buttons of the page, by their labels.
+fn acts(html: &str) -> Vec<String> {
+    html.split("data-bulk=\"")
+        .skip(1)
+        .map(|button| {
+            let text = button.split_once('>').unwrap().1;
+            text.split('<').next().unwrap().to_owned()
+        })
+        .collect()
+}
+
 async fn history_stack(name: &str) -> Stack {
     stack(name, false, "").await
 }
@@ -871,7 +891,7 @@ async fn delete_all_failed_and_clear_completed_take_one_kind_with_a_count_in_the
     let post = async |what: &str| {
         stack
             .serve
-            .send(&visit.htmx(&stack, &format!("/history/bulk/{what}")))
+            .send(&visit.htmx(&stack, &act_of(&page, what)))
             .await
     };
     let answer = post("failed").await;
@@ -897,7 +917,8 @@ async fn delete_all_failed_and_clear_completed_take_one_kind_with_a_count_in_the
     assert_eq!(where_is(&stack, &ok_one).await, None);
     assert_eq!(where_is(&stack, &ok_two).await, None);
     assert!(ok_folder.is_dir(), "a completed job's folder is the user's");
-    assert_eq!(post("everything").await.status, 404);
+    let unknown = visit.htmx(&stack, "/history/bulk/everything");
+    assert_eq!(stack.serve.send(&unknown).await.status, 404);
     assert_eq!(
         stack
             .serve
@@ -936,7 +957,7 @@ async fn delete_all_failed_and_clear_completed_take_only_the_jobs_they_counted_a
     for what in ["failed", "completed"] {
         let answer = stack
             .serve
-            .send(&visit.htmx(&stack, &format!("/history/bulk/{what}")))
+            .send(&visit.htmx(&stack, &act_of(&page, what)))
             .await;
         assert_eq!(answer.status, 200, "{}", answer.text());
     }
@@ -995,7 +1016,7 @@ async fn delete_all_failed_keeps_the_folder_a_failed_script_ran_on() {
     );
     let answer = stack
         .serve
-        .send(&visit.htmx(&stack, "/history/bulk/failed"))
+        .send(&visit.htmx(&stack, &act_of(&page, "failed")))
         .await;
     assert_eq!(answer.status, 200, "{}", answer.text());
     assert_eq!(where_is(&stack, &id).await, None);
@@ -1026,7 +1047,7 @@ async fn a_row_opens_to_the_stage_log_with_the_servers_name_and_what_the_job_ran
         "Downloaded ",
         "Moving",
         "news: ",
-        "data-copy-path",
+        "data-copy ",
         "Category",
         "Priority",
         "Normal",
@@ -1120,7 +1141,7 @@ async fn a_retry_answers_with_a_line_that_says_where_the_job_went_and_takes_a_pa
     let body = answer.text();
     assert!(
         body.contains("hx-swap-oob=\"beforeend:#retrying\"")
-            && body.contains("Retrying Retry.Plain")
+            && body.contains("Retrying Retry.<wbr>Plain")
             && body.contains("href=\"/queue\""),
         "{body}"
     );
@@ -1381,15 +1402,15 @@ async fn a_failed_row_offers_the_retry_its_kind_of_failure_can_use() {
     stack.failed(&missing).await;
 
     let html = page(&stack, &visit, "").await;
-    for (id, name, headline) in [
-        (&needs, "Locked.Needs", "Needs a password"),
-        (&wrong, "Locked.Wrong", "Wrong password"),
+    for (id, name, headline, tried) in [
+        (&needs, "Locked.Needs", "Needs a password", ""),
+        (&wrong, "Locked.Wrong", "Wrong password", "not-it"),
     ] {
         let row = row_of(&html, id);
         assert_eq!(field(&row, "headline"), headline, "{row}");
         assert!(
             row.contains(&format!(
-                "data-retry-password aria-label=\"Retry {name} with a password\">Retry with password…</button>"
+                "data-retry-password=\"{tried}\" aria-label=\"Retry {name} with a password\"><span>Retry<span class=\"wide\"> with password</span>…</span></button>"
             )),
             "the row's own button asks for the password: {row}"
         );
@@ -1424,10 +1445,10 @@ async fn a_failed_row_offers_the_retry_its_kind_of_failure_can_use() {
     assert_eq!(answer.status, 200, "{}", answer.text());
     let new = answer
         .text()
-        .split("data-job=\"job-")
+        .split("hx-get=\"/history/")
         .nth(1)
         .unwrap()
-        .split('"')
+        .split('/')
         .next()
         .unwrap()
         .to_owned();
@@ -1835,4 +1856,204 @@ async fn a_link_that_never_brought_an_nzb_is_named_by_its_file_or_id_and_where_f
         "a name may break after its dots: {}",
         row_of(&html, &ids[0])
     );
+}
+
+#[tokio::test]
+async fn find_takes_words_in_any_order_and_the_apis_search_stays_one_text() {
+    let stack = history_stack("history-find-words").await;
+    let visit = Visit::of(&stack).await;
+    let mill = completed_in(&stack, "Midnight.at.the.Paper.Mill.S01E04", "tv").await;
+    completed_in(&stack, "Paper.Lanterns.2022", "tv").await;
+    for query in [
+        "search=paper+mill",
+        "search=mill++PAPER+",
+        "search=paper.mill",
+    ] {
+        let html = page(&stack, &visit, query).await;
+        assert_eq!(ids(&html), std::slice::from_ref(&mill), "{query}");
+        assert!(html.contains(">1 job</span>"), "{query}");
+    }
+    assert_eq!(api_ids(&stack, "search=paper%20mill").await, [""; 0]);
+    assert_eq!(api_ids(&stack, "search=paper.mill").await, [mill]);
+}
+
+#[tokio::test]
+async fn the_bulk_acts_count_and_take_what_the_filters_show_and_nothing_else() {
+    let stack = history_stack("history-bulk-filter").await;
+    let visit = Visit::of(&stack).await;
+    let marsh = completed_in(&stack, "Salt.Marsh.S01E01", "tv").await;
+    let film = completed_in(&stack, "Salt.Marsh.The.Film", "movies").await;
+    let other = completed_in(&stack, "Quarry.S01E01", "tv").await;
+    let broken = failed_in(&stack, "Salt.Marsh.S01E02", "marsh2", "tv").await;
+    let broken_other = failed_in(&stack, "Quarry.S01E02", "quarry2", "tv").await;
+
+    assert_eq!(
+        acts(&page(&stack, &visit, "").await),
+        [
+            "Retry all failed (2)…",
+            "Delete all failed (2)…",
+            "Remove completed (3)…"
+        ]
+    );
+    assert_eq!(
+        acts(&page(&stack, &visit, "failed=1").await),
+        ["Retry all failed (2)…", "Delete all failed (2)…"],
+        "a button that would take nothing is not there"
+    );
+    assert_eq!(
+        acts(&page(&stack, &visit, "search=quarry+marsh").await),
+        [""; 0]
+    );
+    let shown = page(&stack, &visit, "search=marsh+salt&category=tv").await;
+    assert_eq!(
+        acts(&shown),
+        [
+            "Retry all failed (1)…",
+            "Delete all failed (1)…",
+            "Remove completed (1)…"
+        ]
+    );
+    for kind in ["completed", "failed"] {
+        let answer = stack
+            .serve
+            .send(&visit.htmx(&stack, &act_of(&shown, kind)))
+            .await;
+        assert_eq!(answer.status, 200, "{kind}: {}", answer.text());
+    }
+    for (id, left) in [
+        (&marsh, false),
+        (&broken, false),
+        (&film, true),
+        (&other, true),
+        (&broken_other, true),
+    ] {
+        assert_eq!(where_is(&stack, id).await.is_some(), left, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn a_bulk_act_takes_the_jobs_the_reader_saw_counted_and_is_refused_when_one_of_them_changed()
+{
+    let stack = history_stack("history-bulk-changed").await;
+    let visit = Visit::of(&stack).await;
+    let first = failed_in(&stack, "Broken.One", "changed1", "tv").await;
+    let second = failed_in(&stack, "Broken.Two", "changed2", "tv").await;
+    let seen = page(&stack, &visit, "").await;
+    assert!(seen.contains("Delete all 2 failed jobs and what they left"));
+
+    stack
+        .call(&format!("mode=history&name=delete&value={first}&archive=1"))
+        .await;
+    let post = async |path: &str| stack.serve.send(&visit.htmx(&stack, path)).await;
+    for (kind, said) in [
+        ("failed", "Nothing was deleted: history has changed."),
+        ("retry", "Nothing was retried: history has changed."),
+    ] {
+        let answer = post(&act_of(&seen, kind)).await;
+        assert_eq!((answer.status, answer.text().as_str()), (409, said));
+    }
+    for path in [
+        "/history/bulk/failed",
+        "/history/bulk/failed?counted=1.2.3",
+        "/history/bulk/failed?counted=all",
+    ] {
+        assert_eq!(post(path).await.status, 409, "{path}");
+    }
+    let archived = act_of(&page(&stack, &visit, "").await, "failed") + "&archived=1";
+    assert_eq!(
+        post(&archived).await.status,
+        409,
+        "the archive has no bulk act"
+    );
+    assert!(where_is(&stack, &second).await.is_some());
+}
+
+#[tokio::test]
+async fn retry_all_failed_leaves_out_what_needs_a_password_and_says_how_many_run() {
+    let stack = Stack::start(
+        "history-retry-all",
+        support::stack::Make {
+            fixture: Some("dod5-password-data"),
+            part_size: 10_000,
+            ..support::stack::Make::default()
+        },
+    )
+    .await;
+    support::ui::set_password(&stack);
+    let visit = Visit::of(&stack).await;
+    let locked = stack.add_nzb("Locked.One", stack.nzb.as_bytes(), "").await;
+    stack.failed(&locked).await;
+    let html = page(&stack, &visit, "").await;
+    assert_eq!(
+        acts(&html),
+        ["Delete all failed (1)…"],
+        "a retry with no password would fail the same way"
+    );
+    let mut broken = Vec::new();
+    for n in 1..=3 {
+        broken.push(failed_in(&stack, &format!("Broken.{n}"), &format!("all{n}"), "tv").await);
+    }
+    let html = page(&stack, &visit, "").await;
+    assert!(
+        html.contains("data-confirm=\"Retry 3 failed jobs? 1 more needs a password.\""),
+        "{html}"
+    );
+    stack.call("mode=pause").await;
+    let answer = stack
+        .serve
+        .send(&visit.htmx(&stack, &act_of(&html, "retry")))
+        .await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    let said = answer.header("hx-trigger").unwrap_or_default();
+    assert!(said.contains("Retrying 3 jobs."), "{said}");
+    for id in &broken {
+        assert_eq!(where_is(&stack, id).await, None, "{id} is a new job now");
+    }
+    assert!(where_is(&stack, &locked).await.is_some());
+    let queue = stack.call("mode=queue").await;
+    let names: Vec<&str> = queue
+        .get("queue")
+        .get("slots")
+        .arr()
+        .iter()
+        .map(|slot| slot.get("filename").str())
+        .collect();
+    assert_eq!(names, ["Broken.3", "Broken.2", "Broken.1"]);
+}
+
+#[tokio::test]
+async fn the_line_of_a_retry_asks_how_the_job_ended_and_is_told_once_it_has() {
+    let stack = history_stack("history-ended").await;
+    let visit = Visit::of(&stack).await;
+    let done = completed_in(&stack, "Ended.Whole", "tv").await;
+    let broken = failed_in(&stack, "Ended.Broken", "endedbroken", "tv").await;
+    stack.call("mode=pause").await;
+    let waiting = stack.add_nzb("Ended.Not", &nzb("endednot", None), "").await;
+    let ask = async |id: &str| {
+        stack
+            .serve
+            .send(&visit.htmx_get(&format!("/history/{id}/ended")))
+            .await
+    };
+    let runs = ask(&waiting).await;
+    assert_eq!(runs.status, 204, "nothing to swap yet: {}", runs.text());
+    for (id, said) in [
+        (&done, "\"kind\":\"ok\",\"text\":\"Ended.Whole completed.\""),
+        (
+            &broken,
+            "\"kind\":\"error\",\"text\":\"Ended.Broken failed. Articles are missing and the repair data cannot cover them.\"",
+        ),
+    ] {
+        let answer = ask(id).await;
+        assert_eq!((answer.status, answer.text().as_str()), (200, ""));
+        let notice = answer.header("hx-trigger").unwrap_or_default();
+        assert!(notice.contains(said), "{notice}");
+    }
+    let gone = ask("SABnzbd_nzo_abcd1234").await;
+    assert_eq!((gone.status, gone.header("hx-trigger")), (200, None));
+    let stranger = stack
+        .serve
+        .send(&Req::get(&format!("/history/{done}/ended")))
+        .await;
+    assert_eq!(stranger.status, 303, "{}", stranger.text());
 }

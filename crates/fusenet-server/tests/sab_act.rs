@@ -148,7 +148,6 @@ fn bulk(which: Which, search: Option<&str>, archive: bool, del_files: bool) -> S
         } else {
             Files::Keep
         },
-        archived_too: true,
     }))
 }
 

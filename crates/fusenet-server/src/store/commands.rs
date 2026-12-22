@@ -8,7 +8,7 @@ use fusenet_config::HistoryRetention;
 use super::moves::{self, Place, Removal, Removed};
 use super::writer::{Command, Sql};
 use super::{
-    Failed, Fetch, HistoryPage, HistoryQuery, HistoryTotals, NewGrab, Scrape, Store, StoreError,
+    Counted, Failed, Fetch, HistoryPage, HistoryQuery, NewGrab, Scrape, Store, StoreError, Taking,
     dupes, history, job, metrics, pause, stats, target,
 };
 use crate::domain::stats::{Calendar, DayCount, Sums};
@@ -209,6 +209,18 @@ impl Store {
             .await
     }
 
+    /// [`Store::retry`] for each `(old, new)` of `jobs` in one write, in that order, and says the
+    /// new ids. A job that is gone or is no failure is passed over; a taken `new` changes nothing
+    /// at all. The jobs that fetch a link are due a second apart.
+    pub async fn retry_each(
+        &self,
+        jobs: Vec<(NzoId, NzoId)>,
+        now: Timestamp,
+    ) -> Result<Vec<NzoId>, StoreError> {
+        self.sql(move |conn| moves::retry_each(conn, &jobs, now))
+            .await
+    }
+
     /// Pauses or resumes one job.
     pub async fn set_paused(&self, id: &NzoId, paused: bool) -> Result<(), StoreError> {
         let id = id.clone();
@@ -292,9 +304,36 @@ impl Store {
             .await
     }
 
-    /// How many jobs history holds, by outcome and archive.
-    pub async fn history_totals(&self) -> Result<HistoryTotals, StoreError> {
-        self.inner.readers.read(history::totals).await
+    /// What a bulk act of the History page would take of the jobs that match `query`, whatever
+    /// its page.
+    pub async fn count_history(
+        &self,
+        query: HistoryQuery,
+        taking: Taking,
+    ) -> Result<Counted, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| history::count(conn, &query, taking))
+            .await
+    }
+
+    /// The jobs [`Store::count_history`] counted as `counted`, newest first, or nothing when they
+    /// are not the same jobs any more. What finished since is left out, and changes nothing.
+    pub async fn counted_history(
+        &self,
+        query: HistoryQuery,
+        taking: Taking,
+        counted: Counted,
+    ) -> Result<Option<Vec<NzoId>>, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| history::counted(conn, &query, taking, counted))
+            .await
+    }
+
+    /// How many jobs the archive holds.
+    pub async fn archived_total(&self) -> Result<u64, StoreError> {
+        self.inner.readers.read(history::archived).await
     }
 
     /// Marks the jobs outside the archive that failed at `since` or later as shown, so that

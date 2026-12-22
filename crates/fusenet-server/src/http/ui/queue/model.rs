@@ -195,6 +195,11 @@ impl Row {
         slot::priority_name(self.fixed.priority)
     }
 
+    /// Whether it has the priority most jobs have, which a phone's row leaves out.
+    pub fn has_normal_priority(&self) -> bool {
+        self.fixed.priority == Priority::Normal
+    }
+
     pub fn note(&self) -> String {
         self.fixed.notes.join("; ")
     }

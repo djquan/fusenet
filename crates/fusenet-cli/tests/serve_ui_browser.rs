@@ -1911,7 +1911,7 @@ async fn the_indexers_page_tests_adds_edits_switches_and_deletes_in_the_browser(
 }
 
 #[tokio::test]
-async fn a_link_added_in_the_browser_goes_into_the_category_picked_beside_it() {
+async fn a_link_added_in_the_browser_goes_into_the_category_picked_under_it() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {
         return;
     };
@@ -1959,8 +1959,8 @@ async fn a_link_added_in_the_browser_goes_into_the_category_picked_beside_it() {
         browser
             .eval("document.getElementById('add-cat').value")
             .await,
-        "music",
-        "the choice stays for the next file or link"
+        "",
+        "the choice is for one add: the next one, out of sight behind its button, does not take it"
     );
     browser.assert_clean("adding a link into a category").await;
 }
@@ -2259,7 +2259,7 @@ async fn a_batch_of_files_gives_one_notice_and_the_failures_wait_behind_one_disc
 }
 
 #[tokio::test]
-async fn a_link_and_a_file_take_the_options_beside_them_and_the_link_says_so_in_a_notice() {
+async fn a_link_and_a_file_take_the_options_of_the_panel_and_the_link_says_so_in_a_notice() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {
         return;
     };
@@ -2275,22 +2275,29 @@ async fn a_link_and_a_file_take_the_options_beside_them_and_the_link_says_so_in_
     browser.sign_in(&url, &visit.session).await;
     browser.goto(&format!("{url}/queue")).await;
     browser
-        .wait_for("document.getElementById('add-options') !== null", 15)
+        .wait_for("document.getElementById('add-cat') !== null", 15)
         .await;
     assert_eq!(
         browser
             .eval("document.querySelector('#add-cat option').textContent")
             .await,
-        "Category: Automatic"
+        "Automatic"
     );
     assert_eq!(
         browser
-            .eval("document.getElementById('add-options').checkVisibility()")
+            .eval("document.getElementById('add-cat').checkVisibility()")
             .await,
         false,
         "the options are behind their disclosure"
     );
-    browser.click("details.add-options > summary").await;
+    browser.click("details.add-link > summary").await;
+    assert_eq!(
+        browser
+            .eval("(() => { const cat = document.getElementById('add-cat'); const r = cat.getBoundingClientRect(); return document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2) === cat; })()")
+            .await,
+        true,
+        "the category is in the panel with the link, not under it"
+    );
     browser
         .eval("(() => { document.getElementById('add-priority').value = '1'; document.getElementById('add-password').value = 'hunter2'; document.getElementById('add-name').value = 'Chosen.Name'; return true; })()")
         .await;
@@ -2313,9 +2320,8 @@ async fn a_link_and_a_file_take_the_options_beside_them_and_the_link_says_so_in_
             .eval("document.getElementById('add-priority').value + document.getElementById('add-password').value + document.getElementById('add-name').value")
             .await,
         "",
-        "the options are for one add: the next one, out of sight behind Options, does not take them"
+        "the options are for one add: the next one, out of sight behind the button, does not take them"
     );
-    browser.click("details.add-link > summary").await;
     browser
         .eval(&format!(
             "(() => {{ document.getElementById('add-priority').value = '1'; document.getElementById('add-password').value = 'hunter2'; const f = document.getElementById('add-form'); f.querySelector('[name=url]').value = {}; f.requestSubmit(); return true; }})()",

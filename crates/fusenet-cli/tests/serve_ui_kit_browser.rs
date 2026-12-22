@@ -232,7 +232,7 @@ async fn boxes_in_one_row_have_one_top_and_one_bottom() {
         size(&browser, viewport).await;
         for (path, least) in [
             ("/queue", 2),
-            ("/history", 4),
+            ("/history", 3),
             ("/search?q=Alpha", 3),
             ("/search", 2),
             ("/series/add", 2),
@@ -382,7 +382,7 @@ async fn a_failed_job_has_a_red_edge_a_finished_one_none_and_the_bulk_acts_are_l
         look,
         json!({
             "done": "none", "failed": true, "quiet": true,
-            "bulk": ["Delete all failed (1)…", "Remove completed (1)…"],
+            "bulk": ["Retry all failed (1)…", "Delete all failed (1)…", "Remove completed (1)…"],
             "calm": true, "last": true, "line": true, "count": true,
         })
     );

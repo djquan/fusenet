@@ -12,9 +12,12 @@
 //! to its server step, which runs the script again on its folder: downloading it again would
 //! publish a second copy beside the first. Every other failure is [`Store::retry`], one
 //! transaction that replaces the old row with a new one under a new id (the NZB and target kept,
-//! or the link and the key it was added with). What cannot be one transaction is here: the
+//! or the link and the key it was added with). [`Store::retry_each`] is the same for many jobs in
+//! one transaction. What cannot be one transaction is here: the
 //! engine's work directory, which the power-loss rule marked untrusted and so must go before the
 //! new job can be submitted, and telling whoever runs the new job that it exists.
+
+use std::collections::HashSet;
 
 use fusenet::{DiscardError, Engine, JobId};
 
@@ -65,6 +68,17 @@ impl Retried {
     }
 }
 
+/// How a failed job runs again.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Way {
+    /// Its script, on the folder that is there, under its own id.
+    Script,
+    /// A new job fetches its link.
+    Link,
+    /// A new job downloads its NZB.
+    Nzb,
+}
+
 /// What a retry needs: the store for the rows, the engine for a work directory that cannot be
 /// trusted, the grabber that fetches a link again, and the dispatcher to wake.
 #[derive(Clone, Copy)]
@@ -103,6 +117,38 @@ impl<'a> Retrier<'a> {
     /// failed job's. A discard that does not happen leaves the old row, so that the retry can
     /// be asked for again.
     pub async fn retry(&self, old: &NzoId, password: Option<&str>) -> Result<Retried, RetryError> {
+        let way = self.prepare(old, &mut None).await?;
+        if way == Way::Script {
+            self.run_script_again(old).await?;
+            return Ok(Retried::Script(old.clone()));
+        }
+        let new = NzoId::generate().map_err(|_| StoreError::Closed)?;
+        match self
+            .store
+            .retry(old, new.clone(), Timestamp::now(), password)
+            .await
+        {
+            Ok(()) => {}
+            Err(StoreError::NoSuchJob(_) | StoreError::JobMoved { .. }) => {
+                return Err(RetryError::NothingToRetry(old.clone()));
+            }
+            Err(error) => return Err(error.into()),
+        }
+        if way == Way::Link {
+            self.grabber.spawn(new.clone());
+        } else {
+            self.dispatcher.wake();
+        }
+        Ok(Retried::Download(new))
+    }
+
+    /// Everything a retry of `old` needs before its row changes, and how it runs again. `in_use`
+    /// is the NZBs of the jobs that are not finished, read once however many jobs are prepared.
+    async fn prepare(
+        &self,
+        old: &NzoId,
+        in_use: &mut Option<HashSet<JobId>>,
+    ) -> Result<Way, RetryError> {
         let nothing = || RetryError::NothingToRetry(old.clone());
         let row = self.store.job(old).await?.ok_or_else(nothing)?;
         if let Some(folder) = row.script_folder()
@@ -110,7 +156,7 @@ impl<'a> Retrier<'a> {
                 .await
                 .map_err(StoreError::from)?
         {
-            return self.run_script_again(old).await;
+            return Ok(Way::Script);
         }
         let Phase::Finished(Outcome::Failed {
             nzb,
@@ -120,38 +166,24 @@ impl<'a> Retrier<'a> {
         else {
             return Err(nothing());
         };
-        if let Some(nzb) = nzb {
-            let kept = tokio::fs::try_exists(self.store.nzb_path(&nzb.content))
-                .await
-                .map_err(StoreError::from)?;
-            if !kept {
-                return Err(nothing());
-            }
-            if *journal_untrusted {
-                self.discard(old, nzb.content).await?;
-            }
-        }
-        let new = NzoId::generate().map_err(|_| StoreError::Closed)?;
-        match self
-            .store
-            .retry(old, new.clone(), Timestamp::now(), password)
+        let Some(nzb) = nzb else {
+            return Ok(Way::Link);
+        };
+        let kept = tokio::fs::try_exists(self.store.nzb_path(&nzb.content))
             .await
-        {
-            Ok(()) => {}
-            Err(StoreError::NoSuchJob(_) | StoreError::JobMoved { .. }) => return Err(nothing()),
-            Err(error) => return Err(error.into()),
+            .map_err(StoreError::from)?;
+        if !kept {
+            return Err(nothing());
         }
-        if nzb.is_some() {
-            self.dispatcher.wake();
-        } else {
-            self.grabber.spawn(new.clone());
+        if *journal_untrusted {
+            self.discard(old, nzb.content, in_use).await?;
         }
-        Ok(Retried::Download(new))
+        Ok(Way::Nzb)
     }
 
     /// The server step again for `id`, which the dispatcher takes up: it acknowledges the job
     /// with the engine, so there must be one.
-    async fn run_script_again(&self, id: &NzoId) -> Result<Retried, RetryError> {
+    async fn run_script_again(&self, id: &NzoId) -> Result<(), RetryError> {
         if self.engine.get().is_none() {
             return Err(RetryError::NoEngine(id.clone()));
         }
@@ -163,13 +195,11 @@ impl<'a> Retrier<'a> {
             Err(error) => return Err(error.into()),
         }
         self.dispatcher.wake();
-        Ok(Retried::Script(id.clone()))
+        Ok(())
     }
 
     /// Retries every failed job that history lists (the archived ones are not listed), the one
-    /// that failed last first, and says the ids that run now: a new one for a job downloaded
-    /// again, its own for one whose script runs again. A job that cannot be retried is passed over
-    /// and the rest go on. A store that fails ends it, with the jobs retried so far retried.
+    /// that failed last first, and says the ids that run now, as [`Retrier::retry_each`] does.
     pub async fn retry_all(&self) -> Result<Vec<NzoId>, StoreError> {
         let mut failed = Vec::new();
         loop {
@@ -187,27 +217,78 @@ impl<'a> Retrier<'a> {
                 break;
             }
         }
-        let mut retried = Vec::with_capacity(failed.len());
-        for old in &failed {
-            match self.retry(old, None).await {
-                Ok(new) => retried.push(new.id().clone()),
-                Err(RetryError::Store(error)) => return Err(error),
-                Err(RetryError::NothingToRetry(_)) => {}
-                Err(error) => tracing::warn!(%error, "a failed job was passed over by retry_all"),
-            }
-        }
-        Ok(retried)
+        self.retry_each(&failed).await
     }
 
-    async fn discard(&self, job: &NzoId, content: JobId) -> Result<(), RetryError> {
-        let running = self
+    /// Retries each of the failed jobs `ids`, in that order, and says the ids that run now: a new
+    /// one for a job downloaded again, its own for one whose script runs again. A job that cannot
+    /// be retried is passed over and the rest go on.
+    ///
+    /// The jobs that are downloaded again change places in one write, so a history of failures
+    /// comes back at once or, when the store fails, not at all. The jobs whose script runs again
+    /// are one write each before it.
+    pub async fn retry_each(&self, ids: &[NzoId]) -> Result<Vec<NzoId>, StoreError> {
+        let mut in_use = None;
+        let mut runs = Vec::with_capacity(ids.len());
+        let mut fresh = Vec::new();
+        let mut links = HashSet::new();
+        for old in ids {
+            let way = match self.prepare(old, &mut in_use).await {
+                Ok(Way::Script) => self.run_script_again(old).await.map(|()| Way::Script),
+                way => way,
+            };
+            match way {
+                Ok(Way::Script) => runs.push(old.clone()),
+                Ok(way) => {
+                    let new = NzoId::generate().map_err(|_| StoreError::Closed)?;
+                    if way == Way::Link {
+                        links.insert(new.clone());
+                    }
+                    runs.push(new.clone());
+                    fresh.push((old.clone(), new));
+                }
+                Err(RetryError::Store(error)) => return Err(error),
+                Err(RetryError::NothingToRetry(_)) => {}
+                Err(error) => tracing::warn!(%error, "a failed job was not retried with the rest"),
+            }
+        }
+        if fresh.is_empty() {
+            return Ok(runs);
+        }
+        let asked: HashSet<NzoId> = fresh.iter().map(|(_, new)| new.clone()).collect();
+        let made: HashSet<NzoId> = self
             .store
-            .jobs_in(&[PhaseKind::Waiting, PhaseKind::Held, PhaseKind::Active])
-            .await?;
-        if running
-            .iter()
-            .any(|other| other.nzb().is_some_and(|nzb| nzb.content == content))
-        {
+            .retry_each(fresh, Timestamp::now())
+            .await?
+            .into_iter()
+            .collect();
+        runs.retain(|id| made.contains(id) || !asked.contains(id));
+        for link in links.intersection(&made) {
+            self.grabber.spawn(link.clone());
+        }
+        self.dispatcher.wake();
+        Ok(runs)
+    }
+
+    /// Discards the work directory of the NZB `content`, unless a job that is not finished has it.
+    async fn discard(
+        &self,
+        job: &NzoId,
+        content: JobId,
+        in_use: &mut Option<HashSet<JobId>>,
+    ) -> Result<(), RetryError> {
+        let in_use = match in_use {
+            Some(known) => known,
+            None => in_use.insert(
+                self.store
+                    .jobs_in(&[PhaseKind::Waiting, PhaseKind::Held, PhaseKind::Active])
+                    .await?
+                    .iter()
+                    .filter_map(|other| other.nzb().map(|nzb| nzb.content))
+                    .collect(),
+            ),
+        };
+        if in_use.contains(&content) {
             return Ok(());
         }
         let engine: Engine = self
@@ -220,6 +301,8 @@ impl<'a> Retrier<'a> {
             .map_err(|source| RetryError::Discard {
                 job: job.clone(),
                 source,
-            })
+            })?;
+        in_use.insert(content);
+        Ok(())
     }
 }

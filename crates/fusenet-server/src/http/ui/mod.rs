@@ -267,6 +267,9 @@ async fn post(mut ctx: Ctx, entry: Entry) -> Response<Body> {
 }
 
 async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
+    if let Some(job) = history::followed(ctx.request.path()) {
+        return history::ended(&Visit::of(&ctx), &job).await;
+    }
     match pages::of(ctx.request.path()) {
         Page::Queue => {
             let chrome = frame(&ctx, &entry, Some(Nav::Queue)).await;

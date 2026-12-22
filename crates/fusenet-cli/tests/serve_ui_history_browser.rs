@@ -1,13 +1,18 @@
 //! The History page in headless Chrome against a real `fusenet serve` and news server: what the
 //! page does by itself once a button has answered, which a request-level test cannot see. The
-//! line a Retry leaves goes when the new job's row arrives, the Archive tab's count follows the
-//! list, and a row whose archive needs a password asks for it from its own button.
+//! line a Retry leaves goes when the new job ends, whatever the filter, the Archive tab's count
+//! follows the list, a row whose archive needs a password asks for it by name with the one that
+//! was tried, a job that finishes moves nothing the reader looks at, a bulk act takes what its
+//! question counted, Copy works without the clipboard API, and a phone shows the list at once.
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use crate::support;
 
+use fusenet_testserver::Faults;
+use serde_json::{Value, json};
 use support::browser::Browser;
+use support::sab::nzb;
 use support::stack::{Make, Stack};
 use support::ui::{Visit, set_password, stack};
 
@@ -59,7 +64,7 @@ async fn a_retry_with_a_wrong_password_drops_its_line_when_the_failed_row_comes_
     browser.click("#retry-job button[type=submit]").await;
     let new = browser
         .wait_for(
-            "document.querySelector('#retrying li')?.textContent.startsWith('Retrying Vault.Seven') && document.querySelector('#retrying li').dataset.job",
+            "document.querySelector('#retrying li')?.textContent.startsWith('Retrying Vault.Seven') && document.querySelector('#retrying li').getAttribute('hx-get').split('/')[2]",
             10,
         )
         .await
@@ -74,7 +79,10 @@ async fn a_retry_with_a_wrong_password_drops_its_line_when_the_failed_row_comes_
     // The new job fails on the wrong password and its row comes back: the line that says it is
     // in the queue is no longer true, and goes with the swap that brings the row.
     browser
-        .wait_for(&format!("document.getElementById('{new}') !== null"), 60)
+        .wait_for(
+            &format!("document.getElementById('job-{new}') !== null"),
+            60,
+        )
         .await;
     // timing: the line goes in the settle of the swap that brought the row, 20 ms after it; the
     // 2 s are far beyond that, and short of anything else that would take the line away.
@@ -84,7 +92,7 @@ async fn a_retry_with_a_wrong_password_drops_its_line_when_the_failed_row_comes_
     assert_eq!(
         browser
             .eval(&format!(
-                "document.querySelector('#{new} [data-f=headline]').textContent"
+                "document.querySelector('#job-{new} [data-f=headline]').textContent"
             ))
             .await,
         "Wrong password"
@@ -144,7 +152,7 @@ async fn the_archive_tab_counts_what_the_buttons_move_with_no_reload() {
     browser.assert_clean("the archive's count").await;
 }
 
-/// Where a row's Details is: on the line of its facts, or below them.
+/// Where a row's Details is: at the right of its facts, or below them.
 const DETAILS_PLACE: &str = "(() => {
   const row = document.querySelector('#history > li');
   const meta = row.querySelector('.row-facts').getBoundingClientRect();
@@ -154,8 +162,7 @@ const DETAILS_PLACE: &str = "(() => {
 })()";
 
 #[tokio::test]
-async fn details_ends_the_line_of_a_rows_facts_and_stays_there_when_it_opens_and_a_phone_stacks_it()
-{
+async fn details_stands_at_the_right_of_a_rows_facts_and_stays_there_when_it_opens() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {
         return;
     };
@@ -199,8 +206,423 @@ async fn details_ends_the_line_of_a_rows_facts_and_stays_there_when_it_opens_and
     browser
         .call(serde_json::json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
         .await;
-    browser
-        .wait_for(&format!("{DETAILS_PLACE} === 'below'"), 5)
-        .await;
+    let phone = browser.eval(DETAILS_PLACE).await;
+    assert!(phone.as_str().unwrap().starts_with("after "), "{phone}");
     browser.assert_clean("the place of Details").await;
+}
+
+const PHONE: (u32, u32) = (390, 844);
+
+/// `count` jobs in history, added as `Show.S01E..` and completed.
+async fn finished(stack: &Stack, from: usize, count: usize) -> Vec<String> {
+    let mut ids = Vec::new();
+    for n in from..from + count {
+        ids.push(
+            stack
+                .add(&format!("Harbour.Patrol.S01E{n:02}.1080p.WEB-DL-GRP"))
+                .await,
+        );
+    }
+    for id in &ids {
+        stack.completed(id).await;
+    }
+    ids
+}
+
+async fn open_history(browser: &Browser, stack: &Stack, query: &str) -> Visit {
+    let visit = Visit::of(stack).await;
+    let url = base(stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser.goto(&format!("{url}/history{query}")).await;
+    visit
+}
+
+/// Waits until the page has a row for each of `ids`.
+async fn listed(browser: &Browser, ids: &[String]) {
+    let all = serde_json::to_string(ids).unwrap();
+    browser
+        .wait_for(
+            &format!("{all}.every((id) => document.getElementById('job-' + id) !== null)"),
+            60,
+        )
+        .await;
+}
+
+fn top_of(id: &str) -> String {
+    format!("{}.getBoundingClientRect().top", row_of(id))
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn jobs_that_finish_move_no_row_that_is_being_read_and_come_in_when_the_reader_is_at_the_top()
+{
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("history-browser-still", false, "").await;
+    let mut all = finished(&stack, 10, 24).await;
+    let _visit = open_history(&browser, &stack, "").await;
+    listed(&browser, &all).await;
+    let mut next = 40;
+    for (width, height) in [(1280, 800), PHONE] {
+        browser
+            .call(json!({"cmd": "viewport", "width": width, "height": height, "mobile": width == PHONE.0}))
+            .await;
+        // A Details that is open above the screen, one open on it, and the menu of a row on it.
+        let (above, read) = (all[all.len() - 2].clone(), all[all.len() - 14].clone());
+        for id in [&above, &read] {
+            browser
+                .eval(&format!(
+                    "{}.querySelector('details.entry-panel').open = true",
+                    row_of(id)
+                ))
+                .await;
+        }
+        browser
+            .eval(&format!(
+                "scrollBy({{ top: {} - 200, behavior: 'instant' }}); scrollY",
+                top_of(&read)
+            ))
+            .await;
+        let menu_row = all[all.len() - 15].clone();
+        browser
+            .click(&format!("#job-{menu_row} button[data-menu]"))
+            .await;
+        browser
+            .wait_for("document.getElementById('row-menu').hidden === false", 5)
+            .await;
+        let places = format!("[{}, {}]", top_of(&read), top_of(&menu_row));
+        let before: Vec<f64> = serde_json::from_value(browser.eval(&places).await).unwrap();
+        assert!((before[0] - 200.0).abs() < 1.0, "{before:?}");
+
+        for _ in 0..2 {
+            let new = finished(&stack, next, 3).await;
+            next += 3;
+            listed(&browser, &new).await;
+            all.extend(new);
+            // The place after the frames that lay out what came in.
+            browser
+                .eval("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))")
+                .await;
+            let after: Vec<f64> = serde_json::from_value(browser.eval(&places).await).unwrap();
+            for (was, is) in before.iter().zip(&after) {
+                assert!(
+                    (was - is).abs() <= 1.0,
+                    "{width}: rows at {before:?} went to {after:?}"
+                );
+            }
+            assert_eq!(
+                browser
+                    .eval(&format!(
+                        "[document.getElementById('row-menu').hidden, {}.querySelector('details.entry-panel').open, {}.querySelector('details.entry-panel').open]",
+                        row_of(&read),
+                        row_of(&above)
+                    ))
+                    .await,
+                json!([false, true, true]),
+                "what was open is open"
+            );
+        }
+        // The menu still belongs to its row, whose element is another one by now.
+        browser.press("Escape").await;
+        assert_eq!(
+            browser
+                .eval("document.activeElement.closest('li')?.id")
+                .await,
+            format!("job-{menu_row}")
+        );
+
+        browser
+            .eval("scrollTo({ top: 0, behavior: 'instant' }); scrollY")
+            .await;
+        let new = finished(&stack, next, 1).await;
+        next += 1;
+        listed(&browser, &new).await;
+        assert_eq!(
+            browser
+                .eval("[scrollY, document.querySelector('#history > li').id]")
+                .await,
+            json!([0, format!("job-{}", new[0])]),
+            "at the top the new row is seen"
+        );
+        all.extend(new);
+    }
+    browser.assert_clean("a list that holds still").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_change_told_while_the_list_is_being_fetched_is_fetched_after_it() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("history-browser-inflight", false, "").await;
+    let first = finished(&stack, 1, 1).await;
+    let _visit = open_history(&browser, &stack, "").await;
+    listed(&browser, &first).await;
+    // The answer of the list's next fetch is kept from the page until the test lets it go.
+    browser
+        .eval(
+            "(() => { const send = XMLHttpRequest.prototype.send; window.asked = 0;              XMLHttpRequest.prototype.send = function (body) {                window.asked += 1;                if (window.asked > 1) return send.call(this, body);                const answer = this.onload;                this.onload = () => { window.letGo = () => answer.call(this); };                return send.call(this, body); }; return true; })()",
+        )
+        .await;
+    let second = finished(&stack, 2, 1).await;
+    browser
+        .wait_for("typeof window.letGo === 'function'", 20)
+        .await;
+    browser
+        .eval("window.told = 0; document.body.addEventListener('sse:history', () => { window.told += 1; }); true")
+        .await;
+    let third = finished(&stack, 3, 1).await;
+    browser.wait_for("window.told > 0", 20).await;
+    browser.eval("window.letGo(); true").await;
+    listed(&browser, &[first, second, third].concat()).await;
+    browser.assert_clean("a change during a fetch").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_bulk_question_that_was_open_while_jobs_finished_takes_the_jobs_it_counted() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("history-browser-counted", false, "").await;
+    let seen = finished(&stack, 1, 2).await;
+    let _visit = open_history(&browser, &stack, "").await;
+    listed(&browser, &seen).await;
+    browser.click("[data-bulk=completed]").await;
+    assert_eq!(
+        browser.question().await,
+        "Remove all 2 completed jobs from history? Their files stay."
+    );
+    // A later second than the last job that was counted.
+    // timing: a floor: the wait puts the next finish in another second, and a slow machine only
+    // makes it later.
+    tokio::time::sleep(std::time::Duration::from_millis(1_100)).await;
+    let later = finished(&stack, 3, 1).await;
+    listed(&browser, &later).await;
+    browser.confirm().await;
+    browser
+        .wait_for(
+            "document.getElementById('notice-text').textContent === 'Removed 2 completed jobs from history.'",
+            15,
+        )
+        .await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#history > li').length === 1",
+            15,
+        )
+        .await;
+    listed(&browser, &later).await;
+    browser.assert_clean("a bulk act").await;
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_that_completes_says_so_and_drops_its_line_though_the_filter_hides_its_row() {
+    let Some(browser) = Browser::start(PHONE.0, PHONE.1, "light").await else {
+        return;
+    };
+    let source = support::files_source(&[("a.bin", 60_000)], 20_000);
+    let stack = Stack::start(
+        "history-browser-ended",
+        Make {
+            files: vec![("a.bin", 60_000)],
+            part_size: 20_000,
+            faults: Faults {
+                missing: [source.message_id(0, 2)].into(),
+                ..Faults::default()
+            },
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    let name =
+        "The.Clockmakers.Daughter.of.Ostrava.S04E08.Low.Tide.1080p.WEB-DL.DDP5.1.H.264-HARBOUR";
+    let failed = stack.add(name).await;
+    stack.failed(&failed).await;
+    stack.news.set_faults(Faults::default());
+    stack.call("mode=pause").await;
+    let _visit = open_history(&browser, &stack, "?failed=1").await;
+    listed(&browser, std::slice::from_ref(&failed)).await;
+    browser
+        .click(&format!("#job-{failed} button[data-post$='/retry']"))
+        .await;
+    browser
+        .wait_for("document.querySelector('#retrying li') !== null", 10)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.documentElement.scrollWidth > innerWidth || document.querySelector('#retrying li').scrollWidth > document.querySelector('#retrying li').clientWidth")
+            .await,
+        false,
+        "the long name wraps"
+    );
+    stack.call("mode=resume").await;
+    browser
+        .wait_for("document.querySelector('#retrying li') === null", 30)
+        .await;
+    assert_eq!(
+        browser
+            .eval("[document.getElementById('notice-text').textContent, document.getElementById('notice').dataset.kind, document.querySelectorAll('#history > li').length]")
+            .await,
+        json!([format!("{name} completed."), "ok", 0])
+    );
+    browser.assert_clean("the end of a retry").await;
+}
+
+#[tokio::test]
+async fn the_password_dialog_names_its_job_and_opens_with_the_password_that_was_tried() {
+    let Some(browser) = Browser::start(PHONE.0, PHONE.1, "light").await else {
+        return;
+    };
+    let stack = Stack::start(
+        "history-browser-tried",
+        Make {
+            fixture: Some("dod5-password-data"),
+            part_size: 10_000,
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    let wrong = stack
+        .add_nzb("Vault.One", stack.nzb.as_bytes(), "&password=hunter-1")
+        .await;
+    let none = stack.add_nzb("Vault.Two", stack.nzb.as_bytes(), "").await;
+    for id in [&wrong, &none] {
+        stack.failed(id).await;
+    }
+    let _visit = open_history(&browser, &stack, "").await;
+    for (id, title, tried) in [
+        (&wrong, "Retry Vault.One with a password", "hunter-1"),
+        (&none, "Retry Vault.Two with a password", ""),
+    ] {
+        browser
+            .click(&format!("#job-{id} button[data-retry-password]"))
+            .await;
+        assert_eq!(
+            browser
+                .eval("[document.getElementById('retry-title').textContent, document.getElementById('retry-password').value, document.activeElement.id, document.getElementById('retry-job').scrollWidth <= document.getElementById('retry-job').clientWidth]")
+                .await,
+            json!([title, tried, "retry-password", true])
+        );
+        browser.click("#retry-job button[value=no]").await;
+    }
+    browser.assert_clean("the password dialog").await;
+}
+
+#[tokio::test]
+async fn the_folder_is_copied_where_the_browser_has_no_clipboard_api() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("history-browser-copy", false, "").await;
+    let ids = finished(&stack, 1, 1).await;
+    let _visit = open_history(&browser, &stack, "").await;
+    listed(&browser, &ids).await;
+    let name = "Harbour.Patrol.S01E01.1080p.WEB-DL-GRP";
+    // A page at http://192.168.x.x has no `navigator.clipboard`, and this one is at 127.0.0.1.
+    browser
+        .eval(
+            "Object.defineProperty(navigator, 'clipboard', { value: undefined });              document.addEventListener('copy', () => { window.copied = getSelection().toString(); }); true",
+        )
+        .await;
+    browser
+        .call(json!({"cmd": "permit", "origin": base(&stack), "permissions": ["clipboardReadWrite", "clipboardSanitizedWrite"]}))
+        .await;
+    browser.click(&format!("#job-{} summary", ids[0])).await;
+    browser
+        .eval(&format!(
+            "document.querySelector('#job-{} button[data-copy]').focus(); true",
+            ids[0]
+        ))
+        .await;
+    browser.press("Enter").await;
+    browser
+        .wait_for(
+            &format!(
+                "document.querySelector('#job-{} button[data-copy]').textContent === 'Copied'",
+                ids[0]
+            ),
+            5,
+        )
+        .await;
+    assert_eq!(
+        browser.eval("window.copied").await,
+        stack.folder(name).to_str().unwrap()
+    );
+    browser.assert_clean("a copied folder").await;
+}
+
+/// The tallest a phone's row may be, by the lines its name takes.
+pub const ROW_FITS: &str = "(list) => Array.from(document.querySelectorAll(list + ' > li')).map((row) => {     const name = row.querySelector('.row-name');     const lines = Math.round(name.getBoundingClientRect().height / parseFloat(getComputedStyle(name).lineHeight));     return [name.textContent, lines, row.getBoundingClientRect().height]; })     .filter(([, lines, height]) => lines > 2 || height > (lines === 1 ? 96 : 120))";
+
+#[tokio::test]
+async fn on_a_phone_history_starts_with_its_rows_and_each_is_short() {
+    let Some(browser) = Browser::start(PHONE.0, PHONE.1, "light").await else {
+        return;
+    };
+    let stack = Stack::start(
+        "history-browser-phone",
+        Make {
+            fixture: Some("dod5-password-data"),
+            part_size: 10_000,
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    let password = format!(
+        "&password={}",
+        support::sab::urlencode(&support::fixture_password("dod5-password-data"))
+    );
+    let long = "Midnight.at.the.Paper.Mill.S03E05.720p.WEB.h264-FERRY";
+    let mut ids = Vec::new();
+    for name in ["Quarry.S01E01", long] {
+        ids.push(stack.add_nzb(name, stack.nzb.as_bytes(), &password).await);
+    }
+    for name in ["Locked.One", &format!("Locked.{long}")[..50]] {
+        ids.push(stack.add_nzb(name, stack.nzb.as_bytes(), "").await);
+    }
+    ids.push(stack.add_nzb("Gone.One", &nzb("phonegone", None), "").await);
+    for id in &ids {
+        stack
+            .until(id, "ended", |list, slot| {
+                list == "history" && matches!(slot.get("status").str(), "Completed" | "Failed")
+            })
+            .await;
+    }
+    let _visit = open_history(&browser, &stack, "").await;
+    browser
+        .call(json!({"cmd": "viewport", "width": PHONE.0, "height": PHONE.1, "mobile": true}))
+        .await;
+    listed(&browser, &ids).await;
+    let first = browser
+        .eval("document.querySelector('#history > li').getBoundingClientRect().top")
+        .await;
+    assert!(first.as_f64().unwrap() <= 360.0, "{first}");
+    assert_eq!(
+        browser.eval(&format!("({ROW_FITS})('#history')")).await,
+        Value::Array(Vec::new())
+    );
+    browser
+        .eval("for (const time of document.querySelectorAll('time[data-ts]')) time.textContent = 'Sep 28, 2026, 11:32 AM'; true")
+        .await;
+    assert_eq!(
+        browser.eval(&format!("({ROW_FITS})('#history')")).await,
+        Value::Array(Vec::new()),
+        "with the longer words of an older job"
+    );
+
+    // What there is to do to all of it, and what it adds up to, is behind one button.
+    let more = "(() => { const menu = document.querySelector('#history-acts .menu-items'); const r = menu.getBoundingClientRect(); return [menu.checkVisibility(), r.left >= 0 && r.right <= innerWidth, menu.querySelector('.facts-line')?.checkVisibility() ?? null]; })()";
+    assert_eq!(browser.eval(more).await[0], false);
+    browser.click("#history-acts summary").await;
+    assert_eq!(browser.eval(more).await, json!([true, true, true]));
+    assert_eq!(
+        browser
+            .eval("[document.documentElement.scrollWidth, document.getElementById('history-sizes').checkVisibility()]")
+            .await,
+        json!([PHONE.0, false])
+    );
+    browser.assert_clean("History on a phone").await;
 }
