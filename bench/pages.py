@@ -1,5 +1,5 @@
 """What the web server costs a large library: `fusenet serve` with 50,000 rows of history, 500 waiting
-jobs, 300 shows of 50 episodes, 1,000 movies, 200,000 releases and a week of notifications.
+jobs, 300 shows of 50 episodes and one of 800, 1,000 movies, 200,000 releases and a week of notifications.
 
   python3 -I bench/pages.py --scratch DIR --base BIN --new BIN --examples DIR [PART ...]
 
@@ -38,6 +38,8 @@ import run  # noqa: E402
 
 DAY = 86_400
 HISTORY, QUEUED, SHOWS, EPISODES, MOVIES, RELEASES = 50_000, 500, 300, 50, 1_000, 200_000
+# One show that has run for decades.
+LONG = 800
 INDEXERS = 5
 PASSWORD = "a long enough password"
 PHONE = {"width": 390, "height": 844, "mobile": True, "scale": 3}
@@ -97,9 +99,13 @@ def fill(path, now):
             status="Running" if s % 3 else "Ended", network="Northlight", country="US",
             folder=f"{title_of(s)} ({2015 + s % 10})", resolution="1080p", monitored=1,
             monitor_new=1, added=now - 200 * DAY + s, refreshed=now - s * 60, numbering="seasons")
-            for s in range(1, SHOWS + 1)))
+            for s in range(1, SHOWS + 2)))
         insert(db, "episode", (episode(s, e, now) for s in range(1, SHOWS + 1)
                                for e in range(EPISODES)))
+        insert(db, "episode", (dict(
+            episode(SHOWS + 1, e % EPISODES, now), id=SHOWS * EPISODES + e + 1, tvmaze=10**7 + e,
+            season=e // 22 + 1, number=e % 22 + 1, aired=now - (LONG - e) * 14 * DAY,
+            title=title_of(e)) for e in range(LONG)))
         # The shows' history: the newest `grabs` episodes that are here, a job each.
         had = db.execute("SELECT id, series, season, number FROM episode WHERE file IS NOT NULL "
                          "ORDER BY aired DESC LIMIT ?", [grabs]).fetchall()
@@ -380,7 +386,8 @@ def prepare(args, base, new, results):
 
 
 PAGES = ["/", "/queue", "/history", "/history?page=400", "/history?q=Harbor", "/search",
-         "/search?q=show", "/series", "/series/wanted", "/series/upcoming", "/series/1", "/movies",
+         "/search?q=show", "/series", "/series/wanted", "/series/upcoming", "/series/1",
+         f"/series/{SHOWS + 1}", "/movies",
          "/movies/wanted", "/movies/1", "/more", "/settings/servers", "/settings/indexers",
          "/settings/notifications", "/settings/movies", "/settings/series", "/system/status",
          "/system/log"]
@@ -421,13 +428,16 @@ def part_pages(args, apps, results):
             " (poll)" if path.startswith("/?") else "")
         rows = {app.label: [] for app in apps}
         seen = {}
+        loads = []
         for _ in range(args.rounds + 1):
+            loads.append(run.load_average()[0])
             for app in apps:
                 took, status, body = app.page(path)
                 rows[app.label].append(took)
                 seen[app.label] = (status, len(body))
         out[name] = {label: {"ms": took[1:], "status": seen[label][0], "bytes": seen[label][1]}
                      for label, took in rows.items()}
+        out[name]["load"] = loads
         cells = [f"{label} {seen[label][0]} {spread(took[1:])} ms {seen[label][1] / 1000:.0f} kB"
                  for label, took in rows.items()]
         print(f"  {name:55} " + "  |  ".join(cells), flush=True)
@@ -494,8 +504,10 @@ def part_phone(args, apps, results):
             app.login()
         chrome.call("viewport", **PHONE)
         chrome.call("throttle", rate=4)
+        if args.mbits:
+            chrome.call("network", mbits=args.mbits, ms=args.ms)
         time.sleep(args.settle)
-        for path in PAGES:
+        for path in args.path or PAGES:
             if path in ("/history?page=400", "/search?q=show"):
                 continue
             rows = {}
@@ -510,9 +522,11 @@ def part_phone(args, apps, results):
                         chrome.call("goto", url="about:blank")
                         if kind == "first":
                             chrome.call("clearCache")
-                        rows.setdefault((app.label, kind), []).append(visit(chrome, url))
+                        rows.setdefault((app.label, kind), []).append(
+                            dict(visit(chrome, url), load_average=run.load_average()[0]))
             out[path] = {f"{label} {kind}": seen for (label, kind), seen in rows.items()}
-            print(f"  {path}")
+            loads = [row["load_average"] for seen in rows.values() for row in seen]
+            print(f"  {path}, load {min(loads):.1f} to {max(loads):.1f}")
             for (label, kind), seen in rows.items():
                 last = seen[-1]
                 print(f"    {label:4} {kind:5} paint {spread([r['paint'] for r in seen], 0):18} "
@@ -595,6 +609,10 @@ def main():
         parser.add_argument(name, type=Path, required=True)
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--seconds", type=int, default=60)
+    parser.add_argument("--mbits", type=float, help="the phone's connection, both ways "
+                        "(default: loopback, with no transfer time)")
+    parser.add_argument("--ms", type=float, default=100, help="and its round trip")
+    parser.add_argument("--path", nargs="+", help="the pages the phone opens (default: all)")
     parser.add_argument("--settle", type=int, default=150,
                         help="seconds after a start before anything is measured: the first steps of "
                              "the watchers, the upkeep and the events of the start are over "
