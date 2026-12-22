@@ -410,6 +410,41 @@ input:is([type="checkbox"], [type="radio"]) {
   accent-color: var(--signal);
 }
 
+/* One box to tick, in a form, on a job and in a heading. */
+input[type="checkbox"],
+.toggle::after {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 1rem;
+  height: 1rem;
+  border: 1.5px solid var(--edge);
+  border-radius: 3px;
+  color: var(--ink);
+  font-size: var(--text-small);
+  line-height: 1;
+}
+
+input[type="checkbox"] {
+  appearance: none;
+  background: none;
+  cursor: pointer;
+}
+
+input[type="checkbox"]:checked::before,
+.toggle[aria-pressed="true"]::after {
+  content: "\2713";
+}
+
+input[type="checkbox"]:indeterminate::before {
+  content: "\2212";
+}
+
+input[type="checkbox"]:hover,
+.toggle:hover::after {
+  border-color: var(--ink);
+}
+
 /* A box to tick has its words beside it, as tall as the boxes of its row. */
 label.check,
 .check > label,
@@ -847,6 +882,7 @@ textarea:focus-visible {
   }
 
   input[type="checkbox"],
+  .toggle::after,
   input[type="radio"] {
     width: 1.25rem;
     height: 1.25rem;
@@ -3929,28 +3965,12 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   cursor: pointer;
 }
 
-.toggle::after {
+.toggle[aria-pressed="false"]::after {
   content: "";
-  display: grid;
-  place-items: center;
-  width: 1rem;
-  height: 1rem;
-  border: 1.5px solid var(--edge);
-  border-radius: 3px;
-  color: var(--ink);
-  line-height: 1;
-}
-
-.toggle[aria-pressed="true"]::after {
-  content: "\2713";
 }
 
 .toggle:hover {
   color: var(--ink);
-}
-
-.toggle:hover::after {
-  border-color: var(--ink);
 }
 
 .seasons--off .toggle::after {
@@ -4468,10 +4488,6 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 
   .season-actions > .toggle {
     padding-left: 0;
-  }
-
-  .toggle::after {
-    flex: none;
   }
 
   .show :is(.season-count, .show-facts) progress {

@@ -129,7 +129,7 @@ async fn a_disk_hold_while_a_job_downloads_names_the_setting_and_the_folder_and_
     let visit = Visit::of(&stack).await;
     let before = stack.serve.send(&visit.get("/queue")).await.text();
     assert!(
-        before.contains("higher priority"),
+        before.contains("takes over soon"),
         "the High job waits for the one that runs: {before}"
     );
 
