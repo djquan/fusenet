@@ -4305,6 +4305,15 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   /* A movie: its title and its Search, its days, then what it is. */
   .movies > tbody > tr {
     grid-template-columns: auto minmax(0, 1fr) auto;
+    /* A thousand rows: those off the screen are not laid out. The size is a row's of three lines, and
+       the focus ring of its link and its Search is outside it. */
+    content-visibility: auto;
+    contain-intrinsic-size: auto 3.9rem;
+    overflow-clip-margin: 5px;
+  }
+
+  .series-table.movies > tbody > tr > .col-aired {
+    width: auto;
   }
 
   .movies > tbody > tr > .col-title {
