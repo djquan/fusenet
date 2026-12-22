@@ -102,7 +102,7 @@ expect "the show page says Have for episode 1, with its quality, and Unaired for
   sh -c "[ \"\$(cat '$d/show-states.txt')\" = \"\$(printf '1 have\n2 unaired')\" ] && grep -q 'state-quality\">1080p WEB-DL<' '$d/show.html'"
 page /series > "$d/series-list.html"
 expect "the list says 1 series, with 1 of 1 aired episodes had" \
-  sh -c "grep -q 'data-f=\"total\">1 series<' '$d/series-list.html' && grep -q 'col-count[^>]*>1/1<' '$d/series-list.html'"
+  sh -c "grep -q 'data-f=\"total\">1 series<' '$d/series-list.html' && grep -q 'col-count.*>1/1<' '$d/series-list.html'"
 
 # --- what the grab was
 db "SELECT nzo_id FROM series_grab" > "$d/grab-jobs.txt"

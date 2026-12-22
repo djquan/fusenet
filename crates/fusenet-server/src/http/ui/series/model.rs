@@ -23,6 +23,7 @@ use crate::domain::{
     SearchNote, SeriesId, SeriesTarget, Timestamp, counts_as_aired,
 };
 use crate::http::date::iso8601;
+use crate::http::ui::fmt::{PathBreaks, path_breaks};
 use crate::http::ui::history::model::headline;
 use crate::http::ui::queue::model::QueueState;
 use crate::series::{EpisodeView, ShowDetail, ShowSummary, SpecialView};
@@ -440,7 +441,7 @@ impl Job {
 }
 
 /// What an episode is, as its cell says it.
-#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
 pub struct State {
     /// The word: `Unaired`, `Unmonitored`, `Wanted`, `Have`, or for one that is being fetched the
     /// word of its job. Empty for a special nobody can monitor.
@@ -585,8 +586,6 @@ pub struct SearchButton {
     pub path: String,
     /// What it searches for, as its label and its notice say: `Season 2`, `S01E02 Pilot`.
     pub label: String,
-    /// Whether it is the quiet kind of a row or a heading, and not the show's own.
-    pub quiet: bool,
     /// Whether a search of it waits.
     pub waiting: bool,
 }
@@ -601,7 +600,6 @@ impl SearchButton {
         Self {
             path,
             label: label.to_owned(),
-            quiet: !matches!(target, SeriesTarget::Show(_)),
             waiting: searching.contains_key(&target),
         }
     }
@@ -646,8 +644,12 @@ pub struct Episode {
     pub aired: Option<When>,
     pub monitored: bool,
     pub state: State,
-    /// Its Search: none for an episode that has not aired, is here, or has no number.
+    /// Its Search: none for an episode that has not aired, is being fetched, is here, or has no
+    /// number.
     pub search: Option<SearchButton>,
+    /// What the Search page is asked for a special with no number, which no search of the watcher
+    /// looks for: the show and the title, as a query string.
+    pub by_name: Option<String>,
     /// Where its file is, below the library.
     pub file: Option<String>,
     /// Whether it counts among the aired of its season (see `counts_as_aired`).
@@ -686,6 +688,7 @@ impl Episode {
             name,
             wanted: view.state == EpisodeState::Wanted,
             coming,
+            by_name: None,
             moved: settled.max(view.search.map(|search| search.at)),
             counted: counts_as_aired(view.aired, true, has, now),
             idle: is_idle(&view.state),
@@ -708,10 +711,24 @@ impl Episode {
         self.coming || self.moved.is_some_and(|at| at >= since)
     }
 
-    fn special(show: SeriesId, view: SpecialView, jobs: &Jobs) -> Self {
+    /// The file's path, which may break after each `/` and nowhere else.
+    pub fn file_breaks(&self) -> PathBreaks<'_> {
+        path_breaks(self.file.as_deref().unwrap_or_default())
+    }
+
+    fn special(show: &SeriesRow, view: SpecialView, jobs: &Jobs) -> Self {
+        let state = match view.state {
+            // Nobody can monitor it, so that it is not monitored says nothing.
+            EpisodeState::Unmonitored => State::default(),
+            ref state => State::of(state, jobs, None, None),
+        };
+        let aired = view.state == EpisodeState::Unmonitored;
         Self {
             id: view.id,
-            show,
+            show: show.id,
+            by_name: aired
+                .then(|| [("q", format!("{} {}", show.title, view.title))])
+                .and_then(|query| serde_urlencoded::to_string(query).ok()),
             number: None,
             code: String::new(),
             wanted: false,
@@ -725,7 +742,7 @@ impl Episode {
             title: view.title,
             aired: view.aired.map(When::of),
             monitored: false,
-            state: State::of(&view.state, jobs, None, None),
+            state,
             search: None,
             file: None,
         }
@@ -785,9 +802,12 @@ impl Season {
         }
     }
 
-    /// The count the heading shows: `3/10`.
+    /// The count the heading shows: `3/10`. Nothing while none of it has aired.
     pub fn count(&self) -> String {
-        format!("{}/{}", self.had, self.aired)
+        match self.aired {
+            0 => String::new(),
+            aired => format!("{}/{aired}", self.had),
+        }
     }
 }
 
@@ -826,7 +846,7 @@ impl Show {
         let specials = detail
             .specials
             .into_iter()
-            .map(|view| (0, Episode::special(show.id, view, jobs)));
+            .map(|view| (0, Episode::special(&show, view, jobs)));
         let seasons: Vec<Season> = by_season(episodes.chain(specials))
             .into_iter()
             .map(|(number, episodes)| Season::of(show.id, number, episodes, searching))
@@ -1149,7 +1169,6 @@ mod tests {
             Some(SearchButton {
                 path: "/series/3/episode/1/search".to_owned(),
                 label: "S01E01 Episode 1".to_owned(),
-                quiet: true,
                 waiting: true,
             })
         );
@@ -1158,7 +1177,6 @@ mod tests {
         assert_eq!(search(3), None, "no number");
         assert_eq!(search(4), None, "here");
         assert_eq!(show.search.path, "/series/3/search");
-        assert!(!show.search.quiet);
         assert!(!show.search.waiting);
         assert_eq!(show.search_of(target), search(1).as_ref());
     }

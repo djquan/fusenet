@@ -11,10 +11,10 @@
 <tbody>
 {% for show in shows %}<tr class="show-row">
 <td class="col-title"><a href="{{ chrome.base }}/series/{{ show.id }}">{{ show.heading }}</a></td>
-<td class="col-network" data-label="Network">{{ show.network }}</td>
-<td class="col-status" data-label="Status">{{ show.status }}</td>
-<td class="col-count" data-label="Episodes">{{ show.had }}/{{ show.aired }}</td>
-<td class="col-aired" data-label="Next air">{% if let Some(when) = show.next %}<time datetime="{{ when.iso }}" data-ts="{{ when.secs }}">{{ when.text }}</time>{% endif %}</td>
+<td class="col-network">{{ show.network }}</td>
+<td class="col-status">{{ show.status }}</td>
+<td class="col-count"><span class="had">{% call s::fuse(show.had, show.aired) %}{% endcall %}{{ show.had }}/{{ show.aired }}</span></td>
+<td class="col-aired" data-label="Next">{% call s::day(show.next) %}{% endcall %}</td>
 </tr>
 {% endfor %}</tbody>
 </table>

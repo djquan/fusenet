@@ -15,14 +15,14 @@
 <tbody>
 {% for hit in hits %}<tr class="hit" id="hit-{{ hit.tvmaze }}">
 <td class="col-title">{{ hit.title }}</td>
-<td class="col-year" data-label="Year">{{ hit.year }}</td>
-<td class="col-network" data-label="Network">{{ hit.network }}</td>
-<td class="col-status" data-label="Status">{{ hit.status }}</td>
+<td class="col-year">{{ hit.year }}</td>
+<td class="col-network">{{ hit.network }}</td>
+<td class="col-status">{{ hit.status }}</td>
 <td class="col-link" data-label="TVmaze"><a href="{{ hit.link }}" rel="noreferrer noopener" target="_blank">{{ hit.tvmaze }}</a></td>
 {% if let Some(id) = hit.watched %}<td class="col-resolution"></td>
 <td class="col-monitor"></td>
-<td class="col-add"><a class="btn" href="{{ chrome.base }}/series/{{ id }}">Added</a></td>{% else %}<td class="col-resolution" data-label="Resolution"><select name="resolution" form="add-{{ hit.tvmaze }}" aria-label="Resolution of {{ hit.title }}">{% for choice in resolutions %}<option value="{{ choice.value }}">{{ choice.label }}</option>{% endfor %}</select></td>
-<td class="col-monitor" data-label="Monitor"><select name="monitor" form="add-{{ hit.tvmaze }}" aria-label="Monitor of {{ hit.title }}">{% for choice in monitors %}<option value="{{ choice.value }}">{{ choice.label }}</option>{% endfor %}</select></td>
+<td class="col-add"><a class="btn" href="{{ chrome.base }}/series/{{ id }}">Added</a></td>{% else %}<td class="col-resolution"><select name="resolution" form="add-{{ hit.tvmaze }}" aria-label="Resolution of {{ hit.title }}">{% for choice in resolutions %}<option value="{{ choice.value }}">{{ choice.label }}</option>{% endfor %}</select></td>
+<td class="col-monitor"><select name="monitor" form="add-{{ hit.tvmaze }}" aria-label="Monitor of {{ hit.title }}">{% for choice in monitors %}<option value="{{ choice.value }}">{{ choice.label }}</option>{% endfor %}</select></td>
 <td class="col-add"><form id="add-{{ hit.tvmaze }}" method="post" action="{{ chrome.base }}/series/add/{{ hit.tvmaze }}" hx-post="{{ chrome.base }}/series/add/{{ hit.tvmaze }}" hx-swap="none"><input type="hidden" name="csrf" value="{{ chrome.csrf }}"><button class="btn btn--act" type="submit" data-busy="Adding…" aria-label="Add {{ hit.title }}">Add</button></form></td>{% endif %}
 </tr>
 {% endfor %}</tbody>

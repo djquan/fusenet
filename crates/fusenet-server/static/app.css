@@ -482,7 +482,7 @@ textarea:focus-visible {
 }
 
 @media (min-width: 47.51rem) {
-  .list-head:has(+ .series-table) {
+  .list-head:has(+ .series-table:not(.episodes)) {
     border-bottom: 0;
   }
 }
@@ -2854,9 +2854,7 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   display: block;
 }
 
-/* The Series pages: the shows, the search that adds one, and a show with its seasons. Tables in
-   the rules-not-cards vocabulary of the Search results; under 47.5rem a row is a block of its
-   own, with each cell's label before it. */
+/* The Series pages: the shows, the search that adds one, and the episodes of a show or of Wanted. */
 
 .series-search {
   display: flex;
@@ -2870,123 +2868,133 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   flex: 1 1 18rem;
 }
 
-.series-table > thead .col-title,
 .series-table > tbody > tr > .col-title {
-  width: 100%;
-  min-width: 12rem;
-  overflow-wrap: break-word;
+  overflow-wrap: anywhere;
 }
 
-.series-table > tbody > tr > .col-title {
+@media (min-width: 47.51rem) {
+  .series-table:not(.episodes) .col-title {
+    width: 40%;
+    min-width: 12rem;
+  }
+
+  .shows .col-count {
+    width: 25%;
+  }
+}
+
+.series-table > tbody > tr > .col-title,
+.across > tbody > tr > .col-show {
   font-weight: 600;
-}
-
-.series-table .col-number,
-.series-table .col-year,
-.series-table .col-count {
-  text-align: right;
-  white-space: nowrap;
-}
-
-.series-table .col-aired,
-.series-table .col-network,
-.series-table .col-status,
-.series-table .col-link {
-  white-space: nowrap;
-}
-
-.series-table > tbody > tr > .col-network,
-.series-table > tbody > tr > .col-status,
-.series-table > tbody > tr > .col-aired,
-.series-table > tbody > tr > .col-year {
-  color: var(--ink-soft);
-  font-size: var(--text-small);
-}
-
-.series-table .col-state,
-.series-table .col-monitor,
-.series-table .col-resolution,
-.series-table .col-search,
-.series-table .col-add {
-  white-space: nowrap;
-}
-
-.episodes .col-monitor,
-.episodes .col-search,
-.series-table .col-add {
-  padding-right: 0;
-  text-align: right;
-}
-
-.series-table.episodes > :is(thead, tbody) > tr > .col-monitor {
-  padding-right: var(--space-2);
-}
-
-.across .col-show {
-  white-space: nowrap;
 }
 
 .across > tbody > tr > .col-title {
   font-weight: 400;
 }
 
-.hits > tbody > tr > .col-monitor {
-  padding-right: var(--space-2);
+.series-table .col-number,
+.series-table .col-year,
+.series-table :is(.col-aired, .col-network, .col-status, .col-link) {
+  white-space: nowrap;
+}
+
+.series-table > tbody > tr > :is(.col-network, .col-status, .col-aired, .col-year) {
+  color: var(--ink-soft);
+  font-size: var(--text-small);
+}
+
+.series-table .col-add {
+  padding-right: 0;
+  text-align: right;
 }
 
 .hits select {
   width: auto;
-  padding-block: var(--space-1);
 }
 
 .hits .col-add form {
   margin: 0;
 }
 
-.show {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-5);
+/* How much of what aired is here: the number, and the fuse that says it at a glance. It is quiet:
+   nothing moves. */
+.had {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  font-size: var(--text-small);
+  white-space: nowrap;
+}
+
+.had > progress {
+  order: 1;
+  width: 6rem;
+}
+
+/* The number of a show has one width in every row, so that the fuses start on one line. */
+.shows .had {
+  display: grid;
+  grid-template-columns: minmax(4.25rem, auto) minmax(6rem, 14rem);
+  font-size: inherit;
+}
+
+.shows .had > progress {
+  width: 100%;
 }
 
 .show-head {
-  display: flex;
-  flex-direction: column;
-  gap: var(--space-2);
+  margin-bottom: var(--space-5);
 }
 
-.show-head > h1 {
-  margin: 0;
-  overflow-wrap: break-word;
+.show-head > .page-head > h1 {
+  overflow-wrap: anywhere;
 }
 
-.show-actions {
+.show-head > .page-head > .row-actions {
+  margin-left: auto;
+}
+
+.show-resolution {
   display: flex;
-  flex-wrap: wrap;
+  align-items: center;
   gap: var(--space-2);
+  color: var(--ink-soft);
+  font-size: var(--text-small);
+}
+
+.show-resolution > select {
+  width: auto;
+  min-height: var(--row-control);
+}
+
+/* The seasons of a show, or the shows of Wanted. Each folds under its heading, which is its summary
+   and has the marker before its name. Its toggle and its Search stand over those of its rows:
+
+     v Season 2   4/6 -----                         Monitored [x]  | Search |
+     1   Title           Nov 24   Have 1080p WEB-DL           [x]  | Details |
+     2   Title           Dec 1    Wanted . Not found          [x]  | Search |
+                                                                             */
+.seasons {
+  --act: 5rem;
+  display: grid;
+  gap: var(--space-5);
 }
 
 .season-head {
   display: flex;
-  flex-wrap: wrap;
-  gap: var(--space-1) var(--space-4);
-  align-items: baseline;
-  margin: 0 0 var(--space-1);
-}
-
-.season-head > h2 {
-  margin: 0;
-}
-
-/* A season folds under its heading, which is its summary: the marker is drawn before the name,
-   and a button in the heading acts without folding it. */
-.season > summary {
+  gap: var(--space-1) var(--space-3);
+  align-items: center;
   list-style: none;
   cursor: pointer;
 }
 
-.season > summary::-webkit-details-marker {
+.season-head::-webkit-details-marker {
   display: none;
+}
+
+.season-head > h2 {
+  margin: 0;
+  overflow-wrap: anywhere;
 }
 
 .season-head > h2::before {
@@ -3006,65 +3014,216 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 }
 
 .season-actions {
-  display: inline-flex;
-  gap: var(--space-1);
+  display: flex;
+  gap: var(--space-2);
   margin-left: auto;
 }
 
-/* A toggle shows what it is as a box that is filled when it is on. */
-.toggle::before {
+.seasons :is(.season-actions, .col-act) .btn {
+  width: var(--act);
+  padding-inline: 0;
+}
+
+#wanted {
+  margin-top: var(--space-3);
+}
+
+/* A toggle is a box, ticked when it is on, with its word before it in a heading. A finger has more
+   than the box. While the show is not watched the ticks of its seasons and episodes are faint: they
+   say what is wanted once it is. */
+.toggle {
+  display: inline-flex;
+  align-items: center;
+  justify-content: flex-end;
+  gap: var(--space-2);
+  min-width: var(--row-control);
+  min-height: var(--row-control);
+  padding: 0 var(--space-2);
+  border: 0;
+  background: none;
+  color: var(--ink-soft);
+  font: inherit;
+  font-size: var(--text-small);
+  cursor: pointer;
+}
+
+.toggle::after {
   content: "";
-  display: inline-grid;
+  display: grid;
   place-items: center;
   width: 1rem;
   height: 1rem;
-  margin-right: var(--space-2);
   border: 1.5px solid var(--edge);
   border-radius: 3px;
-  vertical-align: -0.17em;
-  font-size: var(--text-small);
-  line-height: 1;
   color: var(--ink);
+  line-height: 1;
 }
 
-.toggle[aria-pressed="true"]::before {
+.toggle[aria-pressed="true"]::after {
   content: "\2713";
 }
 
-.series-table .toggle::before {
-  margin-right: 0;
+.toggle:hover {
+  color: var(--ink);
 }
 
-a.state {
-  text-decoration: none;
+.toggle:hover::after {
+  border-color: var(--ink);
 }
 
-a.state:hover {
-  text-decoration: underline;
+.seasons--off .toggle::after {
+  opacity: 0.45;
 }
 
-.state--have {
+/* The episodes. A row is as tall whatever its episode is, so that nothing under it moves when a
+   search ends or a file lands; only a reason that needs a second line makes it taller. What is
+   opened with Details is under the row. */
+.episodes,
+.episodes > :is(thead, tbody) {
+  display: block;
+}
+
+.episodes > :is(thead, tbody) > tr {
+  display: grid;
+  grid-template-columns:
+    [number] var(--number) [title] minmax(0, 1fr) [aired] 8.5rem [state] minmax(0, 1fr)
+    [monitor] var(--monitor) [act] var(--act);
+  grid-template-rows: auto auto;
+  column-gap: var(--space-2);
+}
+
+.episodes {
+  --number: 2rem;
+  --monitor: var(--row-control);
+}
+
+.episodes--wanted {
+  --number: 4.25rem;
+  --monitor: 0;
+}
+
+.episodes .col-number {
+  grid-column: number;
+}
+
+.episodes .col-title {
+  grid-column: title;
+}
+
+.episodes .col-aired {
+  grid-column: aired;
+}
+
+.episodes .col-state {
+  grid-column: state;
+}
+
+.episodes .col-monitor {
+  grid-column: monitor;
+}
+
+.episodes .col-act {
+  grid-column: act;
+}
+
+.episodes > tbody > tr {
+  padding: var(--space-1) 0;
+  border-bottom: 1px solid var(--rule);
+}
+
+.episodes > tbody > tr > td {
+  grid-row: 1;
+  align-content: center;
+  min-height: var(--row-control);
+  padding: 0;
+  border: 0;
+}
+
+.episodes > thead th {
+  padding-right: 0;
+}
+
+.episodes > thead > tr {
+  border-bottom: 1px solid var(--rule);
+}
+
+.episodes > thead th {
+  border: 0;
+}
+
+.episodes > tbody > tr > .col-number {
   color: var(--ink-soft);
 }
 
-.state--grabbed {
-  color: var(--signal);
+.episodes > tbody > tr:target {
+  background: color-mix(in srgb, var(--signal) 12%, transparent);
 }
 
-.state--wanted {
-  color: var(--amber);
+.episodes > tbody > tr > .col-act:has(.episode-panel) {
+  display: contents;
 }
 
-.state--unaired,
-.state--off {
+.episode-panel {
+  display: grid;
+  grid-area: 1 / 1 / -1 / -1;
+  grid-template-columns: subgrid;
+  grid-template-rows: subgrid;
+  pointer-events: none;
+}
+
+.episode-panel > summary {
+  grid-row: 1;
+  grid-column: act;
+  align-self: center;
+  pointer-events: auto;
+}
+
+.episode-panel::details-content {
+  grid-row: -2;
+  grid-column: title / -1;
+  pointer-events: auto;
+}
+
+.episode-detail {
+  margin: var(--space-1) 0 var(--space-2);
   color: var(--ink-soft);
+  font-size: var(--text-small);
+}
+
+.episode-detail > div {
+  grid-template-columns: auto minmax(0, 1fr);
+}
+
+.episode-detail dd {
+  color: var(--ink);
+}
+
+.more-rows {
+  display: inline-block;
+  margin-top: var(--space-2);
+}
+
+/* What an episode is: its word, then its quality or why it is not here. */
+.col-state > .state {
+  color: var(--wire, var(--ink-soft));
+}
+
+.col-state > .state:not(.chip) {
   font-weight: 400;
 }
 
 .state-quality,
 .state-note {
   color: var(--ink-soft);
+}
+
+.state-quality,
+.state-note {
   font-size: var(--text-small);
+}
+
+.state-note > time {
+  white-space: nowrap;
 }
 
 .state-quality {
@@ -3076,25 +3235,16 @@ a.state:hover {
   color: var(--ink-soft);
 }
 
-a.state-note {
-  text-decoration: none;
+.col-state a {
+  text-decoration-color: var(--edge);
 }
 
-a.state-note:hover {
-  text-decoration: underline;
-}
-
-.episode-file {
-  display: block;
-  color: var(--ink-soft);
-  font-size: var(--text-small);
-  font-weight: 400;
-  overflow-wrap: anywhere;
+.col-state a:hover {
+  text-decoration-color: currentColor;
 }
 
 @media (max-width: 47.5rem) {
   .series-table,
-  .series-table > thead,
   .series-table > tbody {
     display: block;
   }
@@ -3107,128 +3257,205 @@ a.state-note:hover {
     clip-path: inset(50%);
   }
 
+  /* A link of a row is a finger tall and takes no room for it. */
+  .series-table > tbody a:not(.btn) {
+    min-width: 2.75rem;
+    min-height: 0;
+    margin-block: calc((1.45em - 2.75rem) / 2);
+    padding-block: calc((2.75rem - 1.45em) / 2);
+  }
+
   .series-table > tbody > tr {
-    display: flex;
-    flex-wrap: wrap;
-    gap: var(--space-1) var(--space-4);
+    display: grid;
+    gap: 0 var(--space-3);
     align-items: baseline;
     padding: var(--space-3) 0;
     border-bottom: 1px solid var(--rule);
   }
 
   .series-table > tbody > tr > td {
-    display: block;
+    width: auto;
     min-width: 0;
     padding: 0;
     border: 0;
-    text-align: left;
   }
 
-  .series-table > tbody > tr > td:empty {
-    display: none;
-  }
-
-  .series-table > tbody > tr > .col-title {
-    flex: 1 1 100%;
-    width: auto;
-    min-width: 0;
-    font-size: var(--text-body);
-  }
-
-  .series-table > tbody > tr > td[data-label]::before {
+  .series-table > tbody > tr > td[data-label]:not(:empty)::before {
     content: attr(data-label) " ";
-    color: var(--ink-soft);
   }
 
-  /* An episode is two lines whatever it holds: its number, title and air date, then its state
-     with its toggle and Search at the right. A cell it does not have leaves its place empty, so
-     every row lines up. The buttons are a finger wide, and the state's word stands in a line as
-     tall as they are, so the three share a line however long the reason under it is. */
-  .episodes > tbody > tr {
-    display: grid;
-    grid-template-columns: 2rem minmax(0, 1fr) auto auto;
-    grid-template-areas:
-    "number title aired aired"
-    ". state monitor search";
-    gap: var(--space-1) var(--space-2);
-    align-items: start;
+  /* A show: its title and how much of it is here, then what it is and when it airs next. */
+  .shows > tbody > tr {
+    grid-template-columns: auto auto minmax(0, 1fr) 8rem;
   }
 
-  .episodes > tbody > tr > .col-number {
-    grid-area: number;
+  .shows > tbody > tr > .col-title {
+    grid-area: 1 / 1 / 2 / 4;
   }
 
-  .episodes > tbody > tr > .col-title {
-    grid-area: title;
+  .shows > tbody > tr > .col-count {
+    grid-area: 1 / 4;
   }
 
-  .episodes > tbody > tr > .col-aired {
-    grid-area: aired;
+  .shows .had {
+    grid-template-columns: minmax(0, 1fr) 3rem;
     text-align: right;
   }
 
-  .episodes > tbody > tr > .col-state {
-    grid-area: state;
-    min-width: 0;
-    line-height: 2.75rem;
+  .shows > tbody > tr > .col-network {
+    grid-area: 2 / 1;
+  }
+
+  .shows > tbody > tr > .col-status {
+    grid-area: 2 / 2;
+  }
+
+  .shows > tbody > tr > .col-network:empty + .col-status {
+    grid-column: 1 / 3;
+  }
+
+  .shows > tbody > tr > .col-aired {
+    grid-area: 2 / 3 / 3 / 5;
+    text-align: right;
+  }
+
+  /* An episode that airs: its show and when, then its code and title. */
+  .across > tbody > tr {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .across > tbody > tr > .col-show {
+    grid-area: 1 / 1 / 2 / 3;
     white-space: normal;
   }
 
-  .episodes > tbody > tr > .col-monitor {
-    grid-area: monitor;
-  }
-
-  .episodes > tbody > tr > .col-search {
-    grid-area: search;
-  }
-
-  .episodes > tbody > tr > td.col-number::before,
-  .episodes > tbody > tr > td.col-aired::before {
-    content: none;
-  }
-
-  .episodes .state-note {
-    display: block;
-    line-height: 1.3;
-  }
-
-  .episodes .state-note::before {
-    content: none;
-  }
-
-  .state-note {
-    white-space: normal;
-    overflow-wrap: anywhere;
-  }
-
-  /* An episode across shows: its show and code, its title, its air date, then its state with
-     its Search at the right. */
   .across > tbody > tr > .col-aired {
+    grid-area: 1 / 3;
+  }
+
+  .across > tbody > tr > .col-number {
+    grid-area: 2 / 1;
+  }
+
+  .across > tbody > tr > .col-title {
+    grid-area: 2 / 2 / 3 / 4;
+  }
+
+  /* A show TVmaze found: its title, its facts, then what to add and its Add. One that is watched
+     has nothing to choose, and its Added is beside its facts. */
+  .hits > tbody > tr {
+    display: flex;
+    flex-wrap: wrap;
+    padding: var(--space-1) 0;
+  }
+
+  .hits > tbody > tr > .col-title {
     flex: 1 1 100%;
   }
 
-  .across > tbody > tr > .col-state {
-    flex: 1 1 0;
-    min-width: 0;
-    white-space: normal;
+  .hits > tbody > tr > .col-link {
+    color: var(--ink-soft);
+    font-size: var(--text-small);
   }
 
-  .series-table > tbody > tr > .col-monitor,
-  .series-table > tbody > tr > .col-search,
-  .series-table > tbody > tr > .col-add {
-    padding-right: 0;
-    text-align: left;
+  .hits > tbody > tr:has(select)::after {
+    flex: 1 1 100%;
+    order: 1;
+    content: "";
   }
 
-  .hits > tbody > tr > .col-link,
-  .hits > tbody > tr > .col-resolution,
-  .hits > tbody > tr > .col-monitor,
-  .hits > tbody > tr > .col-add {
-    flex: 0 0 auto;
+  .hits > tbody > tr:has(select) > :is(.col-resolution, .col-monitor, .col-add) {
+    order: 2;
+  }
+
+  .hits > tbody > tr > td:empty {
+    display: none;
   }
 
   .hits > tbody > tr > .col-add {
     margin-left: auto;
+  }
+
+  /* The facts of a show say themselves, but for TVmaze's number. */
+  .show-facts > div:not(:last-child) > dt,
+  .show-resolution > label,
+  .episodes--wanted .state--wanted {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .episodes--wanted .state--wanted + .state-note::before {
+    content: none;
+  }
+
+  .show-facts {
+    gap: 0 var(--space-3);
+  }
+
+  .show-resolution > select {
+    padding-inline: var(--space-1);
+  }
+
+  .seasons {
+    gap: var(--space-4);
+  }
+
+  .season-head {
+    gap: var(--space-2);
+  }
+
+  .season-actions > .toggle {
+    padding-left: 0;
+  }
+
+  .show :is(.season-count, .show-facts) progress {
+    display: none;
+  }
+
+  /* An episode is its title over its air date and what it is, with its toggle and its act beside
+     both. */
+  .episodes > tbody > tr {
+    grid-template-columns:
+      [number] var(--number) [title aired] auto [state] minmax(0, 1fr)
+      [monitor] var(--monitor) [act] var(--act);
+    grid-template-rows: auto auto auto;
+    gap: 0 var(--space-2);
+    align-items: start;
+    padding: var(--space-2) 0;
+  }
+
+  .episodes {
+    --number: 1.25rem;
+  }
+
+  .episodes--wanted {
+    --number: 3.5rem;
+  }
+
+  .episodes > tbody > tr > td {
+    min-height: 0;
+  }
+
+  .episodes > tbody > tr > .col-title {
+    grid-column: title / monitor;
+  }
+
+  .episodes > tbody > tr > :is(.col-aired, .col-state) {
+    grid-row: 2;
+    font-size: var(--text-small);
+  }
+
+  .episodes > tbody > tr > :is(.col-monitor, .col-act) {
+    grid-row: 1 / 3;
+    align-self: center;
+  }
+
+  .episode-panel > summary {
+    grid-row: 1 / 3;
+    align-self: center;
   }
 }
 

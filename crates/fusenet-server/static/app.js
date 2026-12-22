@@ -818,18 +818,28 @@
 
   // A time is written in UTC by the server, and in the visitor's own time here, for each <time>
   // the page has and each one that is swapped in. A time under a day old is said as how long ago
-  // it was, and the full time is its title.
+  // it was, and the full time is its title. An air date (data-day) says its day, with the time beside
+  // it only today and tomorrow.
   const ago = (seconds) => {
     if (seconds < 60) return 'just now';
     if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
     return `${Math.floor(seconds / 3600)} h ago`;
+  };
+  const day = (at) => {
+    const today = new Date();
+    const ahead = Math.round((new Date(at).setHours(12, 0, 0, 0) - new Date().setHours(12, 0, 0, 0)) / 864e5);
+    if (ahead === 0 || ahead === 1) {
+      return `${ahead ? 'Tomorrow' : 'Today'} ${at.toLocaleTimeString(undefined, { timeStyle: 'short' })}`;
+    }
+    const year = at.getFullYear() === today.getFullYear() ? undefined : 'numeric';
+    return at.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year });
   };
   const localize = (root) => {
     const now = Date.now();
     for (const time of root.querySelectorAll?.('time[data-ts]') ?? []) {
       const at = new Date(Number(time.dataset.ts) * 1000);
       const age = (now - at.getTime()) / 1000;
-      const text = age >= 0 && age < 86400
+      const text = 'day' in time.dataset ? day(at) : age >= 0 && age < 86400
         ? ago(age)
         : at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
       if (time.textContent !== text) time.textContent = text;
