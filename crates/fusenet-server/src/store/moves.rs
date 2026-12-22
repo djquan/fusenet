@@ -6,7 +6,7 @@ use fusenet_config::HistoryRetention;
 use rusqlite::{Connection, params};
 
 use super::{StoreError, history, job, narrate};
-use crate::domain::{HoldKind, JobRow, NzoId, Priority, Timestamp};
+use crate::domain::{HoldKind, JobRow, NzoId, Phase, Priority, Timestamp};
 
 const SECONDS_PER_DAY: i64 = 86_400;
 
@@ -54,18 +54,61 @@ pub(super) fn retry(
     now: Timestamp,
     password: Option<&str>,
 ) -> Result<(), StoreError> {
-    let row = job::by_nzo_id(conn, old)?.ok_or_else(|| StoreError::NoSuchJob(old.clone()))?;
-    let mut fresh = row
-        .retried(new, now)
-        .map_err(|wrong| job::moved(old, wrong))?;
+    let (row, mut fresh) = retried(conn, old, new, now)?;
     if let Some(password) = password.filter(|password| !password.is_empty()) {
         fresh.passwords.retain(|have| have != password);
         fresh.passwords.insert(0, password.to_owned());
     }
+    renew(conn, &row, &fresh)
+}
+
+/// The same for each `(old, new)` of `jobs`, in that order and in the one transaction of the
+/// caller, and says the new ids. An `old` that is gone or is no failure is passed over. The links
+/// among them are due a second apart, so that an indexer is not asked for all of them at once.
+pub(super) fn retry_each(
+    conn: &Connection,
+    jobs: &[(NzoId, NzoId)],
+    now: Timestamp,
+) -> Result<Vec<NzoId>, StoreError> {
+    let mut made = Vec::with_capacity(jobs.len());
+    let mut due = now.secs();
+    for (old, new) in jobs {
+        let (row, mut fresh) = match retried(conn, old, new.clone(), now) {
+            Ok(rows) => rows,
+            Err(StoreError::NoSuchJob(_) | StoreError::JobMoved { .. }) => continue,
+            Err(error) => return Err(error),
+        };
+        if let Phase::Grabbing { next_try, .. } = &mut fresh.phase {
+            *next_try = Timestamp::from_secs(due);
+            due = due.saturating_add(1);
+        }
+        renew(conn, &row, &fresh)?;
+        made.push(fresh.nzo_id);
+    }
+    Ok(made)
+}
+
+/// The failed job `old`, and the job `new` that retries it.
+fn retried(
+    conn: &Connection,
+    old: &NzoId,
+    new: NzoId,
+    now: Timestamp,
+) -> Result<(JobRow, JobRow), StoreError> {
+    let row = job::by_nzo_id(conn, old)?.ok_or_else(|| StoreError::NoSuchJob(old.clone()))?;
+    let fresh = row
+        .retried(new, now)
+        .map_err(|wrong| job::moved(old, wrong))?;
+    Ok((row, fresh))
+}
+
+/// Puts `fresh` in the place of the failed `row`.
+fn renew(conn: &Connection, row: &JobRow, fresh: &JobRow) -> Result<(), StoreError> {
+    let old = &row.nzo_id;
     job::delete(conn, old)?;
-    job::insert(conn, &fresh)?;
+    job::insert(conn, fresh)?;
     follow_retry(conn, old, &fresh.nzo_id)?;
-    narrate::retried(&row, &fresh.nzo_id);
+    narrate::retried(row, &fresh.nzo_id);
     history::touch(conn)
 }
 

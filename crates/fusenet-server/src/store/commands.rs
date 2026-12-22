@@ -209,6 +209,18 @@ impl Store {
             .await
     }
 
+    /// [`Store::retry`] for each `(old, new)` of `jobs` in one write, in that order, and says the
+    /// new ids. A job that is gone or is no failure is passed over; a taken `new` changes nothing
+    /// at all. The jobs that fetch a link are due a second apart.
+    pub async fn retry_each(
+        &self,
+        jobs: Vec<(NzoId, NzoId)>,
+        now: Timestamp,
+    ) -> Result<Vec<NzoId>, StoreError> {
+        self.sql(move |conn| moves::retry_each(conn, &jobs, now))
+            .await
+    }
+
     /// Pauses or resumes one job.
     pub async fn set_paused(&self, id: &NzoId, paused: bool) -> Result<(), StoreError> {
         let id = id.clone();
