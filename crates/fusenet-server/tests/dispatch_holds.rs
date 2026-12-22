@@ -465,6 +465,58 @@ async fn a_busy_job_is_tried_again_while_another_downloads() {
     rig.assert_delivered(2, 1);
 }
 
+/// A job of a higher priority whose work directory another process keeps cannot run, however often
+/// it is tried. The job that downloads meanwhile is not stopped for each of those tries: every stop
+/// closes its connections and throws away what is on its way.
+#[tokio::test]
+async fn a_busy_job_that_stays_busy_does_not_stop_the_job_that_downloads_at_every_try() {
+    let held = all_ids(&source(&[("a.bin", 120_000), ("b.bin", 200_000)], 50_000))[4].clone();
+    let rig = Rig::with(Setup {
+        faults: Faults {
+            hold: [held.clone()].into(),
+            ..Faults::default()
+        },
+        tuning: patient(),
+        ..Setup::new(&[("a.bin", 120_000), ("b.bin", 200_000)])
+    })
+    .await;
+    let nzb = nzb_of(&rig.source, 0);
+    let elsewhere = Engine::new(Config::new(vec![engine_server(&rig.server)], &rig.work)).unwrap();
+    let other = elsewhere
+        .submit(
+            nzb.clone(),
+            JobOptions {
+                name: Some("direct".into()),
+                post_process: PostProcess::Unpack,
+                ..JobOptions::new(rig.places.path().join("direct"))
+            },
+        )
+        .await
+        .unwrap();
+    other.pause().await;
+    let busy = rig
+        .add_nzb(1, nzb, |job| job.priority = Priority::High)
+        .await;
+    rig.until(&busy, "held as busy", |row| {
+        matches!(hold_of(row), Some(Hold::Busy { .. }))
+    })
+    .await;
+    let low = rig.add(2, 1).await;
+    let asked = || rig.server.stats().bodies.get(&held).copied().unwrap_or(0);
+    rig.eventually("its last article is asked for", async || asked() > 0)
+        .await;
+    // It is tried once a second.
+    for _ in 0..35 {
+        assert_eq!(asked(), 1, "the job that downloads was begun again");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    other.cancel().await;
+    assert!(other.wait().await.is_err());
+    rig.server.set_faults(Faults::default());
+    rig.completed(&busy).await;
+    rig.completed(&low).await;
+}
+
 #[tokio::test]
 async fn a_queue_held_for_the_servers_is_probed_at_once_with_the_new_list_when_the_servers_change()
 {
