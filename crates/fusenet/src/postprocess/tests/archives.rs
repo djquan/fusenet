@@ -11,6 +11,7 @@ use super::support::{
 };
 use crate::error::{ExtractFailure, JobError};
 use crate::events::{JobEvent, JobWarning};
+use crate::finish::publish_results;
 use crate::options::PostProcess;
 use crate::postprocess::{DirectPermits, PostProcessor, Stage, Update};
 use crate::report::{ArchiveFormat, PackedArchive};
@@ -659,8 +660,8 @@ fn results_move_into_the_output_directory_with_their_directories_and_the_work_di
     rig.add_case(STORED);
     let done = finished(rig.run(PostProcess::Unpack).0);
     let target = rig.scratch_path("out/release");
-    let placed =
-        crate::finish::publish_results(&rig.work, &target, &done.results, true, &|| false).unwrap();
+    let go_on = || false;
+    let placed = publish_results(&rig.work, &target, &done.results, true, &go_on, &go_on).unwrap();
     assert_eq!(placed.len(), 3);
     assert_eq!(
         fs::read(target.join("sub/extra.bin")).unwrap().len(),

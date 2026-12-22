@@ -36,23 +36,19 @@ impl Scheduler {
             + self.counters.inconsistent_files;
         let whole = self.job.post_process != PostProcess::DownloadOnly
             || (missing.is_empty() && unlisted == 0);
-        let placed = match self.move_into_output(done.results.clone(), whole).await {
+        let placed = match self.move_into_output(done.results, whole).await {
             Ok(placed) => placed,
             Err(stop) => return self.stop(stop).await,
         };
         self.settle(JobState::Completed);
         let plan = &self.job.plan;
-        let files = done
-            .results
-            .iter()
-            .zip(placed)
-            .map(|(result, (path, size))| OutputFile {
-                file: result.file,
+        let files = placed
+            .into_iter()
+            .map(|(file, path, size)| OutputFile {
+                file,
                 path,
                 size,
-                kind: result
-                    .file
-                    .map_or(FileKind::Payload, |file| plan.nzb.files[file.index()].kind),
+                kind: file.map_or(FileKind::Payload, |file| plan.nzb.files[file.index()].kind),
             })
             .collect();
         let report = &done.report;
@@ -91,33 +87,44 @@ impl Scheduler {
 
     /// Moves the results into the output directory. A cancel that arrives meanwhile stops the
     /// move at the next file, or the next chunk of a copy, and takes back what was moved. A
-    /// shutdown does not: the job is done, and finishing the move is bounded by the disk.
-    /// Returns where each result is and how big it is, in the order given. `whole` says the
-    /// results are the post as it was posted.
+    /// shutdown does not, since the job is done, until the engine's caller stops waiting for it:
+    /// then a copy ends at its next chunk, and what was moved stays for the next run.
+    /// Returns which file of the NZB each result is, where it is and how big it is, in the order
+    /// given. `whole` says the results are the post as it was posted.
     pub(super) async fn move_into_output(
         &mut self,
         results: Vec<ResultFile>,
         whole: bool,
-    ) -> Result<Vec<(PathBuf, u64)>, Stop> {
+    ) -> Result<Vec<(Option<FileIndex>, PathBuf, u64)>, Stop> {
         let cancel = Arc::new(AtomicBool::new(false));
         let (work, target) = (self.job.work.clone(), self.job.target.clone());
         let copies = self.job.reservation.copies();
         let flag = Arc::clone(&cancel);
+        let given_up = Arc::clone(&self.resources.given_up);
         let moving = tokio::task::spawn_blocking(move || {
             let cancelled = || flag.load(Ordering::Relaxed);
-            finish::publish_results(&work, &target, &results, whole, &cancelled).map_err(|error| {
-                let failure = match error {
-                    PublishError::Cancelled => return Stop::Cancelled,
-                    PublishError::Failed(failure) => failure,
-                };
-                let in_output = !failure.path.starts_with(&work.root);
-                let error = JobError::from_io(failure.path, failure.source);
-                Stop::Failed(if copies && in_output {
-                    error.needing(finish::bytes_to_place(&target, &results))
-                } else {
-                    error
-                })
-            })
+            let given_up = || given_up.load(Ordering::Relaxed);
+            let placed =
+                finish::publish_results(&work, &target, &results, whole, &cancelled, &given_up)
+                    .map_err(|error| {
+                        let failure = match error {
+                            PublishError::Cancelled => return Stop::Cancelled,
+                            PublishError::GivenUp => return Stop::Interrupted,
+                            PublishError::Failed(failure) => failure,
+                        };
+                        let in_output = !failure.path.starts_with(&work.root);
+                        let error = JobError::from_io(failure.path, failure.source);
+                        Stop::Failed(if copies && in_output {
+                            error.needing(finish::bytes_to_place(&target, &results))
+                        } else {
+                            error
+                        })
+                    })?;
+            let files = results.iter().map(|result| result.file);
+            Ok(files
+                .zip(placed)
+                .map(|(file, (path, size))| (file, path, size))
+                .collect())
         });
         tokio::pin!(moving);
         let done = loop {

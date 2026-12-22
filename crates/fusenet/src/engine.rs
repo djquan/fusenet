@@ -5,6 +5,7 @@ use std::fs;
 use std::io;
 use std::os::fd::AsFd;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant, SystemTime};
 
@@ -75,6 +76,8 @@ struct Inner {
     /// The room each job that has not ended was measured against.
     reservations: Arc<SpaceReservations>,
     shutdown: watch::Sender<bool>,
+    /// Whoever asked for the shutdown stopped waiting for it before the jobs had ended.
+    given_up: Arc<AtomicBool>,
     tasks: Mutex<JoinSet<()>>,
     /// Shared with each job's guard, which must not keep the whole engine alive.
     running: Arc<Mutex<HashSet<JobId>>>,
@@ -130,6 +133,7 @@ impl Engine {
                 post: Arc::new(Semaphore::new(1)),
                 reservations: Arc::default(),
                 shutdown,
+                given_up: Arc::default(),
                 tasks: Mutex::new(JoinSet::new()),
                 running: Arc::new(Mutex::new(HashSet::new())),
             }),
@@ -360,6 +364,7 @@ impl Engine {
             gate: Arc::clone(&self.inner.gate),
             post: Arc::clone(&self.inner.post),
             shutdown: self.inner.shutdown.subscribe(),
+            given_up: Arc::clone(&self.inner.given_up),
             tuning: self.inner.tuning.clone(),
             rate_limit: self.inner.rate_limit.subscribe(),
             pool: Arc::clone(&self.inner.pool),
@@ -582,22 +587,34 @@ impl Engine {
     /// Connections are closed at once, without waiting for the articles in flight, so a rerun
     /// fetches those again and nothing else that was written.
     ///
-    /// A caller may stop waiting. A step that is not cut short, the move of a finished job to its
-    /// output, which may copy it to another disk, then goes on, and its job ends as it would have.
+    /// The move of a finished job to its output is not cut short while the caller waits, and on
+    /// another disk it is a copy that can take minutes. A caller that stops waiting ends such a copy
+    /// at its next block, and that job is interrupted like the others: the files already in the
+    /// output stay, and a rerun fetches nothing and puts the rest beside them.
     pub async fn shutdown(self) {
         self.inner.shutdown.send_replace(true);
-        let mut stopping = Stopping(std::mem::take(&mut *locked(&self.inner.tasks)));
-        while stopping.0.join_next().await.is_some() {}
+        let mut stopping = Stopping {
+            tasks: std::mem::take(&mut *locked(&self.inner.tasks)),
+            given_up: Arc::clone(&self.inner.given_up),
+        };
+        while stopping.tasks.join_next().await.is_some() {}
     }
 }
 
 /// The jobs a shutdown waits for. A `JoinSet` aborts its tasks when it is dropped, and a job that is
-/// aborted has no result, which reads as a failure of the job.
-struct Stopping(JoinSet<()>);
+/// aborted has no result, which reads as a failure of the job. So the tasks left when the caller
+/// stops waiting go on, and are told to cut short what they would otherwise finish.
+struct Stopping {
+    tasks: JoinSet<()>,
+    given_up: Arc<AtomicBool>,
+}
 
 impl Drop for Stopping {
     fn drop(&mut self) {
-        self.0.detach_all();
+        if !self.tasks.is_empty() {
+            self.given_up.store(true, Ordering::Relaxed);
+        }
+        self.tasks.detach_all();
     }
 }
 
@@ -925,7 +942,6 @@ fn physical_cores() -> Option<usize> {
 mod tests {
     use std::future::Future;
     use std::pin::Pin;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::task::{Context, Wake, Waker};
 
     use fusenet_testserver::{ArticleSource, Faults, ServerConfig as ServerSetup, TestServer};
