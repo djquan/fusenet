@@ -21,7 +21,7 @@ use fusenet_tv::upgrade::Held;
 
 use super::{MovieError, MovieView};
 use crate::app::AppState;
-use crate::collect::offers::{GONE_FOR_SECS, Gone, has_indexer, offers, taken_since};
+use crate::collect::offers::{GONE_FOR_SECS, Gone, Misses, has_indexer, offers, taken_since};
 use crate::collect::step::{Reach, Stopped};
 use crate::domain::{Asker, GrabOrigin, MovieId, MovieState, SearchNote, Timestamp};
 use crate::indexers::Who;
@@ -142,6 +142,8 @@ pub(super) struct Hunter<'a> {
     /// no movie takes a release another has.
     taken: HashSet<String>,
     gone: &'a mut Gone,
+    /// What this search, or this read of the feeds, asked each indexer for in vain.
+    misses: Misses,
 }
 
 impl<'a> Hunter<'a> {
@@ -160,6 +162,7 @@ impl<'a> Hunter<'a> {
             who: Who::default(),
             taken,
             gone,
+            misses: Misses::default(),
         })
     }
 
@@ -277,6 +280,7 @@ impl<'a> Hunter<'a> {
     }
 
     async fn run(&mut self, search: MovieSearch, asked: &mut usize) -> Result<Ran, Stopped> {
+        self.misses = Misses::default();
         let view = match self.app.movies().detail(search.movie).await {
             Ok(Some(view)) => view,
             Ok(None) => return self.over(search, Some(SearchNote::NothingWanted)).await,
@@ -421,6 +425,7 @@ impl<'a> Hunter<'a> {
     /// or whose file may give way, the best of them. Says whether the indexers were asked: nothing
     /// is asked while there is no such movie.
     pub(super) async fn feed(&mut self) -> Result<bool, Stopped> {
+        self.misses = Misses::default();
         if !has_indexer(&self.snap) {
             return Ok(false);
         }
@@ -512,7 +517,7 @@ impl<'a> Hunter<'a> {
         let store = self.app.store();
         let mut copies = Vec::new();
         for entry in post.copies() {
-            if self.gone.contains_key(&entry.release) {
+            if self.gone.contains_key(&entry.release) || self.misses.is_out(entry.indexer) {
                 continue;
             }
             let row = store.release_by_id(entry.release).await;
@@ -542,6 +547,9 @@ impl<'a> Hunter<'a> {
         let grabbed = match grabbed {
             Ok(grabbed) => grabbed,
             Err(error) => {
+                for copy in &copies {
+                    self.misses.note(copy.indexer_id);
+                }
                 let title = &post.best().item.title;
                 tracing::warn!(movie = %hunt.title, release = %title, %error, "a release of a movie could not be grabbed");
                 match &error {

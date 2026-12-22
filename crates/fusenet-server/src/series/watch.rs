@@ -6,7 +6,7 @@
 //!                                                        │ settle   a live grab's job ended:  │
 //!   step ──► settle ──► refresh ──► searches ──► feed    │          import it, or block it   │
 //!                                                        │ refresh  shows TVmaze changed      │
-//!   between steps, settle alone when the store's count   │ searches the ones due, then the    │
+//!   beside the steps, settle alone when the store's count│ searches the ones due, then the    │
 //!   of job changes moved                                 │          queue of searches         │
 //!                                                        │ feed     every rss_every           │
 //!                                                        └────────────────────────────────────┘
@@ -16,8 +16,8 @@
 //! that runs after a crash, a restart or a long pause finds the same things to do and does them.
 //! The count of job changes only says when to read the rows again sooner.
 
-use std::collections::HashSet;
 use std::path::Path;
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::Duration;
 
 use tokio::runtime::Handle;
@@ -31,13 +31,15 @@ use crate::collect::offers::Gone;
 use crate::collect::replaced;
 use crate::collect::stand::leaving;
 use crate::collect::step::{Failing, Reach, Stopped, has_passed, import_is_due, import_wait, secs};
-use crate::domain::{Asker, BlockReason, Outcome, Phase, SearchNote, SeriesTarget, Timestamp};
+use crate::domain::{
+    Asker, BlockReason, Outcome, Phase, Said, SearchNote, SeriesTarget, Timestamp,
+};
 use crate::store::{Placing, SeriesGrab, Settlement};
 
 /// How long the watcher waits for something to wake it before it looks again.
 const TICK: Duration = Duration::from_secs(60);
 
-/// How often the watcher reads the store's count of job changes between its steps, to settle a
+/// How often the watcher reads the store's count of job changes, to settle a
 /// job that ended without waiting for the next step.
 const JOB_POLL: Duration = Duration::from_secs(2);
 
@@ -49,16 +51,18 @@ const HELD: &str = "five of its releases were blocked in a week, so it is grabbe
 pub struct Watch {
     app: AppState,
     tick: Duration,
+    /// The warnings already written, so that one that meets the same trouble again does not write
+    /// it again.
+    said: Mutex<Said>,
+    /// Held while jobs are settled, which both loops of [`run`](Self::run) do.
+    settling: tokio::sync::Mutex<()>,
 }
 
-/// What a watcher keeps between its steps.
+/// What the steps keep from one to the next.
 #[derive(Default)]
 struct State {
     /// When the feeds were last read.
     fed: Option<Timestamp>,
-    /// The warnings already written, so that a step that meets the same trouble again does not
-    /// write it again.
-    said: HashSet<String>,
     /// The releases the indexers did not have lately.
     gone: Gone,
     /// The searches the last step did not finish.
@@ -81,7 +85,12 @@ impl Stepped {
 impl Watch {
     /// The watcher of the shows `app` holds. It reads the time the series service reads.
     pub fn new(app: AppState) -> Self {
-        Self { app, tick: TICK }
+        Self {
+            app,
+            tick: TICK,
+            said: Mutex::default(),
+            settling: tokio::sync::Mutex::default(),
+        }
     }
 
     /// Looks every `tick` instead of every minute.
@@ -104,16 +113,33 @@ impl Watch {
         }
     }
 
-    /// Steps, then waits for the tick or a wake. Meanwhile it reads the store's count of job
-    /// changes every [`JOB_POLL`], and settles alone when the count moved, so a job that ended
-    /// is imported or blocked within seconds instead of at the next step. Reading the count
-    /// costs nothing, and a settle with no live grab is one read.
+    /// Steps at each tick and wake, and beside that files what finished downloading: a step asks
+    /// TVmaze and the indexers, and one that is slow to answer holds no import up. It ends
+    /// when the store closes.
     async fn run(self) {
+        tokio::select! {
+            () = self.stepping() => {}
+            () = self.filing() => {}
+        }
+    }
+
+    async fn stepping(&self) {
         let wake = self.app.series().wake();
         let mut state = State::default();
+        while self.step(&mut state).await.is_ok() {
+            tokio::select! {
+                () = tokio::time::sleep(self.tick) => {}
+                () = wake.notified() => {}
+            }
+        }
+    }
+
+    /// Settles at each tick, and within [`JOB_POLL`] of a move of the store's count of job
+    /// changes. Reading the count costs nothing, and a settle with no live grab is one read.
+    async fn filing(&self) {
         loop {
-            let mut seen = self.app.store().job_changes();
-            if self.step(&mut state).await.is_err() {
+            let seen = self.app.store().job_changes();
+            if self.settle().await.is_err() {
                 return;
             }
             let tick = tokio::time::sleep(self.tick);
@@ -121,14 +147,9 @@ impl Watch {
             loop {
                 tokio::select! {
                     () = &mut tick => break,
-                    () = wake.notified() => break,
                     () = tokio::time::sleep(JOB_POLL) => {
-                        let changes = self.app.store().job_changes();
-                        if changes != seen {
-                            seen = changes;
-                            if self.settle(&mut state).await.is_err() {
-                                return;
-                            }
+                        if self.app.store().job_changes() != seen {
+                            break;
                         }
                     }
                 }
@@ -139,7 +160,7 @@ impl Watch {
     /// One step. A step that is cut short by a failure of one part goes on with the others, and
     /// the next step finds what was left.
     async fn step(&self, state: &mut State) -> Result<(), Stopped> {
-        self.settle(state).await?;
+        self.settle().await?;
         self.refresh().await?;
         let library = self.app.series().library();
         let there = library.is_there(self.app.store()).await;
@@ -159,7 +180,7 @@ impl Watch {
                 .await
                 .is_ok_and(|shows| !shows.is_empty())
             {
-                self.say(state, &text).await?;
+                self.say(&text).await?;
             }
             let hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching).await?;
             return hunter.end_asked(SearchNote::NoLibrary).await;
@@ -179,7 +200,8 @@ impl Watch {
     /// Deals with each live grab whose job has ended: imports a job that completed, unless an
     /// import of it failed and its wait is not over, and blocks the release of one that failed or
     /// that the user took away. Then the files that gave way to those of an import leave the library.
-    async fn settle(&self, state: &mut State) -> Result<(), Stopped> {
+    async fn settle(&self) -> Result<(), Stopped> {
+        let _alone = self.settling.lock().await;
         let store = self.app.store();
         let Some(grabs) = store
             .live_series_grabs()
@@ -195,32 +217,26 @@ impl Watch {
             };
             let is_picked = row.as_ref().is_some_and(|row| row.source.is_picked());
             match row.map(|row| row.phase) {
-                None => self.block(state, &grab, BlockReason::Removed).await?,
+                None => self.block(&grab, BlockReason::Removed).await?,
                 Some(Phase::Finished(Outcome::Completed { .. }))
                     if !import_is_due(grab.next_try, now) => {}
                 Some(Phase::Finished(Outcome::Completed { storage, .. })) => {
-                    self.import(state, &grab, &storage, is_picked).await?;
+                    self.import(&grab, &storage, is_picked).await?;
                 }
                 Some(Phase::Finished(Outcome::Failed { kind, .. })) => {
-                    self.block(state, &grab, BlockReason::Failed(Some(kind)))
-                        .await?;
+                    self.block(&grab, BlockReason::Failed(Some(kind))).await?;
                 }
                 Some(_) => {}
             }
         }
         for text in replaced::retire(store, now).await? {
-            self.say(state, &text).await?;
+            self.say(&text).await?;
         }
         Ok(())
     }
 
     /// Settles the grab with a block of its release, which wants its episodes again.
-    async fn block(
-        &self,
-        state: &mut State,
-        grab: &SeriesGrab,
-        reason: BlockReason,
-    ) -> Result<(), Stopped> {
+    async fn block(&self, grab: &SeriesGrab, reason: BlockReason) -> Result<(), Stopped> {
         let now = self.app.series().clock().now();
         let settlement = Settlement {
             block: Some(reason.clone()),
@@ -234,14 +250,14 @@ impl Watch {
             .reached("settle a grab")?;
         if settled == Some(true) {
             tracing::info!(release = %grab.title, %reason, "a release of a show is blocked");
-            self.say_held(state, grab).await?;
+            self.say_held(grab).await?;
         }
         Ok(())
     }
 
     /// Says, once, of each episode of the grab that its blocks now hold (see
     /// `Store::held_series_episodes`), that only a search of it grabs it again.
-    async fn say_held(&self, state: &mut State, grab: &SeriesGrab) -> Result<(), Stopped> {
+    async fn say_held(&self, grab: &SeriesGrab) -> Result<(), Stopped> {
         let store = self.app.store();
         let now = self.app.series().clock().now();
         let Some(held) = store
@@ -270,7 +286,7 @@ impl Watch {
                 "{} S{:02}E{:02}: {HELD}",
                 rows.series.title, episode.season, episode.number
             );
-            self.say(state, &text).await?;
+            self.say(&text).await?;
         }
         Ok(())
     }
@@ -281,7 +297,6 @@ impl Watch {
     /// the grab that had no video stays wanted, and the release is blocked for it. The job's folder goes when every video in it was imported.
     async fn import(
         &self,
-        state: &mut State,
         grab: &SeriesGrab,
         storage: &Path,
         is_picked: bool,
@@ -304,7 +319,7 @@ impl Watch {
         };
         if !there {
             let away = import::ImportError::Library(root);
-            return self.failed_import(state, grab, &away).await;
+            return self.failed_import(grab, &away).await;
         }
         let Some(leaving) = leaving(self.app.store(), &root).await? else {
             return Ok(());
@@ -332,8 +347,8 @@ impl Watch {
         let importing = tokio::task::spawn_blocking(move || import::import(&plan, note));
         let imported = match importing.await {
             Ok(Ok(imported)) => imported,
-            Ok(Err(error)) => return self.failed_import(state, grab, &error).await,
-            Err(error) => return self.failed_import(state, grab, &error).await,
+            Ok(Err(error)) => return self.failed_import(grab, &error).await,
+            Err(error) => return self.failed_import(grab, &error).await,
         };
         if !imported.files.is_empty() {
             let noted = library.note(self.app.store()).await;
@@ -373,7 +388,7 @@ impl Watch {
         match &block {
             Some(reason) => {
                 tracing::info!(release = %grab.title, %reason, "a release of a show is blocked");
-                self.say_held(state, grab).await?;
+                self.say_held(grab).await?;
             }
             None => tracing::info!(release = %grab.title, "a release of a show is imported"),
         }
@@ -391,7 +406,6 @@ impl Watch {
     /// wait that [`import_wait`] gives its count of failures is over.
     async fn failed_import(
         &self,
-        state: &mut State,
         grab: &SeriesGrab,
         error: &(dyn std::fmt::Display + Sync),
     ) -> Result<(), Stopped> {
@@ -402,10 +416,10 @@ impl Watch {
             .defer_series_import(&grab.nzo_id, next_try)
             .await
             .reached("put off an import")?;
-        self.say(
-            state,
-            &format!("The release {} could not be imported: {error}", grab.title),
-        )
+        self.say(&format!(
+            "The release {} could not be imported: {error}",
+            grab.title
+        ))
         .await
     }
 
@@ -433,15 +447,20 @@ impl Watch {
         Ok(())
     }
 
-    /// Writes `text` down as a `warning` row and a log line, unless it was written before.
-    async fn say(&self, state: &mut State, text: &str) -> Result<(), Stopped> {
-        if !state.said.insert(text.to_owned()) {
+    fn said(&self) -> MutexGuard<'_, Said> {
+        self.said.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Writes `text` down as a `warning` row and a log line, unless it was said lately ([`Said`]).
+    async fn say(&self, text: &str) -> Result<(), Stopped> {
+        let now = self.app.series().clock().now();
+        if !self.said().is_news(text, now) {
             return Ok(());
         }
         tracing::warn!("{text}");
         self.app
             .store()
-            .add_warning(self.app.series().clock().now(), "series", text)
+            .add_warning(now, "series", text)
             .await
             .reached("write a warning")?;
         Ok(())

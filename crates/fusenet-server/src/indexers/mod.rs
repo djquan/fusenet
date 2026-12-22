@@ -200,9 +200,13 @@ impl Indexers {
         ids::next_free(&lock(&self.inner.used))
     }
 
-    /// The hourly prune of `nzb/`, releases, events, grabs and warnings, at the client's time.
+    /// The hourly prune of `nzb/`, releases, events, grabs and warnings, at the client's time. The
+    /// caches forget what is too old to be served, which they do with each new answer too.
     pub async fn prune(&self) -> Result<Pruned, StoreError> {
-        self.inner.store.prune(self.inner.clock.now()).await
+        let now = self.inner.clock.now();
+        lock(&self.inner.pages).expire(now.secs());
+        lock(&self.inner.aggregates).expire(now.secs());
+        self.inner.store.prune(now).await
     }
 
     /// The task that does what an hour at a time needs: the prune, and a fresh copy of every

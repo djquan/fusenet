@@ -24,6 +24,27 @@ pub const GONE_FOR_SECS: i64 = 86_400;
 /// The releases that their indexers did not have, by row, each with when it was asked for.
 pub type Gone = HashMap<i64, Timestamp>;
 
+/// How many releases one search, or one read of the feeds, asks an indexer for in vain. After that
+/// its releases are left out: an indexer that has nothing of what it lists would cost a grab for
+/// each, and one that is slow to say so would hold up every search after.
+const MISSES: usize = 10;
+
+/// The releases an indexer was asked for in vain, by the indexer's number.
+#[derive(Debug, Default)]
+pub struct Misses(HashMap<u16, usize>);
+
+impl Misses {
+    /// Counts a release that `indexer` was asked for and that no job was made of.
+    pub fn note(&mut self, indexer: u16) {
+        *self.0.entry(indexer).or_default() += 1;
+    }
+
+    /// Whether `indexer` is asked for no more.
+    pub fn is_out(&self, indexer: u16) -> bool {
+        self.0.get(&indexer).is_some_and(|misses| *misses >= MISSES)
+    }
+}
+
 /// Whether any indexer is on, to be asked.
 pub fn has_indexer(snapshot: &Snapshot) -> bool {
     let mut indexers = snapshot.settings.indexers.iter();

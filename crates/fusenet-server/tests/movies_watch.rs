@@ -2,12 +2,13 @@
 
 use fusenet_newznab::Function;
 use fusenet_server::domain::{MovieState, SearchNote};
-use fusenet_server::movies::{AddMovie, MovieError};
-use fusenet_testserver::{Release, SeenKind};
+use fusenet_server::movies::{AddMovie, MovieError, Watch};
+use fusenet_testserver::{Faults, IndexerFaults, Release, SeenKind, Takedown};
 use fusenet_tv::Resolution;
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::upgrade::Wish;
 
+use crate::dispatch_kit::PATIENCE;
 use crate::movies_kit::{DAY, Spec, World, any, release};
 
 const HOUR: i64 = 3_600;
@@ -652,6 +653,34 @@ async fn a_key_that_is_refused_is_said_once_and_the_movies_go_on() {
     assert!(matches!(world.state(id).await, MovieState::Grabbed(_)));
 }
 
+/// What was said is kept while the trouble is met, and a week after: a disk that goes away again a
+/// month later is news.
+#[tokio::test]
+async fn a_library_that_goes_away_is_said_once_and_again_when_it_goes_away_weeks_later() {
+    let mut world = world().await;
+    world
+        .tmdb
+        .set_movies(vec![world.film(7, "Quiet Harbor", -100, Some(-10))]);
+    world.add(7).await;
+    let away = |world: &World| std::fs::remove_dir_all(&world.library).unwrap();
+    away(&world);
+    for _ in 0..20 {
+        world.step().await;
+        world.advance(DAY);
+    }
+    assert_eq!(world.warnings().len(), 1, "{:?}", world.warnings());
+    std::fs::create_dir(&world.library).unwrap();
+    for _ in 0..8 {
+        world.step().await;
+        world.advance(DAY);
+    }
+    away(&world);
+    world.step().await;
+    let warnings = world.warnings();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert_eq!(warnings[0], warnings[1]);
+}
+
 #[tokio::test]
 async fn a_movie_that_is_removed_while_it_downloads_leaves_its_job_alone() {
     let mut world = world().await;
@@ -667,4 +696,96 @@ async fn a_movie_that_is_removed_while_it_downloads_leaves_its_job_alone() {
     world.step().await;
     assert_eq!(world.library_files(), [""; 0]);
     assert_eq!(world.incoming_files().len(), 1);
+}
+
+/// An indexer whose releases are all gone costs a search ten of its grabs, not one for each release
+/// it lists, and the next movie is looked for all the same.
+#[tokio::test]
+async fn a_search_asks_an_indexer_for_at_most_ten_releases_it_does_not_have() {
+    let mut world = world().await;
+    world.tmdb.set_movies(vec![
+        world.film(7, "Quiet Harbor", -100, Some(-10)),
+        world.film(8, "Loud Harbor", -100, Some(-10)),
+    ]);
+    let gone: Vec<String> = (0..30)
+        .map(|n| named(&world, -100, &format!("1080p.WEB-DL.H264.{n:02}")))
+        .collect();
+    let here = format!("Loud.Harbor.{}.720p.WEB-DL.H264-GRP", world.year(-100));
+    let mut listed: Vec<Release> = gone
+        .iter()
+        .map(|title| release(title, Some(7), world.nzb(0)))
+        .collect();
+    listed.push(release(&here, Some(8), world.nzb(1)));
+    world.indexer.set_releases(listed);
+    world.indexer.set_faults(IndexerFaults {
+        takedowns: (gone.iter())
+            .map(|title| (title.clone(), Takedown::NotFound))
+            .collect(),
+        ..IndexerFaults::default()
+    });
+    world.add(7).await;
+    let other = world.add(8).await;
+    world.step().await;
+    let of_gone = |world: &World| {
+        let asked = world.downloaded().into_iter();
+        asked.filter(|title| gone.contains(title)).count()
+    };
+    // The search, and then the feed.
+    assert_eq!(of_gone(&world), 20);
+    world.job_of(other).await;
+    // What it did not have is not asked for again, so the next look goes on to the rest.
+    world.advance(HOUR);
+    world.step().await;
+    assert_eq!(of_gone(&world), 30);
+}
+
+/// The watcher as `fusenet serve` runs it. An indexer that does not answer a grab holds the search
+/// up, and a movie that finished downloading meanwhile is filed.
+#[tokio::test]
+async fn a_finished_movie_is_filed_while_an_indexer_holds_a_search_up() {
+    let mut world = world().await;
+    world.tmdb.set_movies(vec![
+        world.film(7, "Quiet Harbor", -100, Some(-10)),
+        world.film(8, "Loud Harbor", -100, Some(-10)),
+    ]);
+    let first = named(&world, -100, "1080p.WEB-DL.H264");
+    offer(&world, std::slice::from_ref(&first));
+    world.news.set_faults(Faults {
+        hold: [world.source.message_id(0, 1)].into(),
+        ..Faults::default()
+    });
+    let filed = world.add(7).await;
+    world.step().await;
+    world.job_of(filed).await;
+
+    let held = format!("Loud.Harbor.{}.1080p.WEB-DL.H264-GRP", world.year(-100));
+    world
+        .indexer
+        .set_releases(vec![release(&held, Some(8), world.nzb(1))]);
+    world.indexer.set_faults(IndexerFaults {
+        hold_download: true,
+        ..IndexerFaults::default()
+    });
+    world.add(8).await;
+    let watcher = Watch::new(world.app.clone()).spawn();
+    let started = std::time::Instant::now();
+    while !world.downloaded().contains(&held) {
+        assert!(started.elapsed() < PATIENCE, "it was never asked for");
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    world.news.set_faults(Faults::default());
+    while !matches!(world.state(filed).await, MovieState::Have(_)) {
+        assert!(started.elapsed() < PATIENCE, "it was never filed");
+        tokio::time::sleep(std::time::Duration::from_millis(25)).await;
+    }
+    let ended: i64 = world.sql(|conn| {
+        conn.query_row(
+            "SELECT count(*) FROM grab WHERE error IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    });
+    watcher.abort();
+    assert_eq!(ended, 0, "the search is still waiting for the indexer");
 }

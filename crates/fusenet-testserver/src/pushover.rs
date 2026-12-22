@@ -31,6 +31,8 @@ pub struct PushoverConfig {
     pub devices: Vec<String>,
     /// How many messages the application has left this month.
     pub remaining: u32,
+    /// Whether a message is refused with the keys it was sent with in the words of the refusal.
+    pub quotes_keys: bool,
     /// What is wrong at the start.
     pub faults: HttpFaults,
 }
@@ -44,6 +46,7 @@ impl PushoverConfig {
             user_key: user_key.into(),
             devices: vec!["phone".to_owned()],
             remaining: 10_000,
+            quotes_keys: false,
             faults: HttpFaults::default(),
         }
     }
@@ -172,6 +175,11 @@ impl Service for Desk {
                     "request": REQUEST,
                 }),
             );
+        }
+        if self.config.quotes_keys {
+            let key = |name| asked.field(name).unwrap_or_default();
+            let words = format!("no message by {} to {}", key("token"), key("user"));
+            return refused("message", &words);
         }
         if asked.field("message").unwrap_or_default().is_empty() {
             return refused("message", "message cannot be blank");

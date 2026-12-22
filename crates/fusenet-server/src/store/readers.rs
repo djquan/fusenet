@@ -3,7 +3,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use rusqlite::{Connection, OpenFlags};
-use tokio::sync::Semaphore;
+use tokio::sync::{Semaphore, oneshot};
 
 use super::{BUSY_TIMEOUT, CACHE_SIZE, StoreError};
 
@@ -65,6 +65,17 @@ impl Readers {
         T: Send + 'static,
         F: FnOnce(&Connection) -> Result<T, StoreError> + Send + 'static,
     {
+        let (answer, answered) = oneshot::channel();
+        self.run(Box::new(move |conn| {
+            let _ = answer.send(read(conn));
+        }))
+        .await?;
+        answered.await.map_err(|_| StoreError::Closed)?
+    }
+
+    /// The part of [`read`](Self::read) that is the same for each of the store's hundred reads, and
+    /// so is in the program once: a task of its own type for each would be 0.4 MB of code.
+    async fn run(&self, read: Box<dyn FnOnce(&Connection) + Send>) -> Result<(), StoreError> {
         let permit = Arc::clone(&self.permits)
             .acquire_owned()
             .await
@@ -75,10 +86,9 @@ impl Readers {
         tokio::task::spawn_blocking(move || {
             let conn = idle.lock().unwrap_or_else(PoisonError::into_inner).pop();
             let checkout = Checkout { conn, idle };
-            let result = match &checkout.conn {
-                Some(conn) => read(conn),
-                None => Err(StoreError::Closed),
-            };
+            if let Some(conn) = &checkout.conn {
+                read(conn);
+            }
             drop(checkout);
             drop(permit);
             #[cfg(test)]
@@ -89,9 +99,8 @@ impl Readers {
             {
                 hook();
             }
-            result
         })
         .await
-        .map_err(|_| StoreError::Closed)?
+        .map_err(|_| StoreError::Closed)
     }
 }

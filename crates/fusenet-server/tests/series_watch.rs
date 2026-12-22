@@ -1552,6 +1552,36 @@ async fn a_release_that_cannot_be_had_is_left_out_and_the_next_best_is_grabbed_i
     );
 }
 
+/// An indexer whose releases are all gone costs a search ten of its grabs, not one for each release
+/// it lists.
+#[tokio::test]
+async fn a_search_asks_an_indexer_for_at_most_ten_releases_it_does_not_have() {
+    let mut w = World::start(spec()).await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(w.now() - DAY)),
+    ]);
+    let gone: Vec<String> = (0..30)
+        .map(|n| format!("The.Office.S01E01.1080p.WEB.h264.{n:02}-FUSE"))
+        .collect();
+    let listed = gone
+        .iter()
+        .map(|title| release(title, Some(TVDB), 1, 1, w.nzb(0)))
+        .collect();
+    w.indexer.set_releases(listed);
+    w.indexer.set_faults(IndexerFaults {
+        takedowns: (gone.iter())
+            .map(|title| (title.clone(), Takedown::NotFound))
+            .collect(),
+        ..IndexerFaults::default()
+    });
+    w.add_all(OFFICE).await;
+    w.step().await;
+    // The search, and then the feed.
+    assert_eq!(w.downloaded().len(), 20);
+}
+
 #[tokio::test]
 async fn a_release_the_add_path_discards_as_a_duplicate_is_blocked_and_never_fetched_again() {
     use crate::common::{new_job, nzo};
@@ -1920,4 +1950,33 @@ async fn a_search_marks_the_episodes_it_asked_for_and_they_are_asked_for_again_a
         "the two episodes due at once are one search of their season"
     );
     assert_eq!(w.searched(id, 1, 1).await, Some(added + 30 * DAY));
+}
+
+/// What was said is kept while the trouble is met, and a week after: a disk that goes away again a
+/// month later is news.
+#[tokio::test]
+async fn a_library_that_goes_away_is_said_once_and_again_when_it_goes_away_weeks_later() {
+    let mut w = World::start(spec()).await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24")).tvdb(TVDB),
+    ]);
+    w.indexer.set_releases(Vec::new());
+    w.add_all(OFFICE).await;
+    let away = |w: &World| std::fs::remove_dir_all(&w.library).unwrap();
+    away(&w);
+    for _ in 0..20 {
+        w.step().await;
+        w.advance(DAY);
+    }
+    assert_eq!(w.store.recent_warnings(50).await.unwrap().len(), 1);
+    std::fs::create_dir(&w.library).unwrap();
+    for _ in 0..8 {
+        w.step().await;
+        w.advance(DAY);
+    }
+    away(&w);
+    w.step().await;
+    let warnings = w.store.recent_warnings(50).await.unwrap();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert_eq!(warnings[0].text, warnings[1].text);
 }

@@ -114,7 +114,7 @@ Nine tests are `#[ignore]`d because they take minutes or need extra tools. Each 
 
 ## Fuzzing
 
-`fuzz/` has seventeen targets: `nzb_parse`, `yenc_decode`, `nntp_response`, `par2_scan`, `gf_kernels`, `rar_open`, `rar4_unpack`, `rar5_unpack`, `journal_replay`, `newznab_rss`, `newznab_caps`, `sabnzbd_ini`, `prowlarr_backup`, `release_title`, `movie_title`, `tvmaze_show` and `tmdb_movie`. `fuzz/README.md` gives each one's command, corpus seeding and `-max_len`. A crash found by fuzzing gets a regression test in the crate, as the `rar4_unpack` PPMd crash got `a_ppmd_model_cut_off_mid_symbol_is_not_continued`. Record a long run in the README's "Last long run" table.
+`fuzz/` has eighteen targets: `nzb_parse`, `yenc_decode`, `nntp_response`, `par2_scan`, `gf_kernels`, `rar_open`, `rar4_unpack`, `rar5_unpack`, `journal_replay`, `newznab_rss`, `newznab_caps`, `sabnzbd_ini`, `prowlarr_backup`, `release_title`, `movie_title`, `tvmaze_show`, `tmdb_movie` and `calendar_feed`. `fuzz/README.md` gives each one's command, corpus seeding and `-max_len`. A crash found by fuzzing gets a regression test in the crate, as the `rar4_unpack` PPMd crash got `a_ppmd_model_cut_off_mid_symbol_is_not_continued`. Record a long run in the README's "Last long run" table.
 
 ## Fixtures
 

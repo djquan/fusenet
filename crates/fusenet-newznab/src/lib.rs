@@ -25,7 +25,8 @@ pub use category::{
 pub use date::{civil_from_days, days_from_civil, format_rfc822, parse_rfc822, weekday};
 pub use error::{ApiError, Problem, ProblemKind, ReadError, code};
 pub use feed::{
-    ApiLimits, Feed, Item, MAX_ITEM_CATEGORIES, Response, read_feed, write_error, write_feed,
+    ApiLimits, Feed, Item, MAX_ITEM_CATEGORIES, MAX_NAME_BYTES, MAX_URL_BYTES, Response, read_feed,
+    write_error, write_feed,
 };
 pub use ids::Ids;
 pub use request::{ApiKey, Episode, Function, MAX_CATEGORIES, Request, Season};

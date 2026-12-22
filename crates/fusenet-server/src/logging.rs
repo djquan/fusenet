@@ -234,7 +234,7 @@ pub struct LineWriter {
 impl Write for LineWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let text = String::from_utf8_lossy(buf);
-        let text = self.logs.inner.redactor.redact(&text);
+        let text = one_line(&self.logs.inner.redactor.redact(&text));
         let _ = io::stderr().lock().write_all(text.as_bytes());
         if let Some(attached) = self.logs.file().as_mut() {
             attached.write(text.as_bytes());
@@ -245,6 +245,22 @@ impl Write for LineWriter {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// An event as one line: a line break or another control character in it, which only a text from
+/// outside has, is written as an escape, so that no name of a show or a release can put a line of
+/// its own into the log or send a terminal a command.
+fn one_line(event: &str) -> String {
+    let mut line = String::with_capacity(event.len());
+    for c in event.strip_suffix('\n').unwrap_or(event).chars() {
+        if c.is_control() {
+            line.extend(c.escape_default());
+        } else {
+            line.push(c);
+        }
+    }
+    line.push('\n');
+    line
 }
 
 impl<'a> MakeWriter<'a> for Logs {
@@ -293,6 +309,20 @@ mod tests {
         assert_eq!(
             fs::read_to_string(&path).unwrap(),
             "INFO request GET /api?apikey=*** ***\nsetup token: thesecretvalue\n"
+        );
+    }
+
+    #[test]
+    fn a_name_from_outside_cannot_begin_a_line_of_its_own() {
+        let dir = TempDir::new("logs-forged");
+        let logs = Logs::new(Redactor::new());
+        let path = logs.attach_file(dir.path()).unwrap();
+        let name = "Show\r\n2026-01-01T00:00:00Z  INFO forged\u{1b}[2J\u{85}é";
+        let event = format!("WARN not read show={name}\n");
+        logs.make_writer().write_all(event.as_bytes()).unwrap();
+        assert_eq!(
+            fs::read_to_string(&path).unwrap(),
+            "WARN not read show=Show\\r\\n2026-01-01T00:00:00Z  INFO forged\\u{1b}[2J\\u{85}é\n"
         );
     }
 
