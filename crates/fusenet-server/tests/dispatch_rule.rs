@@ -21,7 +21,7 @@ use fusenet_server::domain::dispatch::downloading as downloading_row;
 use fusenet_server::domain::dispatch::{
     Cause, DISK_FULL_TEXT, Ended, Failing, Next, Preemption, Refused, Running, STRIKES, Settled,
     Stopped, Suspend, Wait, World, due, next, on_ended, on_refused, pause_over, paused_in_place,
-    probe_article, settle,
+    probe_article, settle, unwritten,
 };
 use fusenet_server::domain::{
     CategoryName, FailKind, Fetched, Hold, JobRow, NzoId, PauseState, Phase, PostInput, PostStep,
@@ -1165,7 +1165,7 @@ fn all_servers_failed_holds_the_job_for_the_servers_with_a_strike_and_a_warning(
     let error = JobError::AllServersFailed {
         failures: refused_servers(),
     };
-    let Ended::Stop(stopped) = on_ended(&error, 100) else {
+    let Ended::Stop(stopped) = on_ended(&error, |_| 100) else {
         panic!();
     };
     assert_eq!(stopped.cause, Cause::Servers);
@@ -1187,7 +1187,7 @@ fn servers_failed_asks_a_server_and_carries_the_verdicts_kind_and_text_for_the_t
         failures: refused_servers(),
         verdict: Box::new(verdict),
     };
-    let Ended::AskServers(stopped) = on_ended(&error, 100) else {
+    let Ended::AskServers(stopped) = on_ended(&error, |_| 100) else {
         panic!();
     };
     assert_eq!(stopped.cause, Cause::Servers);
@@ -1207,7 +1207,7 @@ fn a_full_disk_holds_the_job_for_the_disk_needing_what_is_left_in_the_files_dire
     let error = JobError::DiskFull {
         path: "/work/abc/file.bin".into(),
     };
-    let Ended::Stop(stopped) = on_ended(&error, 777) else {
+    let Ended::Stop(stopped) = on_ended(&error, |_| 777) else {
         panic!();
     };
     assert_eq!(
@@ -1221,12 +1221,24 @@ fn a_full_disk_holds_the_job_for_the_disk_needing_what_is_left_in_the_files_dire
     assert_eq!(stopped.failing.message, DISK_FULL_TEXT);
 }
 
+/// A job that was fetched whole has all of itself to write in its output, and next to nothing to
+/// fetch: a hold for what is left to fetch would end at once, and the third fail the job.
+#[test]
+fn a_job_that_filled_the_disk_of_its_output_needs_room_there_for_all_of_it() {
+    let row = active(1);
+    let output = Path::new("/data/complete/tv/Job.1/film.mkv");
+    let work = Path::new("/work/abc/file.bin");
+    assert_eq!(unwritten(&row, 990, output), 1_000);
+    assert_eq!(unwritten(&row, 990, work), 10);
+    assert_eq!(unwritten(&row, 1_001, work), 0);
+}
+
 #[test]
 fn a_disk_that_is_full_with_nothing_left_to_fetch_still_needs_a_byte() {
     let error = JobError::DiskFull {
         path: "/work/abc/file.bin".into(),
     };
-    let Ended::Stop(stopped) = on_ended(&error, 0) else {
+    let Ended::Stop(stopped) = on_ended(&error, |_| 0) else {
         panic!();
     };
     assert_eq!(
@@ -1244,7 +1256,7 @@ fn an_io_error_with_enospc_is_a_full_disk_and_one_with_eio_holds_the_job_as_busy
         path: "/work/abc/file.bin".into(),
         source: io::Error::from_raw_os_error(errno),
     };
-    let Ended::Stop(full) = on_ended(&io(28), 50) else {
+    let Ended::Stop(full) = on_ended(&io(28), |_| 50) else {
         panic!();
     };
     assert_eq!(
@@ -1254,7 +1266,7 @@ fn an_io_error_with_enospc_is_a_full_disk_and_one_with_eio_holds_the_job_as_busy
             path: "/work/abc".into()
         }
     );
-    let Ended::Stop(busy) = on_ended(&io(5), 50) else {
+    let Ended::Stop(busy) = on_ended(&io(5), |_| 50) else {
         panic!();
     };
     assert_eq!(busy.cause, Cause::Busy);
@@ -1269,7 +1281,7 @@ fn any_other_io_error_ends_the_job_failed_with_its_text() {
         source: io::Error::from_raw_os_error(13),
     };
     assert_eq!(
-        on_ended(&error, 50),
+        on_ended(&error, |_| 50),
         Ended::Fail(Failing {
             kind: FailKind::Io,
             message: error.to_string()
@@ -1282,7 +1294,7 @@ fn an_interrupted_job_is_left_active_for_the_restart() {
     let error = JobError::Interrupted {
         work_dir: PathBuf::from("/work/abc"),
     };
-    assert_eq!(on_ended(&error, 50), Ended::Leave);
+    assert_eq!(on_ended(&error, |_| 50), Ended::Leave);
 }
 
 #[test]
@@ -1290,7 +1302,7 @@ fn a_job_that_ends_suspended_writes_nothing_because_its_row_was_committed_first(
     let error = JobError::Suspended {
         work_dir: PathBuf::from("/work/abc"),
     };
-    assert_eq!(on_ended(&error, 50), Ended::Suspended);
+    assert_eq!(on_ended(&error, |_| 50), Ended::Suspended);
 }
 
 #[test]
@@ -1346,7 +1358,7 @@ fn every_other_error_ends_the_job_failed_with_the_errors_kind_and_text() {
     for (error, engine_kind) in errors {
         assert_eq!(error.kind(), engine_kind);
         assert_eq!(
-            on_ended(&error, 10),
+            on_ended(&error, |_| 10),
             Ended::Fail(Failing {
                 kind: FailKind::parse(engine_kind.as_str()).unwrap(),
                 message: error.to_string()

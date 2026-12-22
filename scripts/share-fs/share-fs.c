@@ -17,7 +17,9 @@
  *   oneino      all files have one inode number
  *   shadow      a rename leaves a file that another disk has at the target, which may then hide it
  *   nocase      names that differ in ASCII case are one
- *   full=N      a disk takes N bytes more in all, then ENOSPC; the free space told is not less
+ *   full=N      a disk takes N bytes more in all, then no byte and no new file: ENOSPC, and the free
+ *               space told is not less, as below the "Minimum free space" of a share. SIGUSR1 makes
+ *               room again
  *   renames     renameat2 with RENAME_NOREPLACE works
  */
 #define FUSE_USE_VERSION 31
@@ -28,6 +30,7 @@
 #include <fuse.h>
 #include <limits.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdbool.h>
 #include <stdint.h>
 #include <stdio.h>
@@ -43,6 +46,7 @@ static const char *disks[MAX_DISKS];
 static int disk_count;
 static bool nolink, nodirsync, newino, oneino, shadow, nocase, renames;
 static long long room = -1;
+static bool spent;
 static unsigned next_disk;
 static uint64_t next_ino = 1000;
 static pthread_mutex_t guard = PTHREAD_MUTEX_INITIALIZER;
@@ -188,6 +192,8 @@ static int do_create(const char *path, mode_t mode, struct fuse_file_info *fi)
 	char real[PATH_MAX];
 	int disk = found(path, 0, real);
 	if (disk < 0) {
+		if (spent)
+			return -ENOSPC;
 		disk = turn();
 		int made = make_parent(disk, path);
 		if (made)
@@ -229,6 +235,8 @@ static int do_write(const char *path, const char *data, size_t size, off_t offse
 		bool fits = room >= (long long)size;
 		if (fits)
 			room -= size;
+		else
+			spent = true;
 		pthread_mutex_unlock(&guard);
 		if (!fits)
 			return -ENOSPC;
@@ -451,6 +459,13 @@ static int do_getxattr(const char *path, const char *name, char *value, size_t s
 	return used;
 }
 
+static void make_room(int signal)
+{
+	(void)signal;
+	room = -1;
+	spent = false;
+}
+
 static void *do_init(struct fuse_conn_info *conn, struct fuse_config *config)
 {
 	(void)conn;
@@ -493,6 +508,7 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	umask(0);
+	signal(SIGUSR1, make_room);
 	char *as_user = "fsname=share,subtype=sharefs";
 	char *as_root = "fsname=share,subtype=sharefs,allow_other,default_permissions";
 	char *fuse_argv[] = {argv[0], argv[1], "-f", "-o", geteuid() ? as_user : as_root, NULL};

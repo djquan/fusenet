@@ -41,4 +41,4 @@ for _ in $(seq 100); do
 done
 mountpoint -q "$at"
 mkdir "$at/tmp"
-TMPDIR="$at/tmp" "$@"
+SHARE_FS_PID=$served TMPDIR="$at/tmp" "$@"
