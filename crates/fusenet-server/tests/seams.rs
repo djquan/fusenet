@@ -8,9 +8,13 @@ use std::fs;
 use std::path::Path;
 
 use fusenet_config::HistoryRetention;
+use fusenet_newznab::{Function, Request};
 use fusenet_server::app::AppState;
 use fusenet_server::config_edit::{ConfigChange, Deletable, apply};
-use fusenet_server::domain::{EpisodeState, MovieState, SearchNote, SeriesTarget};
+use fusenet_server::domain::{EpisodeState, GrabOrigin, MovieState, SearchNote, SeriesTarget};
+use fusenet_server::indexers::Who;
+use fusenet_server::indexers::aggregate::{Scope, Search};
+use fusenet_server::release::{Grab, grab};
 use fusenet_server::settings::ensure_category;
 use fusenet_testserver::FakeShow;
 
@@ -354,4 +358,43 @@ async fn a_packed_release_is_unpacked_and_filed_whatever_other_downloads_are_tol
     assert_eq!(w.blocks(id), []);
     assert_eq!(w.library_files().len(), 1);
     assert_eq!(w.incoming_files(), Vec::<String>::new());
+}
+
+/// A person takes a release on the Search page, or an app by its link, and the show wants it too: each
+/// has its copy, and neither job stops the other.
+#[tokio::test]
+async fn a_release_a_person_took_for_themselves_is_fetched_for_the_show_too() {
+    let mut w = world().await;
+    w.tvmaze.set_shows(vec![office(&w, 1)]);
+    w.indexer.set_releases(vec![listed(&w, 1)]);
+    let who = Who::default();
+    let snap = w.app.snapshot();
+    let mut request = Request::new(Function::TvSearch);
+    request.query = Some("The Office".to_owned());
+    let found = w.app.indexers().search(Search {
+        snap: &snap,
+        request: &request,
+        scope: Scope::All,
+        who: &who,
+    });
+    assert_eq!(found.await.found.unwrap().posts.len(), 1);
+    let title = "The.Office.S01E01.720p.WEB.h264-FUSE";
+    let wanted = Grab {
+        indexer: 3,
+        guid: title,
+        category: None,
+        origin: GrabOrigin::Ui,
+    };
+    let taken = grab(&w.app, &snap, &wanted, &who).await;
+    let theirs = taken.unwrap().job;
+    let id = w.add_all(OFFICE).await;
+    w.step().await;
+    let ours = w.live_grabs().await.remove(0).nzo_id;
+    assert_ne!(ours, theirs);
+    let row = w.completed(&theirs).await;
+    w.completed(&ours).await;
+    w.step().await;
+    assert!(matches!(w.state(id, 1, 1).await, EpisodeState::Have(_)));
+    assert_eq!(w.library_files().len(), 1);
+    assert_eq!(files_below(&w.folder_of(&row)), ["The.Office.S01E01.mkv"]);
 }
