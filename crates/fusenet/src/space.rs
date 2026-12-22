@@ -84,15 +84,11 @@ impl Demand {
             .files
             .iter()
             .flat_map(|restored| {
-                let segments = plan
-                    .nzb
-                    .files
-                    .get(restored.file.index())
-                    .map_or(&[][..], |file| &file.segments[..]);
+                let listed = plan.nzb.files.get(restored.file.index());
                 restored
                     .kept
                     .iter()
-                    .filter_map(|kept| segments.get(kept.segment.index()))
+                    .filter_map(move |kept| listed?.segments.get(kept.segment.index()))
             })
             .fold(0u64, |sum, segment| sum.saturating_add(segment.bytes));
         let unpacking = if post_process == PostProcess::Unpack {
@@ -493,14 +489,15 @@ mod tests {
     fn kept(file: u32, segments: &[u32]) -> Restored {
         Restored {
             file: FileIndex::new(file),
+            facts: vec![FileFacts {
+                name: None,
+                size: 0,
+            }],
             kept: segments
                 .iter()
                 .map(|&segment| Kept {
                     segment: SegmentIndex::new(segment),
-                    facts: FileFacts {
-                        name: None,
-                        size: 0,
-                    },
+                    facts: 0,
                     offset: 0,
                     len: 1,
                 })

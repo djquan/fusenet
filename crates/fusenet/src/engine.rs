@@ -834,7 +834,7 @@ fn prepare(preparing: &Preparing, nzb_bytes: &[u8]) -> Result<Prepared, SubmitEr
         },
     })?;
     let resume =
-        reconcile(&work, &preparing.scheduled, &replay).map_err(|source| SubmitError::Io {
+        reconcile(&work, &preparing.scheduled, replay).map_err(|source| SubmitError::Io {
             path: work.root.clone(),
             source,
         })?;

@@ -2,13 +2,13 @@
 
 use std::ffi::OsStr;
 use std::fs;
-use std::io::{self, BufRead, BufReader};
+use std::io;
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::path::{Component, Path, PathBuf};
 
 use rustix::fs::{AtFlags, FileType, Mode, OFlags};
 
-use crate::fsutil::{FOLDER, PASSAGE, is_empty, link_or_copy_unless, make_dir_at};
+use crate::fsutil::{FOLDER, PASSAGE, is_empty, link_or_copy_unless, make_dir_at, same_bytes};
 use crate::messages::WriteFailure;
 use crate::postprocess::ResultFile;
 use crate::workdir::{Published, WorkDir};
@@ -205,28 +205,6 @@ fn already_placed(
             same_bytes(fs::File::open(from)?, fs::File::from(to), cancelled)
         }
         _ => Ok(false),
-    }
-}
-
-/// Whether two files hold the same bytes, asking `cancelled` between chunks.
-fn same_bytes(one: fs::File, other: fs::File, cancelled: &dyn Fn() -> bool) -> io::Result<bool> {
-    const CHUNK: usize = 1 << 20;
-    let mut one = BufReader::with_capacity(CHUNK, one);
-    let mut other = BufReader::with_capacity(CHUNK, other);
-    loop {
-        if cancelled() {
-            return Err(io::ErrorKind::Interrupted.into());
-        }
-        let (left, right) = (one.fill_buf()?, other.fill_buf()?);
-        let length = left.len().min(right.len());
-        if length == 0 {
-            return Ok(left.len() == right.len());
-        }
-        if left[..length] != right[..length] {
-            return Ok(false);
-        }
-        one.consume(length);
-        other.consume(length);
     }
 }
 
