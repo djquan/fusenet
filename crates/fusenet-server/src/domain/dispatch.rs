@@ -149,7 +149,9 @@ pub enum Wait {
 ///
 /// With no job downloading, an engine in the slot and no row held for `servers`, the head is the
 /// waiting job of the highest priority and then the lowest position that is not paused and whose
-/// NZB the engine does not own. Under the global pause only a `Force` job is a head. An active
+/// NZB the engine does not own. A job with the NZB of the one that downloads is a head too: it
+/// cannot run beside it, but it can outrank it, and it then goes on from what that one fetched.
+/// Under the global pause only a `Force` job is a head. An active
 /// job past its download (post-processing, waiting to, or in its server step) leaves the engine
 /// to the next job, unless [`WAITING_TO_POST`] jobs already wait for the post gate.
 ///
@@ -157,6 +159,7 @@ pub enum Wait {
 /// it keeps the slot: a reorder inside a priority changes nothing until its download is done.
 pub fn next(world: World<'_>) -> Next {
     let active = downloading(&world);
+    let downloads = active.and_then(|(row, _)| row.nzb()).map(|nzb| nzb.content);
     let mut head: Option<&JobRow> = None;
     let mut held_for_servers = false;
     let paused = world.pause.is_paused();
@@ -170,7 +173,7 @@ pub fn next(world: World<'_>) -> Next {
                 nzb,
                 state: QueueState::Waiting,
             } if !row.paused
-                && !world.owned.contains(&nzb.content)
+                && (downloads == Some(nzb.content) || !world.owned.contains(&nzb.content))
                 && (!paused || row.priority == Priority::Force) =>
             {
                 let better = head.is_none_or(|best| order(row) < order(best));
