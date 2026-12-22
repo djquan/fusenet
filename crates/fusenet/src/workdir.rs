@@ -251,14 +251,14 @@ impl WorkDir {
                     .is_some()
                 && entry.file_type().is_ok_and(|kind| kind.is_dir());
             if of_a_job {
-                let _ = demolish(&path, true);
+                let _ = demolish(&path, true, None);
             }
         }
     }
 
     /// Deletes what is left of a finished job, its record last. Nothing left is success.
     pub(crate) fn clear_finished(work_dir: &Path, id: JobId) -> io::Result<()> {
-        match demolish(&condemned(&work_dir.join(id.to_string())), false) {
+        match demolish(&condemned(&work_dir.join(id.to_string())), false, None) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
             other => other,
         }
@@ -269,18 +269,21 @@ impl WorkDir {
 /// record of a finished publish. A `root` that is not there is success. `journal` is the job's own
 /// journal while the caller holds its lock. It is closed once the directory has its new name, where
 /// no run looks for it: a file that is open as it is removed leaves another in the directory on a
-/// FUSE filesystem, as Unraid's user shares, and the directory would not go.
+/// FUSE filesystem, as Unraid's user shares, and the directory would not go. A directory that keeps
+/// its name keeps the lock too, until nothing but the journal is left in it.
 fn condemn(root: &Path, journal: Option<fs::File>) -> io::Result<()> {
     let condemned = condemned(root);
-    let (doomed, keep_record) = match fs::rename(root, &condemned) {
-        Ok(()) => (condemned.as_path(), true),
+    let demolished = match fs::rename(root, &condemned) {
+        Ok(()) => {
+            drop(journal);
+            demolish(&condemned, true, None)
+        }
         Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
         // With no renamed directory to leave it in, a record would make this one look like a
         // job to resume.
-        Err(_) => (root, false),
+        Err(_) => demolish(root, false, journal),
     };
-    drop(journal);
-    match demolish(doomed, keep_record) {
+    match demolished {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         other => other,
     }
@@ -304,13 +307,17 @@ fn hold_journal(root: &Path) -> Result<Option<fs::File>, DiscardError> {
     }
 }
 
-/// Deletes `dir` and what is in it, the record of a finished publish last. With `keep_record`
-/// a directory that holds one is left with only the record in it. What another deleter has
-/// removed first is not an error.
-fn demolish(dir: &Path, keep_record: bool) -> io::Result<()> {
+/// Deletes `dir` and what is in it, the journal and the record of a finished publish last. With
+/// `keep_record` a directory that holds one is left with only the record in it. What another deleter
+/// has removed first is not an error. `held` is the journal while the caller holds its lock: the lock
+/// goes with the journal, once the job has nothing else.
+fn demolish(dir: &Path, keep_record: bool, held: Option<fs::File>) -> io::Result<()> {
     for entry in fs::read_dir(dir)? {
         let entry = entry?;
-        if entry.file_name() == PUBLISHED {
+        if [JOURNAL, PUBLISHED]
+            .iter()
+            .any(|last| entry.file_name() == *last)
+        {
             continue;
         }
         let gone = match entry.file_type() {
@@ -323,6 +330,11 @@ fn demolish(dir: &Path, keep_record: bool) -> io::Result<()> {
             _ => {}
         }
     }
+    match fs::remove_file(dir.join(JOURNAL)) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error),
+        _ => {}
+    }
+    drop(held);
     let record = dir.join(PUBLISHED);
     if keep_record && fs::symlink_metadata(&record).is_ok() {
         return Ok(());
