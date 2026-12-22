@@ -323,17 +323,15 @@ impl<'a> Hunter<'a> {
                 return Ok(());
             }
             for search in queue {
-                if !answerable {
-                    match search.asker {
-                        Asker::Person => {
-                            let note = SearchNote::NoIndexerAnswered;
-                            self.over(&search, 0, Some(note)).await?
-                        }
-                        Asker::Watcher => return Ok(()),
-                    };
-                    continue;
-                }
-                if let Ran::Wait = self.run(search, &mut asked).await? {
+                let ran = match search.asker {
+                    _ if answerable => self.run(search, &mut asked).await?,
+                    Asker::Person => {
+                        let note = SearchNote::NoIndexerAnswered;
+                        self.over(&search, 0, Some(note)).await?
+                    }
+                    Asker::Watcher => Ran::Wait,
+                };
+                if let Ran::Wait = ran {
                     return Ok(());
                 }
             }
