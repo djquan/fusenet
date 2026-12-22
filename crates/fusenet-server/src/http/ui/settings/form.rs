@@ -1,7 +1,7 @@
 //! What every settings form shares: a field as a template prints it, the errors of a submit
 //! sorted by the field they belong to, and how a refused edit of the file becomes one.
 
-use fusenet_config::{ConfigError, SecretSource, WriteError};
+use fusenet_config::{ConfigError, MASK, SecretSource, WriteError};
 
 use crate::config_writer::ConfigWriterError;
 use crate::domain::Timestamp;
@@ -13,7 +13,8 @@ use crate::http::date::iso8601;
 pub enum Kind {
     Text,
     Number,
-    /// A password. Its value is the mask or nothing, never a secret.
+    /// A password or a key. Its value is the mask or nothing, never a stored secret; in the answer
+    /// that refuses a form it is what that request sent.
     Secret,
     Select,
     Check,
@@ -180,11 +181,15 @@ impl Field {
         self
     }
 
-    /// The error of the last submit that names this field.
+    /// The error of the last submit that names this field. A mask at fault stands for no secret
+    /// that could be sent again, so its field is empty.
     #[must_use]
     pub fn with_error(mut self, errors: &Errors) -> Self {
         if let Some(message) = errors.of(self.name) {
             self.error = message.to_owned();
+            if self.kind == Kind::Secret && self.value == MASK {
+                self.value.clear();
+            }
         }
         self
     }

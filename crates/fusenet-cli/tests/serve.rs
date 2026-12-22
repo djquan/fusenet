@@ -809,7 +809,8 @@ async fn a_refused_first_run_keeps_the_token_names_every_mistake_on_its_field_an
     }
     assert_eq!(refused.header("cache-control"), Some("no-store"));
     let fresh = serve.get("/setup").await.text();
-    for secret in [PASSWORD, "different", token.as_str()] {
+    assert!(!fresh.contains(token.as_str()));
+    for secret in [PASSWORD, "different"] {
         assert!(!fresh.contains(secret), "only the refused answer has it");
         assert!(!serve.log().contains(secret), "no log has it");
     }

@@ -426,13 +426,12 @@ fn card(
         Target::New => ("snew".to_owned(), "server-new".to_owned(), "new".to_owned()),
     };
     let at = |action: &str| format!("{base}/settings/servers/{path}/{action}");
-    // A password the form was sent with is not sent back: only the mask is.
-    let shown = values
-        .password
-        .as_deref()
-        .filter(|text| *text == MASK)
-        .unwrap_or("");
-    let mut password = Field::secret(&prefix, "password", "Password", shown);
+    let mut password = Field::secret(
+        &prefix,
+        "password",
+        "Password",
+        values.password.as_deref().unwrap_or_default(),
+    );
     if values.password.is_none() {
         password = password.disabled(&password_note.unwrap_or_default());
     }
@@ -967,6 +966,14 @@ async fn test(
         }
         return reply::html(StatusCode::OK, render(&Tested { probe: &found }));
     }
+    // A typed password goes back only in an answer that refuses the form, which a test is not.
+    let values = Values {
+        password: values.password.map(|typed| match typed.as_str() {
+            MASK => typed,
+            _ => String::new(),
+        }),
+        ..values
+    };
     view(
         visit,
         chrome,

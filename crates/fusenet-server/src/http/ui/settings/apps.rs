@@ -12,8 +12,9 @@
 //!
 //! An app is told apart by its place in the file and the name it had when the page was made
 //! (`was`), as a news server is. Its key is a secret: the field holds the mask or nothing, a key
-//! that comes from an environment variable or a file is not the form's, and a key that was typed
-//! is never sent back. What each run did is the report [`AppSync`](crate::apps::AppSync) keeps.
+//! that comes from an environment variable or a file is not the form's, and a key that was typed is
+//! sent back only in the answer that refuses it. What each run did is the report
+//! [`AppSync`](crate::apps::AppSync) keeps.
 
 use askama::Template;
 use axum::body::Body;
@@ -697,11 +698,7 @@ fn card(
         &prefix,
         "api_key",
         "API key",
-        values
-            .api_key
-            .as_deref()
-            .filter(|text| *text == MASK)
-            .unwrap_or(""),
+        values.api_key.as_deref().unwrap_or_default(),
     );
     if values.api_key.is_none() {
         let note = app.and_then(|app| {

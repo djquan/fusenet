@@ -8,6 +8,9 @@
 //! A secret that the file takes from an environment variable or a file is not the form's to
 //! change: the page says where it is, and a request that tries is refused with the same words
 //! `fusenet_config` uses.
+//!
+//! The answer that refuses a password change has the three passwords the request sent in their
+//! fields, and no other answer has one.
 
 use askama::Template;
 use axum::body::Body;
@@ -229,10 +232,19 @@ struct Page<'a> {
     logout_all: String,
 }
 
+/// What the password form sent.
+#[derive(Default, Clone)]
+struct Passwords {
+    current: String,
+    new: String,
+    confirm: String,
+}
+
 /// What a submit that went wrong leaves on the page.
 #[derive(Default)]
 pub struct Edited {
     password: Errors,
+    passwords: Passwords,
     access: Option<(AccessValues, Errors)>,
     key: Option<(Key, Errors)>,
 }
@@ -251,16 +263,27 @@ async fn view(
 
     let password_note =
         secret_note(web.password_hash.as_ref(), snap.password_hash.is_some()).unwrap_or_default();
+    let typed = &edited.passwords;
     let mut password_fields = Vec::new();
     if snap.password_set() {
-        password_fields.push(Field::secret("pw", "current", "Current password", ""));
+        password_fields.push(Field::secret(
+            "pw",
+            "current",
+            "Current password",
+            &typed.current,
+        ));
     }
     password_fields.push(
-        Field::secret("pw", "new", "New password", "")
+        Field::secret("pw", "new", "New password", &typed.new)
             .min_length(password::MIN_LEN)
             .hint(&format!("At least {} characters.", password::MIN_LEN)),
     );
-    password_fields.push(Field::secret("pw", "confirm", "New password again", ""));
+    password_fields.push(Field::secret(
+        "pw",
+        "confirm",
+        "New password again",
+        &typed.confirm,
+    ));
     let password_fields = password_fields
         .into_iter()
         .map(|f| f.with_error(&edited.password))
@@ -452,6 +475,11 @@ async fn change_password(
             StatusCode::UNPROCESSABLE_ENTITY,
             Some(Edited {
                 password: errors,
+                passwords: Passwords {
+                    current: field(fields, "current").to_owned(),
+                    new: field(fields, "new").to_owned(),
+                    confirm: field(fields, "confirm").to_owned(),
+                },
                 ..Edited::default()
             }),
         )
