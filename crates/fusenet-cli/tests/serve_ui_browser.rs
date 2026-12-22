@@ -3427,6 +3427,62 @@ async fn the_newest_season_is_first_and_a_season_with_nothing_to_do_opens_on_a_c
     browser.assert_clean("the seasons of a show").await;
 }
 
+/// The auditor folded a season and opened another, and both the show's own toggle and a reload undid it
+/// (series-12). A link to an episode of a folded season opened the show at its top (series-17).
+#[tokio::test]
+async fn a_season_stays_as_it_was_left_and_a_link_to_an_episode_opens_its_season() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-folds").await;
+    let id = world.add(526, "any", "all").await;
+    let (pilot, diversity) = (world.episode(id, 1, 1), world.episode(id, 1, 2));
+    world.give_file(pilot, "1080p WEB-DL");
+    world.give_file(diversity, "720p");
+    let url = base(&world.stack);
+    let show = format!("{url}/series/{id}");
+    browser.sign_in(&url, &world.visit.session).await;
+    let folds =
+        "[...document.querySelectorAll('.season')].map((s) => `${s.id}:${s.open}`).join(' ')";
+    browser.goto(&show).await;
+    assert_eq!(browser.eval(folds).await, "season-2:true season-1:false");
+
+    // Nothing is wanted once the show is off, which would fold season 2 on a page drawn afresh.
+    browser.click("#monitor-show").await;
+    let off = "document.getElementById('monitor-show').getAttribute('aria-pressed') === 'false'";
+    browser.wait_for(off, 15).await;
+    assert_eq!(browser.eval(folds).await, "season-2:true season-1:false");
+
+    browser.click("#season-2-head h2").await;
+    browser.click("#season-1-head h2").await;
+    let left = "season-2:false season-1:true";
+    assert_eq!(browser.eval(folds).await, left);
+    browser.click("#monitor-show").await;
+    browser.wait_for(&off.replace("false", "true"), 15).await;
+    assert_eq!(
+        browser.eval(folds).await,
+        left,
+        "the show's toggle keeps them"
+    );
+    browser.goto(&show).await;
+    assert_eq!(browser.eval(folds).await, left, "and so does a load");
+
+    let dundies = world.episode(id, 2, 1);
+    browser.goto(&format!("{url}/series")).await;
+    browser.goto(&format!("{show}#episode-{dundies}")).await;
+    let there = format!(
+        "(() => {{ const r = document.getElementById('episode-{dundies}').getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; }})()"
+    );
+    browser.wait_for(&there, 15).await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('season-2').open")
+            .await,
+        true
+    );
+    browser.assert_clean("the folds of a show").await;
+}
+
 /// How many elements of the page ask the server on a timer.
 const POLLERS: &str = "document.querySelectorAll('[hx-trigger*=\"every\"]').length";
 
