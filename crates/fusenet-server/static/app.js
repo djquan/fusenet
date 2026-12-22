@@ -283,7 +283,7 @@
     }
     const id = row.id.slice(4);
     if (url.endsWith('/pause')) pin([id]);
-    else if (/\/(move|priority)\//.test(url)) unpin([id]);
+    else if (/\/(move|priority)\//.test(url)) unpinAll();
     const target = document.getElementById(row.id) || row;
     const next = target.nextElementSibling ?? target.previousElementSibling;
     await htmx.ajax('POST', url, { source: target, target, swap: 'outerHTML', values });
@@ -821,7 +821,7 @@
       }
       button.closest('details')?.removeAttribute('open');
       if (what === 'pause') pin(ids);
-      else if (what === 'priority') unpin(ids);
+      else if (what === 'priority') unpinAll();
       const values = { ids: ids.join(',') };
       if ('value' in button.dataset) values.value = button.dataset.value;
       htmx.ajax('POST', `${base}/queue/bulk/${what}`, { source: bar, target: queueList, swap: 'none', values });
@@ -1149,7 +1149,8 @@
 
   // A job that is paused here keeps its place while the page is open, so that its Resume is where
   // its Pause was, though the server's order puts the job that runs above it. It takes the place
-  // the server gives it when it is resumed or moved.
+  // the server gives it when it is resumed, and when any job is moved: a move is seen in the order
+  // the server has, and can be none in another.
   const pin = (ids) => {
     const list = document.getElementById('queue');
     if (order === null) order = rowIds(list);
@@ -1194,6 +1195,7 @@
       const message = JSON.parse(data);
       if (type === 'numbers') apply(message);
       else if (type === 'place') place(message);
+  const unpinAll = () => unpin([...pinned.keys()]);
       else if (type === 'notice') say(message.text, message.kind);
       else {
         const settle = hold(new Set(message.map((id) => `job-${id}`)));
