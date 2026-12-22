@@ -1707,7 +1707,7 @@ async fn a_row_names_its_buttons_and_its_bar_for_a_screen_reader_and_the_free_sp
         "aria-label=\"Pause Name.Me.S01E01\"",
         "aria-label=\"More actions for Name.Me.S01E01\"",
         "aria-label=\"Progress of Name.Me.S01E01\"",
-        "Free space (downloads)",
+        "Free space<span class=\"wide\"> (downloads)</span>",
     ] {
         assert!(page.contains(part), "{part}: {page}");
     }

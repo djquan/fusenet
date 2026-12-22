@@ -1076,7 +1076,7 @@ async fn escape_closes_every_menu_that_opens_with_a_click_and_the_first_tab_reac
     );
 
     for (what, summary) in [
-        ("Add by link", ".add-link > summary"),
+        ("Link or options", ".add-link > summary"),
         (
             "Pause for",
             "#queue-live details.menu:not(.add-link) > summary",
@@ -1327,7 +1327,7 @@ async fn on_a_phone_a_target_is_big_enough_for_a_thumb() {
     browser.goto(&format!("{url}/queue")).await;
     for (what, selector) in [
         ("Add NZB", "#add-pick"),
-        ("Add by link", ".add-link > summary"),
+        ("Link or options", ".add-link > summary"),
         (
             "Pause for",
             "#queue-live details.menu:not(.add-link) > summary",

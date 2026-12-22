@@ -89,10 +89,16 @@ async fn the_page_offers_add_nzb_first_and_a_link_only_behind_a_disclosure() {
 
     let details = html
         .find("<details class=\"menu add-link\">")
-        .expect("Add by link is a disclosure");
+        .expect("the link and the options are behind a disclosure");
     let end = html[details..].find("</details>").unwrap() + details;
     let inside = &html[details..end];
-    assert!(inside.contains("<summary class=\"btn btn--quiet\">Add by link</summary>"));
+    assert!(inside.contains("<summary class=\"btn btn--quiet\">Link or options</summary>"));
+    for option in ["add-priority", "add-password", "add-name"] {
+        assert!(
+            inside.contains(&format!("id=\"{option}\"")),
+            "{option}: {inside}"
+        );
+    }
     assert!(inside.contains("id=\"add-form\"") && inside.contains("id=\"add-url\""));
     assert_eq!(html.matches("id=\"add-url\"").count(), 1);
     assert!(
@@ -123,18 +129,15 @@ async fn the_category_select_asks_for_no_category_first_then_each_category_but_t
         .expect("a select of categories");
     let end = html[at..].find("</select>").unwrap() + at;
     let options: Vec<&str> = html[at..end].split("<option value=").skip(1).collect();
+    assert!(options[0].starts_with("\"\">Automatic<"), "{options:?}");
     assert!(
-        options[0].starts_with("\"\">Category: Automatic"),
-        "{options:?}"
-    );
-    assert!(
-        options.iter().any(|o| o.starts_with("\"tv\">Category: tv")),
+        options.iter().any(|o| o.starts_with("\"tv\">tv<")),
         "{options:?}"
     );
     assert!(
         options
             .iter()
-            .any(|o| o.starts_with("\"Movies &#60;b&#62;\">Category: Movies &#60;b&#62;<")),
+            .any(|o| o.starts_with("\"Movies &#60;b&#62;\">Movies &#60;b&#62;<")),
         "a name is escaped: {options:?}"
     );
     assert!(!options.iter().any(|o| o.contains("\"*\"")), "{options:?}");

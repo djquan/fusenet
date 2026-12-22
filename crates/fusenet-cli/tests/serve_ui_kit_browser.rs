@@ -382,7 +382,7 @@ async fn a_failed_job_has_a_red_edge_a_finished_one_none_and_the_bulk_acts_are_l
         look,
         json!({
             "done": "none", "failed": true, "quiet": true,
-            "bulk": ["Delete all failed (1)…", "Remove completed (1)…"],
+            "bulk": ["Retry all failed (1)…", "Delete all failed (1)…", "Remove completed (1)…"],
             "calm": true, "last": true, "line": true, "count": true,
         })
     );

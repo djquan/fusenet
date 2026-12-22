@@ -4,18 +4,29 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::serve_ui_history_browser::ROW_FITS;
 use crate::support;
 
 use fusenet_testserver::Faults;
+use serde_json::{Value, json};
 use support::browser::Browser;
+use support::sab::nzb;
 use support::stack::{Make, Stack};
-use support::ui::{Visit, set_password};
+use support::ui::{Visit, set_password, stack};
+
+const PHONE: (u32, u32) = (390, 844);
 
 async fn open_queue(browser: &Browser, stack: &Stack, query: &str) {
     let visit = Visit::of(stack).await;
     let url = format!("http://{}", stack.serve.addr);
     browser.sign_in(&url, &visit.session).await;
     browser.goto(&format!("{url}/queue{query}")).await;
+}
+
+async fn phone(browser: &Browser) {
+    browser
+        .call(json!({"cmd": "viewport", "width": PHONE.0, "height": PHONE.1, "mobile": true}))
+        .await;
 }
 
 /// Waits until the rows of the page are `ids`, in that order.
@@ -134,4 +145,141 @@ async fn a_job_that_is_paused_stays_where_it_was_until_it_is_resumed_or_moved() 
         "Alpha is at the bottom."
     );
     browser.assert_clean("a paused job").await;
+}
+
+#[tokio::test]
+async fn a_selection_moves_no_row_and_the_bar_over_it_stays_on_the_screen() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let stack = stack("queue-browser-select", true, "").await;
+    for n in 0..12 {
+        stack
+            .add_nzb(&format!("Job.{n:02}"), &nzb(&format!("pick{n}"), None), "")
+            .await;
+    }
+    open_queue(&browser, &stack, "").await;
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 12", 15)
+        .await;
+    for narrow in [false, true] {
+        if narrow {
+            phone(&browser).await;
+        }
+        let tops = "Array.from(document.querySelectorAll('#queue > li'), (row) => row.getBoundingClientRect().top)";
+        let before = browser.eval(tops).await;
+        browser.click("#queue > li:first-child .pick").await;
+        browser
+            .wait_for("document.getElementById('bulk').hidden === false", 5)
+            .await;
+        assert_eq!(browser.eval(tops).await, before, "narrow: {narrow}");
+        let bar = browser
+            .eval(
+                "(() => { const r = document.getElementById('bulk').getBoundingClientRect(); \
+                 const nav = document.querySelector('.nav').getBoundingClientRect(); \
+                 const floor = innerWidth < 760 ? nav.top : innerHeight; \
+                 return [r.left >= 0 && r.right <= innerWidth && r.bottom <= floor && r.top > 0, document.documentElement.scrollWidth <= innerWidth]; })()",
+            )
+            .await;
+        assert_eq!(bar, json!([true, true]), "narrow: {narrow}");
+        // The last row can be scrolled clear of the bar.
+        let clear = browser
+            .eval(
+                "(() => { scrollTo({ top: document.body.scrollHeight, behavior: 'instant' }); \
+                 const last = document.querySelector('#queue > li:last-child').getBoundingClientRect(); \
+                 const clear = last.bottom <= document.getElementById('bulk').getBoundingClientRect().top; \
+                 scrollTo({ top: 0, behavior: 'instant' }); return clear; })()",
+            )
+            .await;
+        assert_eq!(clear, true, "narrow: {narrow}");
+        browser.click("#bulk [data-bulk=clear]").await;
+        browser
+            .wait_for("document.getElementById('bulk').hidden === true", 5)
+            .await;
+    }
+    browser.assert_clean("a selection").await;
+}
+
+#[tokio::test]
+async fn find_takes_words_in_any_order_and_a_phone_starts_with_its_jobs() {
+    let Some(browser) = Browser::start(PHONE.0, PHONE.1, "light").await else {
+        return;
+    };
+    let stack = stack(
+        "queue-browser-phone",
+        true,
+        "[[category]]\nname = \"tv\"\ndir = \"tv\"\n",
+    )
+    .await;
+    for (n, name) in [
+        "Quiet.Quay.S01E01",
+        "Midnight.at.the.Paper.Mill.S03E05.720p.WEB.h264-FERRY",
+        "Quay.Lights.2021",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        stack
+            .add_nzb(name, &nzb(&format!("words{n}"), None), "&priority=1")
+            .await;
+    }
+    open_queue(&browser, &stack, "").await;
+    phone(&browser).await;
+    browser
+        .wait_for("document.querySelectorAll('#queue > li').length === 3", 15)
+        .await;
+
+    // Without a news server the page says so over the list; that line is no part of the layout.
+    let first = "(() => { document.querySelector('#queue-controls .alert')?.remove(); return document.querySelector('#queue > li').getBoundingClientRect().top; })()";
+    for state in ["running", "paused"] {
+        let top = browser.eval(first).await;
+        assert!(top.as_f64().unwrap() <= 360.0, "{state}: {top}");
+        let width = browser.eval("document.documentElement.scrollWidth").await;
+        assert_eq!(width, PHONE.0, "{state}");
+        if state == "running" {
+            browser.click(".pause details > summary").await;
+            browser
+                .click("#queue-controls button[hx-post$='/pause/60']")
+                .await;
+            browser
+                .wait_for("document.querySelector('.state--paused') !== null", 10)
+                .await;
+        }
+    }
+    assert_eq!(
+        browser.eval(&format!("({ROW_FITS})('#queue')")).await,
+        Value::Array(Vec::new())
+    );
+    for menu in [".add-link", ".pause details", ".speed-menu"] {
+        browser.click(&format!("{menu} > summary")).await;
+        let fits = browser
+            .eval(&format!(
+                "(() => {{ const r = document.querySelector('{menu} .menu-items').getBoundingClientRect(); return [r.width > 0 && r.left >= 0 && r.right <= innerWidth, document.documentElement.scrollWidth]; }})()"
+            ))
+            .await;
+        assert_eq!(fits, json!([true, PHONE.0]), "{menu}");
+        browser.press("Escape").await;
+    }
+
+    let shown = "Array.from(document.querySelectorAll('#queue > li:not([hidden]) [data-f=name]'), (name) => name.textContent)";
+    for (typed, names) in [
+        ("quiet quay", json!(["Quiet.Quay.S01E01"])),
+        ("QUAY  quiet ", json!(["Quiet.Quay.S01E01"])),
+        ("quiet.quay", json!(["Quiet.Quay.S01E01"])),
+        ("quay", json!(["Quiet.Quay.S01E01", "Quay.Lights.2021"])),
+        ("quay mill", json!([])),
+    ] {
+        browser
+            .eval(&format!(
+                "(() => {{ const box = document.getElementById('queue-search'); box.value = {typed:?}; box.dispatchEvent(new Event('input', {{ bubbles: true }})); return true; }})()"
+            ))
+            .await;
+        browser
+            .wait_for(
+                &format!("JSON.stringify({shown}) === {:?}", names.to_string()),
+                5,
+            )
+            .await;
+    }
+    browser.assert_clean("the Queue on a phone").await;
 }

@@ -10,8 +10,9 @@
 use crate::support;
 
 use fusenet_testserver::Faults;
-use serde_json::json;
+use serde_json::{Value, json};
 use support::browser::Browser;
+use support::sab::nzb;
 use support::stack::{Make, Stack};
 use support::ui::{Visit, set_password, stack};
 
@@ -161,8 +162,7 @@ const DETAILS_PLACE: &str = "(() => {
 })()";
 
 #[tokio::test]
-async fn details_ends_the_line_of_a_rows_facts_and_stays_there_when_it_opens_and_a_phone_stacks_it()
-{
+async fn details_stands_at_the_right_of_a_rows_facts_and_stays_there_when_it_opens() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {
         return;
     };
@@ -206,9 +206,8 @@ async fn details_ends_the_line_of_a_rows_facts_and_stays_there_when_it_opens_and
     browser
         .call(serde_json::json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
         .await;
-    browser
-        .wait_for(&format!("{DETAILS_PLACE} === 'below'"), 5)
-        .await;
+    let phone = browser.eval(DETAILS_PLACE).await;
+    assert!(phone.as_str().unwrap().starts_with("after "), "{phone}");
     browser.assert_clean("the place of Details").await;
 }
 
@@ -552,4 +551,78 @@ async fn the_folder_is_copied_where_the_browser_has_no_clipboard_api() {
         stack.folder(name).to_str().unwrap()
     );
     browser.assert_clean("a copied folder").await;
+}
+
+/// The tallest a phone's row may be, by the lines its name takes.
+pub const ROW_FITS: &str = "(list) => Array.from(document.querySelectorAll(list + ' > li')).map((row) => {     const name = row.querySelector('.row-name');     const lines = Math.round(name.getBoundingClientRect().height / parseFloat(getComputedStyle(name).lineHeight));     return [name.textContent, lines, row.getBoundingClientRect().height]; })     .filter(([, lines, height]) => lines > 2 || height > (lines === 1 ? 96 : 120))";
+
+#[tokio::test]
+async fn on_a_phone_history_starts_with_its_rows_and_each_is_short() {
+    let Some(browser) = Browser::start(PHONE.0, PHONE.1, "light").await else {
+        return;
+    };
+    let stack = Stack::start(
+        "history-browser-phone",
+        Make {
+            fixture: Some("dod5-password-data"),
+            part_size: 10_000,
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    let password = format!(
+        "&password={}",
+        support::sab::urlencode(&support::fixture_password("dod5-password-data"))
+    );
+    let long = "Midnight.at.the.Paper.Mill.S03E05.720p.WEB.h264-FERRY";
+    let mut ids = Vec::new();
+    for name in ["Quarry.S01E01", long] {
+        ids.push(stack.add_nzb(name, stack.nzb.as_bytes(), &password).await);
+    }
+    for name in ["Locked.One", &format!("Locked.{long}")[..50]] {
+        ids.push(stack.add_nzb(name, stack.nzb.as_bytes(), "").await);
+    }
+    ids.push(stack.add_nzb("Gone.One", &nzb("phonegone", None), "").await);
+    for id in &ids {
+        stack
+            .until(id, "ended", |list, slot| {
+                list == "history" && matches!(slot.get("status").str(), "Completed" | "Failed")
+            })
+            .await;
+    }
+    let _visit = open_history(&browser, &stack, "").await;
+    browser
+        .call(json!({"cmd": "viewport", "width": PHONE.0, "height": PHONE.1, "mobile": true}))
+        .await;
+    listed(&browser, &ids).await;
+    let first = browser
+        .eval("document.querySelector('#history > li').getBoundingClientRect().top")
+        .await;
+    assert!(first.as_f64().unwrap() <= 360.0, "{first}");
+    assert_eq!(
+        browser.eval(&format!("({ROW_FITS})('#history')")).await,
+        Value::Array(Vec::new())
+    );
+    browser
+        .eval("for (const time of document.querySelectorAll('time[data-ts]')) time.textContent = 'Sep 28, 2026, 11:32 AM'; true")
+        .await;
+    assert_eq!(
+        browser.eval(&format!("({ROW_FITS})('#history')")).await,
+        Value::Array(Vec::new()),
+        "with the longer words of an older job"
+    );
+
+    // What there is to do to all of it, and what it adds up to, is behind one button.
+    let more = "(() => { const menu = document.querySelector('#history-acts .menu-items'); const r = menu.getBoundingClientRect(); return [menu.checkVisibility(), r.left >= 0 && r.right <= innerWidth, menu.querySelector('.facts-line')?.checkVisibility() ?? null]; })()";
+    assert_eq!(browser.eval(more).await[0], false);
+    browser.click("#history-acts summary").await;
+    assert_eq!(browser.eval(more).await, json!([true, true, true]));
+    assert_eq!(
+        browser
+            .eval("[document.documentElement.scrollWidth, document.getElementById('history-sizes').checkVisibility()]")
+            .await,
+        json!([PHONE.0, false])
+    );
+    browser.assert_clean("History on a phone").await;
 }
