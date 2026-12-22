@@ -220,7 +220,7 @@ async fn a_form_with_wrong_values_says_what_is_wrong_on_each_field_and_writes_no
         &[
             ("kind", "readarr"),
             ("name", &long_name),
-            ("url", "sonarr:8989"),
+            ("url", "ftp://sonarr:8989"),
             ("api_key", ""),
             ("fusenet_url", "ftp://fusenet"),
             ("category", "*"),
@@ -232,17 +232,21 @@ async fn a_form_with_wrong_values_says_what_is_wrong_on_each_field_and_writes_no
     for (id, text) in [
         ("anew-kind", "Choose Sonarr, Radarr or Lidarr"),
         ("anew-name", "at most 64"),
-        ("anew-url", "http or https URL"),
+        ("anew-url", "Start the address with http:// or https://."),
         ("anew-api_key", "Paste the API key"),
-        ("anew-fusenet_url", "http or https URL"),
-        ("anew-category", "not `*`"),
+        (
+            "anew-fusenet_url",
+            "Start the address with http:// or https://.",
+        ),
+        ("anew-category", "not *."),
     ] {
         let error = error_of(&html, id).unwrap_or_else(|| panic!("no error on {id}"));
         assert!(error.contains(text), "{id}: {error}");
+        assert!(!error.contains('`'), "{id} is said in words: {error}");
     }
     assert_eq!(
         input_value(&html, "anew-url"),
-        "sonarr:8989",
+        "ftp://sonarr:8989",
         "what was typed is still in the form"
     );
     assert_eq!(config(&stack), before, "nothing was written");
@@ -440,6 +444,37 @@ async fn connecting_writes_the_app_and_its_category_with_the_comments_kept_and_n
         !stack.serve.log().contains(APP_KEY) && !stack.serve.stderr_text().contains(APP_KEY),
         "the key is in no log"
     );
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_address_typed_with_no_scheme_is_http() {
+    let sonarr = Origin::start().await;
+    sonarr.set(
+        "/api/v3/system/status",
+        Page::ok(recorded("sonarr", "system-status.json")),
+    );
+    let (stack, visit) = signed_in("apps-no-scheme").await;
+    let url = sonarr.url("");
+    let bare = url.trim_start_matches("http://");
+    let mut fields = connect_fields(bare, APP_KEY);
+    fields.retain(|(name, _)| *name != "fusenet_url");
+    fields.push(("fusenet_url", "fusenet:7272"));
+
+    let mut spaced = fields.clone();
+    spaced.retain(|(name, _)| *name != "url");
+    spaced.push(("url", "my sonarr:8989"));
+    let refused = post(&stack, &visit, "/settings/apps/new/connect", &spaced).await;
+    assert_eq!(refused.status, 422);
+    assert_eq!(
+        error_of(&refused.text(), "anew-url").as_deref(),
+        Some("my sonarr:8989 is not an http or https URL like http://sonarr:8989")
+    );
+
+    let connected = post(&stack, &visit, "/settings/apps/new/connect", &fields).await;
+    assert_eq!(connected.status, 303, "{}", connected.text());
+    let app = table(&stack)["app"][0].clone();
+    assert_eq!(app["url"].as_str(), Some(url.as_str()));
+    assert_eq!(app["fusenet_url"].as_str(), Some("http://fusenet:7272"));
 }
 
 #[tokio::test(flavor = "multi_thread")]
