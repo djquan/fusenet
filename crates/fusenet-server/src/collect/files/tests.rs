@@ -425,3 +425,23 @@ fn a_link_that_cannot_go_is_never_followed_to_what_it_leads_to() {
     assert!(kept.join("film.mkv").exists(), "the link was followed");
     assert!(kept.join("extras/more.mkv").exists());
 }
+
+/// Somebody puts a link in the place of a folder between the look at it and the removal of what is in
+/// it. What the link leads to is not in the folder that was looked at.
+#[test]
+fn a_folder_swapped_for_a_link_while_it_is_emptied_is_not_followed() {
+    let tmp = TempDir::new("import-remove-swap");
+    let job = tmp.path().join("job");
+    write(&job.join("extras/a.nfo"), b"x");
+    let kept = tmp.path().join("elsewhere");
+    write(&kept.join("extras/a.nfo"), b"a person's");
+    let open = rustix::fs::open(&job, FOLDER, Mode::empty()).unwrap();
+    let moved = tmp.path().join("moved");
+    fs::rename(&job, &moved).unwrap();
+    std::os::unix::fs::symlink(&kept, &job).unwrap();
+    empty(&open);
+    assert!(kept.join("extras/a.nfo").exists(), "the link was followed");
+    assert_eq!(fs::read_dir(&moved).unwrap().count(), 0);
+    let through = rustix::fs::open(&job, FOLDER, Mode::empty());
+    assert!(through.is_err(), "a link is no folder to empty");
+}
