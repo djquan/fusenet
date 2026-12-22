@@ -4039,6 +4039,10 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 .episodes > tbody > tr {
   padding: var(--space-1) 0;
   border-bottom: 1px solid var(--rule);
+  /* A show may have thousands: those off the screen are not laid out. The focus ring is outside. */
+  content-visibility: auto;
+  contain-intrinsic-size: auto 2.56rem;
+  overflow-clip-margin: 5px;
 }
 
 .episodes > tbody > tr > td {
@@ -4507,6 +4511,7 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     align-items: start;
     min-height: 4.85rem;
     padding: var(--space-2) 0;
+    contain-intrinsic-size: auto 4.85rem;
   }
 
   .episodes {
