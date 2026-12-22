@@ -926,7 +926,10 @@
     }
   };
   localize(document);
-  body.addEventListener('htmx:load', (event) => localize(event.target));
+  // The first one htmx sends is of the body, whose times have just been written.
+  body.addEventListener('htmx:load', (event) => {
+    if (event.target !== body) localize(event.target);
+  });
   setInterval(() => {
     formatters = {};
     localize(document);
@@ -1515,12 +1518,31 @@
     if (event.detail.target.id === 'seasons') fold(before);
   });
 
-  const goToNamed = () => {
-    const row = document.getElementById(location.hash.slice(1));
-    const season = row?.closest('.season');
-    if (!season) return;
-    season.open = true;
+  // The rows of a season that the page was sent without come when it is opened, whoever opens it. A
+  // season whose rows did not come asks again the next time.
+  const asked = new WeakSet();
+  let sought = '';
+  document.addEventListener('toggle', async (event) => {
+    const rows = event.target.matches('.season[open]') && event.target.querySelector('tbody[data-from]');
+    if (!rows || asked.has(rows)) return;
+    asked.add(rows);
+    await htmx.ajax('GET', rows.dataset.from, { source: rows, target: rows, swap: 'outerHTML' }).catch(() => {});
+    asked.delete(rows);
+    const row = document.getElementById(sought);
+    if (!row) return;
+    sought = '';
     row.scrollIntoView({ block: 'center' });
+  }, true);
+
+  const goToNamed = () => {
+    const id = location.hash.slice(1);
+    const row = document.getElementById(id);
+    const [, episode] = /^episode-(\d+)$/.exec(id) ?? [];
+    const season = (row ?? document.querySelector(`tbody[data-episodes~="${episode}"]`))?.closest('.season');
+    if (!season) return;
+    sought = row ? '' : id;
+    season.open = true;
+    row?.scrollIntoView({ block: 'center' });
   };
   fold(chosen);
   // A page that is loaded again, or come back to, is where the person left it.

@@ -325,8 +325,7 @@ fn failed_seen(conn: &Connection) -> Result<std::collections::HashSet<String>, S
 
 /// Marks every job outside the archive that failed at `since` or later as shown by History, in
 /// place of the jobs marked before, which are older or gone, and says whether a job was not
-/// marked before. Writes nothing when the mark holds them already, which is every visit with no
-/// new failure.
+/// marked before.
 pub(super) fn see_failed(conn: &Connection, since: Timestamp) -> Result<bool, StoreError> {
     let failed = failures(conn, since)?;
     let seen = failed_seen(conn)?;

@@ -253,6 +253,11 @@ pub fn is_numbered_release(show: &Show, numbers: &Numbers, offer: &Offer) -> boo
 
 /// The release the offer's title reads as, when it is of the show.
 fn numbered_release(show: &Show, numbers: &Numbers, offer: &Offer) -> Option<Release> {
+    // Before the title is read: a feed is compared with every show, and an id rules out all but one.
+    let same_id = same_id(show, offer);
+    if same_id == Some(false) {
+        return None;
+    }
     let release = parse_as(&offer.title, numbers.scheme())?;
     let needs_title = match release.numbering {
         // The reader of a show numbered by seasons reads a day too, and the show has none.
@@ -260,9 +265,8 @@ fn numbered_release(show: &Show, numbers: &Numbers, offer: &Offer) -> Option<Rel
         Numbering::Absolute(_) => true,
         _ => false,
     };
-    let is_this_show = match same_id(show, offer) {
-        Some(true) => !needs_title || titled(show, &release) != Titled::No,
-        Some(false) => false,
+    let is_this_show = match same_id {
+        Some(_) => !needs_title || titled(show, &release) != Titled::No,
         None => titled(show, &release) == Titled::Yes,
     };
     is_this_show.then_some(release)
