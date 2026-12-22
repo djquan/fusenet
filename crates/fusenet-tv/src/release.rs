@@ -1,6 +1,9 @@
 //! Reading a release name.
 
-use crate::{AirDate, Quality, Resolution, Source};
+mod absolute;
+mod daily;
+
+use crate::{AirDate, Quality, Resolution, Scheme, Source};
 
 /// The longest title [`parse`] reads, in bytes.
 pub const MAX_TITLE_BYTES: usize = 1024;
@@ -17,8 +20,13 @@ pub struct Release {
     pub numbering: Numbering,
     /// The picture size and source.
     pub quality: Quality,
-    /// 1, 2 for `PROPER` and `REPACK`, 3 for `REAL.PROPER`.
+    /// 1, 2 for `PROPER` and `REPACK`, 3 for `REAL.PROPER`. An anime's `05v2` has the number of
+    /// its version, up to 9.
     pub revision: u8,
+    /// The second numbering of a name that has two: the day of `S29E48.2024.01.15`, the absolute
+    /// number of `S02E05 (29)`. The two have to name the same episodes. Always `None` for a show
+    /// numbered by seasons.
+    pub also: Option<Numbering>,
 }
 
 /// Which episodes a release holds.
@@ -37,11 +45,85 @@ pub enum Numbering {
         /// The season.
         season: u16,
     },
-    /// `2024.01.15`, `2024-01-15`. Parsed, not matched yet.
+    /// `2024.01.15`, `2024-01-15`: the day the episode aired where it airs.
     Daily(AirDate),
+    /// `Show - 05`, `Show - 01-12`: the numbers of the episodes counted over the seasons.
+    Absolute(Vec<u16>),
+    /// `Show S2 - 05`, `Show S2 - 29`: a season, and numbers that count in it or over the seasons.
+    InSeason {
+        /// The season.
+        season: u16,
+        /// The numbers, in order.
+        numbers: Vec<u16>,
+    },
 }
 
-/// Reads a release name or a file name.
+/// Reads a release name or a file name of a show that is numbered by `scheme`.
+///
+/// For [`Scheme::Seasons`] it is [`parse`], and says neither [`Numbering::Absolute`] nor
+/// [`Numbering::InSeason`]. For the others:
+///
+/// - A **daily** show's name has a day: `2024.01.15` with any separator, `2024.1.5`, `20240115`,
+///   `15.01.2024`, `01.15.2024`, `15 Jan 2024`, `January 15, 2024`, or `S29E48`, or both
+///   ([`Release::also`]). `None` for a day that can be read as two (`05.04.2024`), for more than
+///   one day, for a number after the day, and for a part of an episode or something about it.
+/// - An **anime**'s name has a number: after ` - `, in brackets of its own, after `E`, `EP`,
+///   `Episode` or `#`, or bare with two digits or more and nothing but what the file is after it.
+///   `01-12` and `01~12` are ranges, `v2` is a revision, and a season beside it (`S2 - 05`,
+///   `2nd Season - 05`) is [`Numbering::InSeason`]. `None` for a decimal (`13.5`), an OVA, a
+///   special or a film, a year, and a name with two numbers that may both be the episode's.
+///
+/// What cannot be read one way is not read: a release that is missed can be found by hand, and one
+/// that is taken for another episode is filed as it.
+pub fn parse_as(title: &str, scheme: Scheme) -> Option<Release> {
+    if scheme == Scheme::Seasons {
+        return parse(title);
+    }
+    if title.len() > MAX_TITLE_BYTES {
+        return None;
+    }
+    let lower = title.to_ascii_lowercase();
+    if scheme == Scheme::Daily {
+        let (found, also) = daily::find(lower.as_bytes())?;
+        let words = words_of(&lower[found.end..]);
+        return Some(Release {
+            show: show_before(&title[..found.start]),
+            numbering: found.numbering,
+            quality: quality_of(&words),
+            revision: revision_of(&words),
+            also,
+        });
+    }
+    let read = absolute::find(lower.as_bytes())?;
+    let before = &title[..read.start];
+    let mut show = show_before(before);
+    if show.is_empty()
+        && let Some(inside) = absolute::bracketed_show(before)
+    {
+        show = inside.to_owned();
+    }
+    let tags = &lower[..absolute::skip_groups(lower.as_bytes()).min(read.start)];
+    let words: Vec<&str> = (words_of(&lower[read.end..]).into_iter())
+        .chain(words_of(tags))
+        .map(absolute::plain_word)
+        .collect();
+    Some(Release {
+        show,
+        numbering: read.numbering,
+        quality: quality_of(&words),
+        revision: revision_of(&words).max(read.version),
+        also: read.also,
+    })
+}
+
+fn words_of(lower: &str) -> Vec<&str> {
+    lower
+        .split(|c: char| !c.is_ascii_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect()
+}
+
+/// Reads a release name or a file name of a show that is numbered by seasons.
 ///
 /// The numbering is the first of these that the name holds, in this order: `S01E02` with its
 /// lists and ranges, and `S01` for a season pack; then `Season 1` and `Season 1 Episode 2`, so
@@ -68,15 +150,13 @@ pub fn parse(title: &str) -> Option<Release> {
     }
     let lower = title.to_ascii_lowercase();
     let found = find_numbering(lower.as_bytes())?;
-    let words: Vec<&str> = lower[found.end..]
-        .split(|c: char| !c.is_ascii_alphanumeric())
-        .filter(|word| !word.is_empty())
-        .collect();
+    let words = words_of(&lower[found.end..]);
     Some(Release {
         show: show_before(&title[..found.start]),
         numbering: found.numbering,
         quality: quality_of(&words),
         revision: revision_of(&words),
+        also: None,
     })
 }
 
@@ -99,17 +179,33 @@ enum Scan {
 /// season 1, `The.Four.Seasons.2025.S01E01` is not a pack of seasons, and a show called `9-1-1`
 /// is not a date.
 fn find_numbering(b: &[u8]) -> Option<Found> {
-    let matchers: [fn(&[u8], usize) -> Scan; 4] = [season_marked, season_word, cross_marked, dated];
-    for matcher in matchers {
-        for start in word_starts(b) {
-            match matcher(b, start) {
-                Scan::Miss => {}
-                Scan::Reject => return None,
-                Scan::Found(found) => return Some(with_season_word(b, found)),
-            }
+    let found = match numbered_by_season(b) {
+        Scan::Miss => first(b, dated),
+        found => found,
+    };
+    match found {
+        Scan::Found(found) => Some(found),
+        Scan::Miss | Scan::Reject => None,
+    }
+}
+
+/// The first numbering of the strongest kind that names a season.
+fn numbered_by_season(b: &[u8]) -> Scan {
+    for matcher in [season_marked, season_word, cross_marked] {
+        match first(b, matcher) {
+            Scan::Miss => {}
+            Scan::Reject => return Scan::Reject,
+            Scan::Found(found) => return Scan::Found(with_season_word(b, found)),
         }
     }
-    None
+    Scan::Miss
+}
+
+/// What `matcher` says at the first word where it says anything.
+fn first(b: &[u8], matcher: fn(&[u8], usize) -> Scan) -> Scan {
+    (word_starts(b).map(|start| matcher(b, start)))
+        .find(|scan| !matches!(scan, Scan::Miss))
+        .unwrap_or(Scan::Miss)
 }
 
 fn word_starts(b: &[u8]) -> impl Iterator<Item = usize> {
@@ -121,7 +217,7 @@ fn word_starts(b: &[u8]) -> impl Iterator<Item = usize> {
 fn with_season_word(b: &[u8], found: Found) -> Found {
     let season = match found.numbering {
         Numbering::Episodes { season, .. } | Numbering::Season { season } => season,
-        Numbering::Daily(_) => return found,
+        _ => return found,
     };
     let repeated = word_starts(b).take_while(|&i| i < found.start).find(|&i| {
         match season_word(b, i) {

@@ -36,7 +36,7 @@ This plan is built on branch `series-watch` and lands on `main` through one pull
 ### Non-goals for this branch
 
 - Upgrades. Once an episode has a file, fusenet does not look for a better one.
-- Anime absolute numbering and daily shows by date. A daily show is listed and its episodes are shown, but its releases are not matched (see [Later](#later)).
+- Anime absolute numbering and daily shows by date, which were built later ([features plan](../features/plan.md#daily-shows-and-anime)).
 - A Sonarr-compatible `/api/v3` for Overseerr or Jellyseerr.
 - Renaming files that are already on disk, or taking one that has another name than the import gives.
 - Posters. The CSP allows no outside images, and a proxy for them is not needed for the loop.
@@ -323,7 +323,6 @@ No mocks. Every test that needs TVmaze starts the fake from `fusenet-testserver`
 ## Later
 
 - Upgrades to a better resolution until a cutoff.
-- Daily shows matched by air date, and anime by absolute number.
 - A Sonarr `/api/v3` subset so Overseerr and Jellyseerr can add shows.
 - Importing a library whose files have other names than the import gives.
 - Alternate titles from TVmaze's `akas` for matching.

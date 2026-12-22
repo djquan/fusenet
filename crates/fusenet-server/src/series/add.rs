@@ -237,6 +237,7 @@ mod tests {
             country: None,
             tvdb: None,
             imdb: None,
+            numbering: fusenet_tv::Scheme::Seasons,
             episodes: Vec::new(),
         }
     }

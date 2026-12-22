@@ -185,7 +185,7 @@ category = "series"   # apart from tv, which a connected Sonarr imports from
 rss_every = "15m"
 ```
 
-It does not look for a better release of an episode it already has, match daily shows by date or anime by absolute number, answer Sonarr's own API, or import files that are already on disk. Show data comes from [TVmaze](https://www.tvmaze.com/) under CC BY-SA 4.0.
+Daily shows are matched by air date and anime by absolute number as well. It does not answer Sonarr's own API, or import files that are already on disk. Show data comes from [TVmaze](https://www.tvmaze.com/) under CC BY-SA 4.0.
 
 ### Categories
 

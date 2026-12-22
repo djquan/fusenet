@@ -234,25 +234,26 @@ Upcoming of Series and of Movies has **Copy link**; Settings, Security makes a n
 
 ## Daily shows and anime
 
-**Built.** `series.numbering`, one of `seasons`, `daily` and `absolute`, NULL until TVmaze was read for it; `episode.airdate`. `release::Numbering::Daily` is parsed.
+**Built.** `fusenet_tv::Scheme` is how a show is numbered, `release::parse_as(title, scheme)` reads a name so, and `Numbers` says which episodes its numbers are. `series.numbering` keeps the scheme (migration 017), and `Series::set_numbering` a person's choice.
 
-**Lane.**
-
-```rust
-pub enum Scheme { Seasons, Daily, Absolute }
-pub enum Numbering { Episodes { .. }, Season { .. }, Daily(AirDate), Absolute(Vec<u16>) }
-pub struct Wants { .., pub days: BTreeMap<AirDate, Vec<(u16, u16)>>, pub absolute: BTreeMap<u16, (u16, u16)> }
-pub fn scheme_of(show: &tvmaze::Show) -> Scheme;
-```
+The rule over all of it: a name that can be read two ways is read as neither. A release that is missed can be found by hand, and one that is taken for another episode is filed as it.
 
 - **The guess:** `Anime` among the genres is `absolute`; type `Talk Show` or `News`, or four or more days in `schedule.days`, is `daily`; else `seasons`. It is made when the column is NULL and never again, so what a person set stays.
-- **A date** names the episodes with that `airdate`. A date that several episodes share names all of them, and each has to be wanted.
-- **An absolute number** counts the numbered episodes of seasons 1 and up in order. `01-12` is a batch, taken when each is wanted. `v2` is revision 2. Specials have none.
+- **A show by seasons** reads every name as before. `tests/seasons_as_before.rs` holds 400,000 random names to what the reader said before this.
+- **A date** names the episode with that `airdate`, the day where it airs, and no neighbour: a daily show has an episode the day before too. A date that several episodes share, specials included, names none, as the file is one of them. `05.04.2024` is April or May, so it is none.
+- **An absolute number** counts the numbered episodes of the seasons from 1 on, or from the first year when TVmaze names seasons by year. `01-12` is a batch, taken when each is wanted. `v2` is revision 2. Specials and an episode 0 have none. The count ends at the first hole, since every number after it could be off by one.
+- **It needs the show's title.** An equal id is not enough for a bare number: indexers give the ids of the show to `Show Second Season - 05` too.
+- **A season beside the number** (`S2 - 05`, `2nd Season - 29`) counts in the season or over the show, whichever is an episode of that season. When both are, or the number could be the season's next episode, it is none.
+- **A date or a count beside `S02E05`** has to name the same episode.
+- **The time** of the post says no when it is 7 days or more before the episode airs (another show of that title), or in the week in which a later season's episode of the same number aired (a group that counts from 1 again).
 - The seasonal form is accepted for every scheme. An absolute number is read only for a show that is `absolute`: `Show - 24` is no episode of any other.
-- **Asked:** daily as `t=tvsearch` with `season=2024&ep=01/15`, and a year at a time for more than one episode; anime as `t=search&cat=5070&q=Title 07`, then the seasonal request.
-- **Filed** by season and number, as every episode is, whatever the release was called.
+- **Asked:** daily as `t=tvsearch` with `season=2024&ep=01/15`, and by the last two years for more than one episode; anime as `t=search&cat=5070&q=Title 07`, and by the title for more than one. Then the seasonal request, for what that did not find.
+- **Filed** by season and number, as every episode is, whatever the release was called. The files of a job are read by the scheme that makes the release's title its episodes, so a change of the numbering while it is fetched changes nothing.
+- **An episode TVmaze takes back** and that has a file stays, and in a show that is counted it loses its number and is listed as a special. Setting `absolute` by hand reads the show from TVmaze at once, for this.
 
-The show page has a select, Numbering. **Tests:** a table of daily and anime names, the guess on captured shows, a shared date, a batch, a second season's first episode. **Journey:** `series.sh` gains a daily show and an anime.
+The show page has a select, Numbering, among its facts. **Tests:** `numbering.rs` (tables of 89 daily and 109 anime names), `numbers.rs`, `series_numbering.rs`, `serve_ui_series_numbering.rs`. **Journey** `numbering.sh`.
+
+Not found: an anime whose releases have another title than TVmaze's (`Sousou no Frieren` for `Frieren: Beyond Journey's End`), unless they are numbered by season and have its id. TVmaze lists other titles at `/shows/{id}/akas`, which needs a column to keep them.
 
 ## What series and movies share
 

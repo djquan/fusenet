@@ -11,7 +11,7 @@
 //!   GET  /series/{id}/live?since=&rows=&searches=   the poller of a show's page: what differs now
 //!   GET  /series/wanted/live?show7=&searches=        the poller of Wanted, the same
 //!   POST /series/add/{tvmaze}            Series::add ──► /series/{id}
-//!   POST /series/{id}/remove | search | monitor | unmonitor | resolution
+//!   POST /series/{id}/remove | search | monitor | unmonitor | resolution | numbering
 //!   POST /series/{id}/season/{n}/search | monitor | unmonitor
 //!   POST /series/{id}/episode/{eid}/search | monitor | unmonitor | replace | keep
 //! ```
@@ -101,6 +101,8 @@ pub enum Action {
     /// Want the show in the resolution the form names from now on, with lower ones until it is found
     /// when the form says so.
     Resolution(SeriesId),
+    /// Number the show as the form says from now on.
+    Numbering(SeriesId),
     /// Ask for another file in the place of the one the episode has, or keep that one.
     Replace(SeriesId, EpisodeId, bool),
 }
@@ -161,6 +163,7 @@ pub fn parse(path: &str) -> Option<Action> {
             .map(Action::Add),
         [id, "remove"] => show_id(id).map(Action::Remove),
         [id, "resolution"] => show_id(id).map(Action::Resolution),
+        [id, "numbering"] => show_id(id).map(Action::Numbering),
         [id, verb] => Some(Verb::of(verb)?.on(SeriesTarget::Show(show_id(id)?))),
         [id, "season", season, verb] => {
             let season = u16::try_from(number(season)?).ok()?;
@@ -638,6 +641,7 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
         Action::Search(target) => search(visit, target).await,
         Action::Monitor(target, on) => monitor(visit, target, on).await,
         Action::Resolution(id) => resolution(visit, id, fields).await,
+        Action::Numbering(id) => numbering(visit, id, fields).await,
         Action::Replace(id, episode, on) => replace(visit, id, episode, on).await,
     }
 }
@@ -660,6 +664,23 @@ async fn resolution(visit: &Visit, id: SeriesId, fields: &[(String, String)]) ->
         return reply::redirect(&visit.at(&format!("/series/{id}")));
     }
     let said = format!("Resolution: {}", model::wish_label(wish));
+    with_notice(reply::empty(StatusCode::NO_CONTENT), Kind::Ok, &said)
+}
+
+/// What the numbering of a show's page asks. The page shows the choice already, so the answer
+/// changes nothing on it and says that it was taken.
+async fn numbering(visit: &Visit, id: SeriesId, fields: &[(String, String)]) -> Response<Body> {
+    let wanted = field(fields, "numbering");
+    let Some(choice) = (model::NUMBERINGS.iter()).find(|choice| choice.value == wanted) else {
+        return reply::text(StatusCode::BAD_REQUEST, "the form is not valid");
+    };
+    if let Err(error) = visit.app.series().set_numbering(id, choice.means).await {
+        return refused(&error);
+    }
+    if !visit.htmx {
+        return reply::redirect(&visit.at(&format!("/series/{id}")));
+    }
+    let said = format!("Numbering: {}", choice.label);
     with_notice(reply::empty(StatusCode::NO_CONTENT), Kind::Ok, &said)
 }
 
@@ -870,6 +891,7 @@ mod tests {
             ),
             ("/series/7/episode/12/search", Action::Search(episode)),
             ("/series/7/resolution", Action::Resolution(SeriesId::new(7))),
+            ("/series/7/numbering", Action::Numbering(SeriesId::new(7))),
             (
                 "/series/7/episode/12/replace",
                 Action::Replace(SeriesId::new(7), EpisodeId::new(12), true),
@@ -906,6 +928,7 @@ mod tests {
             "/series/7/season/2",
             "/series/7/season/2/remove",
             "/series/7/season/2/resolution",
+            "/series/7/season/2/numbering",
             "/series/7/episode/0/search",
             "/series/7/replace",
             "/series/7/season/2/replace",

@@ -20,19 +20,23 @@
 //! wants is not on the pages read and more pages are there, up to [`PAGES_PER_SEARCH`]. A season
 //! whose answer ran past that, with releases of the show numbered by episode or season on its
 //! pages, is asked for each episode it still wants; a show whose releases are all dated (a talk
-//! show) is asked for no episode, as no dated release is taken. A search of a show asks for each
+//! show numbered by seasons) is asked for no episode, as no dated release is taken. A search of a show asks for each
 //! season that wants something, and is one search with one result. A step asks the indexers at
 //! most [`SEARCHES_PER_STEP`] times, a page being one ask; a search that the step's asks ran out
 //! on goes on in the next step, from the ask that was cut short.
+//!
+//! A daily show and an anime are asked for in the form their releases are listed in, as Sonarr asks,
+//! and then by season and number for what that did not find ([`requests`]).
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use fusenet_newznab::{Episode, Function, Request, Season};
+use fusenet_tv::Scheme;
 use fusenet_tv::choose::{self, Offer, Pick, ResolutionFilter, Show};
 
 use super::model::Named;
-use super::{Hunt, SeriesError, TV_NEWZNAB_CATEGORY};
+use super::{ANIME_NEWZNAB_CATEGORY, Hunt, SeriesError, TV_NEWZNAB_CATEGORY};
 use crate::app::AppState;
 use crate::collect::offers::{GONE_FOR_SECS, Gone, has_indexer, offers, taken_since};
 use crate::collect::step::{Reach, Stopped};
@@ -48,6 +52,10 @@ pub(super) const SEARCHES_PER_STEP: usize = 20;
 
 /// How many pages of an answer one search reads at most.
 const PAGES_PER_SEARCH: usize = 5;
+
+/// How many years of a season of a daily show one search asks for, the latest first. An episode of
+/// an earlier one is asked for by its day.
+const YEARS_PER_SEARCH: usize = 2;
 
 /// How many searches of the queue are read at a time.
 const QUEUE_READ: u32 = 100;
@@ -160,6 +168,84 @@ pub(super) fn request(show: &Show, title: &str, ask: Ask) -> Request {
     request
 }
 
+/// The requests that ask the indexers for the episodes `wanted` of `ask`, in the order they are
+/// made, and whether they leave some of them out. The last is by season and number, as every show
+/// has releases so named; the ones before it are in the form of a daily show or an anime:
+///
+/// - a daily show's episode by its day, `season=2024&ep=01/15`, and more of them by their years,
+///   `season=2024`;
+/// - an anime's episode by the title and its absolute number, `t=search&q=Title 07`, and more of
+///   them by the title, both in the category of anime.
+fn requests(hunt: &Hunt, ask: Ask, wanted: &[(u16, u16)]) -> (Vec<Request>, bool) {
+    let numbers = &hunt.wants.numbers;
+    let by_season = request(&hunt.show, &hunt.title, ask);
+    let mut asked = Vec::new();
+    let mut left_out = false;
+    match numbers.scheme() {
+        Scheme::Seasons => {}
+        Scheme::Daily => {
+            let of_day = |year: u16, episode: Option<Episode>| Request {
+                season: Some(Season(u32::from(year))),
+                episode,
+                ..by_season.clone()
+            };
+            let days = wanted.iter().filter_map(|&episode| numbers.day_of(episode));
+            if let Ask::Episode(..) = ask {
+                asked.extend(days.map(|day| {
+                    let (month, day_of_month) = (day.month(), day.day());
+                    let episode = Episode::Daily {
+                        month,
+                        day: day_of_month,
+                    };
+                    of_day(day.year(), Some(episode))
+                }));
+            } else {
+                let years: BTreeSet<u16> = days.map(|day| day.year()).collect();
+                left_out = years.len() > YEARS_PER_SEARCH;
+                let latest = years.into_iter().rev().take(YEARS_PER_SEARCH);
+                asked.extend(latest.map(|year| of_day(year, None)));
+                // TVmaze names the seasons of most daily shows by their years.
+                asked.retain(|request| *request != by_season);
+            }
+        }
+        Scheme::Absolute => {
+            let title = search_words(&hunt.title);
+            let query = match ask {
+                Ask::Season(_) => Some(title),
+                Ask::Episode(season, number) => numbers
+                    .absolute_of((season, number))
+                    .map(|absolute| format!("{title} {absolute:02}")),
+            };
+            asked.extend(query.filter(|query| !query.trim().is_empty()).map(|query| {
+                let mut request = Request::new(Function::Search);
+                request.categories = vec![ANIME_NEWZNAB_CATEGORY];
+                request.query = Some(query);
+                request
+            }));
+        }
+    }
+    asked.push(by_season);
+    (asked, left_out)
+}
+
+/// The words of a title as an indexer's search finds them in a release name: no year in brackets at
+/// its end, no apostrophe, and a space for every other mark.
+fn search_words(title: &str) -> String {
+    let name = title.trim_end();
+    let year = name.len().checked_sub("(2019)".len()).filter(|&at| {
+        name.get(at..).is_some_and(|end| {
+            let digits = end.strip_prefix('(').and_then(|end| end.strip_suffix(')'));
+            digits.is_some_and(|digits| digits.bytes().all(|byte| byte.is_ascii_digit()))
+        })
+    });
+    let name = year.filter(|&at| at > 0).map_or(name, |at| &name[..at]);
+    name.replace(['\'', '\u{2019}'], "")
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect::<Vec<_>>()
+        .join(" ")
+}
+
 /// The request that reads an indexer's newest TV releases.
 pub(super) fn feed_request() -> Request {
     let mut request = Request::new(Function::TvSearch);
@@ -180,6 +266,18 @@ enum Answer {
     Postponed,
     /// No indexer answered the first page, and none refused the request, which is an answer.
     Silence,
+}
+
+/// What came of reading the pages of one request.
+enum Pages {
+    /// They were read. `ran_out` when the indexers have more, or a later page had no answer.
+    Read { ran_out: bool },
+    /// An indexer refuses the request, and would again.
+    Refused,
+    /// No indexer answered the first page.
+    Silence,
+    /// The step's asks ran out.
+    Postponed,
 }
 
 /// Whose rules a search is run by. A person who names an episode or a season is given it; every
@@ -396,10 +494,9 @@ impl<'a> Hunter<'a> {
         })
     }
 
-    /// Asks the indexers for `ask` of the show as `hunt` read it, a page at a time, and grabs
-    /// what is chosen of every page read. A page is read while an episode the ask is for has no
-    /// pick on the pages before it and the indexers have more, up to [`PAGES_PER_SEARCH`], and
-    /// each page is one of the step's `asked`.
+    /// Asks the indexers for `ask` of the show as `hunt` read it, by each of its [`requests`] until
+    /// every episode it is for has a pick, and grabs what is chosen of every page read. Each page
+    /// is one of the step's `asked`.
     async fn ask(
         &mut self,
         hunt: Box<Hunt>,
@@ -414,15 +511,64 @@ impl<'a> Hunter<'a> {
                 deeper: false,
             });
         }
-        let mut request = request(&hunt.show, &hunt.title, ask);
+        let (requests, mut cut) = requests(&hunt, ask, &wanted);
         let mut posts: Vec<Post> = Vec::new();
-        let mut cut = true;
+        let mut marked = false;
+        let mut silent = false;
+        for request in requests {
+            match self
+                .read(request, &hunt, named, &wanted, asked, &mut posts)
+                .await
+            {
+                Pages::Postponed => return Ok(Answer::Postponed),
+                Pages::Silence => {
+                    silent = true;
+                    continue;
+                }
+                Pages::Refused => {}
+                Pages::Read { ran_out } => cut |= ran_out,
+            }
+            if !marked {
+                self.mark_searched(&hunt, &wanted).await?;
+                marked = true;
+            }
+            if self.picked(&hunt, named, &posts, &wanted) {
+                cut = false;
+                silent = false;
+                break;
+            }
+        }
+        if silent && posts.is_empty() {
+            return Ok(Answer::Silence);
+        }
+        let numbers = &hunt.wants.numbers;
+        let deeper = cut
+            && offers(&posts, |_| false)
+                .iter()
+                .any(|offer| choose::is_numbered_release(&hunt.show, numbers, offer));
+        let grabbed = self.grab_best(hunt, named, &posts).await?;
+        Ok(Answer::Heard { grabbed, deeper })
+    }
+
+    /// Reads the answer to `request` onto `posts`, a page at a time. A page is read while an episode
+    /// of `wanted` has no pick on the pages before it and the indexers have more, up to
+    /// [`PAGES_PER_SEARCH`].
+    async fn read(
+        &self,
+        mut request: Request,
+        hunt: &Hunt,
+        named: Named,
+        wanted: &[(u16, u16)],
+        asked: &mut usize,
+        posts: &mut Vec<Post>,
+    ) -> Pages {
+        let before = posts.len();
         for page in 0..PAGES_PER_SEARCH {
             if *asked >= SEARCHES_PER_STEP {
-                return Ok(Answer::Postponed);
+                return Pages::Postponed;
             }
             *asked += 1;
-            request.offset = Some(u32::try_from(posts.len()).unwrap_or(u32::MAX));
+            request.offset = Some(u32::try_from(posts.len() - before).unwrap_or(u32::MAX));
             let searched = self
                 .app
                 .indexers()
@@ -435,44 +581,26 @@ impl<'a> Hunter<'a> {
                 .await;
             let found = match searched.found {
                 Ok(found) => found,
-                Err(_)
-                    if page == 0
-                        && searched
-                            .failed
-                            .iter()
-                            .any(|(_, failure)| failure.refuses_request()) =>
-                {
-                    self.mark_searched(&hunt, &wanted).await?;
-                    return Ok(Answer::Heard {
-                        grabbed: 0,
-                        deeper: false,
-                    });
-                }
                 Err(failure) if page == 0 => {
+                    let mut failed = searched.failed.iter();
+                    if failed.any(|(_, failure)| failure.refuses_request()) {
+                        return Pages::Refused;
+                    }
                     tracing::debug!(show = %hunt.title, status = failure.status, "no indexer answered a search");
-                    return Ok(Answer::Silence);
+                    return Pages::Silence;
                 }
                 Err(failure) => {
                     tracing::debug!(show = %hunt.title, status = failure.status, page, "no indexer answered a later page of a search");
-                    break;
+                    return Pages::Read { ran_out: true };
                 }
             };
-            if page == 0 {
-                self.mark_searched(&hunt, &wanted).await?;
-            }
             let more = !found.complete && !found.posts.is_empty();
             posts.extend(found.posts);
-            if !more || self.picked(&hunt, named, &posts, &wanted) {
-                cut = false;
-                break;
+            if !more || self.picked(hunt, named, posts, wanted) {
+                return Pages::Read { ran_out: false };
             }
         }
-        let deeper = cut
-            && offers(&posts, |_| false)
-                .iter()
-                .any(|offer| choose::is_numbered_release(&hunt.show, offer));
-        let grabbed = self.grab_best(hunt, named, &posts).await?;
-        Ok(Answer::Heard { grabbed, deeper })
+        Pages::Read { ran_out: true }
     }
 
     /// Notes that the indexers were asked for the episodes `wanted` of the show now.
@@ -709,6 +837,7 @@ mod tests {
 
     use fusenet_tv::choose::{SeasonFacts, Wants};
     use fusenet_tv::upgrade::Wish;
+    use fusenet_tv::{AirDate, Listed, Numbers};
 
     use super::*;
     use crate::domain::EpisodeId;
@@ -749,6 +878,7 @@ mod tests {
                     .iter()
                     .map(|&(season, monitored, aired)| (season, SeasonFacts { monitored, aired }))
                     .collect(),
+                numbers: Numbers::default(),
             },
             sought: wanted.iter().copied().collect(),
             episodes: episodes
@@ -921,6 +1051,160 @@ mod tests {
         assert!(by_title.ids.is_empty());
         assert_eq!(by_title.query.as_deref(), Some("The Office"));
         assert_eq!(by_title.season, Some(Season(0)));
+    }
+
+    /// What the requests of `ask` say, one text each.
+    fn asked_of(hunt: &Hunt, ask: Ask) -> (Vec<String>, bool) {
+        let (requests, left_out) = requests(hunt, ask, &ask.sought(hunt));
+        let said = requests.iter().map(|request| {
+            let what = if request.function == Function::Search {
+                "search"
+            } else {
+                "tvsearch"
+            };
+            let mut said = format!("{what} {:?}", request.categories);
+            for part in [
+                request.query.clone(),
+                request.ids.tvdb.map(|id| format!("tvdb {id}")),
+                request.season.map(|season| format!("season {season}")),
+                request.episode.map(|episode| format!("ep {episode}")),
+            ] {
+                said.extend(part.map(|part| format!(", {part}")));
+            }
+            said
+        });
+        (said.collect(), left_out)
+    }
+
+    /// `hunt`, numbered by `scheme`, with an episode a week from `from` on.
+    fn numbered(mut hunt: Hunt, scheme: Scheme, from: &str) -> Hunt {
+        let first = AirDate::parse_iso(from).unwrap();
+        let listed = (0..)
+            .zip(hunt.episodes.keys())
+            .map(|(week, &(season, number))| Listed {
+                season,
+                number: Some(number),
+                airdate: first.plus_days(week * 7),
+                aired: None,
+            });
+        hunt.wants.numbers = Numbers::new(scheme, listed);
+        hunt
+    }
+
+    #[test]
+    fn a_daily_shows_episode_is_asked_for_by_its_day_and_then_by_its_number() {
+        let hunt = |wanted: &[(u16, u16)]| {
+            let all = [(9, 1), (9, 2), (9, 3), (9, 4)];
+            numbered(
+                hunting(&all, wanted, &[(9, 4, true)]),
+                Scheme::Daily,
+                "2023-12-26",
+            )
+        };
+        assert_eq!(
+            asked_of(&hunt(&[(9, 3)]), Ask::Episode(9, 3)),
+            (
+                vec![
+                    "tvsearch [5000], tvdb 73244, season 2024, ep 01/09".to_owned(),
+                    "tvsearch [5000], tvdb 73244, season 9, ep 3".to_owned(),
+                ],
+                false
+            )
+        );
+        assert_eq!(
+            asked_of(&hunt(&[(9, 1), (9, 2), (9, 3)]), Ask::Season(9)),
+            (
+                vec![
+                    "tvsearch [5000], tvdb 73244, season 2024".to_owned(),
+                    "tvsearch [5000], tvdb 73244, season 2023".to_owned(),
+                    "tvsearch [5000], tvdb 73244, season 9".to_owned(),
+                ],
+                false
+            ),
+            "a year at a time, the latest first"
+        );
+        let by_year = numbered(
+            hunting(
+                &[(2024, 1), (2024, 2)],
+                &[(2024, 1), (2024, 2)],
+                &[(2024, 2, true)],
+            ),
+            Scheme::Daily,
+            "2024-01-02",
+        );
+        assert_eq!(
+            asked_of(&by_year, Ask::Season(2024)).0,
+            ["tvsearch [5000], tvdb 73244, season 2024"],
+            "a season that is its year is asked for once"
+        );
+    }
+
+    /// The years that are not asked for leave the search one that has to go on by episode.
+    #[test]
+    fn a_season_of_many_years_is_asked_for_by_its_last_two() {
+        let all: Vec<(u16, u16)> = (1..=120).map(|number| (1, number)).collect();
+        let hunt = numbered(
+            hunting(&all, &all, &[(1, 120, true)]),
+            Scheme::Daily,
+            "2021-01-05",
+        );
+        let (asked, left_out) = asked_of(&hunt, Ask::Season(1));
+        assert_eq!(asked.len(), 3, "{asked:?}");
+        assert!(left_out);
+        assert!(asked[0].ends_with("season 2023") && asked[1].ends_with("season 2022"));
+    }
+
+    #[test]
+    fn an_anime_is_asked_for_by_its_title_and_its_count_and_then_by_its_number() {
+        let all = [(0, 1), (1, 1), (1, 2), (2, 1), (2, 2)];
+        let mut hunt = numbered(
+            hunting(&all, &[(0, 1), (2, 1)], &[(2, 2, true)]),
+            Scheme::Absolute,
+            "2023-01-03",
+        );
+        hunt.title = "Star Kitchen: It's Hot! (2019)".to_owned();
+        assert_eq!(
+            asked_of(&hunt, Ask::Episode(2, 1)).0,
+            [
+                "search [5070], Star Kitchen Its Hot 03",
+                "tvsearch [5000], tvdb 73244, season 2, ep 1"
+            ]
+        );
+        assert_eq!(
+            asked_of(&hunt, Ask::Season(2)).0,
+            [
+                "search [5070], Star Kitchen Its Hot",
+                "tvsearch [5000], tvdb 73244, season 2"
+            ]
+        );
+        assert_eq!(
+            asked_of(&hunt, Ask::Episode(0, 1)).0,
+            ["tvsearch [5000], tvdb 73244, season 00, ep 1"],
+            "a special has no number of the count"
+        );
+        hunt.title = "!?".to_owned();
+        assert_eq!(
+            asked_of(&hunt, Ask::Season(2)).0.len(),
+            1,
+            "no words to ask by"
+        );
+    }
+
+    #[test]
+    fn the_words_of_a_title_are_what_a_release_name_has_of_it() {
+        for (title, words) in [
+            ("Star Kitchen", "Star Kitchen"),
+            ("Star Kitchen (2019)", "Star Kitchen"),
+            ("Star × Kitchen", "Star Kitchen"),
+            ("86", "86"),
+            ("(2019)", "2019"),
+            ("Kaiju No. 8", "Kaiju No 8"),
+            ("Chef\u{2019}s Star", "Chefs Star"),
+            ("Pokémon", "Pokémon"),
+            ("", ""),
+        ] {
+            assert_eq!(search_words(title).trim(), words, "{title}");
+        }
     }
 
     #[test]

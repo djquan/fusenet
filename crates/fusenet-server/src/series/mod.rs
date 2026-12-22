@@ -7,7 +7,7 @@
 //!
 //! ```text
 //!   Series pages ──► add, remove, set_monitored, set_wish, replace, ──────┐
-//!                    ask_search, set_category, list, detail                │
+//!                    set_numbering, ask_search, set_category, list, detail │
 //!   watcher ───────► refresh_due, hunt, the store's grabs ─────────────────┤
 //!        ▲                                                                 ▼
 //!        └── wake() ◄── ask_search, add of a whole show        Series ──► Store, ConfigWriter
@@ -33,6 +33,7 @@ mod watch;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
+use fusenet_tv::Scheme;
 use fusenet_tv::upgrade::Wish;
 use tokio::sync::Notify;
 
@@ -56,6 +57,9 @@ use crate::store::{AcrossRow, ReplaceAsked, Store};
 
 /// The Newznab category a show's downloads are filed under: TV.
 const TV_NEWZNAB_CATEGORY: u32 = 5000;
+
+/// The Newznab category of anime.
+const ANIME_NEWZNAB_CATEGORY: u32 = 5070;
 
 /// How many days ahead the episodes that air soon are listed.
 pub const UPCOMING_DAYS: i64 = 14;
@@ -144,6 +148,19 @@ impl Series {
     /// nothing is searched for because of it.
     pub async fn set_wish(&self, id: SeriesId, wish: Wish) -> Result<(), SeriesError> {
         if self.inner.store.set_series_wish(id, wish).await? {
+            Ok(())
+        } else {
+            Err(SeriesError::NotFound)
+        }
+    }
+
+    /// Numbers the show by `scheme` from now on: how the names of its releases are read, and how the
+    /// indexers are asked for them. What the show has and what is being fetched for it stays, and
+    /// nothing is searched for because of it. The watcher is woken, to read a show that is counted
+    /// from TVmaze again.
+    pub async fn set_numbering(&self, id: SeriesId, scheme: Scheme) -> Result<(), SeriesError> {
+        if self.inner.store.set_series_numbering(id, scheme).await? {
+            self.inner.wake.notify_one();
             Ok(())
         } else {
             Err(SeriesError::NotFound)
