@@ -2866,12 +2866,11 @@ async fn the_pages_have_the_headers_of_every_page_and_load_nothing_inline() {
                 .unwrap();
             text.split("<span").next().unwrap()
         })
-        .filter(|label| *label != "Movies")
         .collect();
     assert_eq!(
         labels,
         [
-            "Home", "Queue", "Search", "Series", "History", "Settings", "System", "More"
+            "Home", "Queue", "Search", "Series", "Movies", "History", "Settings", "System", "More"
         ]
     );
     assert!(

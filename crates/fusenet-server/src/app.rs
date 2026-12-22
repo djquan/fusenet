@@ -151,7 +151,12 @@ impl AppState {
             writer.clone(),
             indexers.clock().clone(),
         )?;
-        let movies = Movies::new(Arc::clone(&live), indexers.clock().clone());
+        let movies = Movies::new(
+            store.clone(),
+            Arc::clone(&live),
+            writer.clone(),
+            indexers.clock().clone(),
+        )?;
         let wake = Wake::new();
         let woken = dispatcher.clone();
         wake.set(Arc::new(move || woken.wake()));

@@ -4181,6 +4181,127 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   }
 }
 
+/* The Movies pages: the list and Wanted are one table, and a movie is its state over its facts. */
+.series-table.movies .col-aired,
+.movies-coming .col-aired {
+  width: 7.5rem;
+}
+
+.series-table.movies .col-act {
+  width: 7rem;
+  padding-right: 0;
+  text-align: right;
+}
+
+.series-table.movies > tbody > tr > .col-act {
+  height: calc(var(--row-control) + var(--space-3));
+}
+
+.movie-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: var(--space-1) 0;
+}
+
+.movie-state > .state-quality {
+  margin-left: var(--space-2);
+}
+
+.movie-facts {
+  margin-bottom: var(--space-4);
+}
+
+.movie-details > summary {
+  width: fit-content;
+}
+
+.movie-details > .facts {
+  margin-top: var(--space-3);
+  overflow-wrap: anywhere;
+}
+
+/* The credit TMDB asks for, quieter than fusenet's own name. */
+.tmdb-credit {
+  display: flex;
+  align-items: center;
+  gap: var(--space-3);
+  margin-top: var(--space-6);
+  color: var(--ink-soft);
+  font-size: var(--text-small);
+}
+
+.tmdb-credit > a {
+  flex: none;
+}
+
+.tmdb-credit svg {
+  display: block;
+  width: 5.5rem;
+  height: auto;
+}
+
+/* Settings, Movies: where a key is made, under its box. */
+.tmdb-key {
+  display: grid;
+  justify-items: start;
+  gap: var(--space-1);
+}
+
+.tmdb-key > .field {
+  width: 100%;
+}
+
+@media (max-width: 47.5rem) {
+  /* A movie: its title and its Search, its days, then what it is. */
+  .movies > tbody > tr {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+  }
+
+  .movies > tbody > tr > .col-title {
+    grid-area: 1 / 1 / 2 / 3;
+  }
+
+  .movies > tbody > tr > .col-act {
+    grid-area: 1 / 3 / 4 / 4;
+    align-self: center;
+    width: auto;
+    height: auto;
+  }
+
+  .movies > tbody > tr > .col-cinemas {
+    grid-area: 2 / 1;
+  }
+
+  .movies > tbody > tr > .col-home {
+    grid-area: 2 / 2;
+  }
+
+  .movies > tbody > tr > .col-cinemas:empty + .col-home {
+    grid-column: 1 / 3;
+  }
+
+  .movies > tbody > tr > .col-state {
+    grid-area: 3 / 1 / 4 / 3;
+  }
+
+  .movies-coming > tbody > tr {
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .movies-coming > tbody > tr > .col-title {
+    grid-area: 1 / 1 / 2 / 3;
+  }
+
+  .movies-coming > tbody > tr > .col-aired {
+    grid-area: 2 / 1;
+  }
+
+  .movies-coming > tbody > tr > .col-status {
+    grid-area: 2 / 2;
+  }
+}
+
 /* Settings, Series: where the folder is, under its box. */
 .series-folder {
   display: grid;

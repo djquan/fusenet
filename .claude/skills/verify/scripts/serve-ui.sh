@@ -82,9 +82,9 @@ expect "the stylesheet applies to it (the login column is 24rem wide)" \
 b_eval "document.querySelector('#password').value = '$password'; document.querySelector('form').requestSubmit(); true" > /dev/null
 expect "the right password lands on Home" b_wait "location.pathname === '/' && document.querySelector('h1').textContent === 'Home'" 15
 expect "its title is Home - fusenet" test "$(b_eval 'document.title')" = 'Home - fusenet'
-tabs() { b_eval "Array.from(document.querySelectorAll('.nav a')).filter((a) => a.checkVisibility() && a.textContent !== 'Movies').map((a) => a.firstChild.textContent + (a.getAttribute('aria-current') ? '*' : '')).join(' ')"; }
-expect "the navigation has Home, Queue, Search, Series, History, Settings and System, Home marked" \
-  test "$(tabs)" = 'Home* Queue Search Series History Settings System'
+tabs() { b_eval "Array.from(document.querySelectorAll('.nav a')).filter((a) => a.checkVisibility()).map((a) => a.firstChild.textContent + (a.getAttribute('aria-current') ? '*' : '')).join(' ')"; }
+expect "the navigation has Home, Queue, Search, Series, Movies, History, Settings and System, Home marked" \
+  test "$(tabs)" = 'Home* Queue Search Series Movies History Settings System'
 parts() { b_eval "Array.from(document.querySelectorAll('.home-head')).map((h) => h.textContent).join(', ')"; }
 expect "each part of an empty Home is its heading and 0" \
   test "$(parts)" = 'Downloads 0, Needs attention 0, Arrived 0, Coming 0, Wanted 0'

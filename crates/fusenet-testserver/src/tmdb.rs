@@ -39,6 +39,7 @@ pub struct FakeMovie {
     id: u32,
     title: String,
     original_title: String,
+    original_language: String,
     release_date: Option<String>,
     status: String,
     runtime: u32,
@@ -55,6 +56,7 @@ impl FakeMovie {
         Self {
             id,
             original_title: title.clone(),
+            original_language: "en".to_owned(),
             title,
             release_date: release_date.map(str::to_owned),
             status: "Released".to_owned(),
@@ -69,6 +71,13 @@ impl FakeMovie {
     #[must_use]
     pub fn original_title(mut self, title: impl Into<String>) -> Self {
         self.original_title = title.into();
+        self
+    }
+
+    /// The movie's own language, `en` unless this says another.
+    #[must_use]
+    pub fn original_language(mut self, language: impl Into<String>) -> Self {
+        self.original_language = language.into();
         self
     }
 
@@ -307,7 +316,7 @@ fn hit_json(movie: &FakeMovie) -> Value {
         "backdrop_path": null,
         "genre_ids": [],
         "id": movie.id,
-        "original_language": "en",
+        "original_language": movie.original_language,
         "original_title": movie.original_title,
         "overview": format!("{} is a movie.", movie.title),
         "popularity": movie.popularity,

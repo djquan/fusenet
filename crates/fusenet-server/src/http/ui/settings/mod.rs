@@ -21,6 +21,7 @@ mod categories;
 mod downloads;
 mod form;
 pub mod import;
+mod library;
 mod movies;
 mod notifications;
 mod security;
@@ -490,6 +491,7 @@ mod tests {
                 "Categories",
                 "Downloads",
                 "Series",
+                "Movies",
                 "Notifications",
                 "Apps",
                 "Security",

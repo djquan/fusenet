@@ -60,7 +60,7 @@ pub use dupes::{DUPLICATE_MESSAGE, Found, Label, Verdict, judge, series_key};
 pub use fail_kind::FailKind;
 pub use job::{GrabOrigin, PhaseKind, Pp, Priority, Source, SourceColumns, Target, Timestamp};
 pub use lifecycle::{Completion, Failure, NzbFacts, Progress, WrongStage};
-pub use movie::{MovieId, MovieState, ReleaseDates, movie_state};
+pub use movie::{HOME_AFTER_CINEMAS_SECS, MovieId, MovieState, ReleaseDates, movie_state};
 pub use nzo_id::NzoId;
 pub use pause::{PauseError, PauseReason, PauseState};
 pub use phase::{

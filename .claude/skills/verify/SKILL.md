@@ -124,6 +124,7 @@ Journey scripts, one per mapped feature, each ending in `RESULT: pass` or `RESUL
 | `scripts/serve-import.sh [run]` | `launch.sh --serve` | [serve-import](features/serve-import.md) |
 | `scripts/calendar.sh [run]` | `launch.sh --serve --serve-news --serve-tvmaze` | [calendar](features/calendar.md) |
 | `scripts/notifications.sh [run]` | `PAYLOAD="Show.S01E01.1080p.WEB.h264-FUSE.mkv:300000" launch.sh --serve --serve-news --serve-indexer --serve-tvmaze --serve-pushover` | [notifications](features/notifications.md) |
+| `scripts/movies.sh [run]` | `PAYLOAD="Film.2020.1080p.WEB-DL.H264-FUSE.mkv:300000" launch.sh --serve --serve-news --serve-tmdb` (the journey starts an indexer) | [movies](features/movies.md) |
 | `scripts/series.sh [run]` | `PAYLOAD="Show.S01E01.1080p.WEB.h264-FUSE.mkv:300000" launch.sh --serve --serve-news --serve-indexer --serve-tvmaze` | [series](features/series.md) |
 | `scripts/upgrades.sh [run]` | `PAYLOAD="a.720p.mkv:200000 b.1080p.mkv:300000 c.1080p.mkv:310000" launch.sh --serve --serve-news --serve-indexer --serve-tvmaze` | [upgrades](features/upgrades.md) |
 

@@ -140,9 +140,6 @@ mod tests {
                 "Home", "Queue", "Search", "Series", "Movies", "History", "Settings", "System",
                 "More"
             ]
-            .into_iter()
-            .filter(|label| movies::BUILT || *label != "Movies")
-            .collect::<Vec<_>>()
         );
         assert!(
             matches!(of("/settings/indexers"), Page::Settings(which) if which.name() == "indexers"),

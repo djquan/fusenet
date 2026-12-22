@@ -7,6 +7,18 @@
 /history p: Remove
 /history title: Finished.Job
 /login?bye=1 p: You are logged out.
+/movies p: N movies
+/movies p: This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.
+/movies/1 p: This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.
+/movies/add p: This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.
+/movies/add?q=nothing+has+this p: N movies
+/movies/add?q=nothing+has+this p: This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.
+/movies/add?q=quiet p: N movie
+/movies/add?q=quiet p: This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.
+/movies/upcoming p: N in N days
+/movies/upcoming p: This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.
+/movies/wanted p: N wanted
+/movies/wanted p: This product uses TMDB and the TMDB APIs but is not endorsed, certified, or otherwise approved by TMDB.
 /queue p: Edit
 /queue p: Place
 /queue p: Priority

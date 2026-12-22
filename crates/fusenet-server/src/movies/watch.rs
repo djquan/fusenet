@@ -1,0 +1,313 @@
+//! The watcher: the one task that finds, grabs and files the watched movies, as
+//! [`series::Watch`](crate::series::Watch) does the episodes of the shows.
+//!
+//! ```text
+//!   every minute, and when `Movies::wake` says
+//!   step ──► settle ──► refresh ──► searches ──► feed
+//!
+//!   between steps, settle alone when the store's count of job changes moved
+//! ```
+//!
+//! What became of a job is read from its row, never from a notice, so a step that runs after a
+//! crash, a restart or a long pause finds the same things to do and does them.
+
+use std::collections::HashSet;
+use std::path::Path;
+use std::time::Duration;
+
+use tokio::task::JoinHandle;
+
+use super::hunt::Hunter;
+use super::import::{self, Plan};
+use super::{MovieError, TmdbError};
+use crate::app::AppState;
+use crate::collect::files::remove_finished;
+use crate::collect::offers::Gone;
+use crate::collect::step::{Failing, Reach, Stopped, import_wait, secs};
+use crate::domain::{BlockReason, Outcome, Phase, Timestamp};
+use crate::store::{MovieFile, MovieGrab};
+
+/// How long the watcher waits for something to wake it before it looks again.
+const TICK: Duration = Duration::from_secs(60);
+
+/// How often the watcher reads the store's count of job changes between its steps.
+const JOB_POLL: Duration = Duration::from_secs(2);
+
+/// What the warning of a movie that its blocks hold says after the movie.
+const HELD: &str = "five of its releases were blocked in a week, so it is grabbed again only \
+                    when it is searched for";
+
+/// The warning of a key that TMDB takes no more, until it takes one again.
+const KEY_REFUSED: &str = "TMDB refused the key of Settings, Movies.";
+
+/// The watcher of the movies.
+pub struct Watch {
+    app: AppState,
+    tick: Duration,
+}
+
+/// What a watcher keeps between its steps.
+#[derive(Default)]
+struct State {
+    /// When the feeds were last read.
+    fed: Option<Timestamp>,
+    /// The warnings already written, so that a step that meets the same trouble again does not
+    /// write it again.
+    said: HashSet<String>,
+    /// The releases the indexers did not have lately.
+    gone: Gone,
+}
+
+/// A [`Watch`] that steps when it is told to.
+pub struct Stepped {
+    watch: Watch,
+    state: State,
+}
+
+impl Stepped {
+    /// Runs one step. Says `false` when the store has closed and the server is stopping.
+    pub async fn step(&mut self) -> bool {
+        self.watch.step(&mut self.state).await.is_ok()
+    }
+}
+
+impl Watch {
+    /// The watcher of the movies `app` holds. It reads the time the movies service reads.
+    pub fn new(app: AppState) -> Self {
+        Self { app, tick: TICK }
+    }
+
+    /// Starts the task. It ends when the store closes, or when the handle is aborted.
+    pub fn spawn(self) -> JoinHandle<()> {
+        tokio::spawn(async move { self.run().await })
+    }
+
+    /// The watcher with no clock of its own: each step runs when the caller asks for it.
+    pub fn stepped(self) -> Stepped {
+        Stepped {
+            watch: self,
+            state: State::default(),
+        }
+    }
+
+    /// Steps, then waits for the tick or a wake. Meanwhile it settles alone when the store's count
+    /// of job changes moved, so a job that ended is imported within seconds.
+    async fn run(self) {
+        let wake = self.app.movies().wake();
+        let mut state = State::default();
+        loop {
+            let mut seen = self.app.store().job_changes();
+            if self.step(&mut state).await.is_err() {
+                return;
+            }
+            let tick = tokio::time::sleep(self.tick);
+            tokio::pin!(tick);
+            loop {
+                tokio::select! {
+                    () = &mut tick => break,
+                    () = wake.notified() => break,
+                    () = tokio::time::sleep(JOB_POLL) => {
+                        let changes = self.app.store().job_changes();
+                        if changes != seen {
+                            seen = changes;
+                            if self.settle(&mut state).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    fn now(&self) -> Timestamp {
+        self.app.movies().clock().now()
+    }
+
+    /// One step. A step that is cut short by a failure of one part goes on with the others, and the
+    /// next step finds what was left.
+    async fn step(&self, state: &mut State) -> Result<(), Stopped> {
+        self.settle(state).await?;
+        self.refresh(state).await?;
+        let library = self.app.movies().library();
+        if !library.is_there() {
+            let text = format!(
+                "The library {} is not a folder that is there, so no movie is grabbed.",
+                library.root().display()
+            );
+            return self.say(state, &text).await;
+        }
+        let mut hunter = Hunter::new(&self.app, &mut state.gone).await?;
+        hunter.backlog().await?;
+        hunter.searches().await?;
+        let now = self.now();
+        let every = self.app.snapshot().settings.movies.rss_every;
+        let due = state
+            .fed
+            .is_none_or(|at| now.secs().saturating_sub(at.secs()) >= secs(every));
+        if due && hunter.feed().await? {
+            state.fed = Some(now);
+        }
+        Ok(())
+    }
+
+    /// Deals with each live grab whose job has ended: imports a job that completed, unless an
+    /// import of it failed and its wait is not over, and blocks the release of one that failed or
+    /// that the user took away.
+    async fn settle(&self, state: &mut State) -> Result<(), Stopped> {
+        let store = self.app.store();
+        let grabs = store.live_movie_grabs().await;
+        let grabs = grabs.reached("read the grabs of the movies")?;
+        let now = self.now();
+        for grab in grabs.unwrap_or_default() {
+            let Some(row) = store.job(&grab.nzo_id).await.reached("read a job")? else {
+                continue;
+            };
+            match row.map(|row| row.phase) {
+                None => {
+                    self.end(state, &grab, Err(BlockReason::Removed)).await?;
+                }
+                Some(Phase::Finished(Outcome::Completed { .. }))
+                    if grab.next_try.is_some_and(|at| at > now) => {}
+                Some(Phase::Finished(Outcome::Completed { storage, .. })) => {
+                    self.import(state, &grab, &storage).await?;
+                }
+                Some(Phase::Finished(Outcome::Failed { kind, .. })) => {
+                    let reason = BlockReason::Failed(Some(kind));
+                    self.end(state, &grab, Err(reason)).await?;
+                }
+                Some(_) => {}
+            }
+        }
+        Ok(())
+    }
+
+    /// Settles the grab with the movie's file, or with a block of its release, which wants the
+    /// movie again. Says whether it was live, and its job ended.
+    async fn end(
+        &self,
+        state: &mut State,
+        grab: &MovieGrab,
+        end: Result<MovieFile, BlockReason>,
+    ) -> Result<bool, Stopped> {
+        let store = self.app.store();
+        let now = self.now();
+        let reason = end.as_ref().err().map(ToString::to_string);
+        let settled = store.settle_movie_grab(&grab.nzo_id, now, end).await;
+        if settled.reached("settle a grab")? != Some(true) {
+            return Ok(false);
+        }
+        let Some(reason) = reason else {
+            tracing::info!(release = %grab.title, "a release of a movie is imported");
+            return Ok(true);
+        };
+        tracing::info!(release = %grab.title, %reason, "a release of a movie is blocked");
+        let held = store.held_movies(now).await;
+        let is_held = held
+            .reached("read the held movies")?
+            .is_some_and(|held| held.contains(&grab.movie));
+        if is_held
+            && let Some(Some(movie)) = store.movie(grab.movie).await.reached("read a movie")?
+        {
+            self.say(state, &format!("{}: {HELD}", movie.title)).await?;
+        }
+        Ok(true)
+    }
+
+    /// Moves the video of the finished job into the library and settles the grab with it. A job
+    /// with no video blocks the release. The job's folder goes when no other video is in it.
+    async fn import(
+        &self,
+        state: &mut State,
+        grab: &MovieGrab,
+        storage: &Path,
+    ) -> Result<(), Stopped> {
+        let movie = self.app.store().movie(grab.movie).await;
+        let Some(Some(movie)) = movie.reached("read a movie")? else {
+            return Ok(());
+        };
+        let plan = Plan {
+            library: self.app.movies().library().root().to_owned(),
+            folder: movie.folder,
+            storage: storage.to_owned(),
+            quality: grab.quality,
+        };
+        let imported = match tokio::task::spawn_blocking(move || import::import(&plan)).await {
+            Ok(Ok(imported)) => imported,
+            Ok(Err(error)) => return self.failed_import(state, grab, &error).await,
+            Err(error) => return self.failed_import(state, grab, &error).await,
+        };
+        let end = imported.file.ok_or(BlockReason::NoVideo(movie.title));
+        if self.end(state, grab, end).await? && imported.folder_goes {
+            let storage = storage.to_owned();
+            let removed = tokio::task::spawn_blocking(move || remove_finished(&storage)).await;
+            if let Ok(Err(error)) = removed {
+                tracing::warn!(%error, release = %grab.title, "the finished folder of an imported release could not be removed");
+            }
+        }
+        Ok(())
+    }
+
+    /// An import that could not be made: the grab stays live, and is imported again once the wait
+    /// that [`import_wait`] gives its count of failures is over.
+    async fn failed_import(
+        &self,
+        state: &mut State,
+        grab: &MovieGrab,
+        error: &(dyn std::fmt::Display + Sync),
+    ) -> Result<(), Stopped> {
+        let next_try = Timestamp::from_secs(self.now().secs() + import_wait(grab.tries));
+        self.app
+            .store()
+            .defer_movie_import(&grab.nzo_id, next_try)
+            .await
+            .reached("put off an import")?;
+        let text = format!("The release {} could not be imported: {error}", grab.title);
+        self.say(state, &text).await
+    }
+
+    /// Reads the movies TMDB may have changed since they were read. A key that TMDB does not take
+    /// any more and a movie it does not have any more are each said once.
+    async fn refresh(&self, state: &mut State) -> Result<(), Stopped> {
+        let movies = self.app.movies();
+        let report = movies.refresh_due(self.now()).await;
+        if !report.refreshed.is_empty() {
+            state.said.remove(KEY_REFUSED);
+        }
+        for (id, error) in report.failed {
+            if error.is_closed() {
+                return Err(Stopped);
+            }
+            match error {
+                MovieError::Tmdb(TmdbError::KeyRefused) => {
+                    self.say(state, KEY_REFUSED).await?;
+                }
+                MovieError::Tmdb(TmdbError::NotFound) => {
+                    let row = self.app.store().movie(id).await.reached("read a movie")?;
+                    if let Some(Some(row)) = row {
+                        let text = format!("TMDB has the movie {} no longer.", row.title);
+                        self.say(state, &text).await?;
+                    }
+                }
+                error => {
+                    tracing::warn!(movie = %id, %error, "a movie could not be read again from TMDB");
+                }
+            }
+        }
+        Ok(())
+    }
+
+    /// Writes `text` down as a `warning` row and a log line, unless it was written before.
+    async fn say(&self, state: &mut State, text: &str) -> Result<(), Stopped> {
+        if !state.said.insert(text.to_owned()) {
+            return Ok(());
+        }
+        tracing::warn!("{text}");
+        self.app
+            .store()
+            .add_warning(self.now(), "movies", text)
+            .await
+            .reached("write a warning")?;
+        Ok(())
+    }
+}

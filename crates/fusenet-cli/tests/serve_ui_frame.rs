@@ -686,6 +686,7 @@ async fn the_indexers_are_a_page_of_settings_and_their_old_address_sends_anyone_
             "Categories",
             "Downloads",
             "Series",
+            "Movies",
             "Notifications",
             "Apps",
             "Security",

@@ -13,7 +13,7 @@ row_id! {
 
 /// How long after it came to cinemas a movie with no other date is looked for, in seconds: 90
 /// days.
-const HOME_AFTER_CINEMAS_SECS: i64 = 90 * 86_400;
+pub const HOME_AFTER_CINEMAS_SECS: i64 = 90 * 86_400;
 
 /// The days a movie comes out in the region of the settings, each the start of the day in UTC.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]

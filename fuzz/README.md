@@ -122,6 +122,14 @@ libFuzzer's last line before its final stats. None found a crash. These too are 
 | `release_title` | 8,692,691 | 1103 | 4409 | 1773 | 0 |
 | `tvmaze_show` | 809,141 | 3295 | 12759 | 2104 | 0 |
 
+Short runs of the movie targets, 2026-12-21, on the same machine with builds running, one worker each, 300 seconds each,
+from corpora seeded as below. Neither found a crash:
+
+| Target | Execs | cov | ft | Corpus | Crashes |
+|---|---:|---:|---:|---:|---|
+| `movie_title` | 869,085 | 1452 | 5962 | 2214 | 0 |
+| `tmdb_movie` | 13,909,785 | 2645 | 8856 | 3028 | 0 |
+
 What the fuzzers did not reach, the same day's review found by hand: a Prowlarr backup whose schema computes a column
 on read or has thousands of entries, values of megabytes in it, a TVmaze search that embeds episodes, and a feed or NZB
 that says it is UTF-8 with one byte that is not. Each has a regression test in its crate.
@@ -449,6 +457,47 @@ zip=$(ls fixtures/import/prowlarr/*.zip); tmp=$(mktemp -d); unzip -q "$zip" -d "
 (printf '\0'; cat "$zip") > fuzz/corpus/prowlarr_backup/zip-whole
 (printf '\1'; cat "$tmp/config.xml"; printf '\0'; cat "$tmp/prowlarr.db") > fuzz/corpus/prowlarr_backup/folder-whole
 rm -rf "$tmp"
+```
+
+## movie_title
+
+Reads arbitrary text as the name of a movie's release with `fusenet_tv::movie::parse`, and makes its key. When it reads,
+the title is a part of the name and not empty, the revision is 1 to 3 and the year 1900 to 2099; the name in upper case
+gives the same year, quality, revision, flaws and language; and the name with `.HDCAM.TS` after it always has a flaw, as
+no leak may be taken for anything else. Names over 1,024 bytes are `None`.
+
+```sh
+ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0 \
+  cargo +nightly fuzz run movie_title -- -max_total_time=300 -rss_limit_mb=512 -max_len=1100
+```
+
+Seed the corpus with the names of the table test, one file each:
+
+```sh
+mkdir -p fuzz/corpus/movie_title
+while IFS= read -r line; do
+  name=${line%% | *}
+  printf '%s' "$name" > "fuzz/corpus/movie_title/$(printf '%s' "$name" | sha1sum | cut -c1-12)"
+done < crates/fusenet-tv/tests/movie_releases.txt
+```
+
+## tmdb_movie
+
+Reads the bytes after the first as TMDB's answer: a search when the first byte is odd (`read_search`), else a movie
+(`read_movie`, for the region US). A hit and a movie have an id that is not 0 and a title of one line of at most 500
+bytes, a search has at most 200 hits, an IMDb id is `tt` and digits, and a second read gives the same movie.
+
+```sh
+ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0 \
+  cargo +nightly fuzz run tmdb_movie -- -max_total_time=300 -rss_limit_mb=512 -max_len=65536
+```
+
+Seed the corpus with the two fixtures:
+
+```sh
+mkdir -p fuzz/corpus/tmdb_movie
+(printf '\1'; cat fixtures/tmdb/search/search.json) > fuzz/corpus/tmdb_movie/search
+(printf '\0'; cat fixtures/tmdb/movie/movie.json) > fuzz/corpus/tmdb_movie/movie
 ```
 
 ## release_title

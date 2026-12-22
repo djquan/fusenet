@@ -78,7 +78,10 @@ pub use marks::{ReleaseMark, Standing};
 pub use meta::MetaKey;
 pub use metrics::Scrape;
 pub use moves::{Place, Removal, Removed};
-pub use movies::{MoviePick, NewMovieGrab};
+pub use movies::{
+    MovieAdded, MovieFile, MovieGrab, MoviePick, MovieRow, MovieSearch, MovieStanding, NewMovie,
+    NewMovieGrab,
+};
 pub use notices::{ClaimedMessage, NoticeTopic, WaitingEvent};
 pub use nzb::StagedNzb;
 pub use replaced::{GaveWay, ReplacedFile};

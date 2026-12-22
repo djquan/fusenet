@@ -117,6 +117,7 @@ async fn every_page_loads_with_no_csp_violation_and_no_script_error_in_light_and
             ("/history", "History"),
             ("/search", "Search"),
             ("/series", "Series"),
+            ("/movies", "Movies"),
             ("/settings/indexers", "Settings"),
             ("/settings/servers", "Settings"),
             ("/system/status", "System"),
@@ -3206,9 +3207,9 @@ async fn a_show_is_added_with_nothing_set_first_and_its_episodes_are_listed_and_
     );
     assert_eq!(
         browser
-            .eval("Array.from(document.querySelectorAll('.nav a')).filter((a) => a.checkVisibility()).map((a) => a.firstChild.textContent).filter((label) => label !== 'Movies').join(',')")
+            .eval("Array.from(document.querySelectorAll('.nav a')).filter((a) => a.checkVisibility()).map((a) => a.firstChild.textContent).join(',')")
             .await,
-        "Home,Queue,Search,Series,History,Settings,System"
+        "Home,Queue,Search,Series,Movies,History,Settings,System"
     );
     browser
         .assert_clean("the Series page of a fresh server")
