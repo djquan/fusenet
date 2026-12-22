@@ -289,6 +289,66 @@ async fn history_filters_by_category_search_ids_and_failure() {
     store.shutdown().await.unwrap();
 }
 
+async fn named(store: &Store, dir: &TempDir, names: &[&str]) {
+    let db = Connection::open(dir.path().join("fusenet.db")).unwrap();
+    for (n, name) in (1..).zip(names) {
+        finish(store, n, i64::from(n), true).await;
+        db.execute(
+            "UPDATE job SET name = ?1 WHERE nzo_id = ?2",
+            [name, nzo(n).as_str()],
+        )
+        .unwrap();
+    }
+}
+
+#[tokio::test]
+async fn words_are_found_in_any_order_and_case_and_search_keeps_the_meaning_the_api_gives_it() {
+    let dir = TempDir::new("history-words");
+    let store = open(&dir);
+    named(
+        &store,
+        &dir,
+        &[
+            "Midnight.at.the.Paper.Mill.S01E04",
+            "Paper.Lanterns.2022",
+            "Mill Road [1080p] 100%",
+            "Élan.Vital.2019",
+        ],
+    )
+    .await;
+    let found = async |query: HistoryQuery| ids(store.history(query).await.unwrap().jobs);
+    let words = |text: &str| HistoryQuery {
+        words: text.split_whitespace().map(str::to_owned).collect(),
+        ..query()
+    };
+    for (text, expected) in [
+        ("paper mill", vec![nzo(1)]),
+        ("mill PAPER", vec![nzo(1)]),
+        ("paper.mill", vec![nzo(1)]),
+        ("paper", vec![nzo(2), nzo(1)]),
+        ("mill", vec![nzo(3), nzo(1)]),
+        ("paper lighthouse", vec![]),
+        ("élan", vec![nzo(4)]),
+        ("ÉLAN vital", vec![nzo(4)]),
+        ("[1080p]", vec![nzo(3)]),
+        ("0% road", vec![nzo(3)]),
+        ("*", vec![]),
+        ("?", vec![]),
+        ("[a-z]", vec![]),
+        ("", vec![nzo(4), nzo(3), nzo(2), nzo(1)]),
+    ] {
+        assert_eq!(found(words(text)).await, expected, "{text:?}");
+    }
+    for (text, expected) in [("paper mill", vec![]), ("PAPER.mill", vec![nzo(1)])] {
+        let search = HistoryQuery {
+            search: Some(text.to_owned()),
+            ..query()
+        };
+        assert_eq!(found(search).await, expected, "search={text:?}");
+    }
+    store.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn an_archived_job_is_in_the_archive_view_and_not_in_the_default_one() {
     let dir = TempDir::new("history-archive");

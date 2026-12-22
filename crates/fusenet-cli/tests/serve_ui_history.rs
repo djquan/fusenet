@@ -1836,3 +1836,22 @@ async fn a_link_that_never_brought_an_nzb_is_named_by_its_file_or_id_and_where_f
         row_of(&html, &ids[0])
     );
 }
+
+#[tokio::test]
+async fn find_takes_words_in_any_order_and_the_apis_search_stays_one_text() {
+    let stack = history_stack("history-find-words").await;
+    let visit = Visit::of(&stack).await;
+    let mill = completed_in(&stack, "Midnight.at.the.Paper.Mill.S01E04", "tv").await;
+    completed_in(&stack, "Paper.Lanterns.2022", "tv").await;
+    for query in [
+        "search=paper+mill",
+        "search=mill++PAPER+",
+        "search=paper.mill",
+    ] {
+        let html = page(&stack, &visit, query).await;
+        assert_eq!(ids(&html), std::slice::from_ref(&mill), "{query}");
+        assert!(html.contains(">1 job</span>"), "{query}");
+    }
+    assert_eq!(api_ids(&stack, "search=paper%20mill").await, [""; 0]);
+    assert_eq!(api_ids(&stack, "search=paper.mill").await, [mill]);
+}
