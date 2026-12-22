@@ -25,20 +25,26 @@ impl Store {
     }
 }
 
+/// Walks the events from the newest back to the last good one of the indexer. What the index of its
+/// events finds is ninety days of them, and every page of the UI and the notifications ask this while
+/// an indexer fails.
 pub(super) fn failure_span(
     conn: &Connection,
     indexer_id: u16,
 ) -> Result<Option<FailureSpan>, StoreError> {
-    let (first, last): (Option<i64>, Option<i64>) = conn
-        .prepare(
-            "SELECT MIN(at), MAX(at) FROM indexer_event \
-             WHERE indexer_id = ?1 AND ok = 0 AND id > COALESCE( \
-               (SELECT MAX(id) FROM indexer_event WHERE indexer_id = ?1 AND ok = 1), 0)",
-        )?
-        .query_row(params![indexer_id], |row| Ok((row.get(0)?, row.get(1)?)))?;
-    Ok(first
-        .zip(last)
-        .map(|(first, last)| FailureSpan { first, last }))
+    let mut statement =
+        conn.prepare("SELECT ok, at FROM indexer_event WHERE +indexer_id = ?1 ORDER BY id DESC")?;
+    let mut rows = statement.query([indexer_id])?;
+    let mut span: Option<FailureSpan> = None;
+    while let Some(row) = rows.next()? {
+        if row.get(0)? {
+            break;
+        }
+        let at = row.get(1)?;
+        let (first, last) = span.map_or((at, at), |span| (span.first.min(at), span.last.max(at)));
+        span = Some(FailureSpan { first, last });
+    }
+    Ok(span)
 }
 
 /// Which events a read looks at: those from `from` to `to`, both included, of these indexers.
