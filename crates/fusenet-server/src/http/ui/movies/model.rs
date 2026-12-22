@@ -262,7 +262,7 @@ fn state(view: &MovieView, jobs: &Jobs) -> State {
             let (next, notes) = next(view, jobs);
             State {
                 chip: "done",
-                job: history,
+                job: history.filter(|_| view.last.as_ref().is_some_and(|last| last.brought)),
                 quality: Some((resolution.to_owned(), source.to_owned())),
                 next,
                 notes,
@@ -636,6 +636,7 @@ mod tests {
             outcome: GrabOutcome::Blocked(BlockReason::Failed(Some(FailKind::Incomplete))),
             settled: NOW,
             in_history: true,
+            brought: false,
         });
         wanted.search = Some(LastSearch {
             at: NOW,

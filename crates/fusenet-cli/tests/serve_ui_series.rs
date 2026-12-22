@@ -323,8 +323,8 @@ impl World {
     pub(crate) fn give_file(&self, episode: i64, quality: &str) {
         self.db()
             .execute(
-                "UPDATE episode SET file = 'Season 01/a.mkv', file_size = 1000, file_quality = ?2 \
-                 WHERE id = ?1",
+                "UPDATE episode SET file = 'Season 01/a.mkv', file_size = 1000, file_quality = ?2, \
+                   file_release = 'Release' WHERE id = ?1",
                 params![episode, quality],
             )
             .unwrap();
@@ -416,7 +416,16 @@ impl World {
     /// A grab of the episode by `job` that the watcher settled with `outcome`: `imported`, or why
     /// its release was blocked. The job need not be there.
     pub(crate) fn settled_grab(&self, series: i64, episode: i64, job: &str, outcome: &str) {
-        self.insert_grab(series, episode, job, &format!("Release.{job}"), 1);
+        let release = format!("Release.{job}");
+        self.insert_grab(series, episode, job, &release, 1);
+        if outcome == "imported" {
+            self.db()
+                .execute(
+                    "UPDATE episode SET file_release = ?2 WHERE id = ?1",
+                    params![episode, release],
+                )
+                .unwrap();
+        }
         self.db()
             .execute(
                 "UPDATE series_grab SET settled = 2, outcome = ?2 WHERE nzo_id = ?1",

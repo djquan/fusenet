@@ -949,8 +949,9 @@ fn standings(conn: &Connection, id: Option<MovieId>) -> Result<Vec<MovieStanding
     let mut last: HashMap<i64, SettledGrab> = tx
         .prepare(&format!(
             "SELECT g.movie, g.nzo_id, g.outcome, g.settled, EXISTS (SELECT 1 FROM job j \
-               WHERE j.nzo_id = g.nzo_id AND j.phase = 'finished') \
-             FROM movie_grab g WHERE g.settled IS NOT NULL AND g.outcome IS NOT NULL AND {} \
+               WHERE j.nzo_id = g.nzo_id AND j.phase = 'finished'), \
+               m.file_release IS g.title \
+             FROM movie_grab g CROSS JOIN movie m ON m.id = g.movie WHERE g.settled IS NOT NULL AND g.outcome IS NOT NULL AND {} \
              ORDER BY g.settled, g.grabbed, g.nzo_id",
             of("g.movie")
         ))?
@@ -961,6 +962,7 @@ fn standings(conn: &Connection, id: Option<MovieId>) -> Result<Vec<MovieStanding
                 outcome: GrabOutcome::of(&outcome),
                 settled: Timestamp::from_secs(row.get(3)?),
                 in_history: row.get(4)?,
+                brought: row.get(5)?,
             };
             Ok((row.get(0)?, grab))
         })?
