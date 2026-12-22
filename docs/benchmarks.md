@@ -222,6 +222,31 @@ The library with nobody there and with one page open, 5 windows of a minute, bes
 - **What it does:** the step of each minute reads the episodes for the searches that are due, and Home asks every 20 seconds. Nothing is written.
 - Five phones on Home took 0.37 (0.26 to 0.79) % of a core in a run whose library was empty, the highest in the minute the hourly prune ran.
 
+## What the pages and the idle server read of the store (2026-12-22)
+
+Steps of SQLite's machine, summed over the statements of a request or of an idle minute, by the store of `bench/pages.py` with 300,000 events of the indexers: `89fe22ee` against the branch `pass4-opt-store`. Every number is counted with a trace of each statement (`sqlite3_trace_v2`), so the load does not matter. They are no times: a step is some 10 ns when its pages are cached (inferred).
+
+| | Before | After | Again, with nothing new |
+| --- | --- | --- | --- |
+| An idle minute, every file is here | 5,226,269 | 23,641 | |
+| An idle minute, some are missing | 178,121 | 48,875 | |
+| An idle minute, the disks of the libraries are away | 1,299,542 | 17,398 | |
+| `/api/v1/indexerstats` | 24,135,110 | 2,701,350 | 8 |
+| `/api/v1/history`, 50 rows | 1,805,525 | 1,537 | |
+| `/history` | 985,237 | 976,267 | 8,604 |
+| `mode=history`, 60 rows of a category | 297,083 | 297,093 | 57,931 |
+| `/metrics` | 795,881 | 545,875 | 195,855 |
+| Series, Wanted | 320,796 | 76,581 | |
+| A show of 50 episodes | 24,365 | 8,331 | |
+| Home's poller | 39,047 | 25,319 | |
+| The poller of Movies, while one moves | 106,286 | 1,268 | |
+| A page that lists nothing | 10,257 | 1,229 | |
+
+- **The idle minute was worst when nothing was missing.** A feed that no show wants is not read and counted as not read, so each step looked at every show whole again: 3,902 statements a minute, 266 now.
+- **`/api/v1/indexerstats` and history are counted once.** The counts stay in memory until an event is added, which is counted alone, or something is deleted, which the hourly prune does.
+- **Migration 021** has five indexes. On a store of 120 MB they take 0.05 to 0.07 s and the copy before them 0.15 to 0.24 s, and 3.9 MB, all but 25 kB of it `indexer_event_at` at 300,000 events. An event's insert goes from 1.1 to 1.4 µs, or 2.1 to 2.5 beside builds (two runs).
+- **Left:** the list of 301 shows reads each episode four times (417,689 steps; one walk of them was 3.4 ms for 5.2, so it stays); the first page of History after a change counts every job (976,267); every scrape of `/metrics` reads the grabs of 90 days.
+
 ## The pages and the idle server with a large library (2026-12-21)
 
 `python3 -I bench/pages.py` ([bench/README.md](../bench/README.md)): main at `581edc7c` against the branch of the movies, notifications, upgrades and Home at `2fb02906`, release builds, in turn, 7 rounds, load 0.3 to 1.4. Every number is measured, median and range. The phone is Chrome at 390x844 and a quarter of the CPU, over loopback, so no transfer time is in it.
