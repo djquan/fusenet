@@ -58,6 +58,9 @@ impl Default for RetryPolicy {
     }
 }
 
+/// More than any try waits, those of many links retried at once included, in seconds: a day.
+const LONGEST_WAIT: u64 = 86_400;
+
 /// The longest a `Retry-After` may make a try wait.
 const LONGEST_RETRY_AFTER: u64 = 3_600;
 
@@ -215,8 +218,9 @@ impl Grabber {
                 return;
             };
             let wait = next_try.secs().saturating_sub(Timestamp::now().secs());
+            // One that is longer than any was written by a clock that was ahead.
             if let Ok(wait) = u64::try_from(wait)
-                && wait > 0
+                && (1..=LONGEST_WAIT).contains(&wait)
             {
                 tokio::time::sleep(Duration::from_secs(wait)).await;
                 continue;

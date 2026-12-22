@@ -6,6 +6,7 @@ use fusenet_tv::tmdb::{Movie, MovieHit};
 use fusenet_tv::upgrade::Wish;
 
 use super::{MovieError, Movies, TmdbError, import};
+use crate::collect::step::has_passed;
 use crate::domain::{MovieId, Timestamp};
 use crate::settings::ensure_category;
 use crate::store::{MovieAdded, MovieFile, NewMovie};
@@ -42,7 +43,7 @@ pub struct RefreshReport {
 /// What a failure of TMDB holds back.
 #[derive(Debug, Default)]
 pub(super) struct Tried {
-    /// No movie is read before this.
+    /// When a read failed that every other would fail like: no movie is read for a while after.
     pause: Option<Timestamp>,
     /// When the last read of this movie failed. Such a movie is read after those that did not fail, so
     /// one that TMDB always fails for holds up no other.
@@ -137,11 +138,12 @@ impl Movies {
     /// and counts as read. A key that changed is asked with at once.
     pub async fn refresh_due(&self, now: Timestamp) -> RefreshReport {
         let mut report = RefreshReport::default();
-        if !self.has_key() || self.tried().pause.is_some_and(|until| until > now) {
+        let waits = |failed: Timestamp| !has_passed(failed, RETRY_AFTER_SECS, now);
+        if !self.has_key() || self.tried().pause.is_some_and(waits) {
             return report;
         }
         let by = Timestamp::from_secs(now.secs() - REFRESH_EVERY_SECS);
-        let mut due = match self.inner.store.movies_read_by(by).await {
+        let mut due = match self.inner.store.movies_read_by(by, now).await {
             Ok(due) => due,
             Err(error) => {
                 tracing::warn!(%error, "could not list the movies that are due for a refresh");
@@ -153,9 +155,8 @@ impl Movies {
             let is_due: HashSet<MovieId> = due.iter().copied().collect();
             tried.movies.retain(|id, _| is_due.contains(id));
             due.sort_by_key(|id| tried.movies.get(id).copied());
-            let waits = |at: &Timestamp| at.secs() + RETRY_AFTER_SECS > now.secs();
             due.into_iter()
-                .filter(|id| !tried.movies.get(id).is_some_and(waits))
+                .filter(|id| !tried.movies.get(id).copied().is_some_and(waits))
                 .take(REFRESH_PER_CALL)
                 .collect()
         };
@@ -168,7 +169,7 @@ impl Movies {
                     let mut tried = self.tried();
                     tried.movies.insert(id, now);
                     if of_every {
-                        tried.pause = Some(Timestamp::from_secs(now.secs() + RETRY_AFTER_SECS));
+                        tried.pause = Some(now);
                         break;
                     }
                 }

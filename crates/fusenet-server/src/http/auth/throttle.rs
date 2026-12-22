@@ -40,13 +40,13 @@ impl LoginThrottle {
     pub fn begin(&mut self, ip: IpAddr, now: Instant) -> Result<Try, Duration> {
         if self.by_address.len() >= SWEEP_AT {
             self.by_address.retain(|_, failures| {
-                expire(failures, now);
+                expire(failures, WINDOW, now);
                 !failures.is_empty()
             });
         }
-        expire(&mut self.all, now);
+        expire(&mut self.all, WINDOW, now);
         let failures = self.by_address.entry(ip).or_default();
-        expire(failures, now);
+        expire(failures, WINDOW, now);
         let wait = [(&self.all, IN_TOTAL), (&*failures, PER_ADDRESS)]
             .into_iter()
             .filter(|(failures, limit)| failures.len() >= *limit)
@@ -82,10 +82,10 @@ fn remove(failures: &mut VecDeque<Instant>, at: Instant) {
     }
 }
 
-fn expire(failures: &mut VecDeque<Instant>, now: Instant) {
+fn expire(failures: &mut VecDeque<Instant>, window: Duration, now: Instant) {
     while failures
         .front()
-        .is_some_and(|at| now.saturating_duration_since(*at) >= WINDOW)
+        .is_some_and(|at| now.saturating_duration_since(*at) >= window)
     {
         failures.pop_front();
     }
@@ -99,11 +99,16 @@ fn until(at: Instant, now: Instant) -> Duration {
 /// The most failure rows written in a window, over all addresses.
 const ROWS_IN_TOTAL: usize = 30;
 
+/// How often a calendar that asks with an old key is written down: it goes on for as long as the
+/// phone has its address, every few minutes.
+const CALENDAR_WINDOW: Duration = Duration::from_secs(86_400);
+
 /// Decides which failures become a `warning` row: the first of each source address in a window,
 /// and no more than 30 rows in a window in all. Every failure is counted, so the row that is
 /// written says how many were left out since the last one.
-#[derive(Debug, Default)]
+#[derive(Debug)]
 pub struct FailureLog {
+    window: Duration,
     by_address: HashMap<IpAddr, Window>,
     rows: VecDeque<Instant>,
 }
@@ -115,19 +120,39 @@ struct Window {
     unwritten: u32,
 }
 
+impl Default for FailureLog {
+    fn default() -> Self {
+        Self::every(WINDOW)
+    }
+}
+
 impl FailureLog {
+    fn every(window: Duration) -> Self {
+        Self {
+            window,
+            by_address: HashMap::new(),
+            rows: VecDeque::new(),
+        }
+    }
+
+    /// The log of the calendar's refused requests: a row a day.
+    pub fn of_calendar() -> Self {
+        Self::every(CALENDAR_WINDOW)
+    }
+
     /// Counts a failure from `ip`. `Some(n)` says to write a row now, for this failure and the
     /// `n` that came since the address's last row; `None` says it is counted and not written.
     pub fn note(&mut self, ip: IpAddr, now: Instant) -> Option<u32> {
+        let span = self.window;
         if self.by_address.len() >= SWEEP_AT {
             self.by_address
-                .retain(|_, w| now.saturating_duration_since(w.opened) < WINDOW);
+                .retain(|_, w| now.saturating_duration_since(w.opened) < span);
         }
-        expire(&mut self.rows, now);
+        expire(&mut self.rows, span, now);
         let open = self
             .by_address
             .get_mut(&ip)
-            .filter(|window| now.saturating_duration_since(window.opened) < WINDOW);
+            .filter(|window| now.saturating_duration_since(window.opened) < span);
         if let Some(window) = open {
             window.unwritten = window.unwritten.saturating_add(1);
             return None;
@@ -264,6 +289,17 @@ mod tests {
             "the next minute's row says how many were left out"
         );
         assert_eq!(log.note(ip(1), at(t0, 62)), None);
+    }
+
+    #[test]
+    fn an_old_calendar_link_that_is_polled_is_written_once_a_day() {
+        let t0 = Instant::now();
+        let mut log = FailureLog::of_calendar();
+        let polls = (0..2 * 86_400).step_by(300);
+        let written: Vec<u32> = polls
+            .filter_map(|secs| log.note(ip(1), at(t0, secs)))
+            .collect();
+        assert_eq!(written, [0, 287]);
     }
 
     #[test]

@@ -205,8 +205,9 @@ pub struct Rig {
     setup: Setup,
 }
 
-/// The directory a rig keeps its work and complete folders in, on the scratch disk, removed when
-/// it drops unless the test failed.
+/// The directory a rig keeps its work and complete folders in, on the scratch disk. It is removed when
+/// the rig drops, also when the test failed: the scratch disk is the machine's memory, which nobody
+/// empties. The data directory, with the log and the database, stays after a failure.
 pub struct Places(PathBuf);
 
 impl Places {
@@ -234,9 +235,14 @@ impl Places {
 
 impl Drop for Places {
     fn drop(&mut self) {
-        if !std::thread::panicking() {
-            let _ = std::fs::remove_dir_all(&self.0);
-        }
+        // The engine of a test that failed may still write there.
+        let gone = || !self.0.exists() || std::fs::remove_dir_all(&self.0).is_ok();
+        let _ = (0..50).any(|_| {
+            gone() || {
+                std::thread::sleep(Duration::from_millis(10));
+                false
+            }
+        });
     }
 }
 

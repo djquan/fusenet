@@ -18,6 +18,33 @@ pub struct Library<'a> {
     pub set: &'a str,
 }
 
+/// The categories whose folders are a library now: that of the series while a show is watched, and that
+/// of the movies while one is. Deleting one would leave its files with no place to go.
+pub async fn in_use(visit: &Visit) -> Vec<String> {
+    let settings = &visit.snap.settings;
+    let mut names = Vec::new();
+    // A store that cannot be read may hold some.
+    if !visit
+        .app
+        .series()
+        .list()
+        .await
+        .is_ok_and(|shows| shows.is_empty())
+    {
+        names.push(settings.series.category.clone());
+    }
+    if !visit
+        .app
+        .movies()
+        .list()
+        .await
+        .is_ok_and(|movies| movies.is_empty())
+    {
+        names.push(settings.movies.category.clone());
+    }
+    names
+}
+
 /// The two fields of a library.
 pub struct Fields {
     pub category: Field,

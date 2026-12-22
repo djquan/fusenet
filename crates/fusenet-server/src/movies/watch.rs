@@ -26,8 +26,8 @@ use crate::collect::files::remove_finished;
 use crate::collect::offers::Gone;
 use crate::collect::replaced;
 use crate::collect::stand::{Has, leaving};
-use crate::collect::step::{Failing, Reach, Stopped, import_wait, secs};
-use crate::domain::{BlockReason, Outcome, Phase, Timestamp};
+use crate::collect::step::{Failing, Reach, Stopped, has_passed, import_is_due, import_wait, secs};
+use crate::domain::{BlockReason, Outcome, Phase, SearchNote, Timestamp};
 use crate::store::{MovieEnd, MovieGrab, Placing};
 
 /// How long the watcher waits for something to wake it before it looks again.
@@ -133,21 +133,30 @@ impl Watch {
         self.settle(state).await?;
         self.refresh(state).await?;
         let library = self.app.movies().library();
-        if !library.is_there() {
+        if !library.is_there().await {
             let text = format!(
                 "The library {} is not a folder that is there, so no movie is grabbed.",
                 library.root().display()
             );
-            return self.say(state, &text).await;
+            // A server that never watched a movie has no category for them yet.
+            if self
+                .app
+                .movies()
+                .list()
+                .await
+                .is_ok_and(|movies| !movies.is_empty())
+            {
+                self.say(state, &text).await?;
+            }
+            let hunter = Hunter::new(&self.app, &mut state.gone).await?;
+            return hunter.end_asked(SearchNote::NoLibrary).await;
         }
         let mut hunter = Hunter::new(&self.app, &mut state.gone).await?;
         hunter.backlog().await?;
         hunter.searches().await?;
         let now = self.now();
         let every = self.app.snapshot().settings.movies.rss_every;
-        let due = state
-            .fed
-            .is_none_or(|at| now.secs().saturating_sub(at.secs()) >= secs(every));
+        let due = state.fed.is_none_or(|at| has_passed(at, secs(every), now));
         if due && hunter.feed().await? {
             state.fed = Some(now);
         }
@@ -174,7 +183,7 @@ impl Watch {
                     self.end(state, &grab, end).await?;
                 }
                 Some(Phase::Finished(Outcome::Completed { .. }))
-                    if grab.next_try.is_some_and(|at| at > now) => {}
+                    if !import_is_due(grab.next_try, now) => {}
                 Some(Phase::Finished(Outcome::Completed { storage, .. })) => {
                     self.import(state, &grab, &storage, is_picked).await?;
                 }
@@ -239,7 +248,12 @@ impl Watch {
         let Some(Some(movie)) = movie.reached("read a movie")? else {
             return Ok(());
         };
-        let library = self.app.movies().library().root().to_owned();
+        let found = self.app.movies().library();
+        let library = found.root().to_owned();
+        if !found.is_there().await {
+            let away = import::ImportError::Library(library);
+            return self.failed_import(state, grab, &away).await;
+        }
         let Some(mut taken) = leaving(self.app.store(), &library).await? else {
             return Ok(());
         };

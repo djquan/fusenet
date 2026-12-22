@@ -35,10 +35,11 @@ impl<V> Cache<V> {
         }
     }
 
-    /// The entry under `key` if it is there and younger than the lifetime at `now`.
+    /// The entry under `key` if it is there and younger than the lifetime at `now`. One of a time
+    /// after `now` was put there by a clock that was ahead, and is gone too.
     pub fn get(&mut self, key: &str, now: i64) -> Option<Arc<V>> {
         let entry = self.entries.get_mut(key)?;
-        if now.saturating_sub(entry.stored) >= self.ttl {
+        if !(0..self.ttl).contains(&now.saturating_sub(entry.stored)) {
             let gone = self.entries.remove(key)?;
             self.bytes -= gone.bytes;
             return None;

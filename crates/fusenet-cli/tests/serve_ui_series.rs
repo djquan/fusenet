@@ -1145,6 +1145,30 @@ async fn saving_a_category_writes_the_file_and_it_is_chosen_after() {
     );
 }
 
+/// Without its category the library would have no folder, and the next episode nowhere to go.
+#[tokio::test]
+async fn the_category_of_the_library_cannot_be_deleted_while_a_show_is_watched() {
+    let world = World::start("series-category-kept").await;
+    let delete = "action=\"/settings/categories/0/delete\"";
+    let page = world.get("/settings/categories").await.text();
+    assert!(
+        page.contains(delete),
+        "nothing is in the library yet: {page}"
+    );
+    let id = world.add(526, "any", "none").await;
+    let page = world.get("/settings/categories").await.text();
+    assert!(!page.contains(delete), "{page}");
+    let press = || world.form("/settings/categories/0/delete", &[("was", "series")]);
+    let refused = press().await;
+    assert_eq!(refused.status, 409, "a page from before the show was added");
+    let config = || std::fs::read_to_string(&world.stack.serve.config).unwrap();
+    assert!(config().contains("name = \"series\""));
+    let removed = world.form(&format!("/series/{id}/remove"), &[]).await;
+    assert_eq!(removed.status, 303);
+    assert_eq!(press().await.status, 303);
+    assert!(!config().contains("name = \"series\""));
+}
+
 #[tokio::test]
 async fn a_name_that_is_no_category_is_refused_and_nothing_is_written() {
     let world = World::fresh("series-category-refused").await;

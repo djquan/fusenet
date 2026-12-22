@@ -187,7 +187,9 @@ impl<'a> Hunter<'a> {
     /// of the watcher's. With no indexer enabled those of a person end unanswered, and the
     /// watcher's are left as they are.
     pub(super) async fn searches(&mut self) -> Result<(), Stopped> {
-        let answerable = has_indexer(&self.snap);
+        if !has_indexer(&self.snap) {
+            return self.end_asked(SearchNote::NoIndexerAnswered).await;
+        }
         let mut asked = 0;
         loop {
             let queue = self.app.store().queued_movie_searches(QUEUE_READ).await;
@@ -201,15 +203,27 @@ impl<'a> Hunter<'a> {
                 if asked >= ASKS_PER_STEP {
                     return Ok(());
                 }
-                let ran = match search.asker {
-                    _ if answerable => self.run(search, &mut asked).await?,
-                    Asker::Person => {
-                        self.over(search, Some(SearchNote::NoIndexerAnswered))
-                            .await?
-                    }
-                    Asker::Watcher => Ran::Wait,
-                };
-                if let Ran::Wait = ran {
+                if let Ran::Wait = self.run(search, &mut asked).await? {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    /// Ends the searches a person asked for, as the hunter of the shows does.
+    pub(super) async fn end_asked(&self, note: SearchNote) -> Result<(), Stopped> {
+        loop {
+            let queue = self.app.store().queued_movie_searches(QUEUE_READ).await;
+            let queue = queue.reached("read the queue of searches")?;
+            let asked = queue.unwrap_or_default().into_iter();
+            let mut asked = asked
+                .filter(|search| search.asker == Asker::Person)
+                .peekable();
+            if asked.peek().is_none() {
+                return Ok(());
+            }
+            for search in asked {
+                if let Ran::Wait = self.over(search, Some(note)).await? {
                     return Ok(());
                 }
             }

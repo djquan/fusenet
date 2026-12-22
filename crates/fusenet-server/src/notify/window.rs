@@ -46,7 +46,11 @@ pub enum Verdict {
 
 /// Judges the events of a topic at `now`.
 pub fn judge(topic: &NoticeTopic, now: Timestamp) -> Verdict {
-    let ages = |at: Timestamp| now.secs().saturating_sub(at.secs());
+    // A time after now was written by a clock that was ahead: it is long ago.
+    let ages = |at: Timestamp| match now.secs().saturating_sub(at.secs()) {
+        ago if ago < 0 => i64::MAX,
+        ago => ago,
+    };
     let (Some(first), Some(last)) = (topic.waiting.first(), topic.waiting.last()) else {
         return Verdict::NoNews;
     };
@@ -152,6 +156,17 @@ mod tests {
             panic!("the window is over");
         };
         assert_eq!(event.told().body, "3 episodes of season 1 are ready");
+    }
+
+    #[test]
+    fn what_a_clock_that_was_ahead_wrote_down_holds_nothing_back() {
+        const YEAR: i64 = 365 * 86_400;
+        let late = topic(&[(YEAR, ready(1))], None);
+        assert_eq!(judge(&late, at(0)), Verdict::Tell(ready(1)));
+        let down = topic(&[(0, stopped())], Some((YEAR, works())));
+        assert_eq!(judge(&down, at(120)), Verdict::Tell(stopped()));
+        let full = topic(&[(0, disk("Full."))], Some((YEAR, disk("Full."))));
+        assert_eq!(judge(&full, at(30)), Verdict::Tell(disk("Full.")));
     }
 
     #[test]

@@ -1107,7 +1107,7 @@ async fn library_pick(
             "The release could not be read.".to_owned(),
         )
     })?;
-    if picked.is_some() && !library.is_there() {
+    if picked.is_some() && !library.is_there().await {
         let folder = library.root().display();
         return Err(refuse(
             StatusCode::CONFLICT,

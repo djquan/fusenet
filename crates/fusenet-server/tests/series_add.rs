@@ -267,7 +267,7 @@ async fn a_show_is_added_with_nothing_set_first_and_its_library_is_the_new_categ
     assert_eq!(library.root(), complete.join("series"));
     assert_eq!(library.incoming(), complete.join("series/.fusenet"));
     assert!(
-        library.is_there(),
+        library.is_there().await,
         "a folder below complete_dir is made when needed"
     );
 }

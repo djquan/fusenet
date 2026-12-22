@@ -3,9 +3,10 @@
 //! An episode is found again by TVmaze's id. One that TVmaze gave a new id keeps its row when
 //! its season and number are the same as a stored episode's that TVmaze no longer lists (a
 //! special with no number is found by its id only). What
-//! is left of the stored ones is deleted unless it has a file, and what is left of TVmaze's is
+//! is left of the stored ones is deleted unless it has a file or is being fetched, and what is left of
+//! TVmaze's is
 //! inserted, monitored when the show takes new episodes (`monitor_new`). Of a show that is counted
-//! over its seasons, a stored one that stays for its file loses its number and is listed as a
+//! over its seasons, a stored one that stays loses its number and is listed as a
 //! special: it would move the count of every episode after it. `UNIQUE (series, season, number)` is checked as each
 //! row is written, so an episode that TVmaze renumbers is first moved out of the way (to season
 //! -1, number -id), which no episode can be, and then written with its new place.
@@ -19,6 +20,7 @@ use fusenet_tv::tvmaze::{Episode, Show};
 use fusenet_tv::{AirDate, Scheme};
 use rusqlite::{Connection, params};
 
+use super::grabs::fetched_sql;
 use super::{StoreError, day, series_by_id, titles};
 use crate::domain::{SeriesId, Timestamp};
 
@@ -29,7 +31,7 @@ pub struct Refreshed {
     pub added: u32,
     /// Stored episodes whose title, air date, season, number or TVmaze id changed.
     pub changed: u32,
-    /// Stored episodes TVmaze no longer lists. One that has a file stays, unless TVmaze gives
+    /// Stored episodes TVmaze no longer lists. One that has a file or is being fetched stays, unless TVmaze gives
     /// its season and number to another episode.
     pub removed: u32,
 }
@@ -41,7 +43,8 @@ struct Stored {
     number: Option<u16>,
     title: String,
     aired: Option<i64>,
-    has_file: bool,
+    /// Whether it has a file, or a release of it is being fetched.
+    stays: bool,
     airdate: Option<AirDate>,
     timed: bool,
 }
@@ -147,11 +150,12 @@ pub(super) fn refresh(
 }
 
 fn stored_episodes(conn: &Connection, id: SeriesId) -> Result<Vec<Stored>, StoreError> {
-    let mut statement = conn.prepare(
-        "SELECT id, tvmaze, season, number, title, aired, file IS NOT NULL, \
+    let mut statement = conn.prepare(&format!(
+        "SELECT id, tvmaze, season, number, title, aired, file IS NOT NULL OR {}, \
          airdate, timed FROM episode \
          WHERE series = ?1 ORDER BY id",
-    )?;
+        fetched_sql("episode.id")
+    ))?;
     let rows = statement.query_map([id.get()], |row| {
         Ok(Stored {
             id: row.get(0)?,
@@ -160,7 +164,7 @@ fn stored_episodes(conn: &Connection, id: SeriesId) -> Result<Vec<Stored>, Store
             number: row.get(3)?,
             title: row.get(4)?,
             aired: row.get(5)?,
-            has_file: row.get(6)?,
+            stays: row.get(6)?,
             airdate: day(row, 7)?,
             timed: row.get(8)?,
         })
@@ -186,7 +190,7 @@ struct Plan {
     insert: Vec<usize>,
     /// Stored episodes to delete.
     delete: Vec<usize>,
-    /// Stored episodes that TVmaze no longer lists and that stay for their files.
+    /// Stored episodes that TVmaze no longer lists and that stay.
     keep: Vec<usize>,
 }
 
@@ -233,7 +237,7 @@ impl Plan {
             .collect();
         let (delete, keep) = left_stored.into_iter().partition(|&at| {
             let row = &stored[at];
-            !row.has_file || claimed.contains(&(row.season, row.number))
+            !row.stays || claimed.contains(&(row.season, row.number))
         });
         Self {
             update,
@@ -256,7 +260,7 @@ mod tests {
             number,
             title: String::new(),
             aired: None,
-            has_file: false,
+            stays: false,
             airdate: None,
             timed: true,
         }

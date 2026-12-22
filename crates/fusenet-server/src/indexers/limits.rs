@@ -86,7 +86,17 @@ impl Counter {
 
     /// Forgets the requests older than a day, the longest window a limit counts over: one
     /// counted by the hour today may be counted by the day once the settings change.
+    /// A request of a time after `now` was counted by a clock that was ahead: it counts as made now,
+    /// so that it is forgotten in a day too.
     fn forget_older_than_a_day(&mut self, now: i64) {
+        for stamp in self
+            .stamps
+            .iter_mut()
+            .rev()
+            .take_while(|stamp| **stamp > now)
+        {
+            *stamp = now;
+        }
         let day = now.saturating_sub(window(LimitsUnit::Day));
         while self.stamps.front().is_some_and(|stamp| *stamp <= day) {
             self.stamps.pop_front();
@@ -122,7 +132,7 @@ impl Counter {
     pub fn check(&mut self, limit: Option<u32>, now: i64, unit: LimitsUnit) -> Result<(), Full> {
         let wait = |until: i64| u64::try_from(until - now).unwrap_or(1).max(1);
         if let Some(reported) = self.reported {
-            if now >= reported.until {
+            if !(1..=window(LimitsUnit::Day)).contains(&reported.until.saturating_sub(now)) {
                 self.reported = None;
             } else if reported.max > 0 && reported.current >= reported.max {
                 return Err(Full::Reported {
@@ -153,6 +163,20 @@ impl Counter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_clock_that_was_ahead_holds_an_indexer_for_a_day_at_most() {
+        const DAY: i64 = 86_400;
+        let (ahead, now) = (900 * DAY, 500 * DAY);
+        let mut counter = Counter::load([ahead - 1, ahead]);
+        assert!(
+            counter.check(Some(2), now, LimitsUnit::Day).is_err(),
+            "they were made"
+        );
+        assert_eq!(counter.check(Some(2), now + DAY, LimitsUnit::Day), Ok(()));
+        counter.report(5, 5, None, ahead);
+        assert_eq!(counter.check(None, now, LimitsUnit::Day), Ok(()));
+    }
 
     #[test]
     fn with_no_limit_set_a_counter_holds_one_window_of_requests() {

@@ -42,7 +42,8 @@ async fn warned(rig: &Rig, kind: &str) -> bool {
 /// the status keeps and no probe tries again. A first job whose download ends with its
 /// articles lost, and whose post-processing then fails for the servers, has left its download
 /// first: the dispatcher may have given the second job to the engine meanwhile (M13), and that
-/// one is held in turn. Nothing is submitted behind a held job.
+/// one is held in turn, and on a slow machine the third too, when the second left its download before
+/// the first was held.
 async fn held_queue(faults: Faults) -> (Rig, [fusenet_server::domain::NzoId; 3]) {
     let refused = faults.auth_fail;
     let rig = Rig::with(Setup {
@@ -62,9 +63,6 @@ async fn held_queue(faults: Faults) -> (Rig, [fusenet_server::domain::NzoId; 3])
         "{held:?}"
     );
     assert_eq!(held.strikes, 1);
-    let second = rig.row(&ids[1]).await;
-    assert!(!second.is_finished(), "{second:?}");
-    assert!(is_waiting(&rig.row(&ids[2]).await));
     if refused {
         assert!(
             rig.status.usable().is_empty(),
@@ -88,20 +86,19 @@ async fn held_queue(faults: Faults) -> (Rig, [fusenet_server::domain::NzoId; 3])
         rig.store.history(Default::default()).await.unwrap().total,
         0
     );
-    // The second job waits, or the engine had it before the first was held: then it fails for the
-    // servers in turn and is held too, which may not have happened yet.
-    rig.until(&ids[1], "waiting, or held as the first is", |row| {
-        is_waiting(row) || is_held(row)
+    // The others wait, or the engine had them before the first was held: then they fail for the
+    // servers in turn and are held too, which may not have happened yet.
+    for id in &ids[1..] {
+        rig.until(id, "waiting, or held as the first is", |row| {
+            is_waiting(row) || is_held(row)
+        })
+        .await;
+    }
+    // The warning is written after the job is held.
+    rig.eventually("System says the servers are down", async || {
+        warned(&rig, "servers").await
     })
     .await;
-    assert!(
-        is_waiting(&rig.row(&ids[2]).await),
-        "nothing behind a held job is submitted"
-    );
-    assert!(
-        warned(&rig, "servers").await,
-        "System says the servers are down"
-    );
     (rig, ids)
 }
 
@@ -605,4 +602,30 @@ async fn a_refusal_the_judging_probe_meets_under_a_login_saved_over_meanwhile_is
         "{:?}",
         rig.status.get(SERVER)
     );
+}
+
+/// A machine whose clock was a year ahead held the queue for the servers then, and was started again with
+/// the clock right: the next probe is not a year away.
+#[tokio::test]
+async fn a_queue_held_by_a_clock_that_was_ahead_goes_on_once_it_is_set_right() {
+    let (rig, ids) = held_queue(Faults {
+        close_new_sessions: true,
+        ..Faults::default()
+    })
+    .await;
+    let (data, places, setup) = rig.stop().await;
+    let changed = rusqlite::Connection::open(data.path().join("fusenet.db"))
+        .unwrap()
+        .execute(
+            "UPDATE job SET next_try = next_try + 365 * 86400 WHERE next_try IS NOT NULL",
+            [],
+        )
+        .unwrap();
+    assert!(changed > 0);
+    let setup = Setup {
+        faults: Faults::default(),
+        ..setup
+    };
+    let rig = Rig::open(data, places, setup).await;
+    all_complete(&rig, &ids).await;
 }

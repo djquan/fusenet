@@ -457,7 +457,8 @@ fn words(name: &str) -> Vec<Word> {
 /// The title is what comes before the year, with a leading `[Group]` or web address taken off.
 ///
 /// `None` when the name is longer than [`MAX_NAME_BYTES`], says nothing of a picture, or numbers an
-/// episode or a season (`S01`, `S01E02`, `1x02`, `Season 2`, `2024.01.15`), wherever it does.
+/// episode or a season (`S01`, `S01E02`, `1x02`, `Season 2`, `2024.01.15`, or `Episode 5` or
+/// ` - 05` after the year), wherever it does.
 /// `Season` and a number just before the year is part of a title: `Open.Season.2.2008`.
 pub fn parse(name: &str) -> Option<MovieRelease> {
     if name.len() > MAX_NAME_BYTES {
@@ -465,7 +466,7 @@ pub fn parse(name: &str) -> Option<MovieRelease> {
     }
     let name = without_group(name);
     let words = words(name);
-    if numbers_an_episode(&words) {
+    if numbers_an_episode(name, &words) {
         return None;
     }
     let picture = (1..words.len()).find(|&at| is_of_picture(&words[at..]))?;
@@ -535,7 +536,7 @@ fn number(word: &str, most: usize) -> Option<u16> {
     digits.then(|| word.parse().ok()).flatten()
 }
 
-fn numbers_an_episode(words: &[Word]) -> bool {
+fn numbers_an_episode(name: &str, words: &[Word]) -> bool {
     (0..words.len()).any(|at| {
         let text = words[at].text.as_str();
         let next = |n: usize| words.get(at + n).map_or("", |word| word.text.as_str());
@@ -556,6 +557,10 @@ fn numbers_an_episode(words: &[Word]) -> bool {
                 text.strip_prefix(label)
                     .is_some_and(|n| n.len() > 1 && number(n, 4).is_some())
             });
+        // Before the year it is a part of the title: `Star.Wars.Episode.4.1977`.
+        let named = matches!(text, "episode" | "ep")
+            && number(next(1), 4).is_some()
+            && words[..at].iter().skip(1).any(|word| year(word).is_some());
         let season = matches!(
             text,
             "season" | "seasons" | "staffel" | "saison" | "temporada"
@@ -567,7 +572,17 @@ fn numbers_an_episode(words: &[Word]) -> bool {
                 .zip(two(2))
                 .is_some_and(|(month, day)| AirDate::new(year, month, day).is_some())
         });
-        marked || crossed || labelled || season || dated
+        // `Show (2024) - 05`, as the releases of an anime are named.
+        let counted = at > 0
+            && year(&words[at]).is_some()
+            && words.get(at + 1).is_some_and(|word| {
+                let text = &word.text;
+                let count = text
+                    .split_once('v')
+                    .map_or(text.as_str(), |(count, _)| count);
+                name[words[at].end..word.start].ends_with(" - ") && number(count, 3).is_some()
+            });
+        marked || crossed || labelled || named || counted || season || dated
     })
 }
 

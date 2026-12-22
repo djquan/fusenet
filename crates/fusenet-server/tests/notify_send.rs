@@ -311,3 +311,20 @@ async fn the_task_ends_when_the_store_closes() {
     store.shutdown().await.unwrap();
     task.await.unwrap();
 }
+
+/// A machine whose clock was a year ahead: what waited then is sent once the clock is right, and what
+/// happened then holds back nothing that happens now.
+#[tokio::test]
+async fn what_waits_since_a_clock_that_was_ahead_is_sent_once_it_is_set_right() {
+    let mut phone = phone(&destination("Phone", FINISHED)).await;
+    phone.world.advance(365 * 86_400);
+    phone.faults(failing());
+    phone.finishes(1).await;
+    phone.told().await;
+    assert!(phone.messages().is_empty());
+    phone.finishes(2).await;
+    phone.faults(HttpFaults::default());
+    phone.world.advance(-365 * 86_400);
+    phone.step().await;
+    assert_eq!(phone.messages().len(), 2);
+}

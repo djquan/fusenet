@@ -61,7 +61,7 @@ impl Priority {
 }
 
 /// SABnzbd's `pp`: how far post-processing goes.
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
 pub enum Pp {
     /// 0: download only.
     Download = 0,

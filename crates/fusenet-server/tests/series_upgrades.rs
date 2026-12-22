@@ -715,6 +715,56 @@ async fn a_library_that_takes_no_file_keeps_the_old_one_and_the_import_is_made_l
     assert_eq!(recorded(&w, id).await[0].1, Path::new(PILOT_1080));
 }
 
+/// The disk of the library is not mounted, and its mount point is there and empty: nothing is written
+/// below it, and the import is made once the disk is back.
+#[tokio::test]
+async fn an_upgrade_waits_while_the_disk_of_the_file_is_away() {
+    let (mut w, id, job) = with_1080_fetched().await;
+    let away = w.library.with_extension("away");
+    fs::rename(&w.library, &away).unwrap();
+    fs::create_dir(&w.library).unwrap();
+    for _ in 0..3 {
+        w.step().await;
+        w.advance(DAY);
+    }
+    let on_the_mount_point = w.library_files();
+    fs::remove_dir_all(&w.library).unwrap();
+    fs::rename(&away, &w.library).unwrap();
+    assert_eq!(on_the_mount_point, [""; 0]);
+    assert_eq!(w.grab_end(&job).0, None, "it still waits");
+    sound(&w).await;
+
+    w.step().await;
+    sound(&w).await;
+    assert_eq!(w.library_files(), [PILOT_1080]);
+    assert_eq!(recorded(&w, id).await[0].1, Path::new(PILOT_1080));
+    assert_eq!(replaced(&w)[0].1, w.video(P720));
+}
+
+/// The better release is fetched while the disk is away, so its job is on the mount point too. The
+/// episode is never said to have a file that is not in its library.
+#[tokio::test]
+async fn an_upgrade_that_is_fetched_while_the_disk_is_away_is_not_filed_below_its_mount_point() {
+    let (mut w, id) = with_720().await;
+    let away = w.library.with_extension("away");
+    fs::rename(&w.library, &away).unwrap();
+    fs::create_dir(&w.library).unwrap();
+    list(&w, &[P720, P1080]);
+    feed(&mut w).await;
+    for grab in w.live_grabs().await {
+        w.completed(&grab.nzo_id).await;
+        w.step().await;
+    }
+    assert_eq!(w.library_files(), [""; 0]);
+    fs::remove_dir_all(&w.library).unwrap();
+    fs::rename(&away, &w.library).unwrap();
+    w.advance(DAY);
+    w.step().await;
+    sound(&w).await;
+    assert_eq!(w.library_files(), [PILOT_720]);
+    assert_eq!(recorded(&w, id).await[0].1, Path::new(PILOT_720));
+}
+
 /// The new file is in its place and the old one cannot leave: both are whole, it is said once, and
 /// the next step that can moves it.
 #[tokio::test]

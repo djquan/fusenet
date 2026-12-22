@@ -30,8 +30,8 @@ use crate::collect::files::remove_finished;
 use crate::collect::offers::Gone;
 use crate::collect::replaced;
 use crate::collect::stand::leaving;
-use crate::collect::step::{Failing, Reach, Stopped, import_wait, secs};
-use crate::domain::{Asker, BlockReason, Outcome, Phase, SeriesTarget, Timestamp};
+use crate::collect::step::{Failing, Reach, Stopped, has_passed, import_is_due, import_wait, secs};
+use crate::domain::{Asker, BlockReason, Outcome, Phase, SearchNote, SeriesTarget, Timestamp};
 use crate::store::{Placing, SeriesGrab, Settlement};
 
 /// How long the watcher waits for something to wake it before it looks again.
@@ -142,21 +142,30 @@ impl Watch {
         self.settle(state).await?;
         self.refresh().await?;
         let library = self.app.series().library();
-        if !library.is_there() {
+        if !library.is_there().await {
             let text = format!(
                 "The library {} is not a folder that is there, so no episode is grabbed.",
                 library.root().display()
             );
-            return self.say(state, &text).await;
+            // A server that never watched a show has no category for them yet.
+            if self
+                .app
+                .series()
+                .list()
+                .await
+                .is_ok_and(|shows| !shows.is_empty())
+            {
+                self.say(state, &text).await?;
+            }
+            let hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching).await?;
+            return hunter.end_asked(SearchNote::NoLibrary).await;
         }
         let mut hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching).await?;
         hunter.backlog().await?;
         hunter.searches().await?;
         let now = self.app.series().clock().now();
         let every = self.app.snapshot().settings.series.rss_every;
-        let due = state
-            .fed
-            .is_none_or(|at| now.secs().saturating_sub(at.secs()) >= secs(every));
+        let due = state.fed.is_none_or(|at| has_passed(at, secs(every), now));
         if due && hunter.feed().await? {
             state.fed = Some(now);
         }
@@ -184,7 +193,7 @@ impl Watch {
             match row.map(|row| row.phase) {
                 None => self.block(state, &grab, BlockReason::Removed).await?,
                 Some(Phase::Finished(Outcome::Completed { .. }))
-                    if grab.next_try.is_some_and(|at| at > now) => {}
+                    if !import_is_due(grab.next_try, now) => {}
                 Some(Phase::Finished(Outcome::Completed { storage, .. })) => {
                     self.import(state, &grab, &storage, is_picked).await?;
                 }
@@ -282,7 +291,12 @@ impl Watch {
         else {
             return Ok(());
         };
-        let root = series.library().root().to_owned();
+        let library = series.library();
+        let root = library.root().to_owned();
+        if !library.is_there().await {
+            let away = import::ImportError::Library(root);
+            return self.failed_import(state, grab, &away).await;
+        }
         let Some(leaving) = leaving(self.app.store(), &root).await? else {
             return Ok(());
         };

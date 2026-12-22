@@ -46,10 +46,7 @@ pub fn link(visit: &Visit) -> Link {
 pub async fn handle(ctx: Ctx) -> Response<Body> {
     let key = ctx.request.params.get("key").unwrap_or_default();
     if !ctx.snap.keys.opens_calendar(key) {
-        ctx.app.refused(
-            ctx.client.ip,
-            "a calendar request without its key was refused",
-        );
+        ctx.app.refused_calendar(ctx.client.ip);
         return reply::empty(StatusCode::UNAUTHORIZED);
     }
     let has = ctx.header("if-none-match").map(str::to_owned);

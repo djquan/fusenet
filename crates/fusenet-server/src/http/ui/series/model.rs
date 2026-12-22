@@ -749,7 +749,7 @@ pub fn result_text(target: SeriesTarget, label: &str, result: &SearchResult) -> 
 
 /// Whether a search came to nothing because it could not be made.
 pub fn is_failure(result: &SearchResult) -> bool {
-    result.grabbed == 0 && result.note == Some(SearchNote::NoIndexerAnswered)
+    result.grabbed == 0 && result.note.is_some_and(SearchNote::is_failure)
 }
 
 /// One row of a season's table.
