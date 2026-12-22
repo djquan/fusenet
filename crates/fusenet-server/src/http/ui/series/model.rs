@@ -14,20 +14,19 @@
 use std::cmp::Reverse;
 use std::collections::{BTreeMap, HashMap, HashSet};
 
-use fusenet_tv::Resolution;
-use fusenet_tv::Scheme;
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::ShowHit;
 use fusenet_tv::upgrade::Wish;
+use fusenet_tv::{AirDate, Resolution, Scheme};
 
 use crate::domain::{
     BlockReason, EpisodeId, EpisodeState, GrabOutcome, Monitor, NzoId, Priority, SearchId,
-    SearchNote, SeriesId, SeriesTarget, Timestamp, counts_as_aired,
+    SearchNote, SeriesId, SeriesTarget, Timestamp, TitleId, TitleSource, counts_as_aired,
 };
 use crate::http::date::iso8601;
 use crate::http::ui::fmt::{PathBreaks, path_breaks};
 use crate::http::ui::queue::model::QueueState;
-use crate::series::{EpisodeView, ShowDetail, ShowSummary, SpecialView};
+use crate::series::{EpisodeView, ShowDetail, ShowSummary, SpecialView, Standing, TitleView};
 use crate::store::{AcrossRow, LastSearch, SearchResult, SeriesRow, SettledGrab};
 
 use super::live::{Digest, name_rows, name_searches};
@@ -41,8 +40,11 @@ pub const TVMAZE: &str = "https://www.tvmaze.com/";
 /// An instant as a `<time>` writes it.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub struct When {
-    /// Seconds since 1970, which the page's script writes in the visitor's own time.
+    /// Seconds since 1970, which the page's script writes in the visitor's own time. The start of the
+    /// day in UTC when only a day is known.
     pub secs: i64,
+    /// Whether it is a moment, and not a day, which is the same day everywhere.
+    pub timed: bool,
     /// `<time datetime>`.
     pub iso: String,
     /// The instant in words for a browser that does not run the script: UTC to the minute.
@@ -55,8 +57,22 @@ impl When {
         let text = format!("{} {} UTC", &iso[..10], &iso[11..16]);
         Self {
             secs: at.secs(),
+            timed: true,
             iso,
             text,
+        }
+    }
+
+    /// When an episode airs: the day alone when TVmaze gives it no time.
+    pub fn of_air(aired: Option<Timestamp>, only_day: Option<AirDate>) -> Option<Self> {
+        match only_day {
+            Some(day) => Some(Self {
+                secs: day.unix(),
+                timed: false,
+                iso: day.to_string(),
+                text: day.to_string(),
+            }),
+            None => aired.map(Self::of),
         }
     }
 }
@@ -111,7 +127,7 @@ impl Line {
             status: show.status,
             had: show.had,
             aired: show.aired,
-            next: show.next_air.map(When::of),
+            next: When::of_air(show.next_air, show.next_day),
         }
     }
 
@@ -275,7 +291,7 @@ impl AcrossLine {
             heading: heading(&row.show, row.year),
             code: code(row.season, row.number),
             title: row.title,
-            aired: row.aired.map(When::of),
+            aired: When::of_air(row.aired, row.only_day),
         }
     }
 }
@@ -397,6 +413,35 @@ impl Hit {
             network: show.network.unwrap_or_default(),
             status: show.status.unwrap_or_default(),
             link: format!("{TVMAZE_SHOW}{}", show.id),
+        }
+    }
+}
+
+/// Another title of a show, as its page lists it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Title {
+    pub id: TitleId,
+    pub title: String,
+    /// Who says it.
+    pub source: &'static str,
+    /// When a release that has it is the show.
+    pub matches: &'static str,
+}
+
+impl Title {
+    pub fn of(title: TitleView) -> Self {
+        Self {
+            id: title.id,
+            title: title.title,
+            source: match title.source {
+                TitleSource::Tvmaze => "TVmaze",
+                TitleSource::Person => "Added",
+            },
+            matches: match title.standing {
+                Standing::Alone => "Always",
+                Standing::WithId => "With ID",
+                Standing::Never => "Never",
+            },
         }
     }
 }
@@ -784,7 +829,7 @@ impl Episode {
             counted: counts_as_aired(view.aired, true, has, now),
             idle: is_idle(&view.state) && state.next.is_none(),
             title: view.title,
-            aired: view.aired.map(When::of),
+            aired: When::of_air(view.aired, view.only_day),
             monitored: view.monitored,
             state,
             file: view.file.map(|path| path.display().to_string()),
@@ -831,7 +876,7 @@ impl Episode {
             counted: matches!(view.state, EpisodeState::Have(_)),
             idle: is_idle(&view.state),
             title: view.title,
-            aired: view.aired.map(When::of),
+            aired: When::of_air(view.aired, view.only_day),
             monitored: false,
             state,
             search: None,
@@ -1175,6 +1220,7 @@ mod tests {
             number,
             title: format!("Episode {number}"),
             aired: Some(Timestamp::from_secs(NOW.secs() - 100)),
+            only_day: None,
             monitored,
             state,
             last: None,
@@ -1201,6 +1247,7 @@ mod tests {
             season,
             title: title.to_owned(),
             aired: Some(Timestamp::from_secs(NOW.secs() - 100)),
+            only_day: None,
             state,
         }
     }

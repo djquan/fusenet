@@ -12,6 +12,7 @@
 //!   GET  /series/wanted/live?show7=&searches=        the poller of Wanted, the same
 //!   POST /series/add/{tvmaze}            Series::add ──► /series/{id}
 //!   POST /series/{id}/remove | search | monitor | unmonitor | resolution | numbering
+//!   POST /series/{id}/title | title/{tid}/remove    another title of the show
 //!   POST /series/{id}/season/{n}/search | monitor | unmonitor
 //!   POST /series/{id}/episode/{eid}/search | monitor | unmonitor | replace | keep
 //! ```
@@ -35,7 +36,9 @@ use fusenet_tv::upgrade::Wish;
 
 use super::notice::{Kind, with_notice};
 use super::{Chrome, Visit};
-use crate::domain::{AddHow, EpisodeId, Outcome, Phase, SeriesId, SeriesTarget, Timestamp};
+use crate::domain::{
+    AddHow, EpisodeId, Outcome, Phase, SearchId, SeriesId, SeriesTarget, Timestamp, TitleId,
+};
 use crate::http::calendar;
 use crate::http::ctx::field;
 use crate::http::pages::render;
@@ -104,6 +107,10 @@ pub enum Action {
     Resolution(SeriesId),
     /// Number the show as the form says from now on.
     Numbering(SeriesId),
+    /// Find the show by the title the form names too.
+    AddTitle(SeriesId),
+    /// Find the show by this other title of it no more.
+    RemoveTitle(SeriesId, TitleId),
     /// Ask for another file in the place of the one the episode has, or keep that one.
     Replace(SeriesId, EpisodeId, bool),
 }
@@ -165,6 +172,10 @@ pub fn parse(path: &str) -> Option<Action> {
         [id, "remove"] => show_id(id).map(Action::Remove),
         [id, "resolution"] => show_id(id).map(Action::Resolution),
         [id, "numbering"] => show_id(id).map(Action::Numbering),
+        [id, "title"] => show_id(id).map(Action::AddTitle),
+        [id, "title", title, "remove"] => {
+            Some(Action::RemoveTitle(show_id(id)?, TitleId::new(row(title)?)))
+        }
         [id, verb] => Some(Verb::of(verb)?.on(SeriesTarget::Show(show_id(id)?))),
         [id, "season", season, verb] => {
             let season = u16::try_from(number(season)?).ok()?;
@@ -199,6 +210,9 @@ pub(in crate::http::ui) fn refused(error: &SeriesError) -> Response<Body> {
         SeriesError::NotFound | SeriesError::Tvmaze(TvmazeError::NotFound) => StatusCode::NOT_FOUND,
         SeriesError::Already(_) | SeriesError::NoIndexer | SeriesError::Fetching => {
             StatusCode::CONFLICT
+        }
+        SeriesError::NotATitle => {
+            return reply::text(StatusCode::BAD_REQUEST, "the form is not valid");
         }
         SeriesError::NoCategory => StatusCode::UNPROCESSABLE_ENTITY,
         SeriesError::Tvmaze(_) => StatusCode::BAD_GATEWAY,
@@ -401,12 +415,18 @@ pub async fn add_page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
 
 /// `/series/{id}`, or `None` for a show that is not watched.
 pub async fn show_page(visit: &Visit, chrome: &Chrome, id: SeriesId) -> Option<Response<Body>> {
+    let titles = match visit.app.series().titles(id).await {
+        Ok(titles) => titles,
+        Err(SeriesError::NotFound) => return None,
+        Err(error) => return Some(read_failed(&error)),
+    };
     match load(visit, id).await {
         Ok(Some(show)) => Some(reply::html(
             StatusCode::OK,
             render(&view::ShowPage {
                 chrome,
                 show: &show,
+                titles: titles.into_iter().map(model::Title::of).collect(),
             }),
         )),
         Ok(None) => None,
@@ -430,7 +450,7 @@ pub async fn show_live(visit: &Visit, id: SeriesId) -> Response<Body> {
         .list("rows")
         .filter_map(live::read_row)
         .collect();
-    let searches = live::named_searches(&visit.params);
+    let searches = live::Named::read(&visit.params);
     let since = visit
         .params
         .get("since")
@@ -465,7 +485,7 @@ pub async fn show_live(visit: &Visit, id: SeriesId) -> Response<Body> {
         .filter(|id| show.episode(**id).is_none())
         .copied()
         .collect();
-    if rows.is_empty() && gone.is_empty() && targets.is_empty() {
+    if rows.is_empty() && gone.is_empty() && turned.is_none() {
         return reply::empty(StatusCode::NO_CONTENT);
     }
     let mut seasons: Vec<&model::Season> = Vec::new();
@@ -494,7 +514,7 @@ pub async fn show_live(visit: &Visit, id: SeriesId) -> Response<Body> {
 /// a finger; the counts are of what is wanted, and the next load leaves the row out.
 pub async fn wanted_live(visit: &Visit) -> Response<Body> {
     let mut listed = Listed::read(&visit.params);
-    let searches = live::named_searches(&visit.params);
+    let searches = live::Named::read(&visit.params);
     let waiting = match visit.app.store().waiting_series_searches(None).await {
         Ok(mut waiting) => {
             waiting.retain(|target, _| listed.has(target.series()));
@@ -547,7 +567,7 @@ pub async fn wanted_live(visit: &Visit) -> Response<Body> {
             listed.coming.push(show.id);
         }
     }
-    if rows.is_empty() && gone.is_empty() && removed.is_empty() && targets.is_empty() {
+    if rows.is_empty() && gone.is_empty() && removed.is_empty() && turned.is_none() {
         return reply::empty(StatusCode::NO_CONTENT);
     }
     listed.shows.retain(|(id, _)| !removed.contains(id));
@@ -640,25 +660,39 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
             }
             Err(error) => refused(&error),
         },
-        Action::Search(target) => search(visit, target).await,
+        Action::Search(target) => search(visit, target, fields).await,
         Action::Monitor(target, on) => monitor(visit, target, on).await,
         Action::Resolution(id) => resolution(visit, id, fields).await,
         Action::Numbering(id) => numbering(visit, id, fields).await,
-        Action::Replace(id, episode, on) => replace(visit, id, episode, on).await,
+        Action::AddTitle(id) => {
+            let title = field(fields, "title");
+            let done = visit.app.series().add_title(id, title).await;
+            retitled(visit, id, done, true).await
+        }
+        Action::RemoveTitle(id, title) => {
+            let done = visit.app.series().remove_title(id, title).await;
+            retitled(visit, id, done, false).await
+        }
+        Action::Replace(id, episode, on) => replace(visit, id, episode, on, fields).await,
+    }
+}
+
+/// The resolution a form chose, with its tick. The tick is of a resolution, so with any it says
+/// nothing.
+fn wish_of(resolution: ResolutionFilter, fields: &[(String, String)]) -> Wish {
+    Wish {
+        resolution,
+        upgrade: resolution != ResolutionFilter::Any && !field(fields, "upgrade").is_empty(),
     }
 }
 
 /// What the resolution of a show's page and its tick ask. The page shows the choice already, so the
-/// answer changes nothing on it and says that it was taken. The tick is of a resolution, so with
-/// any it says nothing.
+/// answer changes nothing on it and says that it was taken.
 async fn resolution(visit: &Visit, id: SeriesId, fields: &[(String, String)]) -> Response<Body> {
     let Some(resolution) = model::resolution(field(fields, "resolution")) else {
         return reply::text(StatusCode::BAD_REQUEST, "the form is not valid");
     };
-    let wish = Wish {
-        resolution,
-        upgrade: resolution != ResolutionFilter::Any && !field(fields, "upgrade").is_empty(),
-    };
+    let wish = wish_of(resolution, fields);
     if let Err(error) = visit.app.series().set_wish(id, wish).await {
         return refused(&error);
     }
@@ -667,6 +701,29 @@ async fn resolution(visit: &Visit, id: SeriesId, fields: &[(String, String)]) ->
     }
     let said = format!("Resolution: {}", model::wish_label(wish));
     with_notice(reply::empty(StatusCode::NO_CONTENT), Kind::Ok, &said)
+}
+
+/// Answers a button of the other titles of a show with the titles it has now.
+async fn retitled(
+    visit: &Visit,
+    id: SeriesId,
+    done: Result<(), SeriesError>,
+    added: bool,
+) -> Response<Body> {
+    let titles = match done {
+        Ok(()) if !visit.htmx => return reply::redirect(&visit.at(&format!("/series/{id}"))),
+        Ok(()) => visit.app.series().titles(id).await,
+        Err(error) => Err(error),
+    };
+    match titles {
+        Ok(titles) => fragment(&view::TitlesFragment {
+            base: &visit.base,
+            show: id,
+            titles: titles.into_iter().map(model::Title::of).collect(),
+            added,
+        }),
+        Err(error) => refused(&error),
+    }
 }
 
 /// What the numbering of a show's page asks. The page shows the choice already, so the answer
@@ -703,16 +760,11 @@ async fn add(visit: &Visit, tvmaze: u32, fields: &[(String, String)]) -> Respons
     ) else {
         return reply::text(StatusCode::BAD_REQUEST, "the form is not valid");
     };
+    let wish = wish_of(resolution, fields);
     match visit
         .app
         .series()
-        .add(
-            tvmaze,
-            AddHow {
-                resolution,
-                monitor,
-            },
-        )
+        .add(tvmaze, AddHow { wish, monitor })
         .await
     {
         Ok(id) | Err(SeriesError::Already(id)) => landed(visit, &format!("/series/{id}")),
@@ -730,9 +782,13 @@ async fn open(visit: &Visit, show: SeriesId) -> Result<Show, Response<Body>> {
 }
 
 /// Asks for the search of a target the show has a Search for, and answers with its button, which is
-/// busy while the search waits. The event wakes the page's poller, which finds the search over and
-/// draws the button again.
-async fn search(visit: &Visit, target: SeriesTarget) -> Response<Body> {
+/// busy while the search waits. The event wakes the page's poller once the answer is on the page,
+/// which names the search to it: it finds it over, however soon that was, and draws the button again.
+async fn search(
+    visit: &Visit,
+    target: SeriesTarget,
+    fields: &[(String, String)],
+) -> Response<Body> {
     let show = match open(visit, target.series()).await {
         Ok(show) => show,
         Err(refusal) => return refusal,
@@ -740,9 +796,10 @@ async fn search(visit: &Visit, target: SeriesTarget) -> Response<Body> {
     let Some(button) = show.search_of(target) else {
         return refused(&SeriesError::NotFound);
     };
-    if let Err(error) = visit.app.series().ask_search(target).await {
-        return refused(&error);
-    }
+    let search = match visit.app.series().ask_search(target).await {
+        Ok(search) => search,
+        Err(error) => return refused(&error),
+    };
     if !visit.htmx {
         return reply::redirect(&visit.at(&format!("/series/{}", target.series())));
     }
@@ -750,13 +807,34 @@ async fn search(visit: &Visit, target: SeriesTarget) -> Response<Body> {
         waiting: true,
         ..button.clone()
     };
-    let mut answer = fragment(&view::SearchFragment {
+    asked_for(fragment(&view::SearchFragment {
         base: &visit.base,
         button: &button,
-    });
-    answer
-        .headers_mut()
-        .insert("hx-trigger", HeaderValue::from_static(view::ASKED));
+        asked: asked_with(fields, Some(search), target),
+    }))
+}
+
+/// The searches asked for on a page, as its form named them, and `search` of `target`.
+fn asked_with(
+    fields: &[(String, String)],
+    search: Option<SearchId>,
+    target: SeriesTarget,
+) -> String {
+    let before = field(fields, "asked").split(',');
+    let named = before.filter_map(live::read_search);
+    let named = named.chain(search.map(|search| (search, target)));
+    let named: Vec<String> = named
+        .map(|(id, target)| live::name_search(id, target))
+        .collect();
+    named.join(",")
+}
+
+/// `answer`, which wakes the page's poller once it is on the page.
+fn asked_for(mut answer: Response<Body>) -> Response<Body> {
+    answer.headers_mut().insert(
+        "hx-trigger-after-swap",
+        HeaderValue::from_static(view::ASKED),
+    );
     answer
 }
 
@@ -790,6 +868,7 @@ async fn monitor(visit: &Visit, target: SeriesTarget, on: bool) -> Response<Body
                 show: &show,
                 season,
                 episode,
+                asked: None,
             }),
             None => refused(&SeriesError::NotFound),
         },
@@ -797,8 +876,16 @@ async fn monitor(visit: &Visit, target: SeriesTarget, on: bool) -> Response<Body
 }
 
 /// Asks for another file in the place of the one the episode has, or keeps that one, and answers
-/// with the episode's row, whose Details stay open. The event wakes the page's poller, which says what the search came to.
-async fn replace(visit: &Visit, id: SeriesId, episode: EpisodeId, on: bool) -> Response<Body> {
+/// with the episode's row, whose Details stay open. The event wakes the page's poller, which says what
+/// the search came to: the answer names the search, so that the poller leaves the row as it is while
+/// it waits.
+async fn replace(
+    visit: &Visit,
+    id: SeriesId,
+    episode: EpisodeId,
+    on: bool,
+    fields: &[(String, String)],
+) -> Response<Body> {
     let series = visit.app.series();
     let done = if on {
         series.replace(id, episode).await
@@ -820,16 +907,15 @@ async fn replace(visit: &Visit, id: SeriesId, episode: EpisodeId, on: bool) -> R
     };
     let mut episode = episode.clone();
     episode.open = true;
-    let mut answer = fragment(&view::EpisodeFragment {
+    let target = SeriesTarget::Episode(id, episode.id);
+    let search = show.searching.get(&target).copied();
+    asked_for(fragment(&view::EpisodeFragment {
         base: &visit.base,
         show: &show,
         season,
         episode: &episode,
-    });
-    answer
-        .headers_mut()
-        .insert("hx-trigger", HeaderValue::from_static(view::ASKED));
-    answer
+        asked: Some(asked_with(fields, search, target)),
+    }))
 }
 
 #[cfg(test)]
@@ -894,6 +980,11 @@ mod tests {
             ("/series/7/episode/12/search", Action::Search(episode)),
             ("/series/7/resolution", Action::Resolution(SeriesId::new(7))),
             ("/series/7/numbering", Action::Numbering(SeriesId::new(7))),
+            ("/series/7/title", Action::AddTitle(SeriesId::new(7))),
+            (
+                "/series/7/title/4/remove",
+                Action::RemoveTitle(SeriesId::new(7), TitleId::new(4)),
+            ),
             (
                 "/series/7/episode/12/replace",
                 Action::Replace(SeriesId::new(7), EpisodeId::new(12), true),
@@ -931,6 +1022,9 @@ mod tests {
             "/series/7/season/2/remove",
             "/series/7/season/2/resolution",
             "/series/7/season/2/numbering",
+            "/series/7/title/0/remove",
+            "/series/7/title/4",
+            "/series/7/title/4/add",
             "/series/7/episode/0/search",
             "/series/7/replace",
             "/series/7/season/2/replace",

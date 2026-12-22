@@ -325,5 +325,4 @@ No mocks. Every test that needs TVmaze starts the fake from `fusenet-testserver`
 - Upgrades to a better resolution until a cutoff.
 - A Sonarr `/api/v3` subset so Overseerr and Jellyseerr can add shows.
 - Importing a library whose files have other names than the import gives.
-- Alternate titles from TVmaze's `akas` for matching.
 - A show with no TheTVDB id is searched by its TVmaze id, so only on indexers whose caps list `tvmazeid`; an indexer that takes neither is read through the feed only, so an episode of such a show waits for its release to be among an indexer's newest.

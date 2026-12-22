@@ -754,17 +754,49 @@ async fn the_feed_interval_is_the_one_the_settings_say() {
     assert_eq!(feeds(&w), 2);
 }
 
+/// Two shows of one title: a release that has only the title could be of either, and its year or
+/// country says which.
+#[tokio::test]
+async fn a_release_of_a_title_two_shows_have_is_taken_when_it_says_which() {
+    let mut w = World::start(Spec::new(&[("Twin.Peaks.S01E01.mkv", 10_000)])).await;
+    let aired = w.now() - DAY;
+    let twin = |id, premiered| {
+        FakeShow::new(id, "Twin Peaks", Some(premiered)).episode(1, 1, "Pilot", Some(aired))
+    };
+    w.tvmaze
+        .set_shows(vec![twin(1, "1990-04-08"), twin(2, "2017-05-21")]);
+    w.add_all(1).await;
+    let second = w.add_all(2).await;
+    let nzb = w.nzb(0);
+    let list = |title| vec![release(title, None, 1, 1, nzb.clone())];
+    w.indexer
+        .set_releases(list("Twin.Peaks.S01E01.1080p.WEB.h264-FUSE"));
+    w.step().await;
+    assert_eq!(w.live_titles().await, [""; 0]);
+    w.indexer
+        .set_releases(list("Twin.Peaks.2017.S01E01.1080p.WEB.h264-FUSE"));
+    w.advance(15 * 60);
+    w.step().await;
+    let grabs = w.live_grabs().await;
+    assert_eq!(grabs.len(), 1);
+    assert_eq!(grabs[0].series, second);
+}
+
 #[tokio::test]
 async fn two_shows_that_a_release_fits_never_grab_it_twice() {
     let mut w = World::start(Spec::new(&[("Twin.Peaks.S01E01.mkv", 10_000)])).await;
     let aired = w.now() - DAY;
     w.tvmaze.set_shows(vec![
-        FakeShow::new(1, "Twin Peaks", Some("1990-04-08")).episode(1, 1, "Pilot", Some(aired)),
-        FakeShow::new(2, "Twin Peaks", Some("2017-05-21")).episode(1, 1, "Part 1", Some(aired)),
+        FakeShow::new(1, "Twin Peaks", Some("1990-04-08"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(aired)),
+        FakeShow::new(2, "Twin Peaks", Some("2017-05-21"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Part 1", Some(aired)),
     ]);
     let title = "Twin.Peaks.S01E01.1080p.WEB.h264-FUSE";
     w.indexer
-        .set_releases(vec![release(title, None, 1, 1, w.nzb(0))]);
+        .set_releases(vec![release(title, Some(TVDB), 1, 1, w.nzb(0))]);
     let first = w.add_all(1).await;
     let second = w.add_all(2).await;
 

@@ -338,6 +338,7 @@ async fn a_crash_after_a_proper_is_placed_beside_the_file_it_replaces() {
 #[tokio::test(flavor = "multi_thread")]
 async fn a_crash_after_the_first_file_of_a_pack_is_placed_and_after_its_first_old_one_left() {
     for point in [
+        "after_library_claim",
         "mid_library_place",
         "after_library_place",
         "after_library_settle",

@@ -1146,6 +1146,8 @@ async fn an_import_that_runs_again_tells_the_new_file_from_those_that_gave_way()
     let folder = bring(&mut w, 3).await;
     let [video] = files_below(&folder).try_into().unwrap();
     let third = PILOT_720.replace("Pilot [", "Pilot (3) [");
+    let job = w.live_grabs().await.remove(0).nzo_id;
+    w.claim(&job, &third, w.video(3).len()).await;
     fs::rename(folder.join(video), w.library.join(&third)).unwrap();
     w.step().await;
     assert_eq!(recorded(&w, id).await[0].1, Path::new(&third));
@@ -1157,4 +1159,108 @@ async fn an_import_that_runs_again_tells_the_new_file_from_those_that_gave_way()
     assert_eq!(w.library_files(), [third]);
     let left: Vec<Vec<u8>> = replaced(&w).into_iter().map(|(_, bytes)| bytes).collect();
     assert_eq!(left, [w.video(1), w.video(2)]);
+}
+
+// A person's file that is there before the first one of fusenet's.
+
+/// Puts a file of a person's in the library at `path`, and says its bytes.
+fn put(w: &World, path: &str) -> Vec<u8> {
+    let bytes = b"a person's own copy".to_vec();
+    let at = w.library.join(path);
+    fs::create_dir_all(at.parent().unwrap()).unwrap();
+    fs::write(at, &bytes).unwrap();
+    bytes
+}
+
+/// The file stood where the first import of the episode was to put its own. It is the episode's, and
+/// no better release ever takes its place by itself: a file that is not fusenet's is not moved.
+#[tokio::test]
+async fn a_persons_file_in_the_way_of_the_first_import_is_never_replaced_by_itself() {
+    let mut w = world(1).await;
+    list(&w, &[P720]);
+    let id = w.add_up_to(OFFICE, Resolution::R1080).await;
+    w.step().await;
+    let theirs = put(&w, PILOT_720);
+    import(&mut w).await;
+    assert_eq!(
+        recorded(&w, id).await,
+        [(1, PathBuf::from(PILOT_720), theirs.len() as u64)],
+        "the episode has it"
+    );
+    assert_eq!(told(&w), 1);
+    for better in [P1080, PROPER, REAL_PROPER] {
+        list(&w, &[P720, better]);
+        feed(&mut w).await;
+        assert_eq!(w.live_titles().await, [""; 0], "{}", title(better));
+    }
+    w.advance(DAY);
+    w.step().await;
+    assert_eq!(
+        w.live_titles().await,
+        [""; 0],
+        "nor by a search of the schedule"
+    );
+    assert_eq!(w.library_files(), [PILOT_720]);
+    assert_eq!(library_bytes(&w, PILOT_720), theirs);
+    assert_eq!(replaced(&w), []);
+
+    // The person may ask for another all the same, and theirs is kept for a week.
+    press_replace(&w, id).await.unwrap();
+    w.step().await;
+    import(&mut w).await;
+    let kept = replaced(&w);
+    assert_eq!(kept.len(), 1);
+    assert_eq!(kept[0].1, theirs);
+}
+
+/// The review's: a job that has no video at all took the only copy a person had for its import, by the
+/// name alone, and a better release then had it removed a week later.
+#[tokio::test]
+async fn a_persons_file_is_not_taken_for_that_of_a_job_that_has_no_video() {
+    let mut w = World::start(Spec::new(&[("readme.txt", 5_000), ("good.mkv", 20_000)])).await;
+    let show = FakeShow::new(OFFICE, "The Office", Some("2005-03-24")).tvdb(TVDB);
+    w.tvmaze
+        .set_shows(vec![show.episode(1, 1, "Pilot", Some(w.now() - DAY))]);
+    let listed = |title, nzb| vec![release(title, Some(TVDB), 1, 1, nzb)];
+    w.indexer.set_releases(listed(title(P720), w.nzb(0)));
+    let id = w.add_up_to(OFFICE, Resolution::R1080).await;
+    w.step().await;
+    let path = format!("{SEASON}/The Office (2005) - S01E01 - Pilot.mkv");
+    let theirs = put(&w, &path);
+    import(&mut w).await;
+    assert_eq!(recorded(&w, id).await.len(), 1, "the episode has it");
+    w.indexer.set_releases(listed(title(P1080), w.nzb(1)));
+    feed(&mut w).await;
+    assert_eq!(w.live_titles().await, [""; 0]);
+    w.advance(7 * DAY + 60);
+    w.step().await;
+    assert_eq!(w.library_files(), [path.as_str()]);
+    assert_eq!(library_bytes(&w, &path), theirs);
+}
+
+/// A pack that has no video for an episode whose file a person put there takes nothing from it, be it
+/// of the name and the quality that one of the pack would have.
+#[tokio::test]
+async fn a_persons_file_of_an_episode_a_pack_did_not_bring_is_never_replaced_by_itself() {
+    let mut w = world(2).await;
+    let season = "The.Office.S01.720p.WEB.h264-FUSE";
+    w.indexer
+        .set_releases(vec![pack(season, Some(TVDB), 1, w.nzb(P720))]);
+    let id = w.add_up_to(OFFICE, Resolution::R1080).await;
+    w.step().await;
+    let theirs = put(&w, SECOND_AT_720);
+    import(&mut w).await;
+    assert_eq!(w.library_files(), [PILOT_720, SECOND_AT_720]);
+    let files: Vec<_> = recorded(&w, id).await;
+    assert_eq!(files.len(), 2, "each episode has its file: {files:?}");
+    list(&w, &[SECOND_1080]);
+    feed(&mut w).await;
+    assert_eq!(w.live_titles().await, [""; 0]);
+    assert_eq!(library_bytes(&w, SECOND_AT_720), theirs);
+    // The one fusenet filed is upgraded as ever.
+    list(&w, &[P1080]);
+    feed(&mut w).await;
+    import(&mut w).await;
+    assert_eq!(w.library_files(), [PILOT_1080, SECOND_AT_720]);
+    assert_eq!(library_bytes(&w, SECOND_AT_720), theirs);
 }

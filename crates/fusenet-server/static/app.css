@@ -4123,6 +4123,65 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   margin-bottom: var(--space-3);
 }
 
+/* The other titles of a show, folded under its seasons as one of them is. */
+.show-titles {
+  margin-top: var(--space-5);
+}
+
+.show-titles[open] > .season-head > h2::before {
+  content: "\25BE";
+}
+
+.titles > tbody > tr > :is(.col-source, .col-match) {
+  color: var(--ink-soft);
+  font-size: var(--text-small);
+  white-space: nowrap;
+}
+
+.titles .col-act {
+  padding-right: 0;
+  text-align: right;
+}
+
+.title-add {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-3);
+  align-items: end;
+  margin-top: var(--space-3);
+}
+
+.title-add > .field {
+  flex: 0 1 24rem;
+}
+
+@media (max-width: 47.5rem) {
+  .titles > tbody > tr {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    align-items: center;
+  }
+
+  .titles > tbody > tr > .col-title {
+    grid-area: 1 / 1 / 2 / 3;
+  }
+
+  .titles > tbody > tr > .col-source {
+    grid-area: 2 / 1;
+  }
+
+  .titles > tbody > tr > .col-match {
+    grid-area: 2 / 2;
+  }
+
+  .titles > tbody > tr > .col-act {
+    grid-area: 1 / 3 / 3 / 4;
+  }
+
+  .title-add > .field {
+    flex: 1 1 12rem;
+  }
+}
+
 /* What an episode is: its word, then its quality or why it is not here. */
 .col-state > .state {
   color: var(--wire, var(--ink-soft));
@@ -4282,6 +4341,10 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 
   .hits > tbody > tr:has(select) > :is(.col-resolution, .col-monitor, .col-add) {
     order: 2;
+  }
+
+  .hits > tbody > tr > .col-resolution:not(:has(option[value="any"]:checked)):has(.show-lower) {
+    margin-bottom: var(--space-2);
   }
 
   .hits > tbody > tr > td:empty {

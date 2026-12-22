@@ -5,6 +5,8 @@
 //!   rows=12.9f3a01c2,13.0b77e410    an episode, and the digest of the state the page shows it in
 //!   searches=5.7,6.7s2,8.7e12       a search the page shows waiting, and the Search it is of: of the
 //!                                   show 7, of its season 2, of its episode 12
+//!   asked=8.7e12                    the searches that were asked for on the page since it was drawn,
+//!                                   which may be over before its poller hears of them
 //!   show7=12.9f3a01c2&coming=7      Wanted names every row it has, under its show, and the shows
 //!                                   with a row that a job fetches
 //! ```
@@ -56,13 +58,18 @@ pub fn name_searches(searching: &Searching) -> String {
     waiting.sort_by_key(|(id, _)| *id);
     let names: Vec<String> = waiting
         .into_iter()
-        .map(|(id, target)| match target {
-            SeriesTarget::Show(show) => format!("{id}.{show}"),
-            SeriesTarget::Season(show, season) => format!("{id}.{show}s{season}"),
-            SeriesTarget::Episode(show, episode) => format!("{id}.{show}e{episode}"),
-        })
+        .map(|(id, target)| name_search(id, target))
         .collect();
     names.join(",")
+}
+
+/// One search, as `searches=` and `asked=` name it.
+pub fn name_search(id: SearchId, target: SeriesTarget) -> String {
+    match target {
+        SeriesTarget::Show(show) => format!("{id}.{show}"),
+        SeriesTarget::Season(show, season) => format!("{id}.{show}s{season}"),
+        SeriesTarget::Episode(show, episode) => format!("{id}.{show}e{episode}"),
+    }
 }
 
 /// The search a part of `searches=` names.
@@ -78,9 +85,30 @@ pub fn read_search(text: &str) -> Option<(SearchId, SeriesTarget)> {
     Some((SearchId::new(row(id)?), target))
 }
 
-/// The searches `searches=` names.
-pub fn named_searches(params: &Params) -> HashMap<SearchId, SeriesTarget> {
-    params.list("searches").filter_map(read_search).collect()
+/// The searches a page shows waiting.
+#[derive(Debug, Default)]
+pub struct Named {
+    /// Those it was drawn with, which its poller asks about.
+    pub drawn: HashMap<SearchId, SeriesTarget>,
+    /// Those that were asked for on it since.
+    pub asked: HashMap<SearchId, SeriesTarget>,
+}
+
+impl Named {
+    /// The searches the address of a poller names.
+    pub fn read(params: &Params) -> Self {
+        let named = |name| params.list(name).filter_map(read_search).collect();
+        Self {
+            drawn: named("searches"),
+            asked: named("asked"),
+        }
+    }
+
+    fn has(&self, id: SearchId, target: SeriesTarget) -> bool {
+        [&self.drawn, &self.asked]
+            .iter()
+            .any(|named| named.get(&id) == Some(&target))
+    }
 }
 
 /// The rows of Wanted, as its poller names them: only a row that is on the page can be drawn again,
@@ -134,22 +162,33 @@ impl Listed {
 pub struct Turned {
     pub over: Vec<(SearchId, SeriesTarget)>,
     pub begun: Vec<SeriesTarget>,
+    /// Whether one that was asked for on the page waits: its button is as it is, and the poller has
+    /// to ask about it from now on.
+    pub waits: bool,
 }
 
 impl Turned {
-    pub fn of(named: &HashMap<SearchId, SeriesTarget>, waiting: &Searching) -> Self {
-        let mut over: Vec<(SearchId, SeriesTarget)> = named
-            .iter()
-            .filter(|(id, target)| waiting.get(target) != Some(id))
+    pub fn of(named: &Named, waiting: &Searching) -> Self {
+        let is_waiting = |(id, target): (&SearchId, &SeriesTarget)| waiting.get(target) == Some(id);
+        let mut over: Vec<(SearchId, SeriesTarget)> = (named.drawn.iter())
+            .chain(&named.asked)
+            .filter(|(id, target)| !is_waiting((*id, *target)))
             .map(|(id, target)| (*id, *target))
             .collect();
         over.sort_by_key(|(id, _)| *id);
+        over.dedup();
         let begun = waiting
             .iter()
-            .filter(|(target, id)| named.get(id) != Some(target))
+            .filter(|(target, id)| !named.has(**id, **target))
             .map(|(target, _)| *target)
             .collect();
-        Self { over, begun }
+        let waits = named.asked.iter().any(is_waiting);
+        Self { over, begun, waits }
+    }
+
+    /// Whether the page is right about its searches, and its poller too.
+    pub fn is_none(&self) -> bool {
+        self.over.is_empty() && self.begun.is_empty() && !self.waits
     }
 
     /// What each button that is to be drawn again searches for, each once.
@@ -223,7 +262,14 @@ mod tests {
             (target(3), SearchId::new(4)),
             (target(5), SearchId::new(5)),
         ]);
-        let turned = Turned::of(&named, &waiting);
+        let turned = Turned::of(
+            &Named {
+                drawn: named,
+                asked: HashMap::new(),
+            },
+            &waiting,
+        );
+        assert!(!turned.waits);
         assert_eq!(
             turned.over,
             [(SearchId::new(2), target(2)), (SearchId::new(3), target(3))]
@@ -234,5 +280,20 @@ mod tests {
             _ => 0,
         });
         assert_eq!(targets, [target(2), target(3), target(5)]);
+    }
+
+    #[test]
+    fn a_search_asked_for_on_the_page_is_over_or_is_asked_about_from_then_on() {
+        let target = SeriesTarget::Show(SeriesId::new(7));
+        let named = Named {
+            drawn: HashMap::new(),
+            asked: HashMap::from([(SearchId::new(1), target)]),
+        };
+        let waits = Turned::of(&named, &HashMap::from([(target, SearchId::new(1))]));
+        assert!(waits.waits && !waits.is_none());
+        assert_eq!(waits.targets(), [], "its button is busy already");
+        let over = Turned::of(&named, &HashMap::new());
+        assert!(!over.waits);
+        assert_eq!(over.targets(), [target]);
     }
 }

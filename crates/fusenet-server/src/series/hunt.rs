@@ -36,6 +36,7 @@ use fusenet_tv::Scheme;
 use fusenet_tv::choose::{self, Offer, Pick, ResolutionFilter, Show};
 
 use super::model::Named;
+use super::titles::{Names, OTHERS_ASKED};
 use super::{ANIME_NEWZNAB_CATEGORY, Hunt, SeriesError, TV_NEWZNAB_CATEGORY};
 use crate::app::AppState;
 use crate::collect::offers::{GONE_FOR_SECS, Gone, has_indexer, offers, taken_since};
@@ -52,6 +53,10 @@ pub(super) const SEARCHES_PER_STEP: usize = 20;
 
 /// How many pages of an answer one search reads at most.
 const PAGES_PER_SEARCH: usize = 5;
+
+// A search by text asks by the show's own title, its others and by season and number, each as far as
+// its pages go. One that a step had no asks for would begin again in every step and never end.
+const _: () = assert!((OTHERS_ASKED + 2) * PAGES_PER_SEARCH <= SEARCHES_PER_STEP);
 
 /// How many years of a season of a daily show one search asks for, the latest first. An episode of
 /// an earlier one is asked for by its day.
@@ -175,7 +180,9 @@ pub(super) fn request(show: &Show, title: &str, ask: Ask) -> Request {
 /// - a daily show's episode by its day, `season=2024&ep=01/15`, and more of them by their years,
 ///   `season=2024`;
 /// - an anime's episode by the title and its absolute number, `t=search&q=Title 07`, and more of
-///   them by the title, both in the category of anime.
+///   them by the title, both in the category of anime. Then the same by its other titles
+///   ([`Hunt::other_titles`]), one after the other: a show whose releases have its own title is
+///   asked for once.
 fn requests(hunt: &Hunt, ask: Ask, wanted: &[(u16, u16)]) -> (Vec<Request>, bool) {
     let numbers = &hunt.wants.numbers;
     let by_season = request(&hunt.show, &hunt.title, ask);
@@ -209,18 +216,21 @@ fn requests(hunt: &Hunt, ask: Ask, wanted: &[(u16, u16)]) -> (Vec<Request>, bool
             }
         }
         Scheme::Absolute => {
-            let title = search_words(&hunt.title);
-            let query = match ask {
-                Ask::Season(_) => Some(title),
+            let count = match ask {
+                Ask::Season(_) => Some(String::new()),
                 Ask::Episode(season, number) => numbers
                     .absolute_of((season, number))
-                    .map(|absolute| format!("{title} {absolute:02}")),
+                    .map(|absolute| format!(" {absolute:02}")),
             };
-            asked.extend(query.filter(|query| !query.trim().is_empty()).map(|query| {
-                let mut request = Request::new(Function::Search);
-                request.categories = vec![ANIME_NEWZNAB_CATEGORY];
-                request.query = Some(query);
-                request
+            let titles = [&hunt.title].into_iter().chain(&hunt.other_titles);
+            let words = titles.map(|title| search_words(title));
+            asked.extend(count.into_iter().flat_map(|count| {
+                let words = words.clone().filter(|words| !words.is_empty());
+                words.map(move |words| Request {
+                    categories: vec![ANIME_NEWZNAB_CATEGORY],
+                    query: Some(format!("{words}{count}")),
+                    ..Request::new(Function::Search)
+                })
             }));
         }
     }
@@ -315,6 +325,9 @@ pub(super) struct Hunter<'a> {
     /// The titles of the releases that were grabbed for a show lately, and those this step grabs:
     /// no show takes a release another has.
     taken: HashSet<String>,
+    /// Which show has which title. `None` when the store could not say, and then no show is
+    /// looked at: a title that two of them have would be taken for either.
+    names: Option<Names>,
     gone: &'a mut Gone,
     searching: &'a mut Searching,
 }
@@ -333,7 +346,9 @@ impl<'a> Hunter<'a> {
             .await
             .reached("read the grabs of the shows")?
             .unwrap_or_default();
+        let names = app.series().names().await;
         Ok(Self {
+            names: names.reached("read the titles of the shows")?,
             app,
             snap: app.snapshot(),
             who: Who::default(),
@@ -403,7 +418,10 @@ impl<'a> Hunter<'a> {
     /// that is to be replaced, the blocked ones too: that file's own is one. Every other look
     /// leaves out the held episodes and the blocked releases.
     async fn look(&self, series: SeriesId, named: Named) -> Result<Looked, Stopped> {
-        let mut hunt = match self.app.series().hunt_for(series, named).await {
+        let Some(names) = &self.names else {
+            return Ok(Looked::Unreadable);
+        };
+        let mut hunt = match self.app.series().hunt_for(series, named, names).await {
             Ok(hunt) => Box::new(hunt),
             Err(SeriesError::NotFound) => return Ok(Looked::Gone),
             Err(error) => {
@@ -847,6 +865,7 @@ mod tests {
     fn show(tvdb: Option<u32>, tvmaze: Option<u32>) -> Show {
         Show {
             keys: vec!["theoffice".to_owned()],
+            doubtful: Vec::new(),
             tvdb,
             tvmaze,
             year: None,
@@ -869,6 +888,7 @@ mod tests {
         Hunt {
             id: SHOW,
             title: "The Office".to_owned(),
+            other_titles: Vec::new(),
             folder: "The Office (2005)".to_owned(),
             show: show(Some(73244), Some(526)),
             wants: Wants {
@@ -1188,6 +1208,39 @@ mod tests {
             1,
             "no words to ask by"
         );
+    }
+
+    /// What an anime costs an indexer: one request while its own title finds it, one more for each of
+    /// at most two others, and the one by season. Every other show costs what it did.
+    #[test]
+    fn an_anime_is_asked_for_by_its_other_titles_after_its_own_and_no_other_show_is() {
+        let all = [(1, 1), (1, 2)];
+        let hunt = |scheme| {
+            let mut hunt = numbered(hunting(&all, &all, &[(1, 2, true)]), scheme, "2024-01-02");
+            hunt.other_titles = vec!["Hoshi no Daidokoro".to_owned(), "Kitchen-Star!".to_owned()];
+            hunt
+        };
+        assert_eq!(
+            asked_of(&hunt(Scheme::Absolute), Ask::Episode(1, 2)).0,
+            [
+                "search [5070], The Office 02",
+                "search [5070], Hoshi no Daidokoro 02",
+                "search [5070], Kitchen Star 02",
+                "tvsearch [5000], tvdb 73244, season 1, ep 2"
+            ]
+        );
+        assert_eq!(asked_of(&hunt(Scheme::Absolute), Ask::Season(1)).0.len(), 4);
+        for scheme in [Scheme::Seasons, Scheme::Daily] {
+            let mut plain = hunt(scheme);
+            plain.other_titles.clear();
+            for ask in [Ask::Episode(1, 2), Ask::Season(1)] {
+                assert_eq!(
+                    asked_of(&hunt(scheme), ask),
+                    asked_of(&plain, ask),
+                    "{scheme}"
+                );
+            }
+        }
     }
 
     #[test]

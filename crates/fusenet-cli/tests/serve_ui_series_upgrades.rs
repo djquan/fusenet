@@ -123,7 +123,10 @@ async fn replace_blocks_the_release_searches_at_once_and_keep_takes_it_back() {
 
     let asked = world.htmx(&format!("{base}/replace"), &[]).await;
     assert_eq!(asked.status, 200, "{}", asked.text());
-    assert_eq!(asked.header("hx-trigger"), Some("{\"series-asked\":true}"));
+    assert_eq!(
+        asked.header("hx-trigger-after-swap"),
+        Some("{\"series-asked\":true}")
+    );
     let html = asked.text();
     assert_eq!(
         state_cell(&html, pilot),

@@ -9,6 +9,9 @@
 //! special: it would move the count of every episode after it. `UNIQUE (series, season, number)` is checked as each
 //! row is written, so an episode that TVmaze renumbers is first moved out of the way (to season
 //! -1, number -id), which no episode can be, and then written with its new place.
+//!
+//! An answer with no episode at all for a show that has some changes nothing: TVmaze is wrong for a
+//! while, and to believe it would lose what each episode is monitored for.
 
 use std::collections::{HashMap, HashSet};
 
@@ -16,7 +19,7 @@ use fusenet_tv::tvmaze::{Episode, Show};
 use fusenet_tv::{AirDate, Scheme};
 use rusqlite::{Connection, params};
 
-use super::{StoreError, day, series_by_id};
+use super::{StoreError, day, series_by_id, titles};
 use crate::domain::{SeriesId, Timestamp};
 
 /// What a refresh changed.
@@ -52,6 +55,12 @@ pub(super) fn refresh(
     let Some(series) = series_by_id(conn, id)? else {
         return Ok(None);
     };
+    let stored = stored_episodes(conn, id)?;
+    if show.episodes.is_empty() && !stored.is_empty() {
+        conn.prepare("UPDATE series SET refreshed = ?2 WHERE id = ?1")?
+            .execute([id.get(), now.secs()])?;
+        return Ok(Some(Refreshed::default()));
+    }
     conn.prepare(
         "UPDATE series SET tvdb = ?2, imdb = ?3, title = ?4, year = ?5, status = ?6, \
          network = ?7, country = ?8, refreshed = ?9, \
@@ -69,9 +78,11 @@ pub(super) fn refresh(
         now.secs(),
         show.numbering.to_string(),
     ])?;
+    if let Some(titles) = &show.titles {
+        titles::take(conn, id, &show.name, titles)?;
+    }
     let counted = series_by_id(conn, id)?.is_some_and(|now| now.numbering == Scheme::Absolute);
 
-    let stored = stored_episodes(conn, id)?;
     let plan = Plan::make(&stored, &show.episodes);
     let mut counts = Refreshed::default();
 

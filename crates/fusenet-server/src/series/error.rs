@@ -13,6 +13,9 @@ pub enum SeriesError {
     /// No such show, season or episode.
     #[error("no such show, season or episode")]
     NotFound,
+    /// A title that no release could have: it has no letter or digit, or is too long.
+    #[error("not a title")]
+    NotATitle,
     /// TVmaze gave no answer.
     #[error(transparent)]
     Tvmaze(#[from] TvmazeError),

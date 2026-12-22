@@ -1,6 +1,8 @@
 //! `title::key`: the key two spellings of one show share, and the keys of two shows do not.
 
-use fusenet_tv::title::{Name, key};
+#![allow(clippy::unwrap_used)]
+
+use fusenet_tv::title::{Name, Worth, key, worth};
 
 #[test]
 fn the_plans_example_gives_one_key_from_both_spellings() {
@@ -297,4 +299,141 @@ fn a_key_holds_only_lowercase_letters_and_digits() {
 fn a_very_long_title_is_read_in_one_pass() {
     let long = "word ".repeat(200_000);
     assert_eq!(key(&long).len(), 4 * 200_000);
+}
+
+/// The other titles of a show that is called `own`, each with what it is good for.
+#[test]
+fn another_title_means_the_show_when_it_can_mean_no_other() {
+    use Worth::{None as No, Title, Vague};
+    for (own, year, others) in [
+        (
+            "Frieren: Beyond Journey's End",
+            2023,
+            &[
+                ("Sousou no Frieren", Title),
+                ("Frieren", Title),
+                ("Frieren: Nach dem Ende der Reise", Title),
+                ("Фрірен, що проводжає в останню путь", Title),
+                ("葬送のフリーレン", Title),
+                ("Sousou no Frieren 2023", Title),
+                ("Sousou no Frieren (2025)", No),
+                ("Sousou no Frieren 2nd Season", No),
+                ("Sousou no Frieren Second Season", No),
+                ("Frieren Season 2", No),
+                ("Frieren 2", No),
+                ("Frieren S2", No),
+                ("Frieren: The Movie", No),
+                ("Frieren Specials", No),
+                ("?!", No),
+                ("", No),
+            ][..],
+        ),
+        (
+            "Overlord",
+            2015,
+            &[
+                ("Overlord II - (S2)", No),
+                ("Overlord III", No),
+                ("Overlord IV", No),
+                ("Overlord: The Final Season", No),
+                ("オーバーロード", Title),
+            ],
+        ),
+        (
+            "Demon Slayer",
+            2019,
+            &[
+                ("Kimetsu no Yaiba", Title),
+                ("Kimetsu no Yaiba: Yuukaku-hen", No),
+                ("Demon Slayer: Entertainment District Arc", No),
+                ("Demon Slayer Part 2", No),
+                ("Demon Slayer, 2. Staffel", No),
+                ("鬼滅の刃", Title),
+            ],
+        ),
+        (
+            "Game of Thrones",
+            2011,
+            &[
+                ("GoT", Vague),
+                ("A Song of Ice and Fire", Title),
+                ("Game", Vague),
+                ("The Show", Vague),
+                ("The Last War", Vague),
+                ("Friends", Vague),
+                ("Heroes", Vague),
+                ("24 7 365", Vague),
+                ("王", Vague),
+            ],
+        ),
+        (
+            "Mob Psycho",
+            2016,
+            &[("Mob Psycho 100", No), ("Spy x Family", Title)],
+        ),
+        (
+            "Monster #8",
+            2024,
+            &[
+                ("Kaiju No. 8", Title),
+                ("Studio 60 on the Sunset Strip", Title),
+            ],
+        ),
+    ] {
+        for (other, expected) in others {
+            assert_eq!(
+                worth(other, &[own], Some(year)),
+                *expected,
+                "{other} of {own}"
+            );
+        }
+    }
+    assert_eq!(
+        worth("Star Kitchen 3rd", &["Chef Stars", "Star Kitchen"], None),
+        No,
+        "a number after another title of the show"
+    );
+    assert_eq!(
+        worth("Star Kitchen 2019", &["Chef Stars"], None),
+        No,
+        "of no year"
+    );
+}
+
+/// What TVmaze lists for three real shows.
+#[test]
+fn of_real_titles_the_seasons_and_the_short_ones_are_left_out() {
+    let read = |case: &str| {
+        let path = format!(
+            "{}/../../fixtures/tv/{case}/akas.json",
+            env!("CARGO_MANIFEST_DIR")
+        );
+        let titles = fusenet_tv::tvmaze::read_titles(&std::fs::read(path).unwrap()).unwrap();
+        titles.into_iter().map(|of| of.name).collect::<Vec<_>>()
+    };
+    let not_plain = |case: &str, own: &str, year: u16| {
+        let titles = read(case);
+        let worth = |title: &String| worth(title, &[own], Some(year));
+        let doubted = titles.iter().filter(|title| worth(title) != Worth::Title);
+        doubted
+            .map(|title| (title.clone(), worth(title)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        not_plain("titles-frieren", "Frieren: Beyond Journey's End", 2023),
+        []
+    );
+    assert_eq!(
+        not_plain("titles-game-of-thrones", "Game of Thrones", 2011),
+        [("GoT".to_owned(), Worth::Vague)]
+    );
+    assert_eq!(
+        not_plain("titles-overlord", "Overlord", 2015),
+        [
+            "Overlord II - (S2)",
+            "Overlord III - (S3)",
+            "Overlord IV - (S4)"
+        ]
+        .map(|title| (title.to_owned(), Worth::None))
+    );
 }

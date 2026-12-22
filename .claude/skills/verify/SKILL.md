@@ -127,7 +127,7 @@ Journey scripts, one per mapped feature, each ending in `RESULT: pass` or `RESUL
 | `scripts/movie-upgrades.sh [run]` | `PAYLOAD="a.720p.mkv:200000 b.1080p.mkv:300000 c.1080p.mkv:310000" launch.sh --serve --serve-news --serve-tmdb --serve-pushover` (the journey starts its indexers) | [movies](features/movies.md) |
 | `scripts/movies.sh [run]` | `PAYLOAD="Film.2020.1080p.WEB-DL.H264-FUSE.mkv:300000" launch.sh --serve --serve-news --serve-tmdb` (the journey starts an indexer) | [movies](features/movies.md) |
 | `scripts/series.sh [run]` | `PAYLOAD="Show.S01E01.1080p.WEB.h264-FUSE.mkv:300000" launch.sh --serve --serve-news --serve-indexer --serve-tvmaze` | [series](features/series.md) |
-| `scripts/numbering.sh [run]` | `PAYLOAD="desk.mkv:200000 kitchen.mkv:300000 wrong.mkv:100000" launch.sh --serve --serve-news --serve-indexer --serve-tvmaze` | [numbering](features/numbering.md) |
+| `scripts/numbering.sh [run]` | `PAYLOAD="desk.mkv:200000 kitchen.mkv:300000 tea.mkv:250000 wrong.mkv:100000" launch.sh --serve --serve-news --serve-indexer --serve-tvmaze` | [numbering](features/numbering.md) |
 | `scripts/upgrades.sh [run]` | `PAYLOAD="a.720p.mkv:200000 b.1080p.mkv:300000 c.1080p.mkv:310000" launch.sh --serve --serve-news --serve-indexer --serve-tvmaze` | [upgrades](features/upgrades.md) |
 
 `scripts/all.sh [script.sh ...]` runs every row above, four at a time or `JOBS` of them (launch, doctor, journey, cleanup), and ends with a table of assertion counts; with names, only those scripts. It is the executable form of the table: change both together.
