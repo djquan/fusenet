@@ -198,6 +198,7 @@ impl Dispatcher {
             disks_looked_at: None,
             queue_read: None,
             retained: None,
+            partials: super::Partials::default(),
             removals: super::Owing::new(|taken: Vec<Vec<Removed>>| {
                 taken.into_iter().flatten().collect()
             }),

@@ -1330,6 +1330,7 @@ An add is three fsyncs: the staged file (the handler's), `nzb/` after the rename
 | `Store::week(now, since, until)`, `calendar(from, to)` | What Home lists of the shows and movies, and what is in the calendar feed |
 | `Store::add_server_days(Vec<DayCount>)`, `server_days()`, `server_sums(Calendar)` | `server_day`: each run's share of the bytes and articles a server sent is added to its row for the UTC day (never compared with it), every row oldest day first, and the four sums of the history header in one read |
 | `Store::retain_history(HistoryRetention, now)` | The writer deletes the finished jobs the setting lets go of, archived ones included, oldest first, and gives each back as a `Removed` |
+| `Store::old_partials(contents, before)`, `lose_partials(content, dir, before)`, `keep_partials(ids, dir)` | Which of the engine's job directories only old failures have, the write that takes one off its rows before the engine discards it, and its undoing when the engine does not |
 | `Store::create_session(hash, now)`, `session(hash)`, `touch_session`, `delete_session`, `delete_sessions`, `delete_expired_sessions` | The UI's sessions, by the SHA-256 of the cookie's token |
 | `Store::add_warning(at, kind, text)`, `Store::clear_warnings()` | A row of the `warning` table, and every row of it removed (it says how many there were) |
 | `Store::recent_warnings(limit)` | The newest `limit` rows of it, oldest first, as `WarningRow` |
@@ -1535,6 +1536,7 @@ What the run side of the downloader does to a finished job, and what it keeps co
 | `http/sab/speed.rs`, `http/api.rs` | `config&name=speedlimit` and `set_pause` |
 | `follow.rs`, `store/stats.rs`, `domain/stats.rs`, `http/sab/stats.rs` | `server_day`, `server_stats` and the sizes of the history header |
 | `dispatch/remove.rs`, `store/moves.rs` | `history_retention` |
+| `dispatch/partials.rs`, `store/moves.rs` | The partial files of failed jobs, a week after they failed |
 
 The dispatcher reads `[downloads]` through one closure, `DownloadRules` (`Inputs::rules`): the complete folder it deletes from, `permissions`, `download_free`, `history_retention` and the enabled servers' names. It reads it when it needs a value, so an edit that the server reloads is the next job's, or the next look at the disks', with no restart.
 
@@ -1562,7 +1564,14 @@ The follower of each job adds what the servers sent in its run to `server_day`: 
 
 ### Retention
 
-`history_retention` is applied when a job has ended, when the setting differs from the one history was last pruned to (the watchdog's five-second look reads an edited file), and once an hour. `days:N` lets go of the finished jobs that finished before now less N days, and `number:N` of all but the N that finished last. A published folder is never removed, a completed job's or the one a failed job's server step put its files in (its script failed, or a restart cut it short), because it is the user's whatever history says. What the engine left for a failed one (its work directory) is discarded with its row, unless another job that is not finished has the same NZB (`Files::Leftovers`).
+`history_retention` is applied when a job has ended, when the setting differs from the one history was last pruned to (the watchdog's five-second look reads an edited file), and once an hour. `days:N` lets go of the finished jobs that finished before now less N days, and `number:N` of all but the N that finished last. A published folder is never removed, a completed job's or the one a failed job's server step put its files in (its script failed, or a restart cut it short), because it is the user's whatever history says. What the engine left for a failed one (its work directory) is discarded with its row, unless another job that is not finished, or another failed one, has the same NZB (`Files::Leftovers`).
+
+**The partial files of a failed job are deleted a week after it failed, and its row stays** (the operator, 2026-12-22; `PARTIALS_KEPT_SECS`, no setting). A retry before that goes on from them; one after it downloads everything again from the stored NZB. `dispatch/partials.rs` looks at the first pass with an engine and then once an hour. It asks the engine for its job directories and the store for the failures of each, so a look costs as much as there are directories, whatever the length of history, and nothing but a read of one directory when there is none.
+
+- Rows with one NZB share one directory. It stays while a job that is not finished has the NZB, and until the last failure of it is a week old.
+- The row changes first, in the write that finds nothing keeps the files (`Store::lose_partials`: no `storage`, zero bytes done), and then the engine discards the directory, in a task beside the dispatcher's own work and one directory at a time. The dispatcher submits no job for that NZB meanwhile. So a retry or an add that commits before the write keeps every file, and one after it starts at nothing. A crash between the two leaves a directory that the next look takes.
+- A directory the engine will not discard is its rows' `storage` again and is tried at the next look. That, and a work directory that cannot be read, is one line in the log until it changes.
+- A work directory that no row has is an orphan, and is kept as before.
 
 Decisions the plan left open:
 
@@ -1587,6 +1596,7 @@ Decisions the plan left open:
 | `tests/dispatch_disk.rs`, `tests/dispatch_holds.rs`, `src/domain/watchdog.rs` | `download_free` above the room pauses downloading with one warning and a job waits, the pause is lifted only a tenth over, a job that downloads is paused in place and goes on, a removed setting lifts the pause, a `Force` job runs under it; a disk hold is released only with `download_free` on top |
 | `tests/server_day.rs`, `tests/dispatch_stats.rs`, `src/domain/stats.rs`, `src/follow.rs` | Adding to a row never replaces it (64 tasks at once), the sums of the database are the sums of the rows at every boundary, the calendar at midnight, across a year and on a leap day; a completed, a failed and a suspended and resumed job are counted, and the sums are the test server's own byte count and BODY requests; bytes are in the store while a job downloads |
 | `tests/history_retention.rs`, `tests/dispatch_retention.rs` | `days` to the second, `number` with ties, archived rows, nothing unfinished touched, the counter; as a job ends, as the clock passes and as the setting is edited, with a completed job's folder kept and a failed job's work directory gone |
+| `tests/partials_store.rs`, `tests/dispatch_partials.rs` | The partial files of failed jobs: a week to the second by a clock the test sets, a job of the same NZB in every stage, the row's `storage` after; and on a real engine and news server, the files gone and the row kept, a retry that fetches everything, a retry at sixteen moments of the discard and one under way, a directory in use, a month's backlog, and what is said once |
 | `fusenet-cli`: `serve_speedlimit.rs`, `serve_post.rs`, `serve_watchdog.rs`, `serve_stats.rs`, `serve_retention.rs`, `sab_conformance.rs` | The binary: the news server's byte count follows a limit within two seconds of each change; deobfuscation and permissions in history and on the disk, a reload changing the mode of the next job; the 9 PB setting pausing the queue and lowering it going on; the sums across a suspended and resumed job, two servers and a restart; `number:2` and an edit to `number:1`; and the recordings of `config_speedlimit_*`, `config_set_pause` and `server_stats` replayed |
 
 ## Scripts (M11)

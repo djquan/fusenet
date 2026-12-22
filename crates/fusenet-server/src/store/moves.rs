@@ -2,6 +2,9 @@
 //! retry, the bulk releases and marks, priority, and deletes. The one-row moves are
 //! `job::apply` with a method of `domain::lifecycle`.
 
+use std::path::Path;
+
+use fusenet::JobId;
 use fusenet_config::HistoryRetention;
 use rusqlite::Connection;
 
@@ -38,8 +41,9 @@ pub struct Removed {
     /// folder (the folder compared without regard to case), or an output directory inside that
     /// folder. The folder is not safe to remove then.
     pub target_shared: bool,
-    /// Whether another job that is not finished has the same NZB. A failed job's work directory is
-    /// not safe to discard then.
+    /// Whether another job that is not finished has the same NZB, or, for a job that history let
+    /// go of by its age or number, another failed one. A failed job's work directory is not safe
+    /// to discard then.
     pub content_shared: bool,
 }
 
@@ -204,7 +208,9 @@ pub(super) fn delete_queued(conn: &Connection, ids: &[NzoId]) -> Result<Vec<Remo
 /// back each one. `days` lets go of those that finished before `now` less that many days, and
 /// `number` of all but the ones that finished last, ties going to the one added last. A job that a
 /// grab of a show names stays until the watcher has settled the grab, because its row is how the
-/// watcher learns what became of it; it still counts as one of the `number` kept.
+/// watcher learns what became of it; it still counts as one of the `number` kept. A failure that
+/// stays shares its NZB here as a job that is not finished does: its partial files are its own to
+/// keep, for as long as [`lose_partials`] says.
 pub(super) fn retain(
     conn: &Connection,
     retention: HistoryRetention,
@@ -230,7 +236,86 @@ pub(super) fn retain(
         .query_map([bound], |row| row.get(0))?
         .collect::<Result<_, _>>()?;
     let ids: Vec<NzoId> = ids.iter().filter_map(|id| NzoId::parse(id)).collect();
-    delete_history(conn, &ids, Removal::Delete)
+    let mut gone = delete_history(conn, &ids, Removal::Delete)?;
+    for one in &mut gone {
+        if let (false, Some(nzb)) = (one.content_shared, one.row.nzb()) {
+            one.content_shared = !job::failures_of(conn, nzb.content)?.is_empty();
+        }
+    }
+    Ok(gone)
+}
+
+/// The failed jobs whose partial files are those of the NZB `content`, when nothing keeps the
+/// files: the last of the jobs failed at `before` or earlier, and no job that is not finished has
+/// the NZB. Empty otherwise.
+fn done_with(
+    conn: &Connection,
+    content: JobId,
+    before: Timestamp,
+) -> Result<Vec<JobRow>, StoreError> {
+    let failed = job::failures_of(conn, content)?;
+    let last = failed.iter().max_by_key(|row| row.finished());
+    let Some(last) = last.filter(|row| row.finished() <= Some(before)) else {
+        return Ok(Vec::new());
+    };
+    if job::content_shared(conn, last)? {
+        return Ok(Vec::new());
+    }
+    Ok(failed)
+}
+
+/// Which of `contents` have partial files that nothing keeps, as [`lose_partials`] judges it.
+pub(super) fn old_partials(
+    conn: &Connection,
+    contents: Vec<JobId>,
+    before: Timestamp,
+) -> Result<Vec<JobId>, StoreError> {
+    let mut old = Vec::new();
+    for content in contents {
+        if !done_with(conn, content, before)?.is_empty() {
+            old.push(content);
+        }
+    }
+    Ok(old)
+}
+
+/// Takes the partial files in `dir`, those of the NZB `content`, off every failed job that has the
+/// NZB, and says which rows named them; `None` when something keeps the files. The caller has the
+/// engine discard `dir` next. In that order a job added or retried meanwhile either keeps the
+/// files or starts at nothing, and a crash in between leaves files that the next look takes.
+pub(super) fn lose_partials(
+    conn: &Connection,
+    content: JobId,
+    dir: &Path,
+    before: Timestamp,
+) -> Result<Option<Vec<NzoId>>, StoreError> {
+    let failed = done_with(conn, content, before)?;
+    if failed.is_empty() {
+        return Ok(None);
+    }
+    let mut named = Vec::new();
+    for row in failed {
+        if job::apply(conn, &row.nzo_id, |row| row.lose_partials(dir))? {
+            named.push(row.nzo_id);
+        }
+    }
+    Ok(Some(named))
+}
+
+/// Gives each of `ids` that is still a failed job the files in `dir` back, which the engine did
+/// not discard.
+pub(super) fn keep_partials(
+    conn: &Connection,
+    ids: &[NzoId],
+    dir: &Path,
+) -> Result<(), StoreError> {
+    for id in ids {
+        match job::apply(conn, id, |row| row.keep_partials(dir)) {
+            Ok(()) | Err(StoreError::NoSuchJob(_) | StoreError::JobMoved { .. }) => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 /// The finished jobs among `ids`, left as they are, each with what is safe to remove from its
@@ -278,4 +363,33 @@ pub(super) fn delete_history(
         gone.push(removed(conn, row)?);
     }
     Ok(gone)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::testing::{job_scans, with_history};
+
+    #[test]
+    fn a_look_for_old_partial_files_reads_the_jobs_of_each_directory_and_not_history() {
+        let (mut conn, _dir) = with_history(10_000);
+        let contents: Vec<JobId> = conn
+            .prepare("SELECT lower(hex(content)) FROM job WHERE outcome = 'failed' ORDER BY id")
+            .unwrap()
+            .query_map([], |row| row.get::<_, String>(0))
+            .unwrap()
+            .map(|hex| JobId::from_hex(&hex.unwrap()).unwrap())
+            .collect();
+        let oldest = contents[..3].to_vec();
+        let before = Timestamp::from_secs(1_700_000_000 + 20);
+        let scans = job_scans(&mut conn, |conn| {
+            let old = old_partials(conn, oldest.clone(), before).unwrap();
+            assert_eq!(
+                old,
+                oldest[..2],
+                "the jobs that failed 10 and 20 seconds in"
+            );
+        });
+        assert!(scans.is_empty(), "{scans:#?}");
+    }
 }

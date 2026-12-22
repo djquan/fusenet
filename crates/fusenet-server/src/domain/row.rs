@@ -101,6 +101,16 @@ impl JobRow {
         matches!(self.phase, Phase::Finished(_))
     }
 
+    /// When the job finished, or `None` for one that has not.
+    pub fn finished(&self) -> Option<Timestamp> {
+        match &self.phase {
+            Phase::Finished(
+                Outcome::Completed { finished, .. } | Outcome::Failed { finished, .. },
+            ) => Some(*finished),
+            _ => None,
+        }
+    }
+
     /// The name SABnzbd gives the job's NZB: the uploaded file's, or the job's name with `.nzb`.
     pub fn nzb_name(&self) -> String {
         match &self.source {

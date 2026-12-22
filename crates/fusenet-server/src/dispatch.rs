@@ -31,13 +31,14 @@
 //! What a job's end or refusal means is [`domain::dispatch`](crate::domain::dispatch); holds,
 //! probes and the release of holds are in `hold.rs`, deletes in `remove.rs`, the answers that wait
 //! for a run to end in `owed.rs`, and the start of a run, the power-loss rule and the NZBs that
-//! went missing in `reconcile.rs`.
+//! went missing in `reconcile.rs`. The partial files of old failures go in `partials.rs`.
 
 mod bulk;
 mod edit;
 mod handle;
 mod hold;
 mod owed;
+mod partials;
 mod reconcile;
 mod remove;
 mod surface;
@@ -81,6 +82,7 @@ use crate::server_status::{NewsServer, ServerStatus};
 use crate::settings::EngineSlot;
 use crate::store::{Removed, Store, StoreError};
 use owed::{Owing, Then};
+use partials::Partials;
 
 /// How long the dispatcher waits to try again after the store failed it.
 const STORE_RETRY: Duration = Duration::from_secs(2);
@@ -305,6 +307,8 @@ enum Event {
     Closed,
     Ran(usize, Done),
     Probed(Result<Probed, JoinError>),
+    /// The engine discarded the partial files of an old failure, or would not.
+    PartialsGone(partials::Discard),
     Wake,
     Engine,
     Servers,
@@ -359,6 +363,7 @@ struct Actor {
     queue_read: Option<(u64, Arc<Vec<JobRow>>)>,
     /// The `history_retention` history was last pruned to, and when.
     retained: Option<(HistoryRetention, Instant)>,
+    partials: Partials,
     /// The answers of deletes that wait for runs to end: what each id took.
     removals: Owing<Vec<Vec<Removed>>, Vec<Removed>>,
     /// The answers of `cancel_pp` that wait for runs to end.
@@ -376,6 +381,7 @@ impl Actor {
                 }
                 (at, done) = run_done(&mut self.runs) => Event::Ran(at, done),
                 answer = probed(&mut self.questions.asking) => Event::Probed(answer),
+                done = self.partials.gone() => Event::PartialsGone(done),
                 () = self.wake.notified() => Event::Wake,
                 _ = self.engine_changes.changed() => Event::Engine,
                 _ = self.servers_changes.changed() => Event::Servers,
@@ -401,6 +407,7 @@ impl Actor {
                 }
                 Event::Ran(at, done) => self.ran(at, done).await,
                 Event::Probed(answer) => self.probed(answer).await,
+                Event::PartialsGone(done) => self.partials_gone(done).await,
                 Event::Servers => {
                     self.servers_replaced();
                     Ok(())
@@ -508,6 +515,9 @@ impl Actor {
             reconcile::power_loss(&self.store, engine).await?;
             self.power_loss_owed = false;
         }
+        if let Some(engine) = &engine {
+            self.let_partials_go(engine).await?;
+        }
         loop {
             let now = Timestamp::now();
             if self.watch_disks(engine.as_ref()).await? {
@@ -523,7 +533,12 @@ impl Actor {
             if self.keep_all(&rows, &pause, engine.as_ref()).await? {
                 continue;
             }
-            let owned: Vec<JobId> = self.runs.iter().map(Run::content).collect();
+            let owned: Vec<JobId> = self
+                .runs
+                .iter()
+                .map(Run::content)
+                .chain(self.partials.going())
+                .collect();
             let running: Vec<(NzoId, Running)> = rows
                 .iter()
                 .filter_map(|row| Some((row.nzo_id.clone(), self.running(row)?)))

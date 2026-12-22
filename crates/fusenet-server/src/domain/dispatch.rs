@@ -90,7 +90,8 @@ pub struct World<'a> {
     pub pause: &'a PauseState,
     /// Whether the engine slot holds an engine.
     pub engine: bool,
-    /// The NZBs the engine runs or is closing, which are not submitted again meanwhile.
+    /// The NZBs the engine runs, is closing or is discarding the files of, which are not
+    /// submitted again meanwhile.
     pub owned: &'a [JobId],
     /// The engine's job for each active row this process follows.
     pub running: &'a [(NzoId, Running)],
@@ -407,6 +408,10 @@ pub struct Stopped {
     /// What the third strike writes.
     pub failing: Failing,
 }
+
+/// How long a failed job's partial files are kept for a retry, in seconds: a week. The operator
+/// decided it on 2026-12-22, and it is no setting.
+pub const PARTIALS_KEPT_SECS: i64 = 7 * 24 * 3_600;
 
 /// What a refusal at submit does (HP1's `SubmitError` table).
 #[derive(Debug, Clone, PartialEq, Eq)]

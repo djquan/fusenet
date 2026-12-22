@@ -391,6 +391,40 @@ impl JobRow {
         }
     }
 
+    /// The engine is about to discard `dir`, its work directory for this failed job's NZB: the row
+    /// names it no more, and a retry goes on from nothing. Says whether the row named it.
+    pub fn lose_partials(&mut self, dir: &Path) -> Result<bool, WrongStage> {
+        let Phase::Finished(Outcome::Failed {
+            nzb: Some(_),
+            storage,
+            ..
+        }) = &mut self.phase
+        else {
+            return Err(self.wrong("a failed job with an NZB"));
+        };
+        let named = storage
+            .take_if(|storage| matches!(storage, Storage::Work(path) if path == dir))
+            .is_some();
+        self.bytes_done = 0;
+        Ok(named)
+    }
+
+    /// The engine did not discard `dir`, which [`lose_partials`](Self::lose_partials) took off
+    /// this row.
+    pub fn keep_partials(&mut self, dir: &Path) -> Move {
+        match &mut self.phase {
+            Phase::Finished(Outcome::Failed {
+                nzb: Some(_),
+                storage: storage @ None,
+                ..
+            }) => {
+                *storage = Some(Storage::Work(dir.to_owned()));
+                Ok(())
+            }
+            _ => Err(self.wrong("a failed job that names no files")),
+        }
+    }
+
     /// Moves a finished job into history's archive.
     pub fn archive(&mut self) -> Move {
         if !self.is_finished() {
