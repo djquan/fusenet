@@ -377,6 +377,9 @@ const EPISODE_COLUMNS: &str = concat!(
     ", e.airdate, e.timed, e.file_revision, e.file_first, e.replace_asked, e.file_placed"
 );
 
+/// Whether the episode `e` aired by `?2`, is monitored and has no file, or `?2` is NULL.
+const MISSING: &str = "(?2 IS NULL OR (e.file IS NULL AND e.monitored = 1 AND e.aired <= ?2))";
+
 impl Store {
     /// Stores a show with its episodes, as [`NewSeries`] says, in one commit. A show that is
     /// stored already is left as it is and named, so two adds of one show make one.
@@ -476,6 +479,21 @@ impl Store {
             .await
     }
 
+    /// Every show, by number.
+    pub async fn every_series(&self) -> Result<Vec<SeriesRow>, StoreError> {
+        self.inner
+            .readers
+            .read(|conn| {
+                let mut statement =
+                    conn.prepare(&format!("SELECT {SERIES_COLUMNS} FROM series ORDER BY id"))?;
+                let shows = statement
+                    .query_map([], series_row)?
+                    .collect::<Result<_, _>>()?;
+                Ok(shows)
+            })
+            .await
+    }
+
     /// Every show by title, with the counts of its episodes at `now`, as one read. `aired` is
     /// [`counts_as_aired`](crate::domain::counts_as_aired) in SQL; a test holds the two together.
     pub async fn series_counts(&self, now: Timestamp) -> Result<Vec<SeriesCounts>, StoreError> {
@@ -514,6 +532,25 @@ impl Store {
         &self,
         id: SeriesId,
     ) -> Result<Option<SeriesEpisodes>, StoreError> {
+        self.read_show(id, None).await
+    }
+
+    /// The show `id` with those of its episodes that aired by `now`, are monitored and have no file,
+    /// and none of its specials with no number. A show that is numbered through its seasons comes
+    /// whole, since an episode's number is then its place among all of them.
+    pub async fn series_missing(
+        &self,
+        id: SeriesId,
+        now: Timestamp,
+    ) -> Result<Option<SeriesEpisodes>, StoreError> {
+        self.read_show(id, Some(now)).await
+    }
+
+    async fn read_show(
+        &self,
+        id: SeriesId,
+        missing: Option<Timestamp>,
+    ) -> Result<Option<SeriesEpisodes>, StoreError> {
         self.inner
             .readers
             .read(move |conn| {
@@ -521,20 +558,24 @@ impl Store {
                 let Some(series) = series_by_id(&tx, id)? else {
                     return Ok(None);
                 };
+                let missing = missing.filter(|_| series.numbering != Scheme::Absolute);
+                let of = params![id.get(), missing.map(Timestamp::secs)];
                 let mut statement = tx.prepare(&format!(
                     "SELECT {EPISODE_COLUMNS} FROM episode e \
-                     WHERE e.series = ?1 AND e.number IS NOT NULL ORDER BY e.season, e.number"
+                     WHERE e.series = ?1 AND e.number IS NOT NULL AND {MISSING} \
+                     ORDER BY e.season, e.number"
                 ))?;
                 let silent = unanswered(&tx, id)?;
                 let episodes = statement
-                    .query_map([id.get()], |row| episode_row(row, &silent))?
+                    .query_map(of, |row| episode_row(row, &silent))?
                     .collect::<Result<_, _>>()?;
                 let mut statement = tx.prepare(
                     "SELECT id, tvmaze, season, title, aired, file, file_size, file_quality, airdate, \
-                       timed FROM episode WHERE series = ?1 AND number IS NULL ORDER BY aired, id",
+                       timed FROM episode WHERE series = ?1 AND number IS NULL AND ?2 IS NULL \
+                     ORDER BY aired, id",
                 )?;
                 let specials = statement
-                    .query_map([id.get()], special_row)?
+                    .query_map(of, special_row)?
                     .collect::<Result<_, _>>()?;
                 let mut statement = tx.prepare(
                     "SELECT g.episode, g.nzo_id FROM series_grab_episode g \
@@ -547,7 +588,7 @@ impl Store {
                         Ok((EpisodeId::new(row.get(0)?), nzo_id(row, 1)?))
                     })?
                     .collect::<Result<_, _>>()?;
-                let mut statement = tx.prepare(
+                let mut statement = tx.prepare(&format!(
                     "SELECT ge.episode, g.nzo_id, g.outcome, \
                        EXISTS (SELECT 1 FROM job j \
                                 WHERE j.nzo_id = g.nzo_id AND j.phase = 'finished'), g.settled, \
@@ -555,10 +596,11 @@ impl Store {
                      FROM series_grab g CROSS JOIN series_grab_episode ge ON ge.nzo_id = g.nzo_id \
                      CROSS JOIN episode e ON e.id = ge.episode \
                      WHERE g.series = ?1 AND g.settled IS NOT NULL AND g.outcome IS NOT NULL \
+                       AND {MISSING} \
                      ORDER BY g.settled, g.grabbed, g.nzo_id",
-                )?;
+                ))?;
                 let settled = statement
-                    .query_map([id.get()], |row| {
+                    .query_map(of, |row| {
                         let outcome: String = row.get(2)?;
                         Ok((
                             EpisodeId::new(row.get(0)?),

@@ -233,7 +233,7 @@ The unit runs `fusenet serve --config /var/lib/fusenet/config.toml` as the user 
 
 ### Going back to an older version
 
-The first start of a new version changes the database, and may add keys to the config file that an older version refuses to read (`unknown field`). Before it does, it keeps what was there in `backups/` of the data directory (`/config` in the container, `/var/lib/fusenet` with the unit), named by the version of the database and the time in seconds: `fusenet-v13-1797919990.db`, `fusenet-v13-1797919990.config.toml`, and `fusenet-v13-1797919990.secrets.toml` when there is a `secrets.toml`. To go back:
+The first start of a new version changes the database, and may add keys to the config file that an older version refuses to read (`unknown field`). Before it does, it keeps what was there in `backups/` of the data directory (`/config` in the container, `/var/lib/fusenet` with the unit), named by the version of the database and the time in seconds: `fusenet-v13-1797919990.db`, `fusenet-v13-1797919990.config.toml`, and `fusenet-v13-1797919990.secrets.toml` when there is a `secrets.toml`. An older version refuses the database of a newer one, also when only indexes came with it, as from version 20 to 21. To go back:
 
 1. Stop fusenet.
 2. In the data directory, delete `fusenet.db-wal` and `fusenet.db-shm`, and copy the `.db` over `fusenet.db`.

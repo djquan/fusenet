@@ -18,6 +18,7 @@ use fusenet_server::store::{
     EpisodeFile, JobRelease, LibraryGrab, NewSeries, NewSeriesGrab, OnDisk, Refreshed, SearchScope,
     SeriesAdded, SeriesPick, Settlement, Store,
 };
+use fusenet_tv::Scheme;
 use fusenet_tv::tvmaze::Show;
 use series_kit::{any, at, file, nzo, quality, show};
 
@@ -864,6 +865,63 @@ async fn an_episode_with_a_live_grab_is_not_among_the_wanted_until_the_grab_is_s
         wanted().await,
         (vec![], 0),
         "a show whose every episode is coming wants nothing"
+    );
+}
+
+#[tokio::test]
+async fn a_show_read_for_what_it_misses_has_those_episodes_as_the_whole_show_has_them() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::All).await;
+    let ids: Vec<EpisodeId> = rig.episodes(id).await.iter().map(|e| e.4).collect();
+    let (here, blocked) = (nzo(), nzo());
+    for (job, episode) in [(&here, ids[0]), (&blocked, ids[1])] {
+        let grab = grab(id, &[episode]);
+        rig.store.record_series_grab(job, grab).await.unwrap();
+    }
+    let filed = Settlement {
+        files: vec![(ids[0], file(ids[0]))],
+        ..Settlement::default()
+    };
+    let failed = Settlement {
+        block: Some(BlockReason::Removed),
+        ..Settlement::default()
+    };
+    for (job, end) in [(&here, filed), (&blocked, failed)] {
+        assert!(
+            rig.store
+                .settle_series_grab(job, at(900), end)
+                .await
+                .unwrap()
+        );
+    }
+
+    let whole = rig.store.series_episodes(id).await.unwrap().unwrap();
+    let missing = || async {
+        rig.store
+            .series_missing(id, at(1_000))
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let read = missing().await;
+    assert_eq!(read.episodes, whole.episodes[1..2], "the third is to air");
+    assert_eq!(read.series, whole.series);
+    assert_eq!(read.search, whole.search);
+    assert_eq!(read.settled.len(), 1);
+    assert_eq!(read.settled.get(&ids[1]), whole.settled.get(&ids[1]));
+
+    // The number of an episode over all the seasons is its place among every one of them.
+    rig.store
+        .set_series_numbering(id, Scheme::Absolute)
+        .await
+        .unwrap();
+    assert_eq!(missing().await.episodes, whole.episodes);
+    assert_eq!(
+        rig.store
+            .series_missing(SeriesId::new(99), at(1))
+            .await
+            .unwrap(),
+        None
     );
 }
 
