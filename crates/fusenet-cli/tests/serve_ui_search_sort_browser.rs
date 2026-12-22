@@ -16,7 +16,7 @@ use std::path::PathBuf;
 
 use fusenet_testserver::dated_episodes;
 use serde_json::{Value, json};
-use support::browser::Browser;
+use support::browser::{Browser, FACES};
 use support::fleet::{Fleet, Spec};
 use support::ui::{Visit, set_password};
 
@@ -601,12 +601,13 @@ async fn back_and_reload_return_to_the_release_that_was_on_the_screen() {
     browser.assert_clean("the place in the results").await;
 }
 
-/// A phone's results: how far down the first release starts, and of each row its height, the lines
-/// of its name, and the height of its buttons.
+/// A phone's results: how far down the first release starts, the size of the text, and of each row its
+/// height, whether several indexers list it, the lines of its name, and the height of its buttons.
 const ROWS: &str = "(() => { const rows = Array.from(document.querySelectorAll('#results tr.release')); \
     return { first: rows[0].getBoundingClientRect().top + scrollY, wide: document.documentElement.scrollWidth > innerWidth, \
+      rem: parseFloat(getComputedStyle(document.documentElement).fontSize), \
       rows: rows.map((row) => { const name = document.createRange(); name.selectNodeContents(row.querySelector('.row-name')); \
-        return { height: row.getBoundingClientRect().height, \
+        return { height: row.getBoundingClientRect().height, copies: row.querySelector('.result-sources') !== null, \
           lines: new Set(Array.from(name.getClientRects()).map((r) => Math.round(r.top))).size, \
           small: Array.from(row.querySelectorAll('.col-state .btn')).filter((b) => b.checkVisibility() && b.getBoundingClientRect().height < 44).length, \
           says: row.innerText.replace(/\\s+/g, ' ') }; }) }; })()";
@@ -621,6 +622,11 @@ async fn on_a_phone_the_results_start_near_the_top_and_a_release_is_a_short_row(
         .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
         .await;
     open(&browser, &fleet, &visit, "S01").await;
+    // The word for a job's state is said whole, and the headers to sort by stand apart.
+    let cut = "(() => { const box = (e) => e.getBoundingClientRect(); \
+        const heads = Array.from(document.querySelectorAll('#results thead a')).map(box); \
+        return [...Array.from(document.querySelectorAll('#results [data-f=mark]')).filter((e) => box(e).right > box(e.closest('.result-job')).right + 0.5).map((e) => e.textContent), \
+          ...heads.slice(1).filter((r, n) => r.left < heads[n].right).map((r) => r.left)]; })()";
     // One release that a job has, whose row offers it again, among the ones nobody has.
     browser.click("#results [data-grab]").await;
     browser
@@ -629,14 +635,31 @@ async fn on_a_phone_the_results_start_near_the_top_and_a_release_is_a_short_row(
             60,
         )
         .await;
+    for face in FACES {
+        browser.face(face).await;
+        let seen = browser.eval(ROWS).await;
+        assert_eq!(seen["wide"], false, "{face}: {seen}");
+        let rem = seen["rem"].as_f64().unwrap();
+        let mut alone = Vec::new();
+        for row in seen["rows"].as_array().unwrap() {
+            let most = if row["lines"] == 1 { 6.0 } else { 7.5 };
+            let height = row["height"].as_f64().unwrap();
+            assert!(height <= most * rem, "{face}: {row}");
+            assert_eq!(row["small"], 0, "{face}: {row}");
+            if row["copies"] == false {
+                alone.push(height);
+            }
+        }
+        assert!(
+            alone.iter().all(|height| (height - alone[0]).abs() < 0.5),
+            "{face}: the row of a release that a job has is as tall as the rest: {seen}"
+        );
+        assert_eq!(browser.eval(cut).await, json!([]), "{face}");
+        browser.assert_on_screen(face).await;
+    }
+    browser.face("own").await;
     let seen = browser.eval(ROWS).await;
     assert!(seen["first"].as_f64().unwrap() <= 360.0, "{seen}");
-    assert_eq!(seen["wide"], false, "{seen}");
-    for row in seen["rows"].as_array().unwrap() {
-        let most = if row["lines"] == 1 { 96.0 } else { 120.0 };
-        assert!(row["height"].as_f64().unwrap() <= most, "{row}");
-        assert_eq!(row["small"], 0, "{row}");
-    }
     let says = |text: &str| {
         seen["rows"]
             .as_array()

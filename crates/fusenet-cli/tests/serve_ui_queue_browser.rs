@@ -9,7 +9,7 @@ use crate::support;
 
 use fusenet_testserver::Faults;
 use serde_json::{Value, json};
-use support::browser::Browser;
+use support::browser::{Browser, FACES};
 use support::sab::nzb;
 use support::stack::{Make, Stack};
 use support::ui::{Visit, set_password, stack};
@@ -229,6 +229,13 @@ async fn a_selection_moves_no_row_and_the_bar_over_it_stays_on_the_screen() {
     browser.assert_clean("a selection").await;
 }
 
+/// The controls over a phone's jobs that stand on one another.
+const ABOVE_THE_LIST: &str = "(() => { \
+    const all = Array.from(document.querySelectorAll('#queue-controls :is(.btn, .state), #queue-bar :is(input, select, .count)')) \
+      .filter((e) => e.checkVisibility()).map((e) => [e.textContent.trim().slice(0, 20), e.getBoundingClientRect()]); \
+    return all.flatMap(([a, r], n) => all.slice(n + 1).filter(([, s]) => r.left < s.right - 1.5 && s.left < r.right - 1.5 && r.top < s.bottom - 1 && s.top < r.bottom - 1) \
+      .map(([b]) => `${a} / ${b}`)); })()";
+
 #[tokio::test]
 async fn find_takes_words_in_any_order_and_a_phone_starts_with_its_jobs() {
     let Some(browser) = Browser::start(PHONE.0, PHONE.1, "light").await else {
@@ -275,10 +282,41 @@ async fn find_takes_words_in_any_order_and_a_phone_starts_with_its_jobs() {
                 .await;
         }
     }
-    assert_eq!(
-        browser.eval(&format!("({ROW_FITS})('#queue')")).await,
-        Value::Array(Vec::new())
-    );
+    // The longest state, a long category, a priority and the numbers of a job that downloads.
+    let busy = "(() => { const row = document.querySelector('#queue > li'); const set = (f, words) => { const e = row.querySelector(`[data-f=${f}]`); e.textContent = words; e.classList.remove('wide'); }; \
+        set('note', ''); set('status', 'Downloading'); set('category', 'documentaries'); set('priority', 'High'); set('pct', '31.2%'); set('size', '43.4 GB'); set('eta', '12:40:10'); return true; })()";
+    // What is not said whole, where it is cut: a state word, or a size, which cut is another size.
+    let cut = "(() => { const row = document.querySelector('#queue > li'); const box = (q) => row.querySelector(q).getBoundingClientRect(); \
+        const facts = box('.row-facts'), chip = box('.chip'), room = box('.job-num--size'), size = box('.job-num--size [data-f=size]'); \
+        const tops = ['.job-wire b', '.job-num--rate [data-f=eta]'].map((q) => Math.round(box(q).top)); \
+        return [chip.right > facts.right + 0.5, size.top < room.bottom - 1 && size.right > room.right + 0.5, tops[0] !== tops[1]]; })()";
+    for state in ["as it is", "busy"] {
+        if state == "busy" {
+            browser.eval(busy).await;
+        }
+        for face in FACES {
+            browser.face(face).await;
+            assert_eq!(
+                browser.eval(&format!("({ROW_FITS})('#queue')")).await,
+                Value::Array(Vec::new()),
+                "{state}: {face}"
+            );
+            browser.assert_on_screen(face).await;
+            assert_eq!(
+                browser.eval(ABOVE_THE_LIST).await,
+                json!([]),
+                "{state}: {face}"
+            );
+            if state == "busy" {
+                assert_eq!(
+                    browser.eval(cut).await,
+                    json!([false, false, false]),
+                    "{face}"
+                );
+            }
+        }
+        browser.face("own").await;
+    }
     for menu in [".add-link", ".pause details", ".speed-menu"] {
         browser.click(&format!("{menu} > summary")).await;
         let fits = browser
