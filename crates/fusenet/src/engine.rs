@@ -453,6 +453,13 @@ impl Engine {
             .collect()
     }
 
+    /// Whether a submit of the job would be refused now because it runs: in this engine
+    /// ([`SubmitError::AlreadyRunning`]), or in another, which holds its work directory
+    /// ([`SubmitError::WorkDirInUse`]). Reads the work directory, so it blocks briefly.
+    pub fn is_in_use(&self, job: JobId) -> bool {
+        locked(&self.inner.running).contains(&job) || WorkDir::is_held(&self.inner.work_dir, job)
+    }
+
     /// Deletes the job's work directory, and the record of a finished job that
     /// [`acknowledge`](Self::acknowledge) drops, so the next submit of the same NZB starts over.
     /// The directory is renamed before it is deleted, so a crash in the middle leaves nothing a

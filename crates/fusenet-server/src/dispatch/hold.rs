@@ -115,6 +115,17 @@ async fn has_room(path: &Path, needed: u64, download_free: Option<u64>, engine: 
     .unwrap_or(true)
 }
 
+/// Whether the work directory of the held `row` is still another's, so that its job would be refused
+/// as busy again. Blocks on the disk of the work directory only.
+async fn is_busy_still(row: &JobRow, engine: &Engine) -> bool {
+    let Some(content) = row.nzb().map(|nzb| nzb.content) else {
+        return false;
+    };
+    let engine = engine.clone();
+    let asked = tokio::task::spawn_blocking(move || engine.is_in_use(content));
+    asked.await.unwrap_or(false)
+}
+
 /// Asks `servers` for the first article of the NZB's largest file, which is what `check_article`
 /// does on a connection of its own: it sees a server that lets a client in and then cannot
 /// deliver, which logging in does not. What each server's login came to goes to `status` under
@@ -186,7 +197,8 @@ fn seconds(later: Timestamp, now: Timestamp) -> Duration {
 impl Actor {
     /// Releases the holds that are due: a busy job at its next try, a disk-held job when its disk
     /// has the room, and, when the servers are held and the next probe is due, asks them, unless a
-    /// job is `downloading`: its connections may be all the servers allow. With no engine there is
+    /// job is `downloading`: its connections may be all the servers allow. A busy job that would be
+    /// refused again waits on beside a job that downloads, which it could stop for its try. With no engine there is
     /// nothing to try a job with. Says whether it released a job, which the rule must read again.
     pub(super) async fn release_due(
         &mut self,
@@ -209,6 +221,18 @@ impl Actor {
                 continue;
             };
             let free = match hold {
+                Hold::Busy { since, .. }
+                    if downloading && due(hold, now) && is_busy_still(row, engine).await =>
+                {
+                    let retry = super::timing::secs_up(self.timing.busy_retry);
+                    let next_try = Timestamp::from_secs(now.secs().saturating_add(retry));
+                    let hold = Hold::Busy {
+                        since: *since,
+                        next_try,
+                    };
+                    self.hold_on(row, hold).await?;
+                    false
+                }
                 Hold::Busy { .. } => due(hold, now),
                 Hold::Disk { needed, path, .. } => {
                     has_room(path, *needed, download_free, engine).await
@@ -331,11 +355,16 @@ impl Actor {
             since: *since,
             next_probe: next,
         };
+        self.hold_on(&row, hold).await
+    }
+
+    /// Holds a held job on, with what it has and its strikes as they are.
+    async fn hold_on(&self, row: &JobRow, hold: Hold) -> Result<(), StoreError> {
         let progress = Progress {
             bytes_done: row.bytes_done,
             strikes: row.strikes,
         };
-        match self.store.hold(nzo, hold, progress).await {
+        match self.store.hold(&row.nzo_id, hold, progress).await {
             Err(StoreError::JobMoved { .. } | StoreError::NoSuchJob(_)) => Ok(()),
             other => other,
         }

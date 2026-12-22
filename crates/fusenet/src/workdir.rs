@@ -216,6 +216,12 @@ impl WorkDir {
         condemn(&root, holding).map_err(|source| DiscardError::Io { path: root, source })
     }
 
+    /// Whether another run has the job in `work_dir` whose id is `id`.
+    pub(crate) fn is_held(work_dir: &Path, id: JobId) -> bool {
+        let journal = hold_journal(&work_dir.join(id.to_string()));
+        matches!(journal, Err(DiscardError::InUse { .. }))
+    }
+
     /// The jobs that have a directory in `work_dir`, in the order of their ids. A directory
     /// that a removal has condemned is not a job's, and neither is anything that is not named
     /// as a job id is.
