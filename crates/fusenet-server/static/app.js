@@ -498,6 +498,7 @@
   const heardAgain = () => {
     if (!offline || offline.hidden) return;
     offline.hidden = true;
+    body.classList.remove('is-offline');
     document.title = title;
     clearInterval(probe);
     for (const readout of document.querySelectorAll('.stale')) {
@@ -510,6 +511,7 @@
   const lostContact = () => {
     if (!offline || !offline.hidden || leaving) return;
     offline.hidden = false;
+    body.classList.add('is-offline');
     title = document.title;
     document.title = 'Offline - fusenet';
     for (const readout of document.querySelectorAll(live)) {
@@ -766,6 +768,7 @@
         ? `${rows.length} ${rows.length === 1 ? 'job' : 'jobs'}`
         : `${shown} of ${rows.length} jobs`;
       bar.hidden = picked.size === 0;
+      body.classList.toggle('is-picking', picked.size > 0);
       document.getElementById('bulk-count').textContent = `${picked.size} selected`;
       all.checked = shown > 0 && picked.size === shown;
       mixed = picked.size > 0 && picked.size < shown;

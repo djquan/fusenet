@@ -709,7 +709,7 @@ textarea:focus-visible {
   text-align: center;
 }
 
-body:has(.offline:not([hidden])) .page {
+.is-offline .page {
   padding-top: 3.5rem;
 }
 
@@ -816,11 +816,11 @@ body:has(.offline:not([hidden])) .page {
     padding-inline: var(--space-4);
   }
 
-  body:has(.offline:not([hidden])) .shell {
+  .is-offline .shell {
     padding-top: var(--space-6);
   }
 
-  body:has(.offline:not([hidden])) .page {
+  .is-offline .page {
     padding-top: var(--space-4);
   }
 
@@ -1831,7 +1831,7 @@ a.chip {
   box-shadow: 0 6px 20px rgb(0 0 0 / 0.16);
 }
 
-body:has(.bulkbar:not([hidden])) .page {
+.is-picking .page {
   padding-bottom: 6rem;
 }
 
@@ -2153,11 +2153,11 @@ progress::-moz-progress-bar {
     padding: var(--space-2);
   }
 
-  body:has(.bulkbar:not([hidden])) .page {
+  .is-picking .page {
     padding-bottom: 13rem;
   }
 
-  body:has(.bulkbar:not([hidden])) .notice-live {
+  .is-picking .notice-live {
     bottom: 11.5rem;
   }
 
