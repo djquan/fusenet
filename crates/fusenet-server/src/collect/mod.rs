@@ -5,7 +5,8 @@
 //!   series::Watch ─┐                         ┌─► offers   posts of the indexers ─► Offer
 //!                  ├─► one step each minute ─┼─► step     what stops a step, how long a failure waits
 //!   movies::Watch ─┘                         ├─► library  the folder of the category
-//!                                            └─► files    videos of a finished job ─► the library
+//!                                            ├─► files    videos of a finished job ─► the library
+//!                                            └─► replaced files that gave way ─► a week in .fusenet
 //! ```
 //!
 //! What a show or a movie is, what it wants and how its files are named is not here.
@@ -13,6 +14,7 @@
 pub mod files;
 mod library;
 pub mod offers;
+pub mod replaced;
 pub mod step;
 
-pub use library::{INCOMING, Library};
+pub use library::{INCOMING, Library, REPLACED};

@@ -17,6 +17,7 @@ use std::collections::{BTreeMap, HashMap, HashSet};
 use fusenet_tv::Resolution;
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::ShowHit;
+use fusenet_tv::upgrade::Wish;
 
 use crate::domain::{
     BlockReason, EpisodeId, EpisodeState, GrabOutcome, Monitor, NzoId, Priority, SearchId,
@@ -72,6 +73,16 @@ pub fn resolution_label(filter: ResolutionFilter) -> String {
     match filter {
         ResolutionFilter::Any => "Any".to_owned(),
         ResolutionFilter::Only(resolution) => resolution.to_string(),
+    }
+}
+
+/// How what a show is wanted in reads in a notice.
+pub fn wish_label(wish: Wish) -> String {
+    let resolution = resolution_label(wish.resolution);
+    if wish.upgrade {
+        format!("up to {resolution}")
+    } else {
+        resolution
     }
 }
 
@@ -428,6 +439,19 @@ impl Job {
         }
     }
 
+    /// The row of the job `id` on the page that lists it.
+    fn row(&self, id: &NzoId) -> String {
+        format!("{}#job-{id}", self.page)
+    }
+
+    /// Why it stands still, when the Queue says why.
+    fn notes(&self) -> Vec<Note> {
+        (!self.note.is_empty())
+            .then(|| Note::plain(self.note.clone()))
+            .into_iter()
+            .collect()
+    }
+
     /// A job that is in history, and that the watcher has not settled yet.
     pub fn over(failed: bool) -> Self {
         Self {
@@ -437,6 +461,11 @@ impl Job {
             page: "/history",
         }
     }
+}
+
+/// The job `id` of `jobs`. One that no page lists yet is queued.
+fn job_of(jobs: &Jobs, id: &NzoId) -> Job {
+    jobs.get(id).cloned().unwrap_or(Job::QUEUED)
 }
 
 /// What an episode is, as its cell says it.
@@ -453,8 +482,21 @@ pub struct State {
     pub job: Option<String>,
     /// What a file the episode has is: its resolution and its source, which may be nothing.
     pub quality: Option<(String, String)>,
+    /// Another file for an episode that has one: the job that fetches it, or that it is asked for.
+    pub next: Option<Next>,
     /// Why it is not here.
     pub notes: Vec<Note>,
+}
+
+/// Another file for an episode that has one.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct Next {
+    /// The word of the job that fetches it, or `Replacing` while a person's ask has none.
+    pub word: &'static str,
+    /// The kind of chip the word is.
+    pub chip: &'static str,
+    /// Where the job is listed, at its row.
+    pub job: Option<String>,
 }
 
 /// Why an episode is not here: why its last grab was blocked, why its job stands still, or what
@@ -525,6 +567,7 @@ impl State {
             chip: "",
             job: None,
             quality: None,
+            next: None,
             notes: Vec::new(),
         };
         let missing = || {
@@ -552,15 +595,11 @@ impl State {
                 ..quiet("Wanted", "wanted")
             },
             EpisodeState::Grabbed(id) => {
-                let unlisted = Job::QUEUED;
-                let job = jobs.get(id).unwrap_or(&unlisted);
+                let job = job_of(jobs, id);
                 Self {
                     chip: job.look,
-                    job: Some(format!("{}#job-{id}", job.page)),
-                    notes: (!job.note.is_empty())
-                        .then(|| Note::plain(job.note.clone()))
-                        .into_iter()
-                        .collect(),
+                    job: Some(job.row(id)),
+                    notes: job.notes(),
                     ..quiet(job.word, "coming")
                 }
             }
@@ -574,6 +613,38 @@ impl State {
                 }),
                 ..quiet("Have", "have")
             },
+        }
+    }
+}
+
+impl State {
+    /// This state of an episode that has a file, with what brings another: the job `better`, or a
+    /// person's ask, with what became of the last search for it once none waits.
+    fn with_next(self, view: &EpisodeView, jobs: &Jobs, waiting: bool) -> Self {
+        if let Some(id) = &view.better {
+            let job = job_of(jobs, id);
+            return Self {
+                next: Some(Next {
+                    word: job.word,
+                    chip: job.look,
+                    job: Some(job.row(id)),
+                }),
+                notes: job.notes(),
+                ..self
+            };
+        }
+        if !view.replacing() {
+            return self;
+        }
+        let search = view.search.as_ref().filter(|_| !waiting);
+        Self {
+            next: Some(Next {
+                word: "Replacing",
+                chip: "wait",
+                job: None,
+            }),
+            notes: search.and_then(Note::of_search).into_iter().collect(),
+            ..self
         }
     }
 }
@@ -655,6 +726,10 @@ pub struct Episode {
     pub by_name: Option<String>,
     /// Where its file is, below the library.
     pub file: Option<String>,
+    /// Whether another file can be asked for in its place, or was: `Some(true)` once it was.
+    pub replacing: Option<bool>,
+    /// Whether its Details are drawn open: in the answer to a button in them.
+    pub open: bool,
     /// Whether it counts among the aired of its season (see `counts_as_aired`).
     counted: bool,
     /// Whether there is nothing to do for it: it is had, or it aired and is not looked for.
@@ -676,7 +751,10 @@ impl Episode {
         searching: &Searching,
     ) -> Self {
         let has = matches!(view.state, EpisodeState::Have(_));
-        let coming = matches!(view.state, EpisodeState::Grabbed(_));
+        let coming = matches!(view.state, EpisodeState::Grabbed(_)) || view.better.is_some();
+        let target = SeriesTarget::Episode(show.id, view.id);
+        let state = State::of(&view.state, jobs, view.last.as_ref(), view.search.as_ref())
+            .with_next(&view, jobs, searching.contains_key(&target));
         let code = code(view.season, view.number);
         let name = format!("{code} {}", view.title).trim_end().to_owned();
         let settled = view.last.as_ref().map(|last| last.settled);
@@ -684,9 +762,11 @@ impl Episode {
             id: view.id,
             show: show.id,
             number: Some(view.number),
-            search: (view.state != EpisodeState::Unaired && !has && !coming).then(|| {
-                SearchButton::of(SeriesTarget::Episode(show.id, view.id), &name, searching)
-            }),
+            search: (view.state != EpisodeState::Unaired && !has && !coming)
+                .then(|| SearchButton::of(target, &name, searching)),
+            replacing: (has && (view.better.is_none() || view.replacing()))
+                .then_some(view.replacing()),
+            open: false,
             code,
             name,
             wanted: view.state == EpisodeState::Wanted,
@@ -694,11 +774,11 @@ impl Episode {
             by_name: None,
             moved: settled.max(view.search.map(|search| search.at)),
             counted: counts_as_aired(view.aired, true, has, now),
-            idle: is_idle(&view.state),
+            idle: is_idle(&view.state) && state.next.is_none(),
             title: view.title,
             aired: view.aired.map(When::of),
             monitored: view.monitored,
-            state: State::of(&view.state, jobs, view.last.as_ref(), view.search.as_ref()),
+            state,
             file: view.file.map(|path| path.display().to_string()),
         }
     }
@@ -748,6 +828,8 @@ impl Episode {
             state,
             search: None,
             file: None,
+            replacing: None,
+            open: false,
         }
     }
 }
@@ -823,6 +905,8 @@ pub struct Show {
     pub network: String,
     pub status: String,
     pub resolution: ResolutionFilter,
+    /// Whether a lower resolution is taken until that one is found.
+    pub upgrade: bool,
     pub monitored: bool,
     pub had: usize,
     pub aired: usize,
@@ -862,6 +946,7 @@ impl Show {
             network: show.network.unwrap_or_default(),
             status: show.status,
             resolution: show.resolution,
+            upgrade: show.upgrade,
             monitored: show.monitored,
             had: seasons.iter().map(|season| season.had).sum(),
             aired: seasons.iter().map(|season| season.aired).sum(),
@@ -1020,7 +1105,7 @@ pub fn fetching(shows: &[ShowDetail]) -> HashSet<NzoId> {
         .flat_map(|show| &show.episodes)
         .filter_map(|episode| match &episode.state {
             EpisodeState::Grabbed(job) => Some(job.clone()),
-            _ => None,
+            _ => episode.better.clone(),
         })
         .collect()
 }
@@ -1077,6 +1162,8 @@ mod tests {
             last: None,
             file: None,
             search: None,
+            held: None,
+            better: None,
         }
     }
 

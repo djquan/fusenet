@@ -8,6 +8,7 @@
 
 mod grabs;
 mod refresh;
+mod replace;
 mod searches;
 
 use std::collections::{BTreeMap, HashMap};
@@ -16,6 +17,7 @@ use std::str::FromStr;
 
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::Show;
+use fusenet_tv::upgrade::Wish;
 use fusenet_tv::{AirDate, Quality};
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, Row, params};
@@ -30,6 +32,7 @@ use grabs::queue_whole_show_search;
 pub use grabs::{NewSeriesGrab, SearchScope, SeriesGrab, SeriesPick, SeriesSearch, Settlement};
 pub(super) use grabs::{follow_retry, record as record_grab};
 pub use refresh::Refreshed;
+pub use replace::ReplaceAsked;
 pub use searches::LastSearch;
 use searches::{Asked, Unanswered, asked_columns, unanswered};
 
@@ -100,6 +103,8 @@ pub struct EpisodeRow {
     pub monitored: bool,
     /// The file the import placed, once it did.
     pub file: Option<EpisodeFile>,
+    /// What decides, with its quality, whether the file gives way to another.
+    pub age: FileAge,
     /// The last search for it, of the episode, its season or its show.
     pub search: Option<LastSearch>,
 }
@@ -131,6 +136,17 @@ pub struct EpisodeFile {
     pub size: u64,
     /// What the release it came from said of its picture.
     pub quality: Quality,
+}
+
+/// What the store knows of the file of an episode beside where it is and what it shows.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct FileAge {
+    /// The revision of the release it came from: 2 for a `PROPER`.
+    pub revision: u8,
+    /// When the first file of the episode came. `None` for one that was found in the library.
+    pub first: Option<Timestamp>,
+    /// When a person asked for another file in its place, until one is there.
+    pub replace_asked: Option<Timestamp>,
 }
 
 /// A show to store, with what its TVmaze answer lists.
@@ -335,7 +351,7 @@ const EPISODE_COLUMNS: &str = concat!(
     "e.id, e.series, e.tvmaze, e.season, e.number, e.title, e.aired, e.monitored, \
      e.file, e.file_size, e.file_quality, ",
     asked_columns!(),
-    ", e.airdate, e.timed"
+    ", e.airdate, e.timed, e.file_revision, e.file_first, e.replace_asked"
 );
 
 impl Store {
@@ -357,17 +373,13 @@ impl Store {
             .await
     }
 
-    /// Wants the show in `resolution` from now on: a release grabbed later is of it. What the
-    /// show has stays, and nothing is searched for. `false` when no such show is stored.
-    pub async fn set_series_resolution(
-        &self,
-        id: SeriesId,
-        resolution: ResolutionFilter,
-    ) -> Result<bool, StoreError> {
+    /// Wants the show as `wish` says from now on: what is grabbed later is of it. What the show
+    /// has stays, and nothing is searched for. `false` when no such show is stored.
+    pub async fn set_series_wish(&self, id: SeriesId, wish: Wish) -> Result<bool, StoreError> {
         self.sql(move |conn| {
             Ok(conn
-                .prepare("UPDATE series SET resolution = ?2 WHERE id = ?1")?
-                .execute(params![id.get(), resolution.to_string()])?
+                .prepare("UPDATE series SET resolution = ?2, upgrade = ?3 WHERE id = ?1")?
+                .execute(params![id.get(), wish.resolution.to_string(), wish.upgrade])?
                 > 0)
         })
         .await
@@ -854,6 +866,11 @@ fn episode_row(row: &Row<'_>, silent: &[Unanswered]) -> rusqlite::Result<Episode
             .as_deref()
             .and_then(AirDate::parse_iso),
         timed: row.get(14)?,
+        age: FileAge {
+            revision: row.get(15)?,
+            first: time_opt(row, 16)?,
+            replace_asked: time_opt(row, 17)?,
+        },
     })
 }
 

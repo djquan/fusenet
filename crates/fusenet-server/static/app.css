@@ -3644,6 +3644,47 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   margin-top: var(--space-2);
 }
 
+/* Upgrades: the tick beside the resolution, which any resolution has no use for, the job that brings
+   a better file beside what is here, and Replace under the file in the Details. */
+.show-lower {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--row-control);
+  color: var(--ink);
+}
+
+.show-resolution:has(option[value="any"]:checked) > .show-lower {
+  display: none;
+}
+
+.state-quality:has(+ .state-next) {
+  margin-right: var(--space-2);
+}
+
+.state-next {
+  display: inline-block;
+}
+
+@media (max-width: 47.5rem) {
+  .show-head > .page-head > .row-actions,
+  .show-resolution {
+    flex-wrap: wrap;
+  }
+
+  .show-head > .page-head > .row-actions > .toggle {
+    padding-inline: 0;
+  }
+
+  .show-lower {
+    white-space: nowrap;
+  }
+}
+
+.episode-replace {
+  margin-bottom: var(--space-3);
+}
+
 /* What an episode is: its word, then its quality or why it is not here. */
 .col-state > .state {
   color: var(--wire, var(--ink-soft));
@@ -3815,7 +3856,7 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 
   /* The facts of a show say themselves, but for TVmaze's number. */
   .show-facts > div:not(:last-child) > dt,
-  .show-resolution > label,
+  .show-resolution > label[for],
   .episodes--wanted .state--wanted {
     position: absolute;
     width: 1px;

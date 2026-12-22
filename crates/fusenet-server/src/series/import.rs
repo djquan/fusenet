@@ -13,6 +13,11 @@
 //! that runs again after a crash converges: a file already at its target is the same import, and
 //! an episode whose video is gone from the job's folder is looked for in the library under the
 //! name this module gives it.
+//!
+//! An episode that has a file keeps it unless the release beats it, and the file is as it was
+//! recorded. The new one then gets a name no file has: ` (2)` before its quality when the first is
+//! taken. The import touches no file that is in the library. It says which ones gave way, and
+//! `collect::replaced` moves them once the episodes have the new ones.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
 use std::fs;
@@ -21,13 +26,19 @@ use std::path::{Path, PathBuf};
 
 use fusenet_tv::Quality;
 use fusenet_tv::release::{Numbering, parse};
+use fusenet_tv::upgrade::Picture;
+
+use super::model::{held_file, wish};
 
 use crate::collect::files::{
-    Listing, MAX_NAME_BYTES, Video, cut, is_folder, list_videos, named_quality, place,
-    video_extension,
+    Listing, MAX_NAME_BYTES, Seen, Video, cut, is_folder, list_videos, look, make_sure_of,
+    named_quality, place, video_extension,
 };
 use crate::domain::EpisodeId;
-use crate::store::EpisodeFile;
+use crate::store::{EpisodeFile, GaveWay, SeriesEpisodes, SeriesGrab};
+
+/// How many names are tried for a file that replaces another.
+const NAMES_TRIED: u32 = 50;
 
 /// An episode a job holds.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -36,6 +47,91 @@ pub(super) struct Part {
     pub season: u16,
     pub number: u16,
     pub title: String,
+    /// The file it has.
+    pub has: Option<Has>,
+}
+
+/// The file an episode has when a job that holds the episode is imported.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) struct Has {
+    /// Where it is, below the library.
+    pub path: PathBuf,
+    /// Its size as it was recorded.
+    pub size: u64,
+    /// Whether the job's release replaces it.
+    pub beaten: bool,
+    /// Whether a person asked for another in its place.
+    pub replace: bool,
+}
+
+/// What becomes of the file an episode has, as it is on the disk.
+#[derive(Debug, Clone, PartialEq, Eq)]
+enum Stand {
+    /// It has none, or none that is there: it takes the video.
+    Open,
+    /// It takes the video, and this file gives way.
+    GivesWay(GaveWay),
+    /// It keeps the file it has.
+    Keeps,
+    /// It keeps what a person put in the place of its file: a file of this size, or no file.
+    Changed(Option<u64>),
+}
+
+impl Stand {
+    fn of(part: &Part, library: &Path) -> io::Result<Self> {
+        let Some(has) = &part.has else {
+            return Ok(Self::Open);
+        };
+        Ok(match look(&library.join(&has.path))? {
+            Seen::Nothing => Self::Open,
+            Seen::File(size) if size != has.size => Self::Changed(Some(size)),
+            Seen::File(size) if has.beaten => Self::GivesWay(GaveWay {
+                library: library.to_owned(),
+                path: has.path.clone(),
+                size,
+            }),
+            Seen::File(_) => Self::Keeps,
+            // A link was there when the person asked, and it stays beside the new file.
+            Seen::NoFile if has.replace => Self::Open,
+            Seen::NoFile => Self::Changed(None),
+        })
+    }
+
+    fn takes(&self) -> bool {
+        matches!(self, Self::Open | Self::GivesWay(_))
+    }
+}
+
+/// The episodes of the show that `grab` holds, each with the file it has now. Whether the release
+/// beats that file is judged as of the grab: a window that closed while the release was fetched
+/// does not waste it.
+pub(super) fn parts(rows: &SeriesEpisodes, grab: &SeriesGrab) -> Vec<Part> {
+    let wish = wish(&rows.series);
+    let picture = Picture {
+        quality: grab.quality,
+        revision: grab.revision,
+    };
+    let held = rows
+        .episodes
+        .iter()
+        .filter(|episode| grab.episodes.contains(&episode.id));
+    held.map(|episode| Part {
+        id: episode.id,
+        season: episode.season,
+        number: episode.number,
+        title: episode.title.clone(),
+        has: episode
+            .file
+            .as_ref()
+            .zip(held_file(episode))
+            .map(|(file, held)| Has {
+                path: file.path.clone(),
+                size: file.size,
+                beaten: wish.beats(picture, &held, grab.grabbed.secs()),
+                replace: held.replace,
+            }),
+    })
+    .collect()
 }
 
 /// What an import is asked to do.
@@ -50,6 +146,9 @@ pub(super) struct Plan {
     pub quality: Quality,
     /// The episodes the job holds.
     pub parts: Vec<Part>,
+    /// The files below the library that a file which replaces another is never put at nor taken for:
+    /// those the show's episodes have, and those that gave way and have not left yet.
+    pub taken: BTreeSet<PathBuf>,
 }
 
 /// What an import did.
@@ -58,8 +157,12 @@ pub(super) struct Imported {
     /// The file each imported episode has, in the order of the episodes. A file that holds two
     /// episodes is on both.
     pub files: Vec<(EpisodeId, EpisodeFile)>,
-    /// The episodes of the job that have no file.
+    /// The episodes of the job that it was to bring a file for and did not.
     pub missing: Vec<(u16, u16)>,
+    /// The files in the library that gave way to those of `files`.
+    pub replaced: Vec<GaveWay>,
+    /// The episodes that keep what a person put in the place of their file, and its size.
+    pub changed: Vec<(EpisodeId, Option<u64>)>,
     /// Whether the job's folder may hold a video that was not imported: an episode nobody
     /// wanted, a video no episode could be told from, one a file in the library is in the way
     /// of, or a part of the folder the listing did not look at.
@@ -123,71 +226,113 @@ pub(super) fn import(plan: &Plan) -> Result<Imported, ImportError> {
     }
     let Listing { videos, complete } = list_videos(&plan.storage)
         .map_err(io_error("cannot read the finished folder", &plan.storage))?;
+    let stands: HashMap<EpisodeId, Stand> = plan
+        .parts
+        .iter()
+        .map(|part| {
+            let stand = Stand::of(part, &plan.library)
+                .map_err(io_error("cannot read the library", &plan.library))?;
+            Ok((part.id, stand))
+        })
+        .collect::<Result<_, ImportError>>()?;
+    let takes = |part: &Part| stands.get(&part.id).is_some_and(Stand::takes);
     let mut imported = Imported::default();
     let mut placed: HashSet<&Path> = HashSet::new();
     for (video, parts) in assign(&videos, &plan.parts) {
-        let Some(&first) = parts.first() else {
+        if !parts.iter().any(|part| takes(part)) {
+            continue;
+        }
+        let Some(file) = file_video(plan, &folder, video, &parts)? else {
             continue;
         };
-        let numbers: Vec<u16> = parts.iter().map(|part| part.number).collect();
-        let titles: Vec<&str> = parts.iter().map(|part| part.title.as_str()).collect();
-        let season_dir = plan.library.join(&folder).join(season_folder(first.season));
-        let name = target_name(
-            &folder,
+        crash_point!("mid_library_place");
+        placed.insert(&video.path);
+        let taking = parts.iter().filter(|part| takes(part));
+        imported
+            .files
+            .extend(taking.map(|part| (part.id, file.clone())));
+    }
+    imported.leftover = !complete || videos.iter().any(|video| !placed.contains(&*video.path));
+    imported.placed = placed.len();
+    imported.complete = complete;
+    for part in plan.parts.iter().filter(|part| takes(part)) {
+        if imported.files.iter().any(|(id, _)| *id == part.id) {
+            continue;
+        }
+        let season_dir = plan.library.join(&folder).join(season_folder(part.season));
+        match adopt(plan, &folder, part).map_err(io_error("cannot read the folder", &season_dir))? {
+            Some(file) => imported.files.push((part.id, file)),
+            None => imported.missing.push((part.season, part.number)),
+        }
+    }
+    imported.files.sort_by_key(|(id, _)| *id);
+    for part in &plan.parts {
+        match stands.get(&part.id) {
+            Some(Stand::GivesWay(old))
+                if !imported.replaced.contains(old)
+                    && imported.files.iter().any(|(id, _)| *id == part.id) =>
+            {
+                imported.replaced.push(old.clone());
+            }
+            Some(Stand::Changed(size)) => imported.changed.push((part.id, *size)),
+            _ => {}
+        }
+    }
+    if !imported.replaced.is_empty() {
+        for (_, file) in &imported.files {
+            let path = plan.library.join(&file.path);
+            make_sure_of(&path, file.size).map_err(io_error("cannot be sure of", &path))?;
+        }
+    }
+    Ok(imported)
+}
+
+/// Puts the video of `parts` in the season's folder, and says which file it became. `None` when
+/// another file has the name it would get. One that replaces a file gets another name then.
+fn file_video(
+    plan: &Plan,
+    folder: &str,
+    video: &Video,
+    parts: &[&Part],
+) -> Result<Option<EpisodeFile>, ImportError> {
+    let Some(&first) = parts.first() else {
+        return Ok(None);
+    };
+    let numbers: Vec<u16> = parts.iter().map(|part| part.number).collect();
+    let titles: Vec<&str> = parts.iter().map(|part| part.title.as_str()).collect();
+    let season = Path::new(folder).join(season_folder(first.season));
+    let season_dir = plan.library.join(&season);
+    fs::create_dir_all(&season_dir).map_err(io_error("cannot make the folder", &season_dir))?;
+    let replaces = parts.iter().any(|part| part.has.is_some());
+    for copy in 1..=if replaces { NAMES_TRIED } else { 1 } {
+        let path = season.join(target_name(
+            folder,
             first.season,
             &numbers,
             &titles,
             plan.quality,
             video.extension,
-        );
-        let target = season_dir.join(&name);
-        fs::create_dir_all(&season_dir).map_err(io_error("cannot make the folder", &season_dir))?;
+            copy,
+        ));
+        if replaces && plan.taken.contains(&path) {
+            continue;
+        }
+        let target = plan.library.join(&path);
         match place(&video.path, &target, video.size) {
-            Ok(()) => {}
+            Ok(()) => {
+                return Ok(Some(EpisodeFile {
+                    path,
+                    size: video.size,
+                    quality: plan.quality,
+                }));
+            }
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
                 tracing::warn!(target = %target.display(), "a different file is where an episode goes");
-                continue;
             }
             Err(error) => return Err(io_error("cannot move into the library", &target)(error)),
         }
-        placed.insert(&video.path);
-        let file = EpisodeFile {
-            path: Path::new(&folder)
-                .join(season_folder(first.season))
-                .join(&name),
-            size: video.size,
-            quality: plan.quality,
-        };
-        imported
-            .files
-            .extend(parts.iter().map(|part| (part.id, file.clone())));
     }
-    imported.leftover = !complete || videos.iter().any(|video| !placed.contains(&*video.path));
-    imported.placed = placed.len();
-    imported.complete = complete;
-    for part in &plan.parts {
-        if imported.files.iter().any(|(id, _)| *id == part.id) {
-            continue;
-        }
-        let season_dir = plan.library.join(&folder).join(season_folder(part.season));
-        match adopt(&season_dir, &folder, part.season, part.number)
-            .map_err(io_error("cannot read the folder", &season_dir))?
-        {
-            Some((name, size, quality)) => imported.files.push((
-                part.id,
-                EpisodeFile {
-                    path: Path::new(&folder)
-                        .join(season_folder(part.season))
-                        .join(name),
-                    size,
-                    quality,
-                },
-            )),
-            None => imported.missing.push((part.season, part.number)),
-        }
-    }
-    imported.files.sort_by_key(|(id, _)| *id);
-    Ok(imported)
+    Ok(None)
 }
 
 /// Which videos are which of the job's episodes: each video with the episodes its file name
@@ -245,7 +390,7 @@ pub(super) fn season_folder(season: u16) -> String {
 /// another and `S01E01E03` when they do not, and all their titles. The show, each title and so
 /// the whole name are made safe and short enough as a folder's name is (`fusenet::folder_name`):
 /// the show is cut before the title when the name is too long, and a title that has no room is
-/// left out.
+/// left out. The second `copy` of a name has ` (2)` before its quality.
 pub(super) fn target_name(
     folder: &str,
     season: u16,
@@ -253,9 +398,15 @@ pub(super) fn target_name(
     titles: &[&str],
     quality: Quality,
     extension: &str,
+    copy: u32,
 ) -> String {
     let code = episode_code(season, numbers);
-    let tail = format!(" [{quality}].{extension}");
+    let mark = if copy > 1 {
+        format!(" ({copy})")
+    } else {
+        String::new()
+    };
+    let tail = format!("{mark} [{quality}].{extension}");
     let room = MAX_NAME_BYTES.saturating_sub(tail.len() + " - ".len() + code.len());
     let show = cut(folder, room);
     let room = room.saturating_sub(show.len());
@@ -355,24 +506,29 @@ fn filed(season_dir: &Path, folder: &str, season: u16) -> io::Result<Vec<Filed>>
     Ok(found)
 }
 
-/// The file an earlier import of this episode put in `season_dir`, if one is there: a file of
-/// this show's name whose number includes the episode, with its size and the quality its name
+/// The file an earlier import of this episode put in its season's folder, if one is there: a file
+/// of this show's name whose number includes the episode, with its size and the quality its name
 /// says. That is what an import finds when it ran again after the move and before the grab was
-/// settled, or after another release of the episode was imported.
-fn adopt(
-    season_dir: &Path,
-    folder: &str,
-    season: u16,
-    number: u16,
-) -> io::Result<Option<(String, u64, Quality)>> {
-    Ok(filed(season_dir, folder, season)?
+/// settled, or after another release of the episode was imported. For an episode that has a file
+/// already it is one of the release's quality that is nobody's.
+fn adopt(plan: &Plan, folder: &str, part: &Part) -> io::Result<Option<EpisodeFile>> {
+    let season = Path::new(folder).join(season_folder(part.season));
+    let found = filed(&plan.library.join(&season), folder, part.season)?;
+    Ok(found
         .into_iter()
-        .find(|file| file.episodes.contains(&number))
-        .map(|file| (file.name, file.size, file.quality)))
+        .filter(|file| file.episodes.contains(&part.number))
+        .map(|file| EpisodeFile {
+            path: season.join(file.name),
+            size: file.size,
+            quality: file.quality,
+        })
+        .find(|file| {
+            part.has.is_none() || (file.quality == plan.quality && !plan.taken.contains(&file.path))
+        }))
 }
 
 /// The files that are in the library for the `episodes` (season and number) of the show whose
-/// folder is `folder`, by the names an import gives, as [`adopt`] finds one. It reads the
+/// folder is `folder`, by the names an import gives, as an import that runs again finds one. It reads the
 /// folders and changes nothing. The show's folder and each season's must be folders of the
 /// library itself: a link is not followed, wherever it leads. What cannot be read is left out,
 /// and said in the log.

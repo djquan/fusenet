@@ -10,6 +10,11 @@
 //!                                                                  is left out, and the rest chosen again
 //! ```
 //!
+//! What is looked for is what the show wants, and a better file for an episode that has one while it
+//! may be replaced (`docs/features/plan.md`, Upgrades and Replace). The feed serves both. A search
+//! asks for an episode that has a file only when the file is below what is wanted, or a person asked
+//! for another: a `PROPER` of a file that is as wanted is taken when the feed has it.
+//!
 //! A search asks for a season that wants more than one episode, and for the episode otherwise. It
 //! reads the indexers' answer a page at a time, the newest releases first, while an episode it
 //! wants is not on the pages read and more pages are there, up to [`PAGES_PER_SEARCH`]. A season
@@ -24,7 +29,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use fusenet_newznab::{Episode, Function, Request, Season};
-use fusenet_tv::choose::{self, Pick, Show, Wants};
+use fusenet_tv::choose::{self, Offer, Pick, ResolutionFilter, Show};
 
 use super::model::Named;
 use super::{Hunt, SeriesError, TV_NEWZNAB_CATEGORY};
@@ -57,12 +62,12 @@ pub(super) enum Ask {
 }
 
 impl Ask {
-    /// The episodes of `wants` that the ask is for.
-    fn wanted(self, wants: &Wants) -> Vec<(u16, u16)> {
+    /// The episodes that `hunt` seeks and the ask is for.
+    fn sought(self, hunt: &Hunt) -> Vec<(u16, u16)> {
         match self {
-            Self::Season(season) => wants.in_season(season),
-            Self::Episode(season, number) => wants
-                .episodes
+            Self::Season(season) => hunt.sought_in(season),
+            Self::Episode(season, number) => hunt
+                .sought
                 .get(&(season, number))
                 .copied()
                 .into_iter()
@@ -105,24 +110,23 @@ impl Begun {
 /// and when it was asked for. A row's number is not its name, as it is given again.
 pub(super) type Searching = HashMap<(SeriesId, SearchScope, Timestamp), Begun>;
 
-/// What the search `scope` of the show asks next, from what the show wants now and what the
+/// What the search `scope` of the show asks next, from what the show seeks now and what the
 /// search has asked. A show is asked for season by season, each season that wants something. A
 /// season that wants one episode is asked for that episode, and one that wants more as a whole;
 /// when its pages ran out, each episode it still wants is asked for too. `None` once nothing is
 /// left to ask.
 fn next(scope: SearchScope, hunt: &Hunt, begun: &Begun) -> Option<Ask> {
-    let wants = &hunt.wants;
     let seasons: BTreeSet<u16> = match scope {
-        SearchScope::Show => wants.episodes.iter().map(|(season, _)| *season).collect(),
+        SearchScope::Show => hunt.sought.iter().map(|(season, _)| *season).collect(),
         SearchScope::Season(season) => [season].into(),
         SearchScope::Episode(episode) => {
             let (key, _) = hunt.episodes.iter().find(|(_, id)| **id == episode)?;
-            let left = wants.episodes.contains(key) && !begun.episodes.contains(key);
+            let left = hunt.sought.contains(key) && !begun.episodes.contains(key);
             return left.then_some(Ask::Episode(key.0, key.1));
         }
     };
     seasons.into_iter().find_map(|season| {
-        let wanted = wants.in_season(season);
+        let wanted = hunt.sought_in(season);
         match (begun.seasons.get(&season), wanted.as_slice()) {
             (None, []) | (Some(false), _) => None,
             (None, [(season, number)]) => Some(Ask::Episode(*season, *number)),
@@ -297,7 +301,8 @@ impl<'a> Hunter<'a> {
 
     /// The show and what is looked for in it now by the rules of `named`. An episode a person
     /// named is looked for whatever became of its releases: it is not held, and the releases it
-    /// may not have are only those another show has and those being fetched. Every other look
+    /// may not have are only those another show has and those being fetched, and when it has a file
+    /// that is to be replaced, the blocked ones too: that file's own is one. Every other look
     /// leaves out the held episodes and the blocked releases.
     async fn look(&self, series: SeriesId, named: Named) -> Result<Looked, Stopped> {
         let mut hunt = match self.app.series().hunt_for(series, named).await {
@@ -317,16 +322,17 @@ impl<'a> Hunter<'a> {
             let Some(taken) = titles.reached("read the grabs of the shows")? else {
                 return Ok(Looked::Unreadable);
             };
-            hunt.blocked = taken;
+            if hunt.wants.held.is_empty() {
+                hunt.blocked = taken;
+            } else {
+                hunt.blocked.extend(taken);
+            }
         } else {
             let held = store.held_series_episodes(series, now).await;
             let Some(held) = held.reached("read the held episodes of a show")? else {
                 return Ok(Looked::Unreadable);
             };
-            let episodes = &hunt.episodes;
-            hunt.wants
-                .episodes
-                .retain(|key| episodes.get(key).is_none_or(|id| !held.contains(id)));
+            hunt.leave_out(&held);
         }
         Ok(Looked::Watched(hunt))
     }
@@ -401,7 +407,7 @@ impl<'a> Hunter<'a> {
         ask: Ask,
         asked: &mut usize,
     ) -> Result<Answer, Stopped> {
-        let wanted = ask.wanted(&hunt.wants);
+        let wanted = ask.sought(&hunt);
         if wanted.is_empty() {
             return Ok(Answer::Heard {
                 grabbed: 0,
@@ -491,18 +497,30 @@ impl<'a> Hunter<'a> {
         hunt.blocked.contains(title) || (!own && self.taken.contains(title))
     }
 
-    /// Whether the choice of `posts` for the show has a pick for each of `wanted`.
+    /// The releases of `offers` to grab for the show, as [`choose`](choose::choose) picks them now.
+    fn choose(&self, hunt: &Hunt, offers: &[Offer]) -> Vec<Pick> {
+        let now = self.app.series().clock().now().secs();
+        choose::choose(&hunt.show, &hunt.wants, offers, now)
+    }
+
+    /// Whether the choice of `posts` for the show has a pick for each of `wanted`. A pick below the
+    /// resolution that is wanted does not count: the next page may have a better one, which would
+    /// be another grab later.
     fn picked(&self, hunt: &Hunt, named: Named, posts: &[Post], wanted: &[(u16, u16)]) -> bool {
         let offers = offers(posts, |title| self.is_out(hunt, named, title));
-        let picked: HashSet<(u16, u16)> = choose::choose(&hunt.show, &hunt.wants, &offers)
+        let below = |resolution| matches!(hunt.show.wish.resolution, ResolutionFilter::Only(best) if resolution < best);
+        let picked: HashSet<(u16, u16)> = self
+            .choose(hunt, &offers)
             .into_iter()
+            .filter(|pick| !below(pick.quality.resolution))
             .flat_map(|pick| pick.episodes)
             .collect();
         wanted.iter().all(|key| picked.contains(key))
     }
 
     /// Reads each enabled indexer's newest TV releases and grabs, for every show, what it wants of
-    /// them. Says whether the indexers were asked: nothing is asked while no show wants anything.
+    /// them. Says whether the indexers were asked: nothing is asked while no show wants
+    /// anything and no file could be replaced.
     pub(super) async fn feed(&mut self) -> Result<bool, Stopped> {
         if !has_indexer(&self.snap) {
             return Ok(false);
@@ -513,7 +531,7 @@ impl<'a> Hunter<'a> {
         let mut wanting = Vec::new();
         for show in shows {
             if let Looked::Watched(hunt) = self.look(show.id, Named::Wants).await?
-                && !hunt.wants.episodes.is_empty()
+                && !hunt.is_content()
             {
                 wanting.push(hunt);
             }
@@ -576,7 +594,7 @@ impl<'a> Hunter<'a> {
             let offers = offers(posts, |title| {
                 self.is_out(&hunt, named, title) || failed.contains(title)
             });
-            let picks = choose::choose(&hunt.show, &hunt.wants, &offers);
+            let picks = self.choose(&hunt, &offers);
             if picks.is_empty() {
                 return Ok(grabbed);
             }
@@ -628,6 +646,7 @@ impl<'a> Hunter<'a> {
         let for_show = SeriesPick {
             series: hunt.id,
             quality: pick.quality,
+            revision: pick.revision,
             episodes: pick
                 .episodes
                 .iter()
@@ -688,7 +707,7 @@ impl<'a> Hunter<'a> {
 mod tests {
     use std::collections::{BTreeMap, BTreeSet};
 
-    use fusenet_tv::choose::{ResolutionFilter, SeasonFacts, Wants};
+    use fusenet_tv::choose::{SeasonFacts, Wants};
     use fusenet_tv::upgrade::Wish;
 
     use super::*;
@@ -725,11 +744,13 @@ mod tests {
             show: show(Some(73244), Some(526)),
             wants: Wants {
                 episodes: wanted.iter().copied().collect::<BTreeSet<_>>(),
+                held: BTreeMap::new(),
                 seasons: seasons
                     .iter()
                     .map(|&(season, monitored, aired)| (season, SeasonFacts { monitored, aired }))
                     .collect(),
             },
+            sought: wanted.iter().copied().collect(),
             episodes: episodes
                 .iter()
                 .map(|&(season, number)| {
@@ -849,10 +870,10 @@ mod tests {
             &[(1, 1), (2, 1)],
             &[(1, 2, true), (2, 1, true)],
         );
-        assert_eq!(Ask::Season(1).wanted(&hunt.wants), [(1, 1)]);
-        assert_eq!(Ask::Season(3).wanted(&hunt.wants), []);
-        assert_eq!(Ask::Episode(2, 1).wanted(&hunt.wants), [(2, 1)]);
-        assert_eq!(Ask::Episode(1, 2).wanted(&hunt.wants), []);
+        assert_eq!(Ask::Season(1).sought(&hunt), [(1, 1)]);
+        assert_eq!(Ask::Season(3).sought(&hunt), []);
+        assert_eq!(Ask::Episode(2, 1).sought(&hunt), [(2, 1)]);
+        assert_eq!(Ask::Episode(1, 2).sought(&hunt), []);
     }
 
     #[test]

@@ -13,7 +13,7 @@
 //!   POST /series/add/{tvmaze}            Series::add ──► /series/{id}
 //!   POST /series/{id}/remove | search | monitor | unmonitor | resolution
 //!   POST /series/{id}/season/{n}/search | monitor | unmonitor
-//!   POST /series/{id}/episode/{eid}/search | monitor | unmonitor
+//!   POST /series/{id}/episode/{eid}/search | monitor | unmonitor | replace | keep
 //! ```
 //!
 //! A button posts with htmx and gets the part of the page it changed: the show, the season or
@@ -29,6 +29,9 @@ use std::collections::HashMap;
 
 use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode};
+
+use fusenet_tv::choose::ResolutionFilter;
+use fusenet_tv::upgrade::Wish;
 
 use super::notice::{Kind, with_notice};
 use super::{Chrome, Visit};
@@ -95,8 +98,11 @@ pub enum Action {
     Search(SeriesTarget),
     /// Monitor the target, or stop.
     Monitor(SeriesTarget, bool),
-    /// Want the show in the resolution the form names from now on.
+    /// Want the show in the resolution the form names from now on, with lower ones until it is found
+    /// when the form says so.
     Resolution(SeriesId),
+    /// Ask for another file in the place of the one the episode has, or keep that one.
+    Replace(SeriesId, EpisodeId, bool),
 }
 
 #[derive(Clone, Copy)]
@@ -160,6 +166,12 @@ pub fn parse(path: &str) -> Option<Action> {
             let season = u16::try_from(number(season)?).ok()?;
             Some(Verb::of(verb)?.on(SeriesTarget::Season(show_id(id)?, season)))
         }
+        [id, "episode", episode, "replace"] => {
+            Some(Action::Replace(show_id(id)?, episode_id(episode)?, true))
+        }
+        [id, "episode", episode, "keep"] => {
+            Some(Action::Replace(show_id(id)?, episode_id(episode)?, false))
+        }
         [id, "episode", episode, verb] => {
             let target = SeriesTarget::Episode(show_id(id)?, episode_id(episode)?);
             Some(Verb::of(verb)?.on(target))
@@ -181,7 +193,9 @@ fn words(error: &SeriesError) -> String {
 pub(in crate::http::ui) fn refused(error: &SeriesError) -> Response<Body> {
     let status = match error {
         SeriesError::NotFound | SeriesError::Tvmaze(TvmazeError::NotFound) => StatusCode::NOT_FOUND,
-        SeriesError::Already(_) | SeriesError::NoIndexer => StatusCode::CONFLICT,
+        SeriesError::Already(_) | SeriesError::NoIndexer | SeriesError::Fetching => {
+            StatusCode::CONFLICT
+        }
         SeriesError::NoCategory => StatusCode::UNPROCESSABLE_ENTITY,
         SeriesError::Tvmaze(_) => StatusCode::BAD_GATEWAY,
         SeriesError::Config(_) | SeriesError::Store(_) => {
@@ -624,22 +638,28 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
         Action::Search(target) => search(visit, target).await,
         Action::Monitor(target, on) => monitor(visit, target, on).await,
         Action::Resolution(id) => resolution(visit, id, fields).await,
+        Action::Replace(id, episode, on) => replace(visit, id, episode, on).await,
     }
 }
 
-/// What the resolution select of a show's page asks. The page shows the choice already, so the
-/// answer changes nothing on it and says that it was taken.
+/// What the resolution of a show's page and its tick ask. The page shows the choice already, so the
+/// answer changes nothing on it and says that it was taken. The tick is of a resolution, so with
+/// any it says nothing.
 async fn resolution(visit: &Visit, id: SeriesId, fields: &[(String, String)]) -> Response<Body> {
     let Some(resolution) = model::resolution(field(fields, "resolution")) else {
         return reply::text(StatusCode::BAD_REQUEST, "the form is not valid");
     };
-    if let Err(error) = visit.app.series().set_resolution(id, resolution).await {
+    let wish = Wish {
+        resolution,
+        upgrade: resolution != ResolutionFilter::Any && !field(fields, "upgrade").is_empty(),
+    };
+    if let Err(error) = visit.app.series().set_wish(id, wish).await {
         return refused(&error);
     }
     if !visit.htmx {
         return reply::redirect(&visit.at(&format!("/series/{id}")));
     }
-    let said = format!("Resolution: {}", model::resolution_label(resolution));
+    let said = format!("Resolution: {}", model::wish_label(wish));
     with_notice(reply::empty(StatusCode::NO_CONTENT), Kind::Ok, &said)
 }
 
@@ -648,7 +668,7 @@ async fn add(visit: &Visit, tvmaze: u32, fields: &[(String, String)]) -> Respons
         chosen(
             fields,
             "resolution",
-            fusenet_tv::choose::ResolutionFilter::Any,
+            ResolutionFilter::Any,
             model::resolution,
         ),
         chosen(
@@ -753,6 +773,42 @@ async fn monitor(visit: &Visit, target: SeriesTarget, on: bool) -> Response<Body
     }
 }
 
+/// Asks for another file in the place of the one the episode has, or keeps that one, and answers
+/// with the episode's row, whose Details stay open. The event wakes the page's poller, which says what the search came to.
+async fn replace(visit: &Visit, id: SeriesId, episode: EpisodeId, on: bool) -> Response<Body> {
+    let series = visit.app.series();
+    let done = if on {
+        series.replace(id, episode).await
+    } else {
+        series.keep(id, episode).await
+    };
+    if let Err(error) = done {
+        return refused(&error);
+    }
+    if !visit.htmx {
+        return reply::redirect(&visit.at(&format!("/series/{id}")));
+    }
+    let show = match open(visit, id).await {
+        Ok(show) => show,
+        Err(refusal) => return refusal,
+    };
+    let Some((season, episode)) = show.episode(episode) else {
+        return refused(&SeriesError::NotFound);
+    };
+    let mut episode = episode.clone();
+    episode.open = true;
+    let mut answer = fragment(&view::EpisodeFragment {
+        base: &visit.base,
+        show: &show,
+        season,
+        episode: &episode,
+    });
+    answer
+        .headers_mut()
+        .insert("hx-trigger", HeaderValue::from_static(view::ASKED));
+    answer
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -814,6 +870,14 @@ mod tests {
             ),
             ("/series/7/episode/12/search", Action::Search(episode)),
             ("/series/7/resolution", Action::Resolution(SeriesId::new(7))),
+            (
+                "/series/7/episode/12/replace",
+                Action::Replace(SeriesId::new(7), EpisodeId::new(12), true),
+            ),
+            (
+                "/series/7/episode/12/keep",
+                Action::Replace(SeriesId::new(7), EpisodeId::new(12), false),
+            ),
         ] {
             assert_eq!(parse(path), Some(action), "{path}");
         }
@@ -843,6 +907,9 @@ mod tests {
             "/series/7/season/2/remove",
             "/series/7/season/2/resolution",
             "/series/7/episode/0/search",
+            "/series/7/replace",
+            "/series/7/season/2/replace",
+            "/series/7/episode/0/replace",
             "/series/7/episode/12/remove",
             "/series/7/episode/12/search/now",
             "/history/7/search",

@@ -6,7 +6,7 @@
 //! are its own).
 //!
 //! ```text
-//!   Series pages ──► add, remove, set_monitored, set_resolution, ─────────┐
+//!   Series pages ──► add, remove, set_monitored, set_wish, replace, ──────┐
 //!                    ask_search, set_category, list, detail                │
 //!   watcher ───────► refresh_due, hunt, the store's grabs ─────────────────┤
 //!        ▲                                                                 ▼
@@ -18,7 +18,8 @@
 //! live grab and the clock (`domain::episode_state`).
 //!
 //! [`Watch`] is the task that uses the service for what the indexers and the jobs say: it searches,
-//! grabs, settles the jobs that ended and files their videos in the library. `watch.rs` is the
+//! grabs, settles the jobs that ended, files their videos in the library and retires the files that
+//! gave way. `watch.rs` is the
 //! task and its step, `hunt.rs` the searches, the feed and the grabs, `import.rs` the files.
 
 mod add;
@@ -32,7 +33,7 @@ mod watch;
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use fusenet_tv::choose::ResolutionFilter;
+use fusenet_tv::upgrade::Wish;
 use tokio::sync::Notify;
 
 pub use add::{REFRESH_EVERY_SECS, REFRESH_PER_CALL, RefreshReport};
@@ -44,13 +45,14 @@ pub use watch::{Stepped, Watch};
 use model::Named;
 
 use crate::collect::Library;
+use crate::collect::files::{Seen, look};
 use crate::collect::offers::has_indexer;
 use crate::config_writer::ConfigWriter;
-use crate::domain::{Asker, JobRow, NzoId, SeriesId, SeriesTarget, Timestamp};
+use crate::domain::{Asker, EpisodeId, JobRow, NzoId, SeriesId, SeriesTarget, Timestamp};
 use crate::indexers::Clock;
 use crate::outbound::BuildError;
 use crate::settings::{Live, set_series_category};
-use crate::store::{AcrossRow, Store};
+use crate::store::{AcrossRow, ReplaceAsked, Store};
 
 /// The Newznab category a show's downloads are filed under: TV.
 const TV_NEWZNAB_CATEGORY: u32 = 5000;
@@ -137,15 +139,49 @@ impl Series {
         }
     }
 
-    /// Wants the show in `resolution` from now on. It says what later grabs may be of: the files
-    /// that are here stay, and nothing is searched for because of it.
-    pub async fn set_resolution(
-        &self,
-        id: SeriesId,
-        resolution: ResolutionFilter,
-    ) -> Result<(), SeriesError> {
+    /// Wants the show as `wish` says from now on. It says what later grabs may be of, and whether
+    /// they replace the files of the last days: every file stays until a better one is here, and
+    /// nothing is searched for because of it.
+    pub async fn set_wish(&self, id: SeriesId, wish: Wish) -> Result<(), SeriesError> {
+        if self.inner.store.set_series_wish(id, wish).await? {
+            Ok(())
+        } else {
+            Err(SeriesError::NotFound)
+        }
+    }
+
+    /// Asks for another file in the place of the one the episode has, and searches for it now: the
+    /// release that file came from is never taken again, and the file stays until another is in the
+    /// library. Asked twice it is one ask. Refused with [`SeriesError::Fetching`] while a release
+    /// of the episode is being fetched, and with [`SeriesError::NoIndexer`] when none is on.
+    pub async fn replace(&self, id: SeriesId, episode: EpisodeId) -> Result<(), SeriesError> {
+        if !has_indexer(&self.inner.live.snapshot()) {
+            return Err(SeriesError::NoIndexer);
+        }
         let store = &self.inner.store;
-        if store.set_series_resolution(id, resolution).await? {
+        let Some(path) = store.episode_file_path(id, episode).await? else {
+            return Err(SeriesError::NotFound);
+        };
+        let at = self.library().root().join(path);
+        let seen = tokio::task::spawn_blocking(move || look(&at)).await;
+        let size = match seen {
+            Ok(Ok(Seen::File(size))) => Some(size),
+            _ => None,
+        };
+        let now = self.inner.clock.now();
+        match store.ask_replace(id, episode, size, now).await? {
+            ReplaceAsked::Asked => {
+                self.inner.wake.notify_one();
+                Ok(())
+            }
+            ReplaceAsked::Fetching => Err(SeriesError::Fetching),
+            ReplaceAsked::NoFile => Err(SeriesError::NotFound),
+        }
+    }
+
+    /// Keeps the file the episode has, whatever [`replace`](Self::replace) asked for.
+    pub async fn keep(&self, id: SeriesId, episode: EpisodeId) -> Result<(), SeriesError> {
+        if self.inner.store.keep_file(id, episode).await? {
             Ok(())
         } else {
             Err(SeriesError::NotFound)

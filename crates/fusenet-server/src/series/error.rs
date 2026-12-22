@@ -22,6 +22,9 @@ pub enum SeriesError {
     /// A search was asked for and no indexer is on to answer it.
     #[error("No indexer is on.")]
     NoIndexer,
+    /// Another file was asked for in the place of one, and a release of the episode is being fetched.
+    #[error("The episode is being fetched.")]
+    Fetching,
     /// The settings file could not be changed.
     #[error(transparent)]
     Config(#[from] ConfigWriterError),

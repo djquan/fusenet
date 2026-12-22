@@ -171,6 +171,33 @@ fn a_file_of_the_same_size_at_the_target_is_the_same_import_and_the_original_is_
 }
 
 #[test]
+fn a_file_of_the_same_size_that_is_another_is_left_alone_and_so_is_the_original() {
+    let tmp = TempDir::new("import-same-size");
+    let (from, to) = (tmp.path().join("job/a.mkv"), tmp.path().join("lib/b.mkv"));
+    let (mut mine, video) = (vec![7; COMPARED_BYTES + 10], vec![7; COMPARED_BYTES + 10]);
+    mine[COMPARED_BYTES + 5] = 8;
+    write(&to, &mine);
+    write(&from, &video);
+    let error = place(&from, &to, u64::try_from(video.len()).unwrap()).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&to).unwrap(), mine);
+    assert_eq!(fs::read(&from).unwrap(), video);
+}
+
+#[test]
+fn a_file_is_sure_when_it_is_a_regular_file_of_its_size() {
+    let tmp = TempDir::new("import-sure");
+    let file = tmp.path().join("a.mkv");
+    write(&file, b"video");
+    make_sure_of(&file, 5).unwrap();
+    assert!(make_sure_of(&file, 6).is_err());
+    assert!(make_sure_of(&tmp.path().join("gone.mkv"), 5).is_err());
+    let link = tmp.path().join("link.mkv");
+    std::os::unix::fs::symlink(&file, &link).unwrap();
+    assert!(make_sure_of(&link, 5).is_err());
+}
+
+#[test]
 fn a_file_of_another_size_at_the_target_is_left_alone() {
     let tmp = TempDir::new("import-conflict");
     let (from, to) = (tmp.path().join("job/a.mkv"), tmp.path().join("lib/b.mkv"));
@@ -292,6 +319,10 @@ fn only_a_folder_directly_in_the_incoming_folder_is_removed() {
     write(&deeper.join("c.mkv"), b"x");
     remove_finished(&deeper).unwrap();
     assert!(deeper.exists(), "not a child of the incoming folder");
+    let replaced = incoming.join(REPLACED);
+    write(&replaced.join("1/old.mkv"), b"x");
+    remove_finished(&replaced).unwrap();
+    assert!(replaced.join("1/old.mkv").exists(), "never the replaced");
     remove_finished(&incoming).unwrap();
     assert!(incoming.exists(), "never the incoming folder itself");
 

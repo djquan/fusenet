@@ -11,6 +11,31 @@ const WEB_1080: Quality = Quality {
     source: Source::WebDl,
 };
 
+/// The file of an episode that is found in its season's folder by its number.
+fn adopt(
+    season_dir: &Path,
+    folder: &str,
+    season: u16,
+    number: u16,
+) -> io::Result<Option<(String, u64, Quality)>> {
+    Ok(filed(season_dir, folder, season)?
+        .into_iter()
+        .find(|file| file.episodes.contains(&number))
+        .map(|file| (file.name, file.size, file.quality)))
+}
+
+/// The first name an episode's file gets.
+fn target_name(
+    folder: &str,
+    season: u16,
+    numbers: &[u16],
+    titles: &[&str],
+    quality: Quality,
+    extension: &str,
+) -> String {
+    super::target_name(folder, season, numbers, titles, quality, extension, 1)
+}
+
 #[test]
 fn an_episode_is_named_for_its_show_its_number_its_title_and_its_quality() {
     assert_eq!(
@@ -101,6 +126,7 @@ fn part(id: i64, season: u16, number: u16) -> Part {
         season,
         number,
         title: format!("Episode {number}"),
+        has: None,
     }
 }
 
@@ -212,6 +238,7 @@ fn parts() -> Vec<Part> {
             season: 1,
             number,
             title: format!("Title {number}"),
+            has: None,
         })
         .collect()
 }
@@ -226,6 +253,7 @@ fn plan(tmp: &TempDir, parts: Vec<Part>) -> Plan {
         storage: tmp.path().join("complete/Show.S01.1080p.WEB-GRP"),
         quality: WEB_1080,
         parts,
+        taken: BTreeSet::new(),
     }
 }
 
@@ -361,6 +389,7 @@ fn a_folder_goes_when_all_it_lists_is_in_the_library_or_it_gave_nothing() {
         leftover,
         placed,
         complete,
+        ..Imported::default()
     };
     for (what, case, goes) in [
         ("every video placed", imported(2, 0, false, 2, true), true),
@@ -672,4 +701,64 @@ fn an_import_that_runs_again_after_the_move_finds_a_file_whose_show_was_cut_to_f
         (&first.files, &first.missing),
         "the file the first run put there is found again"
     );
+}
+
+/// The show's folder is on a full disk of its own: the new file does not fit there, so nothing is
+/// placed, nothing gives way, and the old file is whole.
+#[test]
+fn an_upgrade_that_does_not_fit_leaves_the_file_there_is() {
+    let shm = Path::new("/dev/shm");
+    let device = |path: &Path| std::os::unix::fs::MetadataExt::dev(&fs::metadata(path).unwrap());
+    let here = Path::new(env!("CARGO_MANIFEST_DIR"));
+    if !shm.is_dir() || device(shm) == device(here) {
+        println!("SKIP: no second filesystem");
+        return;
+    }
+    let tmp = TempDir::new("import-upgrade-full");
+    let far = shm.join(format!("fusenet-import-full-{}", std::process::id()));
+    fs::create_dir_all(far.join("Season 01")).unwrap();
+    let mut plan = plan(&tmp, parts()[..1].to_vec());
+    std::os::unix::fs::symlink(&far, plan.library.join("Show (2005)")).unwrap();
+    let job = job_on_disk(here);
+    plan.storage = job.clone();
+    let old = PathBuf::from("Show (2005)/Season 01/Show (2005) - S01E01 - Title 1 [720p].mkv");
+    write(&plan.library.join(&old), b"the old file");
+    plan.parts[0].has = Some(Has {
+        path: old.clone(),
+        size: 12,
+        beaten: true,
+        replace: false,
+    });
+    plan.taken.insert(old.clone());
+    let video = job.join("Show.S01E01.mkv");
+    let room = fs4::available_space(shm).unwrap();
+    // No data is written: the file is one hole, larger than the room there is.
+    fs::File::create(&video)
+        .unwrap()
+        .set_len(room.saturating_mul(2).min((1 << 44) - 1).max(room + 1))
+        .unwrap();
+
+    let refused = import(&plan).unwrap_err();
+    let (whole, left) = (
+        fs::read(plan.library.join(&old)).unwrap(),
+        fs::read_dir(far.join("Season 01")).unwrap().count(),
+    );
+    let kept = video.is_file();
+    fs::remove_dir_all(&far).unwrap();
+    fs::remove_dir_all(&job).unwrap();
+    assert!(
+        matches!(&refused, ImportError::Io { source, .. }
+            if source.kind() == io::ErrorKind::StorageFull),
+        "{refused}"
+    );
+    assert_eq!(whole, b"the old file");
+    assert_eq!(left, 1);
+    assert!(kept);
+}
+
+/// A folder for a finished job on the filesystem of the build, which is not a tmpfs.
+fn job_on_disk(here: &Path) -> PathBuf {
+    let job = here.join(format!("../../target/import-full-{}", std::process::id()));
+    fs::create_dir_all(&job).unwrap();
+    job
 }

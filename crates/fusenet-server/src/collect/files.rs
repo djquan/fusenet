@@ -3,14 +3,15 @@
 
 use std::ffi::OsStr;
 use std::fs::{self, File};
-use std::io;
+use std::io::{self, BufRead, BufReader};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use fusenet_tv::Quality;
 use rustix::fs::{CWD, RenameFlags};
 use rustix::io::Errno;
 
-use super::INCOMING;
+use super::{INCOMING, REPLACED};
 
 /// The extensions of a video, in lower case.
 pub const VIDEO_EXTENSIONS: [&str; 6] = ["mkv", "mp4", "m4v", "avi", "ts", "wmv"];
@@ -26,6 +27,9 @@ pub(crate) const MAX_ENTRIES: usize = 10_000;
 
 /// The longest name a file gets, in bytes.
 pub const MAX_NAME_BYTES: usize = 255;
+
+/// How much of two files is compared at a time.
+const COMPARED_BYTES: usize = 1 << 20;
 
 /// What the listing of a job's folder found.
 #[derive(Debug, Default, PartialEq, Eq)]
@@ -144,14 +148,14 @@ pub fn cut(text: &str, max: usize) -> String {
 /// copy replaces what a crash cut short. The one watcher imports one file at a time.
 const PART_NAME: &str = ".fusenet-import.part";
 
-/// Puts the file `from` at `to`, which holds nothing but a file of the same size: that is the
+/// Puts the file `from` at `to`, which holds nothing but the same file, byte for byte: that is the
 /// same import made before, and `from`, if it is still there, is taken away. A rename, or across
 /// filesystems a copy to a name of its own, an fsync, a rename and the removal of `from`, so that
 /// `to` is never half a file. Neither rename replaces anything: `ErrorKind::AlreadyExists` when
 /// something else is at `to`, or took the name meanwhile.
 pub fn place(from: &Path, to: &Path, size: u64) -> io::Result<()> {
     match fs::symlink_metadata(to) {
-        Ok(have) if have.is_file() && have.len() == size => {
+        Ok(have) if have.is_file() && have.len() == size && same_or_gone(from, to)? => {
             return match fs::remove_file(from) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
                 _ => Ok(()),
@@ -169,6 +173,75 @@ pub fn place(from: &Path, to: &Path, size: u64) -> io::Result<()> {
     match rename_new(from, to) {
         Err(error) if error.kind() == io::ErrorKind::CrossesDevices => copy_over(from, to),
         other => other,
+    }
+}
+
+/// Whether `from` is the file at `to`, by its bytes, or is not there any more. It is read only when
+/// the two have one size, which is when a crash came between a copy and the removal of `from`.
+fn same_or_gone(from: &Path, to: &Path) -> io::Result<bool> {
+    let from = match File::open(from) {
+        Ok(from) => from,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(true),
+        Err(error) => return Err(error),
+    };
+    let to = File::open(to)?;
+    let ids = [from.metadata()?, to.metadata()?].map(|file| (file.dev(), file.ino()));
+    if ids[0] == ids[1] {
+        return Ok(true);
+    }
+    let mut from = BufReader::with_capacity(COMPARED_BYTES, from);
+    let mut to = BufReader::with_capacity(COMPARED_BYTES, to);
+    loop {
+        let (a, b) = (from.fill_buf()?, to.fill_buf()?);
+        let len = a.len().min(b.len());
+        if len == 0 {
+            return Ok(a.len() == b.len());
+        }
+        if a[..len] != b[..len] {
+            return Ok(false);
+        }
+        from.consume(len);
+        to.consume(len);
+    }
+}
+
+/// The size of the regular file at `path`, itself and not where a link leads, or why there is none.
+pub fn look(path: &Path) -> io::Result<Seen> {
+    match fs::symlink_metadata(path) {
+        Ok(found) if found.is_file() => Ok(Seen::File(found.len())),
+        Ok(_) => Ok(Seen::NoFile),
+        Err(error)
+            if [io::ErrorKind::NotFound, io::ErrorKind::NotADirectory].contains(&error.kind()) =>
+        {
+            Ok(Seen::Nothing)
+        }
+        Err(error) => Err(error),
+    }
+}
+
+/// What [`look`] sees.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Seen {
+    /// A regular file of this size.
+    File(u64),
+    /// Something that is no regular file: a link, a folder.
+    NoFile,
+    /// Nothing has the name.
+    Nothing,
+}
+
+/// Makes sure that the file at `path`, of `size` bytes, is whole and on the disk, with its name,
+/// before the one it replaces goes.
+pub fn make_sure_of(path: &Path, size: u64) -> io::Result<()> {
+    if look(path)? != Seen::File(size) {
+        return Err(io::Error::other(format!(
+            "it is not a file of {size} bytes"
+        )));
+    }
+    File::open(path)?.sync_all()?;
+    match path.parent() {
+        Some(parent) => File::open(parent)?.sync_all(),
+        None => Ok(()),
     }
 }
 
@@ -190,7 +263,10 @@ fn copy_over(from: &Path, to: &Path) -> io::Result<()> {
     }
     let placed = fs::copy(from, &part)
         .and_then(|_| File::open(&part)?.sync_all())
-        .and_then(|()| rename_new(&part, to));
+        .and_then(|()| {
+            crash_point!("mid_library_copy");
+            rename_new(&part, to)
+        });
     if placed.is_err() {
         let _ = fs::remove_file(&part);
     }
@@ -198,6 +274,7 @@ fn copy_over(from: &Path, to: &Path) -> io::Result<()> {
     if let Some(parent) = to.parent() {
         File::open(parent)?.sync_all()?;
     }
+    crash_point!("after_library_copy");
     fs::remove_file(from)
 }
 
@@ -231,9 +308,12 @@ pub fn named_quality(stem: &str) -> Option<Quality> {
 
 /// Removes the finished folder of a job whose videos are in the library. It does so
 /// only for a folder that sits directly in an [`INCOMING`] folder, whatever the row of the job says:
-/// that of the library, or of the one it was before the category's folder changed.
+/// that of the library, or of the one it was before the category's folder changed. The folder of
+/// the files that gave way is no job's.
 pub fn remove_finished(storage: &Path) -> io::Result<()> {
-    if storage.parent().and_then(Path::file_name) != Some(OsStr::new(INCOMING)) {
+    if storage.parent().and_then(Path::file_name) != Some(OsStr::new(INCOMING))
+        || storage.file_name() == Some(OsStr::new(REPLACED))
+    {
         return Ok(());
     }
     match fs::remove_dir_all(storage) {
