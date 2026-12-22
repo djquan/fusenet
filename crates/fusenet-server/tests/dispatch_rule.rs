@@ -1233,6 +1233,16 @@ fn a_job_that_filled_the_disk_of_its_output_needs_room_there_for_all_of_it() {
     assert_eq!(unwritten(&row, 1_001, work), 0);
 }
 
+/// `complete_dir = "/downloads"` with `work_dir = "/downloads/incomplete"`: a job of no category has
+/// its work folder below the folder its output goes in. What it fetched is on that disk already.
+#[test]
+fn a_job_that_filled_the_disk_of_its_work_folder_needs_what_is_left_wherever_that_folder_is() {
+    let row = active(1);
+    let output = row.nzb().unwrap().target.output_dir.clone();
+    let work = output.join("incomplete/abc/partial/file.bin");
+    assert_eq!(unwritten(&row, 990, &work), 10);
+}
+
 #[test]
 fn a_disk_that_is_full_with_nothing_left_to_fetch_still_needs_a_byte() {
     let error = JobError::DiskFull {
