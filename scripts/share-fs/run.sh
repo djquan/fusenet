@@ -3,7 +3,7 @@
 # With SHARE_FS_AT the filesystem is mounted there, as over target/tmp, where the integration tests
 # keep what they make.
 #
-#   scripts/share-fs/run.sh [nolink|nodirsync|newino|oneino|shadow|nocase|renames|full=BYTES]... -- COMMAND...
+#   scripts/share-fs/run.sh [nolink|nodirsync|newino|oneino|shadow|nocase|renames|quota|full=BYTES]... -- COMMAND...
 #   scripts/share-fs/run.sh nolink -- cargo test -p fusenet --lib
 #
 # It needs fusermount3, a C compiler and the headers of libfuse 3 (Debian: libfuse3-dev). FUSE_CFLAGS

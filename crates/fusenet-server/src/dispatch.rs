@@ -1005,7 +1005,19 @@ impl Actor {
                         self.engine_shut = true;
                         Ok(())
                     }
-                    Ended::Stop(stopped) => self.stop_row(&row, stopped, bytes_done).await,
+                    Ended::Stop(mut stopped) => {
+                        // The first try again is for a disk that something filled for a moment.
+                        if let Cause::Disk { needed, path } = &mut stopped.cause
+                            && row.strikes > 0
+                            && let Some(engine) = self.engine()
+                        {
+                            let download_free = (self.rules)().download_free;
+                            if hold::has_room(path, *needed, download_free, &engine).await {
+                                *needed = hold::more_than_is_free(path).await.max(*needed);
+                            }
+                        }
+                        self.stop_row(&row, stopped, bytes_done).await
+                    }
                     Ended::AskServers(stopped) => {
                         self.judge(&row, stopped, bytes_done);
                         Ok(())

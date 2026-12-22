@@ -258,3 +258,33 @@ async fn a_job_whose_output_is_made_of_links_does_not_wait_for_room_for_all_of_i
     rig.completed(&id).await;
     rig.assert_delivered(1, 0);
 }
+
+/// Runs only with `FUSENET_TEST_QUOTA_SHARE` naming a folder on `scripts/share-fs` with `quota full=1000000`: the
+/// disk tells of room for the job, takes a new file, and refuses its bytes. The second time that happens
+/// the job waits for more room than there was, and does not use up its last strike on the same disk.
+#[tokio::test]
+async fn a_job_whose_disk_is_full_though_it_tells_of_room_waits_for_more() {
+    let Some(share) = std::env::var_os("FUSENET_TEST_QUOTA_SHARE") else {
+        return;
+    };
+    let places = Places::at(PathBuf::from(share).join("quota"));
+    let setup = Setup::new(&[("a.bin", 3_000_000)]);
+    let rig = Rig::open(TempDir::new("data"), places, setup).await;
+    let id = rig.add(1, 0).await;
+    let row = rig
+        .until(&id, "it has failed twice", |row| {
+            row.is_finished() || (is_held(row) && row.strikes == 2)
+        })
+        .await;
+    let Phase::Queued {
+        state: QueueState::Held(Hold::Disk { needed, .. }),
+        ..
+    } = &row.phase
+    else {
+        panic!("{:?}", row.phase);
+    };
+    assert!(*needed > 1 << 30, "{needed}");
+    tell_the_share("-USR1");
+    rig.completed(&id).await;
+    rig.assert_delivered(1, 0);
+}

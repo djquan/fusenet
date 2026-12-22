@@ -1206,14 +1206,15 @@ fn servers_failed_asks_a_server_and_carries_the_verdicts_kind_and_text_for_the_t
 fn a_full_disk_holds_the_job_for_the_disk_needing_what_is_left_in_the_files_directory() {
     let error = JobError::DiskFull {
         path: "/work/abc/file.bin".into(),
+        needed: None,
     };
-    let Ended::Stop(stopped) = on_ended(&error, |_| 777) else {
+    let Ended::Stop(stopped) = on_ended(&error, |_| 7 << 20) else {
         panic!();
     };
     assert_eq!(
         stopped.cause,
         Cause::Disk {
-            needed: 777,
+            needed: 7 << 20,
             path: "/work/abc".into()
         }
     );
@@ -1254,22 +1255,37 @@ fn a_job_that_filled_the_disk_of_its_work_folder_needs_what_is_left_wherever_tha
     assert_eq!((at(true), at(false)), (10, 10));
 }
 
-/// Links take some blocks for their names, and no more than the job is big.
+/// Links take some blocks for their names, not the size of the job.
 #[test]
-fn a_job_whose_output_is_made_of_links_needs_room_there_for_their_names() {
-    let mut row = active(1);
+fn a_job_whose_output_is_made_of_links_needs_no_room_there_for_its_size() {
     let output = Path::new("/data/complete/tv/Job.1/film.mkv");
     let linked = places("/data/work/abc", false);
-    assert_eq!(unwritten(&row, 1_000, &linked, output), 1_000);
-    row.bytes_total = 50 << 30;
-    assert_eq!(unwritten(&row, 50 << 30, &linked, output), 1 << 20);
-    assert_eq!(unwritten(&row, 0, &linked, output), 50 << 30);
+    assert_eq!(unwritten(&active(1), 990, &linked, output), 10);
+}
+
+/// The archives' headers say what an unpack needs, and a post may write any number in them.
+#[test]
+fn a_disk_hold_asks_for_what_the_engine_says_the_step_needs_as_far_as_a_row_holds_it() {
+    for (said, held) in [(5 << 30, 5 << 30), (u64::MAX, i64::MAX as u64)] {
+        let error = JobError::DiskFull {
+            path: "/work/abc/extracted".into(),
+            needed: Some(said),
+        };
+        let Ended::Stop(stopped) = on_ended(&error, |_| 0) else {
+            panic!();
+        };
+        let Cause::Disk { needed, .. } = stopped.cause else {
+            panic!("{:?}", stopped.cause);
+        };
+        assert_eq!(needed, held);
+    }
 }
 
 #[test]
-fn a_disk_that_is_full_with_nothing_left_to_fetch_still_needs_a_byte() {
+fn a_disk_that_is_full_with_nothing_left_to_fetch_still_needs_a_mebibyte() {
     let error = JobError::DiskFull {
         path: "/work/abc/file.bin".into(),
+        needed: None,
     };
     let Ended::Stop(stopped) = on_ended(&error, |_| 0) else {
         panic!();
@@ -1277,7 +1293,7 @@ fn a_disk_that_is_full_with_nothing_left_to_fetch_still_needs_a_byte() {
     assert_eq!(
         stopped.cause,
         Cause::Disk {
-            needed: 1,
+            needed: 1 << 20,
             path: "/work/abc".into()
         }
     );
@@ -1289,13 +1305,13 @@ fn an_io_error_with_enospc_is_a_full_disk_and_one_with_eio_holds_the_job_as_busy
         path: "/work/abc/file.bin".into(),
         source: io::Error::from_raw_os_error(errno),
     };
-    let Ended::Stop(full) = on_ended(&io(28), |_| 50) else {
+    let Ended::Stop(full) = on_ended(&io(28), |_| 5 << 20) else {
         panic!();
     };
     assert_eq!(
         full.cause,
         Cause::Disk {
-            needed: 50,
+            needed: 5 << 20,
             path: "/work/abc".into()
         }
     );

@@ -494,31 +494,28 @@ pub struct Places {
     pub copies: bool,
 }
 
-/// What an output of hard links waits for: its folders and names take some blocks, and a job let go
-/// for the first free one would meet a full disk again, which three times in a row fails it.
-const ROOM_FOR_LINKS: u64 = 1 << 20;
-
 /// The bytes that `row`, of which `bytes_done` are fetched, still needs on the disk of `file`: what is
 /// left to fetch, or in an output that is a copy, where nothing of it is until it is published, all
-/// of it.
+/// of it. An output of links takes only blocks for their names, which [`LEAST_ROOM`] holds.
 pub fn unwritten(row: &JobRow, bytes_done: u64, places: &Places, file: &Path) -> u64 {
-    let left = row.bytes_total.saturating_sub(bytes_done);
-    match (file.starts_with(&places.work), places.copies) {
-        (true, _) => left,
-        (false, true) => row.bytes_total,
-        (false, false) => left.max(ROOM_FOR_LINKS.min(row.bytes_total)),
+    if places.copies && !file.starts_with(&places.work) {
+        return row.bytes_total;
     }
+    row.bytes_total.saturating_sub(bytes_done)
 }
 
 /// What an error from `wait()` does. `needed` says how many bytes the job still needs on the disk of
-/// a file ([`unwritten`]), because the engine's `DiskFull` names only the file.
+/// a file ([`unwritten`]), for a full disk of which the engine knows only the file.
 pub fn on_ended(error: &JobError, needed: impl Fn(&Path) -> u64) -> Ended {
     match error {
         JobError::AllServersFailed { .. } => Ended::Stop(servers_down(Failing::of_job(error))),
         JobError::ServersFailed { verdict, .. } => {
             Ended::AskServers(servers_down(Failing::of_job(verdict)))
         }
-        JobError::DiskFull { path } => Ended::Stop(disk_short(path, needed(path))),
+        JobError::DiskFull {
+            path,
+            needed: known,
+        } => Ended::Stop(disk_short(path, known.unwrap_or_else(|| needed(path)))),
         JobError::Io { path, source } => match source.raw_os_error() {
             Some(ENOSPC) => Ended::Stop(disk_short(path, needed(path))),
             Some(EIO) => Ended::Stop(Stopped {
@@ -562,10 +559,17 @@ fn servers_down(failing: Failing) -> Stopped {
     }
 }
 
+/// The least a job waits for on a disk that was full. A job let go for the first free block would meet
+/// a full disk again, which three times in a row fails it.
+pub const LEAST_ROOM: u64 = 1 << 20;
+
+/// What an archive says it unpacks to may be more than any disk has, and more than a row holds.
+const MOST_ROOM: u64 = i64::MAX as u64;
+
 fn disk_short(file: &Path, needed: u64) -> Stopped {
     Stopped {
         cause: Cause::Disk {
-            needed: needed.max(1),
+            needed: needed.clamp(LEAST_ROOM, MOST_ROOM),
             path: file.parent().unwrap_or(file).to_owned(),
         },
         strike: true,

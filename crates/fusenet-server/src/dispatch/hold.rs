@@ -9,7 +9,7 @@ use fusenet::{Engine, JobId, human_size};
 
 use super::{Actor, Probe, Probed, Why, held_for};
 use crate::category_dir::write_probe;
-use crate::domain::dispatch::{Cause, Stopped, due};
+use crate::domain::dispatch::{Cause, LEAST_ROOM, Stopped, due};
 use crate::domain::watchdog::{self, Move};
 use crate::domain::{
     Hold, HoldKind, JobRow, NzoId, PauseReason, PauseState, Phase, Progress, QueueState, Timestamp,
@@ -103,7 +103,12 @@ async fn free_space(path: &Path) -> Option<u64> {
 /// leaves the promises out of because they change as those jobs write and end. A disk that
 /// cannot be read has room: the engine's own check at submit decides. One that takes no new file has
 /// none, whatever it tells: a user share of Unraid that is below its "Minimum free space" is one.
-async fn has_room(path: &Path, needed: u64, download_free: Option<u64>, engine: &Engine) -> bool {
+pub(super) async fn has_room(
+    path: &Path,
+    needed: u64,
+    download_free: Option<u64>,
+    engine: &Engine,
+) -> bool {
     let (path, engine) = (path.to_owned(), engine.clone());
     tokio::task::spawn_blocking(move || {
         let promised = engine.promised_at(&path);
@@ -113,6 +118,13 @@ async fn has_room(path: &Path, needed: u64, download_free: Option<u64>, engine: 
     })
     .await
     .unwrap_or(true)
+}
+
+/// What a job waits for on the disk of `path` when it was full again though it had the room the job was
+/// thought to need: more than it has now. Another try with no more room would end the same way.
+pub(super) async fn more_than_is_free(path: &Path) -> u64 {
+    let free = free_space(path).await.unwrap_or(0);
+    free.saturating_add(LEAST_ROOM)
 }
 
 /// Whether the work directory of the held `row` is still another's, so that its job would be refused

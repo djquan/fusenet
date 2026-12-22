@@ -20,6 +20,8 @@
  *   full=N      a disk takes N bytes more in all, then no byte and no new file: ENOSPC, and the free
  *               space told is not less, as below the "Minimum free space" of a share. SIGUSR1 makes
  *               room again, and SIGUSR2 takes all there is
+ *   quota       with full=N, new files are made as ever and only their bytes refused, and the free
+ *               space told is 1 GiB, or 2 GiB once there is room again: as under a quota
  *   renames     renameat2 with RENAME_NOREPLACE works
  */
 #define FUSE_USE_VERSION 31
@@ -44,7 +46,7 @@
 #define MAX_DISKS 8
 static const char *disks[MAX_DISKS];
 static int disk_count;
-static bool nolink, nodirsync, newino, oneino, shadow, nocase, renames;
+static bool nolink, nodirsync, newino, oneino, shadow, nocase, renames, quota;
 static long long room = -1;
 static bool spent;
 static unsigned next_disk;
@@ -192,7 +194,7 @@ static int do_create(const char *path, mode_t mode, struct fuse_file_info *fi)
 	char real[PATH_MAX];
 	int disk = found(path, 0, real);
 	if (disk < 0) {
-		if (spent)
+		if (spent && !quota)
 			return -ENOSPC;
 		disk = turn();
 		int made = make_parent(disk, path);
@@ -279,7 +281,7 @@ static int do_mkdir(const char *path, mode_t mode)
 	char real[PATH_MAX];
 	if (found(path, 0, real) >= 0)
 		return -EEXIST;
-	if (spent)
+	if (spent && !quota)
 		return -ENOSPC;
 	int disk = turn();
 	int made = make_parent(disk, path);
@@ -442,7 +444,11 @@ static int do_utimens(const char *path, const struct timespec times[2], struct f
 static int do_statfs(const char *path, struct statvfs *out)
 {
 	(void)path;
-	return statvfs(disks[0], out) ? -errno : 0;
+	if (statvfs(disks[0], out))
+		return -errno;
+	if (quota)
+		out->f_bavail = out->f_bfree = (room < 0 ? 2ULL << 30 : 1ULL << 30) / out->f_frsize;
+	return 0;
 }
 
 static int do_getxattr(const char *path, const char *name, char *value, size_t size)
@@ -506,6 +512,7 @@ int main(int argc, char **argv)
 		else if (!strcmp(option, "shadow")) shadow = true;
 		else if (!strcmp(option, "nocase")) nocase = true;
 		else if (!strcmp(option, "renames")) renames = true;
+		else if (!strcmp(option, "quota")) quota = true;
 		else if (!strncmp(option, "full=", 5)) room = atoll(option + 5);
 		else {
 			fprintf(stderr, "no option %s\n", option);

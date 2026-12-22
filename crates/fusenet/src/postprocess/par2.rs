@@ -4,6 +4,7 @@
 use std::collections::{HashMap, HashSet};
 use std::fs::{self, File, OpenOptions};
 use std::io::{self, Read};
+use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
@@ -739,6 +740,21 @@ impl<'a> RepairStorage for Storage<'a> {
     }
 }
 
+/// What the damaged and the missing files of the set have still to take of the disk to be whole.
+fn bytes_to_write(recovery: &Recovery, held: &[Held]) -> u64 {
+    let files = recovery.report.files.iter().filter_map(|(id, state)| {
+        if *state == FileState::Complete {
+            return None;
+        }
+        let there = recovery.members.get(id).and_then(|&at| held.get(at));
+        let taken = there
+            .and_then(|file| fs::metadata(&file.path).ok())
+            .map_or(0, |meta| meta.blocks().saturating_mul(512));
+        Some(recovery.set.file(*id)?.length.saturating_sub(taken))
+    });
+    files.fold(0, u64::saturating_add)
+}
+
 /// What a repair by `plan` reads: every good slice of the set, whichever file it is in, the
 /// recovery blocks it uses, and then the damaged files once more, to check them.
 fn bytes_to_read(recovery: &Recovery, plan: &RepairPlan) -> u64 {
@@ -818,7 +834,7 @@ pub(super) fn repair(
         held.push(made);
         recovery.members.insert(id, held.len() - 1);
     }
-    let stats = stats?;
+    let stats = stats.map_err(|error| error.needing(bytes_to_write(recovery, held)))?;
 
     // The damaged files are checked again in parallel: a repair often touches every volume of a
     // set, and checking them one after another left every thread but one idle.

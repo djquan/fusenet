@@ -538,6 +538,7 @@ impl Unpack<'_> {
         match fs4::available_space(self.staging) {
             Ok(free) if free < total => Err(JobError::DiskFull {
                 path: self.staging.to_owned(),
+                needed: Some(total),
             }),
             _ => Ok(()),
         }
@@ -545,8 +546,10 @@ impl Unpack<'_> {
 
     /// Lists every set before it writes a file, so that a set that cannot be unpacked fails the
     /// run first, and closes each set again before it opens the next.
+    ///
+    /// A disk that is full at any time after needs room for all of it: what is unpacked goes when
+    /// one part fails.
     fn unpack_all(&self, made: &AtomicU64) -> Result<Unpacked, JobError> {
-        prepare(self.staging)?;
         let mut ordered = Vec::with_capacity(self.sets.len());
         let mut total = 0u64;
         for set in self.sets {
@@ -566,8 +569,18 @@ impl Unpack<'_> {
             }
             ordered.push((paths, labels));
         }
-        self.check_room(total)?;
+        self.unpack_ordered(ordered, total, made)
+            .map_err(|error| error.needing(total))
+    }
 
+    fn unpack_ordered(
+        &self,
+        ordered: Vec<(Vec<PathBuf>, LabelReader)>,
+        total: u64,
+        made: &AtomicU64,
+    ) -> Result<Unpacked, JobError> {
+        prepare(self.staging)?;
+        self.check_room(total)?;
         let meter = Meter::new(self.observe, total);
         let written = |bytes| {
             made.fetch_add(bytes, Ordering::Relaxed);

@@ -319,7 +319,14 @@ mod tests {
                 SERVER,
                 "server_failure",
             ),
-            (JobError::DiskFull { path: path() }, IO, "disk_full"),
+            (
+                JobError::DiskFull {
+                    path: path(),
+                    needed: None,
+                },
+                IO,
+                "disk_full",
+            ),
             (
                 JobError::Io {
                     path: path(),

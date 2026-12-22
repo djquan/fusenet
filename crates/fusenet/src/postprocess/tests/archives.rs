@@ -88,7 +88,10 @@ fn unpacking_what_the_disk_cannot_hold_fails_before_it_writes() {
     let before = rig.listing();
     let (outcome, recorder) = rig.run(PostProcess::Unpack);
     let error = failure(outcome);
-    assert!(matches!(error, JobError::DiskFull { .. }), "{error:?}");
+    assert!(
+        matches!(error, JobError::DiskFull { needed: Some(needed), .. } if needed > 1 << 50),
+        "it says the room that both sets need: {error:?}"
+    );
     assert_eq!(rig.written.unpacked_bytes(), 0);
     assert!(
         recorder
@@ -99,6 +102,42 @@ fn unpacking_what_the_disk_cannot_hold_fails_before_it_writes() {
         "nothing was unpacked before the refusal"
     );
     assert_untouched(&rig, &before);
+}
+
+/// Runs only on `scripts/share-fs`, which `SIGUSR2` makes full, with `FUSENET_TEST_SHARE_FILLS` set:
+/// the disk is full once the stage has begun.
+#[test]
+fn a_step_that_meets_a_full_disk_says_what_it_needs() {
+    if std::env::var_os("FUSENET_TEST_SHARE_FILLS").is_none() {
+        return;
+    }
+    let share = |signal: &str| {
+        let served = std::env::var("SHARE_FS_PID").unwrap();
+        let told = std::process::Command::new("kill")
+            .args([signal, &served])
+            .status();
+        assert!(told.unwrap().success());
+    };
+    for (at, needs) in [(Stage::Repair, 70_000), (Stage::Extract, 224_000)] {
+        let mut rig = Rig::new("full-share");
+        if at == Stage::Repair {
+            rig.add_case_except("e2e/dod2-repair", &["beta.bin"]);
+        } else {
+            rig.add_case(STORED);
+        }
+        let observe = |update: Update| {
+            if matches!(update, Update::Stage(stage) if stage == at) {
+                share("-USR2");
+            }
+            true
+        };
+        let error = failure(rig.processor(PostProcess::Unpack).run(&observe));
+        share("-USR1");
+        assert!(
+            matches!(error, JobError::DiskFull { needed: Some(needed), .. } if needed == needs),
+            "{at:?}: {error:?}"
+        );
+    }
 }
 
 #[test]
