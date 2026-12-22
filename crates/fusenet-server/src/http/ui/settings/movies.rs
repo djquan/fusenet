@@ -23,9 +23,6 @@ use crate::http::ui::{Chrome, Visit};
 use crate::movies::TmdbError;
 use crate::settings::MoviesChange;
 
-/// Whether the page is there. While it is not, Settings has no tab of it.
-pub const BUILT: bool = true;
-
 /// Where a person makes a key of TMDB.
 const KEYS: &str = "https://www.themoviedb.org/settings/api";
 

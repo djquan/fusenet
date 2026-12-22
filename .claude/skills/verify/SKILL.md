@@ -13,7 +13,7 @@ Requires, run from inside the repo or a worktree of it:
 
 - `cargo`, `jq`, `shasum`, `lsof` and `cmp`.
 - `curl` for the `serve` journeys.
-- `python3` for the link server of `serve-add` and `serve-passwords` (`python3 -I -m http.server`, started and stopped by the script), for the XML and SQLite reads of `serve-newznab-feed`, `serve-newznab-grab`, `serve-watch`, `serve-passwords`, `serve-dupes`, `serve-tier3`, `serve-tier3-process`, `series`, `numbering` and `upgrades` (`xml.etree.ElementTree` is the XML parser: `xmllint` is not needed), which use its standard library, and for the listener of `serve-tier3` that must see no connection, and for `serve-prowlarr-reads`, which reads the shape file of `crates/fusenet-server/tests/shapes/` with `tomllib` (Python 3.11 or later).
+- `python3` for the link server of `serve-add` and `serve-passwords` (`python3 -I -m http.server`, started and stopped by the script), for the XML and SQLite reads of `serve-newznab-feed`, `serve-newznab-grab`, `serve-watch`, `serve-passwords`, `serve-dupes`, `serve-tier3`, `serve-tier3-process`, `series`, `movie-upgrades` and `numbering`, `upgrades` (`xml.etree.ElementTree` is the XML parser: `xmllint` is not needed), which use its standard library, and for the listener of `serve-tier3` that must see no connection, and for `serve-prowlarr-reads`, which reads the shape file of `crates/fusenet-server/tests/shapes/` with `tomllib` (Python 3.11 or later).
 - Chrome (`google-chrome`, `chromium`) and Node 22 or later for `serve-ui`, `serve-settings`, `serve-search-grab` and `serve-connect-app`, which drive the UI in a headless browser and say SKIP without them.
 - Docker for `serve-connect-app` (`docker`, else `sudo -n docker`, or the command `DOCKER` names), which runs Sonarr, Radarr and Lidarr from images pinned by digest and says SKIP without Docker or when the images cannot be pulled.
 - `fallocate`, `flock` and a writable `/dev/shm` for the disk hold of `serve-hold`, which says SKIP without them.
@@ -124,6 +124,7 @@ Journey scripts, one per mapped feature, each ending in `RESULT: pass` or `RESUL
 | `scripts/serve-import.sh [run]` | `launch.sh --serve` | [serve-import](features/serve-import.md) |
 | `scripts/calendar.sh [run]` | `launch.sh --serve --serve-news --serve-tvmaze` | [calendar](features/calendar.md) |
 | `scripts/notifications.sh [run]` | `PAYLOAD="Show.S01E01.1080p.WEB.h264-FUSE.mkv:300000" launch.sh --serve --serve-news --serve-indexer --serve-tvmaze --serve-pushover` | [notifications](features/notifications.md) |
+| `scripts/movie-upgrades.sh [run]` | `PAYLOAD="a.720p.mkv:200000 b.1080p.mkv:300000 c.1080p.mkv:310000" launch.sh --serve --serve-news --serve-tmdb --serve-pushover` (the journey starts its indexers) | [movies](features/movies.md) |
 | `scripts/movies.sh [run]` | `PAYLOAD="Film.2020.1080p.WEB-DL.H264-FUSE.mkv:300000" launch.sh --serve --serve-news --serve-tmdb` (the journey starts an indexer) | [movies](features/movies.md) |
 | `scripts/series.sh [run]` | `PAYLOAD="Show.S01E01.1080p.WEB.h264-FUSE.mkv:300000" launch.sh --serve --serve-news --serve-indexer --serve-tvmaze` | [series](features/series.md) |
 | `scripts/numbering.sh [run]` | `PAYLOAD="desk.mkv:200000 kitchen.mkv:300000 wrong.mkv:100000" launch.sh --serve --serve-news --serve-indexer --serve-tvmaze` | [numbering](features/numbering.md) |

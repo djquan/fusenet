@@ -28,9 +28,6 @@ use crate::http::reply;
 use crate::series::SeriesError;
 use model::{Body as Listed, Download, Inputs, PARTS, Part};
 
-/// Whether the page is there. While it is not, `/` is the queue and the navigation has no Home.
-pub const BUILT: bool = true;
-
 /// How far Home looks back and ahead.
 const WEEK_SECS: i64 = 7 * 86_400;
 

@@ -23,9 +23,11 @@ use super::{MovieError, TmdbError};
 use crate::app::AppState;
 use crate::collect::files::remove_finished;
 use crate::collect::offers::Gone;
+use crate::collect::replaced;
+use crate::collect::stand::{Has, leaving};
 use crate::collect::step::{Failing, Reach, Stopped, import_wait, secs};
 use crate::domain::{BlockReason, Outcome, Phase, Timestamp};
-use crate::store::{MovieFile, MovieGrab};
+use crate::store::{MovieEnd, MovieGrab};
 
 /// How long the watcher waits for something to wake it before it looks again.
 const TICK: Duration = Duration::from_secs(60);
@@ -153,7 +155,8 @@ impl Watch {
 
     /// Deals with each live grab whose job has ended: imports a job that completed, unless an
     /// import of it failed and its wait is not over, and blocks the release of one that failed or
-    /// that the user took away.
+    /// that the user took away. Then the files that gave way to those of an import leave the
+    /// library.
     async fn settle(&self, state: &mut State) -> Result<(), Stopped> {
         let store = self.app.store();
         let grabs = store.live_movie_grabs().await;
@@ -165,7 +168,8 @@ impl Watch {
             };
             match row.map(|row| row.phase) {
                 None => {
-                    self.end(state, &grab, Err(BlockReason::Removed)).await?;
+                    let end = MovieEnd::Blocked(BlockReason::Removed);
+                    self.end(state, &grab, end).await?;
                 }
                 Some(Phase::Finished(Outcome::Completed { .. }))
                     if grab.next_try.is_some_and(|at| at > now) => {}
@@ -173,26 +177,31 @@ impl Watch {
                     self.import(state, &grab, &storage).await?;
                 }
                 Some(Phase::Finished(Outcome::Failed { kind, .. })) => {
-                    let reason = BlockReason::Failed(Some(kind));
-                    self.end(state, &grab, Err(reason)).await?;
+                    let end = MovieEnd::Blocked(BlockReason::Failed(Some(kind)));
+                    self.end(state, &grab, end).await?;
                 }
                 Some(_) => {}
             }
         }
+        for text in replaced::retire(store, now).await? {
+            self.say(state, &text).await?;
+        }
         Ok(())
     }
 
-    /// Settles the grab with the movie's file, or with a block of its release, which wants the
-    /// movie again. Says whether it was live, and its job ended.
+    /// Settles the grab as `end` says. Says whether it was live, and its job ended.
     async fn end(
         &self,
         state: &mut State,
         grab: &MovieGrab,
-        end: Result<MovieFile, BlockReason>,
+        end: MovieEnd,
     ) -> Result<bool, Stopped> {
         let store = self.app.store();
         let now = self.now();
-        let reason = end.as_ref().err().map(ToString::to_string);
+        let reason = match &end {
+            MovieEnd::Blocked(reason) => Some(reason.to_string()),
+            _ => None,
+        };
         let settled = store.settle_movie_grab(&grab.nzo_id, now, end).await;
         if settled.reached("settle a grab")? != Some(true) {
             return Ok(false);
@@ -215,7 +224,8 @@ impl Watch {
     }
 
     /// Moves the video of the finished job into the library and settles the grab with it. A job
-    /// with no video blocks the release. The job's folder goes when no other video is in it.
+    /// with no video blocks the release. A movie that has a file by now keeps it unless the release
+    /// still beats it. The job's folder goes when no other video is in it.
     async fn import(
         &self,
         state: &mut State,
@@ -226,19 +236,44 @@ impl Watch {
         let Some(Some(movie)) = movie.reached("read a movie")? else {
             return Ok(());
         };
+        let library = self.app.movies().library().root().to_owned();
+        let Some(mut taken) = leaving(self.app.store(), &library).await? else {
+            return Ok(());
+        };
+        taken.extend(movie.file.as_ref().map(|file| file.path.clone()));
+        let held = movie.held();
+        let has = movie.file.zip(held).map(|(file, held)| {
+            let picture = grab.picture;
+            Has::beside(
+                file.path,
+                file.size,
+                &held,
+                movie.wish,
+                picture,
+                grab.grabbed,
+            )
+        });
         let plan = Plan {
-            library: self.app.movies().library().root().to_owned(),
+            library,
             folder: movie.folder,
             storage: storage.to_owned(),
-            quality: grab.quality,
+            quality: grab.picture.quality,
+            has,
+            taken,
         };
         let imported = match tokio::task::spawn_blocking(move || import::import(&plan)).await {
             Ok(Ok(imported)) => imported,
             Ok(Err(error)) => return self.failed_import(state, grab, &error).await,
             Err(error) => return self.failed_import(state, grab, &error).await,
         };
-        let end = imported.file.ok_or(BlockReason::NoVideo(movie.title));
-        if self.end(state, grab, end).await? && imported.folder_goes {
+        let none = || MovieEnd::Blocked(BlockReason::NoVideo(movie.title));
+        let end = imported.end.unwrap_or_else(none);
+        crash_point!("after_library_place");
+        if !self.end(state, grab, end).await? {
+            return Ok(());
+        }
+        crash_point!("after_library_settle");
+        if imported.folder_goes {
             let storage = storage.to_owned();
             let removed = tokio::task::spawn_blocking(move || remove_finished(&storage)).await;
             if let Ok(Err(error)) = removed {

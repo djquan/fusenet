@@ -1,0 +1,1 @@
+{% import "movies_macros.html" as v %}{% call v::file(base, movie, false) %}{% endcall %}{% call v::standing(base, movie, true) %}{% endcall %}{% call v::search(base, movie, true) %}{% endcall %}{% call v::asked(search, true) %}{% endcall %}{% call v::shown(base, poller, true) %}{% endcall %}

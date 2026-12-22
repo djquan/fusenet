@@ -6,7 +6,7 @@ use askama::Template;
 use super::chrome::{Chrome, Nav};
 use super::series::{self, Place};
 use super::settings::Which;
-use super::{home, movies, search};
+use super::{movies, search};
 
 /// What a path of row 15 shows.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -61,9 +61,9 @@ fn sub_page(nav: Nav, name: &str) -> Page {
 /// The page at `path`, which has no `url_base` in front of it.
 pub fn of(path: &str) -> Page {
     match path {
-        "/" if home::BUILT => Page::Home,
+        "/" => Page::Home,
         "/more" => Page::More,
-        "/" | "/queue" => Page::Queue,
+        "/queue" => Page::Queue,
         "/history" => Page::History,
         "/search" => Page::Search,
         "/series" => Page::Series(Place::List),
@@ -102,8 +102,6 @@ pub fn is_a_place(path: &str) -> bool {
         Page::NotFound | Page::SearchState(_) => false,
         Page::Series(place) => place.is_page(),
         Page::Movies(place) => place.is_page(),
-        Page::More => home::BUILT,
-        Page::Settings(which) => which.is_built(),
         _ => true,
     }
 }
@@ -135,7 +133,7 @@ mod tests {
     #[test]
     fn the_rail_lists_its_sections_and_the_indexers_are_a_page_of_settings() {
         assert_eq!(
-            Nav::shown().map(Nav::label).collect::<Vec<_>>(),
+            Nav::ALL.map(Nav::label),
             [
                 "Home", "Queue", "Search", "Series", "Movies", "History", "Settings", "System",
                 "More"
@@ -157,7 +155,7 @@ mod tests {
     fn home_is_the_first_page_and_every_entry_of_the_navigation_has_a_page() {
         assert_eq!(of("/"), Page::Home);
         assert_eq!(of("/queue"), Page::Queue);
-        for nav in Nav::shown() {
+        for nav in Nav::ALL {
             let page = of(nav.path());
             match (nav, page) {
                 (Nav::Home, Page::Home)
@@ -172,29 +170,6 @@ mod tests {
                 (_, other) => panic!("{} is {other:?}", nav.path()),
             }
         }
-    }
-
-    /// A page is reached from the navigation, a login or a link only once it is built.
-    #[test]
-    fn a_page_that_is_not_built_is_no_place_to_be_sent_to() {
-        for (built, paths) in [
-            (home::BUILT, &["/more"][..]),
-            (
-                movies::BUILT,
-                &["/movies", "/movies/add", "/movies/wanted", "/movies/7"],
-            ),
-            (Which::Movies.is_built(), &["/settings/movies"]),
-            (
-                Which::Notifications.is_built(),
-                &["/settings/notifications"],
-            ),
-        ] {
-            for path in paths {
-                assert_eq!(is_a_place(path), built, "{path}");
-                assert_ne!(of(path), Page::NotFound, "{path} is routed");
-            }
-        }
-        assert!(!is_a_place("/movies/live") && !is_a_place("/movies/7/live"));
     }
 
     #[test]
@@ -233,6 +208,13 @@ mod tests {
             "/series",
             "/series/add",
             "/series/3",
+            "/more",
+            "/movies",
+            "/movies/add",
+            "/movies/wanted",
+            "/movies/7",
+            "/settings/movies",
+            "/settings/notifications",
             "/settings",
             "/system",
             "/settings/apps",
@@ -247,6 +229,8 @@ mod tests {
             "/series/3/grabbed",
             "/series/nope",
             "/series/library",
+            "/movies/live",
+            "/movies/7/live",
             "/native/v1/status",
             "/logout",
         ] {

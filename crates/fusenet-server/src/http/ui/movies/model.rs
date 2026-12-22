@@ -9,14 +9,14 @@ use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tmdb::{MovieHit, imdb_number};
 
 use crate::domain::{
-    BlockReason, GrabOutcome, MovieId, MovieState, SearchId, SearchNote, Timestamp,
+    Asker, BlockReason, GrabOutcome, MovieId, MovieState, NzoId, SearchId, SearchNote, Timestamp,
 };
 use crate::http::ui::fmt::{PathBreaks, path_breaks};
 use crate::http::ui::series::model::{
-    Choice, Header, Jobs, Note, RESOLUTIONS, SearchButton, State, When, heading, sort_title,
+    Choice, Header, Jobs, Next, Note, RESOLUTIONS, SearchButton, State, When, heading, sort_title,
 };
 use crate::movies::MovieView;
-use crate::store::SearchResult;
+use crate::store::{LastSearch, SearchResult};
 
 /// Where a movie is on TMDB, by its id there.
 const TMDB_MOVIE: &str = "https://www.themoviedb.org/movie/";
@@ -68,10 +68,19 @@ pub struct Movie {
     pub state: State,
     pub monitored: bool,
     pub resolution: ResolutionFilter,
-    /// None for one that is here or being fetched.
+    /// Whether a lower resolution is taken until that one is found.
+    pub upgrade: bool,
+    /// None for one that is being fetched, or here with nothing better to look for.
     pub search: Option<SearchButton>,
     /// Where its file is, below the library.
     pub file: Option<String>,
+    /// Whether another file is asked for in the place of the one it has: what Replace turns to Keep.
+    /// None for one with no file, or whose file is being replaced as it is.
+    pub replacing: Option<bool>,
+    /// Whether its Details are open.
+    pub open: bool,
+    /// Whether the row can change by itself, now or later, so that the page's poller names it.
+    pub may_change: bool,
     pub tmdb: u32,
     pub link: String,
     pub imdb: Option<(String, String)>,
@@ -86,9 +95,13 @@ pub struct Movie {
 impl Movie {
     pub fn of(view: MovieView, now: Timestamp, jobs: &Jobs) -> Self {
         let state = state(&view, jobs);
-        let row = view.movie;
-        let coming = matches!(view.state, MovieState::Grabbed(_));
+        let fetched = matches!(view.state, MovieState::Grabbed(_));
+        let coming = fetched || view.better.is_some();
         let has = matches!(view.state, MovieState::Have(_));
+        let sought = !has || view.seeks_better(Asker::Person, now);
+        let may_change = !has || coming || view.may_give_way(Asker::Person, now).is_some();
+        let replacing = view.replacing();
+        let row = view.movie;
         let day = |at: Option<Timestamp>| at.and_then(|at| Day::of(at, now));
         let imdb = row.imdb.filter(|id| imdb_number(id).is_some());
         Self {
@@ -103,7 +116,11 @@ impl Movie {
             state,
             monitored: row.monitored,
             resolution: row.wish.resolution,
-            search: (!has && !coming).then(|| SearchButton {
+            upgrade: row.wish.upgrade,
+            replacing: (has && (!coming || replacing)).then_some(replacing),
+            open: false,
+            may_change,
+            search: (sought && !coming).then(|| SearchButton {
                 path: format!("/movies/{}/search", row.id),
                 label: row.title.clone(),
                 waiting: view.waiting.is_some(),
@@ -139,7 +156,12 @@ impl Movie {
     /// How the row is shown, as its poller names it.
     pub fn shown(&self) -> Shown {
         let mut hasher = DefaultHasher::new();
-        (&self.state, self.waiting.is_some(), &self.file).hash(&mut hasher);
+        let buttons = (
+            self.waiting.is_some(),
+            self.search.is_some(),
+            self.replacing,
+        );
+        (&self.state, buttons, &self.file).hash(&mut hasher);
         let [a, b, c, d, ..] = hasher.finish().to_be_bytes();
         Shown {
             id: self.id,
@@ -229,33 +251,70 @@ fn state(view: &MovieView, jobs: &Jobs) -> State {
             ..quiet("Wanted", "wanted")
         },
         MovieState::Grabbed(id) => {
-            let job = jobs.get(id);
+            let (job, notes) = job(id, jobs);
             State {
-                chip: job.map_or("wait", |job| job.look),
-                // A job that is over is in History, and every other in the Queue.
-                job: Some(match job.map(|job| job.word) {
-                    Some("Completed" | "Failed") => format!("/history#job-{id}"),
-                    _ => format!("/queue#job-{id}"),
-                }),
-                notes: job
-                    .filter(|job| !job.note.is_empty())
-                    .map(|job| plain(job.note.clone()))
-                    .into_iter()
-                    .collect(),
-                ..quiet(job.map_or("Queued", |job| job.word), "coming")
+                chip: job.chip,
+                job: job.job,
+                notes,
+                ..quiet(job.word, "coming")
             }
         }
         MovieState::Have(quality) => {
             let text = quality.to_string();
             let (resolution, source) = text.split_once(' ').unwrap_or((&text, ""));
+            let (next, notes) = next(view, jobs);
             State {
                 chip: "done",
                 job: history,
                 quality: Some((resolution.to_owned(), source.to_owned())),
+                next,
+                notes,
                 ..quiet("Have", "have")
             }
         }
     }
+}
+
+/// The job `id` that fetches a movie, in the word of the page that lists it, and why it stands
+/// still. A job that is over is in History, and every other in the Queue.
+fn job(id: &NzoId, jobs: &Jobs) -> (Next, Vec<Note>) {
+    let job = jobs.get(id);
+    let word = job.map_or("Queued", |job| job.word);
+    let page = match word {
+        "Completed" | "Failed" => "/history",
+        _ => "/queue",
+    };
+    let next = Next {
+        word,
+        chip: job.map_or("wait", |job| job.look),
+        job: Some(format!("{page}#job-{id}")),
+    };
+    let note = job.filter(|job| !job.note.is_empty());
+    (
+        next,
+        note.map(|job| plain(job.note.clone()))
+            .into_iter()
+            .collect(),
+    )
+}
+
+/// What brings another file to a movie that has one: the job that fetches it, or a person's ask, with
+/// what became of the last search for it once none waits.
+fn next(view: &MovieView, jobs: &Jobs) -> (Option<Next>, Vec<Note>) {
+    if let Some(id) = &view.better {
+        let (next, notes) = job(id, jobs);
+        return (Some(next), notes);
+    }
+    if !view.replacing() {
+        return (None, Vec::new());
+    }
+    let next = Next {
+        word: "Replacing",
+        chip: "wait",
+        job: None,
+    };
+    let search = view.search.filter(|_| view.waiting.is_none());
+    (Some(next), search.and_then(searched).into_iter().collect())
 }
 
 fn plain(text: String) -> Note {
@@ -279,18 +338,22 @@ fn notes(view: &MovieView, history: Option<String>) -> Vec<Note> {
             })
         }),
     });
-    let searched = view.search.and_then(|search| {
-        let text = match search.result.note? {
-            SearchNote::NothingWanted => return None,
-            SearchNote::NothingFound => "Not found",
-            SearchNote::NoIndexerAnswered => "No indexer answered",
-        };
-        Some(Note {
-            at: Some(When::of(search.at)),
-            ..plain(text.to_owned())
-        })
-    });
+    let searched = view.search.and_then(searched);
     blocked.into_iter().chain(searched).collect()
+}
+
+/// What the last search for it came to. One that grabbed it says nothing: what became of the grab is
+/// said.
+fn searched(search: LastSearch) -> Option<Note> {
+    let text = match search.result.note? {
+        SearchNote::NothingWanted => return None,
+        SearchNote::NothingFound => "Not found",
+        SearchNote::NoIndexerAnswered => "No indexer answered",
+    };
+    Some(Note {
+        at: Some(When::of(search.at)),
+        ..plain(text.to_owned())
+    })
 }
 
 /// What a notice says a finished search came to: `Dune: grabbed`, `Dune: nothing found`.
@@ -472,7 +535,7 @@ mod tests {
     use super::*;
     use crate::domain::{FailKind, NzoId, ReleaseDates};
     use crate::http::ui::series::model::Job;
-    use crate::store::{LastSearch, MovieRow, SettledGrab};
+    use crate::store::{FileAge, MovieFile, MovieRow, SettledGrab};
 
     const DAY: i64 = 86_400;
     /// 2023-11-14.
@@ -508,12 +571,29 @@ mod tests {
                 added: NOW,
                 refreshed: None,
                 file: None,
+                age: FileAge::default(),
             },
             state: MovieState::Wanted,
             last: None,
             search: None,
             waiting: None,
+            held: None,
+            better: None,
         }
+    }
+
+    /// `view` with a file in 720p that came an hour ago.
+    fn had(mut view: MovieView) -> MovieView {
+        let quality = "720p WEB-DL".parse().unwrap();
+        view.movie.file = Some(MovieFile {
+            path: "Film/Film [720p WEB-DL].mkv".into(),
+            size: 9,
+            quality,
+        });
+        view.movie.age.first = Some(Timestamp::from_secs(NOW.secs() - 3_600));
+        view.held = view.movie.held();
+        view.state = MovieState::Have(quality);
+        view
     }
 
     fn drawn(view: MovieView) -> Movie {
@@ -579,6 +659,47 @@ mod tests {
         );
         assert_eq!(notes[1].text, "Not found");
         assert!(notes[1].at.is_some());
+    }
+
+    #[test]
+    fn a_movie_that_is_here_says_what_brings_another_file_and_offers_what_can_be_asked() {
+        let job = NzoId::parse("SABnzbd_nzo_abcdefgh").unwrap();
+        let next = |movie: &Movie| movie.state.next.as_ref().map(|next| next.word);
+        let content = drawn(had(view(1, "Film", Some(-300), None)));
+        assert_eq!((next(&content), content.replacing), (None, Some(false)));
+        assert!(content.search.is_none() && !content.may_change);
+
+        let mut open = had(view(1, "Film", Some(-300), None));
+        open.movie.wish = Wish {
+            resolution: ResolutionFilter::Only(fusenet_tv::Resolution::R1080),
+            upgrade: true,
+        };
+        let below = drawn(open.clone());
+        assert!(below.search.is_some() && below.may_change && !below.is_moving());
+        open.better = Some(job.clone());
+        let fetched = drawn(open.clone());
+        assert_eq!((next(&fetched), fetched.replacing), (Some("Queued"), None));
+        assert!(fetched.search.is_none() && fetched.is_moving());
+        assert_ne!(below.shown().digest, fetched.shown().digest);
+
+        open.better = None;
+        open.movie.age.replace_asked = Some(NOW);
+        open.held = open.movie.held();
+        open.search = Some(LastSearch {
+            at: NOW,
+            result: SearchResult {
+                grabbed: 0,
+                note: Some(SearchNote::NothingFound),
+            },
+        });
+        let asked = drawn(open.clone());
+        assert_eq!(
+            (next(&asked), asked.replacing),
+            (Some("Replacing"), Some(true))
+        );
+        assert_eq!(asked.state.notes[0].text, "Not found");
+        open.waiting = Some(SearchId::new(5));
+        assert!(drawn(open).state.notes.is_empty(), "a search waits");
     }
 
     #[test]

@@ -4,37 +4,30 @@
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fusenet_config::{ConfigFile, Env};
-use fusenet_server::add::choice::output_dir;
-use fusenet_server::app::{AppState, Startup};
-use fusenet_server::apps::AppSync;
+use fusenet_server::app::AppState;
 use fusenet_server::collect::INCOMING;
-use fusenet_server::config_writer::ConfigWriter;
-use fusenet_server::dispatch::{
-    Dispatcher, DownloadRules, Inputs, Rules, ScriptRules, Timing, begin_run,
-};
-use fusenet_server::domain::{JobRow, MovieId, MovieState, NzoId, Outcome, Phase, Timestamp};
-use fusenet_server::indexers::{Clock, Indexers};
-use fusenet_server::logging::Logs;
+use fusenet_server::dispatch::Dispatcher;
+use fusenet_server::domain::{JobRow, MovieId, MovieState, NzoId, Outcome, Phase};
+use fusenet_server::indexers::Clock;
 use fusenet_server::movies::{AddMovie, MovieView, Stepped, Watch};
-use fusenet_server::redact::Redactor;
 use fusenet_server::settings::Live;
-use fusenet_server::stop::StopRequest;
 use fusenet_server::store::Store;
 use fusenet_testserver::{
     ArticleSource, FakeMovie, Faults, IndexerConfig, IndexerServer, Release, ReleaseKind, SeenKind,
     SeenRequest, ServerConfig as NewsConfig, TestServer, TmdbConfig, TmdbServer,
 };
-use fusenet_tv::AirDate;
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::upgrade::Wish;
+use fusenet_tv::{AirDate, Resolution};
 
-use crate::common::{self, TempDir};
+use crate::common::TempDir;
 use crate::dispatch_kit::{PASSWORD, PATIENCE, Places, USER, nzb_of, source};
+use crate::series_watch_kit::{Running, files_below};
 
 pub const DAY: i64 = 86_400;
 
@@ -86,6 +79,19 @@ pub struct World {
     pub watch: Stepped,
 }
 
+/// What is left of a world whose server part stopped: the fake servers go on.
+pub struct Stopped {
+    /// When it stopped, by its clock.
+    pub now: i64,
+    pub dir: TempDir,
+    pub library: PathBuf,
+    _library: TempDir,
+    _places: Places,
+    _tmdb: TmdbServer,
+    _indexer: IndexerServer,
+    _news: TestServer,
+}
+
 impl World {
     pub async fn start(spec: Spec) -> World {
         let dir = TempDir::new("movies-watch");
@@ -130,52 +136,14 @@ impl World {
         let env = Env::fixed(Some(dir.path().to_owned()), None, None);
         let mut file = ConfigFile::create(dir.path().join("config.toml"), env, &text).unwrap();
         file.ensure_keys().unwrap();
-        let store = Store::open(common::lock(dir.path())).unwrap();
-        begin_run(&store, Some("boot-1")).await.unwrap();
-        let redactor = Redactor::new();
-        let live = Arc::new(Live::start(&file, redactor.clone()).unwrap());
-        let writer = ConfigWriter::spawn(file, Arc::clone(&live), store.clone()).unwrap();
-        let clock = Clock::manual();
-        let dispatcher = Dispatcher::start(Inputs {
-            store: store.clone(),
-            engine: live.engine().clone(),
-            rules: rules_of(&live),
-            timing: Timing::quick(),
-            status: live.server_status().clone(),
-        })
-        .await
-        .unwrap();
-        let indexers = Indexers::open(store.clone(), Arc::clone(&live), clock.clone())
-            .await
-            .unwrap();
-        let apps = AppSync::new(
-            Arc::clone(&live),
-            store.clone(),
-            indexers.clone(),
-            writer.clone(),
-        )
-        .unwrap();
-        let startup = Startup {
-            config_path: dir.path().join("config.toml"),
-            listen: "127.0.0.1:7272".parse().unwrap(),
-            url_base: live.snapshot().settings.web.url_base.clone(),
-            tls: false,
-            data_dir: dir.path().to_owned(),
-            started: Instant::now(),
-            started_at: Timestamp::now(),
-            logs: Logs::new(redactor),
-            stop: StopRequest::new(),
-        };
-        let app = AppState::new(
-            Arc::clone(&live),
-            store.clone(),
-            writer,
-            dispatcher.clone(),
-            indexers,
-            apps,
-            startup,
-        )
-        .unwrap();
+        let Running {
+            store,
+            live,
+            dispatcher,
+            app,
+            clock,
+            ..
+        } = Running::open(dir.path()).await;
         let watch = Watch::new(app.clone()).stepped();
         World {
             dir,
@@ -192,6 +160,27 @@ impl World {
             app,
             clock,
             watch,
+        }
+    }
+
+    /// Stops the server part of the world, as `series_watch_kit::World::stop` does.
+    pub async fn stop(self) -> Stopped {
+        let now = self.now();
+        self.dispatcher.stop().await;
+        if let Some(engine) = self.live.engine().get() {
+            engine.shutdown().await;
+        }
+        self.dispatcher.stopped().await;
+        self.store.shutdown().await.unwrap();
+        Stopped {
+            now,
+            dir: self.dir,
+            library: self.library,
+            _library: self._library,
+            _places: self.places,
+            _tmdb: self.tmdb,
+            _indexer: self.indexer,
+            _news: self.news,
         }
     }
 
@@ -407,6 +396,17 @@ impl World {
     }
 }
 
+/// Monitored, in `resolution`, and in a lower one until that is found.
+pub fn up_to(resolution: Resolution) -> AddMovie {
+    AddMovie {
+        wish: Wish {
+            resolution: ResolutionFilter::Only(resolution),
+            upgrade: true,
+        },
+        monitored: true,
+    }
+}
+
 /// Monitored, in any resolution.
 pub fn any() -> AddMovie {
     AddMovie {
@@ -416,53 +416,6 @@ pub fn any() -> AddMovie {
         },
         monitored: true,
     }
-}
-
-/// Every regular file below `root` as a path below it, in order.
-pub fn files_below(root: &Path) -> Vec<String> {
-    let mut found = Vec::new();
-    let mut stack = vec![root.to_owned()];
-    while let Some(dir) = stack.pop() {
-        let Ok(entries) = std::fs::read_dir(&dir) else {
-            continue;
-        };
-        for entry in entries {
-            let entry = entry.unwrap();
-            let path = entry.path();
-            if entry.file_type().unwrap().is_dir() {
-                stack.push(path);
-            } else {
-                found.push(path.strip_prefix(root).unwrap().display().to_string());
-            }
-        }
-    }
-    found.sort();
-    found
-}
-
-/// What `fusenet serve` hands the dispatcher: the folders of the settings as they are when it
-/// asks.
-fn rules_of(live: &Arc<Live>) -> Rules {
-    let live = Arc::clone(live);
-    Arc::new(move || {
-        let snapshot = live.snapshot();
-        DownloadRules {
-            complete_dir: snapshot.dirs.complete.clone(),
-            category_dirs: snapshot
-                .settings
-                .categories
-                .iter()
-                .map(|category| output_dir(&snapshot.dirs.complete, Some(category)))
-                .collect(),
-            permissions: snapshot.settings.downloads.permissions,
-            download_free: None,
-            history_retention: snapshot.settings.downloads.history_retention,
-            scripts: ScriptRules {
-                dir: snapshot.dirs.scripts.clone(),
-                timeout: snapshot.settings.downloads.script_timeout,
-            },
-        }
-    })
 }
 
 /// A release named `title`, which is also its guid. `nzb` is what a download of it gives.

@@ -9,6 +9,16 @@ fn plan(dir: &TempDir, folder: &str) -> Plan {
         library,
         folder: folder.to_owned(),
         quality: "1080p BluRay".parse().unwrap(),
+        has: None,
+        taken: BTreeSet::new(),
+    }
+}
+
+/// The file an import gave the movie.
+fn brought(imported: &Imported) -> MovieFile {
+    match &imported.end {
+        Some(MovieEnd::Filed { file, .. }) => file.clone(),
+        other => panic!("{other:?}"),
     }
 }
 
@@ -24,16 +34,13 @@ fn a_name_that_is_too_long_is_cut_and_found_again() {
     let plan = plan(&dir, &folder);
     write(&plan.storage.join("a.mkv"), 100);
     let first = import(&plan).unwrap();
-    let file = first.file.clone().unwrap();
+    let file = brought(&first);
     let name = file.path.file_name().unwrap().to_str().unwrap();
     assert!(name.len() <= MAX_NAME_BYTES && name.ends_with(" [1080p BluRay].mkv"));
     assert!(plan.library.join(&file.path).is_file());
     assert!(first.folder_goes);
-    assert_eq!(
-        import(&plan).unwrap().file,
-        Some(file),
-        "the video is there already"
-    );
+    let again = import(&plan).unwrap();
+    assert_eq!(brought(&again), file, "the video is there already");
 }
 
 #[test]
@@ -59,7 +66,7 @@ fn a_sample_and_an_empty_video_are_none_and_a_file_of_the_users_is_not_taken_for
     assert_eq!(
         imported,
         Imported {
-            file: None,
+            end: None,
             folder_goes: true
         }
     );
@@ -80,4 +87,20 @@ fn a_folder_that_is_a_link_is_not_looked_in() {
         (found.size, found.quality.to_string().as_str()),
         (100, "720p")
     );
+}
+
+/// What is in the way is a folder, so there is no file to take for the movie's, and the video is
+/// filed beside it.
+#[test]
+fn a_name_that_is_no_file_is_passed_by() {
+    let dir = TempDir::new("movie-in-the-way");
+    let plan = plan(&dir, "Film (2019)");
+    write(&plan.storage.join("a.mkv"), 100);
+    let way = plan
+        .library
+        .join("Film (2019)/Film (2019) [1080p BluRay].mkv");
+    write(&way.join("mine.txt"), 5);
+    let file = brought(&import(&plan).unwrap());
+    assert!(file.path.ends_with("Film (2019) (2) [1080p BluRay].mkv"));
+    assert!(way.join("mine.txt").is_file());
 }

@@ -105,8 +105,10 @@ expect "Settings masks the key" sh -c "! grep -q '$TMDB_KEY' '$d/settings.html' 
 
 # --- search TMDB, then add
 page "/movies/add?q=film" > "$d/add-results.html"
-expect "the search lists both films, and credits TMDB" \
-  sh -c "grep -q 'id=\"hit-603\"' '$d/add-results.html' && grep -q 'id=\"hit-604\"' '$d/add-results.html' && grep -q 'not endorsed, certified' '$d/add-results.html'"
+expect "the search lists both films" \
+  sh -c "grep -q 'id=\"hit-603\"' '$d/add-results.html' && grep -q 'id=\"hit-604\"' '$d/add-results.html'"
+expect "TMDB is credited once, on Settings, Movies" \
+  test "$(grep -c 'not endorsed, certified' "$d/settings.html") $(grep -c 'not endorsed, certified' "$d/add-results.html")" = '1 0'
 expect "Film is added at 1080p, and the page goes to it" \
   test "$(post /movies/add/603 resolution=1080p)" = "303 $WEB_URL/movies/1"
 expect "Film Returns is added too" test "$(post /movies/add/604)" = "303 $WEB_URL/movies/2"

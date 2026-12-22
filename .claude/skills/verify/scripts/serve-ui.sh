@@ -3,7 +3,7 @@
 # server (feature: serve-ui, plan M8). Headless Chrome, driven over the DevTools protocol by
 # crates/fusenet-cli/tests/browser/drive.mjs (Node 22, no packages):
 #   - the login form signs in and lands on Home, whose five parts are each a heading and 0, with the
-#     seven-entry navigation of a wide page and no CSP violation or script error;
+#     eight-entry navigation of a wide page and no CSP violation or script error;
 #   - Home shows the job that downloads with a bar that moves, on a wide page and on a phone, where the
 #     navigation ends in More, whose page has History, Settings and System;
 #   - four jobs added through the SABnzbd API show as rows in the API's order, one of them named
@@ -101,7 +101,7 @@ expect "Home counts them with no reload, and lists the one that downloads" \
 expect "its bar moves" b_wait "document.querySelector('#job-$a progress').value > 0" 30
 b_shot "$d/home-desktop.png" > /dev/null
 b_viewport 360 740 true > /dev/null
-expect "a phone's navigation ends in More" test "$(tabs)" = 'Home* Queue Search Series More'
+expect "a phone's navigation ends in More" test "$(tabs)" = 'Home* Queue Search Series Movies More'
 b_shot "$d/home-phone.png" > /dev/null
 b_click '.nav a[href="/more"]' > /dev/null
 expect "More lists History, Settings and System" \

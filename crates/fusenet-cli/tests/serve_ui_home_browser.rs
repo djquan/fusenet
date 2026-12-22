@@ -114,15 +114,6 @@ async fn home_and_its_six_places_fit_the_narrowest_phone_and_a_desktop() {
 
     size(&browser, PHONE).await;
     browser.goto(&format!("{url}/")).await;
-    // Movies is shown once its pages are there. Its place is taken here until then.
-    browser
-        .eval(
-            "(() => { const links = [...document.querySelectorAll('.nav a')]; \
-             if (links.some((a) => a.textContent === 'Movies')) return; \
-             const series = links.find((a) => a.textContent === 'Series'); \
-             const movies = series.cloneNode(true); movies.textContent = 'Movies'; series.after(movies); })()",
-        )
-        .await;
     let tabs = browser
         .eval(
             "[...document.querySelectorAll('.nav a')].filter((a) => a.checkVisibility()).map((a) => { \

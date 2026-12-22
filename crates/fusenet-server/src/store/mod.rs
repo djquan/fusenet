@@ -45,13 +45,14 @@ mod target;
 pub(crate) mod testing;
 mod writer;
 
+use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
 
 use fusenet::JobId;
 use rusqlite::Connection;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{Mutex, mpsc, oneshot};
 
 pub use apps::{AppRemote, RemoteKind};
 pub use arrivals::{
@@ -79,8 +80,8 @@ pub use meta::MetaKey;
 pub use metrics::Scrape;
 pub use moves::{Place, Removal, Removed};
 pub use movies::{
-    MovieAdded, MovieFile, MovieGrab, MoviePick, MovieRow, MovieSearch, MovieStanding, NewMovie,
-    NewMovieGrab,
+    MovieAdded, MovieEnd, MovieFile, MovieGrab, MoviePick, MovieReplace, MovieRow, MovieSearch,
+    MovieStanding, NewMovie, NewMovieGrab,
 };
 pub use notices::{ClaimedMessage, NoticeTopic, WaitingEvent};
 pub use nzb::StagedNzb;
@@ -130,6 +131,7 @@ struct Inner {
     writes: mpsc::Sender<Message>,
     readers: Readers,
     counters: Arc<Counters>,
+    retiring: Mutex<HashSet<String>>,
 }
 
 impl Store {
@@ -161,6 +163,7 @@ impl Store {
                 writes,
                 readers,
                 counters,
+                retiring: Mutex::default(),
             }),
         })
     }

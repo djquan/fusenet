@@ -212,6 +212,16 @@ impl Source {
         )
     }
 
+    /// Whether the watcher grabbed the job for a watched movie.
+    pub fn is_movie_grab(&self) -> bool {
+        matches!(
+            self,
+            Self::Grab {
+                origin: GrabOrigin::Movie
+            }
+        )
+    }
+
     /// Whether a watcher grabbed the job, for a show or a movie.
     pub fn is_library_grab(&self) -> bool {
         matches!(
