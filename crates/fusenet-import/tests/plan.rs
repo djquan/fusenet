@@ -1035,7 +1035,12 @@ fn a_thousand_indexers_and_a_hundred_categories_are_planned_in_a_few_seconds() {
 fn what_would_make_the_config_file_larger_than_a_mebibyte_is_left_behind() {
     let found = (1..=20u16)
         .map(|id| {
-            let mut item = indexer(Some(id), &format!("i{id}"), &format!("https://i{id}.example"), "k");
+            let mut item = indexer(
+                Some(id),
+                &format!("i{id}"),
+                &format!("https://i{id}.example"),
+                "k",
+            );
             if let What::Take(Intent::Indexer(indexer)) = &mut item.what
                 && id != 20
             {
@@ -1045,8 +1050,16 @@ fn what_would_make_the_config_file_larger_than_a_mebibyte_is_left_behind() {
         })
         .collect();
     let plan = make_plan(found, &target(BASE), false);
-    assert!(plan.new_text().len() <= 1 << 20, "{}", plan.new_text().len());
-    assert_eq!(settings(&plan).indexers.len(), 11, "ten long ones, and the short one after them");
+    assert!(
+        plan.new_text().len() <= 1 << 20,
+        "{}",
+        plan.new_text().len()
+    );
+    assert_eq!(
+        settings(&plan).indexers.len(),
+        11,
+        "ten long ones, and the short one after them"
+    );
     let left = line(&plan, Kind::Indexer, "i11");
     assert_eq!(left.verdict, Verdict::Skipped);
     assert!(left.detail.contains("larger than 1 MiB"), "{}", left.detail);

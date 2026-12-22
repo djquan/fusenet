@@ -352,7 +352,12 @@ fn a_settings_text_over_a_megabyte_is_not_read() {
 #[test]
 fn an_indexer_or_an_app_with_a_text_longer_than_any_setting_is_left_behind() {
     for (table, name, kind, text) in [
-        ("Indexers", "Fake Geek", Kind::Indexer, "additionalParameters"),
+        (
+            "Indexers",
+            "Fake Geek",
+            Kind::Indexer,
+            "additionalParameters",
+        ),
         ("Indexers", "Fake Geek", Kind::Indexer, "baseUrl"),
         ("Applications", "Sonarr", Kind::App, "prowlarrUrl"),
     ] {
