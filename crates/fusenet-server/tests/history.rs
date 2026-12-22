@@ -351,6 +351,23 @@ async fn words_are_found_in_any_order_and_case_and_search_keeps_the_meaning_the_
     store.shutdown().await.unwrap();
 }
 
+/// The writer may have a long commit before it, as when a download fills the disk, and a page that is
+/// only read has nothing to write.
+#[tokio::test]
+async fn history_with_no_new_failure_does_not_wait_for_the_writer() {
+    let dir = TempDir::new("history-seen");
+    let store = open(&dir);
+    finish(&store, 1, 100, false).await;
+    let since = at(0);
+    assert!(store.see_failed(since).await.unwrap(), "a new failure");
+    let before = store.stats();
+    assert!(!store.see_failed(since).await.unwrap());
+    assert_eq!(store.stats(), before);
+    finish(&store, 2, 200, false).await;
+    assert!(store.see_failed(since).await.unwrap(), "another one");
+    store.shutdown().await.unwrap();
+}
+
 #[tokio::test]
 async fn a_bulk_act_takes_the_jobs_that_were_counted_or_none() {
     let dir = TempDir::new("history-counted");
