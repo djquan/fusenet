@@ -1573,15 +1573,11 @@ async fn a_toolbar_over_the_list_adds_and_tests_all_and_a_row_leads_with_edit_an
         "Delete lives in the edit form: {actions}"
     );
     assert!(
-        alpha.html.contains("data-f=\"priority\">Priority 20<"),
+        alpha.html.contains("data-f=\"priority\">20<"),
         "{}",
         alpha.html
     );
-    assert!(
-        row(&html, 2)
-            .html
-            .contains("data-f=\"priority\">Priority 25<")
-    );
+    assert!(row(&html, 2).html.contains("data-f=\"priority\">25<"));
     let edit = alpha.html.split("item-edit-box\"").nth(1).unwrap();
     assert!(
         !edit.contains("data-act=\"cancel\"") && !edit.contains(">Cancel<"),
@@ -2255,7 +2251,7 @@ async fn the_page_explains_nothing_above_the_list_and_a_hint_is_kept_only_where_
 }
 
 #[tokio::test]
-async fn a_phone_row_keeps_its_counts_in_two_columns_under_its_name() {
+async fn a_row_has_its_priority_and_its_two_counts_as_facts() {
     let (fleet, visit) = two("ui-indexers-stats-markup").await;
     let html = page(&fleet, &visit).await;
     let alpha = row(&html, 1);
@@ -2264,7 +2260,7 @@ async fn a_phone_row_keeps_its_counts_in_two_columns_under_its_name() {
         "the counts are a label over a number, as the Servers rows are: {}",
         alpha.html
     );
-    assert_eq!(alpha.html.matches("<dt").count(), 2);
+    assert_eq!(alpha.html.matches("<dt").count(), 3);
 }
 
 #[tokio::test]

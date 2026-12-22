@@ -777,6 +777,15 @@ async fn the_categories_are_a_table_on_a_wide_screen_and_stacked_on_a_phone() {
         boxes(&browser, "#category-0 .item-facts dt").await[0].2 <= 1.0,
         "the header names the columns, so the facts do not name themselves again"
     );
+    // What a category takes from the default says so and no more, softer than what it sets.
+    let quiet = browser
+        .eval("(() => { const [after, , numbers] = Array.from(document.querySelectorAll('#category-0 .item-facts dd')).slice(1); \
+               return [after.textContent, after.title, getComputedStyle(after).color !== getComputedStyle(numbers).color]; })()")
+        .await;
+    assert_eq!(
+        quiet,
+        json!(["Default", "Repair, unpack, delete archives", true])
+    );
     // Edit opens the form below the row, across the table.
     browser.click("#category-0 .item-edit-box > summary").await;
     assert_eq!(
@@ -807,32 +816,26 @@ async fn the_categories_are_a_table_on_a_wide_screen_and_stacked_on_a_phone() {
         "none",
         "the header is for the table"
     );
-    let cells = boxes(&browser, "#category-0 .item-facts > div").await;
-    assert_eq!(cells.len(), 4);
-    assert!(
-        cells[3].1 > cells[0].1 + 5.0,
-        "the facts are not in one line: {cells:?}"
-    );
     assert_eq!(
         browser
             .eval("document.documentElement.scrollWidth <= window.innerWidth + 1")
             .await,
         true
     );
-    let labels = texts(&browser, "#category-0 .item-facts dt").await;
+    let shown = browser
+        .eval("Array.from(document.querySelectorAll('#category-0 .item-facts > div')).filter((e) => e.checkVisibility()).map((e) => e.innerText.replace(/\\s+/g, ' ').trim())")
+        .await;
+    let shown = shown.as_array().unwrap();
     assert_eq!(
-        labels,
-        [
-            "Folder",
-            "After downloading",
-            "Priority",
-            "Indexer categories"
-        ]
+        shown.len(),
+        2,
+        "its folder, and what is not the default's: {shown:?}"
     );
     assert!(
-        boxes(&browser, "#category-0 .item-facts dt").await[0].2 > 10.0,
-        "a phone names each fact"
+        shown[0].as_str().unwrap().ends_with("/tv"),
+        "a folder needs no name: {shown:?}"
     );
+    assert_eq!(shown[1], "Indexer categories 5000 TV");
     browser.assert_clean("categories phone").await;
 }
 
@@ -1195,7 +1198,7 @@ async fn delete_on_the_orphans_page_asks_in_the_dialog_with_the_folder_named_and
         )
         .await;
     assert_eq!(
-        texts(&browser, "#orphans .panel-head h2").await,
+        texts(&browser, "#orphans .list-head h2").await,
         ["2 leftover folders"]
     );
     photograph(&browser, "system-orphans").await;
@@ -1244,7 +1247,7 @@ async fn delete_on_the_orphans_page_asks_in_the_dialog_with_the_folder_named_and
     let left = crate::serve_orphans::dirs(&stack);
     assert!(!left.contains(&first) && left.contains(&second), "{left:?}");
     assert_eq!(
-        texts(&browser, "#orphans .panel-head h2").await,
+        texts(&browser, "#orphans .list-head h2").await,
         ["1 leftover folder"]
     );
     assert!(
@@ -2202,4 +2205,64 @@ async fn a_named_row_drawn_again_leaves_the_focus_and_the_page_where_a_person_ty
         "nor does the page scroll away"
     );
     late.browser.assert_clean("typing in another form").await;
+}
+
+#[tokio::test]
+async fn on_a_phone_a_list_of_settings_starts_near_the_top_and_a_row_with_nothing_wrong_is_short() {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let fleet = Fleet::start_with(
+        "settings-browser-phone-rows",
+        vec![Spec::new(1, "Alpha", 1001), Spec::new(2, "Beta", 1002)],
+        Make {
+            downloads: "\n[[app]]\nname = \"Sonarr\"\nkind = \"sonarr\"\nurl = \"http://sonarr.local:8989\"\napi_key = \"0123456789abcdef0123456789abcdef\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\nsync = \"off\"\n".to_owned(),
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let url = base(&fleet.stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser
+        .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
+        .await;
+    for (page, ready) in [
+        ("servers", "true"),
+        (
+            "indexers",
+            "[1, 2].every((id) => document.querySelector(`#indexer-${id} [data-f=status]`).textContent === 'Working')",
+        ),
+        ("categories", "true"),
+        ("apps", "true"),
+    ] {
+        browser.goto(&format!("{url}/settings/{page}")).await;
+        browser.wait_for(ready, 15).await;
+        let seen = browser
+            .eval(
+                "(() => { const rows = Array.from(document.querySelectorAll('.items > .item')); \
+                 const small = (e) => e.checkVisibility() && (e.getBoundingClientRect().height < 44 || e.getBoundingClientRect().width < 44); \
+                 return { first: rows[0].getBoundingClientRect().top + scrollY, \
+                   heights: rows.map((e) => e.getBoundingClientRect().height), \
+                   small: rows.flatMap((row) => Array.from(row.querySelectorAll('button, summary'))).filter(small).length, \
+                   wide: document.documentElement.scrollWidth > innerWidth }; })()",
+            )
+            .await;
+        assert!(seen["first"].as_f64().unwrap() <= 300.0, "{page}: {seen}");
+        assert_eq!(seen["wide"], false, "{page}: {seen}");
+        assert_eq!(seen["small"], 0, "{page}: {seen}");
+        // The folder of a category is as long as the test's own path, which takes lines of its own.
+        if page != "categories" {
+            assert!(
+                seen["heights"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|height| height.as_f64().unwrap() <= 96.0),
+                "{page}: {seen}"
+            );
+        }
+    }
+    browser.assert_clean("a phone's lists").await;
 }

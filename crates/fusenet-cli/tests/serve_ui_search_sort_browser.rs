@@ -278,9 +278,7 @@ async fn a_grab_in_a_sorted_table_leaves_the_rows_where_they_are() {
     open(&browser, &fleet, &visit, "&sort=grabs&order=desc").await;
     sorted_by(&browser, "grabs", "desc").await;
     let order = titles(&browser).await;
-    browser
-        .eval("document.querySelector('#results tr.release [data-grab]').click(); true")
-        .await;
+    browser.click("#results tr.release [data-grab]").await;
     browser
         .wait_for(
             "document.querySelector('#results tr.release [data-f=mark]')?.textContent === 'Completed'",
@@ -356,10 +354,12 @@ async fn the_table_fits_a_laptop_with_its_title_wide_and_every_sort_link_works_o
             );
             let cells = browser
                 .eval(
-                    "JSON.stringify(['title', 'indexer', 'age', 'size', 'grabs'].map((f) => { \
-                       const e = document.querySelector('#results tr.release [data-f=' + f + ']'); \
-                       const r = e.getBoundingClientRect(); \
-                       return [f, r.width > 0 && r.height > 0 && r.right <= innerWidth + 1]; }))",
+                    "(() => { const row = document.querySelector('#results tr.release'); \
+                       const shown = Array.from(row.querySelectorAll('span, a, td')).filter((e) => { const r = e.getBoundingClientRect(); \
+                         return e.childElementCount === 0 && r.width > 0 && r.height > 0 && r.right <= innerWidth + 1; }).map((e) => e.textContent.trim()); \
+                       return JSON.stringify(['title', 'indexer', 'age', 'size', 'grabs'].map((f) => { \
+                         const text = row.querySelector('[data-f=' + f + ']').textContent; \
+                         return [f, f === 'title' ? row.querySelector('.row-name').getBoundingClientRect().width > 0 : shown.some((s) => s === text || s === text + ' ' + f)]; })); })()",
                 )
                 .await;
             let cells: Value = serde_json::from_str(cells.as_str().unwrap()).unwrap();
@@ -599,4 +599,92 @@ async fn back_and_reload_return_to_the_release_that_was_on_the_screen() {
     sorted_by(&browser, "size", "desc").await;
     assert_eq!(browser.eval("scrollY").await, 0);
     browser.assert_clean("the place in the results").await;
+}
+
+/// A phone's results: how far down the first release starts, and of each row its height, the lines
+/// of its name, and the height of its buttons.
+const ROWS: &str = "(() => { const rows = Array.from(document.querySelectorAll('#results tr.release')); \
+    return { first: rows[0].getBoundingClientRect().top + scrollY, wide: document.documentElement.scrollWidth > innerWidth, \
+      rows: rows.map((row) => { const name = document.createRange(); name.selectNodeContents(row.querySelector('.row-name')); \
+        return { height: row.getBoundingClientRect().height, \
+          lines: new Set(Array.from(name.getClientRects()).map((r) => Math.round(r.top))).size, \
+          small: Array.from(row.querySelectorAll('.col-state .btn')).filter((b) => b.checkVisibility() && b.getBoundingClientRect().height < 44).length, \
+          says: row.innerText.replace(/\\s+/g, ' ') }; }) }; })()";
+
+#[tokio::test]
+async fn on_a_phone_the_results_start_near_the_top_and_a_release_is_a_short_row() {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("search-phone-rows").await;
+    browser
+        .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
+        .await;
+    open(&browser, &fleet, &visit, "S01").await;
+    // One release that a job has, whose row offers it again, among the ones nobody has.
+    browser.click("#results [data-grab]").await;
+    browser
+        .wait_for(
+            "document.querySelector('#results [data-f=mark]')?.textContent === 'Completed'",
+            60,
+        )
+        .await;
+    let seen = browser.eval(ROWS).await;
+    assert!(seen["first"].as_f64().unwrap() <= 360.0, "{seen}");
+    assert_eq!(seen["wide"], false, "{seen}");
+    for row in seen["rows"].as_array().unwrap() {
+        let most = if row["lines"] == 1 { 96.0 } else { 120.0 };
+        assert!(row["height"].as_f64().unwrap() <= most, "{row}");
+        assert_eq!(row["small"], 0, "{row}");
+    }
+    let says = |text: &str| {
+        seen["rows"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|row| row["says"].as_str().unwrap().contains(text))
+            .count()
+    };
+    assert_eq!(says("Goes in tv"), 7, "where a grab would land: {seen}");
+    assert_eq!(says("Completed in tv"), 1, "where the job is: {seen}");
+    assert_eq!(says("30 grabs"), 1, "{seen}");
+    browser.assert_clean("a phone's results").await;
+}
+
+#[tokio::test]
+async fn on_a_desktop_a_release_a_job_has_is_as_tall_as_the_rest_and_its_line_is_one() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("search-row-heights").await;
+    open(&browser, &fleet, &visit, "S01").await;
+    browser
+        .wait_for(
+            "document.querySelector('#results [data-grab]') !== null",
+            30,
+        )
+        .await;
+    browser.click("#results [data-grab]").await;
+    browser
+        .wait_for(
+            "document.querySelector('#results [data-regrab]') !== null",
+            60,
+        )
+        .await;
+    let seen = browser
+        .eval(
+            "(() => { const mid = (e) => { const r = e.getBoundingClientRect(); return (r.top + r.bottom) / 2; }; \
+             const row = document.querySelector('tr.release:has([data-regrab])'); \
+             const alone = Array.from(document.querySelectorAll('tr.release:not(:has(.result-sources))')); \
+             return { heights: [...new Set(alone.map((e) => Math.round(e.getBoundingClientRect().height)))], \
+               apart: Math.abs(mid(row.querySelector('[data-f=mark]')) - mid(row.querySelector('[data-regrab]'))), \
+               name: Math.abs(mid(row.querySelector('.row-name')) - mid(row.querySelector('[data-regrab]'))), \
+               lands: row.querySelector('[data-f=lands]').textContent }; })()",
+        )
+        .await;
+    assert_eq!(seen["heights"].as_array().unwrap().len(), 1, "{seen}");
+    assert!(seen["apart"].as_f64().unwrap() <= 3.0, "{seen}");
+    assert!(seen["name"].as_f64().unwrap() <= 3.0, "{seen}");
+    assert_eq!(seen["lands"], "tv", "Goes in says where the job is");
+    browser.assert_clean("the heights of the rows").await;
 }
