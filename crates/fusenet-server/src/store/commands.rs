@@ -339,8 +339,11 @@ impl Store {
 
     /// Marks the jobs outside the archive that failed at `since` or later as shown, so that
     /// [`Store::failed_since`] counts only the ones that fail after. Says whether one of them was
-    /// not marked before.
+    /// not marked before. With none that was not, the writer is not asked for anything.
     pub async fn see_failed(&self, since: Timestamp) -> Result<bool, StoreError> {
+        if self.failed_since(since).await?.unseen == 0 {
+            return Ok(false);
+        }
         self.sql(move |conn| history::see_failed(conn, since)).await
     }
 
