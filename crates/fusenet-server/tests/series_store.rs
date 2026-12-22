@@ -664,7 +664,7 @@ async fn the_shows_due_for_a_read_are_the_least_recently_read_first() {
     }
     let due = |by: i64| {
         let store = rig.store.clone();
-        async move { store.series_read_by(at(by)).await.unwrap() }
+        async move { store.series_read_by(at(by), at(1_000)).await.unwrap() }
     };
     assert_eq!(due(99).await, Vec::<SeriesId>::new());
     assert_eq!(due(100).await, [ids[1]], "read at that second is due");

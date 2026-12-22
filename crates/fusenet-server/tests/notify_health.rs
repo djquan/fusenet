@@ -272,3 +272,30 @@ async fn a_disk_with_no_room_and_an_app_out_of_step_are_told_of_once() {
     }
     assert_eq!(phone.asked(), 2);
 }
+
+/// Every server is turned off, which the downloader that runs cannot take: it goes on with those it
+/// had, and that waits for a person.
+#[tokio::test]
+async fn servers_the_downloader_refuses_are_told_of_once() {
+    let to = destination("Phone", ATTENTION);
+    let mut phone = Phone::start(Spec::new(&[]), &to).await;
+    look(&mut phone).await;
+    let turn = |on: bool| {
+        let writer = phone.world.app.writer().clone();
+        async move {
+            let edit = writer.edit(move |document| {
+                document["server"][0]["enabled"] = on.into();
+            });
+            edit.await.unwrap();
+        }
+    };
+    turn(false).await;
+    let why = phone.world.live.engine_error().unwrap();
+    for _ in 0..6 {
+        look(&mut phone).await;
+    }
+    let messages = phone.messages();
+    assert_eq!(messages.len(), 1);
+    let (title, body) = said(&messages[0]);
+    assert_eq!((title, body), ("Downloads cannot start", why.as_str()));
+}
