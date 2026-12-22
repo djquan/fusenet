@@ -381,7 +381,11 @@ async fn a_menu_over_the_jobs_closes_as_its_choice_is_made() {
         let seen = browser.eval(&pick(menu, choice)).await;
         assert_eq!(seen, json!([false, true]), "{menu}");
         browser
-            .wait_for(&format!("!document.querySelector('{menu}').open"), 5)
+            // The answer has drawn the controls again, and htmx has taken up their buttons.
+            .wait_for(
+                "!document.querySelector('.htmx-request, .htmx-added, .htmx-settling')",
+                5,
+            )
             .await;
     }
     browser.assert_clean("the menus over the jobs").await;

@@ -464,6 +464,15 @@
     }
   });
 
+  // A choice of a menu closes it at once. The stream may draw the menu again before the answer
+  // does, and that keeps what is open. The form that adds a job stays, for what it is refused for.
+  body.addEventListener('htmx:beforeRequest', ({ detail: { elt } }) => {
+    const opened = elt.id === 'add-form' ? null : elt.closest('details.menu[open]');
+    if (!opened) return;
+    opened.open = false;
+    opened.querySelector('summary').focus({ preventScroll: true });
+  });
+
   // A settings form that was typed in and is left with the link of another page asks first.
   // A form that is sent is not left behind: it is posted. A file chosen is not typed: Import
   // reads it as soon as it is sent, and choosing it again costs nothing.
