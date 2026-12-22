@@ -842,6 +842,42 @@ mod tests {
         );
     }
 
+    /// A file that has a first time is one fusenet placed since it writes that down. Every other may be a
+    /// person's, a release it is said to be of or not.
+    #[test]
+    fn of_the_files_a_version_19_store_holds_only_those_with_a_first_time_are_fusenets() {
+        let dir = TempDir::new("migrate-placed");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        let backups = dir.path().join("backups");
+        migrate(&mut conn, &MIGRATIONS[..19], &backups).unwrap();
+        conn.execute_batch(
+            "INSERT INTO series (id, tvmaze, title, status, folder, resolution, monitored, added) \
+               VALUES (1, 10, 'Show', 'Running', 'Show', '1080p', 1, 1);
+             INSERT INTO episode (id, series, tvmaze, season, number, title, monitored, file, \
+               file_release, file_first) VALUES \
+               (1, 1, 11, 1, 1, 'One', 1, 'a.mkv', 'Old', NULL), \
+               (2, 1, 12, 1, 2, 'Two', 1, 'b.mkv', NULL, NULL), \
+               (3, 1, 13, 1, 3, 'Three', 1, 'c.mkv', 'New', 5), \
+               (4, 1, 14, 1, 4, 'Four', 1, NULL, NULL, NULL);
+             INSERT INTO movie (id, tmdb, title, status, folder, resolution, monitored, added, file, \
+               file_release, file_first) VALUES \
+               (1, 21, 'One', 'Released', 'One', 'any', 1, 1, 'a.mkv', 'Old', NULL), \
+               (2, 22, 'Two', 'Released', 'Two', 'any', 1, 1, 'b.mkv', 'New', 5);",
+        )
+        .unwrap();
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+        let placed = |table: &str| -> Vec<bool> {
+            conn.prepare(&format!("SELECT file_placed FROM {table} ORDER BY id"))
+                .unwrap()
+                .query_map([], |row| row.get(0))
+                .unwrap()
+                .collect::<Result<_, _>>()
+                .unwrap()
+        };
+        assert_eq!(placed("episode"), [false, false, true, false]);
+        assert_eq!(placed("movie"), [false, true]);
+    }
+
     #[test]
     fn a_current_database_is_left_alone_and_gets_no_backup() {
         let dir = TempDir::new("migrate-reopen");

@@ -375,3 +375,85 @@ async fn a_crash_after_the_old_file_is_removed_and_before_it_is_forgotten() {
         .unwrap();
     assert_eq!(owed, 0);
 }
+
+/// A pack that a person grabbed on the Search page, for an episode whose file is their own, under the
+/// very name of the new one, and one whose file fusenet placed. A crash between any two steps leaves
+/// theirs where it is, and the end is one filed beside it and one that took the other's place.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crash_while_a_grab_is_filed_beside_a_persons_file_leaves_it_there() {
+    for point in [
+        "after_library_claim",
+        "mid_library_place",
+        "after_library_place",
+        "after_library_settle",
+        "after_replaced_move",
+    ] {
+        let files = [
+            ("The.Office.S01E02.old.mkv", 11_000),
+            ("The.Office.S01E01.new.mkv", 20_000),
+            ("The.Office.S01E02.new.mkv", 21_000),
+        ];
+        let mut w = World::start(Spec::new(&files)).await;
+        let show = FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(w.now() - DAY))
+            .episode(1, 2, "Diversity Day", Some(w.now() - DAY));
+        w.tvmaze.set_shows(vec![show]);
+        let mine = (name(1, "Pilot", "1080p"), vec![1; 20_000]);
+        let old = (name(2, "Diversity Day", "720p"), w.video(0));
+        let pilot = (name(1, "Pilot (2)", "1080p"), w.video(1));
+        let second = (name(2, "Diversity Day", "1080p"), w.video(2));
+        fs::create_dir_all(w.library.join(SEASON)).unwrap();
+        fs::write(w.library.join(SEASON).join(&mine.0), &mine.1).unwrap();
+        let id = w.add_all(OFFICE).await;
+        let (one, all) = (
+            "The.Office.S01E02.720p.WEB.h264-FUSE",
+            "The.Office.S01.1080p.WEB.h264-FUSE",
+        );
+        w.indexer.set_releases(vec![
+            release(one, Some(TVDB), 1, 2, w.nzb(0)),
+            pack(all, Some(TVDB), 1, w.nzb_files(&[1, 2])),
+        ]);
+        let job = w.grab_on_search(id, one).await;
+        w.completed(&job).await;
+        w.step().await;
+        let job = w.grab_on_search(id, all).await;
+        w.completed(&job).await;
+        let world = w.stop().await;
+        let season = || bytes_of(&world.library.join(SEASON));
+        let replaced = || bytes_of(&world.library.join(INCOMING).join(REPLACED));
+        assert!(season() == [mine.clone(), old.clone()].into(), "it is set");
+
+        died(&step(&world, world.now, Some(point)), point);
+        assert_eq!(season().get(&mine.0), Some(&mine.1), "{point}");
+        let gone: BTreeMap<_, _> = [(format!("1/{}", old.0), old.1.clone())].into();
+        assert!(
+            season().get(&old.0) == Some(&old.1) || replaced() == gone,
+            "{point}"
+        );
+        for later in [60, 120, 8 * DAY] {
+            lived(&step(&world, world.now + later, None), point);
+            assert!(
+                season() == [mine.clone(), pilot.clone(), second.clone()].into(),
+                "{point}: {:?}",
+                season().keys()
+            );
+            let kept = if later < DAY {
+                gone.clone()
+            } else {
+                BTreeMap::new()
+            };
+            assert!(replaced() == kept, "{point}: {:?}", replaced().keys());
+        }
+        let conn = rusqlite::Connection::open(world.dir.path().join("fusenet.db")).unwrap();
+        let files: Vec<String> = conn
+            .prepare("SELECT file FROM episode WHERE file IS NOT NULL ORDER BY number")
+            .unwrap()
+            .query_map([], |row| row.get(0))
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        let has = [&pilot.0, &second.0].map(|name| format!("{SEASON}/{name}"));
+        assert_eq!(files, has, "{point}");
+    }
+}

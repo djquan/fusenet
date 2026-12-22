@@ -10,6 +10,7 @@ use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use fusenet_config::{ConfigFile, Env};
+use fusenet_newznab::{Function, Request};
 use fusenet_server::add::choice::output_dir;
 use fusenet_server::app::{AppState, Startup};
 use fusenet_server::apps::AppSync;
@@ -19,16 +20,19 @@ use fusenet_server::dispatch::{
     Dispatcher, DownloadRules, Inputs, Rules, ScriptRules, Timing, begin_run,
 };
 use fusenet_server::domain::{
-    AddHow, EpisodeState, JobRow, Monitor, NzoId, Outcome, Phase, SeriesId, Timestamp,
+    AddHow, EpisodeState, GrabOrigin, JobRow, Monitor, NzoId, Outcome, Phase, SeriesId, Timestamp,
 };
-use fusenet_server::indexers::{Clock, Indexers};
+use fusenet_server::indexers::aggregate::{Scope, Search};
+use fusenet_server::indexers::{Clock, Indexers, Who};
 use fusenet_server::logging::Logs;
 use fusenet_server::redact::Redactor;
+use fusenet_server::release;
 use fusenet_server::series::{Stepped, Watch};
 use fusenet_server::settings::Live;
 use fusenet_server::stop::StopRequest;
 use fusenet_server::store::{
-    EpisodeFile, NewSeriesGrab, Placing, SeriesGrab, SeriesPick, Settlement, Store,
+    EpisodeFile, LibraryPick, NewSeriesGrab, Placing, ReleaseRow, SeriesGrab, SeriesPick,
+    Settlement, Store,
 };
 use fusenet_testserver::{
     ArticleSource, Faults, IndexerConfig, IndexerServer, Release, SeenKind, SeenRequest,
@@ -515,6 +519,14 @@ impl World {
             .collect()
     }
 
+    /// Grabs the listed release `title` for the show as a person does on the Search page.
+    pub async fn grab_on_search(&self, id: SeriesId, title: &str) -> NzoId {
+        let release = found_on_search(&self.app, title).await;
+        let pick = self.app.series().pick(id, title, release.posted).await;
+        let pick = LibraryPick::Series(pick.unwrap().expect("it holds episodes of the show"));
+        press_grab(&self.app, &release, pick).await
+    }
+
     /// The searches the indexer received, tvsearch only, as `season=1&ep=2` style pairs of the
     /// parameters that say what was asked.
     pub fn tv_searches(&self) -> Vec<SeenRequest> {
@@ -694,6 +706,36 @@ impl World {
             .unwrap()
             .len()
     }
+}
+
+/// The release `title` as a search of it lists it, which is what a person who searches is shown.
+pub async fn found_on_search(app: &AppState, title: &str) -> ReleaseRow {
+    let snap = app.snapshot();
+    let mut request = Request::new(Function::Search);
+    request.query = Some(title.to_owned());
+    let search = Search {
+        snap: &snap,
+        request: &request,
+        scope: Scope::All,
+        who: &Who::default(),
+    };
+    app.indexers().search(search).await.found.unwrap();
+    let row = app.store().release_by_guid(3, title).await.unwrap();
+    row.unwrap_or_else(|| panic!("no search lists {title}"))
+}
+
+/// Grabs `release` for `pick` as Grab on the Search page does, and says the job.
+pub async fn press_grab(app: &AppState, release: &ReleaseRow, pick: LibraryPick) -> NzoId {
+    let snap = app.snapshot();
+    let category = match pick {
+        LibraryPick::Series(_) => &snap.settings.series.category,
+        LibraryPick::Movie(_) => &snap.settings.movies.category,
+    };
+    let (copies, who) = (std::slice::from_ref(release), Who::default());
+    let from = GrabOrigin::Ui;
+    let grabbed =
+        release::grab_first(app, &snap, copies, Some(category), from, &who, Some(pick)).await;
+    grabbed.unwrap().job
 }
 
 /// Every regular file below `root` as a path below it, in order.
