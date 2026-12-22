@@ -11,16 +11,16 @@ The workspace is every directory under `crates/` (`Cargo.toml`). `fuzz/` is a se
 | `fusenet` | The engine: config, job queue, scheduler, connections, writer, resume journal, PAR2 and RAR post-processing, events, report | Any terminal output, the config file format |
 | `fusenet-cli` | The `fusenet` binary: argument parsing, text and `--json` output, exit codes, the words of its config errors | Download logic. It calls the engine only. The config file's format |
 | `fusenet-config` | The settings file shared by `fusenet download` and `fusenet serve`: `Settings`, its checks and messages, secrets (inline, `_env`, `_file`, `secrets.toml`), the engine `Config` built from it, and the writer that replaces the file safely | Any terminal output, HTTP, the database |
-| `fusenet-server` | `fusenet serve`: the accept loop, router and auth, the store (SQLite and the NZB files), the config writer task, the log and its redaction, `/setup` and `/login`, the indexer client (the per-indexer and aggregate Newznab feeds, the download proxy, limits, backoff and the response cache), `/api/v1/search` and the grab of a release as a job, the watched series (the store's six tables, the TVmaze client, the `series` service, the watcher that searches, grabs and files each episode in the library, and the Series pages), the startup order and the stop. Not published | Download logic (the engine does it), the config file's format (`fusenet-config`) |
+| `fusenet-server` | `fusenet serve`: the accept loop, router and auth, the store (SQLite and the NZB files), the config writer task, the log and its redaction, `/setup` and `/login`, the indexer client (the per-indexer and aggregate Newznab feeds, the download proxy, limits, backoff and the response cache), `/api/v1/search` and the grab of a release as a job, the watched series (the store's six tables, the TVmaze client, the `series` service, the watcher that searches, grabs and files each episode in the library, and the Series pages), the watched movies (`movies`), what the two share (`collect`), the notifications (`notify`), the startup order and the stop. Not published | Download logic (the engine does it), the config file's format (`fusenet-config`) |
 | `fusenet-nzb` | NZB parsing into an owned model. No IO | Deciding what to download |
 | `fusenet-newznab` | Newznab on both sides of the wire: the request model, the caps and RSS readers and writers, the standard category tree, error codes, RFC 822 dates. No IO | Fetching, caching, rate limits, the indexer's key at rest |
-| `fusenet-tv` | Watched series, with no IO: reading a release name (`release::parse`), the key two show titles are compared by (`title::key`), TVmaze's JSON (`tvmaze::read_search`, `read_show`), and the choice of the releases to grab (`choose::choose`) | Fetching from TVmaze or an indexer, the store, the watcher, the library on disk (`fusenet-server`) |
+| `fusenet-tv` | Watched series and movies, with no IO: reading a release name (`release::parse`), the key two show titles are compared by (`title::key`), TVmaze's JSON (`tvmaze::read_search`, `read_show`), the choice of the releases to grab (`choose::choose`), and what replaces a file (`upgrade::Wish`) | Fetching from TVmaze or an indexer, the store, the watcher, the library on disk (`fusenet-server`) |
 | `fusenet-yenc` | yEnc decode, fused with NNTP dot-unstuffing and the terminator, and the encoder. No IO | Sockets |
 | `fusenet-nntp` | The async NNTP client: connect, TLS, login, `BODY` streamed into a sink, pipelining | Retries, failover, server choice. The engine does those |
 | `fusenet-par2` | PAR2 scan, verify, rename by hash, repair. Sync and CPU-bound | Fetching recovery volumes |
 | `fusenet-rar` | RAR4 and RAR5 container reading, decompression, RAR5 decryption | 7z, zip, RAR 4 encryption |
 | `fusenet-import` | What `fusenet import` does, for the CLI and for the Import page of `fusenet serve`: reading a SABnzbd `sabnzbd.ini` and a Prowlarr backup (zip and SQLite), comparing with the config file, writing through `fusenet-config` | Terminal output and exit codes (`fusenet-cli`), the config file's format (`fusenet-config`) |
-| `fusenet-testserver` | A real NNTP server, a fake Newznab indexer and a fake TVmaze (each a real HTTP server), all with fault injection, for tests, benchmarks and journeys. `publish = false` | Anything a user runs |
+| `fusenet-testserver` | A real NNTP server, a fake Newznab indexer, a fake TVmaze, a fake TMDB and a fake Pushover (each a real HTTP server), all with fault injection, for tests, benchmarks and journeys. `publish = false` | Anything a user runs |
 
 `fusenet-cli` depends on `fusenet`, `fusenet-config`, `fusenet-import` and `fusenet-server`. `fusenet-import` depends on `fusenet-config` (and on `fusenet-server` in its tests, for the web UI's real password rules). `fusenet-server` depends on `fusenet`, `fusenet-config`, `fusenet-import`, `fusenet-newznab` and `fusenet-tv`. `fusenet-config` depends on `fusenet` for the engine's `Config`, and `fusenet` depends on the five protocol and format crates. `fusenet-newznab` and `fusenet-tv` depend on no other crate of the workspace. `fusenet-testserver` depends on `fusenet-yenc` and `fusenet-newznab` and is a dev-dependency of the crates that talk to a server. Each crate's `README.md` gives its entry points and how it is tested.
 
@@ -32,7 +32,7 @@ Other top-level directories:
 | `fuzz/` | cargo-fuzz targets. `fuzz/README.md` has each target's command, seeds and last long run |
 | `bench/run.py` | The benchmark suite against SABnzbd and NZBGet. `docs/benchmarks.md` has its results |
 | `scripts/ci-local/run.sh` | Runs the CI jobs the way the GitHub runner does |
-| `docs/` | `benchmarks.md`, and `web-server/`, the plan for `fusenet serve`, which is built milestone by milestone |
+| `docs/` | `benchmarks.md`, `series/` and `features/`, the plans of what fusenet watches, and `web-server/`, the plan for `fusenet serve`, which is built milestone by milestone |
 | `scripts/demo/` | The demo on fw13: `up.sh`, `down.sh`, `status.sh`, `check.sh`, and `seed.py`, its content |
 | `.claude/skills/` | Project skills: `verify`, `demo`, `par2-gf`, `yenc-roundtrip` |
 
@@ -169,6 +169,7 @@ The prefixes in use are `Tests:`, `Benchmarks:`, `Docs:` and `Journeys:` (the `v
 | `crates/*/README.md` | Each crate: scope, entry points, tests, safety |
 | [`crates/fusenet-server/docs/sabnzbd-tier2.md`](crates/fusenet-server/docs/sabnzbd-tier2.md) | The SABnzbd Tier 2 modes of `fusenet serve` (M9): what each answers, what the plan left open, and the tests that hold it |
 | [`docs/benchmarks.md`](docs/benchmarks.md) | How to run the benchmark suite, the current baseline, the history |
+| [`docs/features/plan.md`](docs/features/plan.md) | The plan of movies, notifications, upgrades, the home page, the calendar feed, daily shows and anime. `lanes.md` says who builds what |
 | [`docs/web-server/plan.md`](docs/web-server/plan.md) | The build plan for `fusenet serve`, a SABnzbd- and Prowlarr-compatible server. Built milestone by milestone; `crates/fusenet-server/README.md` says what exists. `spikes.md`, `research/` and `reviews/` are its evidence |
 | [`fixtures/README.md`](fixtures/README.md) | Every fixture's provenance and how to regenerate it |
 | [`fuzz/README.md`](fuzz/README.md) | Fuzz targets, seeds and the last long run |
