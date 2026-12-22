@@ -319,6 +319,10 @@ struct State<'a> {
     claimed_apps: BTreeSet<usize>,
 }
 
+/// The longest config file an import makes. The full 999 indexers take a fifth of it. Each item is
+/// tried against the whole file, so what an import costs grows with the square of this.
+const MAX_CONFIG: usize = 1024 * 1024;
+
 /// The reason an item could not be edited in.
 type Refusal = String;
 /// What happened to an item, and what to say about it.
@@ -393,7 +397,11 @@ impl<'a> State<'a> {
     ) -> Result<(), Refusal> {
         let before = self.doc.clone();
         let result = change(&mut self.doc).and_then(|()| {
-            Settings::parse(&self.doc.to_string())
+            let text = self.doc.to_string();
+            if text.len() > MAX_CONFIG {
+                return Err("the config file would be larger than 1 MiB with it".to_owned());
+            }
+            Settings::parse(&text)
                 .map(|settings| self.settings = settings)
                 .map_err(|error| format!("fusenet would not accept it: {error}"))
         });

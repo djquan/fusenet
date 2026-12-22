@@ -30,6 +30,7 @@ mod aggregate_rules;
 mod app_errors;
 mod app_inputs;
 mod app_remote;
+mod app_sync;
 mod arrivals;
 mod backup;
 mod body;

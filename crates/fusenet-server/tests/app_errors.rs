@@ -50,3 +50,23 @@ async fn a_refusal_that_names_a_url_does_not_show_the_key_in_it() {
     assert!(text.contains("http://fusenet:7272/1/api?t=caps"), "{text}");
     assert!(!text.contains(KEY), "{text}");
 }
+
+/// Every word an app says of itself or of what it refuses is kept with the app's last run and shown
+/// on three pages, so an answer of megabytes is cut to what a person reads.
+#[tokio::test]
+async fn what_an_app_says_is_cut_however_much_of_it_there_is() {
+    let long = "x".repeat(1 << 20);
+    let failures = vec![r#"{"propertyName":"Host","errorMessage":"No route to host"}"#; 20_000];
+    for (what, status, body) in [
+        ("its name", 200, format!(r#"{{"appName":"{long}"}}"#)),
+        (
+            "a property",
+            400,
+            format!(r#"[{{"propertyName":"{long}","errorMessage":"no"}}]"#),
+        ),
+        ("many failures", 400, format!("[{}]", failures.join(","))),
+    ] {
+        let text = said(move |_| Answer::status(status, body.clone())).await;
+        assert!(text.len() <= 4_000, "{what}: {} bytes", text.len());
+    }
+}

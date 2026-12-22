@@ -572,7 +572,6 @@ impl ItemBuilder {
             mut bad_size,
             mut bad_date,
         } = lift_attrs(&mut item, self.attrs);
-        size = size.filter(|&bytes| bytes > 0);
         if size.is_none()
             && !bad_size
             && let Some(length) = enclosure.as_ref().and_then(|e| e.length.as_deref())
@@ -614,7 +613,7 @@ struct Lifted {
 /// Moves the attributes an [`Item`] has a field for into it. What does not fit, because the name
 /// is not one of them, the value cannot be read or the field is taken, stays in `attrs`. The
 /// size and the `usenetdate` are returned instead, since the enclosure and `pubDate` are the
-/// fallbacks for them.
+/// fallbacks for them. A size of 0, which an indexer writes for one it does not know, is dropped.
 fn lift_attrs(item: &mut Item, attrs: Vec<(String, String)>) -> Lifted {
     let mut lifted = Lifted {
         size: None,
@@ -629,8 +628,9 @@ fn lift_attrs(item: &mut Item, attrs: Vec<(String, String)>) -> Lifted {
                 parse_number(&value).is_some_and(|id| add_category(&mut item.categories, id))
             }
             "size" if lifted.size.is_none() => {
-                lifted.size = parse_u64(&value);
-                lifted.bad_size = lifted.size.is_none();
+                let size = parse_u64(&value);
+                lifted.bad_size = size.is_none();
+                lifted.size = size.filter(|&bytes| bytes > 0);
                 true
             }
             "usenetdate" if lifted.usenetdate.is_none() => {

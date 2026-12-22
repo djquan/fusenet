@@ -202,7 +202,7 @@ pub struct Rig {
     pub dispatcher: Dispatcher,
     pub work: PathBuf,
     pub complete: PathBuf,
-    setup: Setup,
+    pub setup: Setup,
 }
 
 /// The directory a rig keeps its work and complete folders in, on the scratch disk. It is removed when

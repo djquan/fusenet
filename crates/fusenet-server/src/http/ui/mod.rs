@@ -302,9 +302,6 @@ async fn page(ctx: Ctx, entry: Entry) -> Response<Body> {
             search::page(&Visit::of(&ctx), &chrome).await
         }
         Page::SearchState(release) => search::state(&Visit::of(&ctx), release).await,
-        Page::Series(series::Place::Season(show, season)) => {
-            series::season_rows(&Visit::of(&ctx), show, season).await
-        }
         Page::Series(series::Place::ShowLive(show)) => {
             series::show_live(&Visit::of(&ctx), show).await
         }

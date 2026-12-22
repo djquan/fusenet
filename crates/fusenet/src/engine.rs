@@ -571,10 +571,23 @@ impl Engine {
     ///
     /// Connections are closed at once, without waiting for the articles in flight, so a rerun
     /// fetches those again and nothing else that was written.
+    ///
+    /// A caller may stop waiting. A step that is not cut short, the move of a finished job to its
+    /// output, which may copy it to another disk, then goes on, and its job ends as it would have.
     pub async fn shutdown(self) {
         self.inner.shutdown.send_replace(true);
-        let mut tasks = std::mem::take(&mut *locked(&self.inner.tasks));
-        while tasks.join_next().await.is_some() {}
+        let mut stopping = Stopping(std::mem::take(&mut *locked(&self.inner.tasks)));
+        while stopping.0.join_next().await.is_some() {}
+    }
+}
+
+/// The jobs a shutdown waits for. A `JoinSet` aborts its tasks when it is dropped, and a job that is
+/// aborted has no result, which reads as a failure of the job.
+struct Stopping(JoinSet<()>);
+
+impl Drop for Stopping {
+    fn drop(&mut self) {
+        self.0.detach_all();
     }
 }
 

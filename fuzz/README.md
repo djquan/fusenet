@@ -168,6 +168,21 @@ and the others as below. None found a crash, and no input took over a second but
 `tvmaze_show` and `tmdb_movie` ran for 300 seconds more after an address and an IMDb id were given a longest length: 1,265,643
 and 5,359,607 runs, no crash.
 
+Runs of the targets whose code changed since they last ran, 2026-12-22, on the same machine (builds and tests of other work
+running, a load average of 10 to 25), one worker each and all six at once, 1,200 seconds each with
+`ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0`, `-rss_limit_mb=1024`, `-timeout=10` and the `-max_len` each section
+gives, from the corpora of the earlier runs. None found a crash. `newznab_rss` ran after a size of 0 was dropped from an
+item, which its first run of the day had found changed when the feed was written and read again:
+
+| Target | Execs | cov | ft | Corpus | Crashes |
+|---|---:|---:|---:|---:|---|
+| `newznab_rss` | 1,888,728 | 3532 | 19092 | 4447 | 0 |
+| `newznab_caps` | 5,634,487 | 2961 | 12806 | 2994 | 0 |
+| `nntp_response` | 342,384 | 2735 | 10123 | 781 | 0 |
+| `rar_open` | 28,200 | 4661 | 16968 | 927 | 0 |
+| `sabnzbd_ini` | 211,302 | 2504 | 9858 | 1185 | 0 |
+| `prowlarr_backup` | 1,305,742 | 4121 | 15274 | 1568 | 0 |
+
 ## rar_open
 
 Opens arbitrary bytes as a single RAR volume and extracts every entry, asserting that nothing
