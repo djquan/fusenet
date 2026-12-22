@@ -446,7 +446,7 @@ async fn the_library_is_the_folder_of_the_series_category() {
     );
     assert_eq!(library.incoming(), complete.join("tv/shows/.fusenet"));
     assert!(
-        library.is_there().await,
+        library.is_there(&rig.store).await.unwrap(),
         "below complete_dir, it is made when needed"
     );
 }
@@ -466,17 +466,17 @@ async fn a_library_at_a_full_path_is_there_only_while_it_is_a_folder() {
     assert_eq!(rig.series.library().root(), tv);
     assert_eq!(rig.series.library().incoming(), tv.join(".fusenet"));
     assert!(
-        !rig.series.library().is_there().await,
+        !rig.series.library().is_there(&rig.store).await.unwrap(),
         "a disk that is not mounted"
     );
     std::fs::write(&tv, b"a file").unwrap();
     assert!(
-        !rig.series.library().is_there().await,
+        !rig.series.library().is_there(&rig.store).await.unwrap(),
         "a file is no folder"
     );
     std::fs::remove_file(&tv).unwrap();
     std::fs::create_dir(&tv).unwrap();
-    assert!(rig.series.library().is_there().await);
+    assert!(rig.series.library().is_there(&rig.store).await.unwrap());
 }
 
 // ---------------------------------------------------------------------------------------------

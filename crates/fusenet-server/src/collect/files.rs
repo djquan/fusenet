@@ -308,10 +308,22 @@ pub fn make_sure_of(path: &Path, size: u64) -> io::Result<()> {
         )));
     }
     File::open(path)?.sync_all()?;
-    match path.parent() {
-        Some(parent) => File::open(parent)?.sync_all(),
-        None => Ok(()),
+    path.parent().map_or(Ok(()), sync_folder)
+}
+
+/// Puts the names in `folder` on the disk. Some network shares have no such sync and refuse it, and
+/// then the names are as safe as they get: a file that waited for it would wait for ever.
+fn sync_folder(folder: &Path) -> io::Result<()> {
+    match File::open(folder)?.sync_all() {
+        Err(error) if has_no(&error) => Ok(()),
+        other => other,
     }
+}
+
+/// Whether the filesystem says that it does not have what was asked of it.
+fn has_no(error: &io::Error) -> bool {
+    let errors = [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP];
+    Errno::from_io_error(error).is_some_and(|error| errors.contains(&error))
 }
 
 /// The copy of [`place`] across filesystems. It is not begun when the target's filesystem has
@@ -341,7 +353,7 @@ fn copy_over(from: &Path, to: &Path) -> io::Result<()> {
     }
     placed?;
     if let Some(parent) = to.parent() {
-        File::open(parent)?.sync_all()?;
+        sync_folder(parent)?;
     }
     crash_point!("after_library_copy");
     fs::remove_file(from)
@@ -351,15 +363,13 @@ fn copy_over(from: &Path, to: &Path) -> io::Result<()> {
 /// `ErrorKind::AlreadyExists` then. On a filesystem whose rename cannot refuse, a hard link,
 /// which refuses the same way, puts the file at `to` and `from` is removed after.
 fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
-    match rustix::fs::renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
-        Ok(()) => Ok(()),
-        Err(error)
-            if [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&error) =>
-        {
+    let renamed = rustix::fs::renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE);
+    match renamed.map_err(io::Error::from) {
+        Err(error) if has_no(&error) => {
             fs::hard_link(from, to)?;
             fs::remove_file(from)
         }
-        Err(error) => Err(error.into()),
+        other => other,
     }
 }
 
@@ -385,10 +395,27 @@ pub fn remove_finished(storage: &Path) -> io::Result<()> {
     {
         return Ok(());
     }
-    match fs::remove_dir_all(storage) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
+    remove_folder(storage)
+}
+
+/// Removes `folder` with all that is in it, or as much of that as goes, and then says what the first
+/// error was. On Unraid's user shares, as on any FUSE filesystem, a file that is open as it is removed
+/// stays under a hidden name until it is closed, and so does its folder. One that is not there is
+/// removed.
+pub(crate) fn remove_folder(folder: &Path) -> io::Result<()> {
+    let first = match fs::remove_dir_all(folder) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => error,
+        _ => return Ok(()),
+    };
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let _ = if entry.file_type()?.is_dir() {
+            remove_folder(&entry.path())
+        } else {
+            fs::remove_file(entry.path())
+        };
     }
+    fs::remove_dir(folder).map_err(|_| first)
 }
 
 #[cfg(test)]

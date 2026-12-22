@@ -6,6 +6,7 @@
 
 use crate::dispatch_kit;
 
+use std::path::PathBuf;
 use std::time::Duration;
 
 use dispatch_kit::*;
@@ -174,4 +175,37 @@ async fn a_force_job_runs_under_the_disk_pause_as_it_does_under_the_users() {
     rig.completed(&forced).await;
     rig.assert_delivered(2, 1);
     assert!(is_waiting(&rig.row(&waiting).await), "the rest wait");
+}
+
+/// Runs only with `FUSENET_TEST_FULL_SHARE` naming a folder on `scripts/share-fs` with `full=150000`,
+/// which `kill -USR1 $SHARE_FS_PID` gives room again: a share that is below the least free space its
+/// settings ask for takes no new file, and still tells of all it has free.
+#[tokio::test]
+async fn a_job_whose_output_takes_no_file_is_held_until_it_does_and_never_failed() {
+    let Some(share) = std::env::var_os("FUSENET_TEST_FULL_SHARE") else {
+        return;
+    };
+    let rig = Rig::start(&[("a.bin", 400_000)]).await;
+    let output = PathBuf::from(share).join("films");
+    let id = rig
+        .add_with(1, 0, |job| job.target.output_dir.clone_from(&output))
+        .await;
+    rig.until(&id, "the job is held", is_held).await;
+    let fetched = rig.bodies_of(0);
+    // timing: fifteen looks at the disk, each of which would let the job go. On a slow machine there
+    // are fewer, and the job is held all the same.
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    assert!(is_held(&rig.row(&id).await), "{:?}", rig.row(&id).await);
+    assert_eq!(rig.store.recent_warnings(50).await.unwrap().len(), 1);
+
+    let served = std::env::var("SHARE_FS_PID").unwrap();
+    let told = std::process::Command::new("kill")
+        .args(["-USR1", &served])
+        .status();
+    assert!(told.unwrap().success());
+    rig.completed(&id).await;
+    assert_eq!(rig.bodies_of(0), fetched, "nothing is fetched again");
+    let folder = rig.row(&id).await.nzb().unwrap().target.folder.clone();
+    let made = std::fs::read(output.join(folder).join("a.bin")).unwrap();
+    assert_eq!(made, rig.source.read(0, 0..400_000).unwrap());
 }

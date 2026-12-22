@@ -199,7 +199,7 @@ impl WorkDir {
     /// next run to take for a job it can resume. The record stays in the renamed directory, so
     /// that a rerun can tell the job finished until [`clear_finished`](Self::clear_finished).
     pub(crate) fn remove(&self) -> io::Result<()> {
-        condemn(&self.root)
+        condemn(&self.root, None)
     }
 
     /// Deletes everything of the job in `work_dir` whose id is `id`, the record of a finished
@@ -208,12 +208,12 @@ impl WorkDir {
     /// is success.
     pub(crate) fn discard(work_dir: &Path, id: JobId) -> Result<(), DiscardError> {
         let root = work_dir.join(id.to_string());
-        let _holding = hold_journal(&root)?;
+        let holding = hold_journal(&root)?;
         Self::clear_finished(work_dir, id).map_err(|source| DiscardError::Io {
             path: condemned(&root),
             source,
         })?;
-        condemn(&root).map_err(|source| DiscardError::Io { path: root, source })
+        condemn(&root, holding).map_err(|source| DiscardError::Io { path: root, source })
     }
 
     /// The jobs that have a directory in `work_dir`, in the order of their ids. A directory
@@ -266,8 +266,11 @@ impl WorkDir {
 }
 
 /// Renames the job directory `root` to its condemned name and deletes what is in it but the
-/// record of a finished publish. A `root` that is not there is success.
-fn condemn(root: &Path) -> io::Result<()> {
+/// record of a finished publish. A `root` that is not there is success. `journal` is the job's own
+/// journal while the caller holds its lock. It is closed once the directory has its new name, where
+/// no run looks for it: a file that is open as it is removed leaves another in the directory on a
+/// FUSE filesystem, as Unraid's user shares, and the directory would not go.
+fn condemn(root: &Path, journal: Option<fs::File>) -> io::Result<()> {
     let condemned = condemned(root);
     let (doomed, keep_record) = match fs::rename(root, &condemned) {
         Ok(()) => (condemned.as_path(), true),
@@ -276,6 +279,7 @@ fn condemn(root: &Path) -> io::Result<()> {
         // job to resume.
         Err(_) => (root, false),
     };
+    drop(journal);
     match demolish(doomed, keep_record) {
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
         other => other,
