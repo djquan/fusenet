@@ -136,7 +136,7 @@ impl OwnFolders {
 
 /// Makes a file in `dir` and removes it, which is the one way to know that the server can write
 /// there: the mode bits, a read-only mount and a quota all answer here.
-fn write_probe(dir: &Path) -> io::Result<()> {
+pub(crate) fn write_probe(dir: &Path) -> io::Result<()> {
     static COUNT: AtomicU64 = AtomicU64::new(0);
     let probe = dir.join(format!(
         ".fusenet-probe-{}-{}",

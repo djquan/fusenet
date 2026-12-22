@@ -11,6 +11,49 @@ use crate::journal::{
 };
 use crate::messages::FileFacts;
 
+/// The engine's own moves and copies of files, for `share-probe`, which tries them on a filesystem.
+pub mod files {
+    use std::ffi::OsStr;
+    use std::io;
+    use std::os::fd::{AsFd, OwnedFd};
+    use std::path::Path;
+
+    use rustix::fs::Mode;
+
+    use crate::fsutil;
+
+    /// Moves a file to a name nobody has, as a file whose articles have all arrived is.
+    pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
+        fsutil::move_file(from, to, &|| {})
+    }
+
+    /// Puts the bytes of a file under a name nobody has, as a result is published.
+    pub fn link_or_copy(from: &Path, to: &Path) -> io::Result<()> {
+        let (dir, name) = parent_of(to)?;
+        fsutil::link_or_copy_unless(from, dir.as_fd(), name, &|| false)
+    }
+
+    /// Copies a file to a name nobody has, as a result is published where no hard link reaches. It asks
+    /// `cancelled` before each chunk.
+    pub fn copy(from: &Path, to: &Path, cancelled: &dyn Fn() -> bool) -> io::Result<()> {
+        let (dir, name) = parent_of(to)?;
+        fsutil::copy_into_place(from, dir.as_fd(), name, cancelled)
+    }
+
+    fn parent_of(path: &Path) -> io::Result<(OwnedFd, &OsStr)> {
+        let (Some(parent), Some(name)) = (path.parent(), path.file_name()) else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let dir = rustix::fs::open(parent, fsutil::PASSAGE, Mode::empty())?;
+        Ok((dir, name))
+    }
+
+    /// Whether the filesystem of `dir` takes hard links, as a job's room is measured by.
+    pub fn hard_links_work(dir: &Path) -> bool {
+        fsutil::hard_links_work(dir)
+    }
+}
+
 /// Longest name the journal stores; a longer one is written as no name.
 const NAME_LIMIT: usize = 512;
 

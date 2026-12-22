@@ -33,6 +33,7 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/018_movie_placing.sql"),
     include_str!("migrations/019_series_titles.sql"),
     include_str!("migrations/020_file_placed.sql"),
+    include_str!("migrations/021_reads.sql"),
 ];
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
@@ -73,8 +74,13 @@ pub(super) fn migrate_keeping(
     Ok(())
 }
 
+/// The name a copy has until it is whole, so that one a kill cut short is never taken for a good one.
+/// The next upgrade removes it.
+const UNFINISHED: &str = "unfinished";
+
 /// A consistent copy of the database and of the settings files, `fusenet-v13-<time>.db` and
-/// `fusenet-v13-<time>.config.toml`, synced to disk before the migration changes anything.
+/// `fusenet-v13-<time>.config.toml`, synced to disk before the migration changes anything. The
+/// database's comes last, so one that is there has its settings beside it.
 fn back_up(
     conn: &Connection,
     dir: &Path,
@@ -84,18 +90,25 @@ fn back_up(
     files::create_dir_private(dir)?;
     files::restrict(dir, 0o700)?;
     let stem = format!("fusenet-v{version}-{}", Timestamp::now().secs());
+    let unfinished = dir.join(UNFINISHED);
+    match fs::remove_file(&unfinished) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
     for file in settings {
         let text = match fs::read(file) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             read => read?,
         };
         let name = file.file_name().unwrap_or_default().to_string_lossy();
-        let mut copy = files::create_new_private(&dir.join(format!("{stem}.{name}")))?;
+        let mut copy = files::create_new_private(&unfinished)?;
         copy.write_all(&text)?;
         copy.sync_all()?;
+        fs::rename(&unfinished, dir.join(format!("{stem}.{name}")))?;
     }
     let path = dir.join(format!("{stem}.db"));
-    copy_into(conn, &path)?;
+    copy_into(conn, &unfinished)?;
+    fs::rename(&unfinished, &path)?;
     files::sync_dir(dir)?;
     Ok(path)
 }
@@ -219,9 +232,11 @@ mod tests {
                 "episode_airs",
                 "episode_arrived",
                 "episode_missing",
+                "episode_replace",
                 "grab_at",
                 "grab_content",
                 "grab_release",
+                "indexer_event_at",
                 "indexer_event_window",
                 "job_content",
                 "job_finished",
@@ -234,6 +249,8 @@ mod tests {
                 "movie_folder",
                 "movie_grab_live",
                 "movie_grab_movie",
+                "movie_missing",
+                "movie_replace",
                 "movie_search_once",
                 "notice_event_told",
                 "notice_event_waiting",
@@ -244,7 +261,8 @@ mod tests {
                 "series_grab_live",
                 "series_grab_series",
                 "series_search_episode",
-                "series_search_once"
+                "series_search_once",
+                "series_search_series"
             ]
         );
         assert!(
@@ -877,6 +895,113 @@ mod tests {
         };
         assert_eq!(placed("episode"), [false, false, true, false]);
         assert_eq!(placed("movie"), [false, true]);
+    }
+
+    #[test]
+    fn the_indexes_of_the_repeated_reads_are_built_over_what_a_version_20_store_holds() {
+        let dir = TempDir::new("migrate-reads");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        let backups = dir.path().join("backups");
+        migrate(&mut conn, &MIGRATIONS[..20], &backups).unwrap();
+        conn.execute_batch(
+            "INSERT INTO series (id, tvmaze, title, status, folder, resolution, monitored, added) \
+               VALUES (1, 10, 'Show', 'Running', 'Show', '1080p', 1, 1);
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300) \
+             INSERT INTO episode (series, tvmaze, season, number, title, monitored, file, replace_asked) \
+               SELECT 1, i, 1, i, 'x', 1, 'a.mkv', CASE WHEN i % 100 = 0 THEN i END FROM n;
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 300) \
+             INSERT INTO movie (tmdb, title, status, folder, resolution, monitored, added, file, replace_asked) \
+               SELECT i, 'x', 'Released', 'x' || i, 'any', i % 2, 1, CASE WHEN i > 40 THEN 'a.mkv' END, \
+                 CASE WHEN i % 60 = 0 THEN i END FROM n;
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 3000) \
+             INSERT INTO indexer_event (indexer_id, at, kind, ok) SELECT i % 5, i, 'rss', 1 FROM n;",
+        )
+        .unwrap();
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+        for (held, count) in [
+            (
+                "episode INDEXED BY episode_replace WHERE replace_asked IS NOT NULL",
+                3,
+            ),
+            (
+                "movie INDEXED BY movie_replace WHERE replace_asked IS NOT NULL",
+                5,
+            ),
+            (
+                "movie INDEXED BY movie_missing WHERE file IS NULL AND monitored = 1",
+                20,
+            ),
+            (
+                "indexer_event INDEXED BY indexer_event_at WHERE at > 1000",
+                2_000,
+            ),
+        ] {
+            let found: i64 = conn
+                .query_row(&format!("SELECT COUNT(*) FROM {held}"), [], |row| {
+                    row.get(0)
+                })
+                .unwrap();
+            assert_eq!(found, count, "{held}");
+        }
+        let check: String = conn
+            .query_row("PRAGMA integrity_check", [], |row| row.get(0))
+            .unwrap();
+        assert_eq!(check, "ok");
+        // The prune of every hour, which holds the writer.
+        let mut prune = conn
+            .prepare("DELETE FROM indexer_event WHERE at < 11")
+            .unwrap();
+        assert_eq!(prune.execute([]).unwrap(), 10);
+        let read = prune.get_status(StatementStatus::VmStep);
+        assert!(read < 1_000, "{read} steps to delete 10 of 3,000 events");
+    }
+
+    /// A supervisor starts the server again in the second it was killed in, in the middle of the copy.
+    #[test]
+    fn an_upgrade_goes_on_after_one_that_was_killed_in_the_same_second() {
+        let dir = TempDir::new("migrate-killed");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        let backups = dir.path().join("backups");
+        migrate(&mut conn, &MIGRATIONS[..20], &backups).unwrap();
+        std::fs::create_dir_all(&backups).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        for second in 0..60 {
+            let half = format!("fusenet-v20-{}.db", now.as_secs() + second);
+            std::fs::write(backups.join(half), b"half").unwrap();
+        }
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+    }
+
+    /// Whoever goes back to an older version takes the newest copy that has a good name.
+    #[test]
+    fn a_copy_that_was_cut_short_has_no_good_name_and_goes_with_the_next_upgrade() {
+        let dir = TempDir::new("migrate-cut-short");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        let backups = dir.path().join("backups");
+        migrate(&mut conn, &MIGRATIONS[..20], &backups).unwrap();
+        // A folder that is not empty stands where the copy goes: it is begun and cannot be kept.
+        let now = Timestamp::now().secs();
+        for second in 0..60 {
+            let taken = backups.join(format!("fusenet-v20-{}.db", now + second));
+            std::fs::create_dir_all(taken.join("x")).unwrap();
+        }
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap_err();
+        assert_eq!(version(&conn), 20, "nothing changes without a copy");
+        let unfinished = backups.join(UNFINISHED);
+        assert!(unfinished.is_file());
+        for second in 0..60 {
+            let taken = backups.join(format!("fusenet-v20-{}.db", now + second));
+            std::fs::remove_dir_all(taken).unwrap();
+        }
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+        let kept: Vec<_> = std::fs::read_dir(&backups)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(version(&Connection::open(&kept[0]).unwrap()), 20);
     }
 
     #[test]

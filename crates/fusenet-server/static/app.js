@@ -926,7 +926,10 @@
     }
   };
   localize(document);
-  body.addEventListener('htmx:load', (event) => localize(event.target));
+  // The first one htmx sends is of the body, whose times have just been written.
+  body.addEventListener('htmx:load', (event) => {
+    if (event.target !== body) localize(event.target);
+  });
   setInterval(() => {
     formatters = {};
     localize(document);
@@ -1515,15 +1518,61 @@
     if (event.detail.target.id === 'seasons') fold(before);
   });
 
+  // The rows of a season that the page was sent without come with the next look of the page's poller
+  // once it is opened, whoever opens it, and a look that was on its way is given up. Then the page goes
+  // to the episode a link named, or, loaded again or come back to, where it was left, unless the
+  // person has moved on by then.
+  const absent = '.season[open] tbody[data-episodes]';
+  const listening = new Promise((heard) => { document.addEventListener('DOMContentLoaded', heard, { once: true }); });
+  let look = 0;
+  let sought = '';
+  let left = null;
+  const lookIn = (milliseconds) => {
+    clearTimeout(look);
+    look = setTimeout(() => {
+      if (document.querySelector(absent)) htmx.trigger(document.body, 'series-asked');
+    }, milliseconds);
+  };
+  document.addEventListener('toggle', async () => {
+    for (const season of document.querySelectorAll('.season tbody[data-episodes] input')) {
+      season.name = season.closest('.season').open ? 'open' : 'later';
+    }
+    await listening;
+    lookIn(0);
+  }, true);
+  // While the server is away the poller asks again and again. One look that is under way is let end.
+  const isLook = (event) => ['series-poll', 'series-tick'].includes(event.target.id);
+  document.body.addEventListener('htmx:beforeRequest', (event) => { if (isLook(event)) clearTimeout(look); });
+  document.body.addEventListener('htmx:afterRequest', (event) => { if (isLook(event)) lookIn(3000); });
+  document.body.addEventListener('htmx:oobAfterSwap', () => {
+    if (document.querySelector(absent)) return;
+    if (sought) document.getElementById(sought)?.scrollIntoView({ block: 'center' });
+    else if (left !== null) scrollTo({ top: left, behavior: 'instant' });
+    sought = '';
+    left = null;
+  });
+  for (const type of ['wheel', 'touchmove', 'keydown', 'pointerdown']) {
+    window.addEventListener(type, () => { sought = ''; left = null; }, { passive: true });
+  }
+  const place = `place ${location.pathname}`;
+  window.addEventListener('pagehide', () => {
+    try {
+      sessionStorage.setItem(place, scrollY);
+    } catch { /* no storage: the browser alone puts the page back */ }
+  });
+
   const goToNamed = () => {
-    const row = document.getElementById(location.hash.slice(1));
-    const season = row?.closest('.season');
+    const id = location.hash.slice(1);
+    const row = document.getElementById(id);
+    const [, episode] = /^episode-(\d+)$/.exec(id) ?? [];
+    const season = (row ?? document.querySelector(`tbody[data-episodes~="${episode}"]`))?.closest('.season');
     if (!season) return;
+    sought = row ? '' : id;
     season.open = true;
-    row.scrollIntoView({ block: 'center' });
+    row?.scrollIntoView({ block: 'center' });
   };
   fold(chosen);
-  // A page that is loaded again, or come back to, is where the person left it.
   if (performance.getEntriesByType('navigation')[0]?.type === 'navigate') goToNamed();
+  else if (document.querySelector(absent)) left = JSON.parse(sessionStorage.getItem(place));
   window.addEventListener('hashchange', goToNamed);
 })();

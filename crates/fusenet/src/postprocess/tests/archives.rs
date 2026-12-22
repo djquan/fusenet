@@ -2,14 +2,18 @@
 
 use std::fs;
 use std::path::Path;
+use std::time::{Duration, Instant};
 
 use fusenet_rar::Unsupported;
 
-use super::support::{Rig, expected, failure, finished, fixture_dir, hashes, names, sha256_hex};
+use super::support::{
+    Recorder, Rig, expected, failure, finished, fixture_dir, hashes, names, sha256_hex,
+};
 use crate::error::{ExtractFailure, JobError};
 use crate::events::{JobEvent, JobWarning};
+use crate::finish::publish_results;
 use crate::options::PostProcess;
-use crate::postprocess::{Stage, Update};
+use crate::postprocess::{DirectPermits, PostProcessor, Stage, Update};
 use crate::report::{ArchiveFormat, PackedArchive};
 
 const STORED: &str = "e2e/dod4-stored-multivolume";
@@ -88,7 +92,10 @@ fn unpacking_what_the_disk_cannot_hold_fails_before_it_writes() {
     let before = rig.listing();
     let (outcome, recorder) = rig.run(PostProcess::Unpack);
     let error = failure(outcome);
-    assert!(matches!(error, JobError::DiskFull { .. }), "{error:?}");
+    assert!(
+        matches!(error, JobError::DiskFull { needed: Some(needed), .. } if needed > 1 << 50),
+        "it says the room that both sets need: {error:?}"
+    );
     assert_eq!(rig.written.unpacked_bytes(), 0);
     assert!(
         recorder
@@ -99,6 +106,42 @@ fn unpacking_what_the_disk_cannot_hold_fails_before_it_writes() {
         "nothing was unpacked before the refusal"
     );
     assert_untouched(&rig, &before);
+}
+
+/// Runs only on `scripts/share-fs`, which `SIGUSR2` makes full, with `FUSENET_TEST_SHARE_FILLS` set:
+/// the disk is full once the stage has begun.
+#[test]
+fn a_step_that_meets_a_full_disk_says_what_it_needs() {
+    if std::env::var_os("FUSENET_TEST_SHARE_FILLS").is_none() {
+        return;
+    }
+    let share = |signal: &str| {
+        let served = std::env::var("SHARE_FS_PID").unwrap();
+        let told = std::process::Command::new("kill")
+            .args([signal, &served])
+            .status();
+        assert!(told.unwrap().success());
+    };
+    for (at, needs) in [(Stage::Repair, 70_000), (Stage::Extract, 224_000)] {
+        let mut rig = Rig::new("full-share");
+        if at == Stage::Repair {
+            rig.add_case_except("e2e/dod2-repair", &["beta.bin"]);
+        } else {
+            rig.add_case(STORED);
+        }
+        let observe = |update: Update| {
+            if matches!(update, Update::Stage(stage) if stage == at) {
+                share("-USR2");
+            }
+            true
+        };
+        let error = failure(rig.processor(PostProcess::Unpack).run(&observe));
+        share("-USR1");
+        assert!(
+            matches!(error, JobError::DiskFull { needed: Some(needed), .. } if needed == needs),
+            "{at:?}: {error:?}"
+        );
+    }
 }
 
 #[test]
@@ -617,8 +660,8 @@ fn results_move_into_the_output_directory_with_their_directories_and_the_work_di
     rig.add_case(STORED);
     let done = finished(rig.run(PostProcess::Unpack).0);
     let target = rig.scratch_path("out/release");
-    let placed =
-        crate::finish::publish_results(&rig.work, &target, &done.results, true, &|| false).unwrap();
+    let go_on = || false;
+    let placed = publish_results(&rig.work, &target, &done.results, true, &go_on, &go_on).unwrap();
     assert_eq!(placed.len(), 3);
     assert_eq!(
         fs::read(target.join("sub/extra.bin")).unwrap().len(),
@@ -805,6 +848,113 @@ fn a_set_that_was_unpacked_early_is_used_beside_a_later_set_that_was_not() {
     let mut want = expected(STORED);
     want.extend(expected("rar/rar5-stored"));
     assert_eq!(hashes(&done.results), want);
+}
+
+/// A set whose unpacker is held at its first write when post-processing begins, and a set that
+/// was not begun. The first fraction that is not zero lets the unpacker go on.
+#[test]
+fn an_unpack_that_outlives_the_download_goes_on_telling_how_far_it_is() {
+    let mut rig = Rig::new("early-still-busy");
+    rig.add_case(STORED);
+    rig.add_as("rar/rar5-stored", "archive.rar", "b.rar");
+    let permits = DirectPermits::new();
+    let turn = permits.hold();
+    let direct = rig.begin_early(0, &STORED_VOLUMES, permits);
+    let pause = direct.pausing();
+    pause(true);
+    drop(turn);
+
+    let recorder = Recorder::default();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let observe = |update: Update| {
+        let moved = matches!(update, Update::Fraction(fraction) if fraction > 0.0);
+        recorder.observer()(update);
+        if moved && recorder.stages().last() == Some(&Stage::Extract) {
+            pause(false);
+        }
+        Instant::now() < deadline
+    };
+    let mut input = rig.input(PostProcess::Unpack);
+    input.direct = vec![direct];
+    let done = finished(PostProcessor::new(input).run(&observe));
+
+    assert!(done.report.direct_unpack);
+    let (_, heard) = recorder.fractions().pop().unwrap();
+    assert!(heard.is_sorted(), "{heard:?}");
+    assert!(
+        heard.iter().any(|&part| 0.0 < part && part < 0.5),
+        "{heard:?}"
+    );
+    assert_eq!(heard.last(), Some(&1.0));
+}
+
+/// The first set is still being unpacked when the download ends, and the second was unpacked whole
+/// but is found damaged, so that it is unpacked again. What was read of it is no progress.
+#[test]
+fn a_set_that_has_to_be_unpacked_again_takes_no_progress_back() {
+    let mut rig = Rig::new("early-progress-back");
+    rig.add_case(STORED);
+    let subs = add_subs(&mut rig, "a-subs");
+    let subs: Vec<&str> = subs.iter().map(String::as_str).collect();
+    change_the_last_stored_volume(&rig);
+    let refused = rig.unpack_early(0, &STORED_VOLUMES);
+    let permits = DirectPermits::new();
+    let turn = permits.hold();
+    let busy = rig.begin_early(1, &subs, permits);
+    let pause = busy.pausing();
+    pause(true);
+    drop(turn);
+
+    let recorder = Recorder::default();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let observe = |update: Update| {
+        let told = matches!(update, Update::Fraction(_));
+        recorder.observer()(update);
+        if told && recorder.stages().last() == Some(&Stage::Extract) {
+            pause(false);
+        }
+        Instant::now() < deadline
+    };
+    let mut input = rig.input(PostProcess::Unpack);
+    input.direct = vec![refused, busy];
+    finished(PostProcessor::new(input).run(&observe));
+    let (_, heard) = recorder.fractions().pop().unwrap();
+    assert!(heard.is_sorted(), "{heard:?}");
+}
+
+/// The one set is waited for, and only its end shows that a file it made has a downloaded file's
+/// name, so it is unpacked again: that is the rest of the progress, and the end of it is the end.
+#[test]
+fn a_set_that_is_refused_after_the_wait_for_it_takes_no_progress_back() {
+    let mut rig = Rig::new("early-refused-late");
+    rig.add_case(STORED);
+    rig.add_bytes("readme.txt", b"a downloaded file");
+    let permits = DirectPermits::new();
+    let turn = permits.hold();
+    let busy = rig.begin_early(0, &STORED_VOLUMES, permits);
+    let pause = busy.pausing();
+    pause(true);
+    drop(turn);
+
+    let recorder = Recorder::default();
+    let deadline = Instant::now() + Duration::from_secs(30);
+    let observe = |update: Update| {
+        let moved = matches!(update, Update::Fraction(fraction) if fraction > 0.0);
+        recorder.observer()(update);
+        if moved && recorder.stages().last() == Some(&Stage::Extract) {
+            pause(false);
+        }
+        Instant::now() < deadline
+    };
+    let mut input = rig.input(PostProcess::Unpack);
+    input.direct = vec![busy];
+    let done = finished(PostProcessor::new(input).run(&observe));
+
+    assert!(!done.report.direct_unpack);
+    let (_, heard) = recorder.fractions().pop().unwrap();
+    assert!(heard.is_sorted(), "{heard:?}");
+    let whole = heard.iter().filter(|&&part| part == 1.0).count();
+    assert_eq!((whole, heard.last()), (1, Some(&1.0)), "{heard:?}");
 }
 
 /// The volumes of `rar/rar5-stored-multivolume`, under names that start with `stem`.

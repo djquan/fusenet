@@ -5,7 +5,8 @@ use std::collections::HashSet;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use crate::json::Capped;
+use crate::json::{Capped, line};
+use crate::tmdb::imdb_number;
 use crate::{AirDate, Scheme, parse_rfc3339};
 
 /// The largest answer read, in bytes.
@@ -21,7 +22,14 @@ pub const MAX_HITS: usize = 1_000;
 /// The most other titles kept of one show, the first ones. Game of Thrones has 18.
 pub const MAX_TITLES: usize = 100;
 
-/// The longest other title kept, in bytes.
+/// The most genres read of one show.
+const MAX_GENRES: usize = 100;
+
+/// The longest text kept of a show or an episode, in bytes. A longer one is cut, and a longer
+/// address is left out.
+pub const MAX_TEXT_BYTES: usize = 500;
+
+/// The longest other title kept, in bytes. A longer one is left out: a part of it is no title.
 pub const MAX_TITLE_BYTES: usize = 300;
 
 /// An answer that could not be read.
@@ -195,8 +203,8 @@ pub fn read_titles(bytes: &[u8]) -> Result<Vec<OtherTitle>, ReadError> {
     let raw: Capped<RawNamed, MAX_TITLES> = serde_json::from_slice(bytes)?;
     let titles = raw.items.into_iter().filter_map(|raw| {
         let country = raw.country();
-        let name = raw.name?.trim().to_owned();
-        (!name.is_empty() && name.len() <= MAX_TITLE_BYTES).then_some(OtherTitle { name, country })
+        let name = line(&raw.name?, MAX_TITLE_BYTES + 1)?;
+        (name.len() <= MAX_TITLE_BYTES).then_some(OtherTitle { name, country })
     });
     Ok(titles.collect())
 }
@@ -228,7 +236,7 @@ struct RawShow<Embedded = RawEmbedded> {
     status: Option<String>,
     #[serde(rename = "type")]
     kind: Option<String>,
-    genres: Option<Vec<String>>,
+    genres: Option<Capped<String, MAX_GENRES>>,
     schedule: Option<RawSchedule>,
     network: Option<RawNamed>,
     #[serde(rename = "webChannel")]
@@ -289,9 +297,9 @@ struct RawEpisode {
 
 impl<Embedded> RawShow<Embedded> {
     fn numbering(&self) -> Scheme {
-        let genres = self.genres.as_deref().unwrap_or_default();
+        let mut genres = self.genres.iter().flat_map(|genres| &genres.items);
         let days = self.schedule.as_ref().and_then(|on| on.days.as_ref());
-        if genres.iter().any(|genre| genre == "Anime") {
+        if genres.any(|genre| genre == "Anime") {
             Scheme::Absolute
         } else if matches!(self.kind.as_deref(), Some("Talk Show" | "News"))
             || days.is_some_and(|days| days.len() >= 4)
@@ -309,22 +317,25 @@ impl<Embedded> RawShow<Embedded> {
             .as_ref()
             .and_then(RawNamed::country)
             .or_else(|| self.web_channel.as_ref().and_then(RawNamed::country));
-        let named = |named: Option<RawNamed>| named.and_then(|n| n.name).filter(|n| !n.is_empty());
+        let text = |text: Option<String>| line(&text?, MAX_TEXT_BYTES);
+        let named = |named: Option<RawNamed>| text(named?.name);
         let (tvdb, imdb) = match self.externals {
             Some(e) => (
                 e.thetvdb
                     .and_then(|id| u32::try_from(id).ok())
                     .filter(|&id| id != 0),
-                e.imdb,
+                e.imdb.filter(|id| imdb_number(id).is_some()),
             ),
             None => (None, None),
         };
         Show {
             id: self.id,
-            name: self.name,
-            url: self.url,
+            name: text(Some(self.name)).unwrap_or_default(),
+            url: self
+                .url
+                .filter(|url| line(url, MAX_TEXT_BYTES).as_ref() == Some(url)),
             premiered: self.premiered.as_deref().and_then(AirDate::parse_iso),
-            status: self.status,
+            status: text(self.status),
             network: named(self.network).or_else(|| named(self.web_channel)),
             country,
             tvdb,
@@ -359,7 +370,7 @@ fn episodes(raw: Vec<RawEpisode>) -> Vec<Episode> {
             id: e.id,
             season,
             number,
-            name: e.name.unwrap_or_default(),
+            name: (e.name.and_then(|name| line(&name, MAX_TEXT_BYTES))).unwrap_or_default(),
             aired,
             airdate,
             timed: stamp.is_some() && e.airtime.is_some_and(|time| !time.is_empty()),

@@ -68,11 +68,16 @@
 <h2>{{ season.name }}</h2>
 {% call season_count(season, false) %}{% endcall %}
 {% if let Some(search) = season.search %}<span class="season-actions">
-<button id="monitor-season-{{ season.number }}" class="toggle" type="button" aria-pressed="{{ season.monitored }}" hx-post="{{ base }}/series/{{ season.show }}/season/{{ season.number }}/{% if season.monitored %}unmonitor{% else %}monitor{% endif %}" hx-target="#season-{{ season.number }}-rows" hx-swap="outerHTML"><span class="toggle-word">Monitored</span><span class="sr-only"> {{ season.name }}</span></button>
+{% call season_toggle(base, season, false) %}{% endcall %}
 {% call search_button(base, search, false) %}{% endcall %}
 </span>
 {% endif %}
 </summary>
+{%- endmacro -%}
+
+{#- The Monitored of a season. The answer with the rows of one that was opened sends it out of band. -#}
+{%- macro season_toggle(base, season, oob) -%}
+<button id="monitor-season-{{ season.number }}"{% if oob %} hx-swap-oob="true"{% endif %} class="toggle" type="button" aria-pressed="{{ season.monitored }}" hx-post="{{ base }}/series/{{ season.show }}/season/{{ season.number }}/{% if season.monitored %}unmonitor{% else %}monitor{% endif %}" hx-target="#season-{{ season.number }}-rows" hx-swap="outerHTML"><span class="toggle-word">Monitored</span><span class="sr-only"> {{ season.name }}</span></button>
 {%- endmacro -%}
 
 {#- How many of the aired episodes of a season are here. The page's poller sends it out of band. -#}
@@ -87,18 +92,26 @@
 
 {#- The rows of a season: what its own toggle answers with, so that the season stays folded or
     open as the visitor left it. -#}
-{%- macro season_rows(base, season) -%}
-<tbody id="season-{{ season.number }}-rows" hx-target="closest tr" hx-swap="outerHTML">
+{%- macro season_rows(base, season, oob) -%}
+<tbody id="season-{{ season.number }}-rows"{% if oob %} hx-swap-oob="true"{% endif %} hx-target="closest tr" hx-swap="outerHTML">
 {% for episode in season.episodes %}{% call episode_row(base, episode, false) %}{% endcall %}
 {% endfor %}</tbody>
+{%- endmacro -%}
+
+{#- In the place of the rows of a season that come once it is opened: which episodes they are, so that a
+    link to one opens it, and what the page's poller says of the season with each look. `app.js` turns
+    `later` to `open` when the season is, and the next answer has the rows. -#}
+{%- macro season_later(season) -%}
+<tbody id="season-{{ season.number }}-rows" data-episodes="{{ season.episode_ids() }}"><tr hidden><td><input type="hidden" name="later" value="{{ season.number }}"></td></tr></tbody>
 {%- endmacro -%}
 
 {%- macro season_section(base, season) -%}
 <details class="season" id="season-{{ season.number }}"{% if !season.folded %} open{% endif %}>
 {% call season_head(base, season, false) %}{% endcall %}
-<table class="series-table episodes{{ season.numbers_class() }}">
+{% if season.later %}<noscript><a href="{{ base }}/series/{{ season.show }}?season={{ season.number }}#season-{{ season.number }}">{{ season.name }}</a></noscript>
+{% endif %}<table class="series-table episodes{{ season.numbers_class() }}">
 <thead><tr><th scope="col" class="col-number">#</th><th scope="col" class="col-title">Title</th><th scope="col" class="col-aired">Air date</th><th scope="col" class="col-state">State</th><th scope="col" class="col-monitor"><span class="sr-only">Monitored</span></th><th scope="col" class="col-act"><span class="sr-only">Search</span></th></tr></thead>
-{% call season_rows(base, season) %}{% endcall %}
+{% if season.later %}{% call season_later(season) %}{% endcall %}{% else %}{% call season_rows(base, season, false) %}{% endcall %}{% endif %}
 </table>
 </details>
 {%- endmacro -%}
@@ -136,7 +149,7 @@
     then what differs and the two again, out of band. An answer that was on its way when Search was
     pressed knows nothing of it, so it is given up. -#}
 {%- macro poller(base, p, oob) -%}
-<div id="series-poll"{% if oob %} hx-swap-oob="true"{% endif %} hidden{% if !p.url.is_empty() %} hx-get="{{ base }}{{ p.url }}" hx-trigger="series-asked from:body" hx-include="#series-asked" hx-sync="this:replace" hx-swap="none"{% endif %}>{% call asked("", false) %}{% endcall %}</div><div id="series-tick"{% if oob %} hx-swap-oob="true"{% endif %} hidden{% if p.moving %} hx-get="{{ base }}{{ p.url }}" hx-trigger="every 2s" hx-include="#series-asked" hx-sync="#series-poll:drop" hx-swap="none"{% endif %}></div>
+<div id="series-poll"{% if oob %} hx-swap-oob="true"{% endif %} hidden{% if !p.url.is_empty() %} hx-get="{{ base }}{{ p.url }}" hx-trigger="series-asked from:body" hx-include="#series-asked, tbody[data-episodes] input" hx-sync="this:replace" hx-swap="none"{% endif %}>{% call asked("", false) %}{% endcall %}</div><div id="series-tick"{% if oob %} hx-swap-oob="true"{% endif %} hidden{% if p.moving %} hx-get="{{ base }}{{ p.url }}" hx-trigger="every 2s" hx-include="#series-asked, tbody[data-episodes] input" hx-sync="#series-poll:drop" hx-swap="none"{% endif %}></div>
 {%- endmacro -%}
 
 {%- macro asked(searches, oob) -%}

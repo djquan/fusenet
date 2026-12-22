@@ -264,3 +264,20 @@ async fn the_calendar_has_the_monitored_movies_that_are_here_too() {
         .collect();
     assert_eq!(read, [(1, 5_000)]);
 }
+
+/// TVmaze may list 20,000 episodes of one show, and whoever has the link may ask for the feed.
+#[tokio::test]
+async fn the_calendar_has_at_most_the_first_twenty_thousand_episodes() {
+    let rig = Rig::new();
+    rig.show(1, "Harbor Lights", &[NOW]).await;
+    rig.sql(&format!(
+        "WITH RECURSIVE n(i) AS (SELECT 2 UNION ALL SELECT i + 1 FROM n WHERE i < 20005) \
+         INSERT INTO episode (series, tvmaze, season, number, title, aired, monitored) \
+         SELECT 1, 100000 + i, 1 + i / 1000, i % 1000, 'E', {NOW} + i, 1 FROM n"
+    ));
+    let (from, to) = (day("2024-01-01"), day("2024-12-31"));
+    let (episodes, _) = rig.store.calendar(from, to).await.unwrap();
+    assert_eq!(episodes.len(), 20_000);
+    let last = episodes.last().unwrap().airs;
+    assert_eq!(last, Airs::At(at(NOW + 20_000)), "the soonest are kept");
+}

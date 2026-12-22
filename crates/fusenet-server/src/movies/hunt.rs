@@ -4,13 +4,14 @@
 //! A search asks for the movie by its ids, then by its title and year, and then by its title in its
 //! own language, until one ask finds a release that is grabbed. An indexer that knows no ids, or
 //! knows this release under none, is reached by the title. Each ask reads the answer a page at a
-//! time, up to [`PAGES_PER_ASK`], until something on it can be taken that is as wanted.
+//! time, up to [`PAGES_PER_ASK`], until something on it can be taken that is as wanted. A search that
+//! an indexer had ten releases in vain for goes on behind them in the next step ([`Misses`]).
 //!
 //! A movie that has a file is looked for too, while a better one may replace it
 //! (`docs/features/plan.md`, Upgrades and Replace): the feed serves every one of these, a search
 //! only one whose file is below what is wanted or that a person asked another file for.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 
 use fusenet_newznab::{Function, Request};
@@ -21,7 +22,7 @@ use fusenet_tv::upgrade::Held;
 
 use super::{MovieError, MovieView};
 use crate::app::AppState;
-use crate::collect::offers::{GONE_FOR_SECS, Gone, has_indexer, offers, taken_since};
+use crate::collect::offers::{Gone, Misses, has_indexer, offers, taken_since};
 use crate::collect::step::{Reach, Stopped};
 use crate::domain::{Asker, GrabOrigin, MovieId, MovieState, SearchNote, Timestamp};
 use crate::indexers::Who;
@@ -117,10 +118,15 @@ struct Hunt {
     last_resort: HashSet<String>,
 }
 
+/// The searches that wait for the next step, by their movie, with what they asked for in vain.
+pub(super) type Searching = HashMap<MovieId, Misses>;
+
 /// What came of a search of the queue.
 enum Ran {
     /// It is over, and out of the queue.
     Over,
+    /// It stays in the queue and goes on in the next step.
+    Later,
     /// It stays in the queue, and no more searches are run in this step.
     Wait,
 }
@@ -139,28 +145,42 @@ pub(super) struct Hunter<'a> {
     snap: Arc<Snapshot>,
     who: Who,
     /// The names of the releases that were grabbed for a movie lately, and those this step grabs:
-    /// no movie takes a release another has.
+    /// no movie takes a release another has. Read by [`learn`](Self::learn).
     taken: HashSet<String>,
+    learnt: bool,
     gone: &'a mut Gone,
+    /// What this search, or this read of the feeds, asked each indexer for in vain.
+    misses: Misses,
+    searching: &'a mut Searching,
 }
 
 impl<'a> Hunter<'a> {
-    pub(super) async fn new(app: &'a AppState, gone: &'a mut Gone) -> Result<Self, Stopped> {
-        let now = app.movies().clock().now();
-        gone.retain(|_, asked| asked.secs() + GONE_FOR_SECS > now.secs());
-        let taken = app
-            .store()
-            .movie_grab_titles(taken_since(now), None)
-            .await
-            .reached("read the grabs of the movies")?
-            .unwrap_or_default();
-        Ok(Self {
+    pub(super) fn new(app: &'a AppState, gone: &'a mut Gone, searching: &'a mut Searching) -> Self {
+        gone.forget(app.movies().clock().now());
+        Self {
             app,
             snap: app.snapshot(),
             who: Who::default(),
-            taken,
+            taken: HashSet::new(),
+            learnt: false,
             gone,
-        })
+            misses: Misses::default(),
+            searching,
+        }
+    }
+
+    /// Reads what was grabbed lately, once, before the first movie is looked at: most steps look at
+    /// none.
+    async fn learn(&mut self) -> Result<(), Stopped> {
+        if self.learnt {
+            return Ok(());
+        }
+        let since = taken_since(self.now());
+        let taken = self.app.store().movie_grab_titles(since, None).await;
+        let taken = taken.reached("read the grabs of the movies")?;
+        self.taken = taken.unwrap_or_default();
+        self.learnt = true;
+        Ok(())
     }
 
     fn now(&self) -> Timestamp {
@@ -191,20 +211,37 @@ impl<'a> Hunter<'a> {
             return self.end_asked(SearchNote::NoIndexerAnswered).await;
         }
         let mut asked = 0;
+        let mut later = HashSet::new();
         loop {
-            let queue = self.app.store().queued_movie_searches(QUEUE_READ).await;
-            let queue = queue
+            let limit = QUEUE_READ.saturating_add(u32::try_from(later.len()).unwrap_or(u32::MAX));
+            let queue = self.app.store().queued_movie_searches(limit).await;
+            let mut queue = queue
                 .reached("read the queue of searches")?
                 .unwrap_or_default();
+            queue.retain(|search| !later.contains(&search.id));
             if queue.is_empty() {
+                if later.is_empty() {
+                    self.searching.clear();
+                }
                 return Ok(());
             }
+            self.learn().await?;
             for search in queue {
                 if asked >= ASKS_PER_STEP {
                     return Ok(());
                 }
-                if let Ran::Wait = self.run(search, &mut asked).await? {
-                    return Ok(());
+                let (id, movie) = (search.id, search.movie);
+                self.misses = self.searching.remove(&movie).unwrap_or_default();
+                let ran = self.run(search, &mut asked).await?;
+                if !matches!(ran, Ran::Over) {
+                    self.searching.insert(movie, self.misses.next_step());
+                }
+                match ran {
+                    Ran::Over => {}
+                    Ran::Later => {
+                        later.insert(id);
+                    }
+                    Ran::Wait => return Ok(()),
                 }
             }
         }
@@ -317,6 +354,7 @@ impl<'a> Hunter<'a> {
             }
         }
         match (heard, search.asker) {
+            (true, _) if self.misses.goes_on() => Ok(Ran::Later),
             (true, _) => {
                 let note = refused.filter(|_| hunt.held.is_none());
                 self.over(search, Some(note.unwrap_or(SearchNote::NothingFound)))
@@ -400,10 +438,11 @@ impl<'a> Hunter<'a> {
             let is_out = |index: usize| {
                 failed.contains(&index)
                     || posts.get(index).is_none_or(|post| {
-                        post.copies().any(|copy| {
-                            let title = &copy.item.title;
-                            hunt.out.contains(title) || last_resort.contains(title)
-                        })
+                        self.misses.lack(self.gone, post)
+                            || post.copies().any(|copy| {
+                                let title = &copy.item.title;
+                                hunt.out.contains(title) || last_resort.contains(title)
+                            })
                     })
             };
             movie::choose_listed(
@@ -421,9 +460,16 @@ impl<'a> Hunter<'a> {
     /// or whose file may give way, the best of them. Says whether the indexers were asked: nothing
     /// is asked while there is no such movie.
     pub(super) async fn feed(&mut self) -> Result<bool, Stopped> {
+        self.misses = Misses::default();
         if !has_indexer(&self.snap) {
             return Ok(false);
         }
+        let open = self.app.store().movies_have_openings(self.now()).await;
+        let open = open.reached("read whether a movie is wanted")?;
+        if open != Some(true) {
+            return Ok(false);
+        }
+        self.learn().await?;
         let movies = self.app.movies().list().await.reached("list the movies")?;
         let held = self.app.store().held_movies(self.now()).await;
         let held = held.reached("read the held movies")?;
@@ -512,7 +558,7 @@ impl<'a> Hunter<'a> {
         let store = self.app.store();
         let mut copies = Vec::new();
         for entry in post.copies() {
-            if self.gone.contains_key(&entry.release) {
+            if !(self.misses).may_ask(self.gone, entry.indexer, entry.release) {
                 continue;
             }
             let row = store.release_by_id(entry.release).await;
@@ -542,25 +588,15 @@ impl<'a> Hunter<'a> {
         let grabbed = match grabbed {
             Ok(grabbed) => grabbed,
             Err(error) => {
+                self.misses.note(self.gone, &copies, &error, now);
                 let title = &post.best().item.title;
                 tracing::warn!(movie = %hunt.title, release = %title, %error, "a release of a movie could not be grabbed");
-                match &error {
-                    GrabError::Failed(Refused::NotAdded(reason)) => {
-                        let reason = format!("not added: {reason}");
-                        store
-                            .block_movie_title(hunt.id, title, &reason, now)
-                            .await
-                            .reached("block a release")?;
-                    }
-                    GrabError::Failed(Refused::Sources(sources)) => {
-                        let gone = copies
-                            .iter()
-                            .zip(sources)
-                            .filter(|(_, source)| source.failure.release_is_gone())
-                            .map(|(copy, _)| (copy.id, now));
-                        self.gone.extend(gone);
-                    }
-                    GrabError::Unknown | GrabError::Store(_) => {}
+                if let GrabError::Failed(Refused::NotAdded(reason)) = &error {
+                    let reason = format!("not added: {reason}");
+                    store
+                        .block_movie_title(hunt.id, title, &reason, now)
+                        .await
+                        .reached("block a release")?;
                 }
                 return Ok(false);
             }

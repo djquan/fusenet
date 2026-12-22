@@ -90,7 +90,8 @@ pub struct World<'a> {
     pub pause: &'a PauseState,
     /// Whether the engine slot holds an engine.
     pub engine: bool,
-    /// The NZBs the engine runs or is closing, which are not submitted again meanwhile.
+    /// The NZBs the engine runs, is closing or is discarding the files of, which are not
+    /// submitted again meanwhile.
     pub owned: &'a [JobId],
     /// The engine's job for each active row this process follows.
     pub running: &'a [(NzoId, Running)],
@@ -408,6 +409,10 @@ pub struct Stopped {
     pub failing: Failing,
 }
 
+/// How long a failed job's partial files are kept for a retry, in seconds: a week. The operator
+/// decided it on 2026-12-22, and it is no setting.
+pub const PARTIALS_KEPT_SECS: i64 = 7 * 24 * 3_600;
+
 /// What a refusal at submit does (HP1's `SubmitError` table).
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Refused {
@@ -484,15 +489,17 @@ pub enum Ended {
     Fail(Failing),
 }
 
-/// What an error from `wait()` does. `left` is how many bytes the job still has to fetch, which a
-/// disk hold needs because the engine's `DiskFull` names only a file.
+/// What an error from `wait()` does. `left` is how many bytes the job still has to fetch, which is what
+/// it needs on a full disk of which the engine knows only the file.
 pub fn on_ended(error: &JobError, left: u64) -> Ended {
     match error {
         JobError::AllServersFailed { .. } => Ended::Stop(servers_down(Failing::of_job(error))),
         JobError::ServersFailed { verdict, .. } => {
             Ended::AskServers(servers_down(Failing::of_job(verdict)))
         }
-        JobError::DiskFull { path } => Ended::Stop(disk_short(path, left)),
+        JobError::DiskFull { path, needed } => {
+            Ended::Stop(disk_short(path, needed.unwrap_or(left)))
+        }
         JobError::Io { path, source } => match source.raw_os_error() {
             Some(ENOSPC) => Ended::Stop(disk_short(path, left)),
             Some(EIO) => Ended::Stop(Stopped {
@@ -536,10 +543,17 @@ fn servers_down(failing: Failing) -> Stopped {
     }
 }
 
-fn disk_short(file: &Path, left: u64) -> Stopped {
+/// The least a job waits for on a disk that was full. A job let go for the first free block would meet
+/// a full disk again, which three times in a row fails it.
+pub const LEAST_ROOM: u64 = 1 << 20;
+
+/// What an archive says it unpacks to may be more than any disk has, and more than a row holds.
+const MOST_ROOM: u64 = i64::MAX as u64;
+
+fn disk_short(file: &Path, needed: u64) -> Stopped {
     Stopped {
         cause: Cause::Disk {
-            needed: left.max(1),
+            needed: needed.clamp(LEAST_ROOM, MOST_ROOM),
             path: file.parent().unwrap_or(file).to_owned(),
         },
         strike: true,

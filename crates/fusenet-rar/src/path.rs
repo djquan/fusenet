@@ -12,7 +12,7 @@ const MAX_DEPTH: usize = 256;
 /// empty components, no NUL, no drive prefix, and at most 256 components. Joining it onto an
 /// output directory cannot leave that directory.
 #[derive(Debug, Clone, PartialEq, Eq, Hash)]
-pub struct EntryPath(String);
+pub struct EntryPath(Box<str>);
 
 impl EntryPath {
     /// Validates an archive name. `\` counts as a separator, since RAR 4 stores Windows names
@@ -36,7 +36,7 @@ impl EntryPath {
         if components.any(|c| c.is_empty() || c == "." || c == "..") {
             return None;
         }
-        Some(Self(trimmed.to_owned()))
+        Some(Self(trimmed.into()))
     }
 
     /// The path as a `/`-separated string.

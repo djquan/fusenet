@@ -3,23 +3,49 @@
 use std::io::{self, Cursor};
 
 use fusenet_par2::{
-    DamageReport, FileDescription, FileState, RecoverySet, RepairOptions, RepairStorage, scan,
+    DamageReport, FileDescription, FileState, Kept, ReadAt, RecoverySet, RepairOptions,
+    RepairStorage, scan, scan_keeping,
 };
 use libfuzzer_sys::fuzz_target;
 use md5::{Digest, Md5};
 
 const MAGIC: &[u8; 8] = b"PAR2\0PKT";
 
+/// Bytes whose reader checks that what it is told of is inside them.
+struct Told(Vec<u8>);
+
+impl ReadAt for Told {
+    fn read_exact_at(&self, buf: &mut [u8], offset: u64) -> io::Result<()> {
+        self.0[..].read_exact_at(buf, offset)
+    }
+
+    fn will_read(&self, offset: u64, len: u64) {
+        assert!(
+            offset
+                .checked_add(len)
+                .is_some_and(|end| end <= self.0.len() as u64)
+        );
+    }
+
+    fn has_read(&self, offset: u64, len: u64) {
+        assert!(
+            offset
+                .checked_add(len)
+                .is_some_and(|end| end <= self.0.len() as u64)
+        );
+    }
+}
+
 /// Input files that read as zeros, and the fuzz input as the one recovery volume.
 struct Zeros<'a>(&'a [u8]);
 
 impl RepairStorage for Zeros<'_> {
-    type Reader = Vec<u8>;
+    type Reader = Told;
     type Writer = Cursor<Vec<u8>>;
 
     fn open_input(&mut self, file: &FileDescription) -> io::Result<Option<Self::Reader>> {
         let length = usize::try_from(file.length).unwrap_or(0);
-        Ok(Some(vec![0; length]))
+        Ok(Some(Told(vec![0; length])))
     }
 
     fn open_output(&mut self, file: &FileDescription) -> io::Result<Self::Writer> {
@@ -28,7 +54,7 @@ impl RepairStorage for Zeros<'_> {
     }
 
     fn open_recovery(&mut self, _source: usize) -> io::Result<Self::Reader> {
-        Ok(self.0.to_vec())
+        Ok(Told(self.0.to_vec()))
     }
 }
 
@@ -91,6 +117,11 @@ fn exercise_repair(set: &RecoverySet, data: &[u8]) {
             let options = RepairOptions {
                 chunk_size: 1000,
                 memory_limit: 1 << 20,
+                read_ahead: match data.len() % 4 {
+                    0 => 0,
+                    1 => u64::MAX,
+                    _ => (data.len() as u64 % 97) * 1000,
+                },
             };
             if let Ok(stats) = set.repair(&plan, &mut Zeros(data), &options) {
                 assert_eq!(stats.slices_repaired, plan.blocks_needed());
@@ -105,6 +136,27 @@ fn exercise(data: &[u8]) {
         return;
     };
     assert!(scan.corrupt_packets as usize <= data.len());
+    // Two files that share what they keep describe the set that they describe on their own.
+    let cut = data.len() / 2;
+    for (one, two) in [(data, data), data.split_at(cut)] {
+        let kept = Kept::default();
+        let shared = [one, two].map(|file| scan_keeping(&mut Cursor::new(file), &kept).unwrap());
+        let alone = [one, two].map(|file| fusenet_par2::scan(&mut Cursor::new(file)).unwrap());
+        let (shared, alone) = (
+            RecoverySet::from_scans(shared),
+            RecoverySet::from_scans(alone),
+        );
+        let said = |set: Result<RecoverySet, fusenet_par2::Par2Error>| {
+            set.map(|s| {
+                format!(
+                    "{:?} {} {:?} {:?} {:?}",
+                    s.id, s.slice_size, s.files, s.recovery_blocks, s.creator
+                )
+            })
+            .map_err(|error| format!("{error:?}"))
+        };
+        assert_eq!(said(shared), said(alone));
+    }
     // Twice, so the merge path that dedupes repeated packets runs on every input.
     let Ok(set) = RecoverySet::from_scans([scan.clone(), scan]) else {
         return;

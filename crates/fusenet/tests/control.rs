@@ -170,6 +170,74 @@ async fn pause_stops_new_articles_and_resume_finishes_the_download() {
     );
 }
 
+/// A paused job whose articles have landed has nothing to say, so whoever watches it sleeps:
+/// all it tells in ten minutes is that its connections hung up.
+#[tokio::test]
+async fn a_paused_job_that_has_come_to_rest_says_nothing_more() {
+    let rig = Rig::start(big_source(), slow(), false, 2).await;
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
+        .await
+        .unwrap();
+    let mut progress = handle.progress();
+    until("the first bytes", || progress.borrow().bytes_done > 0).await;
+    handle.pause().await;
+    until("the fetches under way to land", || {
+        landed(&rig.server, &progress, &[])
+    })
+    .await;
+    tokio::time::pause();
+    progress.borrow_and_update();
+    let mut said = 0;
+    for _ in 0..600 {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        if progress.has_changed().unwrap() {
+            progress.borrow_and_update();
+            said += 1;
+        }
+    }
+    tokio::time::resume();
+    assert!(said <= 4, "{said} reports from a job at rest");
+    rig.server.set_faults(Faults::default());
+    handle.resume().await;
+    let report = patiently(handle.wait()).await.unwrap();
+    assert!(report.missing.is_empty());
+}
+
+/// The time a job rests is no time it fetched in: resumed ten minutes later, its speed is the one
+/// it had, not that of a few megabytes in ten minutes.
+#[tokio::test]
+async fn a_job_resumed_after_a_long_rest_reads_the_speed_it_had() {
+    let source = files_source(&[("a.bin", 9_000_000)], 100_000);
+    let rig = Rig::start(source, slow(), false, 2).await;
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
+        .await
+        .unwrap();
+    let progress = handle.progress();
+    until("a speed", || progress.borrow().bytes_per_sec > 0).await;
+    let before = progress.borrow().bytes_per_sec;
+    handle.pause().await;
+    until("the fetches under way to land", || {
+        landed(&rig.server, &progress, &[])
+    })
+    .await;
+    tokio::time::pause();
+    for _ in 0..600 {
+        tokio::time::advance(Duration::from_secs(1)).await;
+    }
+    tokio::time::resume();
+    handle.resume().await;
+    let resumed = progress.borrow().bytes_per_sec;
+    assert!(
+        resumed > before / 2,
+        "{resumed} B/s, and {before} before the rest"
+    );
+    handle.cancel().await;
+}
+
 #[tokio::test]
 async fn a_paused_job_can_be_cancelled() {
     let rig = held_rig().await;
@@ -572,6 +640,34 @@ async fn a_cancel_during_post_processing_ends_the_job_cancelled() {
     a_stop_during_post_processing_ends_the_job_cancelled(Stopper::Cancel).await;
 }
 
+/// A server that stops gives the engine a few seconds, and a step that cannot be cut short, such as
+/// the copy of a film to another disk as it is published, takes longer. The job was not at fault, and its next run
+/// goes on where it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shutdown_nobody_waits_for_any_more_does_not_fail_the_job() {
+    let rig = Rig::plain(fixture("dod2-repair", &[])).await;
+    let hold = Hold::new(rig.scratch.work(), Point::Verifying);
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::Unpack))
+        .await
+        .unwrap();
+    until("the job is verified", || hold.reached()).await;
+
+    let mut stop = Box::pin(rig.engine.clone().shutdown());
+    tokio::select! {
+        biased;
+        () = &mut stop => panic!("the job is held, so the engine has not stopped"),
+        () = std::future::ready(()) => {}
+    }
+    drop(stop);
+
+    let error = patiently(handle.wait())
+        .await
+        .expect_err("the engine stopped the job");
+    assert!(matches!(error, JobError::Interrupted { .. }), "{error:?}");
+}
+
 #[tokio::test]
 async fn a_shutdown_during_post_processing_ends_the_job_cancelled_and_keeps_its_work() {
     a_stop_during_post_processing_ends_the_job_cancelled(Stopper::Shutdown).await;
@@ -754,6 +850,7 @@ async fn a_server_with_fewer_connections_than_configured_still_serves_the_whole_
     .unwrap();
     let mut config = config_for(server.addr().port(), None, scratch.work());
     config.servers[0].max_connections = 6;
+    config.tuning.penalty = 2 * PATIENCE;
     let engine = Engine::new(config).unwrap();
     let handle = engine
         .submit(
@@ -1777,6 +1874,67 @@ async fn suspend_during_publish_completes_the_job_and_answers_ended() {
     assert!(!progress.borrow().first_pass);
     assert_eq!(report.files.len(), FILES);
     assert_eq!(std::fs::read_dir(&target).unwrap().count(), FILES);
+}
+
+/// The output is on another disk than the work directory, so each file is copied there. The job is held
+/// after its first file, the caller stops waiting for the shutdown, and the copy of the second ends.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shutdown_nobody_waits_for_any_more_ends_a_copy_and_the_next_run_finishes_it() {
+    use std::os::unix::fs::MetadataExt;
+    let source = files_source(&[("a.bin", 300_000), ("b.bin", 300_000)], 100_000);
+    let other = Scratch::on_tmpfs("copied-to");
+    let rig = Rig::plain(source).await;
+    let device = |path: &std::path::Path| std::fs::metadata(path).unwrap().dev();
+    if device(&other.root) == device(&rig.scratch.root) {
+        println!("SKIP: no second filesystem");
+        return;
+    }
+    let options = fusenet::JobOptions {
+        name: Some("job".into()),
+        post_process: PostProcess::DownloadOnly,
+        ..fusenet::JobOptions::new(other.out())
+    };
+    let listed = || {
+        let mut names: Vec<_> = std::fs::read_dir(other.out().join("job"))
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    };
+    let hold = Hold::new(rig.scratch.work(), Point::Publishing);
+    let handle = rig.engine.submit(rig.nzb(), options.clone()).await.unwrap();
+    until("the first file placed", || hold.reached()).await;
+
+    let stopping = tokio::time::timeout(Duration::ZERO, rig.engine.clone().shutdown());
+    assert!(stopping.await.is_err(), "the shutdown waits for the copy");
+    drop(hold);
+    let outcome = patiently(handle.wait()).await;
+    assert!(
+        matches!(outcome, Err(JobError::Interrupted { .. })),
+        "{outcome:?}"
+    );
+    assert_eq!(
+        listed(),
+        ["a.bin"],
+        "no half copy, and the first file stays"
+    );
+
+    let fetched = rig.server.stats().total_bodies();
+    let engine = Engine::new(engine_config(&rig.server, false, rig.scratch.work(), 4)).unwrap();
+    let handle = engine.submit(rig.nzb(), options).await.unwrap();
+    let report = patiently(handle.wait()).await.unwrap();
+    assert_eq!(report.files.len(), 2);
+    assert_eq!(listed(), ["a.bin", "b.bin"]);
+    for (seed, name) in [(1, "a.bin"), (2, "b.bin")] {
+        let copied = std::fs::read(other.out().join("job").join(name)).unwrap();
+        assert_eq!(sha256(&copied), sha256(&noise(seed, 300_000)), "{name}");
+    }
+    assert_eq!(
+        rig.server.stats().total_bodies(),
+        fetched,
+        "nothing is fetched again"
+    );
 }
 
 /// Each of the four endings is forced once by order: a suspend that has its answer before the

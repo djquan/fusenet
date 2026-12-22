@@ -2,7 +2,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
@@ -126,15 +126,15 @@ pub(crate) fn link_or_copy_unless(
 /// The longest file name the common filesystems take, in bytes.
 const MAX_NAME_BYTES: usize = 255;
 
-/// The hidden name a copy to `name` is made under: as much of `name` as fits beside this
-/// process's id, so a name as long as a filesystem allows still has one.
+/// The hidden name a copy to `name` is made under: as much of `name` as fits, so a name as long as
+/// a filesystem allows still has one.
 fn partial_name(name: &OsStr) -> OsString {
-    let suffix = format!(".{}.fusenet-partial", std::process::id());
-    let room = MAX_NAME_BYTES - 1 - suffix.len();
+    const SUFFIX: &str = ".fusenet-partial";
+    let room = MAX_NAME_BYTES - 1 - SUFFIX.len();
     let name = name.as_bytes();
     let mut partial = b".".to_vec();
     partial.extend_from_slice(&name[..name.len().min(room)]);
-    partial.extend_from_slice(suffix.as_bytes());
+    partial.extend_from_slice(SUFFIX.as_bytes());
     OsString::from_vec(partial)
 }
 
@@ -142,11 +142,10 @@ fn partial_name(name: &OsStr) -> OsString {
 /// under the final name, then puts it in place without replacing a file that took the name
 /// meanwhile.
 ///
-/// A file already at the temporary name is a copy that a run killed part way left: copies into
-/// one folder run one at a time, and the name carries the id of this process, which a killed
-/// run had too when it was an earlier start of the same container. It is removed and the copy
-/// starts again, or the file could never be placed.
-fn copy_into_place(
+/// A file already at the temporary name is a copy that a run killed part way left: a folder is
+/// one job's, which one process runs, and its copies are made one at a time. It is removed and the
+/// copy starts again, or the file could never be placed.
+pub(crate) fn copy_into_place(
     from: &Path,
     dir: BorrowedFd<'_>,
     name: &OsStr,
@@ -202,6 +201,32 @@ fn copy_chunks(
             return Ok(());
         }
         target.write_all(&chunk[..read])?;
+    }
+}
+
+/// Whether both hold the same bytes, read a [`COPY_CHUNK`] at a time and asking `cancelled` between
+/// two.
+pub(crate) fn same_bytes(
+    one: impl Read,
+    other: impl Read,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<bool> {
+    let mut one = BufReader::with_capacity(COPY_CHUNK, one);
+    let mut other = BufReader::with_capacity(COPY_CHUNK, other);
+    loop {
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let (left, right) = (one.fill_buf()?, other.fill_buf()?);
+        let length = left.len().min(right.len());
+        if length == 0 {
+            return Ok(left.len() == right.len());
+        }
+        if left[..length] != right[..length] {
+            return Ok(false);
+        }
+        one.consume(length);
+        other.consume(length);
     }
 }
 
@@ -467,8 +492,7 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A run killed in the middle of a copy leaves its half copy. In a container the next run
-    /// has the same process id, and its copy of the same file must still go through.
+    /// A run killed in the middle of a copy leaves its half copy.
     #[test]
     fn a_half_copy_that_a_killed_run_left_does_not_stop_the_next_copy_of_the_file() {
         let dir = scratch("killed");

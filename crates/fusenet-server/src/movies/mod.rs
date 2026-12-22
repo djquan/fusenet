@@ -48,7 +48,7 @@ use crate::indexers::Clock;
 use crate::outbound::BuildError;
 use crate::settings::{Live, MoviesChange, set_movies};
 use crate::store::{
-    LastSearch, MovieReplace, MovieRow, MovieStanding, SettledGrab, Store, StoreError,
+    LastSearch, LibraryKind, MovieReplace, MovieRow, MovieStanding, SettledGrab, Store, StoreError,
 };
 
 /// How many days ahead the movies that come out soon are listed.
@@ -175,7 +175,11 @@ impl Movies {
     /// The library as the settings are now: the folder of the movies category.
     pub fn library(&self) -> Library {
         let snapshot = self.inner.live.snapshot();
-        Library::of(&snapshot, &snapshot.settings.movies.category)
+        Library::of(
+            &snapshot,
+            LibraryKind::Movies,
+            &snapshot.settings.movies.category,
+        )
     }
 
     /// Whether TMDB can be asked: the settings have a key of it.
@@ -313,12 +317,17 @@ impl Movies {
 
     /// The movie with what it is now. `None` when no such movie is watched.
     pub async fn detail(&self, id: MovieId) -> Result<Option<MovieView>, MovieError> {
-        Ok(self.views(Some(id)).await?.pop())
+        Ok(self.these(vec![id]).await?.pop())
     }
 
-    async fn views(&self, id: Option<MovieId>) -> Result<Vec<MovieView>, MovieError> {
+    /// Those of the movies `ids` that are watched, by title, with what each is now.
+    pub async fn these(&self, ids: Vec<MovieId>) -> Result<Vec<MovieView>, MovieError> {
+        self.views(Some(ids)).await
+    }
+
+    async fn views(&self, these: Option<Vec<MovieId>>) -> Result<Vec<MovieView>, MovieError> {
         let now = self.inner.clock.now();
-        let standings = self.inner.store.movie_standings(id).await?;
+        let standings = self.inner.store.movie_standings(these).await?;
         Ok(standings
             .into_iter()
             .map(|standing| MovieView::of(standing, now))

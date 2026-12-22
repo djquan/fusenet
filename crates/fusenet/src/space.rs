@@ -84,15 +84,11 @@ impl Demand {
             .files
             .iter()
             .flat_map(|restored| {
-                let segments = plan
-                    .nzb
-                    .files
-                    .get(restored.file.index())
-                    .map_or(&[][..], |file| &file.segments[..]);
+                let listed = plan.nzb.files.get(restored.file.index());
                 restored
                     .kept
                     .iter()
-                    .filter_map(|kept| segments.get(kept.segment.index()))
+                    .filter_map(move |kept| listed?.segments.get(kept.segment.index()))
             })
             .fold(0u64, |sum, segment| sum.saturating_add(segment.bytes));
         let unpacking = if post_process == PostProcess::Unpack {
@@ -166,13 +162,14 @@ pub(crate) struct Disks {
 
 /// Reads the free space of the filesystems that hold `work_dir` and `output_dir`, and, when they
 /// share one, whether it takes hard links, tried in `scratch`, a directory on it that only the
-/// caller writes.
+/// caller writes. No link is made from one mount to another, not even of one filesystem, as two
+/// volumes of a container are.
 pub(crate) fn measure(work_dir: &Path, output_dir: &Path, scratch: &Path) -> (Room, Disks) {
     let work = Probe::of(work_dir);
     let output = Probe::of(output_dir);
     match (work, output) {
         (Some(work), Some(output)) if work.device == output.device => {
-            if hard_links_work(scratch) {
+            if work.mount == output.mount && hard_links_work(scratch) {
                 let disks = Disks {
                     work: Some(work.device),
                     copy: None,
@@ -203,6 +200,7 @@ pub(crate) fn measure(work_dir: &Path, output_dir: &Path, scratch: &Path) -> (Ro
 /// A filesystem, as read through the nearest directory that exists.
 struct Probe {
     device: Device,
+    mount: u64,
     /// `None` when the system reports nothing usable, such as a total of zero.
     available: Option<u64>,
 }
@@ -211,23 +209,62 @@ impl Probe {
     fn of(path: &Path) -> Option<Self> {
         let existing = path.ancestors().find(|ancestor| ancestor.exists())?;
         let device = Device::of(existing)?;
+        let mount = mount_of(existing);
         let available = fs4::statvfs(existing)
             .ok()
             .filter(|stats| stats.total_space() > 0)
             .map(|stats| stats.available_space());
-        Some(Self { device, available })
+        Some(Self {
+            device,
+            mount,
+            available,
+        })
     }
 }
 
+/// A filesystem: its device number, and for one that a program serves (FUSE) its mount too. Unraid's
+/// user shares are one device whatever disks each share is on, and each mount has its own free space.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Device(u64);
+pub(crate) struct Device {
+    number: u64,
+    served_at: Option<u64>,
+}
 
 impl Device {
     /// The filesystem of `path`, which must exist.
     fn of(path: &Path) -> Option<Self> {
         use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(path).ok().map(|meta| Self(meta.dev()))
+        std::fs::metadata(path).ok().map(|meta| Self {
+            number: meta.dev(),
+            served_at: is_fuse(path).then(|| mount_of(path)),
+        })
     }
+}
+
+/// The number of the mount `path` is in, or 0 where the system does not tell.
+#[cfg(target_os = "linux")]
+fn mount_of(path: &Path) -> u64 {
+    use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
+    statx(CWD, path, AtFlags::empty(), StatxFlags::MNT_ID)
+        .ok()
+        .filter(|found| StatxFlags::from_bits_retain(found.stx_mask).contains(StatxFlags::MNT_ID))
+        .map_or(0, |found| found.stx_mnt_id)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mount_of(_: &Path) -> u64 {
+    0
+}
+
+#[cfg(target_os = "linux")]
+fn is_fuse(path: &Path) -> bool {
+    const FUSE_SUPER_MAGIC: u32 = 0x6573_5546;
+    rustix::fs::statfs(path).is_ok_and(|found| found.f_type as u32 == FUSE_SUPER_MAGIC)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_fuse(_: &Path) -> bool {
+    false
 }
 
 /// The refusal of a job that `short` says lacks room.
@@ -354,6 +391,7 @@ impl SpaceReservations {
             return Err(refusal(short, work_dir, output_dir));
         }
         let written = Arc::new(Writes::default());
+        let copies = disks.copy.is_some();
         promises.insert(
             job,
             Promise {
@@ -365,6 +403,7 @@ impl SpaceReservations {
         Ok(Reservation {
             reservations: Arc::clone(self),
             job,
+            copies,
             written,
         })
     }
@@ -374,6 +413,7 @@ impl SpaceReservations {
 pub(crate) struct Reservation {
     reservations: Arc<SpaceReservations>,
     job: JobId,
+    copies: bool,
     written: Arc<Writes>,
 }
 
@@ -381,6 +421,11 @@ impl Reservation {
     /// The job has written `bytes` of its download in this run.
     pub(crate) fn wrote(&self, bytes: u64) {
         self.written.download.store(bytes, Ordering::Relaxed);
+    }
+
+    /// Whether the job's results are copied into its output directory, not linked.
+    pub(crate) fn copies(&self) -> bool {
+        self.copies
     }
 
     /// What counts the files the job's unpacking makes, which take the room it was promised for
@@ -444,14 +489,15 @@ mod tests {
     fn kept(file: u32, segments: &[u32]) -> Restored {
         Restored {
             file: FileIndex::new(file),
+            facts: vec![FileFacts {
+                name: None,
+                size: 0,
+            }],
             kept: segments
                 .iter()
                 .map(|&segment| Kept {
                     segment: SegmentIndex::new(segment),
-                    facts: FileFacts {
-                        name: None,
-                        size: 0,
-                    },
+                    facts: 0,
                     offset: 0,
                     len: 1,
                 })
@@ -503,7 +549,10 @@ mod tests {
     }
 
     fn device(id: u64) -> Option<Device> {
-        Some(Device(id))
+        Some(Device {
+            number: id,
+            served_at: None,
+        })
     }
 
     #[test]
@@ -948,5 +997,28 @@ mod tests {
         assert!(matches!(room, Room::Copied(Some(_))), "{room:?}");
         assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
         std::fs::remove_dir_all(&dir).unwrap();
+    }
+
+    /// Runs only with `FUSENET_TEST_TWO_MOUNTS` naming two folders, `a:b`, that are mounts of their
+    /// own of one filesystem, as the volumes of a container are:
+    /// `sudo unshare -m sh -c 'mount --bind /d/a /d/a; mount --bind /d/b /d/b; ...'`.
+    #[test]
+    fn two_mounts_of_one_filesystem_need_room_for_a_copy() {
+        let Some(mounts) = std::env::var_os("FUSENET_TEST_TWO_MOUNTS") else {
+            return;
+        };
+        let mounts: Vec<_> = std::env::split_paths(&mounts).collect();
+        let [work, output] = &mounts[..] else {
+            panic!("two folders, a:b");
+        };
+        std::fs::write(work.join("linked"), b"").unwrap();
+        let linked = std::fs::hard_link(work.join("linked"), output.join("linked"));
+        std::fs::remove_file(work.join("linked")).unwrap();
+        let error = linked.unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::CrossesDevices);
+
+        let (room, disks) = measure(&work.join("job"), &output.join("job"), work);
+        assert!(!matches!(room, Room::Linked(_)), "{room:?}");
+        assert!(disks.copy.is_some());
     }
 }

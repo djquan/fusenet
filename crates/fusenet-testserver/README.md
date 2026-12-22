@@ -70,7 +70,7 @@ A search answers newest first and honours `q` (every word, any case), `cat` (a p
 | `error` | Every request: this status and error document, for example `200` with code 100, 300 or 500 |
 | `takedowns` | The download of a guid answers `404`, `410`, or `200` with error 300. The release is still listed |
 | `non_nzb` | The download of a guid answers `200` with an HTML page |
-| `malformed` | `Items`: items 1, 3, 5 and 7 of every page have no title, no link, an unreadable size and date, and a mismatched tag. `Truncated`: 60 percent of the document. `Html`: a Cloudflare block page |
+| `malformed` | `Items`: items 1, 3, 5 and 7 of every page have no title, no link, an unreadable size and date, and a mismatched tag. `Truncated`: 60 percent of the document. `Html`: a Cloudflare block page with `200`. `Blocked`: the same page with `403` |
 | `missing_sizes` | No size anywhere, and `length="0"` |
 | `api_limits` | `<newznab:apilimits>` with these numbers on every page |
 | `page_cap` | At most this many items a page whatever `limit` says: a short page while older releases remain |
@@ -178,7 +178,7 @@ async fn main() -> std::io::Result<()> {
 
 ## The fake Pushover
 
-`PushoverServer` takes `POST /1/messages.json` and `POST /1/users/validate.json` for one application token and one user key, and keeps what it took for `messages()`. It refuses with `400`, the field that is wrong as `"invalid"` and Pushover's words, checks the lengths Pushover's API states, and answers `429` once `remaining` messages are spent. A test sets `[pushover] url` to `url()`.
+`PushoverServer` takes `POST /1/messages.json` and `POST /1/users/validate.json` for one application token and one user key, and keeps what it took for `messages()`. It refuses with `400`, the field that is wrong as `"invalid"` and Pushover's words, checks the lengths Pushover's API states, and answers `429` once `remaining` messages are spent. With `quotes_keys` it refuses every message in words that hold the keys it was sent with. A test sets `[pushover] url` to `url()`.
 
 ## The faults of the web services
 

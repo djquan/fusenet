@@ -236,7 +236,7 @@ async fn a_database_from_a_newer_fusenet_is_not_opened_and_does_not_keep_the_loc
             error,
             StoreError::SchemaTooNew {
                 found: 99,
-                supported: 20
+                supported: 21
             }
         ),
         "{error:?}"
@@ -305,6 +305,27 @@ async fn a_database_an_older_run_left_with_looser_modes_is_made_private() {
     }
     store.shutdown().await.unwrap();
     drop(held_open);
+}
+
+/// The log of a large commit is not kept beside the database at its size for as long as the server
+/// runs: the writes after it take it back to what it is on any other day.
+#[tokio::test]
+async fn the_write_ahead_log_of_a_large_commit_shrinks_with_the_writes_after_it() {
+    let dir = TempDir::new("store-wal");
+    let store = open(&dir);
+    let wal = || {
+        std::fs::metadata(dir.path().join("fusenet.db-wal"))
+            .unwrap()
+            .len()
+    };
+    let large = vec![7; 32 << 20];
+    store.set_meta(MetaKey::BootId, large).await.unwrap();
+    assert!(wal() > 32 << 20, "{} bytes", wal());
+    for _ in 0..3 {
+        store.set_meta(MetaKey::BootId, "small").await.unwrap();
+    }
+    assert!(wal() <= 4 << 20, "{} bytes are kept", wal());
+    store.shutdown().await.unwrap();
 }
 
 #[tokio::test]

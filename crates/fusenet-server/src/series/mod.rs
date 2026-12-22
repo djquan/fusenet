@@ -61,7 +61,7 @@ use crate::domain::{
 use crate::indexers::Clock;
 use crate::outbound::BuildError;
 use crate::settings::{Live, set_series_category};
-use crate::store::{AcrossRow, ReplaceAsked, Store};
+use crate::store::{AcrossRow, LibraryKind, ReplaceAsked, Store};
 
 /// The Newznab category a show's downloads are filed under: TV.
 const TV_NEWZNAB_CATEGORY: u32 = 5000;
@@ -118,7 +118,11 @@ impl Series {
     /// The library as the settings are now: the folder of the series category.
     pub fn library(&self) -> Library {
         let snapshot = self.inner.live.snapshot();
-        Library::of(&snapshot, &snapshot.settings.series.category)
+        Library::of(
+            &snapshot,
+            LibraryKind::Series,
+            &snapshot.settings.series.category,
+        )
     }
 
     /// The time the service reads.
@@ -303,13 +307,14 @@ impl Series {
 
     /// The watched shows that want an episode now (aired, monitored, with a number, no file and no
     /// live grab), `limit` of them from `offset`: the one whose newest wanted episode aired last
-    /// first, each with all its episodes.
+    /// first, each with the episodes it wants.
     pub async fn wanted(&self, limit: u32, offset: u32) -> Result<Wanted, SeriesError> {
         let now = self.inner.clock.now();
         let found = self.inner.store.wanted_shows(now, limit, offset).await?;
         let mut shows = Vec::with_capacity(found.shows.len());
         for id in found.shows {
-            shows.extend(self.detail(id).await?);
+            let rows = self.inner.store.series_missing(id, now).await?;
+            shows.extend(rows.map(|rows| ShowDetail::of(rows, now)));
         }
         Ok(Wanted {
             shows,
@@ -330,16 +335,8 @@ impl Series {
     /// last search of the show, each season and each episode, from one read of the store. `None` when no such show is watched.
     pub async fn detail(&self, id: SeriesId) -> Result<Option<ShowDetail>, SeriesError> {
         let now = self.inner.clock.now();
-        let Some(rows) = self.inner.store.series_episodes(id).await? else {
-            return Ok(None);
-        };
-        Ok(Some(ShowDetail {
-            episodes: model::views(&rows, now),
-            specials: model::special_views(&rows, now),
-            search: rows.search,
-            season_searches: rows.season_searches,
-            show: rows.series,
-        }))
+        let rows = self.inner.store.series_episodes(id).await?;
+        Ok(rows.map(|rows| ShowDetail::of(rows, now)))
     }
 
     /// The show that each of `jobs` was grabbed for, by the watcher or by a person, from one read of

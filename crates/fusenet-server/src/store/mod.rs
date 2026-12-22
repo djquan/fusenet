@@ -45,7 +45,6 @@ mod target;
 pub(crate) mod testing;
 mod writer;
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -62,7 +61,7 @@ pub use arrivals::{
 pub use edit::CategoryChange;
 pub use error::StoreError;
 pub use events::{
-    EventPage, EventPageQuery, EventRow, EventScope, FailureSpan, GroupBy, KindTotals, Tally,
+    EventCounts, EventPage, EventPageQuery, EventRow, EventScope, FailureSpan, KindTotals, Tally,
 };
 pub use history::{Counted, Failed, HISTORY_LIMIT, HistoryPage, HistoryQuery, Taking};
 pub use indexers::{
@@ -70,7 +69,7 @@ pub use indexers::{
     RELEASE_KEEP_SECS, ReleaseRow, StateRow, WARNING_KEEP,
 };
 pub use job::{Added, Fetch, JobRelease, NewGrab, NewJob};
-pub use library::{LibraryGrab, LibraryPick, Placing};
+pub use library::{LibraryGrab, LibraryKind, LibraryPick, Placing};
 pub use lock::{
     DataDirLock, Holder, LOCK_FILE, LockError, RUNNING_FILE, lock_holder, record_listen,
     recorded_listen,
@@ -94,7 +93,7 @@ pub use series::{
 };
 pub use session::{SessionRow, WarningRow};
 
-use crate::domain::{JobRow, NzoId, Timestamp};
+use crate::domain::{JobRow, NzoId, Said, Timestamp};
 use files::Layout;
 use readers::Readers;
 use writer::{Command, Counters, Message, Reply, Sql, Writer};
@@ -105,6 +104,10 @@ const READERS: usize = 4;
 const CHANNEL: usize = 1024;
 /// `PRAGMA cache_size`: 512 KiB per connection.
 const CACHE_SIZE: i64 = -512;
+/// `PRAGMA journal_size_limit`: 4 MiB, a little over what SQLite lets the write-ahead log grow to
+/// between two checkpoints (1,000 pages). Without it the log of one large commit keeps its size on
+/// the disk for as long as the server runs.
+const WAL_KEPT: i64 = 4 << 20;
 /// How long a connection waits for a lock another holds, in milliseconds.
 const BUSY_TIMEOUT: u64 = 5_000;
 
@@ -131,7 +134,11 @@ struct Inner {
     writes: mpsc::Sender<Message>,
     readers: Readers,
     counters: Arc<Counters>,
-    retiring: Mutex<HashSet<String>>,
+    retiring: Mutex<Said>,
+    /// The counts of every event, which the reads of them keep up to date.
+    counted: Arc<std::sync::Mutex<events::Counted>>,
+    /// The counts of history since it last changed.
+    kept: Arc<std::sync::Mutex<history::Kept>>,
 }
 
 impl Store {
@@ -170,6 +177,8 @@ impl Store {
                 readers,
                 counters,
                 retiring: Mutex::default(),
+                counted: Arc::default(),
+                kept: Arc::default(),
             }),
         })
     }
@@ -516,17 +525,18 @@ impl Store {
     }
 }
 
-/// Makes the writing connection count two things its transactions do, in a temporary table that
+/// Makes the writing connection count three things its transactions do, in a temporary table that
 /// temporary triggers bump in the same transaction as the change, so that the writer can read the
-/// numbers after each commit (`Store::job_changes`, `Store::session_ends`): the rows of `job` that
-/// were inserted, updated or deleted, and the rows of `session` that were deleted. Nothing of it is
+/// numbers after each commit (`Store::job_changes`, `Store::session_ends`, `events::Counted`): the rows
+/// of `job` that were inserted, updated or deleted, and the rows of `session` and of `indexer_event`
+/// that were deleted. Nothing of it is
 /// in the database file. The columns take NULL, which nothing writes: with a constraint on them
 /// SQLite would journal every delete in case the trigger fails.
 fn count_changes(conn: &Connection) -> Result<(), StoreError> {
     conn.pragma_update(None, "temp_store", "MEMORY")?;
     conn.execute_batch(
-        "CREATE TEMP TABLE changes (jobs INTEGER, sessions INTEGER);
-         INSERT INTO temp.changes VALUES (0, 0);
+        "CREATE TEMP TABLE changes (jobs INTEGER, sessions INTEGER, events INTEGER);
+         INSERT INTO temp.changes VALUES (0, 0, 0);
          CREATE TEMP TRIGGER job_inserted AFTER INSERT ON main.job
            BEGIN UPDATE temp.changes SET jobs = jobs + 1; END;
          CREATE TEMP TRIGGER job_updated AFTER UPDATE ON main.job
@@ -534,7 +544,9 @@ fn count_changes(conn: &Connection) -> Result<(), StoreError> {
          CREATE TEMP TRIGGER job_deleted AFTER DELETE ON main.job
            BEGIN UPDATE temp.changes SET jobs = jobs + 1; END;
          CREATE TEMP TRIGGER session_deleted AFTER DELETE ON main.session
-           BEGIN UPDATE temp.changes SET sessions = sessions + 1; END;",
+           BEGIN UPDATE temp.changes SET sessions = sessions + 1; END;
+         CREATE TEMP TRIGGER event_deleted AFTER DELETE ON main.indexer_event
+           BEGIN UPDATE temp.changes SET events = events + 1; END;",
     )?;
     Ok(())
 }
@@ -554,6 +566,7 @@ fn open_writer(layout: &Layout, config: Option<&Path>) -> Result<Connection, Sto
     conn.pragma_update(None, "synchronous", "FULL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "cache_size", CACHE_SIZE)?;
+    conn.pragma_update_and_check(None, "journal_size_limit", WAL_KEPT, |_| Ok(()))?;
     let mut settings = vec![layout.data_dir().join("secrets.toml")];
     settings.extend(config.map(Path::to_owned));
     migrate::migrate_keeping(&mut conn, migrate::MIGRATIONS, &layout.backups(), &settings)?;
@@ -603,6 +616,7 @@ mod tests {
         for sql in [
             "DELETE FROM job WHERE nzo_id = 'x'",
             "DELETE FROM session WHERE token_hash = x'00'",
+            "DELETE FROM indexer_event WHERE at < 0",
         ] {
             let steps: Vec<String> = conn
                 .prepare(&format!("EXPLAIN {sql}"))
@@ -644,6 +658,53 @@ mod tests {
             Ok(calls.unwrap().parse().unwrap())
         };
         store.sql(count).await.unwrap()
+    }
+
+    /// Every page asks when an indexer began to fail, for as long as it fails, among 90 days of
+    /// events of busy ones: it reads few of them, whichever way the indexer fails.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn when_an_indexer_began_to_fail_is_read_from_few_events_however_long_it_has_failed() {
+        let dir = TempDir::new("failing-reads");
+        let lock = DataDirLock::acquire(dir.path()).unwrap();
+        let store = Store::open(lock).unwrap();
+        // Indexers 1 to 4 answer all the while. 5 answered until 20,000 and failed now and then
+        // since, 6 never answered, 7 failed once at 20,001 and was not asked again, and 8 began to
+        // fail at the end.
+        let fill = |conn: &Connection| {
+            conn.execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 60000), \
+                 one(id) AS (VALUES (1), (2), (3), (4), (5), (6), (7), (8)), \
+                 asked(id, at, ok) AS (SELECT id, i, CASE id WHEN 5 THEN i <= 20000 WHEN 6 THEN 0 \
+                     WHEN 7 THEN i <= 20000 WHEN 8 THEN i <= 59980 ELSE 1 END \
+                   FROM n CROSS JOIN one ON i % 8 = id - 1) \
+                 INSERT INTO indexer_event (indexer_id, at, kind, ok, millis, user_agent) \
+                   SELECT id, at, CASE WHEN at % 3 THEN 'rss' ELSE 'query' END, ok, 120, 'fusenet' \
+                   FROM asked WHERE ok OR id = 8 OR at % 1000 = id - 1 AND (id <> 7 OR at < 21000) \
+                   ORDER BY at;",
+            )?;
+            Ok(())
+        };
+        store.sql(fill).await.unwrap();
+        let now = Timestamp::from_secs(60_000);
+        for (indexer, first, last) in [
+            (5, 20_004, 59_004),
+            (6, 5, 59_005),
+            (7, 20_006, 20_006),
+            (8, 59_983, 59_999),
+        ] {
+            let before = writer_reads(&store).await;
+            let span = store
+                .sql(move |conn| events::failure_span(conn, indexer, now))
+                .await;
+            assert_eq!(
+                span.unwrap(),
+                Some(FailureSpan { first, last }),
+                "{indexer}"
+            );
+            let reads = writer_reads(&store).await - before;
+            assert!(reads < 100, "{reads} reads for indexer {indexer}");
+        }
     }
 
     /// The step of every minute looks for the episodes that are due among those that are missing. By

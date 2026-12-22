@@ -223,14 +223,17 @@ fn option_sets(slice_size: u64) -> Vec<RepairOptions> {
         RepairOptions {
             chunk_size: tiny,
             memory_limit: usize::MAX,
+            ..RepairOptions::default()
         },
         RepairOptions {
             chunk_size: 1000,
             memory_limit: 50_000,
+            ..RepairOptions::default()
         },
         RepairOptions {
             chunk_size: 1 << 20,
             memory_limit: 20_000,
+            ..RepairOptions::default()
         },
     ]
 }

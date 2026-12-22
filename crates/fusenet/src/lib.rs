@@ -30,6 +30,7 @@ mod names;
 mod options;
 mod plan;
 mod postprocess;
+mod readahead;
 mod report;
 mod resume;
 mod scheduler;

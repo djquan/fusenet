@@ -11,8 +11,10 @@
 # today (UTC) equal to the test server's own BODY counter, and the history header's four sizes agree.
 # Sonarr then removes the folder itself and calls history delete with del_files=1 and archive=1: the
 # row leaves history, is in the archive, and no work directory is left. A job whose articles no
-# server has ends Failed with its work directory as `storage`, and history delete with del_files=1
-# and archive=0 takes the directory and the row. Needs:
+# server has ends Failed with its work directory as `storage`. The server is stopped, the failure is
+# made eight days old in the database, and the next start deletes the directory and keeps the row,
+# which a retry downloads again. History delete with del_files=1 and archive=0 then takes the
+# directory and the row. Needs:
 #   FIXTURE=dod3-obfuscated-rar PAYLOAD="9f2c4a7e1b3d5f60a8c1e7d2b4f6a0c3.mkv:2000000 9f2c4a7e1b3d5f60a8c1e7d2b4f6a0c3.srt:30000" scripts/launch.sh --serve --serve-news --slow 150000
 # Writes evidence/serve-history-handoff-*/ in the run directory, with every poll in polls.txt.
 #
@@ -194,6 +196,30 @@ expect "the failed job says why" test -n "$(jq -r .fail_message "$d/slot.json")"
 expect "its storage is its work directory, under \$WEB_WORK, and it is there" \
   sh -c "case '$storage' in '$WEB_WORK'/*) test -d '$storage' ;; *) false ;; esac"
 expect "nothing was published to the category folder" test -z "$(ls -A "$WEB_COMPLETE/tv")"
+
+# The server is off while the failure turns eight days old: the next start deletes the files, keeps
+# the row, and a retry fetches it all again.
+said=$(jq -r .fail_message "$d/slot.json")
+expect "shh-partials: the failure names no folder in words, which storage does" \
+  test -n "$said" -a "${said#*"$WEB_WORK"}" = "$said"
+expect "the server stops on SIGTERM" stop_web
+python3 -I -c 'import os, sqlite3, sys, time
+os.utime(sys.argv[3] + "/journal", (time.time() - 8 * 86400,) * 2)
+connection = sqlite3.connect(sys.argv[1])
+connection.execute("UPDATE job SET finished = finished - 8 * 86400 WHERE nzo_id = ?", (sys.argv[2],))
+connection.commit()' "$WEB_DIR/fusenet.db" "$gone" "$storage"
+expect "and leaves the work directory" test -d "$storage"
+start_web
+expect "the server starts again" wait_web_ready
+expect "shh-partials: the work directory of the job that failed eight days ago is deleted" \
+  wait_until 30 test ! -e "$storage"
+expect "shh-partials: its row is still in history, Failed for the same reason" \
+  test "$(sab 'mode=history&limit=0' | jq -r --arg id "$gone" '.history.slots[] | select(.nzo_id == $id) | "\(.status) \(.fail_message)"')" = "Failed $said"
+gone=$(sab "mode=retry&value=$gone" | jq -r '.nzo_id // empty')
+expect "shh-partials: a retry makes a new job of the stored NZB" test -n "$gone"
+poll_job "$gone" "$d"
+expect "shh-partials: which runs, and fails as the first did, with a work directory again" \
+  test "$(jq -r '"\(.status) \(.fail_message)"' "$d/slot.json")" = "Failed $said" -a -d "$storage"
 call remove-gone -G -H "X-Api-Key: $key" --data-urlencode mode=history --data-urlencode name=delete \
   --data-urlencode "value=$gone" --data-urlencode del_files=1 --data-urlencode archive=0 \
   --data-urlencode output=json "$WEB_URL/api"

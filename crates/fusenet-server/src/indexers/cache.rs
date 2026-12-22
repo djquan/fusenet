@@ -39,7 +39,7 @@ impl<V> Cache<V> {
     /// after `now` was put there by a clock that was ahead, and is gone too.
     pub fn get(&mut self, key: &str, now: i64) -> Option<Arc<V>> {
         let entry = self.entries.get_mut(key)?;
-        if !(0..self.ttl).contains(&now.saturating_sub(entry.stored)) {
+        if !is_young(entry.stored, self.ttl, now) {
             let gone = self.entries.remove(key)?;
             self.bytes -= gone.bytes;
             return None;
@@ -50,11 +50,12 @@ impl<V> Cache<V> {
     }
 
     /// Keeps `value`, which takes `bytes`, under `key`. The key and the entry count as well. An
-    /// entry bigger than the whole cache is not kept. Whatever was used longest ago goes until
-    /// the new entry fits.
+    /// entry bigger than the whole cache is not kept. What is too old goes, and then whatever was
+    /// used longest ago until the new entry fits.
     pub fn put(&mut self, key: String, value: V, bytes: usize, now: i64) -> Arc<V> {
         let value = Arc::new(value);
         let bytes = bytes + buffer(key.capacity()) + size_of::<(String, Entry<V>)>();
+        self.expire(now);
         if let Some(old) = self.entries.remove(&key) {
             self.bytes -= old.bytes;
         }
@@ -88,6 +89,21 @@ impl<V> Cache<V> {
         value
     }
 
+    /// Drops the entries that [`get`](Self::get) would not give at `now`.
+    pub fn expire(&mut self, now: i64) {
+        let (ttl, bytes) = (self.ttl, &mut self.bytes);
+        self.entries.retain(|_, entry| {
+            let keep = is_young(entry.stored, ttl, now);
+            if !keep {
+                *bytes -= entry.bytes;
+            }
+            keep
+        });
+        if self.entries.is_empty() {
+            self.entries = HashMap::new();
+        }
+    }
+
     /// The bytes the entries take.
     pub fn bytes(&self) -> usize {
         self.bytes
@@ -102,6 +118,12 @@ impl<V> Cache<V> {
     pub fn is_empty(&self) -> bool {
         self.entries.is_empty()
     }
+}
+
+/// Whether an entry stored at `stored` may be given at `now`. One of a time after `now` was put there
+/// by a clock that was ahead, and may not.
+fn is_young(stored: i64, ttl: i64, now: i64) -> bool {
+    (0..ttl).contains(&now.saturating_sub(stored))
 }
 
 #[cfg(test)]

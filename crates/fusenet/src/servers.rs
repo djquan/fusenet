@@ -117,13 +117,33 @@ pub(crate) struct ServerStats {
     pub(crate) retries: u32,
 }
 
+/// The way back from "too many connections". A server often says that because it still counts
+/// the sessions of the job before, so the connections it cost the job are tried again: one after
+/// a [`Tuning::penalty`], and twice as many after each further one in which none was refused. A
+/// refusal starts again at one, after twice the wait, up to 16 times the first.
+#[derive(Debug, Default, Clone, Copy)]
+struct Regain {
+    /// When to try the next ones.
+    at: Option<Instant>,
+    /// How many were tried last, or 0 when the last answer was a refusal.
+    tried: u16,
+    /// Tries in a row that ended in a refusal.
+    refused: u32,
+}
+
 pub(crate) struct ServerState {
     pub(crate) runtime: ServerRuntime,
     pub(crate) health: Health,
     /// A connection to it has been made, so a failure now is an outage and not a mistake.
     proven: bool,
-    /// Connections it may have now. Falls when the server says it has too many.
+    /// Connections it is configured for, or as many as the job has use for.
+    configured: u16,
+    /// Connections it may have now. Falls when the server says it has too many, and rises again
+    /// as [`regain`](Self::regain) says.
     target: u16,
+    /// While `target` is below `configured`: how the job finds out whether the server has room
+    /// again.
+    regain: Regain,
     /// Connections that are not parked.
     active: u16,
     /// Failures since an article last came back, connection or transfer, once it is proven.
@@ -145,7 +165,9 @@ impl ServerState {
             runtime,
             health: Health::Usable,
             proven: false,
+            configured: connections,
             target: connections,
+            regain: Regain::default(),
             active: connections,
             failures: 0,
             unanswered: 0,
@@ -245,9 +267,16 @@ impl ServerState {
     }
 
     /// The server said it has no room for another connection. Returns whether the connection
-    /// that was refused is parked for good: the server's limit is lower than the number of
-    /// connections the job holds on it.
-    pub(crate) fn note_connection_limit(&mut self) -> bool {
+    /// that was refused is parked: the server's limit is lower than the number of connections the
+    /// job holds on it.
+    pub(crate) fn note_connection_limit(&mut self, now: Instant, tuning: &Tuning) -> bool {
+        if self.regain.tried > 0 {
+            self.regain.tried = 0;
+            self.regain.refused += 1;
+            self.regain.at = None;
+        }
+        let wait = tuning.penalty * (1 << self.regain.refused.min(4));
+        self.regain.at.get_or_insert(now + wait);
         self.target = self.target.saturating_sub(1).max(1);
         if self.active > self.target {
             self.active -= 1;
@@ -257,7 +286,43 @@ impl ServerState {
         }
     }
 
-    /// The job closed every connection and starts `target` new ones, none of them parked.
+    /// How many parked connections may try again now.
+    pub(crate) fn regain(&mut self, now: Instant, tuning: &Tuning) -> u16 {
+        if self.target >= self.configured {
+            self.regain = Regain::default();
+            return 0;
+        }
+        if self.regain.at.is_none_or(|at| now < at) || !self.usable() {
+            return 0;
+        }
+        let more = match self.regain.tried {
+            0 => 1,
+            held => {
+                self.regain.refused = 0;
+                held.saturating_mul(2)
+            }
+        };
+        let more = more.min(self.configured - self.target);
+        self.target += more;
+        self.active += more;
+        self.regain.tried = more;
+        self.regain.at = Some(now + tuning.penalty);
+        more
+    }
+
+    /// When [`regain`](Self::regain) next has a connection to give back.
+    pub(crate) fn regain_at(&self) -> Option<Instant> {
+        self.regain
+            .at
+            .filter(|_| self.target < self.configured && self.usable())
+    }
+
+    /// Connections the job makes tasks for, the parked ones included.
+    pub(crate) fn configured(&self) -> u16 {
+        self.configured
+    }
+
+    /// The job closed every connection and starts new ones, all but `target` of them parked.
     pub(crate) fn reset_connections(&mut self) {
         self.idle_linked.clear();
         self.idle_unlinked.clear();
@@ -492,17 +557,17 @@ mod tests {
     fn a_server_that_says_it_is_full_loses_one_connection_each_time_down_to_one() {
         let mut server = server(3);
         assert!(
-            server.note_connection_limit(),
+            server.note_connection_limit(Instant::now(), &Tuning::default()),
             "three held, two allowed: park"
         );
         assert_eq!(server.target(), 2);
         assert!(
-            server.note_connection_limit(),
+            server.note_connection_limit(Instant::now(), &Tuning::default()),
             "two held, one allowed: park"
         );
         assert_eq!(server.target(), 1);
         assert!(
-            !server.note_connection_limit(),
+            !server.note_connection_limit(Instant::now(), &Tuning::default()),
             "the last connection is never parked"
         );
         assert_eq!(server.target(), 1);
@@ -511,8 +576,50 @@ mod tests {
     #[test]
     fn a_server_with_one_connection_keeps_it_whatever_it_says() {
         let mut server = server(1);
-        assert!(!server.note_connection_limit());
+        assert!(!server.note_connection_limit(Instant::now(), &Tuning::default()));
         assert_eq!(server.target(), 1);
+    }
+
+    #[test]
+    fn connections_lost_to_a_full_server_come_back_one_then_two_then_four_a_penalty_apart() {
+        let tuning = Tuning::default();
+        let start = Instant::now();
+        let after = |penalties: u32| start + tuning.penalty * penalties;
+        let mut server = server(10);
+        for _ in 0..9 {
+            assert!(server.note_connection_limit(start, &tuning));
+        }
+        assert_eq!((server.target(), server.regain_at()), (1, Some(after(1))));
+        assert_eq!(server.regain(start, &tuning), 0, "not at once");
+        assert_eq!(server.regain(after(1), &tuning), 1);
+        assert_eq!(server.regain(after(1), &tuning), 0);
+        assert_eq!(server.regain(after(2), &tuning), 2);
+        assert_eq!(server.regain(after(3), &tuning), 4);
+        assert_eq!(
+            server.regain(after(4), &tuning),
+            2,
+            "no more than configured"
+        );
+        assert_eq!((server.target(), server.regain_at()), (10, None));
+        assert_eq!(server.regain(after(5), &tuning), 0);
+    }
+
+    #[test]
+    fn a_server_that_is_still_full_is_tried_with_one_connection_ever_less_often() {
+        let tuning = Tuning::default();
+        let mut now = Instant::now();
+        let mut server = server(10);
+        for _ in 0..6 {
+            server.note_connection_limit(now, &tuning);
+        }
+        for penalties in [1, 2, 4, 8, 16, 16] {
+            let at = server.regain_at().unwrap();
+            assert_eq!(at, now + tuning.penalty * penalties);
+            assert_eq!(server.regain(at, &tuning), 1);
+            assert!(server.note_connection_limit(at, &tuning), "refused again");
+            assert_eq!(server.target(), 4);
+            now = at;
+        }
     }
 
     #[test]

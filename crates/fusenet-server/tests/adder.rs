@@ -789,6 +789,40 @@ mod links {
         assert_eq!(rig.wakes(), 1);
     }
 
+    /// The data directory cannot take the NZB as it arrives, as when its disk is full for a
+    /// while. The job does not stay grabbing until the next restart: its NZB is kept once there is
+    /// room, and the link is not asked again for it.
+    #[tokio::test]
+    async fn an_nzb_that_could_not_be_kept_is_kept_when_the_data_directory_takes_it() {
+        let rig = rig("", &[0]);
+        let staging = rig.dir.path().join("nzb/tmp");
+        let away = rig.dir.path().join("away");
+        let bytes = nzb("late", None, None);
+        let origin = {
+            let (staging, away) = (staging.clone(), away.clone());
+            Origin::start(move |_| {
+                std::fs::rename(&staging, &away).unwrap();
+                Answer::ok(bytes.clone())
+            })
+        };
+        let id = rig
+            .add_url(&origin.url("/late.nzb"), &wanted(), Credential::Full)
+            .await;
+        // The task has met the failure by now: it ended, or it waits to try again.
+        for _ in 0..50 {
+            if away.exists() && rig.adder.grabber().running() == 0 {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(away.exists(), "the link was fetched");
+        assert_eq!(rig.row(&id).await.kind(), PhaseKind::Grabbing);
+        std::fs::rename(&away, &staging).unwrap();
+        rig.until(&id, PhaseKind::Waiting).await;
+        assert_eq!(origin.seen().len(), 1);
+        assert_eq!(rig.wakes(), 1);
+    }
+
     #[tokio::test]
     async fn a_link_that_never_answers_ends_as_failed_after_its_last_try_and_keeps_its_link() {
         let origin = Origin::start(|_| Answer::status(502, "bad gateway"));

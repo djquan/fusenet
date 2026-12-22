@@ -2,13 +2,14 @@
 //! disk, and when the dispatcher next has to look (HP20, HP17).
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use fusenet::{Engine, JobId, human_size};
 
 use super::{Actor, Probe, Probed, Why, held_for};
-use crate::domain::dispatch::{Cause, Stopped, due};
+use crate::category_dir::write_probe;
+use crate::domain::dispatch::{Cause, LEAST_ROOM, Stopped, due};
 use crate::domain::watchdog::{self, Move};
 use crate::domain::{
     Hold, HoldKind, JobRow, NzoId, PauseReason, PauseState, Phase, Progress, QueueState, Timestamp,
@@ -79,6 +80,16 @@ fn free_space_now(path: &Path) -> Option<u64> {
         .map(|stats| stats.available_space())
 }
 
+/// Whether the disk `path` is on takes a new file, as far as its room goes. Blocks.
+fn takes_a_file(path: &Path) -> bool {
+    let made = path
+        .ancestors()
+        .find(|dir| dir.is_dir())
+        .map_or(Ok(()), write_probe);
+    let full = [io::ErrorKind::StorageFull, io::ErrorKind::QuotaExceeded];
+    !made.is_err_and(|error| full.contains(&error.kind()))
+}
+
 async fn free_space(path: &Path) -> Option<u64> {
     let path = path.to_owned();
     tokio::task::spawn_blocking(move || free_space_now(&path))
@@ -90,21 +101,72 @@ async fn free_space(path: &Path) -> Option<u64> {
 /// Whether the disk `path` is on has `needed` bytes free beside what `engine`'s jobs are promised
 /// there, and `download_free` on top: the engine's rule at submit, which the refusal's `needed`
 /// leaves the promises out of because they change as those jobs write and end. A disk that
-/// cannot be read has room: the engine's own check at submit decides.
-async fn has_room(
+/// cannot be read has room: the engine's own check at submit decides. One that takes no new file has
+/// none, whatever it tells: a user share of Unraid that is below its "Minimum free space" is one.
+pub(super) async fn has_room(
     path: &Path,
     needed: u64,
     download_free: Option<u64>,
-    engine: Option<&Engine>,
+    engine: &Engine,
 ) -> bool {
-    let (path, engine) = (path.to_owned(), engine.cloned());
+    let (path, engine) = (path.to_owned(), engine.clone());
     tokio::task::spawn_blocking(move || {
-        let promised = engine.map_or(0, |engine| engine.promised_at(&path));
+        let promised = engine.promised_at(&path);
         free_space_now(&path)
             .is_none_or(|free| watchdog::room(free, needed, promised, download_free))
+            && takes_a_file(&path)
     })
     .await
     .unwrap_or(true)
+}
+
+/// Whether the job's own disk is too small for it even with nothing else on it. One whose size cannot
+/// be read is not. `download_free` does not count: a person can lower it.
+///
+/// `path` need not exist: a refusal at submit names the work directory, which the engine has made,
+/// or the output directory, which it makes when the job is done. So the disk is read at the nearest
+/// folder above, and that is the disk below the mount point when the job's own is not mounted. It
+/// is sure to be the job's own in `work_dir`, and at or in one of the `finished` folders of the
+/// settings when it holds something, as an empty folder may be a mount point.
+pub(super) async fn never_fits(
+    path: &Path,
+    needed: u64,
+    work_dir: &Path,
+    finished: &[PathBuf],
+) -> bool {
+    let (path, work_dir, finished) = (path.to_owned(), work_dir.to_owned(), finished.to_vec());
+    let size = tokio::task::spawn_blocking(move || {
+        let there = path.ancestors().find(|dir| dir.exists())?;
+        let holds_something = || {
+            there
+                .read_dir()
+                .is_ok_and(|mut found| found.next().is_some())
+        };
+        let own = there.starts_with(work_dir)
+            || (finished.iter().any(|dir| there.starts_with(dir)) && holds_something());
+        let stats = own.then(|| fs4::statvfs(there).ok())??;
+        Some(stats.total_space())
+    });
+    let size = size.await.ok().flatten().filter(|&total| total > 0);
+    size.is_some_and(|total| needed > total)
+}
+
+/// What a job waits for on the disk of `path` when it was full again though it had the room the job was
+/// thought to need: more than it has now. Another try with no more room would end the same way.
+pub(super) async fn more_than_is_free(path: &Path) -> u64 {
+    let free = free_space(path).await.unwrap_or(0);
+    free.saturating_add(LEAST_ROOM)
+}
+
+/// Whether the work directory of the held `row` is still another's, so that its job would be refused
+/// as busy again. Blocks on the disk of the work directory only.
+async fn is_busy_still(row: &JobRow, engine: &Engine) -> bool {
+    let Some(content) = row.nzb().map(|nzb| nzb.content) else {
+        return false;
+    };
+    let engine = engine.clone();
+    let asked = tokio::task::spawn_blocking(move || engine.is_in_use(content));
+    asked.await.unwrap_or(false)
 }
 
 /// Asks `servers` for the first article of the NZB's largest file, which is what `check_article`
@@ -177,15 +239,21 @@ fn seconds(later: Timestamp, now: Timestamp) -> Duration {
 
 impl Actor {
     /// Releases the holds that are due: a busy job at its next try, a disk-held job when its disk
-    /// has the room, and, when the servers are held and the next probe is due, asks them. Says
-    /// whether it released a job, which the rule must read again.
+    /// has the room, and, when the servers are held and the next probe is due, asks them, unless a
+    /// job is `downloading`: its connections may be all the servers allow. A busy job that would be
+    /// refused again waits on beside a job that downloads, which it could stop for its try. With no engine there is
+    /// nothing to try a job with. Says whether it released a job, which the rule must read again.
     pub(super) async fn release_due(
         &mut self,
         rows: &[JobRow],
         now: Timestamp,
         engine: Option<&Engine>,
+        downloading: bool,
     ) -> Result<bool, StoreError> {
         let mut released = false;
+        let Some(engine) = engine else {
+            return Ok(false);
+        };
         let download_free = (self.rules)().download_free;
         for row in rows {
             let Phase::Queued {
@@ -196,6 +264,18 @@ impl Actor {
                 continue;
             };
             let free = match hold {
+                Hold::Busy { since, .. }
+                    if downloading && due(hold, now) && is_busy_still(row, engine).await =>
+                {
+                    let retry = super::timing::secs_up(self.timing.busy_retry);
+                    let next_try = Timestamp::from_secs(now.secs().saturating_add(retry));
+                    let hold = Hold::Busy {
+                        since: *since,
+                        next_try,
+                    };
+                    self.hold_on(row, hold).await?;
+                    false
+                }
                 Hold::Busy { .. } => due(hold, now),
                 Hold::Disk { needed, path, .. } => {
                     has_room(path, *needed, download_free, engine).await
@@ -210,6 +290,9 @@ impl Actor {
                 }
             }
         }
+        if downloading {
+            return Ok(released);
+        }
         let held = rows
             .iter()
             .find_map(|row| held_for(row, HoldKind::Servers).map(|hold| (row, hold)));
@@ -218,7 +301,6 @@ impl Actor {
             self.ask_refused = false;
         }
         if self.questions.idle()
-            && let Some(engine) = engine
             && let Some((row, hold)) = held
             && (self.probe_now || due(hold, now))
             && let Some(nzb) = row.nzb()
@@ -316,26 +398,33 @@ impl Actor {
             since: *since,
             next_probe: next,
         };
+        self.hold_on(&row, hold).await
+    }
+
+    /// Holds a held job on, with what it has and its strikes as they are.
+    async fn hold_on(&self, row: &JobRow, hold: Hold) -> Result<(), StoreError> {
         let progress = Progress {
             bytes_done: row.bytes_done,
             strikes: row.strikes,
         };
-        match self.store.hold(nzo, hold, progress).await {
+        match self.store.hold(&row.nzo_id, hold, progress).await {
             Err(StoreError::JobMoved { .. } | StoreError::NoSuchJob(_)) => Ok(()),
             other => other,
         }
     }
 
     /// How long until something the dispatcher watches is due: the end of a timed pause, the next
-    /// probe while a server is left to ask, the next try of a busy job, the next look at the disks
-    /// (always, so that a `download_free` that is added while a job runs is read within one), and
-    /// when the rule says to look again at a job a higher priority waits for (`look_again`).
+    /// probe while a server is left to ask and no job is `downloading`, the next try of a busy job,
+    /// the next look at the disks (always, so that a `download_free` that is added while a job runs
+    /// is read within one), and when the rule says to look again at a job a higher priority waits
+    /// for (`look_again`).
     pub(super) fn nap_for(
         &self,
         rows: &[JobRow],
         pause: &PauseState,
         now: Timestamp,
         look_again: Option<Duration>,
+        downloading: bool,
     ) -> Option<Duration> {
         let mut least: Option<Duration> = None;
         let mut soon = |wait: Duration| least = Some(least.map_or(wait, |least| least.min(wait)));
@@ -356,10 +445,14 @@ impl Actor {
                 continue;
             };
             match hold {
-                Hold::Busy { next_try, .. } => soon(seconds(*next_try, now)),
+                Hold::Busy { next_try, .. } if self.engine().is_some() => {
+                    soon(seconds(*next_try, now));
+                }
+                Hold::Busy { .. } => {}
                 Hold::Disk { .. } => {}
                 Hold::Servers { next_probe, .. } => {
                     if !std::mem::replace(&mut servers_seen, true)
+                        && !downloading
                         && self.questions.idle()
                         && !self.status.usable().is_empty()
                     {

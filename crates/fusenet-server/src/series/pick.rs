@@ -19,19 +19,18 @@ impl Series {
     /// is of none, or that could be of more than one.
     pub async fn whose(&self, offers: &[Offer]) -> Result<Vec<Option<SeriesId>>, SeriesError> {
         let store = &self.inner.store;
-        let now = self.inner.clock.now();
         let named = store.named_shows().await?;
         let names = Names::of(&named);
         let others: HashMap<_, _> = (named.iter())
             .map(|show| (show.id, show.others.as_slice()))
             .collect();
-        let shows = store.series_counts(now).await?.into_iter().map(|counts| {
-            let show = counts.series;
+        let shows = store.every_series().await?.into_iter().map(|show| {
             let others = others.get(&show.id).copied().unwrap_or_default();
             let read = choose_show(&show, titles(&show, others, &names));
             (show.id, read, Numbers::new(show.numbering, []))
         });
         let shows: Vec<_> = shows.collect();
+        let now = self.inner.clock.now();
         let mut read: HashMap<SeriesId, Option<SeriesEpisodes>> = HashMap::new();
         let mut found = Vec::with_capacity(offers.len());
         for offer in offers {

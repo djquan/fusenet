@@ -5,8 +5,9 @@ use std::fs;
 use std::io;
 use std::os::fd::AsFd;
 use std::path::Path;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use fusenet_nntp::{
     ArticleId, BodyError, Connection, Connector, DiscardBody, ErrorKind, NntpStream,
@@ -75,6 +76,8 @@ struct Inner {
     /// The room each job that has not ended was measured against.
     reservations: Arc<SpaceReservations>,
     shutdown: watch::Sender<bool>,
+    /// Whoever asked for the shutdown stopped waiting for it before the jobs had ended.
+    given_up: Arc<AtomicBool>,
     tasks: Mutex<JoinSet<()>>,
     /// Shared with each job's guard, which must not keep the whole engine alive.
     running: Arc<Mutex<HashSet<JobId>>>,
@@ -130,6 +133,7 @@ impl Engine {
                 post: Arc::new(Semaphore::new(1)),
                 reservations: Arc::default(),
                 shutdown,
+                given_up: Arc::default(),
                 tasks: Mutex::new(JoinSet::new()),
                 running: Arc::new(Mutex::new(HashSet::new())),
             }),
@@ -360,6 +364,7 @@ impl Engine {
             gate: Arc::clone(&self.inner.gate),
             post: Arc::clone(&self.inner.post),
             shutdown: self.inner.shutdown.subscribe(),
+            given_up: Arc::clone(&self.inner.given_up),
             tuning: self.inner.tuning.clone(),
             rate_limit: self.inner.rate_limit.subscribe(),
             pool: Arc::clone(&self.inner.pool),
@@ -450,6 +455,23 @@ impl Engine {
             .into_iter()
             .filter(|job| !running.contains(job))
             .collect()
+    }
+
+    /// When the journal in the job's work directory was last written, by this engine or another
+    /// program: how old what the last run left there is. An error when there is no journal, or it
+    /// cannot be read.
+    pub async fn last_written(&self, job: JobId) -> Result<SystemTime, io::Error> {
+        let work_dir = self.inner.work_dir.clone();
+        tokio::task::spawn_blocking(move || WorkDir::last_written(&work_dir, job))
+            .await
+            .map_err(io::Error::other)?
+    }
+
+    /// Whether a submit of the job would be refused now because it runs: in this engine
+    /// ([`SubmitError::AlreadyRunning`]), or in another, which holds its work directory
+    /// ([`SubmitError::WorkDirInUse`]). Reads the work directory, so it blocks briefly.
+    pub fn is_in_use(&self, job: JobId) -> bool {
+        locked(&self.inner.running).contains(&job) || WorkDir::is_held(&self.inner.work_dir, job)
     }
 
     /// Deletes the job's work directory, and the record of a finished job that
@@ -564,10 +586,35 @@ impl Engine {
     ///
     /// Connections are closed at once, without waiting for the articles in flight, so a rerun
     /// fetches those again and nothing else that was written.
+    ///
+    /// The move of a finished job to its output is not cut short while the caller waits, and on
+    /// another disk it is a copy that can take minutes. A caller that stops waiting ends such a copy
+    /// at its next block, and that job is interrupted like the others: the files already in the
+    /// output stay, and a rerun fetches nothing and puts the rest beside them.
     pub async fn shutdown(self) {
         self.inner.shutdown.send_replace(true);
-        let mut tasks = std::mem::take(&mut *locked(&self.inner.tasks));
-        while tasks.join_next().await.is_some() {}
+        let mut stopping = Stopping {
+            tasks: std::mem::take(&mut *locked(&self.inner.tasks)),
+            given_up: Arc::clone(&self.inner.given_up),
+        };
+        while stopping.tasks.join_next().await.is_some() {}
+    }
+}
+
+/// The jobs a shutdown waits for. A `JoinSet` aborts its tasks when it is dropped, and a job that is
+/// aborted has no result, which reads as a failure of the job. So the tasks left when the caller
+/// stops waiting go on, and are told to cut short what they would otherwise finish.
+struct Stopping {
+    tasks: JoinSet<()>,
+    given_up: Arc<AtomicBool>,
+}
+
+impl Drop for Stopping {
+    fn drop(&mut self) {
+        if !self.tasks.is_empty() {
+            self.given_up.store(true, Ordering::Relaxed);
+        }
+        self.tasks.detach_all();
     }
 }
 
@@ -804,7 +851,7 @@ fn prepare(preparing: &Preparing, nzb_bytes: &[u8]) -> Result<Prepared, SubmitEr
         },
     })?;
     let resume =
-        reconcile(&work, &preparing.scheduled, &replay).map_err(|source| SubmitError::Io {
+        reconcile(&work, &preparing.scheduled, replay).map_err(|source| SubmitError::Io {
             path: work.root.clone(),
             source,
         })?;
@@ -895,7 +942,6 @@ fn physical_cores() -> Option<usize> {
 mod tests {
     use std::future::Future;
     use std::pin::Pin;
-    use std::sync::atomic::{AtomicBool, Ordering};
     use std::task::{Context, Wake, Waker};
 
     use fusenet_testserver::{ArticleSource, Faults, ServerConfig as ServerSetup, TestServer};

@@ -494,6 +494,8 @@ impl World {
             size: 1,
             quality,
         };
+        std::fs::create_dir_all(&self.library).unwrap();
+        std::fs::write(self.library.join(&file.path), b"x").unwrap();
         let settled = self
             .store
             .settle_series_grab(

@@ -31,13 +31,14 @@
 //! What a job's end or refusal means is [`domain::dispatch`](crate::domain::dispatch); holds,
 //! probes and the release of holds are in `hold.rs`, deletes in `remove.rs`, the answers that wait
 //! for a run to end in `owed.rs`, and the start of a run, the power-loss rule and the NZBs that
-//! went missing in `reconcile.rs`.
+//! went missing in `reconcile.rs`. The partial files of old failures go in `partials.rs`.
 
 mod bulk;
 mod edit;
 mod handle;
 mod hold;
 mod owed;
+mod partials;
 mod reconcile;
 mod remove;
 mod surface;
@@ -81,6 +82,7 @@ use crate::server_status::{NewsServer, ServerStatus};
 use crate::settings::EngineSlot;
 use crate::store::{Removed, Store, StoreError};
 use owed::{Owing, Then};
+use partials::Partials;
 
 /// How long the dispatcher waits to try again after the store failed it.
 const STORE_RETRY: Duration = Duration::from_secs(2);
@@ -305,6 +307,8 @@ enum Event {
     Closed,
     Ran(usize, Done),
     Probed(Result<Probed, JoinError>),
+    /// The engine discarded the partial files of an old failure, or would not.
+    PartialsGone(partials::Discard),
     Wake,
     Engine,
     Servers,
@@ -359,6 +363,7 @@ struct Actor {
     queue_read: Option<(u64, Arc<Vec<JobRow>>)>,
     /// The `history_retention` history was last pruned to, and when.
     retained: Option<(HistoryRetention, Instant)>,
+    partials: Partials,
     /// The answers of deletes that wait for runs to end: what each id took.
     removals: Owing<Vec<Vec<Removed>>, Vec<Removed>>,
     /// The answers of `cancel_pp` that wait for runs to end.
@@ -376,6 +381,7 @@ impl Actor {
                 }
                 (at, done) = run_done(&mut self.runs) => Event::Ran(at, done),
                 answer = probed(&mut self.questions.asking) => Event::Probed(answer),
+                done = self.partials.gone() => Event::PartialsGone(done),
                 () = self.wake.notified() => Event::Wake,
                 _ = self.engine_changes.changed() => Event::Engine,
                 _ = self.servers_changes.changed() => Event::Servers,
@@ -401,6 +407,7 @@ impl Actor {
                 }
                 Event::Ran(at, done) => self.ran(at, done).await,
                 Event::Probed(answer) => self.probed(answer).await,
+                Event::PartialsGone(done) => self.partials_gone(done).await,
                 Event::Servers => {
                     self.servers_replaced();
                     Ok(())
@@ -508,6 +515,9 @@ impl Actor {
             reconcile::power_loss(&self.store, engine).await?;
             self.power_loss_owed = false;
         }
+        if let Some(engine) = &engine {
+            self.let_partials_go(engine).await?;
+        }
         loop {
             let now = Timestamp::now();
             if self.watch_disks(engine.as_ref()).await? {
@@ -523,7 +533,12 @@ impl Actor {
             if self.keep_all(&rows, &pause, engine.as_ref()).await? {
                 continue;
             }
-            let owned: Vec<JobId> = self.runs.iter().map(Run::content).collect();
+            let owned: Vec<JobId> = self
+                .runs
+                .iter()
+                .map(Run::content)
+                .chain(self.partials.going())
+                .collect();
             let running: Vec<(NzoId, Running)> = rows
                 .iter()
                 .filter_map(|row| Some((row.nzo_id.clone(), self.running(row)?)))
@@ -541,7 +556,10 @@ impl Actor {
             if downloads.is_none() {
                 self.servers_changed = false;
             }
-            if downloads.is_none() && self.release_due(&rows, now, engine.as_ref()).await? {
+            if self
+                .release_due(&rows, now, engine.as_ref(), downloads.is_some())
+                .await?
+            {
                 continue;
             }
             match next(world) {
@@ -563,7 +581,7 @@ impl Actor {
                         return Ok(None);
                     };
                     if !self.suspend(&nzo, why).await? {
-                        return Ok(self.nap_for(&rows, &pause, now, None));
+                        return Ok(self.nap_for(&rows, &pause, now, None, true));
                     }
                 }
                 Next::Wait(why) => {
@@ -572,7 +590,7 @@ impl Actor {
                         Wait::Preempting(look_again) => Some(look_again),
                         _ => None,
                     };
-                    return Ok(self.nap_for(&rows, &pause, now, again));
+                    return Ok(self.nap_for(&rows, &pause, now, again, downloads.is_some()));
                 }
             }
         }
@@ -744,24 +762,6 @@ impl Actor {
         let Some(nzb) = row.nzb().cloned() else {
             return Ok(());
         };
-        let bytes = match hold::read_nzb(&self.store, &nzb.content).await {
-            Ok(bytes) => bytes,
-            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
-                return self.fail(&row, reconcile::nzb_lost()).await;
-            }
-            Err(error) => {
-                let stopped = Stopped {
-                    cause: Cause::Busy,
-                    strike: true,
-                    warn: true,
-                    failing: Failing {
-                        kind: FailKind::Io,
-                        message: format!("the NZB file cannot be read: {error}"),
-                    },
-                };
-                return self.stop_row(&row, stopped, row.bytes_done).await;
-            }
-        };
         let servers = self.status.usable();
         if servers.is_empty() {
             return self.stop_row(&row, refused_logins(), row.bytes_done).await;
@@ -769,12 +769,28 @@ impl Actor {
         let configs: Vec<ServerConfig> = servers.iter().map(|s| s.config.clone()).collect();
         let mut target = nzb.target;
         for _ in 0..MAX_REPICKS {
+            // Read again for another try: an NZB can be 100 MiB, and a copy to keep is held
+            // beside the one the engine parses.
+            let bytes = match hold::read_nzb(&self.store, &nzb.content).await {
+                Ok(bytes) => bytes,
+                Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                    return self.fail(&row, reconcile::nzb_lost()).await;
+                }
+                Err(error) => {
+                    let stopped = Stopped {
+                        cause: Cause::Busy,
+                        strike: true,
+                        warn: true,
+                        failing: Failing {
+                            kind: FailKind::Io,
+                            message: format!("the NZB file cannot be read: {error}"),
+                        },
+                    };
+                    return self.stop_row(&row, stopped, row.bytes_done).await;
+                }
+            };
             match engine
-                .submit_to(
-                    configs.clone(),
-                    bytes.clone(),
-                    engine_options(&row, &target),
-                )
+                .submit_to(configs.clone(), bytes, engine_options(&row, &target))
                 .await
             {
                 Ok(handle) => {
@@ -998,7 +1014,19 @@ impl Actor {
                         self.engine_shut = true;
                         Ok(())
                     }
-                    Ended::Stop(stopped) => self.stop_row(&row, stopped, bytes_done).await,
+                    Ended::Stop(mut stopped) => {
+                        // The first try again is for a disk that something filled for a moment.
+                        if let Cause::Disk { needed, path } = &mut stopped.cause
+                            && row.strikes > 0
+                            && let Some(engine) = self.engine()
+                        {
+                            let download_free = (self.rules)().download_free;
+                            if hold::has_room(path, *needed, download_free, &engine).await {
+                                *needed = hold::more_than_is_free(path).await.max(*needed);
+                            }
+                        }
+                        self.stop_row(&row, stopped, bytes_done).await
+                    }
                     Ended::AskServers(stopped) => {
                         self.judge(&row, stopped, bytes_done);
                         Ok(())
@@ -1045,7 +1073,8 @@ impl Actor {
         self.store.record_progress(&row.nzo_id, progress).await
     }
 
-    /// A stop with a cause outside the job: a hold, or the third strike's failure.
+    /// A stop with a cause outside the job: a hold, or the failure of the third strike or of a job
+    /// that its disk can never hold.
     async fn stop_row(
         &mut self,
         row: &JobRow,
@@ -1056,7 +1085,20 @@ impl Actor {
             bytes_done: row.bytes_done,
             strikes: row.strikes,
         };
-        match settle(&stopped, before, bytes_now) {
+        let mut settled = settle(&stopped, before, bytes_now);
+        if let (Settled::Keep(progress), Cause::Disk { needed, path }) = (&settled, &stopped.cause)
+            && let Some(engine) = self.slot.get()
+            && hold::never_fits(
+                path,
+                *needed,
+                engine.work_dir(),
+                &(self.rules)().finished_dirs(),
+            )
+            .await
+        {
+            settled = Settled::Fail(*progress);
+        }
+        match settled {
             Settled::Fail(progress) => {
                 self.store.record_progress(&row.nzo_id, progress).await?;
                 self.fail(row, stopped.failing).await

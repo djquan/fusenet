@@ -33,7 +33,7 @@ pub const GRAB_KEEP_SECS: i64 = 90 * 86_400;
 pub const WARNING_KEEP: i64 = 1000;
 
 /// What an `indexer_event` row is about.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 pub enum EventKind {
     /// A search that was not an RSS sync.
     Query,
@@ -46,6 +46,9 @@ pub enum EventKind {
 }
 
 impl EventKind {
+    /// Every kind there is.
+    pub const ALL: [Self; 4] = [Self::Query, Self::Rss, Self::Grab, Self::Caps];
+
     /// The value of the `kind` column.
     pub const fn as_str(self) -> &'static str {
         match self {
@@ -58,9 +61,7 @@ impl EventKind {
 
     /// The kind a `kind` column holds, if it is one.
     pub fn parse(text: &str) -> Option<Self> {
-        [Self::Query, Self::Rss, Self::Grab, Self::Caps]
-            .into_iter()
-            .find(|kind| kind.as_str() == text)
+        Self::ALL.into_iter().find(|kind| kind.as_str() == text)
     }
 }
 

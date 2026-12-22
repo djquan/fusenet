@@ -83,6 +83,18 @@ pub fn from_status(status: u16, retry_after: Option<u64>) -> Verdict {
     }
 }
 
+/// Whether an answer is a firewall's: Cloudflare and its like send a page of HTML with a 403 in
+/// place of what the indexer would say. It refuses the caller for a while and not the key, which
+/// an indexer does with an error document or in a few words.
+pub fn is_firewall(status: u16, body: &[u8]) -> bool {
+    let starts_with = |tag: &str| {
+        body.trim_ascii_start()
+            .get(..tag.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(tag.as_bytes()))
+    };
+    status == 403 && (starts_with("<!doctype html") || starts_with("<html"))
+}
+
 /// The verdict of an answer: its status, its `Retry-After` and what its body read as. An error
 /// document says more than a status does, so it wins when there is one.
 pub fn classify(

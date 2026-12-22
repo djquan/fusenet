@@ -1,7 +1,10 @@
 //! What a scrape of `/metrics` reads of the database, in one transaction.
 
+use std::sync::Mutex;
+
 use rusqlite::Connection;
 
+use super::history::Kept;
 use super::{StoreError, job, pause, stats};
 use crate::domain::stats::DayCount;
 use crate::domain::{JobRow, PauseState, PhaseKind};
@@ -25,7 +28,7 @@ pub struct Scrape {
 
 /// Reads it all in one transaction, so that a job that finishes meanwhile is in the queue or in
 /// history, never in both and never in neither.
-pub(super) fn scrape(conn: &Connection) -> Result<Scrape, StoreError> {
+pub(super) fn scrape(conn: &Connection, kept: &Mutex<Kept>) -> Result<Scrape, StoreError> {
     let tx = conn.unchecked_transaction()?;
     let queue = job::in_phases(
         &tx,
@@ -36,22 +39,11 @@ pub(super) fn scrape(conn: &Connection) -> Result<Scrape, StoreError> {
             PhaseKind::Active,
         ],
     )?;
-    let (mut completed, mut failed) = (0, 0);
-    let mut outcomes =
-        tx.prepare("SELECT outcome, COUNT(*) FROM job WHERE phase = 'finished' GROUP BY outcome")?;
-    let rows = outcomes.query_map([], |row| {
-        Ok((row.get::<_, String>(0)?, row.get::<_, i64>(1)?))
-    })?;
-    for row in rows {
-        let (outcome, count) = row?;
-        let count = u64::try_from(count).unwrap_or(0);
-        match outcome.as_str() {
-            "completed" => completed = count,
-            "failed" => failed = count,
-            _ => {}
-        }
-    }
-    drop(outcomes);
+    let ended = |outcome: &str| {
+        let finished = format!("phase = 'finished' AND outcome = '{outcome}'");
+        Kept::total(kept, &tx, &finished, &[])
+    };
+    let (completed, failed) = (ended("completed")?, ended("failed")?);
     let mut served = tx.prepare(
         "SELECT indexer_id, SUM(served) FROM \
              (SELECT indexer_id, COUNT(*) AS served FROM grab WHERE ok = 1 GROUP BY indexer_id \

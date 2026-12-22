@@ -214,6 +214,21 @@ fn a_size_that_is_zero_is_no_size_and_does_not_hide_the_enclosures() {
 }
 
 #[test]
+fn a_size_that_is_zero_does_not_hide_a_size_after_it() {
+    let feed = read_feed(
+        br#"<rss><channel><item><title>T</title><link>http://h/1</link>
+          <newznab:attr name="size" value="0"/><newznab:attr name="size" value="777"/>
+          </item></channel></rss>"#,
+    )
+    .unwrap();
+    assert_eq!(feed.items[0].size, Some(777));
+    assert!(feed.items[0].attrs.is_empty(), "{:?}", feed.items[0].attrs);
+    let written = write_feed(&feed);
+    let reread = read_feed(written.as_bytes()).unwrap();
+    assert_eq!(reread.items, feed.items, "it reads as it was written");
+}
+
+#[test]
 fn apilimits_and_the_response_element_are_read() {
     let feed = read("rss-apilimits-response").unwrap();
     assert_eq!(feed.title, "nZEDb");

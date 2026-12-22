@@ -27,6 +27,12 @@
 //                                 monospace one, which is wider than any font for reading, or in the
 //                                 machine's font with the browser's text set a fifth larger
 //   throttle rate                 CPU throttling, 1 for none
+//   network mbits ms              a connection of that many Mbit/s each way and that round trip
+//   offline on                    whether no request reaches the server, as when it is away
+//   hold pattern [first]          keeps the requests whose address matches (`*/live?*`) in the browser,
+//                                 the first so many of them or all
+//   held                          how many it has kept so far
+//   release                       lets those it keeps go, and every later one
 //   trace                         starts a DevTools trace
 //   traceEnd seconds [skip]       ends it, and answers the numbers of `seconds` of it, from `skip`
 //                                 seconds in (1 by default)
@@ -102,6 +108,12 @@ const waitFor = async (expression, timeoutMs = 10000) => {
   throw new Error(`waitFor timed out after ${timeoutMs} ms: ${expression} (last: ${JSON.stringify(last)})`);
 };
 
+let keeping = { first: 0, kept: [] };
+chrome.on('Fetch.requestPaused', ({ requestId }) => {
+  if (keeping.kept.length < keeping.first) keeping.kept.push(requestId);
+  else send('Fetch.continueRequest', { requestId }).catch(() => {});
+});
+
 let trace = null;
 
 const commands = {
@@ -149,6 +161,31 @@ const commands = {
     return evaluate(`document.documentElement.style.setProperty('--font', '${value === 'wide' ? 'monospace' : ''}'); true`);
   },
   throttle: ({ rate }) => send('Emulation.setCPUThrottlingRate', { rate }).then(() => true),
+  async network({ mbits, ms }) {
+    const throughput = (mbits * 1e6) / 8;
+    await send('Network.emulateNetworkConditions', {
+      offline: false,
+      latency: ms,
+      downloadThroughput: throughput,
+      uploadThroughput: throughput,
+    });
+    return true;
+  },
+  offline: ({ on }) => send('Network.emulateNetworkConditions', { offline: on, latency: 0, downloadThroughput: -1, uploadThroughput: -1 }).then(() => true),
+  async hold({ pattern, first = Infinity }) {
+    keeping = { first, kept: [] };
+    await send('Fetch.enable', { patterns: [{ urlPattern: pattern }] });
+    return true;
+  },
+  held: async () => keeping.kept.length,
+  async release() {
+    const { kept } = keeping;
+    keeping = { first: 0, kept: [] };
+    // One that the page gave up meanwhile is gone.
+    for (const requestId of kept) await send('Fetch.continueRequest', { requestId }).catch(() => {});
+    await send('Fetch.disable');
+    return true;
+  },
   async trace() {
     const events = [];
     chrome.on('Tracing.dataCollected', (p) => events.push(...p.value));

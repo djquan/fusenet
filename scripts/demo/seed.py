@@ -175,9 +175,10 @@ def content(now):
         c.episode(ash, 1, n, "1080p.WEB.h264-FUSE", 2.1 * GB)
         c.episode(ash, 1, n, "720p.HDTV.x264-FUSE", 0.9 * GB)
 
-    # A long show: ten seasons a year apart, and an eleventh airing weekly, four episodes still to come.
+    # A long show: ten seasons a year apart, and an eleventh airing weekly, with its seventh episode
+    # tomorrow. Its page has over 200 episodes, so the older seasons come once they are opened.
     long_episodes = [episode for season in range(1, 12)
-                     for episode in c.weekly(3104, season, 10, day(-41 - (11 - season) * 365))]
+                     for episode in c.weekly(3104, season, 24, day(-41 - (11 - season) * 365))]
     lantern = c.show(3104, 7310104, "Lanternfield", "Lanternfield", "Running", "Northlight", "US",
                      long_episodes)
     c.pack(lantern, 10, "1080p.BluRay.x264-FUSE", 22 * GB)

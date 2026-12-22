@@ -194,8 +194,8 @@ pub(super) struct Claims {
     dirs: HashMap<(Dir, String), Dir>,
     /// Each file handed out, by its directory and its name in lower case.
     files: HashSet<(Dir, String)>,
-    /// For each path asked for, the number to try first when it is asked for again. Every lower
-    /// one was taken when it was counted, and nothing is ever given back.
+    /// For each path asked for more than once, the number to try first when it is asked for again.
+    /// Every lower one was taken when it was counted, and nothing is ever given back.
     next: HashMap<(Dir, String), u32>,
 }
 
@@ -292,7 +292,9 @@ impl Claims {
             number += 1;
             if !self.taken(&parents, &name) {
                 let dir = self.take(parents, &name);
-                self.next.insert((dir, asked), number);
+                if number > 1 {
+                    self.next.insert((dir, asked), number);
+                }
                 return Ok(above
                     .iter()
                     .fold(PathBuf::new(), |path, part| path.join(part))
@@ -538,6 +540,7 @@ impl Unpack<'_> {
         match fs4::available_space(self.staging) {
             Ok(free) if free < total => Err(JobError::DiskFull {
                 path: self.staging.to_owned(),
+                needed: Some(total),
             }),
             _ => Ok(()),
         }
@@ -545,8 +548,10 @@ impl Unpack<'_> {
 
     /// Lists every set before it writes a file, so that a set that cannot be unpacked fails the
     /// run first, and closes each set again before it opens the next.
+    ///
+    /// A disk that is full at any time after needs room for all of it: what is unpacked goes when
+    /// one part fails.
     fn unpack_all(&self, made: &AtomicU64) -> Result<Unpacked, JobError> {
-        prepare(self.staging)?;
         let mut ordered = Vec::with_capacity(self.sets.len());
         let mut total = 0u64;
         for set in self.sets {
@@ -566,8 +571,18 @@ impl Unpack<'_> {
             }
             ordered.push((paths, labels));
         }
-        self.check_room(total)?;
+        self.unpack_ordered(ordered, total, made)
+            .map_err(|error| error.needing(total))
+    }
 
+    fn unpack_ordered(
+        &self,
+        ordered: Vec<(Vec<PathBuf>, LabelReader)>,
+        total: u64,
+        made: &AtomicU64,
+    ) -> Result<Unpacked, JobError> {
+        prepare(self.staging)?;
+        self.check_room(total)?;
         let meter = Meter::new(self.observe, total);
         let written = |bytes| {
             made.fetch_add(bytes, Ordering::Relaxed);
@@ -700,6 +715,15 @@ mod tests {
         let mut claims = Claims::default();
         claims.reserve("movie.mkv");
         assert!(claims.claim(&path("movie.mkv/part")).is_err());
+    }
+
+    #[test]
+    fn claims_keep_the_name_of_a_file_once() {
+        let mut claims = Claims::default();
+        for i in 0..100 {
+            claims.claim(&path(&format!("file{i:02}"))).unwrap();
+        }
+        assert_eq!(claims.held_bytes(), 100 * "file00".len());
     }
 
     #[test]

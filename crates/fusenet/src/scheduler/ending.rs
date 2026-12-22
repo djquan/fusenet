@@ -36,23 +36,19 @@ impl Scheduler {
             + self.counters.inconsistent_files;
         let whole = self.job.post_process != PostProcess::DownloadOnly
             || (missing.is_empty() && unlisted == 0);
-        let placed = match self.move_into_output(done.results.clone(), whole).await {
+        let placed = match self.move_into_output(done.results, whole).await {
             Ok(placed) => placed,
             Err(stop) => return self.stop(stop).await,
         };
         self.settle(JobState::Completed);
         let plan = &self.job.plan;
-        let files = done
-            .results
-            .iter()
-            .zip(placed)
-            .map(|(result, (path, size))| OutputFile {
-                file: result.file,
+        let files = placed
+            .into_iter()
+            .map(|(file, path, size)| OutputFile {
+                file,
                 path,
                 size,
-                kind: result
-                    .file
-                    .map_or(FileKind::Payload, |file| plan.nzb.files[file.index()].kind),
+                kind: file.map_or(FileKind::Payload, |file| plan.nzb.files[file.index()].kind),
             })
             .collect();
         let report = &done.report;
@@ -91,21 +87,44 @@ impl Scheduler {
 
     /// Moves the results into the output directory. A cancel that arrives meanwhile stops the
     /// move at the next file, or the next chunk of a copy, and takes back what was moved. A
-    /// shutdown does not: the job is done, and finishing the move is bounded by the disk.
-    /// Returns where each result is and how big it is, in the order given. `whole` says the
-    /// results are the post as it was posted.
+    /// shutdown does not, since the job is done, until the engine's caller stops waiting for it:
+    /// then a copy ends at its next chunk, and what was moved stays for the next run.
+    /// Returns which file of the NZB each result is, where it is and how big it is, in the order
+    /// given. `whole` says the results are the post as it was posted.
     pub(super) async fn move_into_output(
         &mut self,
         results: Vec<ResultFile>,
         whole: bool,
-    ) -> Result<Vec<(PathBuf, u64)>, Stop> {
+    ) -> Result<Vec<(Option<FileIndex>, PathBuf, u64)>, Stop> {
         let cancel = Arc::new(AtomicBool::new(false));
         let (work, target) = (self.job.work.clone(), self.job.target.clone());
+        let copies = self.job.reservation.copies();
         let flag = Arc::clone(&cancel);
+        let given_up = Arc::clone(&self.resources.given_up);
         let moving = tokio::task::spawn_blocking(move || {
-            finish::publish_results(&work, &target, &results, whole, &|| {
-                flag.load(Ordering::Relaxed)
-            })
+            let cancelled = || flag.load(Ordering::Relaxed);
+            let given_up = || given_up.load(Ordering::Relaxed);
+            let placed =
+                finish::publish_results(&work, &target, &results, whole, &cancelled, &given_up)
+                    .map_err(|error| {
+                        let failure = match error {
+                            PublishError::Cancelled => return Stop::Cancelled,
+                            PublishError::GivenUp => return Stop::Interrupted,
+                            PublishError::Failed(failure) => failure,
+                        };
+                        let in_output = !failure.path.starts_with(&work.root);
+                        let error = JobError::from_io(failure.path, failure.source);
+                        Stop::Failed(if copies && in_output {
+                            error.needing(finish::bytes_to_place(&target, &results))
+                        } else {
+                            error
+                        })
+                    })?;
+            let files = results.iter().map(|result| result.file);
+            Ok(files
+                .zip(placed)
+                .map(|(file, (path, size))| (file, path, size))
+                .collect())
         });
         tokio::pin!(moving);
         let done = loop {
@@ -120,12 +139,7 @@ impl Scheduler {
             }
         };
         match done {
-            Ok(Ok(placed)) => Ok(placed),
-            Ok(Err(PublishError::Cancelled)) => Err(Stop::Cancelled),
-            Ok(Err(PublishError::Failed(failure))) => Err(Stop::Failed(JobError::from_io(
-                failure.path,
-                failure.source,
-            ))),
+            Ok(published) => published,
             Err(error) => Err(internal(&format!("publishing panicked: {error}"))),
         }
     }
@@ -427,6 +441,96 @@ mod tests {
             report.resumed_segments, 1,
             "only the wrong article, which landed whole, is taken from the first run"
         );
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A disk that holds a write for longer than the stall limit holds up every connection, and
+    /// no byte of an article comes in meanwhile. That is no fault of the servers: the job goes on
+    /// when the disk does.
+    #[tokio::test]
+    async fn a_disk_that_stalls_for_longer_than_the_stall_limit_does_not_fail_the_servers() {
+        const PART: u64 = 70_000;
+        let source = ArticleSource::Files {
+            files: vec![("a.bin".into(), noise(21, 6 * PART))],
+            part_size: PART as usize,
+        };
+        let root = std::env::temp_dir().join(format!("fusenet-disk-stall-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let server = TestServer::start(ServerSetup::new(source.clone()))
+            .await
+            .unwrap();
+        let mut setup = ServerConfig::new("127.0.0.1", server.addr().port());
+        setup.tls = TlsMode::None;
+        setup.max_connections = 2;
+        let config = Config::new(vec![setup], root.join("work"));
+        let stall_limit = config.tuning.stall_limit;
+        let (arrived, mut at_disk) = tokio::sync::mpsc::unbounded_channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = std::sync::Mutex::new(Some(released));
+        let slow = slow_disk::before_commits(root.join("work"), move |_| {
+            let _ = arrived.send(());
+            let held = released.lock().ok().and_then(|mut held| held.take());
+            if let Some(held) = held {
+                let _ = held.recv();
+            }
+        });
+        let engine = Engine::new(config).unwrap();
+        let options = JobOptions {
+            name: Some("job".into()),
+            post_process: PostProcess::DownloadOnly,
+            ..JobOptions::new(root.join("out"))
+        };
+        let nzb = source.nzb("news.test").into_bytes();
+        let handle = engine.submit(nzb, options).await.unwrap();
+        patiently(at_disk.recv()).await.unwrap();
+        // Each connection holds one article that waits for the disk, and has the next one coming.
+        patiently(async {
+            while server.stats().bodies_read < 3 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        tokio::time::pause();
+        for _ in 0..2 * stall_limit.as_secs() {
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        tokio::time::resume();
+        release.send(()).unwrap();
+        let report = patiently(handle.wait()).await.unwrap();
+        assert!(report.missing.is_empty(), "{:?}", report.missing);
+        drop(slow);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A writer that is gone is at no work. It dies in the middle of the job's only article, so that no
+    /// other finds its channel closed: the stall limit is what ends the job.
+    #[tokio::test]
+    async fn a_job_whose_writer_died_at_work_ends() {
+        let source = ArticleSource::Files {
+            files: vec![("a.bin".into(), noise(22, 50_000))],
+            part_size: 50_000,
+        };
+        let root = std::env::temp_dir().join(format!("fusenet-dead-writer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let server = TestServer::start(ServerSetup::new(source.clone()))
+            .await
+            .unwrap();
+        let mut setup = ServerConfig::new("127.0.0.1", server.addr().port());
+        setup.tls = TlsMode::None;
+        setup.max_connections = 1;
+        let mut config = Config::new(vec![setup], root.join("work"));
+        config.tuning = crate::tuning::Tuning::quick();
+        let slow = slow_disk::before_commits(root.join("work"), |_| panic!("the writer dies"));
+        let engine = Engine::new(config).unwrap();
+        let options = JobOptions {
+            name: Some("job".into()),
+            post_process: PostProcess::DownloadOnly,
+            ..JobOptions::new(root.join("out"))
+        };
+        let nzb = source.nzb("news.test").into_bytes();
+        let handle = engine.submit(nzb, options).await.unwrap();
+        patiently(handle.wait()).await.unwrap_err();
+        drop(slow);
         let _ = std::fs::remove_dir_all(&root);
     }
 

@@ -4,7 +4,8 @@
 //! ```text
 //!   Connect form ──► probe (status, key) ──► [[app]] and its category written ──► sync
 //!   a key, an indexer or an [[app]] changes ─► signal ─┐
-//!   every 6 hours, and 20 s after start ───────────────┴─► sweep ──► sync of each app
+//!   every 6 hours, and 20 s after start ───────────────┼─► sweep ──► a sync of each app, all at once
+//!   an app that could not be asked, a minute later ─────┘             (one app is synced alone)
 //!
 //!   sync: status ─► category ─► download client ─► each indexer
 //!           │                       │                   │
@@ -27,7 +28,9 @@ use std::time::Duration;
 
 use fusenet_config::{App, AppKind, Category, HttpUrl, SyncMode};
 use serde_json::Value;
-use tokio::task::JoinHandle;
+use tokio::sync::OwnedMutexGuard;
+use tokio::task::{JoinHandle, JoinSet};
+use tokio::time::Instant;
 
 use crate::config_writer::ConfigWriter;
 use crate::domain::Timestamp;
@@ -42,16 +45,54 @@ use crate::store::{AppRemote, RemoteKind, Store};
 use arr::{Arr, ArrError, Resource, Status};
 pub use report::{Effect, Line, Outcome, Report, Task};
 
-/// A sweep of every app comes this long after the server starts, which finds a key that changed
-/// while it was stopped.
-const FIRST_SWEEP: Duration = Duration::from_secs(20);
+/// How long the syncer waits before each sweep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pace {
+    /// The first sweep comes this long after the server starts. It finds a key that changed while
+    /// the server was stopped.
+    pub first: Duration,
+    /// How often every app is swept: HP15's 6-hour sync.
+    pub every: Duration,
+    /// A change of the settings waits this long for the next, so that three indexers added in a
+    /// row are one sweep.
+    pub settle: Duration,
+    /// An app that could not be asked is asked again this long after, and each time that fails
+    /// after twice as long, up to `retry_most`: an app that starts after fusenet, or was away when
+    /// a key changed, does not wait for the next sweep of every app.
+    pub retry: Duration,
+    /// The longest wait between two tries of an app that cannot be asked.
+    pub retry_most: Duration,
+}
 
-/// The sweep of every app that HP15 calls the 6-hour sync.
-const SWEEP_EVERY: Duration = Duration::from_secs(6 * 3600);
+impl Default for Pace {
+    fn default() -> Self {
+        Self {
+            first: Duration::from_secs(20),
+            every: Duration::from_secs(6 * 3600),
+            settle: Duration::from_secs(1),
+            retry: Duration::from_secs(60),
+            retry_most: Duration::from_secs(3600),
+        }
+    }
+}
 
-/// A change of the settings waits this long for the next, so that three indexers added in a row
-/// are one sweep.
-const SETTLE: Duration = Duration::from_secs(1);
+impl Pace {
+    /// Waits short enough for a test, but for the sweep of every app, which no test waits for.
+    pub fn quick() -> Self {
+        Self {
+            first: Duration::ZERO,
+            settle: Duration::from_millis(10),
+            retry: Duration::from_millis(50),
+            ..Self::default()
+        }
+    }
+
+    /// How long after its `failed`th failure in a row an app is asked again.
+    fn retry_after(&self, failed: u32) -> Duration {
+        let doubled = 2u32.saturating_pow(failed.saturating_sub(1));
+        self.retry.saturating_mul(doubled).min(self.retry_most)
+    }
+}
 
 /// A run that failed this recently is not run again for a change that it already saw.
 const RECENT_SECS: i64 = 60;
@@ -64,13 +105,24 @@ const TIMEOUTS: Timeouts = Timeouts {
     total: Duration::from_secs(180),
 };
 
-/// What a sweep is for.
+/// What a sync is for.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum Why {
-    /// The time came, or the server started: look at every app.
+    /// The time came, or the server started: whatever the last run did.
     Schedule,
-    /// The settings changed: look at the apps whose inputs differ from the last run's.
+    /// The settings changed: only if they differ from the last run's.
     Changed,
+}
+
+/// The syncs under way, each of which ends with the app's name and its report if it ran.
+type Syncs = JoinSet<(String, Option<Report>)>;
+
+/// An app that could not be asked.
+struct Away {
+    /// How many times in a row.
+    failed: u32,
+    /// When to ask it again. `None` while it is being asked.
+    next: Option<Instant>,
 }
 
 /// The last report of each task run against an app, which the Apps page tells in a line each.
@@ -204,21 +256,50 @@ impl AppSync {
         })
     }
 
-    /// The task that keeps every app in step: a sweep 20 s after start, one every 6 hours, and
-    /// one soon after the settings change. It runs until it is dropped.
-    pub fn spawn(&self) -> JoinHandle<()> {
+    /// The task that keeps every app in step: a sweep soon after start, one every 6 hours, one
+    /// soon after the settings change, and a sync of an app that could not be asked once more. It
+    /// runs until it is aborted, and the syncs with it.
+    pub fn spawn(&self, pace: Pace) -> JoinHandle<()> {
         let this = self.clone();
         let signal = self.inner.writer.apps_signal();
         tokio::spawn(async move {
-            tokio::time::sleep(FIRST_SWEEP).await;
-            this.sweep(Why::Schedule).await;
+            let mut syncs = Syncs::new();
+            let mut away: BTreeMap<String, Away> = BTreeMap::new();
+            tokio::time::sleep(pace.first).await;
+            this.sweep(Why::Schedule, &mut syncs).await;
+            let mut next = Instant::now() + pace.every;
             loop {
+                let retry = away.values().filter_map(|app| app.next).min();
                 tokio::select! {
                     () = signal.notified() => {
-                        tokio::time::sleep(SETTLE).await;
-                        this.sweep(Why::Changed).await;
+                        tokio::time::sleep(pace.settle).await;
+                        this.sweep(Why::Changed, &mut syncs).await;
                     }
-                    () = tokio::time::sleep(SWEEP_EVERY) => this.sweep(Why::Schedule).await,
+                    () = tokio::time::sleep_until(next) => {
+                        next = Instant::now() + pace.every;
+                        this.sweep(Why::Schedule, &mut syncs).await;
+                    }
+                    () = tokio::time::sleep_until(retry.unwrap_or(next)), if retry.is_some() => {
+                        let now = Instant::now();
+                        for (name, app) in &mut away {
+                            if app.next.is_some_and(|at| at <= now) {
+                                app.next = None;
+                                this.start(name.clone(), Why::Schedule, &mut syncs);
+                            }
+                        }
+                    }
+                    Some(done) = syncs.join_next() => {
+                        let Ok((name, Some(report))) = done else {
+                            continue;
+                        };
+                        if matches!(report.outcome, Outcome::Failed(_)) {
+                            let app = away.entry(name).or_insert(Away { failed: 0, next: None });
+                            app.failed = app.failed.saturating_add(1);
+                            app.next = Some(Instant::now() + pace.retry_after(app.failed));
+                        } else {
+                            away.remove(&name);
+                        }
+                    }
                 }
             }
         })
@@ -269,6 +350,12 @@ impl AppSync {
     /// Runs `task` against the app named `name` now, and keeps and returns its report. `None` when
     /// the settings have no such app.
     pub async fn run(&self, name: &str, task: Task) -> Option<Report> {
+        let _alone = self.alone(name).await;
+        self.run_alone(name, task).await
+    }
+
+    /// Waits until no other run works on the app named `name`, and keeps the next from it.
+    async fn alone(&self, name: &str) -> OwnedMutexGuard<()> {
         let lock = Arc::clone(
             self.inner
                 .running
@@ -277,7 +364,10 @@ impl AppSync {
                 .entry(name.to_owned())
                 .or_default(),
         );
-        let _alone = lock.lock().await;
+        lock.lock_owned().await
+    }
+
+    async fn run_alone(&self, name: &str, task: Task) -> Option<Report> {
         let snap = self.inner.live.snapshot();
         let app = snap.settings.apps.iter().find(|app| app.name == name)?;
         let report = self.run_one(&snap, app, task).await;
@@ -309,7 +399,8 @@ impl AppSync {
         self.reports().remove(name);
     }
 
-    async fn sweep(&self, why: Why) {
+    /// Starts a sync of every app, each on its own: one that is slow to answer holds up no other.
+    async fn sweep(&self, why: Why, syncs: &mut Syncs) {
         let snap = self.inner.live.snapshot();
         let names: Vec<String> = snap
             .settings
@@ -334,13 +425,26 @@ impl AppSync {
             }
         }
         for name in names {
-            if why == Why::Changed && self.is_current(&snap, &name) {
-                continue;
-            }
-            if let Some(report) = self.run(&name, Task::Sync).await {
-                log_run(&name, &report);
-            }
+            self.start(name, why, syncs);
         }
+    }
+
+    /// Starts a sync of the app named `name`. Whether a change asks anything of it is looked at once
+    /// it is this sync's turn: the one before it may have seen the change.
+    fn start(&self, name: String, why: Why, syncs: &mut Syncs) {
+        let this = self.clone();
+        syncs.spawn(async move {
+            let _alone = this.alone(&name).await;
+            let snap = this.inner.live.snapshot();
+            if why == Why::Changed && this.is_current(&snap, &name) {
+                return (name, None);
+            }
+            let report = this.run_alone(&name, Task::Sync).await;
+            if let Some(report) = &report {
+                log_run(&name, report);
+            }
+            (name, report)
+        });
     }
 
     /// Whether the last run of `name` was made from what the settings say now, and either went
@@ -997,6 +1101,14 @@ mod tests {
                 .into_iter()
                 .collect(),
         }
+    }
+
+    #[test]
+    fn an_app_that_stays_away_is_asked_less_and_less_often_and_at_least_every_hour() {
+        let pace = Pace::default();
+        let minutes = [1, 2, 3, 4, 5, 6, 7, 8, u32::MAX]
+            .map(|failed| pace.retry_after(failed).as_secs() / 60);
+        assert_eq!(minutes, [1, 2, 4, 8, 16, 32, 60, 60, 60]);
     }
 
     #[test]

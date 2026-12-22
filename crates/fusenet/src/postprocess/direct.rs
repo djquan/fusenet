@@ -386,17 +386,29 @@ impl Permits {
             }
             free = self
                 .freed
-                .wait_timeout(free, POLL)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+                .wait(free)
+                .unwrap_or_else(PoisonError::into_inner);
         }
+    }
+
+    /// Takes a permit, so that no thread gets its turn until it is dropped.
+    #[cfg(test)]
+    pub(super) fn hold(self: &Arc<Self>) -> impl Sized + use<> {
+        self.acquire(&Gate::default()).ok()
+    }
+
+    /// Has every thread that waits look at its gate again: one of them was told to stop. The lock
+    /// is taken so that a thread between its look and its wait is not missed.
+    fn look_again(&self) {
+        let _free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
+        self.freed.notify_all();
     }
 }
 
 impl Drop for Permit {
     fn drop(&mut self) {
         *self.0.free.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-        self.0.freed.notify_one();
+        self.0.freed.notify_all();
     }
 }
 
@@ -451,28 +463,37 @@ struct Arrivals {
     /// The volume that is open. Only one is, so a set of hundreds of volumes needs one file
     /// handle.
     open: Option<(u32, Volume)>,
+    /// The bytes read of all the volumes.
+    read: Arc<AtomicU64>,
 }
 
-/// A volume being read.
-enum Volume {
+/// A volume being read, which counts the bytes read of it.
+struct Volume {
+    bytes: Bytes,
+    read: Arc<AtomicU64>,
+}
+
+enum Bytes {
     Growing(GrowingReader),
     Whole(BufReader<File>),
 }
 
 impl io::Read for Volume {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Self::Growing(reader) => reader.read(out),
-            Self::Whole(reader) => reader.read(out),
-        }
+        let read = match &mut self.bytes {
+            Bytes::Growing(reader) => reader.read(out),
+            Bytes::Whole(reader) => reader.read(out),
+        }?;
+        self.read.fetch_add(read as u64, Ordering::Relaxed);
+        Ok(read)
     }
 }
 
 impl io::Seek for Volume {
     fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
-        match self {
-            Self::Growing(reader) => reader.seek(to),
-            Self::Whole(reader) => reader.seek(to),
+        match &mut self.bytes {
+            Bytes::Growing(reader) => reader.seek(to),
+            Bytes::Whole(reader) => reader.seek(to),
         }
     }
 }
@@ -490,8 +511,8 @@ impl VolumeSource for Arrivals {
                 Some(growth) => GrowingReader::open(Arc::clone(growth))?,
                 None => None,
             };
-            let volume = match growing {
-                Some(reader) => Volume::Growing(reader),
+            let bytes = match growing {
+                Some(reader) => Bytes::Growing(reader),
                 None => {
                     while !self.paths.contains_key(&number) {
                         match self.coming.recv() {
@@ -504,8 +525,12 @@ impl VolumeSource for Arrivals {
                     let Some(path) = self.paths.get(&number) else {
                         return Ok(None);
                     };
-                    Volume::Whole(BufReader::new(File::open(path)?))
+                    Bytes::Whole(BufReader::new(File::open(path)?))
                 }
+            };
+            let volume = Volume {
+                bytes,
+                read: Arc::clone(&self.read),
             };
             self.open = Some((number, volume));
         }
@@ -523,6 +548,9 @@ pub(crate) struct DirectUnpack {
     /// The volumes the thread reads as they are written.
     growing: Vec<Arc<Growth>>,
     gate: Arc<Gate>,
+    /// The bytes the thread has read of the volumes.
+    read: Arc<AtomicU64>,
+    permits: Arc<Permits>,
     thread: Option<JoinHandle<Result<Done, DirectUnpackDiscard>>>,
     staging: PathBuf,
 }
@@ -563,6 +591,7 @@ impl DirectUnpack {
         let gate = Arc::new(Gate::default());
         gate.remaining.store(settings.remaining, Ordering::Relaxed);
         let staging = settings.staging.clone();
+        let read = Arc::new(AtomicU64::new(0));
         let source = Arrivals {
             coming,
             paths: HashMap::new(),
@@ -572,11 +601,13 @@ impl DirectUnpack {
                 .collect(),
             volumes: u32::try_from(volumes).unwrap_or(u32::MAX),
             open: None,
+            read: Arc::clone(&read),
         };
         let thread = thread::Builder::new()
             .name("fusenet-direct-unpack".to_owned())
             .spawn({
                 let (name, gate) = (name.clone(), Arc::clone(&gate));
+                let permits = Arc::clone(&permits);
                 move || unpack(&name, &settings, source, &gate, &events, &permits)
             })?;
         Ok(Self {
@@ -585,6 +616,8 @@ impl DirectUnpack {
             arrivals: Some(sender),
             growing: growing.into_iter().map(|(_, growth)| growth).collect(),
             gate,
+            read,
+            permits,
             thread: Some(thread),
             staging,
         })
@@ -609,6 +642,18 @@ impl DirectUnpack {
         } else if let Some(arrivals) = &self.arrivals {
             let _ = arrivals.send(arrival);
         }
+    }
+
+    /// Counts the bytes the thread reads of the volumes, each about once: how far it has come.
+    pub(super) fn read(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.read)
+    }
+
+    /// Pauses and resumes the thread when post-processing has it.
+    #[cfg(test)]
+    pub(super) fn pausing(&self) -> impl Fn(bool) + Send + Sync + use<> {
+        let gate = Arc::clone(&self.gate);
+        move |paused| gate.set_paused(paused)
     }
 
     /// Why the thread was told to stop, if it was.
@@ -641,6 +686,7 @@ impl DirectUnpack {
     /// Stops the thread, which removes what it made. It does not wait.
     pub(crate) fn halt(&mut self, reason: DirectUnpackDiscard) {
         self.gate.halt(reason);
+        self.permits.look_again();
         self.close();
     }
 
@@ -661,7 +707,7 @@ impl DirectUnpack {
             .is_some_and(|thread| !thread.is_finished())
         {
             if !go_on() {
-                self.gate.halt(DirectUnpackDiscard::Failed);
+                self.halt(DirectUnpackDiscard::Failed);
                 break;
             }
             thread::sleep(POLL);
@@ -1013,6 +1059,7 @@ mod tests {
         };
         sleep(Duration::from_millis(50));
         second.halt(DirectUnpackDiscard::DamagedVolume);
+        permits.look_again();
         assert_eq!(
             waiting.join().unwrap(),
             Err(DirectUnpackDiscard::DamagedVolume)
@@ -1147,5 +1194,40 @@ mod tests {
         assert_eq!(result.err(), Some(DirectUnpackDiscard::Failed));
         assert!(!staging.exists(), "the halted thread removed its directory");
         let _ = fs::remove_dir_all(&scratch);
+    }
+
+    /// A set that waits for its turn sleeps until someone wakes it, and a job that is cancelled
+    /// waits for the set to end.
+    #[test]
+    fn finish_told_to_stop_ends_a_set_that_waits_for_its_turn() {
+        let scratch =
+            std::env::temp_dir().join(format!("fusenet-direct-turn-{}", std::process::id()));
+        let (events, _heard) = broadcast::channel(16);
+        let permits = Permits::new();
+        let _held = permits.acquire(&Gate::default()).unwrap();
+        let direct = DirectUnpack::start(
+            "archive.part1.rar".to_owned(),
+            4,
+            Settings {
+                staging: scratch.join("early-0"),
+                password: None,
+                dictionary_cap: u64::MAX,
+                remaining: 0,
+            },
+            Vec::new(),
+            Vec::new(),
+            events,
+            Arc::clone(&permits),
+        )
+        .unwrap();
+        sleep(Duration::from_millis(50));
+        let (told, ended) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = told.send(direct.finish(&|| false));
+        });
+        let result = ended
+            .recv_timeout(Duration::from_secs(60))
+            .expect("finish waited for a set whose turn never came");
+        assert_eq!(result.err(), Some(DirectUnpackDiscard::Failed));
     }
 }

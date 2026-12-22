@@ -23,7 +23,8 @@
 //! show numbered by seasons) is asked for no episode, as no dated release is taken. A search of a show asks for each
 //! season that wants something, and is one search with one result. A step asks the indexers at
 //! most [`SEARCHES_PER_STEP`] times, a page being one ask; a search that the step's asks ran out
-//! on goes on in the next step, from the ask that was cut short.
+//! on goes on in the next step, from the ask that was cut short. So does one that an indexer had ten
+//! releases in vain for, behind them ([`Misses`]).
 //!
 //! A daily show and an anime are asked for in the form their releases are listed in, as Sonarr asks,
 //! and then by season and number for what that did not find ([`requests`]).
@@ -39,7 +40,7 @@ use super::model::Named;
 use super::titles::{Names, OTHERS_ASKED};
 use super::{ANIME_NEWZNAB_CATEGORY, Hunt, SeriesError, TV_NEWZNAB_CATEGORY};
 use crate::app::AppState;
-use crate::collect::offers::{GONE_FOR_SECS, Gone, has_indexer, offers, taken_since};
+use crate::collect::offers::{Gone, Misses, has_indexer, offers, taken_since};
 use crate::collect::step::{Reach, Stopped};
 use crate::domain::{Asker, GrabOrigin, SearchNote, SeriesId, Timestamp};
 use crate::indexers::Who;
@@ -101,12 +102,13 @@ pub(super) struct Begun {
     episodes: HashSet<(u16, u16)>,
     /// The episodes that the releases it grabbed hold.
     grabbed: u32,
+    /// What it asked for in vain.
+    misses: Misses,
 }
 
 impl Begun {
-    /// Notes what came of `ask`.
-    fn heard(&mut self, ask: Ask, grabbed: u32, deeper: bool) {
-        self.grabbed += grabbed;
+    /// Notes that `ask` was heard.
+    fn heard(&mut self, ask: Ask, deeper: bool) {
         match ask {
             Ask::Season(season) => {
                 self.seasons.insert(season, deeper);
@@ -313,6 +315,8 @@ enum Looked {
 enum Ran {
     /// It is over, and out of the queue.
     Over,
+    /// It stays in the queue and goes on in the next step.
+    Later,
     /// It stays in the queue, and no more searches are run in this step.
     Wait,
 }
@@ -323,39 +327,48 @@ pub(super) struct Hunter<'a> {
     snap: Arc<Snapshot>,
     who: Who,
     /// The titles of the releases that were grabbed for a show lately, and those this step grabs:
-    /// no show takes a release another has.
+    /// no show takes a release another has. Read by [`learn`](Self::learn), as `names` is.
     taken: HashSet<String>,
     /// Which show has which title. `None` when the store could not say, and then no show is
     /// looked at: a title that two of them have would be taken for either.
     names: Option<Names>,
+    learnt: bool,
     gone: &'a mut Gone,
+    /// What this search, or this read of the feeds, asked each indexer for in vain.
+    misses: Misses,
     searching: &'a mut Searching,
 }
 
 impl<'a> Hunter<'a> {
-    pub(super) async fn new(
-        app: &'a AppState,
-        gone: &'a mut Gone,
-        searching: &'a mut Searching,
-    ) -> Result<Self, Stopped> {
-        let now = app.series().clock().now();
-        gone.retain(|_, asked| asked.secs() + GONE_FOR_SECS > now.secs());
-        let taken = app
-            .store()
-            .series_grab_titles(taken_since(now), None)
-            .await
-            .reached("read the grabs of the shows")?
-            .unwrap_or_default();
-        let names = app.series().names().await;
-        Ok(Self {
-            names: names.reached("read the titles of the shows")?,
+    pub(super) fn new(app: &'a AppState, gone: &'a mut Gone, searching: &'a mut Searching) -> Self {
+        gone.forget(app.series().clock().now());
+        Self {
             app,
             snap: app.snapshot(),
             who: Who::default(),
-            taken,
+            taken: HashSet::new(),
+            names: None,
+            learnt: false,
             gone,
+            misses: Misses::default(),
             searching,
-        })
+        }
+    }
+
+    /// Reads what every show has and is called, once, before the first show is looked at: most steps
+    /// look at none.
+    async fn learn(&mut self) -> Result<(), Stopped> {
+        if self.learnt {
+            return Ok(());
+        }
+        let since = taken_since(self.app.series().clock().now());
+        let taken = self.app.store().series_grab_titles(since, None).await;
+        let taken = taken.reached("read the grabs of the shows")?;
+        self.taken = taken.unwrap_or_default();
+        let names = self.app.series().names().await;
+        self.names = names.reached("read the titles of the shows")?;
+        self.learnt = true;
+        Ok(())
     }
 
     /// Queues the searches that the backlog schedule says are due (see
@@ -384,23 +397,34 @@ impl<'a> Hunter<'a> {
             return self.end_asked(SearchNote::NoIndexerAnswered).await;
         }
         let mut asked = 0;
+        let mut later = HashSet::new();
         loop {
-            let Some(queue) = self
+            let limit = QUEUE_READ.saturating_add(u32::try_from(later.len()).unwrap_or(u32::MAX));
+            let Some(mut queue) = self
                 .app
                 .store()
-                .queued_series_searches(QUEUE_READ)
+                .queued_series_searches(limit)
                 .await
                 .reached("read the queue of searches")?
             else {
                 return Ok(());
             };
+            queue.retain(|search| !later.contains(&search.id));
             if queue.is_empty() {
-                self.searching.clear();
+                if later.is_empty() {
+                    self.searching.clear();
+                }
                 return Ok(());
             }
+            self.learn().await?;
             for search in queue {
-                if let Ran::Wait = self.run(search, &mut asked).await? {
-                    return Ok(());
+                let id = search.id;
+                match self.run(search, &mut asked).await? {
+                    Ran::Over => {}
+                    Ran::Later => {
+                        later.insert(id);
+                    }
+                    Ran::Wait => return Ok(()),
                 }
             }
         }
@@ -469,18 +493,19 @@ impl<'a> Hunter<'a> {
     }
 
     /// Asks for each part of the search in turn, until nothing it names is left to ask for, the
-    /// step's asks run out, or no indexer answers. A search that waits keeps what it has done,
-    /// and goes on from there in the next step.
+    /// step's asks run out, an indexer has more behind what it did not have, or no indexer answers. A
+    /// search that waits keeps what it has done, and goes on from there in the next step.
     async fn run(&mut self, search: SeriesSearch, asked: &mut usize) -> Result<Ran, Stopped> {
         let named = named(&search);
         let key = (search.series, search.scope, search.asked);
         let mut begun = self.searching.remove(&key).unwrap_or_default();
+        self.misses = std::mem::take(&mut begun.misses);
         let note = loop {
             let hunt = match self.look(search.series, named).await? {
                 Looked::Watched(hunt) => hunt,
                 Looked::Gone => break Some(SearchNote::NothingWanted),
                 Looked::Unreadable => {
-                    self.searching.insert(key, begun);
+                    self.wait(key, begun);
                     return Ok(Ran::Wait);
                 }
             };
@@ -494,17 +519,30 @@ impl<'a> Hunter<'a> {
                 };
             };
             match self.ask(hunt, named, ask, asked).await? {
-                Answer::Heard { grabbed, deeper } => begun.heard(ask, grabbed, deeper),
+                Answer::Heard { grabbed, deeper } => {
+                    begun.grabbed += grabbed;
+                    if self.misses.goes_on() {
+                        self.wait(key, begun);
+                        return Ok(Ran::Later);
+                    }
+                    begun.heard(ask, deeper);
+                }
                 Answer::Silence if search.asker == Asker::Person => {
                     break Some(SearchNote::NoIndexerAnswered);
                 }
                 Answer::Postponed | Answer::Silence => {
-                    self.searching.insert(key, begun);
+                    self.wait(key, begun);
                     return Ok(Ran::Wait);
                 }
             }
         };
         self.over(&search, begun.grabbed, note).await
+    }
+
+    /// Keeps the search as it stands for the next step.
+    fn wait(&mut self, key: (SeriesId, SearchScope, Timestamp), begun: Begun) {
+        let misses = self.misses.next_step();
+        self.searching.insert(key, Begun { misses, ..begun });
     }
 
     /// Takes the search out of the queue, with the episodes it grabbed and why it grabbed none or
@@ -658,6 +696,24 @@ impl<'a> Hunter<'a> {
         hunt.blocked.contains(title) || (!own && self.taken.contains(title))
     }
 
+    /// `posts` as offers to the show: blocked are those it may not have, those that no indexer has any
+    /// more and those that `failed`, by title.
+    fn offers(
+        &self,
+        hunt: &Hunt,
+        named: Named,
+        posts: &[Post],
+        failed: &HashSet<String>,
+    ) -> Vec<Offer> {
+        let mut offers = offers(posts, |title| {
+            self.is_out(hunt, named, title) || failed.contains(title)
+        });
+        for (offer, post) in offers.iter_mut().zip(posts) {
+            offer.blocked |= self.misses.lack(self.gone, post);
+        }
+        offers
+    }
+
     /// The releases of `offers` to grab for the show, as [`choose`](choose::choose) picks them now.
     fn choose(&self, hunt: &Hunt, offers: &[Offer]) -> Vec<Pick> {
         let now = self.app.series().clock().now().secs();
@@ -668,7 +724,7 @@ impl<'a> Hunter<'a> {
     /// resolution that is wanted does not count: the next page may have a better one, which would
     /// be another grab later.
     fn picked(&self, hunt: &Hunt, named: Named, posts: &[Post], wanted: &[(u16, u16)]) -> bool {
-        let offers = offers(posts, |title| self.is_out(hunt, named, title));
+        let offers = self.offers(hunt, named, posts, &HashSet::new());
         let below = |resolution| matches!(hunt.show.wish.resolution, ResolutionFilter::Only(best) if resolution < best);
         let picked: HashSet<(u16, u16)> = self
             .choose(hunt, &offers)
@@ -683,15 +739,21 @@ impl<'a> Hunter<'a> {
     /// them. Says whether the indexers were asked: nothing is asked while no show wants
     /// anything and no file could be replaced.
     pub(super) async fn feed(&mut self) -> Result<bool, Stopped> {
+        self.misses = Misses::default();
         if !has_indexer(&self.snap) {
             return Ok(false);
         }
-        let Some(shows) = self.app.series().list().await.reached("list the shows")? else {
+        let now = self.app.series().clock().now();
+        let shows = self.app.store().series_with_openings(now).await;
+        let shows = shows.reached("read which shows want something")?;
+        let shows = shows.unwrap_or_default();
+        if shows.is_empty() {
             return Ok(false);
-        };
+        }
+        self.learn().await?;
         let mut wanting = Vec::new();
         for show in shows {
-            if let Looked::Watched(hunt) = self.look(show.id, Named::Wants).await?
+            if let Looked::Watched(hunt) = self.look(show, Named::Wants).await?
                 && !hunt.is_content()
             {
                 wanting.push(hunt);
@@ -752,9 +814,7 @@ impl<'a> Hunter<'a> {
         let mut failed: HashSet<String> = HashSet::new();
         let mut grabbed = 0;
         loop {
-            let offers = offers(posts, |title| {
-                self.is_out(&hunt, named, title) || failed.contains(title)
-            });
+            let offers = self.offers(&hunt, named, posts, &failed);
             let picks = self.choose(&hunt, &offers);
             if picks.is_empty() {
                 return Ok(grabbed);
@@ -789,7 +849,7 @@ impl<'a> Hunter<'a> {
         let store = self.app.store();
         let mut copies = Vec::new();
         for entry in post.copies() {
-            if self.gone.contains_key(&entry.release) {
+            if !(self.misses).may_ask(self.gone, entry.indexer, entry.release) {
                 continue;
             }
             if let Some(Some(row)) = store
@@ -831,27 +891,13 @@ impl<'a> Hunter<'a> {
                 let title = &post.best().item.title;
                 tracing::warn!(show = %hunt.title, release = %title, %error, "a release of a show could not be grabbed");
                 let now = self.app.series().clock().now();
-                match &error {
-                    GrabError::Failed(Refused::NotAdded(reason)) => {
-                        store
-                            .block_series_title(
-                                hunt.id,
-                                title,
-                                &format!("not added: {reason}"),
-                                now,
-                            )
-                            .await
-                            .reached("block a release")?;
-                    }
-                    GrabError::Failed(Refused::Sources(sources)) => {
-                        let gone = copies
-                            .iter()
-                            .zip(sources)
-                            .filter(|(_, source)| source.failure.release_is_gone())
-                            .map(|(copy, _)| (copy.id, now));
-                        self.gone.extend(gone);
-                    }
-                    GrabError::Unknown | GrabError::Store(_) => {}
+                self.misses.note(self.gone, &copies, &error, now);
+                if let GrabError::Failed(Refused::NotAdded(reason)) = &error {
+                    let reason = format!("not added: {reason}");
+                    store
+                        .block_series_title(hunt.id, title, &reason, now)
+                        .await
+                        .reached("block a release")?;
                 }
                 return Ok(false);
             }
@@ -938,7 +984,7 @@ mod tests {
             assert!(!asked.contains(&ask), "{ask:?} is asked twice");
             asked.push(ask);
             let deeper = matches!(ask, Ask::Season(season) if cut.contains(&season));
-            begun.heard(ask, 0, deeper);
+            begun.heard(ask, deeper);
         }
         asked
     }
@@ -969,7 +1015,7 @@ mod tests {
             [&season_one[..], &[Ask::Season(2)]].concat()
         );
         let mut begun = Begun::default();
-        begun.heard(Ask::Season(1), 1, true);
+        begun.heard(Ask::Season(1), true);
         let left = hunting(&all, &[(1, 2)], &[(1, 2, true), (2, 2, true)]);
         assert_eq!(
             next(SearchScope::Season(1), &left, &begun),

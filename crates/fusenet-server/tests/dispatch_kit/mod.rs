@@ -202,7 +202,7 @@ pub struct Rig {
     pub dispatcher: Dispatcher,
     pub work: PathBuf,
     pub complete: PathBuf,
-    setup: Setup,
+    pub setup: Setup,
 }
 
 /// The directory a rig keeps its work and complete folders in, on the scratch disk. It is removed when
@@ -622,4 +622,57 @@ pub async fn moving(
         .unwrap();
     store.begin_moving(&nzo(1), input(&folder)).await.unwrap();
     Moving { id: nzo(1), folder }
+}
+
+/// A variable-length integer of RAR 5.
+fn vint(mut value: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    while value > 0x7f {
+        out.push(value as u8 | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+    out
+}
+
+/// A RAR 5 archive of one packed file that declares `size` bytes and is ten long.
+pub fn declaring(size: u64) -> Vec<u8> {
+    let block = |kind: u64, fields: &[Vec<u8>], data: &[u8]| {
+        let mut body = vint(kind);
+        if data.is_empty() {
+            body.extend(vint(0));
+        } else {
+            body.extend([vint(2), vint(data.len() as u64)].concat());
+        }
+        body.extend(fields.concat());
+        let sized = [vint(body.len() as u64), body].concat();
+        let crc = !sized.iter().fold(!0u32, |crc, byte| {
+            (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+                (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg())
+            })
+        });
+        [&crc.to_le_bytes()[..], &sized, data].concat()
+    };
+    let name = b"film.mkv";
+    let file = [
+        vint(0),
+        vint(size),
+        vint(0o644),
+        vint(3 << 7),
+        vint(1),
+        vint(name.len() as u64),
+        name.to_vec(),
+    ];
+    [
+        b"Rar!\x1a\x07\x01\x00".to_vec(),
+        block(1, &[vint(0)], b""),
+        block(2, &file, b"ten bytes."),
+        block(5, &[vint(0)], b""),
+    ]
+    .concat()
+}
+
+/// The size of the disk that [`scratch_root`] is on, free or not.
+pub fn scratch_size() -> u64 {
+    fs4::total_space(scratch_root()).unwrap()
 }

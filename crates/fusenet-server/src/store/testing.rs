@@ -2,11 +2,11 @@
 //! the plans of the statements a read runs.
 
 use std::path::{Path, PathBuf};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicI32, AtomicU64, Ordering};
 use std::sync::{Arc, Mutex};
 
-use rusqlite::Connection;
 use rusqlite::trace::{TraceEvent, TraceEventCodes};
+use rusqlite::{Connection, StatementStatus};
 
 /// A fresh directory, removed when it drops unless the test failed.
 pub(crate) struct TempDir(PathBuf);
@@ -78,6 +78,70 @@ pub(crate) fn with_history(finished: u32) -> (Connection, TempDir) {
     )
     .unwrap();
     (conn, dir)
+}
+
+/// The Unix time of the library of [`with_library`].
+pub(crate) const LIBRARY_NOW: i64 = 1_800_000_000;
+
+/// A database at the latest schema, in memory, with a library that is complete at [`LIBRARY_NOW`]:
+/// `shows` watched shows of 50 weekly episodes, of which every one has aired and has a file that came a
+/// hundred days ago, and five times as many movies that have theirs.
+pub(crate) fn with_library(shows: u32) -> (Connection, TempDir) {
+    let dir = TempDir::new("with-library");
+    let mut conn = Connection::open_in_memory().unwrap();
+    conn.pragma_update(None, "foreign_keys", "ON").unwrap();
+    super::migrate::migrate(
+        &mut conn,
+        super::migrate::MIGRATIONS,
+        &dir.path().join("backups"),
+    )
+    .unwrap();
+    conn.execute_batch(&format!(
+        "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {shows}) \
+         INSERT INTO series (id, tvmaze, title, status, folder, resolution, monitored, added, refreshed) \
+           SELECT i, i, 'Show ' || i, 'Running', 'Show ' || i, '1080p', 1, 1, {LIBRARY_NOW} FROM n; \
+         WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < {shows} * 50 - 1) \
+         INSERT INTO episode (id, series, tvmaze, season, number, title, aired, monitored, file, \
+             file_size, file_quality, file_first, file_at, searched) \
+           SELECT i + 1, i / 50 + 1, i, i % 50 / 10 + 1, i % 10 + 1, 'Episode ' || i, \
+             {LIBRARY_NOW} - (100 + i % 50 * 7) * 86400, 1, 'Show/' || i || '.mkv', 1, '720p', \
+             {LIBRARY_NOW} - 100 * 86400, {LIBRARY_NOW} - 100 * 86400, NULL FROM n; \
+         WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < {shows} * 5) \
+         INSERT INTO movie (id, tmdb, title, status, folder, resolution, monitored, added, refreshed, \
+             digital, file, file_size, file_quality, file_first, file_at) \
+           SELECT i, i, 'Film ' || i, 'Released', 'Film ' || i, '1080p', 1, 1, {LIBRARY_NOW}, \
+             {LIBRARY_NOW} - 100 * 86400, 'Film/' || i || '.mkv', 1, '720p', \
+             {LIBRARY_NOW} - 100 * 86400, {LIBRARY_NOW} - 100 * 86400 FROM n;"
+    ))
+    .unwrap();
+    (conn, dir)
+}
+
+/// How many steps of SQLite's machine the statements that `run` runs on `conn` take.
+pub(crate) fn steps_of(conn: &mut Connection, run: impl FnOnce(&Connection)) -> i32 {
+    let steps = Arc::new(AtomicI32::new(0));
+    let sum = Arc::clone(&steps);
+    conn.trace_v2(
+        TraceEventCodes::SQLITE_TRACE_PROFILE,
+        Some(move |event: TraceEvent<'_>| {
+            if let TraceEvent::Profile(statement, _) = event {
+                sum.fetch_add(
+                    statement.get_status(StatementStatus::VmStep),
+                    Ordering::Relaxed,
+                );
+            }
+        }),
+    )
+    .unwrap();
+    run(conn);
+    conn.trace_v2(
+        TraceEventCodes::SQLITE_TRACE_PROFILE,
+        None::<fn(TraceEvent<'_>)>,
+    )
+    .unwrap();
+    let steps = steps.load(Ordering::Relaxed);
+    assert!(steps > 0, "no statement ran");
+    steps
 }
 
 /// The steps of the plans of the statements `run` runs on `conn` that read the rows of `job` one

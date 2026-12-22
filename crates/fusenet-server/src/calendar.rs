@@ -7,6 +7,7 @@
 //! ```
 
 use std::hash::{DefaultHasher, Hash, Hasher};
+use std::sync::{Arc, Weak};
 
 use fusenet_tv::AirDate;
 
@@ -34,6 +35,35 @@ pub struct Entry {
     pub stamp: Timestamp,
     /// The page of the show or the movie, when an address of fusenet is known.
     pub url: Option<String>,
+}
+
+/// The feed as every client of it is given it. It is read and written for one request at a time, and
+/// those that are answered at once share one text, so whoever has the link and asks for nothing but
+/// the feed takes one of the store's readers and the memory of one feed.
+#[derive(Debug, Default)]
+pub struct Feed {
+    last: tokio::sync::Mutex<(String, Weak<String>)>,
+}
+
+impl Feed {
+    /// The [`tag`] of the feed at `now`, and its text unless the client `has` a feed of that tag.
+    pub async fn read(
+        &self,
+        app: &AppState,
+        now: Timestamp,
+        has: impl Fn(&str) -> bool,
+    ) -> Result<(String, Option<Arc<String>>), StoreError> {
+        let mut last = self.last.lock().await;
+        let entries = entries(app, now).await?;
+        let tag = tag(&entries);
+        if has(&tag) {
+            return Ok((tag, None));
+        }
+        let shared = last.1.upgrade().filter(|_| last.0 == tag);
+        let text = shared.unwrap_or_else(|| Arc::new(write(&entries)));
+        *last = (tag.clone(), Arc::downgrade(&text));
+        Ok((tag, Some(text)))
+    }
 }
 
 /// What is in the feed at `now`: the monitored episodes of watched shows and the monitored movies,

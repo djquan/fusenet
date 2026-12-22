@@ -16,7 +16,7 @@ use super::{message, ok, read};
 use crate::http::body::Params;
 use crate::http::ctx::Ctx;
 use crate::http::date::iso8601;
-use crate::store::{EventKind, EventPageQuery, EventRow, EventScope};
+use crate::store::{EventKind, EventPageQuery, EventRow};
 
 /// A page is at most this many records, as Q33 of the plan says for the SABnzbd history.
 const MOST_PER_PAGE: u64 = 1000;
@@ -212,11 +212,7 @@ pub fn history(ctx: &Ctx) -> impl Future<Output = Response<Body>> + Send + use<>
         let page = app
             .store()
             .event_page(EventPageQuery {
-                scope: EventScope {
-                    from: i64::MIN,
-                    to: i64::MAX,
-                    indexers: asked.indexers,
-                },
+                indexers: asked.indexers,
                 kinds: asked.kinds,
                 successful: asked.successful,
                 newest_first: asked.direction == Direction::Descending,

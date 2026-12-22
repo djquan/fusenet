@@ -19,6 +19,7 @@ use fusenet_config::HistoryRetention;
 
 use super::owed::Then;
 use super::{Actor, Done, Run};
+use crate::collect::files::remove_folder;
 use crate::domain::dispatch::{Cleanup, Files, Gone, Shared, cleanup};
 use crate::domain::{JobRow, LiveStage, NzoId, Outcome, Phase, PostStep, QueueState, Timestamp};
 use crate::follow::Followed;
@@ -339,10 +340,8 @@ impl Actor {
             },
             "job deleted"
         );
-        let rules = (self.rules)();
-        let roots: Vec<&Path> = std::iter::once(rules.complete_dir.as_path())
-            .chain(rules.category_dirs.iter().map(PathBuf::as_path))
-            .collect();
+        let finished = (self.rules)().finished_dirs();
+        let roots: Vec<&Path> = finished.iter().map(PathBuf::as_path).collect();
         let shared = Shared {
             target: removed.target_shared,
             content: removed.content_shared,
@@ -358,16 +357,15 @@ impl Actor {
         {
             tracing::warn!(%error, "the engine's record of a deleted job could not be dropped");
         }
+        let discard = discard.filter(|content| self.partials.going() != Some(*content));
         if let (Some(content), Some(engine)) = (discard, &engine) {
             discard_dir(engine, content).await;
         }
         if let Some(folder) = folder {
             let shown = folder.clone();
-            let removed =
-                tokio::task::spawn_blocking(move || std::fs::remove_dir_all(folder)).await;
+            let removed = tokio::task::spawn_blocking(move || remove_folder(&folder)).await;
             match removed {
                 Ok(Ok(())) => {}
-                Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Ok(Err(error)) => {
                     tracing::warn!(%error, folder = %shown.display(), "a deleted job's folder could not be removed");
                 }

@@ -12,7 +12,7 @@ mod parse;
 pub use error::ParseError;
 pub use model::{
     FileKind, InvalidSegment, MAX_SEGMENT_BYTES, MessageId, Meta, Nzb, NzbFile, Segment,
-    SegmentNumber, Warning,
+    SegmentNumber, Segments, SegmentsIter, Warning,
 };
 pub use name::{FileName, classify, split_filename_password};
 pub use parse::parse;

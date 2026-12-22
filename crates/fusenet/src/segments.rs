@@ -54,6 +54,10 @@ impl ServerSet {
         }
     }
 
+    pub(crate) fn and(self, other: Self) -> Self {
+        Self(self.0 | other.0)
+    }
+
     /// Whether every server of `other` is in `self`.
     pub(crate) fn covers(self, other: Self) -> bool {
         self.0 & other.0 == other.0
@@ -145,10 +149,19 @@ pub(crate) enum SegmentState {
     Pending(Attempts),
     /// A connection is fetching it.
     Fetching(Attempts),
-    /// Decoded and queued for, or being written by, a writer thread. `tried` is who served it.
-    Writing { facts: FactsId, tried: ServerSet },
-    /// In its file.
-    Done { facts: FactsId, tried: ServerSet },
+    /// Decoded and queued for, or being written by, a writer thread. `by` is the server that
+    /// served it, and `tried` the ones asked before it that did not.
+    Writing {
+        facts: FactsId,
+        tried: ServerSet,
+        by: ServerSet,
+    },
+    /// In its file. `by` is no server for a segment an earlier run left there.
+    Done {
+        facts: FactsId,
+        tried: ServerSet,
+        by: ServerSet,
+    },
     /// Will not be in its file.
     Missing {
         reason: MissingReason,
@@ -285,12 +298,18 @@ impl SegmentTable {
         })
     }
 
-    /// The article decoded and went to a writer.
-    pub(crate) fn decoded(&mut self, segment: SegRef, facts: FactsId) -> Result<(), BadMove> {
+    /// The article came from `server`, decoded, and went to a writer.
+    pub(crate) fn decoded(
+        &mut self,
+        segment: SegRef,
+        server: ServerId,
+        facts: FactsId,
+    ) -> Result<(), BadMove> {
         self.step(segment, "be decoded", |from| match from {
             SegmentState::Fetching(attempts) => Some(SegmentState::Writing {
                 facts,
-                tried: attempts.tried,
+                tried: attempts.tried.without(server),
+                by: ServerSet::default().with(server),
             }),
             _ => None,
         })
@@ -303,6 +322,7 @@ impl SegmentTable {
                 Some(SegmentState::Done {
                     facts,
                     tried: ServerSet::default(),
+                    by: ServerSet::default(),
                 })
             }
             _ => None,
@@ -313,9 +333,9 @@ impl SegmentTable {
     pub(crate) fn written(&mut self, segment: SegRef) -> Result<FactsId, BadMove> {
         let mut recorded = FactsId(0);
         self.step(segment, "be written", |from| match from {
-            SegmentState::Writing { facts, tried } => {
+            SegmentState::Writing { facts, tried, by } => {
                 recorded = facts;
-                Some(SegmentState::Done { facts, tried })
+                Some(SegmentState::Done { facts, tried, by })
             }
             _ => None,
         })?;
@@ -362,7 +382,9 @@ impl SegmentTable {
     }
 
     /// A segment that was written is the file's, but an outvoted article's bytes kept some of
-    /// its place. It is asked for again from any server, the one that delivered it included.
+    /// its place. It is asked for again, of the server that delivered it too, but of none that
+    /// failed it before: two servers that disagree about two articles would else have each
+    /// displaced and fetched again for ever.
     pub(crate) fn displaced(
         &mut self,
         segment: SegRef,
@@ -371,16 +393,16 @@ impl SegmentTable {
         self.undo(segment, usable, false)
     }
 
-    /// A written segment is not in its file after all. `blamed` keeps the servers that
+    /// A written segment is not in its file after all. `blamed` keeps the server that
     /// delivered it from being asked again.
     fn undo(&mut self, segment: SegRef, usable: ServerSet, blamed: bool) -> Result<Fate, BadMove> {
         let mut fate = Fate::Lost(MissingReason::Outlier);
         self.step(segment, "be rejected as an outlier", |from| {
-            let SegmentState::Done { tried, .. } = from else {
+            let SegmentState::Done { tried, by, .. } = from else {
                 return None;
             };
             let attempts = Attempts {
-                tried: if blamed { tried } else { ServerSet::default() },
+                tried: if blamed { tried.and(by) } else { tried },
                 strikes: Strikes::default(),
                 last: Some(MissingReason::Outlier),
             };
@@ -628,12 +650,13 @@ mod tests {
         let s = seg(0, 1);
         table.start(s, A).unwrap();
         assert!(attempts(&table, s).tried.contains(A));
-        table.decoded(s, FactsId(3)).unwrap();
+        table.decoded(s, A, FactsId(3)).unwrap();
         assert_eq!(
             table.get(s),
             Some(SegmentState::Writing {
                 facts: FactsId(3),
-                tried: set(&[A])
+                tried: set(&[]),
+                by: set(&[A]),
             })
         );
         assert_eq!(table.written(s), Ok(FactsId(3)));
@@ -641,7 +664,8 @@ mod tests {
             table.get(s),
             Some(SegmentState::Done {
                 facts: FactsId(3),
-                tried: set(&[A])
+                tried: set(&[]),
+                by: set(&[A]),
             })
         );
     }
@@ -869,7 +893,7 @@ mod tests {
         let mut table = SegmentTable::new(&[2]);
         for (s, usable) in [(seg(0, 0), set(&[A, B])), (seg(0, 1), set(&[A]))] {
             table.start(s, A).unwrap();
-            table.decoded(s, FactsId(1)).unwrap();
+            table.decoded(s, A, FactsId(1)).unwrap();
             table.written(s).unwrap();
             let fate = table.outlier(s, usable).unwrap();
             if usable == set(&[A]) {
@@ -886,7 +910,7 @@ mod tests {
         let mut table = SegmentTable::new(&[2]);
         for (s, usable) in [(seg(0, 0), set(&[A])), (seg(0, 1), ServerSet::default())] {
             table.start(s, A).unwrap();
-            table.decoded(s, FactsId(0)).unwrap();
+            table.decoded(s, A, FactsId(0)).unwrap();
             table.written(s).unwrap();
             let fate = table.displaced(s, usable).unwrap();
             if usable.is_empty() {
@@ -899,12 +923,30 @@ mod tests {
     }
 
     #[test]
+    fn a_displaced_segment_is_not_asked_of_a_server_whose_article_for_it_was_rejected() {
+        let mut table = SegmentTable::new(&[1]);
+        let s = seg(0, 0);
+        let both = set(&[A, B]);
+        table.start(s, A).unwrap();
+        table.decoded(s, A, FactsId(1)).unwrap();
+        table.written(s).unwrap();
+        table.outlier(s, both).unwrap();
+        table.start(s, B).unwrap();
+        table.decoded(s, B, FactsId(0)).unwrap();
+        table.written(s).unwrap();
+        assert_eq!(
+            table.displaced(s, both),
+            Ok(Fate::Requeued { tried: set(&[A]) })
+        );
+    }
+
+    #[test]
     fn every_move_from_the_wrong_state_is_refused_and_changes_nothing() {
         let s = seg(0, 0);
         let fresh = || SegmentTable::new(&[1]);
         let usable = set(&[A]);
         let mut table = fresh();
-        assert!(table.decoded(s, FactsId(0)).is_err());
+        assert!(table.decoded(s, A, FactsId(0)).is_err());
         assert!(table.written(s).is_err());
         assert!(
             table
@@ -921,8 +963,8 @@ mod tests {
         assert!(table.outlier(s, usable).is_err());
         assert!(table.exhaust(s).is_err());
 
-        table.decoded(s, FactsId(0)).unwrap();
-        assert!(table.decoded(s, FactsId(0)).is_err());
+        table.decoded(s, A, FactsId(0)).unwrap();
+        assert!(table.decoded(s, A, FactsId(0)).is_err());
         assert!(
             table
                 .setback(s, A, Setback::Transient, THREE, usable)

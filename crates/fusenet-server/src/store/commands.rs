@@ -3,6 +3,10 @@
 //! stage it needs, and a job that is not in it, because another task moved it first, is
 //! [`StoreError::JobMoved`] with nothing written.
 
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use fusenet::JobId;
 use fusenet_config::HistoryRetention;
 
 use super::library;
@@ -281,6 +285,41 @@ impl Store {
             .await
     }
 
+    /// Which of `contents` have partial files that nothing keeps: every failed job with the NZB
+    /// failed at `before` or earlier, there is one, and no job that is not finished has the NZB.
+    pub async fn old_partials(
+        &self,
+        contents: Vec<JobId>,
+        before: Timestamp,
+    ) -> Result<Vec<JobId>, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| moves::old_partials(conn, contents, before))
+            .await
+    }
+
+    /// Takes the partial files in the work directory `dir`, those of the NZB `content`, off every
+    /// failed job that has it, if nothing keeps them (as [`old_partials`](Self::old_partials)
+    /// says) at the moment of the write: the rows name them no more, and a retry starts at
+    /// nothing. Says which rows named them, or `None` when they are kept. The engine's discard of
+    /// `dir` is the caller's, before it submits the NZB again.
+    pub async fn lose_partials(
+        &self,
+        content: JobId,
+        dir: PathBuf,
+        before: Timestamp,
+    ) -> Result<Option<Vec<NzoId>>, StoreError> {
+        self.sql(move |conn| moves::lose_partials(conn, content, &dir, before))
+            .await
+    }
+
+    /// Undoes [`lose_partials`](Self::lose_partials) for the rows it gave back, when the engine
+    /// did not discard `dir`. A job that was retried or deleted meanwhile is passed over.
+    pub async fn keep_partials(&self, ids: Vec<NzoId>, dir: PathBuf) -> Result<(), StoreError> {
+        self.sql(move |conn| moves::keep_partials(conn, &ids, &dir))
+            .await
+    }
+
     /// The power-loss rule: marks the journal of every failed job that has an NZB untrusted, so a
     /// retry discards its work directory first. Says how many it marked.
     pub async fn distrust_journals(&self) -> Result<u64, StoreError> {
@@ -299,9 +338,10 @@ impl Store {
     /// A page of history, newest first, how many rows match its filters, and the active jobs, all
     /// from one read.
     pub async fn history(&self, query: HistoryQuery) -> Result<HistoryPage, StoreError> {
+        let kept = Arc::clone(&self.inner.kept);
         self.inner
             .readers
-            .read(move |conn| history::page(conn, &query))
+            .read(move |conn| history::page(conn, &query, &kept))
             .await
     }
 
@@ -312,9 +352,10 @@ impl Store {
         query: HistoryQuery,
         taking: Taking,
     ) -> Result<Counted, StoreError> {
+        let kept = Arc::clone(&self.inner.kept);
         self.inner
             .readers
-            .read(move |conn| history::count(conn, &query, taking))
+            .read(move |conn| history::count(conn, &query, taking, &kept))
             .await
     }
 
@@ -339,8 +380,11 @@ impl Store {
 
     /// Marks the jobs outside the archive that failed at `since` or later as shown, so that
     /// [`Store::failed_since`] counts only the ones that fail after. Says whether one of them was
-    /// not marked before.
+    /// not marked before. With none that was not, the writer is not asked for anything.
     pub async fn see_failed(&self, since: Timestamp) -> Result<bool, StoreError> {
+        if self.failed_since(since).await?.unseen == 0 {
+            return Ok(false);
+        }
         self.sql(move |conn| history::see_failed(conn, since)).await
     }
 
@@ -408,7 +452,11 @@ impl Store {
 
     /// What a scrape of `/metrics` reads, from one transaction.
     pub async fn scrape(&self) -> Result<Scrape, StoreError> {
-        self.inner.readers.read(metrics::scrape).await
+        let kept = Arc::clone(&self.inner.kept);
+        self.inner
+            .readers
+            .read(move |conn| metrics::scrape(conn, &kept))
+            .await
     }
 
     /// The bytes all servers sent, for all time and for this month, week and day.

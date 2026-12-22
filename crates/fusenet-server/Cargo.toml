@@ -43,6 +43,8 @@ tracing.workspace = true
 tracing-subscriber.workspace = true
 
 [dev-dependencies]
+# `share-probe` tries the engine's own moves of files on a filesystem.
+fusenet = { workspace = true, features = ["fuzzing"] }
 fusenet-testserver.workspace = true
 quick-xml.workspace = true
 # The tests read the plan of each statement a store read runs (`store::testing::job_scans`).

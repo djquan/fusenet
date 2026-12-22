@@ -621,6 +621,18 @@ pub(super) fn content_shared(conn: &Connection, row: &JobRow) -> Result<bool, St
         )?)
 }
 
+/// The failed jobs, archived or not, that have the NZB `content`.
+pub(super) fn failures_of(
+    conn: &Connection,
+    content: fusenet::JobId,
+) -> Result<Vec<JobRow>, StoreError> {
+    rows_where(
+        conn,
+        "content = ?1 AND outcome = 'failed'",
+        vec![Value::from(content.as_bytes().to_vec())],
+    )
+}
+
 /// Which of `contents` a job has, in any stage and archived or not.
 pub(super) fn held_contents(
     conn: &Connection,

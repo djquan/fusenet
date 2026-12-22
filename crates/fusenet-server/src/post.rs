@@ -27,6 +27,7 @@ use std::time::{Duration, Instant};
 use fusenet::{Engine, JobId, JobOptions, JobReport, PostProcess, human_size};
 use fusenet_config::FileMode;
 
+use crate::collect::note_published;
 use crate::dispatch::ScriptRules;
 use crate::domain::{
     Completion, FailKind, Failure, JobRow, LiveStage, NzoId, PostInput, Pp, Rename, Report,
@@ -431,6 +432,7 @@ impl Step<'_> {
             .map_err(PostError::Acknowledge)?;
         crash_point!("after_acknowledge");
         let folder = self.folder();
+        note_published(self.store, &folder).await?;
         let refused = {
             let (folder, permissions) = (folder.clone(), self.permissions);
             blocking(move || apply(&input, &folder, permissions)).await?

@@ -3533,6 +3533,318 @@ async fn a_season_stays_as_it_was_left_and_a_link_to_an_episode_opens_its_season
     browser.assert_clean("the folds of a show").await;
 }
 
+/// htmx says that the body is loaded once the page is there, and each time of a long list was written
+/// a second time then.
+#[tokio::test]
+async fn the_times_of_a_page_are_written_once_and_those_that_are_swapped_in_too() {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let world = World::start("browser-times").await;
+    let id = world.add(526, "any", "all").await;
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    let titled =
+        "[...document.querySelectorAll('.episode time')].filter((time) => time.title).length";
+    assert_eq!(browser.eval(titled).await, 4);
+    browser
+        .eval("(() => { for (const time of document.querySelectorAll('.episode time')) time.title = ''; htmx.trigger(document.body, 'htmx:load'); return true; })()")
+        .await;
+    assert_eq!(browser.eval(titled).await, 0, "the body's own are written");
+    browser.click("#monitor-season-2").await;
+    browser.wait_for(&format!("{titled} === 2"), 15).await;
+    browser.assert_clean("the times of a show").await;
+}
+
+/// How far, in pixels, the height a page takes for a row of `rows` that is not laid out is from the
+/// one it has once it is. A guess that is off moves what Back and a link go to.
+pub(crate) fn guessed_wrong(rows: &str) -> String {
+    format!(
+        "(() => {{ const rows = [...document.querySelectorAll('{rows}')]; \
+         const tall = () => rows.map((row) => row.getBoundingClientRect().height); \
+         const guessed = tall(); \
+         for (const row of rows) row.style.contentVisibility = 'visible'; \
+         const off = tall().map((height, at) => Math.abs(height - guessed[at])); \
+         for (const row of rows) row.style.contentVisibility = ''; \
+         return Math.max(...off); }})()"
+    )
+}
+
+/// A long show is sent without the rows of its older seasons, which come when one is opened, and only
+/// the rows on the screen are laid out.
+#[tokio::test]
+async fn a_season_of_a_long_show_has_its_rows_once_it_is_opened_and_a_link_to_one_of_them_opens_it()
+{
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-long").await;
+    let id = world.add(4100, "any", "all").await;
+    let url = base(&world.stack);
+    let show = format!("{url}/series/{id}");
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&show).await;
+    let rows = "document.querySelectorAll('tr.episode').length";
+    assert_eq!(browser.eval(rows).await, 200);
+    let drawn = "[...document.querySelectorAll('tr.episode > .col-title')]\
+        .filter((cell) => cell.checkVisibility({ contentVisibilityAuto: true })).length";
+    let drawn = browser.eval(drawn).await.as_u64().unwrap();
+    assert!(drawn < 100, "{drawn} of 200 rows are laid out");
+    let off = browser.eval(&guessed_wrong("tr.episode")).await;
+    assert!(off.as_f64().unwrap() < 2.0, "{off} px");
+
+    browser.click("#season-4-head h2").await;
+    browser.wait_for(&format!("{rows} === 225"), 15).await;
+    browser.click("#season-4-head h2").await;
+    browser.click("#season-4-head h2").await;
+    assert_eq!(browser.eval(rows).await, 225, "they came once");
+    let toggle = "document.getElementById('monitor-season-4').getAttribute('aria-pressed')";
+    browser.click("#monitor-season-4").await;
+    browser.wait_for(&format!("{toggle} === 'false'"), 15).await;
+    assert_eq!(browser.eval(rows).await, 225);
+
+    // The show's own toggle draws the seasons again, and the one that was opened has its rows.
+    browser.click("#monitor-show").await;
+    browser
+        .wait_for(
+            "document.getElementById('monitor-show').getAttribute('aria-pressed') === 'false'",
+            15,
+        )
+        .await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#season-4-rows > .episode').length === 25",
+            15,
+        )
+        .await;
+
+    let old = world.episode(id, 1, 20);
+    browser.goto(&format!("{url}/series")).await;
+    browser.goto(&format!("{show}#episode-{old}")).await;
+    let there = format!(
+        "(() => {{ const r = document.getElementById('episode-{old}')?.getBoundingClientRect(); return r && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; }})()"
+    );
+    browser.wait_for(&there, 15).await;
+    browser.assert_clean("a long show").await;
+}
+
+/// A page that is loaded again is where the person left it, whichever season they were reading: the
+/// rows of one that a long show is sent without come after the browser has put the page back.
+#[tokio::test]
+async fn a_reload_of_a_long_show_stays_at_the_episode_of_the_season_that_was_opened() {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-long-reload").await;
+    let id = world.add(4100, "any", "all").await;
+    let row = world.episode(id, 4, 15);
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    browser
+        .eval("document.querySelector('#season-4:not([open]) h2')?.click(); true")
+        .await;
+    let there = format!("!!document.getElementById('episode-{row}')");
+    browser.wait_for(&there, 15).await;
+    browser
+        .eval(&format!(
+            "document.getElementById('episode-{row}').scrollIntoView({{ block: 'center' }})"
+        ))
+        .await;
+    let on_screen = format!(
+        "(() => {{ const r = document.getElementById('episode-{row}').getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; }})()"
+    );
+    browser.wait_for(&on_screen, 15).await;
+    browser
+        .eval("window.left = true; setTimeout(() => location.reload(), 0); true")
+        .await;
+    browser
+        .wait_for(
+            &format!("!window.left && document.readyState === 'complete' && {there}"),
+            15,
+        )
+        .await;
+    browser.wait_for(&on_screen, 5).await;
+    browser
+        .eval("document.querySelector('a[href$=\"/series\"]').click(); true")
+        .await;
+    browser
+        .wait_for("location.pathname === '/series'", 15)
+        .await;
+    browser.eval("history.back(); true").await;
+    browser.wait_for(&there, 15).await;
+    browser.wait_for(&on_screen, 5).await;
+    browser
+        .assert_clean("a long show that is loaded again")
+        .await;
+}
+
+/// Waits until the browser keeps `count` requests back (`hold`).
+async fn held(browser: &Browser, count: u64) {
+    let started = std::time::Instant::now();
+    while browser.call(json!({"cmd": "held"})).await.as_u64().unwrap() < count {
+        assert!(
+            started.elapsed() < support::PATIENCE,
+            "{count} requests are not made"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A person who moves on while the rows of an opened season are on their way stays where they went.
+#[tokio::test]
+async fn a_long_show_that_is_loaded_again_does_not_take_a_person_back_who_has_moved_on() {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-long-moved").await;
+    let id = world.add(4100, "any", "all").await;
+    let row = world.episode(id, 4, 15);
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    browser.click("#season-4-head h2").await;
+    let there = format!("document.getElementById('episode-{row}')");
+    browser.wait_for(&format!("!!{there}"), 15).await;
+    browser
+        .eval(&format!("{there}.scrollIntoView({{ block: 'center' }})"))
+        .await;
+    browser.wait_for("scrollY > 1000", 15).await;
+    browser
+        .call(json!({"cmd": "hold", "pattern": "*open=*"}))
+        .await;
+    browser
+        .eval("window.left = true; setTimeout(() => location.reload(), 0); true")
+        .await;
+    browser
+        .wait_for("!window.left && document.readyState === 'complete'", 15)
+        .await;
+    held(&browser, 1).await;
+    browser.call(json!({"cmd": "press", "key": "Home"})).await;
+    browser.wait_for("scrollY === 0", 15).await;
+    browser.call(json!({"cmd": "release"})).await;
+    browser.wait_for(&format!("!!{there}"), 15).await;
+    browser
+        .eval("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))")
+        .await;
+    assert_eq!(browser.eval("scrollY").await, 0);
+    browser.assert_clean("a long show that is left").await;
+}
+
+/// The reviewer opened a season whose episode a job had begun to fetch since the page was drawn: its
+/// row said "Paused" long after the file was there, as nothing on the page had moved until then.
+#[tokio::test]
+async fn an_episode_of_a_season_that_is_opened_is_followed() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-long-followed").await;
+    let id = world.add(4100, "any", "none").await;
+    let (row, other) = (world.episode(id, 4, 1), world.episode(id, 3, 1));
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    assert_eq!(browser.eval(POLLERS).await, 0, "nothing moves");
+    let says = |row: i64, word: &str| {
+        format!("document.querySelector('#episode-{row} .state')?.textContent === '{word}'")
+    };
+    // By its heading, and by its Monitored, which answers with the rows too.
+    for (name, row, open) in [
+        ("First", row, "#season-4-head h2"),
+        ("Second", other, "#monitor-season-3"),
+    ] {
+        let job = world.paused_job(name).await;
+        world.grab(id, row, &job);
+        browser.click(open).await;
+        browser.wait_for(&says(row, "Paused"), 15).await;
+        world.give_file(row, "1080p WEB-DL");
+        world.settle(&job);
+        browser.wait_for(&says(row, "Have"), 15).await;
+    }
+    browser.assert_clean("a season that is followed").await;
+}
+
+/// A season that was opened while the server was away has its rows once it is back, and one that was
+/// closed again meanwhile is not asked for.
+#[tokio::test]
+async fn an_opened_season_asks_for_its_rows_again_until_it_has_them() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-long-away").await;
+    let id = world.add(4100, "any", "none").await;
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    browser
+        .eval("window.failed = 0; document.addEventListener('htmx:sendError', () => { failed += 1; }); true")
+        .await;
+    let offline = |on: bool| json!({"cmd": "offline", "on": on});
+    browser.call(offline(true)).await;
+    browser.click("#season-4-head h2").await;
+    browser.click("#season-3-head h2").await;
+    browser.wait_for("failed > 0", 15).await;
+    browser.click("#season-3-head h2").await;
+    let failed = browser.eval("failed").await.as_u64().unwrap();
+    browser.wait_for(&format!("failed > {failed}"), 30).await;
+    browser.call(offline(false)).await;
+    let rows = |season: u8| {
+        format!("document.querySelectorAll('#season-{season}-rows > .episode').length")
+    };
+    browser.wait_for(&format!("{} === 25", rows(4)), 30).await;
+    assert_eq!(browser.eval(&rows(3)).await, 0, "it was closed again");
+}
+
+/// A look of the poller that was on its way when a season was opened knows nothing of the rows that
+/// came meanwhile, and has the page follow them from what it saw itself.
+#[tokio::test]
+async fn a_look_that_was_on_its_way_when_a_season_was_opened_leaves_no_row_behind() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-long-late").await;
+    let id = world.add(4100, "any", "none").await;
+    let (row, other) = (world.episode(id, 4, 1), world.episode(id, 12, 1));
+    let moving = world.paused_job("Moving").await;
+    world.grab(id, other, &moving);
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser
+        .call(json!({"cmd": "hold", "pattern": "*/live?*", "first": 1}))
+        .await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    held(&browser, 1).await;
+    let job = world.paused_job("Release").await;
+    world.grab(id, row, &job);
+    browser.click("#season-4-head h2").await;
+    let says = |word: &str| {
+        format!("document.querySelector('#episode-{row} .state')?.textContent === '{word}'")
+    };
+    browser.wait_for(&says("Paused"), 15).await;
+    world.give_file(row, "1080p WEB-DL");
+    world.settle(&job);
+    // A look sends what moved in its own second again, whoever asked before.
+    let settled = crate::serve_ui_series::now();
+    support::eventually("the next second", || {
+        crate::serve_ui_series::now() > settled
+    })
+    .await;
+    browser.call(json!({"cmd": "release"})).await;
+    browser.wait_for(&says("Have"), 15).await;
+    // htmx writes the look that was given up to the console, which nobody has to act on.
+    let mut problems = browser.call(json!({"cmd": "problems"})).await;
+    let console = problems["console"].as_array_mut().unwrap();
+    console.retain(|line| {
+        !["htmx:sendAbort", "htmx:afterRequest"]
+            .iter()
+            .any(|of| line.as_str().unwrap().contains(of))
+    });
+    for (kind, found) in problems.as_object().unwrap() {
+        assert_eq!(found, &json!([]), "{kind}");
+    }
+}
+
 #[tokio::test]
 async fn the_folder_of_settings_series_follows_the_category_that_is_chosen() {
     let Some(browser) = Browser::start(1280, 900, "light").await else {
@@ -4023,7 +4335,7 @@ async fn an_air_date_says_its_day_and_a_time_only_today_and_tomorrow() {
     let said = |days: i64| {
         format!(
             "(() => {{ const time = document.querySelector('.col-aired time'); time.dataset.ts = {noon} + {days} * 86400; \
-             document.body.dispatchEvent(new CustomEvent('htmx:load', {{ detail: {{}} }})); return time.textContent + '|' + time.title; }})()"
+             time.closest('table').dispatchEvent(new CustomEvent('htmx:load', {{ bubbles: true, detail: {{}} }})); return time.textContent + '|' + time.title; }})()"
         )
     };
     for (days, word) in [(0, "Today 12:00"), (1, "Tomorrow 12:00")] {

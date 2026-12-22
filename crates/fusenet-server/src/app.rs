@@ -10,6 +10,7 @@ use tokio::sync::Semaphore;
 
 use crate::add::{Adder, Wake};
 use crate::apps::AppSync;
+use crate::calendar::Feed;
 use crate::config_writer::ConfigWriter;
 use crate::dispatch::Dispatcher;
 use crate::domain::Timestamp;
@@ -88,6 +89,7 @@ struct Inner {
     forwarded: Mutex<Option<(IpAddr, Instant)>>,
     failures: Mutex<FailureLog>,
     calendar_failures: Mutex<FailureLog>,
+    calendar: Feed,
     /// The places of the tests of a news server that may run at once.
     server_tests: Semaphore,
     /// The news server's password the first-run page was sent and has not saved yet: the page
@@ -188,6 +190,7 @@ impl AppState {
                 forwarded: Mutex::default(),
                 failures: Mutex::default(),
                 calendar_failures: Mutex::new(FailureLog::of_calendar()),
+                calendar: Feed::default(),
                 server_tests: Semaphore::new(AT_ONCE),
                 setup_news_password: Mutex::new(None),
                 scan_now: ScanNow::new(),
@@ -237,6 +240,11 @@ impl AppState {
     /// The watched movies.
     pub fn movies(&self) -> &Movies {
         &self.inner.movies
+    }
+
+    /// The calendar feed.
+    pub fn calendar(&self) -> &Feed {
+        &self.inner.calendar
     }
 
     /// What fusenet last found of each news server.

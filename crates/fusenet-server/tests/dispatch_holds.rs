@@ -7,14 +7,18 @@
 
 use crate::dispatch_kit;
 
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use dispatch_kit::*;
-use fusenet::{Credentials, JobOptions, PostProcess, ServerConfig, TlsMode};
+use fusenet::{Config, Credentials, Engine, JobOptions, PostProcess, ServerConfig, TlsMode};
 use fusenet_server::dispatch::{Files, Timing};
-use fusenet_server::domain::{FailKind, Hold, Outcome, Phase, QueueState};
+use fusenet_server::domain::dispatch::DISK_FULL_TEXT;
+use fusenet_server::domain::{FailKind, Hold, Outcome, Phase, Priority, QueueState};
 use fusenet_server::server_status::{NewsServer, Probe};
-use fusenet_testserver::{DiskFiller, Faults, ServerConfig as ServerSetup, TestServer};
+use fusenet_testserver::{
+    ArticleSource, DiskFiller, Faults, ServerConfig as ServerSetup, TestServer,
+};
 
 const FILES: [(&str, usize); 3] = [("a.bin", 200_000), ("b.bin", 200_000), ("c.bin", 200_000)];
 
@@ -332,6 +336,136 @@ async fn a_job_the_disk_cannot_hold_is_held_while_a_job_that_fits_runs_and_goes_
     assert_eq!(row.nzo_id, big, "under the same id");
 }
 
+/// The size of an NZB does not say what its archive unpacks to, so the job is downloaded before
+/// the engine sees that the disk cannot hold it.
+#[tokio::test]
+async fn a_job_that_unpacks_to_more_than_the_disk_has_waits_for_that_much_room() {
+    let places = Places::new();
+    let filler = {
+        let dir = places.path().to_owned();
+        tokio::task::spawn_blocking(move || DiskFiller::fill(&scratch_root(), &dir))
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let unpacked = filler.claim();
+    let setup = Setup {
+        source: Some(ArticleSource::Files {
+            files: vec![("8f3a01.rar".into(), declaring(unpacked))],
+            part_size: 50_000,
+        }),
+        ..Setup::new(&[])
+    };
+    let rig = Rig::open(crate::common::TempDir::new("data"), places, setup).await;
+    let job = rig.add(1, 0).await;
+    let row = rig
+        .until(&job, "stopped", |row| {
+            is_held(row) || matches!(row.phase, Phase::Finished(_))
+        })
+        .await;
+    let Some(Hold::Disk { needed, path, .. }) = hold_of(&row) else {
+        panic!("{row:?}");
+    };
+    assert_eq!(
+        *needed, unpacked,
+        "it waits for room for what it unpacks to"
+    );
+    assert!(path.starts_with(&rig.work), "{path:?}");
+    assert_eq!(row.strikes, 1);
+
+    filler.release().unwrap();
+    let Phase::Finished(Outcome::Failed { kind, .. }) = rig.failed(&job).await.phase else {
+        unreachable!()
+    };
+    assert_ne!(
+        kind,
+        FailKind::DiskFull,
+        "with the room back it was unpacked, and the ten bytes are no film"
+    );
+}
+
+/// The setup of a job of one archive that says it unpacks to `size` bytes.
+fn unpacking_to(size: u64) -> Setup {
+    Setup {
+        source: Some(ArticleSource::Files {
+            files: vec![("8f3a01.rar".into(), declaring(size))],
+            part_size: 50_000,
+        }),
+        ..Setup::new(&[])
+    }
+}
+
+/// A header may say anything, and no wait makes a disk larger. A job that waited for a pebibyte would
+/// be there for good, and so would the grab of the watcher that fetched it.
+#[tokio::test]
+async fn a_job_that_needs_more_than_the_whole_disk_is_failed_at_once() {
+    let rig = Rig::with(unpacking_to(1 << 50)).await;
+    let job = rig.add(1, 0).await;
+    let row = rig
+        .until(&job, "stopped", |row| is_held(row) || row.is_finished())
+        .await;
+    let Phase::Finished(Outcome::Failed { kind, message, .. }) = &row.phase else {
+        panic!("{:?}", row.phase);
+    };
+    assert_eq!(
+        (*kind, message.as_str()),
+        (FailKind::DiskFull, DISK_FULL_TEXT)
+    );
+}
+
+/// The output of the job is on a disk smaller than what the job needs, and its work directory on
+/// one with room for it, so the disk that refuses it is the output's. The refusal names a folder
+/// that the first job of a category makes, so what is read is the nearest folder above it: the
+/// disk below the mount point when the output's own is away. Says SKIP on a machine whose memory
+/// disk is not smaller than what its other disk has free.
+#[tokio::test]
+async fn an_output_too_small_fails_a_job_only_when_it_is_sure_to_be_the_outputs_own_disk() {
+    let other = PathBuf::from(env!("CARGO_TARGET_TMPDIR"))
+        .join(format!("holds-two-disks-{}", std::process::id()));
+    let places = Places::at(other);
+    let needed = scratch_size() + (1 << 20);
+    if fs4::available_space(places.path()).unwrap() < 2 * needed {
+        eprintln!("SKIP: the disk of the work directory is no larger than {needed} bytes");
+        return;
+    }
+    let rig = Rig::open(
+        crate::common::TempDir::new("data"),
+        places,
+        Setup::new(&FILES),
+    )
+    .await;
+    let small = Places::new();
+    let mount = small.path().join("disk");
+    std::fs::create_dir(&mount).unwrap();
+    let add = async |n: u32, complete: &Path| {
+        rig.rules.lock().unwrap().complete_dir = complete.to_owned();
+        let output = complete.join("tv");
+        let nzb = listing(needed + u64::from(n), &format!("disk{n}.test"));
+        let id = rig
+            .add_nzb(n, nzb, |job| job.target.output_dir = output)
+            .await;
+        rig.until(&id, "stopped", |row| is_held(row) || row.is_finished())
+            .await
+    };
+    let below = add(1, &mount.join("complete")).await;
+    assert!(
+        is_held(&below),
+        "a folder of the disk that is away: {below:?}"
+    );
+    let at = add(2, &mount).await;
+    assert!(
+        is_held(&at),
+        "the mount point itself, with nothing in it: {at:?}"
+    );
+
+    std::fs::write(mount.join("something"), b"of the disk").unwrap();
+    let there = add(3, &mount).await;
+    let Phase::Finished(Outcome::Failed { kind, .. }) = &there.phase else {
+        panic!("{:?}", there.phase);
+    };
+    assert_eq!(kind, &FailKind::DiskFull);
+}
+
 #[tokio::test]
 async fn a_disk_held_job_is_released_only_when_its_disk_has_what_it_needs_and_download_free_on_top()
 {
@@ -351,7 +485,8 @@ async fn a_disk_held_job_is_released_only_when_its_disk_has_what_it_needs_and_do
     filler.release().unwrap();
 
     // The room is back, at most the filler's size over what the job needs, but the setting asks
-    // for more than that on top.
+    // for more than that on top. With the job it may be more than the disk has: the job waits all
+    // the same, since a person can lower the setting.
     rig.set_download_free(Some(filler.filled() + (1 << 20)));
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     assert!(
@@ -413,6 +548,148 @@ async fn a_job_whose_work_directory_another_owner_has_is_held_as_busy_and_tried_
     rig.completed(&id).await;
     rig.assert_delivered(1, 0);
     assert_eq!(rig.row(&id).await.strikes, 0);
+}
+
+/// A job that waits for its work directory is tried again whatever downloads meanwhile, and takes
+/// the slot from a job of a lower priority as any job that waits would.
+#[tokio::test]
+async fn a_busy_job_is_tried_again_while_another_downloads() {
+    let rig = Rig::with(Setup {
+        faults: Faults {
+            hold: [all_ids(&source(&[("a.bin", 120_000), ("b.bin", 200_000)], 50_000))[4].clone()]
+                .into(),
+            ..Faults::default()
+        },
+        tuning: patient(),
+        ..Setup::new(&[("a.bin", 120_000), ("b.bin", 200_000)])
+    })
+    .await;
+    let nzb = nzb_of(&rig.source, 0);
+    let elsewhere = Engine::new(Config::new(vec![engine_server(&rig.server)], &rig.work)).unwrap();
+    let other = elsewhere
+        .submit(
+            nzb.clone(),
+            JobOptions {
+                name: Some("direct".into()),
+                post_process: PostProcess::Unpack,
+                ..JobOptions::new(rig.places.path().join("direct"))
+            },
+        )
+        .await
+        .unwrap();
+    other.pause().await;
+    let busy = rig
+        .add_nzb(1, nzb, |job| job.priority = Priority::High)
+        .await;
+    rig.until(&busy, "held as busy", |row| {
+        matches!(hold_of(row), Some(Hold::Busy { .. }))
+    })
+    .await;
+    let low = rig.add(2, 1).await;
+    rig.until(&low, "downloading", is_active).await;
+    other.cancel().await;
+    assert!(other.wait().await.is_err());
+    rig.completed(&busy).await;
+    assert!(
+        !rig.row(&low).await.is_finished(),
+        "its last article is held"
+    );
+    rig.server.set_faults(Faults::default());
+    rig.completed(&low).await;
+    rig.assert_delivered(1, 0);
+    rig.assert_delivered(2, 1);
+}
+
+/// A job of a higher priority whose work directory another process keeps cannot run, however often
+/// it is tried. The job that downloads meanwhile is not stopped for each of those tries: every stop
+/// closes its connections and throws away what is on its way.
+#[tokio::test]
+async fn a_busy_job_that_stays_busy_does_not_stop_the_job_that_downloads_at_every_try() {
+    let held = all_ids(&source(&[("a.bin", 120_000), ("b.bin", 200_000)], 50_000))[4].clone();
+    let rig = Rig::with(Setup {
+        faults: Faults {
+            hold: [held.clone()].into(),
+            ..Faults::default()
+        },
+        tuning: patient(),
+        ..Setup::new(&[("a.bin", 120_000), ("b.bin", 200_000)])
+    })
+    .await;
+    let nzb = nzb_of(&rig.source, 0);
+    let elsewhere = Engine::new(Config::new(vec![engine_server(&rig.server)], &rig.work)).unwrap();
+    let other = elsewhere
+        .submit(
+            nzb.clone(),
+            JobOptions {
+                name: Some("direct".into()),
+                post_process: PostProcess::Unpack,
+                ..JobOptions::new(rig.places.path().join("direct"))
+            },
+        )
+        .await
+        .unwrap();
+    other.pause().await;
+    let busy = rig
+        .add_nzb(1, nzb, |job| job.priority = Priority::High)
+        .await;
+    rig.until(&busy, "held as busy", |row| {
+        matches!(hold_of(row), Some(Hold::Busy { .. }))
+    })
+    .await;
+    let low = rig.add(2, 1).await;
+    let asked = || rig.server.stats().bodies.get(&held).copied().unwrap_or(0);
+    rig.eventually("its last article is asked for", async || asked() > 0)
+        .await;
+    // It is tried once a second.
+    for _ in 0..35 {
+        assert_eq!(asked(), 1, "the job that downloads was begun again");
+        tokio::time::sleep(Duration::from_millis(100)).await;
+    }
+    other.cancel().await;
+    assert!(other.wait().await.is_err());
+    rig.server.set_faults(Faults::default());
+    rig.completed(&busy).await;
+    rig.completed(&low).await;
+}
+
+/// A job whose files do not fit unpacked is held for the disk. While another job downloads it is
+/// not tried again at once until its strikes are used up: that job's end may be what makes room.
+#[tokio::test]
+async fn an_unpack_with_no_room_does_not_use_up_its_strikes_while_another_job_downloads() {
+    let source = ArticleSource::Files {
+        files: vec![
+            ("big.rar".into(), declaring(scratch_size())),
+            ("b.bin".into(), noise(2, 200_000)),
+        ],
+        part_size: 50_000,
+    };
+    let held = source.message_id(1, 4);
+    let rig = Rig::with(Setup {
+        faults: Faults {
+            hold: [held.clone()].into(),
+            ..Faults::default()
+        },
+        tuning: patient(),
+        source: Some(source),
+        ..Setup::new(&[])
+    })
+    .await;
+    let other = rig.add(2, 1).await;
+    rig.eventually("the other job's last article is asked for", async || {
+        rig.server.stats().bodies.contains_key(&held)
+    })
+    .await;
+    let big = rig
+        .add_with(1, 0, |job| job.priority = Priority::High)
+        .await;
+    let row = rig
+        .until(&big, "held", |row| is_held(row) || row.is_finished())
+        .await;
+    assert!(is_held(&row), "{:?}", row.phase);
+    rig.until(&other, "downloading again", is_active).await;
+    tokio::time::sleep(Duration::from_millis(1_500)).await;
+    let row = rig.row(&big).await;
+    assert!(!row.is_finished(), "{:?}", row.phase);
 }
 
 #[tokio::test]

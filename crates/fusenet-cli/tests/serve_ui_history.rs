@@ -76,10 +76,6 @@ fn ids(page: &str) -> Vec<String> {
     rows(page).into_iter().map(|row| row.id).collect()
 }
 
-fn slot_message(slot: &Json) -> String {
-    slot.get("fail_message").str().to_owned()
-}
-
 /// The slots of `mode=history` for `query`, newest first.
 async fn api_slots(stack: &Stack, query: &str) -> Vec<Json> {
     stack
@@ -200,11 +196,15 @@ async fn the_page_lists_finished_jobs_newest_first_as_the_api_does_with_what_eac
         let slot = &slot[0];
         assert_eq!(row.status, slot.get("status").str(), "{}", row.id);
         assert_eq!(row.category, slot.get("category").str(), "{}", row.id);
-        let storage = slot.get("storage").str();
-        assert!(
-            row.storage == storage
-                || (row.storage.is_empty() && slot_message(slot).contains(storage)),
-            "where the files are, as the API says, unless the message says it already: {row:?}"
+        let nothing_arrived = row.id == hostile;
+        let storage = if nothing_arrived {
+            ""
+        } else {
+            slot.get("storage").str()
+        };
+        assert_eq!(
+            row.storage, storage,
+            "where the files are, as the API says, when there are any: {row:?}"
         );
         assert_eq!(
             row.message.replace("&#38;", "&"),
@@ -1109,8 +1109,8 @@ async fn a_failed_row_says_what_went_wrong_in_a_few_words_and_keeps_the_long_mes
     );
     let message = field(&row, "message");
     assert!(
-        message.contains("segments are missing") && message.contains("partial files are in"),
-        "the whole message is in the panel: {message}"
+        message.contains("segments are missing") && !message.contains("partial files"),
+        "the whole message is in the panel, and the folder is the panel's own line to say: {message}"
     );
     assert!(
         row.find("data-f=\"headline\"").unwrap()
@@ -1793,7 +1793,7 @@ async fn a_failed_row_says_why_in_one_sentence_and_shows_the_engines_words_once(
         .get("fail_message")
         .str()
         .to_owned();
-    assert!(raw.contains("partial files are in"), "{raw}");
+    assert!(raw.contains("no PAR2 data covers the loss"), "{raw}");
     assert_eq!(
         field(&row, "reason"),
         "Articles are missing and the repair data cannot cover them."

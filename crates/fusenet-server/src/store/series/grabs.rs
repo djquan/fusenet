@@ -422,44 +422,17 @@ impl Store {
         now: Timestamp,
         limit: u32,
     ) -> Result<usize, StoreError> {
-        self.sql(move |conn| {
-            let due = |since: &str, after: &[i64], every| {
-                due_sql("e.searched", "?1", since, after, every)
-            };
-            Ok(conn
-                .prepare(&format!(
-                    "WITH due AS ( \
-                       SELECT e.id, e.series, e.season, {wanted} AS at \
-                         FROM episode e INDEXED BY episode_missing CROSS JOIN series s ON s.id = e.series \
-                         WHERE s.monitored = 1 AND e.monitored = 1 AND e.number IS NOT NULL \
-                           AND e.aired IS NOT NULL AND e.file IS NULL AND {free} \
-                       UNION ALL SELECT e.id, e.series, e.season, {better} \
-                         FROM episode e JOIN series s ON s.id = e.series \
-                         WHERE s.monitored = 1 AND e.monitored = 1 AND e.number IS NOT NULL \
-                           AND s.upgrade = 1 AND e.file_at > ?1 - {WINDOW_SECS} \
-                           AND e.file_first > ?1 - {WINDOW_SECS} AND e.replace_asked IS NULL \
-                           AND {had} < {wish} AND {free} \
-                       UNION ALL SELECT e.id, e.series, e.season, {another} \
-                         FROM episode e \
-                         WHERE e.replace_asked IS NOT NULL AND e.number IS NOT NULL AND {free}), \
-                     seasons AS ( \
-                       SELECT series, season, MIN(at) AS first, COUNT(*) AS count, MIN(id) AS one \
-                       FROM due WHERE at <= ?1 GROUP BY series, season \
-                       ORDER BY first, series, season LIMIT ?2) \
-                     INSERT OR IGNORE INTO series_search (series, season, episode, asked) \
-                     SELECT series, CASE WHEN count = 1 THEN NULL ELSE season END, \
-                       CASE WHEN count = 1 THEN one END, ?1 \
-                     FROM seasons ORDER BY first, series, season",
-                    wanted = due("e.aired", &SEARCH_AFTER_AIRING, Some(SEARCH_EVERY)),
-                    better = due("e.file_first", &SEARCH_AFTER_FILE, None),
-                    another = due("e.replace_asked", &SEARCH_AFTER_FILE, None),
-                    had = resolution_sql("e.file_quality"),
-                    wish = resolution_sql("s.resolution"),
-                    free = free_sql("?1"),
-                ))?
-                .execute(params![now.secs(), limit])?)
-        })
-        .await
+        self.sql(move |conn| queue_due(conn, now, limit)).await
+    }
+
+    /// The shows that a release of an indexer's newest could be for at `now`, by title: those with an
+    /// episode that is wanted, whose file has upgrades and is in its window, or that a person asked
+    /// another file for, while the episode is not held and no live grab holds it.
+    pub async fn series_with_openings(&self, now: Timestamp) -> Result<Vec<SeriesId>, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| with_openings(conn, now))
+            .await
     }
 
     /// Takes a search out of the queue once it ran, and keeps what it came to on its row: how many
@@ -493,18 +466,86 @@ impl Store {
     }
 }
 
-/// Whether nothing is under way for the episode `e` at the time `now`, in SQL: it is not held, no
-/// live grab holds it, and no waiting search names it, its season or its show.
+fn queue_due(conn: &Connection, now: Timestamp, limit: u32) -> Result<usize, StoreError> {
+    let due = |since: &str, after: &[i64], every| due_sql("e.searched", "?1", since, after, every);
+    Ok(conn
+        .prepare(&format!(
+            "WITH due AS ( \
+               SELECT e.id, e.series, e.season, {wanted} AS at \
+                 FROM episode e INDEXED BY episode_missing CROSS JOIN series s ON s.id = e.series \
+                 WHERE s.monitored = 1 AND e.monitored = 1 AND e.number IS NOT NULL \
+                   AND e.aired <= ?1 - {first} AND e.file IS NULL AND {free} \
+               UNION ALL SELECT e.id, e.series, e.season, {better} \
+                 FROM episode e INDEXED BY episode_arrived CROSS JOIN series s ON s.id = e.series \
+                 WHERE s.monitored = 1 AND e.monitored = 1 AND e.number IS NOT NULL \
+                   AND s.upgrade = 1 AND e.file_at > ?1 - {WINDOW_SECS} \
+                   AND e.file_first > ?1 - {WINDOW_SECS} AND e.replace_asked IS NULL \
+                   AND {had} < {wish} AND {free} \
+               UNION ALL SELECT e.id, e.series, e.season, {another} \
+                 FROM episode e INDEXED BY episode_replace \
+                 WHERE e.replace_asked IS NOT NULL AND e.number IS NOT NULL AND {free}), \
+             seasons AS ( \
+               SELECT series, season, MIN(at) AS first, COUNT(*) AS count, MIN(id) AS one \
+               FROM due WHERE at <= ?1 GROUP BY series, season \
+               ORDER BY first, series, season LIMIT ?2) \
+             INSERT OR IGNORE INTO series_search (series, season, episode, asked) \
+             SELECT series, CASE WHEN count = 1 THEN NULL ELSE season END, \
+               CASE WHEN count = 1 THEN one END, ?1 \
+             FROM seasons ORDER BY first, series, season",
+            first = SEARCH_AFTER_AIRING[0],
+            wanted = due("e.aired", &SEARCH_AFTER_AIRING, Some(SEARCH_EVERY)),
+            better = due("e.file_first", &SEARCH_AFTER_FILE, None),
+            another = due("e.replace_asked", &SEARCH_AFTER_FILE, None),
+            had = resolution_sql("e.file_quality"),
+            wish = resolution_sql("s.resolution"),
+            free = free_sql("?1"),
+        ))?
+        .execute(params![now.secs(), limit])?)
+}
+
+fn with_openings(conn: &Connection, now: Timestamp) -> Result<Vec<SeriesId>, StoreError> {
+    let mut statement = conn.prepare(&format!(
+        "SELECT id FROM series WHERE id IN ( \
+           SELECT e.series FROM episode e INDEXED BY episode_missing \
+             CROSS JOIN series s ON s.id = e.series \
+             WHERE s.monitored = 1 AND e.monitored = 1 AND e.number IS NOT NULL \
+               AND e.aired <= ?1 AND e.file IS NULL AND {open} \
+           UNION ALL SELECT e.series FROM episode e INDEXED BY episode_arrived \
+             CROSS JOIN series s ON s.id = e.series \
+             WHERE s.monitored = 1 AND e.monitored = 1 AND e.number IS NOT NULL \
+               AND s.upgrade = 1 AND e.file_at > ?1 - {WINDOW_SECS} \
+               AND e.file_first > ?1 - {WINDOW_SECS} AND {open} \
+           UNION ALL SELECT e.series FROM episode e INDEXED BY episode_replace \
+             WHERE e.replace_asked IS NOT NULL AND e.number IS NOT NULL AND {open}) \
+         ORDER BY title COLLATE NOCASE, id",
+        open = open_sql("?1"),
+    ))?;
+    let shows = statement
+        .query_map([now.secs()], |row| Ok(SeriesId::new(row.get(0)?)))?
+        .collect::<Result<_, _>>()?;
+    Ok(shows)
+}
+
+/// Whether the episode `e` may be grabbed at the time `now`, in SQL: it is not held, and no live
+/// grab holds it.
+fn open_sql(now: &str) -> String {
+    format!(
+        "NOT {held} AND NOT {live}",
+        held = held_sql("e.id", now),
+        live = fetched_sql("e.id"),
+    )
+}
+
+/// Whether nothing is under way for the episode `e` at the time `now`, in SQL: it may be grabbed,
+/// and no waiting search names it, its season or its show.
 fn free_sql(now: &str) -> String {
     format!(
-        "NOT {held} \
-         AND NOT {live} \
+        "{open} \
          AND NOT EXISTS (SELECT 1 FROM series_search q \
            WHERE q.finished IS NULL AND q.series = e.series \
              AND (q.episode = e.id OR (q.episode IS NULL \
                AND (q.season IS NULL OR q.season = e.season))))",
-        held = held_sql("e.id", now),
-        live = fetched_sql("e.id"),
+        open = open_sql(now),
     )
 }
 
@@ -901,4 +942,71 @@ fn grabs_where(
             .collect::<Result<_, _>>()?;
     }
     Ok(grabs)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::testing::{LIBRARY_NOW, steps_of, with_library};
+
+    const NOW: Timestamp = Timestamp::from_secs(LIBRARY_NOW);
+
+    fn openings(conn: &Connection) -> Vec<i64> {
+        let shows = with_openings(conn, NOW).unwrap();
+        shows.into_iter().map(SeriesId::get).collect()
+    }
+
+    /// The watcher asks both questions every minute, of a library of any size.
+    #[test]
+    fn what_is_due_and_what_a_feed_is_for_cost_what_is_missing_and_not_what_is_here() {
+        let mut steps = Vec::new();
+        for shows in [20, 200] {
+            let (mut conn, _dir) = with_library(shows);
+            conn.execute_batch(
+                "UPDATE episode SET file = NULL, file_at = NULL, file_first = NULL \
+                   WHERE id IN (7, 107, 207); \
+                 UPDATE episode SET replace_asked = 1 WHERE id = 307;",
+            )
+            .unwrap();
+            steps.push(steps_of(&mut conn, |conn| {
+                assert_eq!(openings(conn), [1, 3, 5, 7]);
+                assert_eq!(queue_due(conn, NOW, 100).unwrap(), 4);
+            }));
+        }
+        assert!(steps[1] < steps[0] + 200, "{steps:?}");
+    }
+
+    #[test]
+    fn a_feed_is_for_the_shows_that_want_an_episode_or_a_better_file_or_were_asked_for_another() {
+        let (conn, _dir) = with_library(12);
+        let recent = LIBRARY_NOW - 13 * 86_400;
+        assert_eq!(openings(&conn), [0_i64; 0], "every file is here, and old");
+        let missing = "file = NULL, file_at = NULL, file_first = NULL";
+        conn.execute_batch(&format!(
+            "UPDATE episode SET {missing} WHERE series IN (1, 2, 3, 4, 5, 6) AND season = 1 AND number = 1; \
+             UPDATE series SET monitored = 0 WHERE id = 2; \
+             UPDATE episode SET monitored = 0 WHERE series = 3; \
+             UPDATE episode SET aired = {LIBRARY_NOW} + 1 WHERE series = 4 AND file IS NULL; \
+             UPDATE episode SET file_first = {recent}, file_at = {recent} \
+               WHERE series IN (7, 8, 9) AND season = 1 AND number = 1; \
+             UPDATE series SET upgrade = 1 WHERE id IN (7, 8, 10); \
+             UPDATE series SET monitored = 0 WHERE id IN (8, 11); \
+             UPDATE episode SET replace_asked = 5 WHERE series = 11 AND season = 1 AND number = 1; \
+             INSERT INTO series_grab (nzo_id, series, indexer, guid, title, quality, grabbed) \
+               VALUES ('live', 5, 1, 'g', 't', '720p', 1); \
+             INSERT INTO series_grab_episode SELECT 'live', id FROM episode WHERE series = 5 AND file IS NULL; \
+             WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5) \
+             INSERT INTO series_grab (nzo_id, series, indexer, guid, title, quality, grabbed, settled, outcome) \
+               SELECT 'held' || i, 6, 1, 'g', 't', '720p', 1, {LIBRARY_NOW} - i, 'failed: incomplete' FROM n; \
+             INSERT INTO series_grab_episode SELECT g.nzo_id, e.id FROM series_grab g JOIN episode e \
+               ON e.series = 6 AND e.file IS NULL WHERE g.series = 6;"
+        ))
+        .unwrap();
+        assert_eq!(
+            openings(&conn),
+            [1, 11, 7],
+            "by title: not an unwatched show's, an unmonitored, a coming, a fetched or a held episode, \
+             nor a new file of a show without upgrades or an old one of a show with them"
+        );
+    }
 }

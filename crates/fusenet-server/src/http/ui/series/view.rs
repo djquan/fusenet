@@ -206,6 +206,9 @@ pub struct ShowLive<'a> {
     pub base: &'a str,
     pub show: &'a Show,
     pub rows: Vec<&'a Episode>,
+    /// The seasons that were opened and whose rows the page did not have: each with its Monitored, and
+    /// with its count among those of `seasons`.
+    pub opened: Vec<&'a Season>,
     pub gone: Vec<EpisodeId>,
     pub seasons: Vec<&'a Season>,
     pub buttons: Vec<&'a SearchButton>,

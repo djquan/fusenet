@@ -8,10 +8,17 @@ python3 -I bench/run.py suite
 
 [`docs/benchmarks.md`](../docs/benchmarks.md) says what the suite needs, what each section runs, how to run part of it or compare two builds, and holds the results. Run it from the repository root. Large files go under `~/fusenet-bench/`, never into the repository.
 
-`pages.py` compares two builds of `fusenet serve` with a large library in the store: 50,000 rows of history, 500 waiting jobs, 300 shows of 50 episodes, 1,000 movies, 200,000 releases and a week of notifications. It measures the start and the migration, every page and poll over HTTP, each page in Chrome as a phone at a quarter of the CPU, and what the server costs with nobody there and with open pages. It is Linux only, and stops when a page's script fails, since a page that does nothing is the fastest.
+`pages.py` compares two builds of `fusenet serve` with a large library in the store: 50,000 rows of history, 500 waiting jobs, 300 shows of 50 episodes, 1,000 movies, 200,000 releases and a week of notifications. It measures the start and the migration, every page and poll over HTTP, each page in Chrome as a phone at a quarter of the CPU (`--mbits 10 --ms 100` gives it a connection too), and what the server costs with nobody there and with open pages. It is Linux only, and stops when a page's script fails, since a page that does nothing is the fastest.
 
 ```sh
 cargo build --release -p fusenet-testserver --example serve --example serve-indexer
 python3 -I bench/pages.py --base OLD/fusenet --new target/release/fusenet \
   --examples target/release/examples --scratch ~/fusenet-bench/pages
+```
+
+`busy.py` measures what the library costs a download and what the work costs a page, on the same stores and with as many builds as you name: the posts of `run.py` through each build with Home open, the pages while a post downloads and repairs, unpacks, a film is copied to another file system, 20 searches run or five phones have Home open, and the server at rest in windows of a minute.
+
+```sh
+python3 -I bench/busy.py --build OLD=OLD/fusenet --build NEW=target/release/fusenet \
+  --examples target/release/examples --scratch ~/fusenet-bench/busy --other /a/folder/on/another/disk
 ```

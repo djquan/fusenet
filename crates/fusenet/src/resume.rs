@@ -21,7 +21,8 @@ use crate::writer::partial_path;
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Kept {
     pub(crate) segment: SegmentIndex,
-    pub(crate) facts: FileFacts,
+    /// The position in [`Restored::facts`] of what its article claimed about the file.
+    pub(crate) facts: u16,
     pub(crate) offset: u64,
     pub(crate) len: u32,
 }
@@ -30,6 +31,7 @@ pub(crate) struct Kept {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Restored {
     pub(crate) file: FileIndex,
+    pub(crate) facts: Vec<FileFacts>,
     pub(crate) kept: Vec<Kept>,
 }
 
@@ -61,7 +63,7 @@ fn kept(file: &FileReplay) -> Vec<Kept> {
             let Entry { facts, offset, len } = (*entry)?;
             Some(Kept {
                 segment: SegmentIndex::new(u32::try_from(at).unwrap_or(u32::MAX)),
-                facts: file.facts.get(usize::from(facts))?.clone(),
+                facts,
                 offset,
                 len,
             })
@@ -111,10 +113,10 @@ fn clear(dir: &Path, keep: &HashSet<String>) -> io::Result<()> {
 /// Decides what of `replay` the disk bears out, moves finished files back to `partial/`, and
 /// removes whatever the journal does not account for. `scheduled[file]` says whether the plan
 /// fetches the file at all; one the journal says an earlier run decided to fetch is fetched too.
-pub(crate) fn reconcile(work: &WorkDir, scheduled: &[bool], replay: &Replay) -> io::Result<Resume> {
+pub(crate) fn reconcile(work: &WorkDir, scheduled: &[bool], replay: Replay) -> io::Result<Resume> {
     let mut resume = Resume::default();
     let mut keep = HashSet::new();
-    for (position, file) in replay.files.iter().enumerate() {
+    for (position, file) in replay.files.into_iter().enumerate() {
         let index = FileIndex::new(u32::try_from(position).unwrap_or(u32::MAX));
         if !scheduled.get(position).copied().unwrap_or(false) {
             if !file.scheduled {
@@ -129,7 +131,7 @@ pub(crate) fn reconcile(work: &WorkDir, scheduled: &[bool], replay: &Replay) -> 
             continue;
         }
         let partial = partial_path(&work.partial, index);
-        let reach = reach(file);
+        let reach = reach(&file);
         let present = if is_file_at_least(&partial, reach)? {
             true
         } else if let Some(finished) = &file.finalized {
@@ -141,7 +143,8 @@ pub(crate) fn reconcile(work: &WorkDir, scheduled: &[bool], replay: &Replay) -> 
             keep.insert(format!("file-{index}"));
             resume.files.push(Restored {
                 file: index,
-                kept: kept(file),
+                kept: kept(&file),
+                facts: file.facts,
             });
         } else {
             resume.lost.push(index);
@@ -238,7 +241,7 @@ mod tests {
     fn a_partial_file_that_holds_what_the_journal_says_is_kept_with_its_segments() {
         let (work, base) = work("partial");
         fs::write(partial_of(&work, 0), vec![7u8; 300]).unwrap();
-        let resume = reconcile(&work, &[true], &replay(vec![recorded(None)])).unwrap();
+        let resume = reconcile(&work, &[true], replay(vec![recorded(None)])).unwrap();
         assert!(resume.lost.is_empty());
         assert_eq!(resume.files.len(), 1);
         let numbers: Vec<u32> = resume.files[0]
@@ -248,7 +251,8 @@ mod tests {
             .collect();
         assert_eq!(numbers, [0, 2]);
         assert_eq!(resume.files[0].kept[1].offset, 200);
-        assert_eq!(resume.files[0].kept[0].facts, facts());
+        assert_eq!(resume.files[0].kept[0].facts, 0);
+        assert_eq!(resume.files[0].facts, [facts()]);
         assert_eq!((segments(&resume), bytes(&resume)), (2, 200));
         assert_eq!(fs::read(partial_of(&work, 0)).unwrap(), vec![7u8; 300]);
         fs::remove_dir_all(&base).unwrap();
@@ -261,7 +265,7 @@ mod tests {
         let resume = reconcile(
             &work,
             &[true],
-            &replay(vec![recorded(finalized("a.bin", 300))]),
+            replay(vec![recorded(finalized("a.bin", 300))]),
         )
         .unwrap();
         assert!(resume.lost.is_empty());
@@ -280,7 +284,7 @@ mod tests {
         let resume = reconcile(
             &work,
             &[true],
-            &replay(vec![recorded(finalized("a.bin", 300))]),
+            replay(vec![recorded(finalized("a.bin", 300))]),
         )
         .unwrap();
         assert!(resume.lost.is_empty());
@@ -294,7 +298,7 @@ mod tests {
     fn a_file_that_moved_with_no_record_of_it_is_lost_and_its_orphan_is_removed() {
         let (work, base) = work("unrecorded");
         fs::write(work.files.join("a.bin"), vec![1u8; 300]).unwrap();
-        let resume = reconcile(&work, &[true], &replay(vec![recorded(None)])).unwrap();
+        let resume = reconcile(&work, &[true], replay(vec![recorded(None)])).unwrap();
         assert_eq!(resume.lost, [FileIndex::new(0)]);
         assert!(resume.files.is_empty());
         assert!(names(&work.files).is_empty());
@@ -308,7 +312,7 @@ mod tests {
         let resume = reconcile(
             &work,
             &[true],
-            &replay(vec![recorded(finalized("a.bin", 300))]),
+            replay(vec![recorded(finalized("a.bin", 300))]),
         )
         .unwrap();
         assert_eq!(resume.lost, [FileIndex::new(0)]);
@@ -320,14 +324,14 @@ mod tests {
     fn a_file_shorter_than_the_journal_reaches_or_of_another_size_is_not_believed() {
         let (work, base) = work("short");
         fs::write(partial_of(&work, 0), vec![0u8; 250]).unwrap();
-        let first = reconcile(&work, &[true], &replay(vec![recorded(None)])).unwrap();
+        let first = reconcile(&work, &[true], replay(vec![recorded(None)])).unwrap();
         assert_eq!(first.lost, [FileIndex::new(0)]);
         assert!(names(&work.partial).is_empty(), "the short file is removed");
         fs::write(work.files.join("a.bin"), vec![0u8; 400]).unwrap();
         let second = reconcile(
             &work,
             &[true],
-            &replay(vec![recorded(finalized("a.bin", 300))]),
+            replay(vec![recorded(finalized("a.bin", 300))]),
         )
         .unwrap();
         assert_eq!(second.lost, [FileIndex::new(0)]);
@@ -351,7 +355,7 @@ mod tests {
         let resume = reconcile(
             &work,
             &[true, true],
-            &replay(vec![FileReplay::default(), recorded(None)]),
+            replay(vec![FileReplay::default(), recorded(None)]),
         )
         .unwrap();
         assert_eq!(resume.files.len(), 1);
@@ -365,7 +369,7 @@ mod tests {
     fn a_file_the_job_no_longer_fetches_is_not_restored_and_its_data_goes() {
         let (work, base) = work("unscheduled");
         fs::write(partial_of(&work, 0), vec![3u8; 300]).unwrap();
-        let resume = reconcile(&work, &[false], &replay(vec![recorded(None)])).unwrap();
+        let resume = reconcile(&work, &[false], replay(vec![recorded(None)])).unwrap();
         assert!(resume.files.is_empty() && resume.lost.is_empty());
         assert!(names(&work.partial).is_empty());
         fs::remove_dir_all(&base).unwrap();
@@ -380,7 +384,7 @@ mod tests {
         let resume = reconcile(
             &work,
             &[true, false],
-            &replay(vec![FileReplay::default(), volume]),
+            replay(vec![FileReplay::default(), volume]),
         )
         .unwrap();
         assert_eq!(resume.scheduled, [FileIndex::new(1)]);
@@ -400,7 +404,7 @@ mod tests {
             finalized: finalized("a.bin", 300),
             scheduled: false,
         };
-        let resume = reconcile(&work, &[true], &replay(vec![only_a_move])).unwrap();
+        let resume = reconcile(&work, &[true], replay(vec![only_a_move])).unwrap();
         assert_eq!(resume.lost, [FileIndex::new(0)]);
         fs::remove_dir_all(&base).unwrap();
     }

@@ -12,7 +12,7 @@ use crate::series_watch_kit::{SearchRow, Spec, World, pack, release};
 use fusenet_server::domain::{EpisodeState, Monitor, SearchNote, SeriesId, SeriesTarget};
 use fusenet_server::series::{SeriesError, ShowDetail, Watch};
 use fusenet_server::store::{LastSearch, SearchResult};
-use fusenet_testserver::{ErrorReply, FakeShow, IndexerFaults, Release, Takedown};
+use fusenet_testserver::{ErrorReply, FakeShow, Faults, IndexerFaults, Release, Takedown};
 use fusenet_tv::Resolution;
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::upgrade::Wish;
@@ -705,6 +705,11 @@ async fn the_feed_is_read_every_fifteen_minutes_and_not_between() {
     ]);
     w.indexer
         .set_releases(vec![release(E1, Some(TVDB), 1, 1, w.nzb(0))]);
+    // Neither job ends, so both grabs are live at the end.
+    w.news.set_faults(Faults {
+        hold: [0, 1].map(|file| w.source.message_id(file, 1)).into(),
+        ..Faults::default()
+    });
     let id = w.add(OFFICE, ResolutionFilter::Any, Monitor::Future).await;
     w.advance(2 * DAY);
 
@@ -1547,6 +1552,86 @@ async fn a_release_that_cannot_be_had_is_left_out_and_the_next_best_is_grabbed_i
     );
 }
 
+/// An indexer whose releases are all gone costs a search ten of its grabs, not one for each release
+/// it lists.
+#[tokio::test]
+async fn a_search_asks_an_indexer_for_at_most_ten_releases_it_does_not_have() {
+    let mut w = World::start(spec()).await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(w.now() - DAY)),
+    ]);
+    let gone: Vec<String> = (0..30)
+        .map(|n| format!("The.Office.S01E01.1080p.WEB.h264.{n:02}-FUSE"))
+        .collect();
+    let listed = gone
+        .iter()
+        .map(|title| release(title, Some(TVDB), 1, 1, w.nzb(0)))
+        .collect();
+    w.indexer.set_releases(listed);
+    w.indexer.set_faults(IndexerFaults {
+        takedowns: (gone.iter())
+            .map(|title| (title.clone(), Takedown::NotFound))
+            .collect(),
+        ..IndexerFaults::default()
+    });
+    w.add_all(OFFICE).await;
+    w.step().await;
+    // The search, and then the feed.
+    assert_eq!(w.downloaded().len(), 20);
+}
+
+/// The releases of the first episode that are gone are more than a step asks for, and the search of the
+/// season goes on to what is behind them, and to the second season.
+#[tokio::test]
+async fn a_search_of_a_show_goes_on_behind_releases_that_are_gone() {
+    let mut w = World::start(spec()).await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(w.now() - 900 * DAY))
+            .episode(2, 1, "The Dundies", Some(w.now() - 500 * DAY)),
+    ]);
+    let gone: Vec<String> = (0..15)
+        .map(|n| format!("The.Office.S01E01.1080p.WEB.h264.{n:02}-FUSE"))
+        .collect();
+    let (first, second) = (
+        "The.Office.S01E01.720p.HDTV.x264-FUSE",
+        "The.Office.S02E01.1080p.WEB.h264-FUSE",
+    );
+    let mut listed: Vec<Release> = (gone.iter().map(String::as_str).chain([first]))
+        .map(|title| release(title, Some(TVDB), 1, 1, w.nzb(0)))
+        .collect();
+    listed.push(release(second, Some(TVDB), 2, 1, w.nzb(1)));
+    // What the feed lists.
+    for n in 0..200 {
+        let title = format!("Another.Show.S01E{n:03}.1080p.WEB.h264-FUSE");
+        let mut newer = release(&title, Some(1), 1, n, w.nzb(1));
+        newer.item.posted = Some(1_700_000_100 + i64::from(n));
+        listed.push(newer);
+    }
+    w.indexer.set_releases(listed);
+    w.indexer.set_faults(IndexerFaults {
+        takedowns: (gone.iter())
+            .map(|title| (title.clone(), Takedown::NotFound))
+            .collect(),
+        ..IndexerFaults::default()
+    });
+    let id = w.add_all(OFFICE).await;
+    w.step().await;
+    assert_eq!(w.downloaded(), gone[..10]);
+    w.advance(60);
+    w.step().await;
+    assert_eq!(w.downloaded().len(), 17, "none is asked for twice");
+    let mut fetched = w.live_titles().await;
+    fetched.sort();
+    assert_eq!(fetched, [first, second]);
+    let searches = w.searches(id);
+    assert_eq!(searches.len(), 1, "{searches:?}");
+    assert_eq!((searches[0].grabbed, &searches[0].note), (Some(2), &None));
+}
+
 #[tokio::test]
 async fn a_release_the_add_path_discards_as_a_duplicate_is_blocked_and_never_fetched_again() {
     use crate::common::{new_job, nzo};
@@ -1915,4 +2000,33 @@ async fn a_search_marks_the_episodes_it_asked_for_and_they_are_asked_for_again_a
         "the two episodes due at once are one search of their season"
     );
     assert_eq!(w.searched(id, 1, 1).await, Some(added + 30 * DAY));
+}
+
+/// What was said is kept while the trouble is met, and a week after: a disk that goes away again a
+/// month later is news.
+#[tokio::test]
+async fn a_library_that_goes_away_is_said_once_and_again_when_it_goes_away_weeks_later() {
+    let mut w = World::start(spec()).await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24")).tvdb(TVDB),
+    ]);
+    w.indexer.set_releases(Vec::new());
+    w.add_all(OFFICE).await;
+    let away = |w: &World| std::fs::remove_dir_all(&w.library).unwrap();
+    away(&w);
+    for _ in 0..20 {
+        w.step().await;
+        w.advance(DAY);
+    }
+    assert_eq!(w.store.recent_warnings(50).await.unwrap().len(), 1);
+    std::fs::create_dir(&w.library).unwrap();
+    for _ in 0..8 {
+        w.step().await;
+        w.advance(DAY);
+    }
+    away(&w);
+    w.step().await;
+    let warnings = w.store.recent_warnings(50).await.unwrap();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert_eq!(warnings[0].text, warnings[1].text);
 }

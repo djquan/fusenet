@@ -106,6 +106,14 @@ impl<T: ReadAt> ReadAt for Counted<'_, T> {
         self.inner.read_exact_at(buf, offset)?;
         self.meter.add(buf.len() as u64)
     }
+
+    fn will_read(&self, offset: u64, len: u64) {
+        self.inner.will_read(offset, len);
+    }
+
+    fn has_read(&self, offset: u64, len: u64) {
+        self.inner.has_read(offset, len);
+    }
 }
 
 impl<T: Write> Write for Counted<'_, T> {
