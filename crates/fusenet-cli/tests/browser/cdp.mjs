@@ -61,7 +61,8 @@ export async function launchChrome({ chrome, port, width = 1280, height = 900, s
       try { ws.close(); } catch { /* already closed */ }
       child.kill('SIGKILL');
       await sleep(200);
-      rmSync(profile, { recursive: true, force: true });
+      // Chrome's other processes write in it until they are gone too.
+      rmSync(profile, { recursive: true, force: true, maxRetries: 20, retryDelay: 100 });
     },
   };
 }
