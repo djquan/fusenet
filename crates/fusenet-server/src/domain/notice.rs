@@ -86,7 +86,7 @@ pub struct EndedJob {
     pub job: String,
     /// Its name.
     pub name: String,
-    /// Why it failed ([`FailKind::as_str`]). `None` for one that finished.
+    /// Why it failed ([`FailKind::as_str`]). `None` for one that finished, or that held no video.
     pub why: Option<String>,
 }
 
@@ -218,6 +218,17 @@ impl Event {
                 job: job.to_string(),
                 name: name.to_owned(),
                 why: Some(kind.as_str().to_owned()),
+            }],
+        }
+    }
+
+    /// A download for the library that finished with no video in it.
+    pub fn download_empty(job: &NzoId, name: &str) -> Self {
+        Self::DownloadsFailed {
+            jobs: vec![EndedJob {
+                job: job.to_string(),
+                name: name.to_owned(),
+                why: None,
             }],
         }
     }
@@ -449,6 +460,7 @@ mod tests {
             ready(&[(1, 1, 1)]),
             Event::movie_ready(MovieId::new(3), "Dune", Some(2021)),
             Event::download_failed(&job("aaaaaaaa"), "Name", FailKind::Incomplete),
+            Event::download_empty(&job("aaaaaaaa"), "Name"),
             Event::download_finished(&job("aaaaaaaa"), "Name"),
             Event::Stopped {
                 service: server.clone(),

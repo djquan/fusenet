@@ -999,7 +999,7 @@ Settings, Apps connects Sonarr, Radarr and Lidarr in one step: fusenet becomes t
 
 | Module | Owns |
 | --- | --- |
-| `store/series.rs` with `store/series/refresh.rs`, `grabs.rs`, `replace.rs`, `searches.rs` and `titles.rs` | The six tables of migration 011, the two indexes of 012 and `series_title` of 018. A show is stored with its episodes and its other titles in one commit; a refresh that lists no episode changes nothing of a show that has some; a refresh matches episodes by TVmaze's id (then by season and number for an episode TVmaze gave a new id, never for a special with no number) and moves renumbered episodes out of the way of `UNIQUE (series, season, number)` first; `settle_series_grab` writes a job's files, the block and the searches for what is left, and the settling, in one commit and answers `false` the second time. The reads of the pages: a show with its episodes, its specials with no number apart, its live grabs and the grab of each episode settled last (`series_episodes`); the searches that wait and one search's row (`waiting_series_searches`, `series_search_row`); what became of the last search of the show, each season and each episode (`LastSearch`, `store/series/searches.rs`); the shows that want episodes, by the air date of the newest (`wanted_shows`, by `episode_missing`), and the episodes that air soon across shows (`upcoming_episodes`, by `episode_airs`), each index named with `INDEXED BY` |
+| `store/series.rs` with `store/series/refresh.rs`, `grabs.rs`, `replace.rs`, `searches.rs` and `titles.rs` | The six tables of migration 011, the two indexes of 012 and `series_title` of 019. A show is stored with its episodes and its other titles in one commit; a refresh that lists no episode changes nothing of a show that has some; a refresh matches episodes by TVmaze's id (then by season and number for an episode TVmaze gave a new id, never for a special with no number) and moves renumbered episodes out of the way of `UNIQUE (series, season, number)` first; `settle_series_grab` writes a job's files, the block and the searches for what is left, and the settling, in one commit and answers `false` the second time. The reads of the pages: a show with its episodes, its specials with no number apart, its live grabs and the grab of each episode settled last (`series_episodes`); the searches that wait and one search's row (`waiting_series_searches`, `series_search_row`); what became of the last search of the show, each season and each episode (`LastSearch`, `store/series/searches.rs`); the shows that want episodes, by the air date of the newest (`wanted_shows`, by `episode_missing`), and the episodes that air soon across shows (`upcoming_episodes`, by `episode_airs`), each index named with `INDEXED BY` |
 | `domain/series.rs` | `SeriesId`, `EpisodeId`, `SearchId`, `Monitor`, `AddHow`, `SeriesTarget` (an episode carries its show), `GrabOutcome` (imported, or the `BlockReason` its release was blocked for: `Removed`, `Failed` with the `FailKind`, `NoVideo`), `episode_state`, the one pure function that works an episode's state out, and `counts_as_aired`, the rule of the `had/aired` counts |
 | `series/tvmaze.rs` | `Tvmaze`: `search(q)` and `show(id)` through `Outbound` (`Purpose::Metadata`), with the URL read from the live settings at each call and a typed `TvmazeError` (`Unreachable`, `RateLimited`, `NotFound`, `Status`, `Malformed`). `show` makes three calls: the show, its episodes with the specials, and its other titles, which it can do without |
 | `series/mod.rs`, `add.rs`, `model.rs` | `Series`, the service, and the types of what it reads: `ShowSummary`, `ShowDetail` (the show, its episodes in order and its specials with no number), `EpisodeView` (with the grab settled last and the file), `SpecialView`, `Hunt` |
@@ -1181,6 +1181,7 @@ What counts as stopped:
 
 - A news server is probed at each look for the first two minutes of a stop, so that one that is back within them is known to be, and is no message.
 - An indexer is asked seldom, so one failed request is no stop. A refused key is, and so are failures two minutes or more apart with no good answer between them.
+- A service that flaps is told of less and less: after it was said to work, the next stop waits an hour, then two, four and so on up to a day, by the stops that were told of in a week. A stop that lasts six hours is told of whatever came before.
 - A service said to have stopped is said so again after a week: one that was taken out of the settings meanwhile never said that it works.
 
 ### A second service
@@ -1204,7 +1205,7 @@ These files know Pushover, and a second service touches the same ones. `tests/no
 
 - `tests/notify.rs`: the outbox, and the loop from an imported pack to one message.
 - `tests/notify_send.rs`: every refusal, a 5xx, a lost answer, a stop in the middle of a send, a destination that is down beside one that is not, one that is turned on after a week, and hostile names.
-- `tests/notify_health.rs`: a stop of a minute and of three, a server that flaps, a restart, an indexer, a full disk and an app.
+- `tests/notify_health.rs`: a stop of a minute and of three, a server that flaps for an hour and for a month, a restart, an indexer, a full disk and an app.
 - `tests/notify_seam.rs`: the list above.
 - `fusenet-cli`'s `tests/serve_ui_notifications.rs` and `serve_ui_notifications_browser.rs`: the page. The journey is `notifications.sh`.
 
@@ -1296,7 +1297,7 @@ An add is three fsyncs: the staged file (the handler's), `nzb/` after the rename
 | `DataDirLock::acquire(dir)` | The first step of `run`. An exclusive `flock` on `<dir>/fusenet.lock` (creating `dir` at 0700), with this process's pid written in. A second opener gets `LockError::Held`, whose message names the holder's pid. The holder then keeps a shared `flock` on `<dir>/fusenet.running`, which it waits for while a `lock_holder` holds it |
 | `lock_holder(dir)` | Whether a server runs on `dir`, and the address it recorded: an exclusive `flock` on `fusenet.running` for a moment, granted when no server holds its shared one. It never touches the lock of `fusenet.lock`, so a server that starts while `fusenet auth` looks is not refused |
 | `record_listen(dir, address)`, `recorded_listen(dir)` | The server writes the address it bound after its pid, once its listener is up. A reader gets it only while the pid on the first line is alive, and none from a file that is cut or garbled. A new holder rewrites the file with its pid alone |
-| `Store::open(lock)` | Opens and migrates the database, sweeps `nzb/tmp/`, starts the writer thread, which keeps the lock until it stops. Blocking: call it at startup |
+| `Store::open(lock)`, `open_with(lock, config)` | Opens and migrates the database, sweeps `nzb/tmp/`, starts the writer thread, which keeps the lock until it stops. `config` is the settings file a migration keeps a copy of. Blocking: call it at startup |
 | `Store::stage(bytes)` | Writes a decompressed, validated NZB to `nzb/tmp/` and syncs it. Returns a `StagedNzb` that knows its content id (`JobId`). Dropping one that was never added deletes the file |
 | `Store::add_job(NewJob)` | The writer publishes the file, syncs `nzb/`, looks for a job the new one duplicates and applies `NewJob::dupes` ([`no_dupes`](#duplicates)), picks the job's folder, commits the row, then answers with `Added`: `Queued` or `Failed` with the `Target` the job got, or `Discarded`, which wrote no row. A taken id is `StoreError::DuplicateNzoId`: make a new `NzoId` and add again |
 | `Store::job(&NzoId)`, `Store::queue(start, limit)`, `Store::queue_index(&NzoId)` | A job, the jobs that are not finished in dispatch order (priority, then position, then the order added), as `JobRow`, and how many of them run before one job |
@@ -1342,7 +1343,7 @@ What each step of [HP2](../../docs/web-server/plan.md#hp2-queue-ownership-and-cr
 | Delete with files | `delete_queued` or `delete_history`, then the folder or `Engine::discard` as `Removed` allows. The row goes first, so a crash leaves a folder and no row that points at nothing |
 | Power loss | `distrust_journals`, `Engine::discard` and `record_progress` of zero bytes and zero strikes for every unfinished row with a work directory, all before the new `boot_id` is stored, so a crash in the middle runs the rule again |
 
-Startup order, as the plan has it: lock, `Store::open` (creates the database at 0600, WAL, `synchronous=FULL`, `foreign_keys=ON`, `cache_size=-512`, runs the migrations, sweeps `nzb/tmp/`), then the rest.
+Startup order, as the plan has it: lock, `Store::open` (creates the database at 0600, WAL, `synchronous=FULL`, `foreign_keys=ON`, `cache_size=-512`, runs the migrations, sweeps `nzb/tmp/`), the keys the settings lack, then the rest. The keys come after the store, so that a migration has kept the settings as they were: an older version refuses a key it does not know.
 
 ### On disk
 
@@ -1353,7 +1354,7 @@ Startup order, as the plan has it: lock, `Store::open` (creates the database at 
 | `nzb/`, `nzb/tmp/` | 0700 | `Store::open` |
 | `nzb/tmp/<random>` | 0600 | `Store::stage`; swept at every open |
 | `nzb/<content hex>.nzb` | 0600 | the writer thread only |
-| `backups/fusenet-v<N>-<epoch>.db` | 0600, in a 0700 directory | the migration runner: `VACUUM INTO` a file created empty first, synced, before a migration changes a database that holds data |
+| `backups/fusenet-v<N>-<epoch>.db`, with `.config.toml` and `.secrets.toml` beside it | 0600, in a 0700 directory | the migration runner: `VACUUM INTO` a file created empty first, synced, before a migration changes a database that holds data, and the settings files as they are then. [Going back](../../README.md#going-back-to-an-older-version) uses them |
 
 Modes are converged at every open, so a directory an older run left looser is fixed. An existing `data_dir` keeps its mode, because `/config` belongs to the operator.
 

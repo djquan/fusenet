@@ -1,16 +1,13 @@
 //! The downloads made for a show, the releases that failed, and the searches that wait.
 
 use std::collections::HashSet;
-use std::path::PathBuf;
 
 use fusenet_tv::Quality;
 use fusenet_tv::upgrade::WINDOW_SECS;
 use rusqlite::types::Type;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use serde::{Deserialize, Serialize};
-
-use super::super::library::{SEARCH_AFTER_FILE, due_sql, rename_grab, resolution_sql};
+use super::super::library::{Placing, SEARCH_AFTER_FILE, due_sql, rename_grab, resolution_sql};
 use super::super::notices;
 use super::super::replaced::{GaveWay, gave_way};
 use super::{
@@ -82,16 +79,6 @@ pub struct SeriesGrab {
     pub placing: Vec<Placing>,
     /// The episodes it holds that are still stored, by id.
     pub episodes: Vec<EpisodeId>,
-}
-
-/// A video on its way into the library, as the row of its grab names it before it is moved. A file
-/// that is found there later is fusenet's when the row has it, and else a person's.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
-pub struct Placing {
-    /// Where it goes, below the library.
-    pub path: PathBuf,
-    /// Its size in bytes.
-    pub size: u64,
 }
 
 /// How a grab ends.

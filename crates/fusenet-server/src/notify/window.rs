@@ -15,9 +15,16 @@ pub(super) const SETTLED_SECS: i64 = 120;
 /// How long the events of a topic wait for more at most, in seconds.
 const MOST_SECS: i64 = 300;
 
-/// How long after a service was said to work it is said to have stopped again, in seconds: a
-/// service that flaps is told of once an hour.
-const FLAPS_SECS: i64 = 3_600;
+/// How long after a service was said to work it is said to have stopped again, in seconds, by how many
+/// stops of it were told of in a week: an hour after the first, then two, four, eight, sixteen, and a
+/// day. A service that flaps is told of less and less.
+const FLAPS_SECS: [i64; 6] = [3_600, 7_200, 14_400, 28_800, 57_600, 86_400];
+
+/// How long the stops that make a service one that flaps are counted, in seconds: a week.
+const FLAPS_WITHIN_SECS: i64 = 7 * 86_400;
+
+/// A stop that lasts this long is told of however often the service flapped, in seconds: six hours.
+const LASTS_SECS: i64 = 6 * 3_600;
 
 /// How long after it was told of the same matter is news again, in seconds.
 const REMIND_SECS: i64 = 6 * 3_600;
@@ -59,7 +66,9 @@ pub fn judge(topic: &NoticeTopic, now: Timestamp) -> Verdict {
         (Event::Stopped { .. }, Some((ago, Event::Stopped { .. }))) if ago < STILL_SECS => {
             Verdict::NoNews
         }
-        (Event::Stopped { .. }, Some((ago, Event::Works { .. }))) if ago < FLAPS_SECS => {
+        (Event::Stopped { .. }, Some((ago, Event::Works { .. })))
+            if ago < flaps(topic, now) && ages(last.at) < LASTS_SECS =>
+        {
             Verdict::Wait
         }
         (Event::Works { .. }, Some((_, Event::Stopped { .. }))) => Verdict::Tell(joined),
@@ -69,6 +78,13 @@ pub fn judge(topic: &NoticeTopic, now: Timestamp) -> Verdict {
         }
         _ => Verdict::Tell(joined),
     }
+}
+
+/// How long after the service of `topic` was said to work it is said to have stopped again.
+fn flaps(topic: &NoticeTopic, now: Timestamp) -> i64 {
+    let since = now.secs().saturating_sub(FLAPS_WITHIN_SECS);
+    let lately = topic.stops.iter().filter(|at| at.secs() > since).count();
+    FLAPS_SECS[lately.saturating_sub(1).min(FLAPS_SECS.len() - 1)]
 }
 
 #[cfg(test)]
@@ -124,6 +140,7 @@ mod tests {
                 })
                 .collect(),
             told: told.map(|(secs, event)| (at(secs), event)),
+            stops: Vec::new(),
         }
     }
 
@@ -187,6 +204,27 @@ mod tests {
         );
         let back = topic(&[(0, stopped()), (500, works())], Some((-600, works())));
         assert_eq!(judge(&back, at(620)), Verdict::NoNews);
+    }
+
+    #[test]
+    fn each_stop_of_a_week_that_was_told_of_doubles_the_wait_for_the_next_up_to_a_day() {
+        let waits = |stops: usize, age: i64| {
+            let mut topic = topic(&[(0, stopped())], Some((0, works())));
+            topic.stops = vec![at(-age); stops];
+            // It stops again and again, so that no stop lasts.
+            let after = (600..200_000).step_by(600).find(|secs| {
+                topic.waiting[0].at = at(secs - 600);
+                judge(&topic, at(*secs)) != Verdict::Wait
+            });
+            after.unwrap() / 3_600
+        };
+        let by_stops: Vec<i64> = (0..8).map(|stops| waits(stops, 60)).collect();
+        assert_eq!(by_stops, [1, 1, 2, 4, 8, 16, 24, 24]);
+        assert_eq!(waits(8, 7 * 86_400), 1, "a week ago is forgotten");
+        let mut lasts = topic(&[(0, stopped())], Some((-600, works())));
+        lasts.stops = vec![at(-600); 8];
+        assert_eq!(judge(&lasts, at(6 * 3_600 - 1)), Verdict::Wait);
+        assert_eq!(judge(&lasts, at(6 * 3_600)), Verdict::Tell(stopped()));
     }
 
     #[test]

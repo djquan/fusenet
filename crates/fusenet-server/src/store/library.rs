@@ -1,13 +1,26 @@
 //! What the watched series and the watched movies share of the store: a job that a watcher grabbed
 //! for one of its libraries, whichever it is.
 
+use std::path::PathBuf;
+
 use fusenet_tv::Resolution;
 use rusqlite::{Connection, params};
+use serde::{Deserialize, Serialize};
 
 use super::movies::{self, MoviePick, NewMovieGrab};
 use super::series::{self, NewSeriesGrab, SeriesPick};
 use super::{Store, StoreError};
 use crate::domain::NzoId;
+
+/// Where an import is putting a video, as the grab's row says from before the file is there until the
+/// grab is settled. It is the one record by which an import that runs again knows a file for its own.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Placing {
+    /// The path below the library.
+    pub path: PathBuf,
+    /// The size of the video in bytes.
+    pub size: u64,
+}
 
 /// What a watcher grabs a release for.
 #[derive(Debug, Clone)]

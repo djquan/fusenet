@@ -83,6 +83,25 @@ impl Store {
             .await
     }
 
+    /// The files of `size` bytes that an episode or a movie has, each below its library.
+    pub(crate) async fn files_had(&self, size: u64) -> Result<Vec<PathBuf>, StoreError> {
+        let size = stored_size(size)?;
+        self.inner
+            .readers
+            .read(move |conn| {
+                let mut statement = conn.prepare(
+                    "SELECT file FROM episode WHERE file IS NOT NULL AND coalesce(file_size, ?1) = ?1 \
+                     UNION SELECT file FROM movie WHERE file IS NOT NULL AND file_size = ?1",
+                )?;
+                let files = statement
+                    .query_map([size], |row| row.get::<_, String>(0))?
+                    .map(|file| file.map(PathBuf::from))
+                    .collect::<Result<_, _>>()?;
+                Ok(files)
+            })
+            .await
+    }
+
     /// Notes that the file of the row `id` left the library's folders at `now`.
     pub async fn replaced_file_moved(&self, id: i64, now: Timestamp) -> Result<(), StoreError> {
         self.sql(move |conn| {
@@ -107,8 +126,7 @@ impl Store {
 /// Writes that `old` gave way at `now`, unless an episode or a movie still has it: a file of two
 /// episodes goes when both have another.
 pub(super) fn gave_way(conn: &Connection, old: &GaveWay, now: Timestamp) -> Result<(), StoreError> {
-    let size = i64::try_from(old.size)
-        .map_err(|_| StoreError::Unrepresentable("a file size past i64::MAX"))?;
+    let size = stored_size(old.size)?;
     conn.prepare(&format!(
         "INSERT INTO replaced_file (library, path, size, at) \
          SELECT ?1, ?2, ?3, ?4 WHERE NOT {named}",
@@ -121,6 +139,10 @@ pub(super) fn gave_way(conn: &Connection, old: &GaveWay, now: Timestamp) -> Resu
         now.secs()
     ])?;
     Ok(())
+}
+
+fn stored_size(size: u64) -> Result<i64, StoreError> {
+    i64::try_from(size).map_err(|_| StoreError::Unrepresentable("a file size past i64::MAX"))
 }
 
 fn text(path: &Path) -> Result<&str, StoreError> {

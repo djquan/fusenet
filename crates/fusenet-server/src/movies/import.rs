@@ -1,8 +1,8 @@
 //! Moving the video of a finished job into the library, as `Title (Year)/Title (Year) [quality].ext`.
 //!
-//! Everything here is blocking file work, and none of it reads the database. A step that runs
-//! again after a crash converges: a file already at its target is the same import, and when the
-//! job's folder has no video left, the one in the library under the name this module gives is it.
+//! Everything here is blocking file work. Its one call of the database is the claim: before the video
+//! goes to a name, the grab's row says so. A step that runs again after a crash converges: the file the
+//! row names is the same import. Any other file is a person's, whatever its name and its bytes.
 //!
 //! A movie that has a file keeps it unless the release beats it, and the file is as it was recorded
 //! (`collect::stand`). The new one then gets a name no file has: ` (2)` before its quality when the
@@ -16,11 +16,11 @@ use std::path::{Path, PathBuf};
 use fusenet_tv::{Quality, movie};
 
 use crate::collect::files::{
-    MAX_NAME_BYTES, Video, cut, is_folder, list_videos, make_sure_of, named_quality, place,
+    MAX_NAME_BYTES, Seen, Video, cut, is_folder, list_videos, look, make_sure_of, named_quality,
     video_extension,
 };
-use crate::collect::stand::{Has, Stand, copy_mark, place_beside, without_mark};
-use crate::store::{MovieEnd, MovieFile};
+use crate::collect::stand::{Claim, Has, Stand, copy_mark, finish, place_beside, without_mark};
+use crate::store::{MovieEnd, MovieFile, Placing};
 
 /// What an import is asked to do.
 pub(super) struct Plan {
@@ -37,6 +37,8 @@ pub(super) struct Plan {
     /// The files below the library that one which replaces another is never put at nor taken for:
     /// the movie's own, and those that gave way and have not left yet.
     pub taken: BTreeSet<PathBuf>,
+    /// Where an earlier run of this import was putting the video.
+    pub placing: Option<Placing>,
 }
 
 /// What an import did.
@@ -79,10 +81,11 @@ fn io_error(what: &'static str, path: &Path) -> impl FnOnce(io::Error) -> Import
 }
 
 /// Moves the largest video of `plan.storage` into the library, which must be a folder that is
-/// there: the import makes the movie's folder in it, never the library. A file that is in the way
-/// is never replaced. For a movie that has none it is the movie's file, and the job keeps its own;
-/// one that replaces a file gets another name.
-pub(super) fn import(plan: &Plan) -> Result<Imported, ImportError> {
+/// there: the import makes the movie's folder in it, never the library. Where the video goes is
+/// claimed first, and only a file an earlier run claimed is taken for this import's own. Any other that
+/// is in the way of a movie with no file, or there when the job has no video, is the movie's as a
+/// person's, and the job keeps its own. One that replaces a file gets another name.
+pub(super) fn import(plan: &Plan, claim: &Claim<'_>) -> Result<Imported, ImportError> {
     let folder = fusenet::folder_name(&plan.folder)
         .ok_or_else(|| ImportError::Folder(plan.folder.clone()))?;
     match fs::metadata(&plan.library) {
@@ -92,104 +95,85 @@ pub(super) fn import(plan: &Plan) -> Result<Imported, ImportError> {
         }
         _ => return Err(ImportError::Library(plan.library.clone())),
     }
-    let kept = |end| {
-        Ok(Imported {
-            end: Some(end),
-            folder_goes: false,
-        })
-    };
+    let ends = |end, folder_goes| Ok(Imported { end, folder_goes });
     let gives_way = match Stand::of(plan.has.as_ref(), &plan.library)
-        .map_err(io_error("cannot read the library", &plan.library))?
+        .map_err(io_error("cannot use the library", &plan.library))?
     {
         Stand::Open => None,
         Stand::GivesWay(old) => Some(old),
-        Stand::Keeps => return kept(MovieEnd::Kept),
-        Stand::Changed(size) => return kept(MovieEnd::Changed(size)),
+        Stand::Keeps => return ends(Some(MovieEnd::Kept), false),
+        Stand::Changed(size) => return ends(Some(MovieEnd::Changed(size)), false),
     };
     let listing = list_videos(&plan.storage)
         .map_err(io_error("cannot read the finished folder", &plan.storage))?;
-    let videos = listing.videos.iter().filter(|video| video.size > 0);
-    let largest = videos.max_by(|a, b| a.size.cmp(&b.size).then_with(|| b.path.cmp(&a.path)));
     let dir = plan.library.join(&folder);
-    let adopted = || adopt(plan, &folder).map_err(io_error("cannot read the folder", &dir));
-    let file = match largest {
-        Some(video) => {
+    let found = || match plan.has {
+        Some(_) => Ok(None),
+        None => adopt(plan, &folder).map_err(io_error("cannot read the folder", &dir)),
+    };
+    let file = match finished(plan, &listing.videos)? {
+        Some(file) => file,
+        None => {
+            let videos = listing.videos.iter().filter(|video| video.size > 0);
+            let largest =
+                videos.max_by(|a, b| a.size.cmp(&b.size).then_with(|| b.path.cmp(&a.path)));
+            let Some(video) = largest else {
+                return ends(found()?.map(MovieEnd::Found), listing.complete);
+            };
+            let first = plan.library.join(target(plan, &folder, video, 1));
+            let in_the_way = look(&first).map_err(io_error("cannot read the library", &first))?;
+            if in_the_way != Seen::Nothing
+                && let Some(there) = found()?
+            {
+                tracing::warn!(target = %first.display(), "a file that is not fusenet's is where a movie goes");
+                return ends(Some(MovieEnd::Found(there)), false);
+            }
             fs::create_dir_all(&dir).map_err(io_error("cannot make the folder", &dir))?;
-            match file_alone(plan, &folder, video)? {
-                Some(file) => file,
-                None => match adopted()?.filter(|_| plan.has.is_none()) {
-                    Some(there) => return kept(MovieEnd::Found(there)),
-                    None => file_beside(plan, &folder, video)?,
-                },
-            }
+            let name = |copy| target(plan, &folder, video, copy);
+            let placed = place_beside(video, &plan.library, &plan.taken, name, claim)
+                .map_err(io_error("cannot move into the library", &dir))?;
+            filed(plan, placed.ok_or(ImportError::Names(dir))?, video.size)
         }
-        None => match adopted()? {
-            Some(file) => file,
-            None => {
-                return Ok(Imported {
-                    end: None,
-                    folder_goes: listing.complete,
-                });
-            }
-        },
     };
     if gives_way.is_some() {
         let path = plan.library.join(&file.path);
         make_sure_of(&path, file.size).map_err(io_error("cannot be sure of", &path))?;
     }
-    Ok(Imported {
-        end: Some(MovieEnd::Filed {
+    let gone = |video: &Video| matches!(look(&video.path), Ok(Seen::Nothing));
+    ends(
+        Some(MovieEnd::Filed {
             file,
             replaced: gives_way,
         }),
-        folder_goes: listing.complete && listing.videos.len() <= 1,
-    })
+        listing.complete && listing.videos.iter().all(gone),
+    )
 }
 
-/// Puts `video` in the movie's folder under the first of its names, when no file has it.
-fn file_alone(plan: &Plan, folder: &str, video: &Video) -> Result<Option<MovieFile>, ImportError> {
-    let path = target(plan, folder, video, 1);
-    if plan.taken.contains(&path) {
+/// The file an earlier run of this import put in the library, by what the grab's row says of it.
+fn finished(plan: &Plan, videos: &[Video]) -> Result<Option<MovieFile>, ImportError> {
+    let Some(placing) = &plan.placing else {
         return Ok(None);
-    }
-    let to = plan.library.join(&path);
-    match place(&video.path, &to, video.size) {
-        Ok(()) => Ok(Some(filed(plan, path, video))),
-        Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {
-            tracing::warn!(target = %to.display(), "a different file is where a movie goes");
-            Ok(None)
-        }
-        Err(error) => Err(io_error("cannot move into the library", &to)(error)),
-    }
+    };
+    let is_ours = finish(&plan.library, placing, videos).map_err(io_error(
+        "cannot read the library",
+        &plan.library.join(&placing.path),
+    ))?;
+    Ok(is_ours.then(|| filed(plan, placing.path.clone(), placing.size)))
 }
 
-/// Puts `video` in the movie's folder under a name no file has.
-fn file_beside(plan: &Plan, folder: &str, video: &Video) -> Result<MovieFile, ImportError> {
-    let dir = plan.library.join(folder);
-    let name = |copy| target(plan, folder, video, copy);
-    let placed = place_beside(video, &plan.library, &plan.taken, name)
-        .map_err(io_error("cannot move into the library", &dir))?;
-    let path = placed.ok_or(ImportError::Names(dir))?;
-    Ok(filed(plan, path, video))
-}
-
-fn filed(plan: &Plan, path: PathBuf, video: &Video) -> MovieFile {
+fn filed(plan: &Plan, path: PathBuf, size: u64) -> MovieFile {
     MovieFile {
         path,
-        size: video.size,
+        size,
         quality: plan.quality,
     }
 }
 
-/// The file an earlier import put in the movie's folder: the largest whose name is one this module
-/// gives and that is not `taken`. For a movie that has a file it is one of the release's quality.
+/// The file that is in the movie's folder under a name this module gives, the largest that is not
+/// `taken`. No row says that fusenet put it there, so it is a person's.
 fn adopt(plan: &Plan, folder: &str) -> io::Result<Option<MovieFile>> {
-    let ours = |stem: &str| {
-        named_quality(stem)
-            .filter(|quality| plan.has.is_none() || *quality == plan.quality)
-            .filter(|_| after_folder(stem, folder))
-    };
-    largest_in(&plan.library.join(folder), folder, &plan.taken, ours)
+    let of_name = |stem: &str| named_quality(stem).filter(|_| after_folder(stem, folder));
+    largest_in(&plan.library.join(folder), folder, &plan.taken, of_name)
 }
 
 /// The video that is in the library for the movie whose folder is `folder`, whatever its name: the

@@ -1,6 +1,8 @@
 //! Schema migrations. The database's `PRAGMA user_version` counts the migrations it has had; the
 //! list below is in order, and migration N takes version N-1 to N.
 
+use std::fs;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
 use rusqlite::Connection;
@@ -28,18 +30,21 @@ pub(super) const MIGRATIONS: &[&str] = &[
     include_str!("migrations/015_upgrades.sql"),
     include_str!("migrations/016_movies.sql"),
     include_str!("migrations/017_numbering.sql"),
-    include_str!("migrations/018_series_titles.sql"),
+    include_str!("migrations/018_movie_placing.sql"),
+    include_str!("migrations/019_series_titles.sql"),
 ];
 
 /// Takes `conn`'s database to the version of the last of `migrations`, each step in its own
 /// transaction with the version bump.
 ///
 /// A database that already holds data (version 1 or more) gets a copy first, `VACUUM INTO` a
-/// 0600 file in `backups`. A database from a newer fusenet is refused and left as it is.
-pub(super) fn migrate(
+/// 0600 file in `backups`, and beside it one of each of the `settings` files that is there: this
+/// version may write to those what an older one refuses. A database from a newer fusenet is refused and left as it is.
+pub(super) fn migrate_keeping(
     conn: &mut Connection,
     migrations: &[&str],
     backups: &Path,
+    settings: &[PathBuf],
 ) -> Result<(), StoreError> {
     let found: u32 = conn.pragma_query_value(None, "user_version", |row| row.get(0))?;
     let supported = u32::try_from(migrations.len()).unwrap_or(u32::MAX);
@@ -50,7 +55,7 @@ pub(super) fn migrate(
         return Ok(());
     }
     if found > 0 {
-        let backup = back_up(conn, backups, found)?;
+        let backup = back_up(conn, backups, found, settings)?;
         tracing::info!(from = found, to = supported, backup = %backup.display(), "migrating the database");
     }
     let pending = usize::try_from(found).unwrap_or(usize::MAX);
@@ -67,11 +72,28 @@ pub(super) fn migrate(
     Ok(())
 }
 
-/// A consistent copy of the database, synced to disk before the migration changes anything.
-fn back_up(conn: &Connection, dir: &Path, version: u32) -> Result<PathBuf, StoreError> {
+/// A consistent copy of the database and of the settings files, `fusenet-v13-<time>.db` and
+/// `fusenet-v13-<time>.config.toml`, synced to disk before the migration changes anything.
+fn back_up(
+    conn: &Connection,
+    dir: &Path,
+    version: u32,
+    settings: &[PathBuf],
+) -> Result<PathBuf, StoreError> {
     files::create_dir_private(dir)?;
     files::restrict(dir, 0o700)?;
-    let path = dir.join(format!("fusenet-v{version}-{}.db", Timestamp::now().secs()));
+    let stem = format!("fusenet-v{version}-{}", Timestamp::now().secs());
+    for file in settings {
+        let text = match fs::read(file) {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            read => read?,
+        };
+        let name = file.file_name().unwrap_or_default().to_string_lossy();
+        let mut copy = files::create_new_private(&dir.join(format!("{stem}.{name}")))?;
+        copy.write_all(&text)?;
+        copy.sync_all()?;
+    }
+    let path = dir.join(format!("{stem}.db"));
     copy_into(conn, &path)?;
     files::sync_dir(dir)?;
     Ok(path)
@@ -91,6 +113,16 @@ pub(super) fn copy_into(conn: &Connection, path: &Path) -> Result<(), StoreError
     conn.execute("VACUUM INTO ?1", [target])?;
     files::sync_dir(path)?;
     Ok(())
+}
+
+/// [`migrate_keeping`] of a database with no settings beside it.
+#[cfg(test)]
+pub(super) fn migrate(
+    conn: &mut Connection,
+    migrations: &[&str],
+    backups: &Path,
+) -> Result<(), StoreError> {
+    migrate_keeping(conn, migrations, backups, &[])
 }
 
 #[cfg(test)]

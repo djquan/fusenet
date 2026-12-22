@@ -251,6 +251,93 @@ async fn a_year_that_moves_is_kept_and_the_folder_follows_until_a_file_is_in_it(
     assert_eq!(movie.folder, "Quiet Harbour (2020)");
 }
 
+/// The first film was in the library's `Twin (year)`, so the second has a folder of its own, and keeps
+/// it once the first is no longer watched: its file is still there.
+#[tokio::test]
+async fn a_film_of_the_same_title_and_year_keeps_its_folder_when_the_first_is_removed() {
+    let world = world().await;
+    world.tmdb.set_movies(vec![
+        world.film(1, "Twin", -30, Some(20)),
+        world.film(2, "Twin", -30, Some(20)),
+    ]);
+    let movies = world.app.movies();
+    let first = world.add(1).await;
+    let second = world.add(2).await;
+    let folder = format!("Twin ({}) [2]", world.year(-30));
+    assert_eq!(world.view(second).await.movie.folder, folder);
+    movies.remove(first).await.unwrap();
+    world.advance(REFRESH_EVERY_SECS);
+    let report = movies.refresh_due(movies.clock().now()).await;
+    assert_eq!(report.refreshed, [second]);
+    assert_eq!(world.view(second).await.movie.folder, folder);
+}
+
+/// A title TMDB moves is no reason to move into a folder that is in the library already: what is in
+/// it is another film's, or a person's.
+#[tokio::test]
+async fn a_folder_that_is_in_the_library_already_is_not_moved_into() {
+    let world = world().await;
+    world
+        .tmdb
+        .set_movies(vec![world.film(7, "Quiet Harbor", -30, Some(20))]);
+    let id = world.add(7).await;
+    let was = world.view(id).await.movie.folder;
+    world
+        .tmdb
+        .set_movies(vec![world.film(7, "Low Tide", -30, Some(20))]);
+    let there = world
+        .library
+        .join(format!("Low Tide ({})", world.year(-30)));
+    std::fs::create_dir(&there).unwrap();
+    world.advance(REFRESH_EVERY_SECS);
+    let movies = world.app.movies();
+    movies.refresh_due(movies.clock().now()).await;
+    let movie = world.view(id).await.movie;
+    assert_eq!((movie.title.as_str(), &movie.folder), ("Low Tide", &was));
+}
+
+/// TMDB answers 500 for one movie and well for the others, whose days move meanwhile.
+#[tokio::test]
+async fn a_movie_tmdb_cannot_give_holds_up_no_other() {
+    let world = world().await;
+    let films = |home: i64| {
+        (1..=5)
+            .map(|id| world.film(id, &format!("Film {id}"), -20, Some(home)))
+            .collect::<Vec<_>>()
+    };
+    world.tmdb.set_movies(films(300));
+    let mut ids = Vec::new();
+    for id in 1..=5 {
+        ids.push(world.add(id).await);
+        world.advance(1);
+    }
+    world.tmdb.set_movies(films(40));
+    world.tmdb.set_faults(HttpFaults {
+        error: true,
+        only: "/movie/1",
+        ..HttpFaults::default()
+    });
+    let movies = world.app.movies();
+    let dates = async |id| world.view(id).await.movie.dates.digital;
+    let was = dates(ids[0]).await;
+    world.advance(REFRESH_EVERY_SECS);
+    let asked = world.tmdb.requests().len();
+    for _ in 0..4 {
+        movies.refresh_due(movies.clock().now()).await;
+        world.advance(15 * 60);
+    }
+    assert_eq!(dates(ids[0]).await, was);
+    for id in &ids[1..] {
+        assert_ne!(dates(*id).await, was, "{id} is as it was yesterday");
+    }
+    let tries = world.tmdb.requests().len() - asked;
+    assert_eq!(
+        tries,
+        4 + 4,
+        "the others once, and the one every quarter of an hour"
+    );
+}
+
 #[tokio::test]
 async fn a_movie_tmdb_has_no_longer_stays_and_is_asked_for_once_a_day() {
     let world = world().await;

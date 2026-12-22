@@ -30,9 +30,7 @@ use crate::domain::{
 };
 
 use grabs::queue_whole_show_search;
-pub use grabs::{
-    NewSeriesGrab, Placing, SearchScope, SeriesGrab, SeriesPick, SeriesSearch, Settlement,
-};
+pub use grabs::{NewSeriesGrab, SearchScope, SeriesGrab, SeriesPick, SeriesSearch, Settlement};
 pub(super) use grabs::{follow_retry, record as record_grab};
 pub use refresh::Refreshed;
 pub use replace::ReplaceAsked;

@@ -185,6 +185,43 @@ fn a_file_of_the_same_size_that_is_another_is_left_alone_and_so_is_the_original(
 }
 
 #[test]
+fn one_file_by_two_names_is_told_from_two_files() {
+    let tmp = TempDir::new("import-one-file");
+    let at = |name: &str| tmp.path().join(name);
+    write(&at("a/Film.mkv"), b"video");
+    write(&at("a/film.mkv"), b"video");
+    write(&at("a/other.mkv"), b"video");
+    std::os::unix::fs::symlink(at("a"), at("link")).unwrap();
+    fs::hard_link(at("a/other.mkv"), at("a/hard.mkv")).unwrap();
+    let one = |a: &str, b: &str| one_file(&at(a), &at(b)).unwrap();
+    assert!(one("a/Film.mkv", "a/Film.mkv"));
+    assert!(one("a/Film.mkv", "link/Film.mkv"), "through a link");
+    assert!(!one("a/Film.mkv", "a/film.mkv"), "two files, both listed");
+    assert!(!one("a/Film.mkv", "link/film.mkv"));
+    assert!(!one("a/Film.mkv", "a/other.mkv"));
+    assert!(!one("a/other.mkv", "a/hard.mkv"), "a name of its own");
+    assert!(!one("a/Film.mkv", "a/gone.mkv") && !one("gone/Film.mkv", "a/Film.mkv"));
+}
+
+#[test]
+fn a_file_is_never_taken_away_as_the_original_of_itself() {
+    let tmp = TempDir::new("import-itself");
+    let file = tmp.path().join("a/b.mkv");
+    write(&file, b"video");
+    std::os::unix::fs::symlink(tmp.path().join("a"), tmp.path().join("link")).unwrap();
+    let error = place(&file, &tmp.path().join("link/b.mkv"), 5).unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::AlreadyExists);
+    assert_eq!(fs::read(&file).unwrap(), b"video");
+
+    // A move by a hard link that a crash cut short is finished: the file has two names.
+    let new = tmp.path().join("a/c.mkv");
+    fs::hard_link(&file, &new).unwrap();
+    place(&file, &new, 5).unwrap();
+    assert!(!file.exists());
+    assert_eq!(fs::read(&new).unwrap(), b"video");
+}
+
+#[test]
 fn a_file_is_sure_when_it_is_a_regular_file_of_its_size() {
     let tmp = TempDir::new("import-sure");
     let file = tmp.path().join("a.mkv");

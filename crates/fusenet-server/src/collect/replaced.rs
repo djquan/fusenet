@@ -10,14 +10,15 @@
 //! What holds at every instant, a crash included: the new file or the old one is whole in the
 //! library or in `replaced/`, and nothing is moved or removed but a regular file that has the path
 //! and the size fusenet recorded. Each part finds what an earlier run of it did and goes on from
-//! there. A file that is not as it was recorded is a person's now: it stays, and its row goes.
+//! there. A file that is not as it was recorded is a person's now: it stays, and its row goes. So does
+//! one that is, by another name, the file an episode or a movie has.
 
 use std::ffi::OsStr;
 use std::fs;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
-use super::files::{Seen, look, place};
+use super::files::{Seen, look, one_file, place};
 use super::step::{Reach, Stopped};
 use super::{INCOMING, REPLACED};
 use crate::domain::Timestamp;
@@ -55,7 +56,7 @@ pub async fn retire(store: &Store, now: Timestamp) -> Result<Vec<String>, Stoppe
         let (id, file) = (row.id, row.file.clone());
         let done = match row.moved {
             None if row.named => Ok(true),
-            None => match off_thread(move || leave(&file, id)).await {
+            None => match leaves(store, file, id).await? {
                 Ok(Left::Moved) => {
                     crash_point!("after_replaced_move");
                     let moved = store.replaced_file_moved(id, now).await;
@@ -95,6 +96,15 @@ pub async fn retire(store: &Store, now: Timestamp) -> Result<Vec<String>, Stoppe
     Ok(trouble)
 }
 
+/// Has the file `file` of the row `id` leave the library.
+async fn leaves(store: &Store, file: GaveWay, id: i64) -> Result<io::Result<Left>, Stopped> {
+    let had = store.files_had(file.size).await;
+    let Some(had) = had.reached("read the files of the library")? else {
+        return Ok(Err(io::Error::other("the store could not be read")));
+    };
+    Ok(off_thread(move || leave(&file, id, &had)).await)
+}
+
 /// Runs file work off the async runtime.
 async fn off_thread<T: Send + 'static>(
     work: impl FnOnce() -> io::Result<T> + Send + 'static,
@@ -116,8 +126,8 @@ fn kept(library: &Path, path: &Path, id: i64) -> Option<(PathBuf, PathBuf)> {
     Some((folder, file))
 }
 
-/// Moves the file out of the library, if it is as it was recorded.
-fn leave(file: &GaveWay, id: i64) -> io::Result<Left> {
+/// Moves the file out of the library, if it is as it was recorded and none of those that are `had`.
+fn leave(file: &GaveWay, id: i64, had: &[PathBuf]) -> io::Result<Left> {
     let Some((folder, to)) = kept(&file.library, &file.path, id) else {
         return Ok(Left::NotOurs);
     };
@@ -129,6 +139,12 @@ fn leave(file: &GaveWay, id: i64) -> io::Result<Left> {
         Seen::Nothing if !from.parent().is_some_and(Path::is_dir) => return Ok(Left::Away),
         _ if moved => return Ok(Left::Moved),
         _ => return Ok(Left::NotOurs),
+    }
+    for had in had {
+        if one_file(&file.library.join(had), &from)? {
+            tracing::warn!(file = %from.display(), had = %had.display(), "a replaced file is the new one by another name, so it stays");
+            return Ok(Left::NotOurs);
+        }
     }
     fs::create_dir_all(&folder)?;
     match place(&from, &to, file.size) {

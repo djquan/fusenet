@@ -271,6 +271,7 @@ pub(super) fn import(
     }
     if placing != plan.placing {
         note(&placing)?;
+        crash_point!("after_library_claim");
     }
     let mut imported = Imported::default();
     let mut placed: HashSet<&Path> = HashSet::new();
