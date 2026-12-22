@@ -92,6 +92,7 @@ mod outbound;
 mod outbound_address;
 mod outbound_bodies;
 mod outbound_logs;
+mod partials_store;
 mod pause;
 mod post_permissions;
 mod prowlarr_shape;

@@ -3,6 +3,9 @@
 //! stage it needs, and a job that is not in it, because another task moved it first, is
 //! [`StoreError::JobMoved`] with nothing written.
 
+use std::path::PathBuf;
+
+use fusenet::JobId;
 use fusenet_config::HistoryRetention;
 
 use super::library;
@@ -278,6 +281,41 @@ impl Store {
         self.inner
             .readers
             .read(move |conn| moves::finished(conn, &ids))
+            .await
+    }
+
+    /// Which of `contents` have partial files that nothing keeps: every failed job with the NZB
+    /// failed at `before` or earlier, there is one, and no job that is not finished has the NZB.
+    pub async fn old_partials(
+        &self,
+        contents: Vec<JobId>,
+        before: Timestamp,
+    ) -> Result<Vec<JobId>, StoreError> {
+        self.inner
+            .readers
+            .read(move |conn| moves::old_partials(conn, contents, before))
+            .await
+    }
+
+    /// Takes the partial files in the work directory `dir`, those of the NZB `content`, off every
+    /// failed job that has it, if nothing keeps them (as [`old_partials`](Self::old_partials)
+    /// says) at the moment of the write: the rows name them no more, and a retry starts at
+    /// nothing. Says which rows named them, or `None` when they are kept. The engine's discard of
+    /// `dir` is the caller's, before it submits the NZB again.
+    pub async fn lose_partials(
+        &self,
+        content: JobId,
+        dir: PathBuf,
+        before: Timestamp,
+    ) -> Result<Option<Vec<NzoId>>, StoreError> {
+        self.sql(move |conn| moves::lose_partials(conn, content, &dir, before))
+            .await
+    }
+
+    /// Undoes [`lose_partials`](Self::lose_partials) for the rows it gave back, when the engine
+    /// did not discard `dir`. A job that was retried or deleted meanwhile is passed over.
+    pub async fn keep_partials(&self, ids: Vec<NzoId>, dir: PathBuf) -> Result<(), StoreError> {
+        self.sql(move |conn| moves::keep_partials(conn, &ids, &dir))
             .await
     }
 

@@ -359,6 +359,7 @@ impl Actor {
         {
             tracing::warn!(%error, "the engine's record of a deleted job could not be dropped");
         }
+        let discard = discard.filter(|content| self.partials.going() != Some(*content));
         if let (Some(content), Some(engine)) = (discard, &engine) {
             discard_dir(engine, content).await;
         }

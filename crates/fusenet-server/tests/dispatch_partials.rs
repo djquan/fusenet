@@ -298,6 +298,34 @@ async fn a_retry_at_any_moment_of_the_discard_has_all_the_files_or_fetches_them_
     }
 }
 
+/// The many files make the discard outlast the retry's first pass on any machine this runs on; were
+/// it over sooner, the test would hold nothing and still pass.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_retry_waits_for_a_discard_that_is_under_way_and_is_not_held() {
+    let rig = failing_rig().await;
+    let (old, new) = (rig.add(1, 0).await, nzo(2));
+    rig.failed(&old).await;
+    rig.server.set_faults(Faults::default());
+    let partial = rig.work_dir_of(&old).await.join("partial");
+    for n in 0..30_000 {
+        File::create(partial.join(format!("more-{n}"))).unwrap();
+    }
+    failed_ago(&rig, &old, 2 * WEEK);
+    let_go(&rig, &old).await;
+    rig.store
+        .retry(&old, new.clone(), Timestamp::now(), None)
+        .await
+        .unwrap();
+    rig.dispatcher.wake();
+    rig.until(&new, "completed", |row| {
+        assert!(!is_held(row), "{row:?}");
+        row.is_finished()
+    })
+    .await;
+    rig.completed(&new).await;
+    rig.assert_delivered(1, 0);
+}
+
 #[tokio::test]
 async fn files_another_process_has_stay_with_their_row_and_go_once_it_lets_go() {
     let rig = failing_rig().await;
