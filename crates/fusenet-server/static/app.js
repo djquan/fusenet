@@ -871,43 +871,59 @@
     if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
     return `${Math.floor(seconds / 3600)} h ago`;
   };
+  // Making a formatter costs more than writing with it many times, so each form has one. They are made
+  // again every half minute, for a visitor whose time zone changed.
+  const FORMS = {
+    clock: { timeStyle: 'short' },
+    weekday: { weekday: 'long' },
+    day: { month: 'short', day: 'numeric' },
+    dayAndYear: { month: 'short', day: 'numeric', year: 'numeric' },
+    date: { dateStyle: 'medium' },
+    moment: { dateStyle: 'medium', timeStyle: 'short' },
+    second: { dateStyle: 'medium', timeStyle: 'medium' },
+  };
+  let formatters = {};
+  const dated = (form, at) => (formatters[form] ??= new Intl.DateTimeFormat(undefined, FORMS[form])).format(at);
   const daysAhead = (at) => Math.round((new Date(at).setHours(12, 0, 0, 0) - new Date().setHours(12, 0, 0, 0)) / 864e5);
-  const clock = (at) => at.toLocaleTimeString(undefined, { timeStyle: 'short' });
   const day = (at) => {
     const ahead = daysAhead(at);
-    if (ahead === 0 || ahead === 1) return `${ahead ? 'Tomorrow' : 'Today'} ${clock(at)}`;
-    const year = at.getFullYear() === new Date().getFullYear() ? undefined : 'numeric';
-    return at.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year });
+    if (ahead === 0 || ahead === 1) return `${ahead ? 'Tomorrow' : 'Today'} ${dated('clock', at)}`;
+    return dated(at.getFullYear() === new Date().getFullYear() ? 'day' : 'dayAndYear', at);
   };
   const week = (at, timed) => {
     const ahead = daysAhead(at);
     if (ahead === -1) return 'Yesterday';
-    if (ahead === 0) return timed ? `${at.getHours() < 18 ? 'Today' : 'Tonight'} ${clock(at)}` : 'Today';
-    if (ahead === 1) return timed ? `Tomorrow ${clock(at)}` : 'Tomorrow';
-    return Math.abs(ahead) < 7 ? at.toLocaleDateString(undefined, { weekday: 'long' }) : day(at);
+    if (ahead === 0) return timed ? `${at.getHours() < 18 ? 'Today' : 'Tonight'} ${dated('clock', at)}` : 'Today';
+    if (ahead === 1) return timed ? `Tomorrow ${dated('clock', at)}` : 'Tomorrow';
+    return Math.abs(ahead) < 7 ? dated('weekday', at) : day(at);
   };
   const localize = (root) => {
     const now = Date.now();
     for (const time of root.querySelectorAll?.('time[data-ts]') ?? []) {
       const at = new Date(Number(time.dataset.ts) * 1000);
+      if (Number.isNaN(at.getTime())) continue;
       const age = (now - at.getTime()) / 1000;
       const text = 'day' in time.dataset ? day(at)
         : age >= 0 && age < 86400 ? ago(age)
           : 'week' in time.dataset ? week(at, true)
-            : at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+            : dated('moment', at);
       if (time.textContent !== text) time.textContent = text;
-      time.title = at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
+      time.title = dated('second', at);
     }
     for (const time of root.querySelectorAll?.('time[data-week]:not([data-ts])') ?? []) {
       const at = new Date(`${time.getAttribute('datetime')}T12:00`);
+      if (Number.isNaN(at.getTime())) continue;
       const text = week(at, false);
       if (time.textContent !== text) time.textContent = text;
-      time.title = at.toLocaleDateString(undefined, { dateStyle: 'medium' });
+      time.title = dated('date', at);
     }
   };
   localize(document);
   body.addEventListener('htmx:load', (event) => localize(event.target));
-  setInterval(() => localize(document), 30000);
+  setInterval(() => {
+    formatters = {};
+    localize(document);
+  }, 30000);
 
   // An indexer was added: the list is made again with the forms shut, and the focus goes back to
   // the button that opened them, where the notice says what was added.
