@@ -192,10 +192,14 @@ pub fn read_movie(bytes: &[u8], region: &str) -> Result<Movie, ReadError> {
     })
 }
 
+/// The most digits an IMDb id has. The number of the longest is still a `u32`'s.
+const IMDB_DIGITS: usize = 10;
+
 /// The number of an IMDb id such as `tt0133093`.
 pub fn imdb_number(id: &str) -> Option<u32> {
     let digits = id.strip_prefix("tt")?;
-    let plain = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    let plain =
+        (1..=IMDB_DIGITS).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit());
     plain
         .then(|| digits.parse().ok())
         .flatten()

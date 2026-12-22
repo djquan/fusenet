@@ -25,7 +25,8 @@ pub const MAX_TITLES: usize = 100;
 /// The most genres read of one show.
 const MAX_GENRES: usize = 100;
 
-/// The longest text kept of a show or an episode, in bytes. A longer one is cut.
+/// The longest text kept of a show or an episode, in bytes. A longer one is cut, and a longer
+/// address is left out.
 pub const MAX_TEXT_BYTES: usize = 500;
 
 /// The longest other title kept, in bytes. A longer one is left out: a part of it is no title.
@@ -330,7 +331,9 @@ impl<Embedded> RawShow<Embedded> {
         Show {
             id: self.id,
             name: text(Some(self.name)).unwrap_or_default(),
-            url: text(self.url),
+            url: self
+                .url
+                .filter(|url| line(url, MAX_TEXT_BYTES).as_ref() == Some(url)),
             premiered: self.premiered.as_deref().and_then(AirDate::parse_iso),
             status: text(self.status),
             network: named(self.network).or_else(|| named(self.web_channel)),
