@@ -10,7 +10,7 @@
 {%- if !mark.label.is_empty() -%}
 <span class="result-job">
 {%- if mark.job.is_empty() -%}<span class="chip chip--{{ mark.look }}"><span data-f="mark">{{ mark.label }}</span></span>
-{%- else -%}<a class="chip chip--{{ mark.look }}" href="{{ base }}{% if mark.poll %}/queue#job-{{ mark.job }}{% else %}/history{% endif %}"><span data-f="mark">{{ mark.label }}</span>{% if !mark.category.is_empty() %} <span data-f="into">in {{ mark.category }}</span>{% endif %}</a>
+{%- else -%}<a class="chip chip--{{ mark.look }}" href="{{ base }}{% if mark.poll %}/queue#job-{{ mark.job }}{% else %}/history{% endif %}"><span data-f="mark">{{ mark.label }}</span>{% if !mark.category.is_empty() %} <span class="result-into" data-f="into">in {{ mark.category }}</span>{% endif %}</a>
 {%- endif -%}
 {%- if !mark.percent.is_empty() -%}<span class="result-pct" data-f="pct">{{ mark.percent }}</span>{%- endif -%}
 </span>

@@ -40,6 +40,8 @@
 /settings/categories hint: Empty: the finished folder itself.
 /settings/categories hint: It cannot be changed later.
 /settings/categories hint: Numbers, separated by commas. N covers every Nxxx.
+/settings/categories title: Normal
+/settings/categories title: Repair, unpack, delete archives
 /settings/downloads hint: A change needs a restart.
 /settings/downloads hint: Apps that set the limit as a percentage use this as N%.
 /settings/downloads hint: Empty: leave the files as they are. For example N.
@@ -50,6 +52,7 @@
 /settings/indexers hint: Empty: N.
 /settings/indexers hint: Empty: no limit.
 /settings/indexers hint: Only for an indexer on your own network, such as NZBHydraN.
+/settings/indexers item-sub: http://N.N.N.N:N
 /settings/security hint: At least N characters.
 /settings/security hint: One per line, like N.N.N.N/N. Empty: everyone needs the password.
 /settings/security hint: One per line. *.example.com covers every name below it.
@@ -60,11 +63,7 @@
 /settings/servers p: No news server is in use.
 /setup hint: At least N characters.
 /setup hint: Empty: N with TLS, N without.
-/system/orphans muted: No leftover folders.
 /system/orphans muted: The downloader is not running. Turn a news server on.
 /system/status hint: All servers together: N.N KB. Days are in UTC.
 /system/status hint: On
-/system/status muted: No news server is set up.
-/system/status muted: None.
-/system/status muted: Nothing.
 /system/status p: No news server is turned on, so downloads wait.

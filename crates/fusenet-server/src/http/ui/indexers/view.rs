@@ -77,6 +77,9 @@ pub struct Row {
     pub problem: Option<Problem>,
     /// Whether it was just added: the page scrolls to it.
     pub fresh: bool,
+    /// What is wrong now, which a link to the row goes to: a field of its form, or the button that
+    /// turns it on. Empty for nothing.
+    pub mend: String,
 }
 
 impl Row {
@@ -174,6 +177,7 @@ mod tests {
 
     fn row() -> Row {
         Row {
+            mend: String::new(),
             id: 3,
             name: HOSTILE.to_owned(),
             url: "http://indexer.example".to_owned(),

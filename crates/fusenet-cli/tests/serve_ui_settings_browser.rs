@@ -14,13 +14,13 @@ use crate::support;
 use std::path::PathBuf;
 use std::time::Duration;
 
-use fusenet_testserver::{IndexerConfig, IndexerServer, dated_episodes};
+use fusenet_testserver::{ErrorReply, IndexerConfig, IndexerFaults, IndexerServer, dated_episodes};
 use serde_json::{Value, json};
 use support::browser::Browser;
 use support::fleet::{Fleet, Spec};
 use support::indexers::NEWEST;
 use support::serve::{Opts, Req, Serve, config_text};
-use support::stack::Stack;
+use support::stack::{Make, Stack};
 use support::ui::{PASSWORD, Visit, set_password, stack};
 
 /// Hostile text with no slash, which no name here may hold.
@@ -777,6 +777,15 @@ async fn the_categories_are_a_table_on_a_wide_screen_and_stacked_on_a_phone() {
         boxes(&browser, "#category-0 .item-facts dt").await[0].2 <= 1.0,
         "the header names the columns, so the facts do not name themselves again"
     );
+    // What a category takes from the default says so and no more, softer than what it sets.
+    let quiet = browser
+        .eval("(() => { const [after, , numbers] = Array.from(document.querySelectorAll('#category-0 .item-facts dd')).slice(1); \
+               return [after.textContent, after.title, getComputedStyle(after).color !== getComputedStyle(numbers).color]; })()")
+        .await;
+    assert_eq!(
+        quiet,
+        json!(["Default", "Repair, unpack, delete archives", true])
+    );
     // Edit opens the form below the row, across the table.
     browser.click("#category-0 .item-edit-box > summary").await;
     assert_eq!(
@@ -807,32 +816,26 @@ async fn the_categories_are_a_table_on_a_wide_screen_and_stacked_on_a_phone() {
         "none",
         "the header is for the table"
     );
-    let cells = boxes(&browser, "#category-0 .item-facts > div").await;
-    assert_eq!(cells.len(), 4);
-    assert!(
-        cells[3].1 > cells[0].1 + 5.0,
-        "the facts are not in one line: {cells:?}"
-    );
     assert_eq!(
         browser
             .eval("document.documentElement.scrollWidth <= window.innerWidth + 1")
             .await,
         true
     );
-    let labels = texts(&browser, "#category-0 .item-facts dt").await;
+    let shown = browser
+        .eval("Array.from(document.querySelectorAll('#category-0 .item-facts > div')).filter((e) => e.checkVisibility()).map((e) => e.innerText.replace(/\\s+/g, ' ').trim())")
+        .await;
+    let shown = shown.as_array().unwrap();
     assert_eq!(
-        labels,
-        [
-            "Folder",
-            "After downloading",
-            "Priority",
-            "Indexer categories"
-        ]
+        shown.len(),
+        2,
+        "its folder, and what is not the default's: {shown:?}"
     );
     assert!(
-        boxes(&browser, "#category-0 .item-facts dt").await[0].2 > 10.0,
-        "a phone names each fact"
+        shown[0].as_str().unwrap().ends_with("/tv"),
+        "a folder needs no name: {shown:?}"
     );
+    assert_eq!(shown[1], "Indexer categories 5000 TV");
     browser.assert_clean("categories phone").await;
 }
 
@@ -1195,7 +1198,7 @@ async fn delete_on_the_orphans_page_asks_in_the_dialog_with_the_folder_named_and
         )
         .await;
     assert_eq!(
-        texts(&browser, "#orphans .panel-head h2").await,
+        texts(&browser, "#orphans .list-head h2").await,
         ["2 leftover folders"]
     );
     photograph(&browser, "system-orphans").await;
@@ -1244,7 +1247,7 @@ async fn delete_on_the_orphans_page_asks_in_the_dialog_with_the_folder_named_and
     let left = crate::serve_orphans::dirs(&stack);
     assert!(!left.contains(&first) && left.contains(&second), "{left:?}");
     assert_eq!(
-        texts(&browser, "#orphans .panel-head h2").await,
+        texts(&browser, "#orphans .list-head h2").await,
         ["1 leftover folder"]
     );
     assert!(
@@ -1937,4 +1940,329 @@ async fn a_refused_reload_says_why_in_a_notice_on_the_page_that_asked() {
     browser
         .assert_clean_but("a refused reload", &["status of 422", "Error Code 422"])
         .await;
+}
+
+/// What has the focus: its id, or its words when it has none.
+const FOCUSED: &str = "(document.activeElement.id || document.activeElement.textContent.trim().replace(/\\s+/g, ' '))";
+
+/// The rows whose Edit is open.
+const OPENED: &str = "[...document.querySelectorAll('.item-edit-box[open]')].map((e) => e.closest('.item').id).join()";
+
+/// The answer of an indexer that does not take the key.
+fn key_refused() -> IndexerFaults {
+    IndexerFaults {
+        error: Some(ErrorReply {
+            status: 200,
+            code: 100,
+            description: "Incorrect user credentials".to_owned(),
+        }),
+        ..IndexerFaults::default()
+    }
+}
+
+#[tokio::test]
+async fn a_link_that_names_a_row_opens_its_form_at_the_field_that_fails() {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let closed = support::ClosedPort::new();
+    let news = support::another_server(
+        &support::files_source(&[("a.bin", 1000)], 500),
+        fusenet_testserver::Faults::default(),
+    )
+    .await;
+    let fleet = Fleet::start_with(
+        "settings-browser-named",
+        vec![
+            Spec::new(1, "Alpha", 1001).faults(key_refused()),
+            Spec::new(2, "Beta", 1002),
+        ],
+        Make {
+            downloads: format!(
+                "\n[[server]]\nname = \"gone\"\nhost = \"127.0.0.1\"\nport = {}\ntls = false\n\
+                 \n[[server]]\nname = \"locked\"\nhost = \"127.0.0.1\"\nport = {}\ntls = false\nusername = \"nobody\"\npassword = \"wrong\"\n\
+                 \n[[app]]\nname = \"Sonarr\"\nkind = \"sonarr\"\nurl = \"{}\"\napi_key = \"0123456789abcdef0123456789abcdef\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\nsync = \"off\"\n",
+                closed.port,
+                news.addr().port(),
+                closed.url(),
+            ),
+            ..Make::default()
+        },
+    )
+    .await;
+    let stack = &fleet.stack;
+    set_password(stack);
+    let visit = Visit::of(stack).await;
+    let url = base(stack);
+    browser.sign_in(&url, &visit.session).await;
+    for (row, was) in [("servers/0", "gone"), ("servers/1", "locked")] {
+        let tested = stack
+            .serve
+            .send(
+                &visit
+                    .htmx(stack, &format!("/settings/{row}/test"))
+                    .form(&[("was", was), ("where", "row")]),
+            )
+            .await;
+        assert_eq!(tested.status, 200, "{}", tested.text());
+    }
+    let go = async |path: &str| {
+        browser.goto("about:blank").await;
+        browser.goto(&format!("{url}{path}")).await;
+    };
+
+    for (path, field) in [
+        ("/settings/servers#server-0", "s0-host"),
+        ("/settings/servers#server-1", "s1-password"),
+        ("/settings/indexers#indexer-1", "key-1"),
+    ] {
+        go(path).await;
+        browser
+            .wait_for(&format!("{FOCUSED} === {field:?}"), 15)
+            .await;
+        let row = path.split('#').nth(1).unwrap();
+        assert_eq!(browser.eval(OPENED).await, row, "{path}: that form only");
+        assert_eq!(
+            browser
+                .eval("(() => { const r = document.activeElement.getBoundingClientRect(); const nav = document.querySelector('.nav').getBoundingClientRect(); return r.top >= 0 && r.bottom <= nav.top; })()")
+                .await,
+            true,
+            "{path}: and the field is on the screen"
+        );
+    }
+    assert_eq!(
+        browser
+            .eval("(() => { const f = document.activeElement; return f.selectionEnd - f.selectionStart === f.value.length && f.value !== ''; })()")
+            .await,
+        true,
+        "the mask is selected, so what is typed or pasted takes its place"
+    );
+
+    // A row with nothing wrong opens at its own button.
+    for (path, words) in [
+        ("/settings/servers#server-2", "Close news"),
+        ("/settings/indexers#indexer-2", "Close Fake 2"),
+        ("/settings/apps#app-0", "Close Sonarr"),
+    ] {
+        go(path).await;
+        browser
+            .wait_for(&format!("{FOCUSED}.endsWith({words:?})"), 15)
+            .await;
+    }
+
+    // From where a person meets it: the note of a search, and System's list.
+    go("/search?q=Alpha").await;
+    browser.click("#search-notes li a").await;
+    browser
+        .wait_for(&format!("{FOCUSED} === 'key-1'"), 15)
+        .await;
+    go("/system/status").await;
+    let link = "[...document.querySelectorAll('.notices a')].find((a) => a.getAttribute('href').includes('/settings/indexers'))";
+    browser.eval(&format!("{link}.click(); true")).await;
+    browser
+        .wait_for(&format!("{FOCUSED} === 'key-1'"), 15)
+        .await;
+
+    // What was saved is a row that is named too, and its form stays shut, after a reload as well.
+    go("/settings/servers").await;
+    browser.click("#server-2 .item-edit-box > summary").await;
+    browser
+        .eval("document.querySelector('#server-2 form[action$=\"/save\"]').requestSubmit(); true")
+        .await;
+    browser
+        .wait_for("document.querySelector('[data-done]') !== null", 15)
+        .await;
+    assert_eq!(browser.eval(OPENED).await, "");
+    browser
+        .eval("window.__before = true; location.reload(); true")
+        .await;
+    browser
+        .wait_for(
+            "!window.__before && document.readyState === 'complete' && document.querySelector('#server-2:target') !== null",
+            15,
+        )
+        .await;
+    assert_eq!(browser.eval(OPENED).await, "");
+    go("/settings/apps").await;
+    browser.click("#app-0 [data-act=test]").await;
+    browser
+        .wait_for(
+            "document.querySelector('#app-0 [data-f=test]') !== null",
+            15,
+        )
+        .await;
+    assert_eq!(browser.eval(OPENED).await, "", "nor does Test open it");
+    browser.assert_clean("the links that name a row").await;
+}
+
+/// The page of an indexer nobody has tested, opened by a link that names it. The page tests it and
+/// draws its row again with the answer, which waits for `answers`.
+struct Late {
+    fleet: Fleet,
+    browser: Browser,
+}
+
+impl Late {
+    async fn start(name: &str) -> Option<Self> {
+        let browser = Browser::start(1280, 900, "light").await?;
+        let fleet = Fleet::start(name, vec![Spec::new(1, "Alpha", 1001)]).await;
+        set_password(&fleet.stack);
+        let visit = Visit::of(&fleet.stack).await;
+        let url = base(&fleet.stack);
+        browser.sign_in(&url, &visit.session).await;
+        fleet.indexer(1).set_faults(IndexerFaults {
+            hold_api: true,
+            ..IndexerFaults::default()
+        });
+        browser
+            .goto(&format!("{url}/settings/indexers#indexer-1"))
+            .await;
+        browser
+            .wait_for(&format!("{OPENED} === 'indexer-1'"), 15)
+            .await;
+        browser
+            .eval("document.body.addEventListener('htmx:load', (event) => { if (event.target.id === 'indexer-1') window.__drawn = true; }); true")
+            .await;
+        Some(Self { fleet, browser })
+    }
+
+    /// The indexer answers that it does not take the key, and the row is drawn again.
+    async fn answers(&self) {
+        assert_eq!(
+            self.browser
+                .eval("document.querySelector('#indexer-1[hx-trigger]') !== null")
+                .await,
+            true,
+            "its test has not answered"
+        );
+        self.fleet.indexer(1).set_faults(key_refused());
+        self.browser.wait_for("window.__drawn", 15).await;
+        assert_eq!(
+            self.browser
+                .eval("document.querySelector('#indexer-1 [data-f=status]').textContent")
+                .await,
+            "Key refused"
+        );
+    }
+}
+
+#[tokio::test]
+async fn a_named_row_drawn_again_with_what_its_test_found_goes_to_the_field_that_fails() {
+    let Some(late) = Late::start("settings-browser-named-late").await else {
+        return;
+    };
+    late.answers().await;
+    assert_eq!(late.browser.eval(FOCUSED).await, "key-1");
+    assert_eq!(late.browser.eval(OPENED).await, "indexer-1");
+    late.browser.assert_clean("a row drawn late").await;
+}
+
+#[tokio::test]
+async fn a_named_row_drawn_again_keeps_what_a_person_is_typing_in_it_and_the_focus() {
+    let Some(late) = Late::start("settings-browser-named-typing").await else {
+        return;
+    };
+    late.browser
+        .eval(
+            "(() => { const box = document.querySelector('#indexer-1 [name=allow_private]'); box.checked = !box.checked; window.__box = box.checked; \
+             document.getElementById('unit-1').value = 'hour'; \
+             const f = document.getElementById('name-1'); f.focus(); f.value = 'Half a na'; return true; })()",
+        )
+        .await;
+    late.answers().await;
+    assert_eq!(late.browser.eval(FOCUSED).await, "name-1");
+    assert_eq!(
+        late.browser
+            .eval("[document.activeElement.value, document.getElementById('unit-1').value, document.querySelector('#indexer-1 [name=allow_private]').checked === window.__box].join()")
+            .await,
+        "Half a na,hour,true"
+    );
+    assert_eq!(late.browser.eval(OPENED).await, "indexer-1");
+    late.browser.assert_clean("typing in the row").await;
+}
+
+#[tokio::test]
+async fn a_named_row_drawn_again_leaves_the_focus_and_the_page_where_a_person_types_in_another_form()
+ {
+    let Some(late) = Late::start("settings-browser-named-elsewhere").await else {
+        return;
+    };
+    late.browser.click("#indexer-new > summary").await;
+    late.browser
+        .eval("(() => { const f = document.getElementById('add-key'); f.focus(); f.value = 'half-a-ke'; window.__at = scrollY; return true; })()")
+        .await;
+    late.answers().await;
+    assert_eq!(late.browser.eval(FOCUSED).await, "add-key");
+    assert_eq!(
+        late.browser.eval("document.activeElement.value").await,
+        "half-a-ke"
+    );
+    assert_eq!(
+        late.browser
+            .eval("Math.abs(scrollY - window.__at) <= 2")
+            .await,
+        true,
+        "nor does the page scroll away"
+    );
+    late.browser.assert_clean("typing in another form").await;
+}
+
+#[tokio::test]
+async fn on_a_phone_a_list_of_settings_starts_near_the_top_and_a_row_with_nothing_wrong_is_short() {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let fleet = Fleet::start_with(
+        "settings-browser-phone-rows",
+        vec![Spec::new(1, "Alpha", 1001), Spec::new(2, "Beta", 1002)],
+        Make {
+            downloads: "\n[[app]]\nname = \"Sonarr\"\nkind = \"sonarr\"\nurl = \"http://sonarr.local:8989\"\napi_key = \"0123456789abcdef0123456789abcdef\"\nfusenet_url = \"http://fusenet:7272\"\ncategory = \"tv\"\nsync = \"off\"\n".to_owned(),
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&fleet.stack);
+    let visit = Visit::of(&fleet.stack).await;
+    let url = base(&fleet.stack);
+    browser.sign_in(&url, &visit.session).await;
+    browser
+        .call(json!({"cmd": "viewport", "width": 390, "height": 844, "mobile": true}))
+        .await;
+    for (page, ready) in [
+        ("servers", "true"),
+        (
+            "indexers",
+            "[1, 2].every((id) => document.querySelector(`#indexer-${id} [data-f=status]`).textContent === 'Working')",
+        ),
+        ("categories", "true"),
+        ("apps", "true"),
+    ] {
+        browser.goto(&format!("{url}/settings/{page}")).await;
+        browser.wait_for(ready, 15).await;
+        let seen = browser
+            .eval(
+                "(() => { const rows = Array.from(document.querySelectorAll('.items > .item')); \
+                 const small = (e) => e.checkVisibility() && (e.getBoundingClientRect().height < 44 || e.getBoundingClientRect().width < 44); \
+                 return { first: rows[0].getBoundingClientRect().top + scrollY, \
+                   heights: rows.map((e) => e.getBoundingClientRect().height), \
+                   small: rows.flatMap((row) => Array.from(row.querySelectorAll('button, summary'))).filter(small).length, \
+                   wide: document.documentElement.scrollWidth > innerWidth }; })()",
+            )
+            .await;
+        assert!(seen["first"].as_f64().unwrap() <= 300.0, "{page}: {seen}");
+        assert_eq!(seen["wide"], false, "{page}: {seen}");
+        assert_eq!(seen["small"], 0, "{page}: {seen}");
+        // The folder of a category is as long as the test's own path, which takes lines of its own.
+        if page != "categories" {
+            assert!(
+                seen["heights"]
+                    .as_array()
+                    .unwrap()
+                    .iter()
+                    .all(|height| height.as_f64().unwrap() <= 96.0),
+                "{page}: {seen}"
+            );
+        }
+    }
+    browser.assert_clean("a phone's lists").await;
 }

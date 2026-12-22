@@ -1573,15 +1573,11 @@ async fn a_toolbar_over_the_list_adds_and_tests_all_and_a_row_leads_with_edit_an
         "Delete lives in the edit form: {actions}"
     );
     assert!(
-        alpha.html.contains("data-f=\"priority\">Priority 20<"),
+        alpha.html.contains("data-f=\"priority\">20<"),
         "{}",
         alpha.html
     );
-    assert!(
-        row(&html, 2)
-            .html
-            .contains("data-f=\"priority\">Priority 25<")
-    );
+    assert!(row(&html, 2).html.contains("data-f=\"priority\">25<"));
     let edit = alpha.html.split("item-edit-box\"").nth(1).unwrap();
     assert!(
         !edit.contains("data-act=\"cancel\"") && !edit.contains(">Cancel<"),
@@ -1902,11 +1898,12 @@ async fn a_bad_value_in_the_edit_form_answers_the_row_with_the_form_open_and_the
  {
     let (fleet, visit) = two("ui-indexers-edit-422").await;
     let url = fleet.indexer(1).url();
+    let typed = "a-key-just-pasted-0123456789";
     let bad = [
         ("name", "Fake 1"),
         ("url", url.as_str()),
         ("api_path", "/api"),
-        ("api_key", MASK),
+        ("api_key", typed),
         ("priority", "99"),
         ("query_limit", "7"),
         ("limits_unit", "day"),
@@ -1938,10 +1935,44 @@ async fn a_bad_value_in_the_edit_form_answers_the_row_with_the_form_open_and_the
         "what was typed is still there: {form}"
     );
     assert_eq!(
+        opening_tag(&shown.html, "key-1")
+            .matches(&format!("value=\"{typed}\""))
+            .count(),
+        1,
+        "the key too: it is not pasted twice for a typo in the priority"
+    );
+    assert_eq!(response.header("cache-control"), Some("no-store"));
+    assert!(
+        !page(&fleet, &visit).await.contains(typed),
+        "only the refused answer has it"
+    );
+    assert!(!fleet.stack.serve.log().contains(typed), "no log has it");
+    assert_eq!(
         form.matches("aria-invalid").count(),
         1,
         "only the field at fault is marked"
     );
+
+    let mut spaced = bad;
+    spaced[3] = ("api_key", "two words");
+    spaced[4] = ("priority", "10");
+    let response = act(&fleet, &visit, "/settings/indexers/1/save", &spaced).await;
+    assert_eq!(response.status, 422, "{}", response.text());
+    assert!(
+        opening_tag(&row(&response.text(), 1).html, "key-1").contains("value=\"two words\""),
+        "a key at fault is mended where it is"
+    );
+
+    let mut masked = bad;
+    masked[3] = ("api_key", MASK);
+    let html = act(&fleet, &visit, "/settings/indexers/1/save", &masked)
+        .await
+        .text();
+    assert!(
+        opening_tag(&row(&html, 1).html, "key-1").contains(&format!("value=\"{MASK}\"")),
+        "a key nobody typed is still the mask"
+    );
+    assert!(!html.contains(&fleet.spec(1).key()));
     assert!(
         !html.contains("data-f=\"result\""),
         "no result line on a refusal"
@@ -2220,7 +2251,7 @@ async fn the_page_explains_nothing_above_the_list_and_a_hint_is_kept_only_where_
 }
 
 #[tokio::test]
-async fn a_phone_row_keeps_its_counts_in_two_columns_under_its_name() {
+async fn a_row_has_its_priority_and_its_two_counts_as_facts() {
     let (fleet, visit) = two("ui-indexers-stats-markup").await;
     let html = page(&fleet, &visit).await;
     let alpha = row(&html, 1);
@@ -2229,7 +2260,7 @@ async fn a_phone_row_keeps_its_counts_in_two_columns_under_its_name() {
         "the counts are a label over a number, as the Servers rows are: {}",
         alpha.html
     );
-    assert_eq!(alpha.html.matches("<dt").count(), 2);
+    assert_eq!(alpha.html.matches("<dt").count(), 3);
 }
 
 #[tokio::test]

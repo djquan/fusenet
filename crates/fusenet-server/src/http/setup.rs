@@ -144,14 +144,16 @@ pub async fn handle(mut ctx: Ctx) -> Response<Body> {
     } else {
         Asked::Save
     };
-    let mut submitted = read(&fields, &news_password, typed == MASK, asked);
-    submitted.form.setup_token = offered.trim().to_owned();
+    let submitted = read(&fields, &news_password, typed == MASK, asked);
     if !submitted.errors.is_empty() {
-        let (form, errors) = (
-            submitted.form.masked(&ctx, &news_password),
-            submitted.errors,
+        return stay(
+            &ctx,
+            &action,
+            StatusCode::BAD_REQUEST,
+            &submitted.errors,
+            None,
+            &submitted.form,
         );
-        return stay(&ctx, &action, StatusCode::BAD_REQUEST, &errors, None, &form);
     }
     if asked == Asked::Test {
         let found = test_server(submitted.server.as_ref()).await;
@@ -209,12 +211,14 @@ async fn token_is_right(app: &AppState, offered: &str) -> bool {
 
 fn form_of(fields: &[(String, String)]) -> SetupForm {
     SetupForm {
-        setup_token: String::new(),
+        setup_token: field(fields, "setup_token").trim().to_owned(),
+        password: field(fields, "password").to_owned(),
+        confirm: field(fields, "confirm").to_owned(),
         server_host: field(fields, "server_host").trim().to_owned(),
         server_port: field(fields, "server_port").trim().to_owned(),
         server_tls: field(fields, "server_tls") == "on",
         server_username: field(fields, "server_username").to_owned(),
-        server_password: String::new(),
+        server_password: field(fields, "server_password").to_owned(),
         server_connections: field(fields, "server_connections").trim().to_owned(),
         work_dir: field(fields, "work_dir").trim().to_owned(),
         complete_dir: field(fields, "complete_dir").trim().to_owned(),
@@ -222,16 +226,18 @@ fn form_of(fields: &[(String, String)]) -> SetupForm {
 }
 
 impl SetupForm {
-    /// The form to show again: the news server's password is kept here and comes back as the mask,
-    /// and nothing else secret comes back.
-    fn masked(mut self, ctx: &Ctx, news_password: &str) -> Self {
-        if news_password.is_empty() {
-            ctx.app.stash_news_password(None);
-        } else {
-            ctx.app.stash_news_password(Some(news_password.to_owned()));
-            self.server_password = MASK.to_owned();
+    /// The form of an answer that refuses nothing: the news server's password is kept here and
+    /// comes back as the mask, and fusenet's own does not come back.
+    fn masked(self, ctx: &Ctx, news_password: &str) -> Self {
+        let kept = (!news_password.is_empty()).then(|| news_password.to_owned());
+        let server_password = kept.as_ref().map_or_else(String::new, |_| MASK.to_owned());
+        ctx.app.stash_news_password(kept);
+        Self {
+            password: String::new(),
+            confirm: String::new(),
+            server_password,
+            ..self
         }
-        self
     }
 }
 
@@ -239,7 +245,7 @@ impl SetupForm {
 /// form holds or the mask stood for; `masked` says the form sent the mask. A test reads the news
 /// server's fields only.
 fn read(fields: &[(String, String)], news_password: &str, masked: bool, asked: Asked) -> Submitted {
-    let form = form_of(fields);
+    let mut form = form_of(fields);
     let mut errors = Vec::new();
     let new_password = field(fields, "password");
     if asked == Asked::Save {
@@ -254,6 +260,7 @@ fn read(fields: &[(String, String)], news_password: &str, masked: bool, asked: A
         }
     }
     if masked && news_password.is_empty() {
+        form.server_password = String::new();
         errors.push(SetupError::on(
             "server_password",
             "Type the news server's password again.",
@@ -410,11 +417,6 @@ async fn save(ctx: Ctx, submitted: Submitted, action: &str) -> Response<Body> {
         complete_dir,
     } = submitted;
     let chrome = Chrome::first_run(&ctx);
-    let news_password = server
-        .as_ref()
-        .and_then(|server| server.password.clone())
-        .unwrap_or_default();
-    let form = form.masked(&ctx, &news_password);
     let problem = |errors: Vec<SetupError>, status| {
         reply::html(status, pages::setup(&chrome, action, &errors, None, &form))
     };

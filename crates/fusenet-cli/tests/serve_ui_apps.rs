@@ -58,12 +58,9 @@ fn location(response: &Resp) -> String {
 
 /// The part of the page that is the row of the list with this id (`app-0`).
 fn section<'a>(html: &'a str, id: &str) -> &'a str {
-    let marker = format!("<li class=\"item\" id=\"{id}\">");
-    let marker_off = format!("<li class=\"item item--off\" id=\"{id}\">");
     let rest = html
-        .split(&marker)
+        .split(&format!(" id=\"{id}\">"))
         .nth(1)
-        .or_else(|| html.split(&marker_off).nth(1))
         .unwrap_or_else(|| panic!("no row {id}"));
     rest.split("</li>").next().unwrap()
 }
@@ -220,7 +217,7 @@ async fn a_form_with_wrong_values_says_what_is_wrong_on_each_field_and_writes_no
         &[
             ("kind", "readarr"),
             ("name", &long_name),
-            ("url", "sonarr:8989"),
+            ("url", "ftp://sonarr:8989"),
             ("api_key", ""),
             ("fusenet_url", "ftp://fusenet"),
             ("category", "*"),
@@ -232,17 +229,21 @@ async fn a_form_with_wrong_values_says_what_is_wrong_on_each_field_and_writes_no
     for (id, text) in [
         ("anew-kind", "Choose Sonarr, Radarr or Lidarr"),
         ("anew-name", "at most 64"),
-        ("anew-url", "http or https URL"),
+        ("anew-url", "Start the address with http:// or https://."),
         ("anew-api_key", "Paste the API key"),
-        ("anew-fusenet_url", "http or https URL"),
-        ("anew-category", "not `*`"),
+        (
+            "anew-fusenet_url",
+            "Start the address with http:// or https://.",
+        ),
+        ("anew-category", "not *."),
     ] {
         let error = error_of(&html, id).unwrap_or_else(|| panic!("no error on {id}"));
         assert!(error.contains(text), "{id}: {error}");
+        assert!(!error.contains('`'), "{id} is said in words: {error}");
     }
     assert_eq!(
         input_value(&html, "anew-url"),
-        "sonarr:8989",
+        "ftp://sonarr:8989",
         "what was typed is still in the form"
     );
     assert_eq!(config(&stack), before, "nothing was written");
@@ -264,6 +265,11 @@ async fn an_app_that_cannot_be_reached_is_not_the_app_asked_for_or_refuses_the_k
             )
             .await;
             assert_eq!(response.status, 422, "{url}");
+            assert_eq!(
+                response.header("cache-control"),
+                Some("no-store"),
+                "an answer with a typed key in it is kept nowhere"
+            );
             response.text()
         }
     };
@@ -271,6 +277,16 @@ async fn an_app_that_cannot_be_reached_is_not_the_app_asked_for_or_refuses_the_k
     let closed = support::ClosedPort::new();
     let dead = closed.url();
     let html = connect(dead.clone(), APP_KEY).await;
+    assert_eq!(
+        input_value(&html, "anew-api_key"),
+        APP_KEY,
+        "the key is not pasted twice for a typo in the address"
+    );
+    assert_eq!(html.matches(APP_KEY).count(), 1, "and is nowhere else");
+    assert!(
+        !page(&stack, &visit).await.contains(APP_KEY),
+        "only the refused answer has it"
+    );
     let error = error_of(&html, "anew-url").unwrap();
     assert_eq!(
         error,
@@ -298,6 +314,11 @@ async fn an_app_that_cannot_be_reached_is_not_the_app_asked_for_or_refuses_the_k
     let html = connect(locked.url(""), APP_KEY).await;
     let error = error_of(&html, "anew-api_key").unwrap();
     assert!(error.contains("did not accept the API key"), "{error}");
+    assert_eq!(
+        input_value(&html, "anew-api_key"),
+        APP_KEY,
+        "a key with a wrong letter is mended, not pasted again"
+    );
     assert!(
         locked.requests()[0].contains(&format!("apikey={APP_KEY}")),
         "the app got the key it was given"
@@ -423,6 +444,37 @@ async fn connecting_writes_the_app_and_its_category_with_the_comments_kept_and_n
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn an_address_typed_with_no_scheme_is_http() {
+    let sonarr = Origin::start().await;
+    sonarr.set(
+        "/api/v3/system/status",
+        Page::ok(recorded("sonarr", "system-status.json")),
+    );
+    let (stack, visit) = signed_in("apps-no-scheme").await;
+    let url = sonarr.url("");
+    let bare = url.trim_start_matches("http://");
+    let mut fields = connect_fields(bare, APP_KEY);
+    fields.retain(|(name, _)| *name != "fusenet_url");
+    fields.push(("fusenet_url", "fusenet:7272"));
+
+    let mut spaced = fields.clone();
+    spaced.retain(|(name, _)| *name != "url");
+    spaced.push(("url", "my sonarr:8989"));
+    let refused = post(&stack, &visit, "/settings/apps/new/connect", &spaced).await;
+    assert_eq!(refused.status, 422);
+    assert_eq!(
+        error_of(&refused.text(), "anew-url").as_deref(),
+        Some("my sonarr:8989 is not an http or https URL like http://sonarr:8989")
+    );
+
+    let connected = post(&stack, &visit, "/settings/apps/new/connect", &fields).await;
+    assert_eq!(connected.status, 303, "{}", connected.text());
+    let app = table(&stack)["app"][0].clone();
+    assert_eq!(app["url"].as_str(), Some(url.as_str()));
+    assert_eq!(app["fusenet_url"].as_str(), Some("http://fusenet:7272"));
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn an_app_that_refuses_what_fusenet_asks_is_connected_and_says_what_failed_on_each_line() {
     let (stack, visit) = signed_in("apps-failing-sync").await;
     let sonarr = Origin::start().await;
@@ -519,7 +571,7 @@ async fn a_connected_app_shows_a_mask_a_key_from_the_environment_is_not_the_form
     );
     assert!(
         !html.contains("typed-over-the-environment"),
-        "a typed key is never sent back"
+        "a field that is off holds nothing"
     );
     assert_eq!(config(&stack), before, "nothing was written");
 

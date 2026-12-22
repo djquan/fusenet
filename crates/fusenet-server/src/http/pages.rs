@@ -60,11 +60,14 @@ pub fn login(chrome: &Chrome, action: &str, note: LoginNote<'_>) -> String {
     })
 }
 
-/// What the setup form holds. The passwords are never sent back: the token is, once it has been
-/// checked, and the news server's password comes back as the mask while the server keeps it.
-#[derive(Debug, Clone, Default)]
+/// What the setup form holds. The answer that refuses it has every value the request sent, so that
+/// a typo in one field does not cost the others. A test of the news server refuses nothing: its
+/// page has no fusenet password, and the news server's as the mask, which the server keeps.
+#[derive(Clone, Default)]
 pub struct SetupForm {
     pub setup_token: String,
+    pub password: String,
+    pub confirm: String,
     pub server_host: String,
     pub server_port: String,
     pub server_tls: bool,
@@ -248,7 +251,7 @@ mod tests {
     }
 
     #[test]
-    fn the_setup_form_never_has_a_value_for_a_password_or_the_token() {
+    fn a_setup_form_nobody_has_sent_has_no_value_for_a_password_or_the_token() {
         let page = setup(&chrome(), "/setup", &[], None, &SetupForm::default());
         for name in ["setup_token", "password", "confirm", "server_password"] {
             let field = page

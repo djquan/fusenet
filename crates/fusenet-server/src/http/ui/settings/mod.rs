@@ -11,8 +11,10 @@
 //! Every form posts as a plain form (with htmx, a few buttons take the answer in place), so the
 //! pages work without a script. Each edit is made on the config writer's thread against the file
 //! as it is then, keeping comments, and validated by `Settings::parse` before it is written; what
-//! the file refuses is shown on the field it is about. A secret is never printed: a password is
-//! the mask, and a secret that lives in the environment or a file is not the form's to change.
+//! the file refuses is shown on the field it is about. A stored secret is never printed: a password
+//! is the mask, and a secret that lives in the environment or a file is not the form's to change.
+//! The answer that refuses a form holds what the same request sent, a typed password or key too, so
+//! that a typo in one field does not cost the others; it is `no-store`, and no other answer has it.
 
 mod apps;
 mod categories;

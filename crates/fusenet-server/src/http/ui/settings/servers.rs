@@ -379,6 +379,8 @@ pub struct Card {
     /// What the last probe or the engine found of the server, for an enabled one that has been
     /// looked at.
     pub health: Option<Health>,
+    /// The field that is wrong now, which a link to the row goes to. Empty for none.
+    pub mend: String,
 }
 
 /// How a server last answered, as its row says it: "Working, checked 2 minutes ago", or "Cannot
@@ -426,13 +428,12 @@ fn card(
         Target::New => ("snew".to_owned(), "server-new".to_owned(), "new".to_owned()),
     };
     let at = |action: &str| format!("{base}/settings/servers/{path}/{action}");
-    // A password the form was sent with is not sent back: only the mask is.
-    let shown = values
-        .password
-        .as_deref()
-        .filter(|text| *text == MASK)
-        .unwrap_or("");
-    let mut password = Field::secret(&prefix, "password", "Password", shown);
+    let mut password = Field::secret(
+        &prefix,
+        "password",
+        "Password",
+        values.password.as_deref().unwrap_or_default(),
+    );
     if values.password.is_none() {
         password = password.disabled(&password_note.unwrap_or_default());
     }
@@ -472,6 +473,18 @@ fn card(
         address: String::new(),
         facts: Vec::new(),
         health: None,
+        mend: String::new(),
+    }
+}
+
+/// The field of `server` that `problem` is about: the login it refuses, the connections it has too
+/// many of, or the host that does not answer.
+fn fails(problem: &Problem, server: &Server) -> &'static str {
+    match (problem.login, problem.lockout) {
+        (false, _) => "host",
+        (true, _) if server.username.is_none() => "username",
+        (true, true) => "password",
+        (true, false) => "connections",
     }
 }
 
@@ -487,8 +500,8 @@ fn facts(server: &Server, days: &ServerDays) -> Vec<Fact> {
         Fact::text("Connections", server.connections.to_string()),
         Fact::text("Priority", server.priority.to_string()),
         Fact::text("Today", fmt::bytes(sums.day)),
-        Fact::text("This week", fmt::bytes(sums.week)),
-        Fact::text("In total", fmt::bytes(sums.total)),
+        Fact::counted("This week", fmt::bytes(sums.week)),
+        Fact::counted("In total", fmt::bytes(sums.total)),
     ]
 }
 
@@ -522,7 +535,11 @@ fn existing(
     );
     card.address = address(server);
     card.facts = facts(server, days);
-    card.health = health.filter(|_| server.enabled).map(Health::of);
+    let health = health.filter(|_| server.enabled);
+    if let Some(Probe::Failed(problem)) = health.map(|checked| &checked.probe) {
+        card.mend = format!("s{index}-{}", fails(problem, server));
+    }
+    card.health = health.map(Health::of);
     card
 }
 
@@ -971,6 +988,14 @@ async fn test(
         }
         return reply::html(StatusCode::OK, render(&Tested { probe: &found }));
     }
+    // A typed password goes back only in an answer that refuses the form, which a test is not.
+    let values = Values {
+        password: values.password.map(|typed| match typed.as_str() {
+            MASK => typed,
+            _ => String::new(),
+        }),
+        ..values
+    };
     view(
         visit,
         chrome,

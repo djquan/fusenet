@@ -12,17 +12,19 @@
 //!
 //! An app is told apart by its place in the file and the name it had when the page was made
 //! (`was`), as a news server is. Its key is a secret: the field holds the mask or nothing, a key
-//! that comes from an environment variable or a file is not the form's, and a key that was typed
-//! is never sent back. What each run did is the report [`AppSync`](crate::apps::AppSync) keeps.
+//! that comes from an environment variable or a file is not the form's, and a key that was typed is
+//! sent back only in the answer that refuses it. What each run did is the report
+//! [`AppSync`](crate::apps::AppSync) keeps.
 
 use askama::Template;
 use axum::body::Body;
 use axum::http::{Response, StatusCode};
 use fusenet_config::toml_edit::{DocumentMut, Table, Value};
-use fusenet_config::{App, AppKind, HttpUrl, MASK, SecretSource, SyncMode, WriteError};
+use fusenet_config::{App, AppKind, HttpUrl, MASK, SecretSource, SyncMode, ValueError, WriteError};
 
 use super::form::{Errors, Field, NO_ERRORS, Rejected, Saved, Stamp, secret_note, settle};
 use super::{Done, Frame, Who, done_at};
+use crate::apps::arr::ArrError;
 use crate::apps::{Effect, Outcome, Report, Runs, Task, missing_category};
 use crate::config_edit::{put, tables};
 use crate::domain::CategoryName;
@@ -265,15 +267,24 @@ fn check(values: &Values, existing: Option<&App>, taken: &[String]) -> Result<Ch
     })
 }
 
-/// An address from what was typed: `Ok(None)` for nothing, and the file's own words when it is
-/// not one.
+/// An address from what was typed: `Ok(None)` for nothing. `sonarr:8989`, which is what people
+/// type, is `http://sonarr:8989`.
 fn parsed(text: &str) -> Result<Option<HttpUrl>, String> {
     if text.is_empty() {
         return Ok(None);
     }
-    text.parse::<HttpUrl>()
-        .map(Some)
-        .map_err(|error| error.to_string())
+    let scheme = text.split_once("://").map(|(scheme, _)| scheme);
+    let is_http =
+        |scheme: &str| scheme.eq_ignore_ascii_case("http") || scheme.eq_ignore_ascii_case("https");
+    match scheme {
+        None => match format!("http://{text}").parse() {
+            Ok(url) => Ok(Some(url)),
+            Err(_) => text.parse().map(Some),
+        },
+        Some(scheme) if is_http(scheme) => text.parse().map(Some),
+        Some(_) => return Err("Start the address with http:// or https://.".to_owned()),
+    }
+    .map_err(|error: ValueError| error.to_string())
 }
 
 /// Writes `change` into the `[[app]]` table at `index`, or into a new one at the end, and makes
@@ -419,8 +430,8 @@ fn say_of(report: &Report, last_good: Option<Timestamp>, app_name: &str) -> Say 
         (Task::Sync, Outcome::Off) => (
             "sync",
             false,
-            "Sync is off. fusenet leaves this app alone.".to_owned(),
-            String::new(),
+            "Sync is off".to_owned(),
+            ".".to_owned(),
             None,
         ),
         (Task::Sync, Outcome::Done) if report.is_ok() => {
@@ -496,21 +507,12 @@ fn say_of(report: &Report, last_good: Option<Timestamp>, app_name: &str) -> Say 
     }
 }
 
-fn blank_standing(chip: &'static str, label: &str, say: Option<&str>) -> Standing {
+/// The standing of an app that no run has reported on.
+fn blank_standing(chip: &'static str, label: &str) -> Standing {
     Standing {
         chip,
         label: label.to_owned(),
-        says: say
-            .map(|text| Say {
-                kind: "sync",
-                bad: false,
-                lead: text.to_owned(),
-                at: None,
-                text: String::new(),
-                then: None,
-            })
-            .into_iter()
-            .collect(),
+        says: Vec::new(),
         steps: Vec::new(),
     }
 }
@@ -541,24 +543,14 @@ fn told(effect: &Effect, app: &App) -> (String, String) {
 
 fn standing(app: Option<&App>, runs: Option<&Runs>) -> Standing {
     let Some(app) = app else {
-        return blank_standing("off", "", None);
+        return blank_standing("off", "");
     };
     let app_name = facts(app.kind).app_name;
     let Some(runs) = runs else {
         return if app.sync == SyncMode::Off {
-            blank_standing(
-                "off",
-                "Sync is off",
-                Some("Sync is off. fusenet leaves this app alone."),
-            )
+            blank_standing("off", "Sync is off")
         } else {
-            blank_standing(
-                "wait",
-                "Not synced yet",
-                Some(
-                    "fusenet has not synced this app since it started. It does within a minute, or press Sync now.",
-                ),
-            )
+            blank_standing("wait", "Not synced yet")
         };
     };
     let disconnect_failed = runs.latest == Task::Disconnect
@@ -567,7 +559,12 @@ fn standing(app: Option<&App>, runs: Option<&Runs>) -> Standing {
             .as_ref()
             .is_some_and(|report| !report.is_ok());
     let mut says = Vec::new();
-    if let Some(sync) = &runs.sync {
+    // The chip says that the sync is off.
+    if let Some(sync) = runs
+        .sync
+        .as_ref()
+        .filter(|sync| sync.outcome != Outcome::Off)
+    {
         says.push(say_of(sync, runs.last_good_sync, app_name));
     }
     if let Some(test) = &runs.test {
@@ -649,6 +646,8 @@ pub struct Card {
     pub forget: String,
     pub standing: Standing,
     pub can_forget: bool,
+    /// The field that is wrong now, which a link to the row goes to. Empty for none.
+    pub mend: String,
 }
 
 /// Where an app reaches fusenet, as far as the address this browser used says: that address
@@ -685,6 +684,7 @@ fn card(
     errors: &Errors,
     runs: Option<&Runs>,
 ) -> Card {
+    let errors = &errors.in_words();
     let (prefix, anchor, path) = match index {
         Some(i) => (format!("a{i}"), format!("app-{i}"), i.to_string()),
         None => ("anew".to_owned(), "app-new".to_owned(), "new".to_owned()),
@@ -697,11 +697,7 @@ fn card(
         &prefix,
         "api_key",
         "API key",
-        values
-            .api_key
-            .as_deref()
-            .filter(|text| *text == MASK)
-            .unwrap_or(""),
+        values.api_key.as_deref().unwrap_or_default(),
     );
     if values.api_key.is_none() {
         let note = app.and_then(|app| {
@@ -763,7 +759,9 @@ fn card(
     fields.push(Field::check(&prefix, "sync", "Keep in step", values.sync));
     let fields = fields.into_iter().map(|f| f.with_error(errors)).collect();
     let mut standing = standing(app, runs);
+    let mut fails = runs.and_then(|runs| fails(runs, app_name));
     if let Some(why) = app.and_then(|app| missing_category(app, &visit.snap.settings.categories)) {
+        fails = Some("category");
         standing.chip = "bad";
         "Needs attention".clone_into(&mut standing.label);
         standing.says.insert(
@@ -811,7 +809,17 @@ fn card(
                     .as_ref()
                     .is_some_and(|report| !report.is_ok())
         }),
+        mend: fails.map_or_else(String::new, |name| format!("{prefix}-{name}")),
         standing,
+    }
+}
+
+/// The field a sync that got nowhere is about: the key when the app refused it, else the address.
+fn fails(runs: &Runs, app: &'static str) -> Option<&'static str> {
+    match &runs.sync.as_ref()?.outcome {
+        Outcome::Failed(why) if *why == ArrError::BadKey { app }.to_string() => Some("api_key"),
+        Outcome::Failed(_) => Some("url"),
+        Outcome::Done | Outcome::Off => None,
     }
 }
 
@@ -932,7 +940,7 @@ async fn probe(visit: &Visit, change: &Change, existing: Option<&App>) -> Result
         Err(error) => {
             let mut errors = Errors::default();
             let field = match error {
-                crate::apps::arr::ArrError::BadKey { .. } => "api_key",
+                ArrError::BadKey { .. } => "api_key",
                 _ => "url",
             };
             errors.field(field, error.to_string());
@@ -1044,6 +1052,12 @@ async fn rejected(
     .await
 }
 
+/// The page at the row of an app a button just asked: `ran` tells the script that no link named the
+/// row, so its form stays shut.
+fn ran(visit: &Visit, index: usize) -> Response<Body> {
+    super::go(visit, &format!("/settings/apps?ran=1#app-{index}"))
+}
+
 /// A sync or the app's own tests, run now, and the page where their report is.
 async fn again(
     visit: &Visit,
@@ -1057,7 +1071,7 @@ async fn again(
         return stale(visit, chrome).await;
     };
     visit.app.apps().run(&app.name, task).await;
-    super::go(visit, &format!("/settings/apps#app-{index}"))
+    ran(visit, index)
 }
 
 /// Removes every entry fusenet made in the app, then the app from the settings. An app that
@@ -1078,7 +1092,7 @@ async fn disconnect(
         return stale(visit, chrome).await;
     };
     if !report.is_ok() {
-        return super::go(visit, &format!("/settings/apps#app-{index}"));
+        return ran(visit, index);
     }
     forget(visit, chrome, index, fields, true).await
 }
@@ -1199,7 +1213,7 @@ mod tests {
     fn each_wrong_value_is_a_message_on_its_own_field() {
         let mut wrong = values();
         wrong.kind = "readarr".into();
-        wrong.url = "sonarr:8989".into();
+        wrong.url = "ftp://sonarr:8989".into();
         wrong.api_key = Some(String::new());
         wrong.fusenet_url = String::new();
         wrong.category = "*".into();
@@ -1208,7 +1222,7 @@ mod tests {
         for field in ["kind", "name", "url", "api_key", "fusenet_url", "category"] {
             assert!(errors.of(field).is_some(), "{field}: {errors:?}");
         }
-        assert!(errors.of("url").unwrap().contains("http or https URL"));
+        assert!(errors.of("url").unwrap().contains("http:// or https://"));
         let taken = check(&values(), None, &["sonarr".to_owned()]).unwrap_err();
         assert!(taken.of("name").unwrap().contains("connected already"));
     }

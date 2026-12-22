@@ -50,8 +50,9 @@
     if (text) say(text, kind === 'ok' ? 'ok' : 'error');
   });
 
-  // A swap the page did not ask for (the stream, History's refresh, a poll) keeps what the person
-  // has open, typed and focused in what it replaces, and the place of the row they look at. Each is found again in the new markup by the
+  // A swap the person did not ask for (the stream, a poll, what a page fetches as it opens) keeps
+  // what the person has open, typed and focused in what it replaces, and the place of the row they
+  // look at. Each is found again in the new markup by the
   // id of its nearest ancestor that has one, and its place among that ancestor's elements of its
   // kind. The focus leaves before the swap: Chrome otherwise scrolls the page to keep the focused
   // element where it was, which inserting the new markup above it moves down.
@@ -88,12 +89,19 @@
       }
     };
   };
+  // Whether a person changed a field: a file chosen does not count.
+  const altered = (field) => {
+    if (field.type === 'file') return false;
+    if (field.type === 'checkbox' || field.type === 'radio') return field.checked !== field.defaultChecked;
+    if (field.tagName === 'SELECT') return [...field.options].some((option) => option.selected !== option.defaultSelected);
+    return field.defaultValue !== undefined && field.value !== field.defaultValue;
+  };
   const keep = (root) => {
     if (!(root instanceof Element)) return;
     const open = [...root.querySelectorAll('details[open]')].map(keyOf);
-    const typed = [...root.querySelectorAll('input, textarea')]
-      .filter((field) => field.value !== field.defaultValue)
-      .map((field) => [keyOf(field), field.value]);
+    const typed = [...root.querySelectorAll('input, textarea, select')]
+      .filter(altered)
+      .map((field) => [keyOf(field), field.value, field.checked]);
     const focused = root.contains(document.activeElement) ? keyOf(document.activeElement) : null;
     if (focused) document.activeElement.blur();
     const settle = hold();
@@ -104,9 +112,11 @@
         if (details) details.open = true;
       }
       settle();
-      for (const [key, value] of typed) {
+      for (const [key, value, checked] of typed) {
         const field = findKey(key);
-        if (field) field.value = value;
+        if (!field) continue;
+        field.value = value;
+        if (checked !== undefined) field.checked = checked;
       }
       findKey(focused)?.focus({ preventScroll: true });
     });
@@ -124,7 +134,7 @@
     if (!event.detail.shouldSwap) return;
     // A row that leaves, or adds a line over the list, moves no other.
     if (asker?.matches('#history > li, #queue > li')) queueMicrotask(hold(new Set([asker.id])));
-    if (asker !== body && !asker?.matches('[hx-trigger*="sse:"], [hx-trigger*="every "]')) return;
+    if (asker !== body && !asker?.matches('[hx-trigger*="sse:"], [hx-trigger*="every "], [hx-trigger="load"]')) return;
     quietly();
     keep(event.detail.target);
   });
@@ -450,12 +460,7 @@
   // A form that is sent is not left behind: it is posted. A file chosen is not typed: Import
   // reads it as soon as it is sent, and choosing it again costs nothing.
   let sending = false;
-  const edited = (form) => [...form.elements].some((field) => {
-    if (field.type === 'file') return false;
-    if (field.type === 'checkbox' || field.type === 'radio') return field.checked !== field.defaultChecked;
-    if (field.tagName === 'SELECT') return [...field.options].some((option) => option.selected !== option.defaultSelected);
-    return field.defaultValue !== undefined && field.value !== field.defaultValue;
-  });
+  const edited = (form) => [...form.elements].some(altered);
   // The attribute, as a field named action (the first-run page's buttons) hides the property.
   const guarded = () => [...document.querySelectorAll('main form[method="post"]')]
     .filter((form) => new URL(form.getAttribute('action') ?? '', location.href).pathname.startsWith(`${base}/settings/`));
@@ -877,6 +882,41 @@
     document.querySelector('#indexers [data-fresh]')?.scrollIntoView({ block: 'nearest' });
   });
 
+  // A link that names a row of Settings (#server-1, #indexer-2, #app-0) opens that row's form at
+  // what is wrong (the row's data-mend), or at its own button when nothing is. An indexer nobody has
+  // tested is drawn again with what its test found, and is gone to again then. The focus is never
+  // taken from a person who is typing, and a row that a button of the page just changed (`told` in
+  // the state of the address) stays shut.
+  let named = null;
+  const goToNamed = () => {
+    const row = named && document.getElementById(named.id);
+    const form = row?.querySelector('.item-edit-box');
+    if (!form) return;
+    const wrong = document.getElementById(row.dataset.mend);
+    const to = wrong && !wrong.disabled ? wrong : form.querySelector('summary');
+    if (!named.opened && (form.contains(wrong) || !wrong)) form.open = true;
+    const at = document.activeElement;
+    const typing = at.matches('input, select, textarea') && (at.id !== named.focused || altered(at));
+    const shut = named.opened && !form.open;
+    if (!typing && !shut) {
+      if (!named.opened) row.scrollIntoView();
+      to.focus();
+      to.select?.();
+      named.focused = to.id;
+    }
+    named.opened = true;
+    if (!row.matches('[hx-trigger]')) named = null;
+  };
+  const nameRow = () => {
+    const id = location.hash.slice(1);
+    named = id && !history.state?.told ? { id } : null;
+    goToNamed();
+  };
+  // Once the browser itself has gone to the row, which takes the focus from what has it.
+  window.addEventListener('load', nameRow);
+  window.addEventListener('hashchange', nameRow);
+  body.addEventListener('htmx:load', goToNamed);
+
   // A form of the Indexers page that is refused answers with the form itself and a 422, with the
   // sentence on its field: that answer is swapped in, and is no error for the notice.
   body.addEventListener('htmx:beforeSwap', (event) => {
@@ -934,6 +974,38 @@
   notesPhone.addEventListener('change', fitNotes);
   body.addEventListener('htmx:load', fitNotes);
   fitNotes();
+
+  // The results of a search come after its page, so the browser that comes back to it, or reads it
+  // again, has nothing to scroll down to. The address keeps how far down the page was, and the page
+  // goes there when the results are in, unless the person has moved it by then.
+  const awaited = document.querySelector('#search-results[aria-busy]');
+  if (searchForm) {
+    const back = history.state?.top ?? 0;
+    let landed = !awaited;
+    let writing = 0;
+    const note = () => {
+      clearTimeout(writing);
+      if (landed && (history.state?.top ?? 0) !== scrollY) history.replaceState({ ...history.state, top: scrollY }, '');
+    };
+    const move = () => { landed = true; };
+    for (const type of ['wheel', 'touchmove', 'keydown']) window.addEventListener(type, move, { once: true, passive: true });
+    window.addEventListener('scroll', () => {
+      clearTimeout(writing);
+      writing = setTimeout(note, 200);
+    }, { passive: true });
+    window.addEventListener('pagehide', note);
+    body.addEventListener('htmx:load', (event) => {
+      if (landed || event.target.id !== 'search-results') return;
+      landed = true;
+      scrollTo({ top: back, behavior: 'instant' });
+    });
+  }
+
+  // The tabs of a section are one line on a phone, which starts at the current one.
+  for (const tab of document.querySelectorAll('.tabs a[aria-current]')) {
+    const line = tab.parentElement;
+    line.scrollLeft = tab.offsetLeft - line.offsetLeft - (line.clientWidth - tab.offsetWidth) / 2;
+  }
 
   // The numbers of the live stream: a message a second at most, naming only what moved.
   const write = (root, field, text) => {
@@ -1236,9 +1308,9 @@
     const own = new URL(here, location.href).pathname;
     if (address.pathname.startsWith(`${own}/`)) {
       history.replaceState(null, '', own);
-    } else if (document.querySelector('[data-done]')) {
-      for (const key of ['saved', 'done', 'name']) address.searchParams.delete(key);
-      history.replaceState(null, '', `${address.pathname}${address.search}${address.hash}`);
+    } else if (document.querySelector('[data-done]') || address.searchParams.has('ran')) {
+      for (const key of ['saved', 'done', 'name', 'ran']) address.searchParams.delete(key);
+      history.replaceState({ told: true }, '', `${address.pathname}${address.search}${address.hash}`);
     }
   }
 })();
