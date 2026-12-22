@@ -28,7 +28,7 @@ use fusenet_server::series::{Stepped, Watch};
 use fusenet_server::settings::Live;
 use fusenet_server::stop::StopRequest;
 use fusenet_server::store::{
-    EpisodeFile, NewSeriesGrab, SeriesGrab, SeriesPick, Settlement, Store,
+    EpisodeFile, NewSeriesGrab, Placing, SeriesGrab, SeriesPick, Settlement, Store,
 };
 use fusenet_testserver::{
     ArticleSource, Faults, IndexerConfig, IndexerServer, Release, SeenKind, SeenRequest,
@@ -539,6 +539,21 @@ impl World {
 
     pub async fn job(&self, id: &NzoId) -> Option<JobRow> {
         self.store.job(id).await.unwrap()
+    }
+
+    /// Writes on the grab of the job that an import of it is about to put `size` bytes at `path`,
+    /// below the library, as an import does before it moves anything.
+    pub async fn claim(&self, id: &NzoId, path: &str, size: usize) {
+        let placing = Placing {
+            path: PathBuf::from(path),
+            size: size as u64,
+        };
+        assert!(
+            self.store
+                .note_series_placing(id, &[placing])
+                .await
+                .unwrap()
+        );
     }
 
     /// Waits until the job is in history, and gives its row. Only a hang trips [`PATIENCE`].

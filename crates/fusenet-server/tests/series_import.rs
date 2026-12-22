@@ -465,6 +465,7 @@ async fn an_import_that_ran_again_after_the_move_converges_on_one_file_and_one_s
     let (grab, folder) = grabbed_and_completed(&mut w).await;
     // The first step moved the video and was killed before it wrote anything else.
     let target = w.library.join(PILOT);
+    w.claim(&grab.nzo_id, PILOT, 30_000).await;
     fs::create_dir_all(target.parent().unwrap()).unwrap();
     fs::copy(folder.join("The.Office.S01E01.mkv"), &target).unwrap();
     fs::remove_file(folder.join("The.Office.S01E01.mkv")).unwrap();
@@ -494,6 +495,7 @@ async fn an_import_that_stopped_after_the_copy_and_before_the_removal_is_finishe
     let (mut w, id) = pilot(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
     let (grab, folder) = grabbed_and_completed(&mut w).await;
     let target = w.library.join(PILOT);
+    w.claim(&grab.nzo_id, PILOT, 30_000).await;
     fs::create_dir_all(target.parent().unwrap()).unwrap();
     fs::copy(folder.join("The.Office.S01E01.mkv"), &target).unwrap();
 

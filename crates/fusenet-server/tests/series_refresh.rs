@@ -41,6 +41,40 @@ async fn a_refresh_that_finds_the_same_show_changes_nothing_and_says_it_was_read
     assert_ne!(after.show.refreshed, before.show.refreshed);
 }
 
+/// TVmaze answers for a while that the show has no episode. What a person chose for each outlives it.
+#[tokio::test]
+async fn an_answer_with_no_episode_changes_nothing_of_a_show_that_has_some() {
+    let rig = Rig::start(Vec::new()).await;
+    let now = rig.now();
+    rig.tvmaze.set_shows(vec![office(now)]);
+    let id = rig.add_all(OFFICE).await;
+    let season = SeriesTarget::Season(id, 1);
+    rig.series.set_monitored(season, false).await.unwrap();
+    let before = rig.series.detail(id).await.unwrap().unwrap();
+    let empty = FakeShow::new(OFFICE, "Somewhere", None);
+    rig.tvmaze.set_shows(vec![empty]);
+    rig.clock.advance(HOUR);
+    assert_eq!(rig.series.refresh(id).await.unwrap(), counts(0, 0, 0));
+    let after = rig.series.detail(id).await.unwrap().unwrap();
+    assert_eq!(after.episodes, before.episodes);
+    assert_eq!(after.specials, before.specials);
+    assert_eq!(after.show.title, "The Office");
+    assert_eq!(
+        after.show.refreshed,
+        Some(rig.clock.now()),
+        "it is asked again as ever"
+    );
+
+    // A show that had none is as TVmaze says.
+    let coming = FakeShow::new(OFFICE + 1, "To Come", None);
+    rig.tvmaze.set_shows(vec![coming.clone()]);
+    let id = rig.add_all(OFFICE + 1).await;
+    rig.tvmaze.set_shows(vec![coming.status("Ended")]);
+    rig.series.refresh(id).await.unwrap();
+    let show = rig.series.detail(id).await.unwrap().unwrap().show;
+    assert_eq!(show.status, "Ended");
+}
+
 #[tokio::test]
 async fn a_refresh_adds_the_new_episode_monitored_when_the_show_is() {
     let rig = Rig::start(Vec::new()).await;
