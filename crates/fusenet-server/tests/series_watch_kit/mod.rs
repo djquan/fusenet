@@ -417,7 +417,10 @@ impl World {
             .add(
                 tvmaze,
                 AddHow {
-                    resolution,
+                    wish: Wish {
+                        resolution,
+                        upgrade: false,
+                    },
                     monitor,
                 },
             )

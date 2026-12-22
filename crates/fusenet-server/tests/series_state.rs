@@ -307,7 +307,10 @@ async fn the_choice_reads_the_show_by_the_key_of_its_title_its_ids_and_its_resol
         .add(
             OFFICE,
             fusenet_server::domain::AddHow {
-                resolution: ResolutionFilter::Only(Resolution::R720),
+                wish: fusenet_tv::upgrade::Wish {
+                    resolution: ResolutionFilter::Only(Resolution::R720),
+                    upgrade: false,
+                },
                 monitor: Monitor::None,
             },
         )

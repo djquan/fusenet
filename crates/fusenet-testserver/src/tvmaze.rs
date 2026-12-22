@@ -43,6 +43,8 @@ pub struct FakeShow {
     kind: String,
     genres: Vec<String>,
     days: Vec<String>,
+    /// The other titles, each with the country it is of.
+    titles: Vec<(String, Option<String>)>,
     episodes: Vec<FakeEpisode>,
 }
 
@@ -64,6 +66,7 @@ impl FakeShow {
             kind: "Scripted".to_owned(),
             genres: Vec::new(),
             days: Vec::new(),
+            titles: Vec::new(),
             episodes: Vec::new(),
         }
     }
@@ -137,6 +140,14 @@ impl FakeShow {
     #[must_use]
     pub fn days(mut self, days: &[&str]) -> Self {
         self.days = days.iter().map(|&day| day.to_owned()).collect();
+        self
+    }
+
+    /// Another title, as people of the country with this ISO 3166 code know the show, or, for
+    /// `None`, those of its own country. Only `/shows/{id}/akas` lists it.
+    #[must_use]
+    pub fn title(mut self, name: impl Into<String>, country: Option<&str>) -> Self {
+        self.titles.push((name.into(), country.map(str::to_owned)));
         self
     }
 
@@ -219,8 +230,8 @@ impl TvmazeConfig {
 /// A fake TVmaze on `127.0.0.1` at a port the system picks.
 ///
 /// It serves `GET /search/shows?q=`, `GET /shows/{id}` (with the episodes under
-/// `_embedded` for `?embed=episodes`), `GET /shows/{id}/episodes` and `GET /lookup/shows?thetvdb=`,
-/// which answers `301` to the show's own address, as `api.tvmaze.com` does. As there, a special
+/// `_embedded` for `?embed=episodes`), `GET /shows/{id}/episodes`, `GET /shows/{id}/akas` (the other
+/// titles) and `GET /lookup/shows?thetvdb=`, which answers `301` to the show's own address, as `api.tvmaze.com` does. As there, a special
 /// is listed only by `/shows/{id}/episodes?specials=1`, never embedded. A search finds the shows
 /// whose name holds every word of `q`, best score first. Every route is subject to the
 /// [`HttpFaults`].
@@ -298,20 +309,21 @@ impl Service for Shows {
             }
             path => {
                 let rest = path.strip_prefix("/shows/").unwrap_or_default();
-                let (id, list) = match rest.split_once('/') {
-                    Some((id, "episodes")) => (id, true),
-                    Some(_) => ("", false),
-                    None => (rest, false),
+                let (id, part) = match rest.split_once('/') {
+                    Some((id, part @ ("episodes" | "akas"))) => (id, part),
+                    Some(_) => ("", ""),
+                    None => (rest, ""),
                 };
                 let found = id
                     .parse::<u32>()
                     .ok()
                     .and_then(|id| shows.iter().find(|show| show.id == id));
                 match found {
-                    Some(show) if list => json_reply(
+                    Some(show) if part == "episodes" => json_reply(
                         200,
                         &episodes_json(show, asked.param("specials") == Some("1")),
                     ),
+                    Some(show) if part == "akas" => json_reply(200, &titles_json(show)),
                     Some(show) => {
                         let mut document = show_json(show);
                         if asked.param("embed") == Some("episodes") {
@@ -397,6 +409,13 @@ fn country(code: Option<&str>) -> Value {
         }
         Some(code) => json!({ "name": code, "code": code, "timezone": "UTC" }),
     }
+}
+
+fn titles_json(show: &FakeShow) -> Value {
+    let titles = show.titles.iter();
+    let titles =
+        titles.map(|(name, of)| json!({ "name": name, "country": country(of.as_deref()) }));
+    Value::Array(titles.collect())
 }
 
 fn show_json(show: &FakeShow) -> Value {

@@ -4,7 +4,8 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fusenet_tv::choose::{
-    self, Offer, Pick, ResolutionFilter, SeasonFacts, Show, Wants, is_numbered_release,
+    self, Doubtful, Namesake, Offer, Pick, ResolutionFilter, SeasonFacts, Show, Wants,
+    is_numbered_release,
 };
 use fusenet_tv::title::key;
 use fusenet_tv::upgrade::{Held, Picture, WINDOW_SECS, Wish};
@@ -21,6 +22,7 @@ fn choose(show: &Show, wants: &Wants, offers: &[Offer]) -> Vec<Pick> {
 fn show() -> Show {
     Show {
         keys: vec![key("Show Name")],
+        doubtful: Vec::new(),
         tvdb: Some(TVDB),
         tvmaze: Some(TVMAZE),
         year: None,
@@ -1421,4 +1423,121 @@ fn a_numbered_release_is_one_of_the_show_by_episode_or_season_wanted_or_not() {
         !is_numbered_release(&show, &Numbers::default(), &other),
         "an id that differs is another show whatever the title says"
     );
+}
+
+fn namesake(year: u16, country: &str) -> Namesake {
+    Namesake {
+        year: Some(year),
+        country: Some(country.to_owned()),
+    }
+}
+
+/// The show of 2005 in the US that has `title` in common with `namesakes`, or with none when the
+/// title means no show.
+fn doubted(title: &str, namesakes: Vec<Namesake>) -> Show {
+    Show {
+        keys: vec![key("Show Name")],
+        doubtful: vec![Doubtful {
+            key: key(title),
+            namesakes,
+        }],
+        year: Some(2005),
+        country: Some("US".to_owned()),
+        ..show()
+    }
+}
+
+#[test]
+fn rule_2_a_title_two_shows_have_needs_an_id_or_what_tells_them_apart() {
+    let us = |of| doubted("The Office", of);
+    let british = || vec![namesake(2001, "GB")];
+    for (show, title, takes, why) in [
+        (
+            us(british()),
+            "The.Office.S01E01.720p.HDTV",
+            false,
+            "either",
+        ),
+        (
+            us(british()),
+            "The.Office.2005.S01E01.720p.HDTV",
+            true,
+            "its year",
+        ),
+        (
+            us(british()),
+            "The.Office.US.S01E01.720p.HDTV",
+            true,
+            "its country",
+        ),
+        (
+            us(british()),
+            "The.Office.2001.S01E01.720p.HDTV",
+            false,
+            "the other's year",
+        ),
+        (
+            us(british()),
+            "The.Office.UK.S01E01.720p.HDTV",
+            false,
+            "the other's country",
+        ),
+        (
+            us(vec![namesake(2005, "GB")]),
+            "The.Office.2005.S01E01.720p.HDTV",
+            false,
+            "both of the year",
+        ),
+        (
+            us(vec![namesake(2001, "US")]),
+            "The.Office.US.S01E01.720p.HDTV",
+            false,
+            "both of the country",
+        ),
+        (
+            us(vec![namesake(2001, "GB"), namesake(2005, "AU")]),
+            "The.Office.2005.S01E01.720p.HDTV",
+            false,
+            "one of three",
+        ),
+        (
+            us(british()),
+            "Show.Name.S01E01.720p.HDTV",
+            true,
+            "its own title",
+        ),
+        (
+            doubted("GoT", vec![]),
+            "GoT.S01E01.720p.HDTV",
+            false,
+            "too short",
+        ),
+        (
+            doubted("GoT", vec![]),
+            "GoT.2005.S01E01.720p.HDTV",
+            false,
+            "too short with a year",
+        ),
+    ] {
+        let alone = offer(title);
+        let taken = !choose(&show, &one((1, 1)), std::slice::from_ref(&alone)).is_empty();
+        assert_eq!(taken, takes, "{title}: {why}");
+        let of_id = Offer {
+            tvdb: Some(TVDB),
+            ..alone.clone()
+        };
+        assert_eq!(
+            picks(&show, &one((1, 1)), &[of_id]),
+            [0],
+            "{title} with its id"
+        );
+        let of_other = Offer {
+            tvdb: Some(TVDB + 1),
+            ..alone
+        };
+        assert!(
+            choose(&show, &one((1, 1)), &[of_other]).is_empty(),
+            "{title} with another id"
+        );
+    }
 }

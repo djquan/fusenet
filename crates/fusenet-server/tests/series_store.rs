@@ -18,9 +18,8 @@ use fusenet_server::store::{
     EpisodeFile, JobRelease, LibraryGrab, NewSeries, NewSeriesGrab, OnDisk, Refreshed, SearchScope,
     SeriesAdded, SeriesPick, Settlement, Store,
 };
-use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::Show;
-use series_kit::{at, file, nzo, quality, show};
+use series_kit::{any, at, file, nzo, quality, show};
 
 struct Rig {
     dir: TempDir,
@@ -42,7 +41,7 @@ impl Rig {
                 show,
                 folder,
                 on_disk: None,
-                resolution: ResolutionFilter::Any,
+                wish: any(),
                 monitor,
                 now: at(1_000),
             })
@@ -157,7 +156,7 @@ async fn a_show_is_stored_once() {
             show: three(1, "Show Again"),
             folder: "Show Again".to_owned(),
             on_disk: None,
-            resolution: ResolutionFilter::Any,
+            wish: any(),
             monitor: Monitor::None,
             now: at(2_000),
         })
@@ -205,7 +204,7 @@ async fn a_show_whose_folder_is_taken_in_any_case_gets_its_tvmaze_id_in_brackets
             show: three(2, "Same"),
             folder: "SAME (2020)".to_owned(),
             on_disk: None,
-            resolution: ResolutionFilter::Any,
+            wish: any(),
             monitor: Monitor::None,
             now: at(1_000),
         })
@@ -238,7 +237,7 @@ async fn a_show_whose_files_were_looked_for_in_another_folder_than_it_gets_is_no
                     show: three(2, "Same"),
                     folder: "same (2020)".to_owned(),
                     on_disk: Some(on_disk),
-                    resolution: ResolutionFilter::Any,
+                    wish: any(),
                     monitor: Monitor::All,
                     now: at(1_000),
                 })
@@ -284,7 +283,7 @@ async fn a_show_that_ends_in_the_middle_of_its_write_leaves_nothing() {
             show: broken,
             folder: "Broken".to_owned(),
             on_disk: None,
-            resolution: ResolutionFilter::Any,
+            wish: any(),
             monitor: Monitor::All,
             now: at(1),
         })
@@ -650,7 +649,7 @@ async fn the_shows_due_for_a_read_are_the_least_recently_read_first() {
                 show: three(tvmaze, &format!("Show {tvmaze}")),
                 folder: format!("Show {tvmaze}"),
                 on_disk: None,
-                resolution: ResolutionFilter::Any,
+                wish: any(),
                 monitor: Monitor::None,
                 now: at(now),
             })

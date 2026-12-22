@@ -129,6 +129,7 @@ mod series_numbering;
 mod series_refresh;
 mod series_state;
 mod series_store;
+mod series_titles;
 mod series_upgrades;
 mod series_watch;
 mod server_day;
