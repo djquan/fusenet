@@ -68,6 +68,7 @@ pub use timing::Timing;
 use crate::domain::dispatch::{
     Cause, Ended, Failing, Next, Refused, Running, Settled, Stopped, Suspend, Wait, World,
     downloading, next, on_ended, on_refused, pause_over, paused_in_place, refused_logins, settle,
+    unwritten,
 };
 use crate::domain::{
     FailKind, Failure, Hold, HoldKind, JobRow, NzoId, PauseState, Phase, PhaseKind, PostInput,
@@ -992,8 +993,7 @@ impl Actor {
                 ) {
                     return Ok(());
                 }
-                let left = row.bytes_total.saturating_sub(bytes_done);
-                match on_ended(&error, left) {
+                match on_ended(&error, |file| unwritten(&row, bytes_done, file)) {
                     Ended::Leave => {
                         self.engine_shut = true;
                         Ok(())
