@@ -1303,3 +1303,61 @@ async fn a_show_that_gets_a_folder_of_its_own_has_the_files_of_that_one_and_not_
     assert_eq!(file_of(&w, other, 1, 1).await, None);
     assert_eq!(file_of(&w, other, 1, 2).await, Some((own.to_owned(), 10)));
 }
+
+/// TVmaze drops the pilot while it is imported, and gives its number to the second episode. The database
+/// makes what the refresh writes in the commit in which the import notes where it puts the video, so it
+/// is always in the middle, and the real refresh after it finds nothing to change. What comes of it is
+/// what comes of a refresh at once after the import, as `refresh_series` has it: the episode that has
+/// the number now takes the place of the one that is dropped, whose video stays where it was filed.
+#[tokio::test]
+async fn a_refresh_in_the_middle_of_an_import_ends_as_one_right_after_it() {
+    let mut ends = Vec::new();
+    for in_the_middle in [true, false] {
+        let mut w = World::start(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
+        let of = |second: u32| {
+            FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+                .tvdb(TVDB)
+                .episode(1, second, "Diversity Day", None)
+        };
+        let aired = Some(w.now() - DAY);
+        w.tvmaze
+            .set_shows(vec![of(2).episode(1, 1, "Pilot", aired)]);
+        w.indexer
+            .set_releases(vec![release(E1, Some(TVDB), 1, 1, w.nzb(0))]);
+        let id = w.add_all(OFFICE).await;
+        let (grab, folder) = grabbed_and_completed(&mut w).await;
+        if in_the_middle {
+            w.sql(|conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER refreshed AFTER UPDATE OF placing ON series_grab \
+                     WHEN NEW.placing IS NOT NULL BEGIN \
+                       DELETE FROM episode WHERE title = 'Pilot'; \
+                       UPDATE episode SET number = 1 WHERE title = 'Diversity Day'; \
+                     END",
+                )
+            })
+            .unwrap();
+        }
+        w.step().await;
+        assert_eq!(w.library_files(), [PILOT]);
+        w.tvmaze.set_shows(vec![of(1)]);
+        let refreshed = w.app.series().refresh(id).await.unwrap();
+        let changes = (refreshed.added, refreshed.changed, refreshed.removed);
+        assert_eq!(changes, if in_the_middle { (0, 0, 0) } else { (0, 1, 1) });
+        w.step().await;
+        ends.push((
+            w.library_files(),
+            file_of(&w, id, 1, 1).await,
+            w.grab_end(&grab.nzo_id).0,
+            w.blocks(id),
+            folder.exists(),
+        ));
+    }
+    assert_eq!(ends[0], ends[1]);
+    let (files, recorded, outcome, _, folder) = &ends[0];
+    assert_eq!(
+        (files.as_slice(), recorded),
+        ([PILOT.to_owned()].as_slice(), &None)
+    );
+    assert_eq!((outcome.as_deref(), *folder), (Some("imported"), false));
+}
