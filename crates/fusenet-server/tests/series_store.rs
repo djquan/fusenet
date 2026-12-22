@@ -822,10 +822,10 @@ async fn an_episode_with_a_live_grab_is_not_among_the_wanted_until_the_grab_is_s
     let id = rig.add(three(1, "Show"), Monitor::All).await;
     let ids: Vec<EpisodeId> = rig.episodes(id).await.iter().map(|e| e.4).collect();
     let wanted = || async {
-        let (rows, total) = rig.store.wanted_episodes(at(10_000), 100, 0).await.unwrap();
-        (rows.iter().map(|row| row.id).collect::<Vec<_>>(), total)
+        let found = rig.store.wanted_shows(at(10_000), 100, 0).await.unwrap();
+        (found.shows, found.episodes)
     };
-    assert_eq!(wanted().await, (vec![ids[2], ids[1], ids[0]], 3));
+    assert_eq!(wanted().await, (vec![id], 3));
 
     let job = nzo();
     rig.store
@@ -834,8 +834,8 @@ async fn an_episode_with_a_live_grab_is_not_among_the_wanted_until_the_grab_is_s
         .unwrap();
     assert_eq!(
         wanted().await,
-        (vec![ids[2]], 1),
-        "what is coming is not missing, in the list and in its count"
+        (vec![id], 1),
+        "what is coming is not missing"
     );
 
     rig.store
@@ -849,7 +849,51 @@ async fn an_episode_with_a_live_grab_is_not_among_the_wanted_until_the_grab_is_s
         )
         .await
         .unwrap();
-    assert_eq!(wanted().await, (vec![ids[2], ids[1]], 2));
+    assert_eq!(wanted().await, (vec![id], 2));
+
+    let rest = nzo();
+    rig.store
+        .record_series_grab(&rest, grab(id, &[ids[1], ids[2]]))
+        .await
+        .unwrap();
+    assert_eq!(
+        wanted().await,
+        (vec![], 0),
+        "a show whose every episode is coming wants nothing"
+    );
+}
+
+#[tokio::test]
+async fn the_shows_that_want_episodes_are_by_the_newest_they_want_a_page_at_a_time() {
+    let rig = rig();
+    let mut ids = Vec::new();
+    for (tvmaze, name, last) in [(1, "Old", 100), (2, "New", 300), (3, "Between", 200)] {
+        let base = tvmaze * 100;
+        let episodes = [
+            (base + 1, 1, 1, "A", Some(1)),
+            (base + 2, 1, 2, "B", Some(last)),
+            (base + 3, 1, 3, "C", Some(9_000)),
+        ];
+        ids.push(
+            rig.add(show(tvmaze, name, None, &episodes), Monitor::All)
+                .await,
+        );
+    }
+    rig.add(three(4, "Unwatched"), Monitor::None).await;
+    let page = |limit, offset| {
+        let store = rig.store.clone();
+        async move { store.wanted_shows(at(500), limit, offset).await.unwrap() }
+    };
+    let all = page(10, 0).await;
+    assert_eq!(all.shows, [ids[1], ids[2], ids[0]]);
+    assert_eq!(
+        (all.shows_in_all, all.episodes),
+        (3, 6),
+        "none that is to air"
+    );
+    let second = page(2, 2).await;
+    assert_eq!(second.shows, [ids[0]]);
+    assert_eq!((second.shows_in_all, second.episodes), (3, 6));
 }
 
 #[tokio::test]
@@ -953,6 +997,42 @@ async fn the_job_of_a_shows_grab_and_the_grab_are_written_in_one_commit() {
         );
     }
     assert_eq!((rig.count("job"), rig.count("series_grab")), (1, 1));
+}
+
+/// A job of the Queue or of History leads to the show that grabbed it, at its first episode.
+#[tokio::test]
+async fn the_show_of_a_job_is_the_one_whose_grab_it_is_at_the_first_episode_of_the_grab() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::All).await;
+    let ids: Vec<EpisodeId> = rig.episodes(id).await.iter().map(|e| e.4).collect();
+    let (pack, settled, by_hand) = (nzo(), nzo(), nzo());
+    for (job, episodes) in [(&pack, &ids[1..]), (&settled, &ids[..1])] {
+        rig.store
+            .record_series_grab(job, grab(id, episodes))
+            .await
+            .unwrap();
+    }
+    rig.store
+        .settle_series_grab(&settled, at(1_500), Settlement::default())
+        .await
+        .unwrap();
+    let found = rig
+        .store
+        .series_of_jobs(vec![pack.clone(), settled.clone(), by_hand.clone()])
+        .await
+        .unwrap();
+    let first = |episode| (id, "Show".to_owned(), episode);
+    assert_eq!(found.get(&pack), Some(&first(ids[1])));
+    assert_eq!(
+        found.get(&settled),
+        Some(&first(ids[0])),
+        "one that ended is the show's still"
+    );
+    assert_eq!(found.get(&by_hand), None);
+
+    rig.store.remove_series(id).await.unwrap();
+    let none = rig.store.series_of_jobs(vec![pack]).await.unwrap();
+    assert!(none.is_empty(), "a show that is removed has no page");
 }
 
 #[tokio::test]

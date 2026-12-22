@@ -39,14 +39,14 @@ use tokio::sync::Notify;
 pub use add::{REFRESH_EVERY_SECS, REFRESH_PER_CALL, RefreshReport};
 pub use error::SeriesError;
 pub use library::{INCOMING, Library};
-pub use model::{EpisodeView, Hunt, ShowDetail, ShowSummary, SpecialView};
+pub use model::{EpisodeView, Hunt, ShowDetail, ShowOfJob, ShowSummary, SpecialView, Wanted};
 pub use tvmaze::{Tvmaze, TvmazeError};
 pub use watch::{Stepped, Watch};
 
 use model::Named;
 
 use crate::config_writer::ConfigWriter;
-use crate::domain::{Asker, SeriesId, SeriesTarget, Timestamp};
+use crate::domain::{Asker, NzoId, SeriesId, SeriesTarget, Timestamp};
 use crate::indexers::Clock;
 use crate::outbound::BuildError;
 use crate::settings::{Live, set_series_category};
@@ -204,15 +204,21 @@ impl Series {
         Ok(counts.into_iter().map(ShowSummary::of).collect())
     }
 
-    /// The episodes every watched show wants now: aired, monitored, with a number, no file and
-    /// no live grab, the newest first. `limit` of them from `offset`, and how many there are.
-    pub async fn wanted(
-        &self,
-        limit: u32,
-        offset: u32,
-    ) -> Result<(Vec<AcrossRow>, u32), SeriesError> {
+    /// The watched shows that want an episode now (aired, monitored, with a number, no file and no
+    /// live grab), `limit` of them from `offset`: the one whose newest wanted episode aired last
+    /// first, each with all its episodes.
+    pub async fn wanted(&self, limit: u32, offset: u32) -> Result<Wanted, SeriesError> {
         let now = self.inner.clock.now();
-        Ok(self.inner.store.wanted_episodes(now, limit, offset).await?)
+        let found = self.inner.store.wanted_shows(now, limit, offset).await?;
+        let mut shows = Vec::with_capacity(found.shows.len());
+        for id in found.shows {
+            shows.extend(self.detail(id).await?);
+        }
+        Ok(Wanted {
+            shows,
+            shows_in_all: found.shows_in_all,
+            episodes: found.episodes,
+        })
     }
 
     /// The monitored episodes of every watched show that air in the next [`UPCOMING_DAYS`] days,
@@ -237,6 +243,25 @@ impl Series {
             season_searches: rows.season_searches,
             show: rows.series,
         }))
+    }
+
+    /// The show that grabbed each of `jobs`, for those that a watched show did.
+    pub async fn shows_of(
+        &self,
+        jobs: Vec<NzoId>,
+    ) -> Result<HashMap<NzoId, ShowOfJob>, SeriesError> {
+        let found = self.inner.store.series_of_jobs(jobs).await?;
+        Ok(found
+            .into_iter()
+            .map(|(job, (series, title, episode))| {
+                let show = ShowOfJob {
+                    series,
+                    title,
+                    episode,
+                };
+                (job, show)
+            })
+            .collect())
     }
 
     /// What the watcher needs to look for the episodes of the show (see [`Hunt`]): what it wants

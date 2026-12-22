@@ -127,6 +127,16 @@ async fn a_search_grabs_the_wanted_aired_episode_and_not_an_unaired_an_unmonitor
         w.state(id, 1, 1).await,
         EpisodeState::Grabbed(grabs[0].nzo_id.clone())
     );
+    let job = grabs[0].nzo_id.clone();
+    let shows = w.app.series().shows_of(vec![job.clone()]).await.unwrap();
+    assert_eq!(
+        (shows[&job].title.as_str(), shows[&job].path()),
+        (
+            "The Office",
+            format!("/series/{id}#episode-{}", grabs[0].episodes[0])
+        ),
+        "the job leads back to the row of its episode"
+    );
     assert_eq!(w.state(id, 1, 2).await, EpisodeState::Unmonitored);
     assert!(matches!(w.state(id, 1, 3).await, EpisodeState::Have(_)));
     assert_eq!(w.state(id, 2, 1).await, EpisodeState::Unaired);
@@ -1723,13 +1733,15 @@ async fn what_became_of_the_last_search_can_be_asked_of_an_episode_a_season_and_
         .set_monitored(SeriesTarget::Season(id, 1), true)
         .await
         .unwrap();
-    let (rows, total) = w.app.series().wanted(10, 0).await.unwrap();
-    assert_eq!(total, 2);
-    assert_eq!(
-        rows.iter().map(|row| row.search).collect::<Vec<_>>(),
-        [nothing(first), nothing(last)],
-        "the newest first"
-    );
+    let found = w.app.series().wanted(10, 0).await.unwrap();
+    assert_eq!((found.shows.len(), found.episodes), (1, 2));
+    let of_the_wanted: Vec<_> = found.shows[0]
+        .episodes
+        .iter()
+        .filter(|episode| episode.state == EpisodeState::Wanted)
+        .map(|episode| episode.search)
+        .collect();
+    assert_eq!(of_the_wanted, [nothing(last), nothing(first)]);
 }
 
 #[tokio::test]

@@ -852,18 +852,28 @@
 
   // A time is written in UTC by the server, and in the visitor's own time here, for each <time>
   // the page has and each one that is swapped in. A time under a day old is said as how long ago
-  // it was, and the full time is its title.
+  // it was, and the full time is its title. An air date (data-day) says its day, with the time beside
+  // it only today and tomorrow.
   const ago = (seconds) => {
     if (seconds < 60) return 'just now';
     if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
     return `${Math.floor(seconds / 3600)} h ago`;
+  };
+  const day = (at) => {
+    const today = new Date();
+    const ahead = Math.round((new Date(at).setHours(12, 0, 0, 0) - new Date().setHours(12, 0, 0, 0)) / 864e5);
+    if (ahead === 0 || ahead === 1) {
+      return `${ahead ? 'Tomorrow' : 'Today'} ${at.toLocaleTimeString(undefined, { timeStyle: 'short' })}`;
+    }
+    const year = at.getFullYear() === today.getFullYear() ? undefined : 'numeric';
+    return at.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year });
   };
   const localize = (root) => {
     const now = Date.now();
     for (const time of root.querySelectorAll?.('time[data-ts]') ?? []) {
       const at = new Date(Number(time.dataset.ts) * 1000);
       const age = (now - at.getTime()) / 1000;
-      const text = age >= 0 && age < 86400
+      const text = 'day' in time.dataset ? day(at) : age >= 0 && age < 86400
         ? ago(age)
         : at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
       if (time.textContent !== text) time.textContent = text;
@@ -1364,4 +1374,55 @@
   document.body.addEventListener('htmx:load', (event) => {
     if (event.target.id === 'log-body') apply();
   });
+})();
+
+// Series. A season, and a show of Wanted, stays folded or open as the person left it: over the swap
+// of the show's own toggle, and in this tab over a reload. A link that names an episode opens the
+// season it is in.
+(() => {
+  'use strict';
+
+  if (!document.querySelector('.seasons')) return;
+  const all = () => document.querySelectorAll('.seasons > .season');
+  const fold = (left) => {
+    for (const season of all()) if (season.id in left) season.open = left[season.id];
+  };
+
+  const key = `folds ${location.pathname}`;
+  let chosen = {};
+  try {
+    chosen = JSON.parse(sessionStorage.getItem(key)) ?? {};
+  } catch { /* no storage: a reload has the folds of the page */ }
+  document.addEventListener('click', (event) => {
+    const head = event.target.closest('.season-head');
+    if (!head || event.target.closest('button')) return;
+    // The click folds or unfolds it after this.
+    setTimeout(() => {
+      chosen[head.parentElement.id] = head.parentElement.open;
+      try {
+        sessionStorage.setItem(key, JSON.stringify(chosen));
+      } catch { /* the same */ }
+    });
+  });
+
+  let before = {};
+  document.body.addEventListener('htmx:beforeSwap', (event) => {
+    if (event.detail.target.id !== 'seasons') return;
+    before = Object.fromEntries([...all()].map((season) => [season.id, season.open]));
+  });
+  document.body.addEventListener('htmx:afterSwap', (event) => {
+    if (event.detail.target.id === 'seasons') fold(before);
+  });
+
+  const goToNamed = () => {
+    const row = document.getElementById(location.hash.slice(1));
+    const season = row?.closest('.season');
+    if (!season) return;
+    season.open = true;
+    row.scrollIntoView({ block: 'center' });
+  };
+  fold(chosen);
+  // A page that is loaded again, or come back to, is where the person left it.
+  if (performance.getEntriesByType('navigation')[0]?.type === 'navigate') goToNamed();
+  window.addEventListener('hashchange', goToNamed);
 })();
