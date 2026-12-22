@@ -87,6 +87,7 @@ struct Inner {
     logins: Mutex<LoginThrottle>,
     forwarded: Mutex<Option<(IpAddr, Instant)>>,
     failures: Mutex<FailureLog>,
+    calendar_failures: Mutex<FailureLog>,
     /// The places of the tests of a news server that may run at once.
     server_tests: Semaphore,
     /// The news server's password the first-run page was sent and has not saved yet: the page
@@ -186,6 +187,7 @@ impl AppState {
                 logins: Mutex::default(),
                 forwarded: Mutex::default(),
                 failures: Mutex::default(),
+                calendar_failures: Mutex::new(FailureLog::of_calendar()),
                 server_tests: Semaphore::new(AT_ONCE),
                 setup_news_password: Mutex::new(None),
                 scan_now: ScanNow::new(),
@@ -298,7 +300,18 @@ impl AppState {
     /// Writes a refused request down: at most one `warning` row per source address per minute,
     /// and a log line with it, so a flood of bad keys cannot load the single database writer.
     pub fn refused(&self, ip: IpAddr, what: &str) {
-        let Some(left_out) = locked(&self.inner.failures).note(ip, Instant::now()) else {
+        self.refused_by(&self.inner.failures, ip, what);
+    }
+
+    /// Writes a calendar request without its key down as [`refused`](Self::refused) does, once a day
+    /// for each address.
+    pub fn refused_calendar(&self, ip: IpAddr) {
+        let what = "a calendar request without its key was refused";
+        self.refused_by(&self.inner.calendar_failures, ip, what);
+    }
+
+    fn refused_by(&self, failures: &Mutex<FailureLog>, ip: IpAddr, what: &str) {
+        let Some(left_out) = locked(failures).note(ip, Instant::now()) else {
             return;
         };
         let text = match left_out {
