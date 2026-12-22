@@ -1047,7 +1047,7 @@ async fn a_row_opens_to_the_stage_log_with_the_servers_name_and_what_the_job_ran
         "Downloaded ",
         "Moving",
         "news: ",
-        "data-copy-path",
+        "data-copy ",
         "Category",
         "Priority",
         "Normal",
@@ -1402,15 +1402,15 @@ async fn a_failed_row_offers_the_retry_its_kind_of_failure_can_use() {
     stack.failed(&missing).await;
 
     let html = page(&stack, &visit, "").await;
-    for (id, name, headline) in [
-        (&needs, "Locked.Needs", "Needs a password"),
-        (&wrong, "Locked.Wrong", "Wrong password"),
+    for (id, name, headline, tried) in [
+        (&needs, "Locked.Needs", "Needs a password", ""),
+        (&wrong, "Locked.Wrong", "Wrong password", "not-it"),
     ] {
         let row = row_of(&html, id);
         assert_eq!(field(&row, "headline"), headline, "{row}");
         assert!(
             row.contains(&format!(
-                "data-retry-password aria-label=\"Retry {name} with a password\">Retry with password…</button>"
+                "data-retry-password=\"{tried}\" aria-label=\"Retry {name} with a password\"><span>Retry<span class=\"wide\"> with password</span>…</span></button>"
             )),
             "the row's own button asks for the password: {row}"
         );

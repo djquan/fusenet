@@ -339,3 +339,87 @@ async fn a_retry_that_completes_says_so_and_drops_its_line_though_the_filter_hid
     );
     browser.assert_clean("the end of a retry").await;
 }
+
+#[tokio::test]
+async fn the_password_dialog_names_its_job_and_opens_with_the_password_that_was_tried() {
+    let Some(browser) = Browser::start(PHONE.0, PHONE.1, "light").await else {
+        return;
+    };
+    let stack = Stack::start(
+        "history-browser-tried",
+        Make {
+            fixture: Some("dod5-password-data"),
+            part_size: 10_000,
+            ..Make::default()
+        },
+    )
+    .await;
+    set_password(&stack);
+    let wrong = stack
+        .add_nzb("Vault.One", stack.nzb.as_bytes(), "&password=hunter-1")
+        .await;
+    let none = stack.add_nzb("Vault.Two", stack.nzb.as_bytes(), "").await;
+    for id in [&wrong, &none] {
+        stack.failed(id).await;
+    }
+    let _visit = open_history(&browser, &stack, "").await;
+    for (id, title, tried) in [
+        (&wrong, "Retry Vault.One with a password", "hunter-1"),
+        (&none, "Retry Vault.Two with a password", ""),
+    ] {
+        browser
+            .click(&format!("#job-{id} button[data-retry-password]"))
+            .await;
+        assert_eq!(
+            browser
+                .eval("[document.getElementById('retry-title').textContent, document.getElementById('retry-password').value, document.activeElement.id, document.getElementById('retry-job').scrollWidth <= document.getElementById('retry-job').clientWidth]")
+                .await,
+            json!([title, tried, "retry-password", true])
+        );
+        browser.click("#retry-job button[value=no]").await;
+    }
+    browser.assert_clean("the password dialog").await;
+}
+
+#[tokio::test]
+async fn the_folder_is_copied_where_the_browser_has_no_clipboard_api() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let stack = stack("history-browser-copy", false, "").await;
+    let ids = finished(&stack, 1, 1).await;
+    let _visit = open_history(&browser, &stack, "").await;
+    listed(&browser, &ids).await;
+    let name = "Harbour.Patrol.S01E01.1080p.WEB-DL-GRP";
+    // A page at http://192.168.x.x has no `navigator.clipboard`, and this one is at 127.0.0.1.
+    browser
+        .eval(
+            "Object.defineProperty(navigator, 'clipboard', { value: undefined });              document.addEventListener('copy', () => { window.copied = getSelection().toString(); }); true",
+        )
+        .await;
+    browser
+        .call(json!({"cmd": "permit", "origin": base(&stack), "permissions": ["clipboardReadWrite", "clipboardSanitizedWrite"]}))
+        .await;
+    browser.click(&format!("#job-{} summary", ids[0])).await;
+    browser
+        .eval(&format!(
+            "document.querySelector('#job-{} button[data-copy]').focus(); true",
+            ids[0]
+        ))
+        .await;
+    browser.press("Enter").await;
+    browser
+        .wait_for(
+            &format!(
+                "document.querySelector('#job-{} button[data-copy]').textContent === 'Copied'",
+                ids[0]
+            ),
+            5,
+        )
+        .await;
+    assert_eq!(
+        browser.eval("window.copied").await,
+        stack.folder(name).to_str().unwrap()
+    );
+    browser.assert_clean("a copied folder").await;
+}
