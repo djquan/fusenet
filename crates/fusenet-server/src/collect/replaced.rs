@@ -38,9 +38,10 @@ enum Left {
 }
 
 /// Moves each file that gave way out of the library, and removes those that left it a week before
-/// `now` or more. Says what could not be done, which the next call tries again. A clock that went
-/// back keeps a file longer.
+/// `now` or more. Says what could not be done, each once, which the next call tries again. Two calls
+/// take turns. A clock that went back keeps a file longer.
 pub async fn retire(store: &Store, now: Timestamp) -> Result<Vec<String>, Stopped> {
+    let mut said = store.retiring().await;
     let mut trouble = Vec::new();
     let Some(files) = store
         .replaced_files()
@@ -80,10 +81,15 @@ pub async fn retire(store: &Store, now: Timestamp) -> Result<Vec<String>, Stoppe
                 forgotten.reached("forget a file that gave way")?;
             }
             Ok(false) => {}
-            Err((what, error)) => trouble.push(format!(
-                "The replaced file {} could not be {what}: {error}",
-                row.file.path.display()
-            )),
+            Err((what, error)) => {
+                let text = format!(
+                    "The replaced file {} could not be {what}: {error}",
+                    row.file.path.display()
+                );
+                if said.insert(text.clone()) {
+                    trouble.push(text);
+                }
+            }
         }
     }
     Ok(trouble)

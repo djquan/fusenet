@@ -1,6 +1,7 @@
 //! What the watched series and the watched movies share of the store: a job that a watcher grabbed
 //! for one of its libraries, whichever it is.
 
+use fusenet_tv::Resolution;
 use rusqlite::{Connection, params};
 
 use super::movies::{self, MoviePick, NewMovieGrab};
@@ -104,6 +105,48 @@ pub(super) fn rename_grab(
     ))?
     .execute(params![old.as_str(), new.as_str()])?;
     Ok(())
+}
+
+/// When a better file than the one it has is searched for: a day and a week after the first file
+/// came, or after a person asked for another, in seconds. The feeds are read for one all the while.
+pub(super) const SEARCH_AFTER_FILE: [i64; 2] = [86_400, 7 * 86_400];
+
+/// When something is next due for a search, in SQL: the first of the times `after` the SQL `since`
+/// that is after the SQL `searched`, its last one, then `every` after that search, or never again.
+pub(super) fn due_sql(searched: &str, since: &str, after: &[i64], every: Option<i64>) -> String {
+    let mut sql = String::from("CASE");
+    for (index, after) in after.iter().enumerate() {
+        let never = if index == 0 {
+            format!("{searched} IS NULL OR ")
+        } else {
+            String::new()
+        };
+        sql.push_str(&format!(
+            " WHEN {never}{searched} < {since} + {after} THEN {since} + {after}"
+        ));
+    }
+    if let Some(every) = every {
+        sql.push_str(&format!(" ELSE {searched} + {every}"));
+    }
+    sql.push_str(" END");
+    sql
+}
+
+/// The resolution that the text of a quality or of a filter in the SQL `column` begins with, as a
+/// number that is larger for a larger one, in SQL.
+pub(super) fn resolution_sql(column: &str) -> String {
+    let known = [
+        Resolution::R480,
+        Resolution::R576,
+        Resolution::R720,
+        Resolution::R1080,
+        Resolution::R2160,
+    ];
+    let cases: String = known
+        .iter()
+        .map(|known| format!(" WHEN {column} LIKE '{known}%' THEN {}", *known as u8))
+        .collect();
+    format!("CASE{cases} ELSE 0 END")
 }
 
 #[cfg(test)]

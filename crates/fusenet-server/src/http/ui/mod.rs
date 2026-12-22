@@ -31,6 +31,7 @@ mod search;
 mod series;
 mod settings;
 mod system;
+mod watched;
 
 use axum::body::Body;
 use axum::http::{HeaderValue, Response, StatusCode};

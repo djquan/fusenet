@@ -34,8 +34,8 @@ pub const ASKED: &str = "movies-asked";
 pub struct Poller {
     /// Where it asks.
     pub path: String,
-    /// The movies of the page that have no file, which is what can change by itself, each as the
-    /// page shows it (`model::Shown`).
+    /// The movies of the page that can change by themselves, each as the page shows it
+    /// (`model::Shown`).
     pub rows: String,
     /// Whether one of them does now, so that it asks every two seconds.
     pub moving: bool,
@@ -45,7 +45,7 @@ pub struct Poller {
 pub fn poller<'a>(page: Polled, movies: impl IntoIterator<Item = &'a Movie>) -> Poller {
     let open: Vec<&Movie> = movies
         .into_iter()
-        .filter(|movie| movie.file.is_none())
+        .filter(|movie| movie.may_change)
         .collect();
     let rows: Vec<String> = open.iter().map(|movie| movie.shown().name()).collect();
     Poller {
@@ -62,6 +62,18 @@ pub struct SearchFragment<'a> {
     pub base: &'a str,
     pub button: &'a SearchButton,
     /// `12.5`: the movie, and the search of it.
+    pub search: String,
+}
+
+/// What Replace and Keep answer with: the file of the movie, and out of band what it is, its Search,
+/// the search that was asked for and the poller.
+#[derive(Template)]
+#[template(path = "movies_replace.html")]
+pub struct ReplaceFragment<'a> {
+    pub base: &'a str,
+    pub movie: &'a Movie,
+    pub poller: Poller,
+    /// `12.5`: the movie, and the search of it. Empty for Keep.
     pub search: String,
 }
 
@@ -107,6 +119,8 @@ pub struct UpcomingPage<'a> {
     pub tabs: Vec<Tab>,
     pub count: String,
     pub rows: Vec<Coming>,
+    /// The address of the calendar feed, for Copy calendar link.
+    pub calendar: String,
 }
 
 /// `/movies/add`: a search of TMDB and its results.

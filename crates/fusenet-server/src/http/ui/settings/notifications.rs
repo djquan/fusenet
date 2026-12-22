@@ -33,9 +33,6 @@ use crate::notify::transport::{Clients, SendError, Transport as Way};
 use crate::notify_edit::{self, Change, Fields, Service};
 use crate::settings::Snapshot;
 
-/// Whether the page is there. While it is not, Settings has no tab of it.
-pub const BUILT: bool = true;
-
 /// The keys of a `[[notify]]` and the field each is.
 const KEYS: [(&str, &str); 6] = [
     ("name", "name"),

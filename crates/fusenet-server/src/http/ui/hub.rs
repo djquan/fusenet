@@ -39,9 +39,11 @@ use tokio::sync::{Mutex, watch};
 
 use super::fmt;
 use super::queue::model::{self, Delta, DiskRoom, Inputs, QueueState, ServersDown};
+use super::watched::{self, Watched};
 use crate::domain::{JobRow, NzoId, Outcome, PauseReason, PauseState, Phase, PhaseKind, Timestamp};
 use crate::live::Board;
-use crate::series::{Series, ShowOfJob};
+use crate::movies::Movies;
+use crate::series::Series;
 use crate::server_status::ServerStatus;
 use crate::settings::{Live, Snapshot};
 use crate::store::Store;
@@ -76,8 +78,8 @@ pub struct Frame {
 
 struct Builder {
     rows: Vec<JobRow>,
-    /// The show that grabbed each of `rows`, for those that a watched show did.
-    shows: HashMap<NzoId, ShowOfJob>,
+    /// The show or the movie that grabbed each of `rows`, for those that a watched one did.
+    watched: HashMap<NzoId, Watched>,
     /// How many times history had changed when `rows` was read.
     history: u64,
     pause: PauseState,
@@ -95,6 +97,7 @@ struct Shared {
     status: ServerStatus,
     live: Arc<Live>,
     series: Series,
+    movies: Movies,
     /// The links added from the page that are still in the queue, by job, with their host.
     links: std::sync::Mutex<Vec<(NzoId, String)>>,
 }
@@ -247,13 +250,15 @@ async fn failed_links(
 
 impl Hub {
     /// The hub of a server whose queue lives in `store`, whose engine reports to `board`, and
-    /// whose settings are `live`'s, with the shows of `series`. Starts its tick.
+    /// whose settings are `live`'s, with the shows of `series` and the movies of `movies`. Starts its
+    /// tick.
     pub fn spawn(
         store: Store,
         board: Board,
         status: ServerStatus,
         live: Arc<Live>,
         series: Series,
+        movies: Movies,
     ) -> Self {
         let first = Frame {
             seq: 0,
@@ -270,7 +275,7 @@ impl Hub {
             stop,
             builder: Mutex::new(Builder {
                 rows: Vec::new(),
-                shows: HashMap::new(),
+                watched: HashMap::new(),
                 history: 0,
                 pause: PauseState::running(),
                 read_at: None,
@@ -280,6 +285,7 @@ impl Hub {
             status,
             live,
             series,
+            movies,
             links: std::sync::Mutex::default(),
         });
         tokio::spawn(tick(Arc::downgrade(&shared)));
@@ -316,8 +322,8 @@ impl Hub {
         Arc::clone(&self.shared.frames.borrow())
     }
 
-    /// Has the next look read the rows again: a show is not watched any more, so its jobs lead
-    /// nowhere, and no row of `job` changed.
+    /// Has the next look read the rows again: a show or a movie is not watched any more, so its jobs
+    /// lead nowhere, and no row of `job` changed.
     pub async fn show_left(&self) {
         self.shared.builder.lock().await.read_at = None;
     }
@@ -334,7 +340,7 @@ impl Hub {
         if builder.read_at != Some(changes) {
             match shared.store.jobs_in(&STAGES).await {
                 Ok(rows) => {
-                    builder.shows = shared.series.shows_of(&rows).await;
+                    builder.watched = watched::of_jobs(&shared.series, &shared.movies, &rows).await;
                     builder.rows = rows;
                     builder.read_at = Some(changes);
                     let mut links = std::mem::take(
@@ -380,7 +386,7 @@ impl Hub {
         let view = shared.board.view();
         let state = model::build(&Inputs {
             rows: &builder.rows,
-            shows: &builder.shows,
+            watched: &builder.watched,
             pause: &builder.pause,
             now: Timestamp::now(),
             view: &view,
@@ -463,7 +469,7 @@ mod tests {
             free: 1,
             limit: None,
             line: None,
-            shows: &HashMap::new(),
+            watched: &HashMap::new(),
             grabs: &HashMap::new(),
             history: 0,
             servers_down: None,

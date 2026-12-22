@@ -4,14 +4,20 @@
 //! A search asks for the movie by its ids, then by its title and year, and then by its title in its
 //! own language, until one ask finds a release that is grabbed. An indexer that knows no ids, or
 //! knows this release under none, is reached by the title. Each ask reads the answer a page at a
-//! time, up to [`PAGES_PER_ASK`], until something on it can be taken.
+//! time, up to [`PAGES_PER_ASK`], until something on it can be taken that is as wanted.
+//!
+//! A movie that has a file is looked for too, while a better one may replace it
+//! (`docs/features/plan.md`, Upgrades and Replace): the feed serves every one of these, a search
+//! only one whose file is below what is wanted or that a person asked another file for.
 
 use std::collections::HashSet;
 use std::sync::Arc;
 
 use fusenet_newznab::{Function, Request};
+use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::movie::{self, Listed, Pick, Wanted};
 use fusenet_tv::tmdb::imdb_number;
+use fusenet_tv::upgrade::Held;
 
 use super::{MovieError, MovieView};
 use crate::app::AppState;
@@ -102,6 +108,8 @@ struct Hunt {
     id: MovieId,
     title: String,
     wanted: Wanted,
+    /// The file it has, which a release has to beat.
+    held: Option<Held>,
     /// The release names it may not have: those that are taken, and for the watcher those that are
     /// blocked for it.
     out: HashSet<String>,
@@ -208,15 +216,19 @@ impl<'a> Hunter<'a> {
         }
     }
 
-    /// The movie as it is looked for, if it is: one that is wanted and not held, or for a person
-    /// any that has no file and is not being fetched.
+    /// The movie as it is looked for, if it is: one that is wanted, or for a person any that has no
+    /// file and is not being fetched, or one whose file may give way. A person's search takes a
+    /// blocked release when there is no other, but never in the place of a file: the file's own is
+    /// one of them.
     async fn look(&self, view: &MovieView, asker: Asker) -> Result<Option<Hunt>, Stopped> {
         let store = self.app.store();
         let row = &view.movie;
         let person = asker == Asker::Person;
+        let held = view.may_give_way(asker, self.now());
         let is_looked_for = match view.state {
             MovieState::Wanted => true,
-            MovieState::Have(_) | MovieState::Grabbed(_) => false,
+            MovieState::Have(_) => held.is_some(),
+            MovieState::Grabbed(_) => false,
             _ => person,
         };
         if !is_looked_for {
@@ -232,7 +244,10 @@ impl<'a> Hunter<'a> {
             let Some(taken) = taken.reached("read the grabs of the movies")? else {
                 return Ok(None);
             };
-            (taken, blocked)
+            match held {
+                Some(_) => (taken.into_iter().chain(blocked).collect(), HashSet::new()),
+                None => (taken, blocked),
+            }
         } else {
             let out = blocked.into_iter().chain(self.taken.iter().cloned());
             (out.collect(), HashSet::new())
@@ -241,6 +256,7 @@ impl<'a> Hunter<'a> {
             id: row.id,
             title: row.title.clone(),
             wanted: wanted(row),
+            held,
             out,
             last_resort,
         }))
@@ -255,8 +271,11 @@ impl<'a> Hunter<'a> {
                 return Ok(Ran::Wait);
             }
         };
-        let Some(hunt) = self.look(&view, search.asker).await? else {
-            return self.over(search, Some(SearchNote::NothingWanted)).await;
+        let hunt = match self.look(&view, search.asker).await? {
+            Some(hunt) if hunt.held.is_none() || view.seeks_better(search.asker, self.now()) => {
+                hunt
+            }
+            _ => return self.over(search, Some(SearchNote::NothingWanted)).await,
         };
         let mut heard = false;
         for request in requests(&view.movie) {
@@ -297,7 +316,8 @@ impl<'a> Hunter<'a> {
     }
 
     /// The releases the indexers list for `request`, a page at a time, until the movie can have one
-    /// of them or the indexers have no more, up to [`PAGES_PER_ASK`].
+    /// of them that is of the wanted resolution or the indexers have no more, up to
+    /// [`PAGES_PER_ASK`].
     async fn ask(
         &self,
         hunt: &Hunt,
@@ -332,11 +352,10 @@ impl<'a> Hunter<'a> {
             let more = !found.complete && !found.posts.is_empty();
             posts.extend(found.posts);
             let listed = offers(&posts, |_| false);
-            if !more
-                || self
-                    .pick(hunt, &movie::read(&listed), &posts, &HashSet::new())
-                    .is_some()
-            {
+            let pick = self.pick(hunt, &movie::read(&listed), &posts, &HashSet::new());
+            let wanted = hunt.wanted.wish.resolution;
+            let as_wanted = |pick: Pick| !matches!(wanted, ResolutionFilter::Only(best) if pick.picture.quality.resolution < best);
+            if !more || pick.is_some_and(as_wanted) {
                 break;
             }
         }
@@ -362,14 +381,20 @@ impl<'a> Hunter<'a> {
                         })
                     })
             };
-            movie::choose_listed(&hunt.wanted, None, listed, is_out, self.now().secs())
+            movie::choose_listed(
+                &hunt.wanted,
+                hunt.held.as_ref(),
+                listed,
+                is_out,
+                self.now().secs(),
+            )
         };
         without(&hunt.last_resort).or_else(|| without(&HashSet::new()))
     }
 
-    /// Reads each enabled indexer's newest movie releases and grabs, for every movie that is
-    /// wanted, the best of them. Says whether the indexers were asked: nothing is asked while no
-    /// movie is wanted.
+    /// Reads each enabled indexer's newest movie releases and grabs, for every movie that is wanted
+    /// or whose file may give way, the best of them. Says whether the indexers were asked: nothing
+    /// is asked while there is no such movie.
     pub(super) async fn feed(&mut self) -> Result<bool, Stopped> {
         if !has_indexer(&self.snap) {
             return Ok(false);
@@ -380,9 +405,14 @@ impl<'a> Hunter<'a> {
         let (Some(movies), Some(held)) = (movies, held) else {
             return Ok(false);
         };
+        let now = self.now();
         let wanted: Vec<MovieView> = movies
             .into_iter()
-            .filter(|view| view.state == MovieState::Wanted && !held.contains(&view.movie.id))
+            .filter(|view| {
+                let is_open = view.state == MovieState::Wanted
+                    || view.may_give_way(Asker::Watcher, now).is_some();
+                is_open && !held.contains(&view.movie.id)
+            })
             .collect();
         if wanted.is_empty() {
             return Ok(false);

@@ -167,6 +167,7 @@ impl AppState {
             server_status.clone(),
             Arc::clone(&live),
             series.clone(),
+            movies.clone(),
         );
         Ok(Self {
             inner: Arc::new(Inner {

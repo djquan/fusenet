@@ -4,7 +4,7 @@
 
 ## Sub-features
 
-- `ui-login` the login form in a browser: a right password lands on Home (`/`, title `Home - fusenet`) with the navigation (Home, Queue, Search, Series, History, Settings, System, and Movies once its pages are there) and Home marked; a wrong one says so. The login, the first-run `/setup` page and the refusal of a `Host` use the same stylesheet.
+- `ui-login` the login form in a browser: a right password lands on Home (`/`, title `Home - fusenet`) with the navigation (Home, Queue, Search, Series, Movies, History, Settings, System) and Home marked; a wrong one says so. The login, the first-run `/setup` page and the refusal of a `Host` use the same stylesheet.
 - `ui-home` Home has five parts, each a heading that leads to all of it, with its count: Downloads (the jobs that are worked on, up to five, with their numbers from the stream), Needs attention (as System), Arrived (seven days), Coming (the next seven) and Wanted. A part with nothing in it is its heading and 0. It updates with no reload, and a job that ends keeps its row until another takes it, so nothing under it moves.
 - `ui-more` a phone's navigation has six places: Home, Queue, Search, Series, Movies and More, whose page has History, Settings and System. More carries System's count.
 - `ui-queue` the Queue page lists the jobs that are not finished, in the order the dispatcher runs them (the SABnzbd API's order), each with its name, status, category, priority, a native `<progress>`, the percent, the bytes done and the size, the speed and time left, and the buttons that fit its state. An empty queue says what to do.

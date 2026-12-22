@@ -70,15 +70,6 @@ impl Which {
         Self::Import,
     ];
 
-    /// Whether the page is there. One that is not has no tab.
-    pub const fn is_built(self) -> bool {
-        match self {
-            Self::Movies => movies::BUILT,
-            Self::Notifications => notifications::BUILT,
-            _ => true,
-        }
-    }
-
     pub const fn name(self) -> &'static str {
         match self {
             Self::Servers => "servers",
@@ -181,12 +172,6 @@ pub fn tabs(base: &str, section: &str, table: &[&str], current: &str) -> Vec<Tab
         .collect()
 }
 
-/// The names of the Settings pages that are there, in the order of their tabs.
-fn tab_names() -> Vec<&'static str> {
-    let built = Which::ALL.into_iter().filter(|which| which.is_built());
-    built.map(Which::name).collect()
-}
-
 /// What every Settings page shows above its own part: the sub-pages, and what the server has to
 /// say about its settings.
 #[derive(Debug, Clone)]
@@ -237,7 +222,7 @@ impl Notices {
 impl Frame {
     pub async fn of(visit: &Visit, page: &str) -> Self {
         Self {
-            tabs: tabs(&visit.base, "settings", &tab_names(), page),
+            tabs: tabs(&visit.base, "settings", &Which::ALL.map(Which::name), page),
             notices: Notices::of(visit).await,
             reload: format!("{}/settings/reload/{page}", visit.base),
         }
@@ -479,7 +464,7 @@ mod tests {
 
     #[test]
     fn the_tabs_name_every_sub_page_and_mark_the_current_one() {
-        let names = tab_names();
+        let names = Which::ALL.map(Which::name);
         let row = tabs("/base", "settings", &names, "security");
         assert_eq!(row.len(), names.len());
         let labels: Vec<&str> = row.iter().map(|tab| tab.label.as_str()).collect();

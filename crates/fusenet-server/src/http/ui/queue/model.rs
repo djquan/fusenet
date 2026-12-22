@@ -29,17 +29,17 @@ use crate::domain::{
 use crate::http::sab::live::{JobProgress, LiveProgress};
 use crate::http::sab::slot::{self, Listed, NO_SERVER_LABEL, Status};
 use crate::live::View;
-use crate::series::ShowOfJob;
 
 use super::super::fmt;
+use super::super::watched::Watched;
 
 /// What a row shows that changes rarely: a change sends the row's markup again.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
 pub struct Fixed {
     pub name: String,
     pub category: String,
-    /// The show that grabbed the job, which its category links to.
-    pub show: Option<ShowOfJob>,
+    /// The show or the movie that grabbed the job, which its category links to.
+    pub watched: Option<Watched>,
     pub priority: Priority,
     pub status: Status,
     /// Why the job waits, in words: a hold, a duplicate label, no server.
@@ -441,8 +441,8 @@ impl QueueState {
 pub struct Inputs<'a> {
     /// Every job that is not finished, in the order the dispatcher runs them.
     pub rows: &'a [JobRow],
-    /// The show that grabbed each of them, for those that a watched show did.
-    pub shows: &'a HashMap<NzoId, ShowOfJob>,
+    /// The show or the movie that grabbed each of them, for those that a watched one did.
+    pub watched: &'a HashMap<NzoId, Watched>,
     pub pause: &'a PauseState,
     pub now: Timestamp,
     /// What the engine is doing.
@@ -649,7 +649,7 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
                     job.name.clone()
                 },
                 category: job.category.as_str().to_owned(),
-                show: inputs.shows.get(&job.nzo_id).cloned(),
+                watched: inputs.watched.get(&job.nzo_id).cloned(),
                 priority: job.priority,
                 status,
                 notes: {
@@ -968,7 +968,7 @@ mod tests {
             free: 50 * 1024 * 1024 * 1024,
             limit: None,
             line: None,
-            shows: &HashMap::new(),
+            watched: &HashMap::new(),
             grabs: &HashMap::new(),
             history: 0,
             servers_down: None,
@@ -1109,7 +1109,7 @@ mod tests {
             free: 1,
             limit: None,
             line: None,
-            shows: &HashMap::new(),
+            watched: &HashMap::new(),
             grabs: &HashMap::new(),
             history: 0,
             servers_down: None,
@@ -1145,7 +1145,7 @@ mod tests {
             free: 1,
             limit: None,
             line: None,
-            shows: &HashMap::new(),
+            watched: &HashMap::new(),
             grabs: &HashMap::new(),
             history: 0,
             servers_down: None,
@@ -1266,7 +1266,7 @@ mod tests {
             free: 1,
             limit: None,
             line: None,
-            shows: &HashMap::new(),
+            watched: &HashMap::new(),
             grabs: &HashMap::new(),
             history: 0,
             servers_down: None,
@@ -1330,7 +1330,7 @@ mod tests {
             free: 1,
             limit: Some(1_048_576),
             line: None,
-            shows: &HashMap::new(),
+            watched: &HashMap::new(),
             grabs: &HashMap::new(),
             history: 0,
             servers_down: None,
@@ -1349,7 +1349,7 @@ mod tests {
             free: 1,
             limit: None,
             line: None,
-            shows: &HashMap::new(),
+            watched: &HashMap::new(),
             grabs: &HashMap::new(),
             history: 0,
             servers_down: None,
@@ -1368,7 +1368,7 @@ mod tests {
             free: 1,
             limit: None,
             line: None,
-            shows: &HashMap::new(),
+            watched: &HashMap::new(),
             grabs: &HashMap::new(),
             history: 0,
             servers_down: None,
@@ -1406,7 +1406,7 @@ mod tests {
                 free: 1,
                 limit: None,
                 line: None,
-                shows: &HashMap::new(),
+                watched: &HashMap::new(),
                 grabs: &HashMap::new(),
                 history: 0,
                 servers_down: None,
@@ -1446,7 +1446,7 @@ mod tests {
             free: 1,
             limit: None,
             line: None,
-            shows: &HashMap::new(),
+            watched: &HashMap::new(),
             grabs: &HashMap::new(),
             history: 0,
             servers_down: Some(&down),
@@ -1474,7 +1474,7 @@ mod tests {
             free: 1,
             limit: None,
             line: None,
-            shows: &HashMap::new(),
+            watched: &HashMap::new(),
             grabs: &HashMap::new(),
             history: 0,
             servers_down: Some(&down),
@@ -1500,7 +1500,7 @@ mod tests {
                 free,
                 limit: None,
                 line: None,
-                shows: &HashMap::new(),
+                watched: &HashMap::new(),
                 grabs: &HashMap::new(),
                 history: 0,
                 servers_down: None,

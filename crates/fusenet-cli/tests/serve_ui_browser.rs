@@ -129,7 +129,7 @@ async fn every_page_loads_with_no_csp_violation_and_no_script_error_in_light_and
                     "JSON.stringify({ h1: document.querySelector('h1').textContent, \
                      shell: getComputedStyle(document.querySelector('.shell')).display, \
                      bg: getComputedStyle(document.body).backgroundColor, \
-                     nav: [...document.querySelectorAll('.nav a')].filter((a) => a.checkVisibility() && a.textContent !== 'Movies').length, \
+                     nav: [...document.querySelectorAll('.nav a')].filter((a) => a.checkVisibility()).length, \
                      current: document.querySelectorAll('.nav a[aria-current=page]').length })",
                 )
                 .await;
@@ -139,7 +139,7 @@ async fn every_page_loads_with_no_csp_violation_and_no_script_error_in_light_and
                 seen["shell"], "grid",
                 "{path}: the stylesheet applies: {seen}"
             );
-            assert_eq!(seen["nav"], 7, "{path}");
+            assert_eq!(seen["nav"], 8, "{path}");
             assert_eq!(
                 seen["current"],
                 u32::from(path != "/settings/nothing"),

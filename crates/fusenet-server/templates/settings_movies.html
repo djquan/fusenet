@@ -22,4 +22,5 @@
 <button class="btn" type="submit" formaction="{{ here }}/test" hx-post="{{ here }}/test" hx-target="#movies-test" hx-swap="innerHTML" data-busy="Testing…">Test</button></p>
 <div id="movies-test" class="test-result" role="status" aria-live="polite">{% include "settings_movies_test.html" %}</div>
 </form>
+{% include "movies_credit.html" %}
 {% endblock %}

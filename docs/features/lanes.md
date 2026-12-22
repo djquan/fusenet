@@ -7,8 +7,7 @@
 - **Write only the files your lane owns.** A line you need in another file is a finding for whoever merges, unless [Shared files](#shared-files) says how.
 - **No migration.** 014 to 017 hold every column of the plan. A missing one is a finding.
 - **Tests first**, in a commit of their own that starts with `Tests:`. No mocks: `TvmazeServer`, `TmdbServer`, `PushoverServer`, `IndexerServer` and `TestServer` are real servers with faults.
-- **No fixed sentence** in the UI but the TMDB notice of lane 3. An empty list shows its count.
-- **`BUILT` in your page's module turns true in your last commit**, when the page is whole. Nothing else shows it.
+- **No fixed sentence** in the UI but the TMDB notice, on Settings, Movies. An empty list shows its count.
 - **Never a real service.** The key of a test or a journey is a fake's. `[pushover] url` and `metadata_url` point at the fakes before anything is sent.
 - **The repository is public.** No tailnet or LAN address, tailnet name, home path or real key goes in a commit, a fixture, a doc or a picture. The calendar link, the link of a notification and `public_url` are where one slips in: tests and docs use `127.0.0.1` or a name under `.example`. Pictures are published through `scripts/demo/screenshots.sh` alone, and each is looked at first.
 - `AGENTS.md`, D1 to D61 and the kit (`crates/fusenet-server/README.md`) hold.
@@ -60,7 +59,7 @@
 | Calls | `collect`, `LibraryPick::Movie`, `release::grab_first` with `GrabOrigin::Movie`, `settings::{set_movies, ensure_category}`, `Purpose::Metadata`, `Event::movie_ready` through `store::notices::record` |
 | Not | `src/collect/`, `src/release.rs`, `src/series/`, `fusenet-tv/src/choose.rs`. An upgrade of a movie and its Replace are stage 2: pass `None` for the file it has, and look for a movie only while it has none |
 | Also | One line of `src/serve.rs`, after `Watch::new(app.clone()).spawn();`, spawns the movies' watcher. `Movies::new` in `src/app.rs` gets the store and the config writer |
-| Done | With no key, Add goes to `/settings/movies?then=add`, a save from there goes on to `/movies/add`, and no other page has a field for the key. A movie out at home is in the library as `Title (Year)/Title (Year) [quality].ext`. One in cinemas is not asked for until its day, by the clock of the test. No CAM, TS, TC, SCR or workprint release is ever chosen, whatever else is offered, a person's Search included. `Dune.1984` is never `Dune` of 2021. The TMDB logo and notice are on the Movies pages |
+| Done | With no key, Add goes to `/settings/movies?then=add`, a save from there goes on to `/movies/add`, and no other page has a field for the key. A movie out at home is in the library as `Title (Year)/Title (Year) [quality].ext`. One in cinemas is not asked for until its day, by the clock of the test. No CAM, TS, TC, SCR or workprint release is ever chosen, whatever else is offered, a person's Search included. `Dune.1984` is never `Dune` of 2021. |
 
 ### Lane 4: home, navigation and calendar (`night-home`)
 
@@ -71,15 +70,13 @@
 | Not | Any write of the store. The rest of `src/http/ui/series/` |
 | Done | Home shows each of its sections full and empty (a heading and 0) at 360 and 1280 pixels. A phone has six places, none cut, with the badge on More. The feed is read by a parser that is not ours (the journey's), its lines are folded at 75 octets inside UTF-8, and an episode with no time is a whole day. No key but its own opens it, and a new one closes the old link and ends no session |
 
-Home links to Movies only while `movies::BUILT`, so the lane is whole before lane 3 is.
-
 ## Stage 2, after stage 1 is merged
 
 | Lane | Does | Owns | Done |
 | --- | --- | --- | --- |
 | 5: daily shows and anime (`night-numbering`) | Everything under that heading of the plan | What lane 2 owned, and `fusenet-tv/src/tvmaze.rs` | A daily show and an anime are found, filed and shown from the feed and from a search. A person's choice of numbering outlives a refresh. No release of a `seasons` show is read differently than before (the whole table of `tests/release.rs`) |
 | 6: movies' upgrades and Replace (`night-movie-upgrades`) | `choose(movie, held, ..)`, the tick, Replace, `retire` for the movies library, Copy link on the movies' Upcoming | What lane 3 owned | The edges of Upgrades and Replace, on a movie |
-| 7: notifications of movies (`night-movie-notices`) | A movie that is ready is one message, a Replace too, an upgrade none; a movie the watcher gives up is a failure | `src/store/movies.rs` (its settling), tests, `notifications.sh` | The journey tells of a movie. Small enough to go with lane 6 |
+| 7: notifications of movies (`night-movie-notices`) | A movie that is ready is one message, a Replace too, an upgrade none; a movie the watcher gives up is a failure | `src/store/movies.rs` (its settling), tests, `notifications.sh` | The journey `movie-upgrades.sh` tells of a movie. Small enough to go with lane 6 |
 
 ## Stage 3
 

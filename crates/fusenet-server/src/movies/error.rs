@@ -19,6 +19,9 @@ pub enum MovieError {
     /// A search was asked for and no indexer is on to answer it.
     #[error("No indexer is on.")]
     NoIndexer,
+    /// Another file was asked for while a release of the movie is being fetched.
+    #[error("The movie is being fetched.")]
+    Fetching,
     /// The settings file could not be changed.
     #[error(transparent)]
     Config(#[from] ConfigWriterError),

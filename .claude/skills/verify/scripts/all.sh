@@ -132,6 +132,7 @@ run serve-scripts.sh -- --serve --serve-news
 run serve-prowlarr-reads.sh -- --serve --serve-news --serve-indexer
 run serve-connect-app.sh FIXTURE=sonarr-import-video -- --serve --serve-news --serve-indexer
 run serve-import.sh -- --serve
+run movie-upgrades.sh PAYLOAD="a.720p.mkv:200000 b.1080p.mkv:300000 c.1080p.mkv:310000" -- --serve --serve-news --serve-tmdb --serve-pushover
 run movies.sh PAYLOAD="Film.2020.1080p.WEB-DL.H264-FUSE.mkv:300000" -- --serve --serve-news --serve-tmdb
 run notifications.sh PAYLOAD="Show.S01E01.1080p.WEB.h264-FUSE.mkv:300000" -- --serve --serve-news --serve-indexer --serve-tvmaze --serve-pushover
 run numbering.sh PAYLOAD="desk.mkv:200000 kitchen.mkv:300000 wrong.mkv:100000" -- --serve --serve-news --serve-indexer --serve-tvmaze

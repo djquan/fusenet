@@ -8,7 +8,7 @@
 //!   GET  /movies/{id}                    a movie
 //!   GET  /movies/live?rows= | /movies/{id}/live?rows=   the poller of a page: what differs now
 //!   POST /movies/add/{tmdb}              Movies::add ──► /movies/{id}
-//!   POST /movies/{id}/remove | search | monitor | unmonitor | wish
+//!   POST /movies/{id}/remove | search | monitor | unmonitor | wish | replace | keep
 //! ```
 //!
 //! With no key of TMDB, Add goes to Settings, Movies, and a save from there comes back.
@@ -22,19 +22,16 @@ use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::upgrade::Wish;
 
 use super::notice::{Kind, with_notice};
-use super::series::model::{Job, Jobs, resolution, resolution_label, upcoming_count, wanted_count};
+use super::series::model::{Job, Jobs, resolution, upcoming_count, wanted_count, wish_label};
 use super::settings::go;
 use super::{Chrome, Visit};
 use crate::domain::{MovieId, MovieState, Outcome, Phase, SearchId, SearchNote, Timestamp};
+use crate::http::calendar;
 use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
 use crate::movies::{AddMovie, MovieError, MovieView, TmdbError, UPCOMING_DAYS};
 use model::{Hit, Movie, Shown, Sort};
-
-/// Whether the pages are there. While they are not, the navigation has no Movies and each address
-/// of theirs is not found.
-pub const BUILT: bool = true;
 
 /// Which of the Movies pages a path is.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -76,7 +73,7 @@ impl Polled {
 impl Place {
     /// Whether it is a page a visitor can be sent to, and not a piece of one.
     pub fn is_page(self) -> bool {
-        BUILT && !matches!(self, Self::Live(_))
+        !matches!(self, Self::Live(_))
     }
 }
 
@@ -108,8 +105,8 @@ pub enum Action {
     Monitor(MovieId, bool),
     /// Want it in what the form says from now on: a resolution, and whether a lower one is taken.
     Wish(MovieId),
-    /// Get another file in place of the one it has.
-    Replace(MovieId),
+    /// Ask for another file in the place of the one it has, or keep that one.
+    Replace(MovieId, bool),
 }
 
 /// The action a path under `/movies/` names, if it names one.
@@ -125,7 +122,8 @@ pub fn parse(path: &str) -> Option<Action> {
                 "monitor" => Some(Action::Monitor(id, true)),
                 "unmonitor" => Some(Action::Monitor(id, false)),
                 "wish" => Some(Action::Wish(id)),
-                "replace" => Some(Action::Replace(id)),
+                "replace" => Some(Action::Replace(id, true)),
+                "keep" => Some(Action::Replace(id, false)),
                 _ => None,
             }
         }
@@ -154,7 +152,9 @@ fn words(error: &MovieError) -> String {
 pub(in crate::http::ui) fn refused(error: &MovieError) -> Response<Body> {
     let status = match error {
         MovieError::NotFound | MovieError::Tmdb(TmdbError::NotFound) => StatusCode::NOT_FOUND,
-        MovieError::Already(_) | MovieError::NoIndexer => StatusCode::CONFLICT,
+        MovieError::Already(_) | MovieError::NoIndexer | MovieError::Fetching => {
+            StatusCode::CONFLICT
+        }
         MovieError::Tmdb(_) => StatusCode::BAD_GATEWAY,
         MovieError::Config(_) | MovieError::Store(_) => {
             tracing::warn!(%error, "a page of Movies could not do what it was asked");
@@ -186,7 +186,7 @@ async fn draw(visit: &Visit, views: Vec<MovieView>) -> Result<Vec<Movie>, MovieE
         .iter()
         .filter_map(|view| match &view.state {
             MovieState::Grabbed(job) => Some(job.clone()),
-            _ => None,
+            _ => view.better.clone(),
         })
         .collect();
     if !grabbed.is_empty() {
@@ -279,6 +279,7 @@ async fn upcoming(visit: &Visit, chrome: &Chrome) -> Result<Response<Body>, Movi
         tabs: view::tabs(&visit.base, "Upcoming"),
         count: upcoming_count(rows.len(), UPCOMING_DAYS),
         rows,
+        calendar: calendar::link(visit),
     }))
 }
 
@@ -329,8 +330,8 @@ async fn open(visit: &Visit, id: MovieId) -> Result<Option<Movie>, MovieError> {
     Ok(draw(visit, view.into_iter().collect()).await?.pop())
 }
 
-/// What the poller of `page` asks: the rows of the page that may change, which is every one with no
-/// file, and the search that was `asked` for since. While each is as the page has it the answer is 204. Else it is what differs and the poller,
+/// What the poller of `page` asks: the rows of the page that may change (`Movie::may_change`), and
+/// the search that was `asked` for since. While each is as the page has it the answer is 204. Else it is what differs and the poller,
 /// out of band, and a notice of what each search that is over came to. A row whose movie is no longer
 /// wanted stays on Wanted and says what it is now.
 async fn live(visit: &Visit, page: Polled) -> Result<Response<Body>, MovieError> {
@@ -413,7 +414,10 @@ pub async fn run(
     let done = match action {
         Action::Add(tmdb) => add(visit, tmdb, fields).await,
         Action::Remove(id) => match movies.remove(id).await {
-            Ok(()) | Err(MovieError::NotFound) => Ok(go(visit, "/movies")),
+            Ok(()) | Err(MovieError::NotFound) => {
+                visit.app.hub().show_left().await;
+                Ok(go(visit, "/movies"))
+            }
             Err(error) => Err(error),
         },
         Action::Search(id) => search(visit, id).await,
@@ -422,7 +426,7 @@ pub async fn run(
             Err(error) => Err(error),
         },
         Action::Wish(id) => wish(visit, id, fields).await,
-        Action::Replace(_) => Ok(reply::text(StatusCode::NOT_FOUND, "no such button")),
+        Action::Replace(id, on) => replace(visit, id, on).await,
     };
     done.unwrap_or_else(|error| refused(&error))
 }
@@ -444,16 +448,22 @@ async fn add(
         },
     };
     let how = AddMovie {
-        wish: Wish {
-            resolution,
-            upgrade: false,
-        },
+        wish: wish_of(resolution, fields),
         monitored: true,
     };
     match visit.app.movies().add(tmdb, how).await {
         Ok(id) | Err(MovieError::Already(id)) => Ok(go(visit, &format!("/movies/{id}"))),
         Err(MovieError::Tmdb(TmdbError::NoKey)) => Ok(go(visit, NO_KEY)),
         Err(error) => Err(error),
+    }
+}
+
+/// `resolution`, with a lower one until it is found when the form says so. The tick is of a
+/// resolution, so with any it says nothing.
+fn wish_of(resolution: ResolutionFilter, fields: &[(String, String)]) -> Wish {
+    Wish {
+        resolution,
+        upgrade: resolution != ResolutionFilter::Any && !field(fields, "upgrade").is_empty(),
     }
 }
 
@@ -482,7 +492,37 @@ async fn search(visit: &Visit, id: MovieId) -> Result<Response<Body>, MovieError
     Ok(answer)
 }
 
-/// What the resolution select of a movie's page asks. The page shows the choice already, so the
+/// Asks for another file in the place of the one the movie has, or keeps that one, and answers with
+/// what the page says of it, whose Details stay open. The event wakes the page's poller, which says
+/// what the search came to.
+async fn replace(visit: &Visit, id: MovieId, on: bool) -> Result<Response<Body>, MovieError> {
+    let movies = visit.app.movies();
+    let search = if on {
+        Some(movies.replace(id).await?)
+    } else {
+        movies.keep(id).await?;
+        None
+    };
+    if !visit.htmx {
+        return Ok(go(visit, &format!("/movies/{id}")));
+    }
+    let mut movie = open(visit, id).await?.ok_or(MovieError::NotFound)?;
+    movie.open = true;
+    let search = search.map(|search| format!("{id}.{search}"));
+    let mut answer = fragment(&view::ReplaceFragment {
+        base: &visit.base,
+        movie: &movie,
+        poller: view::poller(Polled::Movie(id), [&movie]),
+        search: search.unwrap_or_default(),
+    });
+    if on {
+        let asked = HeaderValue::from_static(view::ASKED);
+        answer.headers_mut().insert("hx-trigger-after-swap", asked);
+    }
+    Ok(answer)
+}
+
+/// What the resolution of a movie's page and its tick ask. The page shows the choice already, so the
 /// answer changes nothing on it and says that it was taken.
 async fn wish(
     visit: &Visit,
@@ -492,18 +532,12 @@ async fn wish(
     let Some(resolution) = resolution(field(fields, "resolution")) else {
         return Ok(not_valid());
     };
-    let movies = visit.app.movies();
-    let view = movies.detail(id).await?.ok_or(MovieError::NotFound)?;
-    let upgrade = view.movie.wish.upgrade;
-    let wish = Wish {
-        resolution,
-        upgrade,
-    };
-    movies.set_wish(id, wish).await?;
+    let wish = wish_of(resolution, fields);
+    visit.app.movies().set_wish(id, wish).await?;
     if !visit.htmx {
         return Ok(go(visit, &format!("/movies/{id}")));
     }
-    let said = format!("Resolution: {}", resolution_label(resolution));
+    let said = format!("Resolution: {}", wish_label(wish));
     let answer = reply::empty(StatusCode::NO_CONTENT);
     Ok(with_notice(answer, Kind::Ok, &said))
 }
@@ -545,7 +579,8 @@ mod tests {
             ("/movies/7/monitor", Some(Action::Monitor(seven, true))),
             ("/movies/7/unmonitor", Some(Action::Monitor(seven, false))),
             ("/movies/7/wish", Some(Action::Wish(seven))),
-            ("/movies/7/replace", Some(Action::Replace(seven))),
+            ("/movies/7/replace", Some(Action::Replace(seven, true))),
+            ("/movies/7/keep", Some(Action::Replace(seven, false))),
             ("/movies/7", None),
             ("/movies/7/delete", None),
             ("/movies/add/x", None),

@@ -8,7 +8,7 @@
 //!
 //! ```text
 //!   Movies pages ──► lookup, add, remove, set_monitored, set_wish, ─┐
-//!                    ask_search, list, detail                       │
+//!                    ask_search, replace, keep, list, detail        │
 //!   Settings ──────► check_key, set_settings ───────────────────────┤
 //!   watcher ───────► refresh_due, the store's grabs ────────────────┤
 //!        ▲                                                          ▼
@@ -27,9 +27,10 @@ mod import;
 mod tmdb;
 mod watch;
 
+use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
-use fusenet_tv::upgrade::Wish;
+use fusenet_tv::upgrade::{Held, Wish};
 use tokio::sync::Notify;
 
 pub use add::{AddMovie, REFRESH_EVERY_SECS, REFRESH_PER_CALL, RefreshReport};
@@ -38,13 +39,16 @@ pub use tmdb::{Tmdb, TmdbError};
 pub use watch::{Stepped, Watch};
 
 use crate::collect::Library;
+use crate::collect::files::{Seen, look};
 use crate::collect::offers::has_indexer;
 use crate::config_writer::ConfigWriter;
-use crate::domain::{Asker, MovieId, MovieState, SearchId, Timestamp, movie_state};
+use crate::domain::{Asker, JobRow, MovieId, MovieState, NzoId, SearchId, Timestamp, movie_state};
 use crate::indexers::Clock;
 use crate::outbound::BuildError;
 use crate::settings::{Live, MoviesChange, set_movies};
-use crate::store::{LastSearch, MovieRow, MovieStanding, SettledGrab, Store};
+use crate::store::{
+    LastSearch, MovieReplace, MovieRow, MovieStanding, SettledGrab, Store, StoreError,
+};
 
 /// How many days ahead the movies that come out soon are listed.
 pub const UPCOMING_DAYS: i64 = 90;
@@ -79,13 +83,57 @@ pub struct MovieView {
     pub search: Option<LastSearch>,
     /// The search that waits to run.
     pub waiting: Option<SearchId>,
+    /// The file it has, as the choice of a release reads it.
+    pub held: Option<Held>,
+    /// The job that fetches another file, for a movie that has one.
+    pub better: Option<NzoId>,
+}
+
+/// The movie that grabbed a job, for the pages that list the job.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub struct MovieOfJob {
+    /// The movie.
+    pub movie: MovieId,
+    /// Its title.
+    pub title: String,
+}
+
+impl MovieOfJob {
+    /// The address of the movie's page, below the site's own base.
+    pub fn path(&self) -> String {
+        format!("/movies/{}", self.movie)
+    }
 }
 
 impl MovieView {
+    /// Whether a person asked for another file in the place of the one it has.
+    pub fn replacing(&self) -> bool {
+        self.held.is_some_and(|held| held.replace)
+    }
+
+    /// The file it has, while a release that `asker` looks for may take its place: none fetches one,
+    /// and a person asked for another, or the movie has upgrades and the file's window is open. The
+    /// watcher looks for a better one only while the movie is monitored.
+    pub(crate) fn may_give_way(&self, asker: Asker, now: Timestamp) -> Option<Held> {
+        self.held.filter(|held| {
+            self.better.is_none()
+                && (held.replace || self.movie.monitored || asker == Asker::Person)
+                && self.movie.wish.may_give_way(held, now.secs())
+        })
+    }
+
+    /// Whether the indexers are asked for a better file than the one it has when `asker` searches.
+    pub(crate) fn seeks_better(&self, asker: Asker, now: Timestamp) -> bool {
+        let held = self.may_give_way(asker, now);
+        held.is_some_and(|held| self.movie.wish.seeks(&held, now.secs()))
+    }
+
     fn of(standing: MovieStanding, now: Timestamp) -> Self {
         let movie = standing.movie;
         let have = movie.file.as_ref().map(|file| file.quality);
         Self {
+            held: movie.held(),
+            better: standing.live.clone().filter(|_| have.is_some()),
             state: movie_state(
                 movie.dates,
                 movie.monitored,
@@ -180,7 +228,8 @@ impl Movies {
         found(self.inner.store.set_movie_monitored(id, on).await?)
     }
 
-    /// Wants the movie in `wish` from now on. The file that is here stays.
+    /// Wants the movie in `wish` from now on, and says whether a better release replaces its file in the
+    /// first days: that file stays until one is here, and nothing is searched for because of it.
     pub async fn set_wish(&self, id: MovieId, wish: Wish) -> Result<(), MovieError> {
         found(self.inner.store.set_movie_wish(id, wish).await?)
     }
@@ -199,6 +248,61 @@ impl Movies {
         let search = search.ok_or(MovieError::NotFound)?;
         self.inner.wake.notify_one();
         Ok(search)
+    }
+
+    /// Asks for another file in the place of the one the movie has, as
+    /// [`Series::replace`](crate::series::Series::replace) does for an episode, and says which search
+    /// looks for it. Refused with [`MovieError::Fetching`] while a release of the movie is being
+    /// fetched, and with [`MovieError::NoIndexer`] when none is on.
+    pub async fn replace(&self, id: MovieId) -> Result<SearchId, MovieError> {
+        if !has_indexer(&self.inner.live.snapshot()) {
+            return Err(MovieError::NoIndexer);
+        }
+        let store = &self.inner.store;
+        let file = store.movie(id).await?.and_then(|movie| movie.file);
+        let path = file.ok_or(MovieError::NotFound)?.path;
+        let at = self.library().root().join(path);
+        let size = match tokio::task::spawn_blocking(move || look(&at)).await {
+            Ok(Ok(Seen::File(size))) => Some(size),
+            _ => None,
+        };
+        let now = self.inner.clock.now();
+        match store.ask_movie_replace(id, size, now).await? {
+            MovieReplace::Asked(search) => {
+                self.inner.wake.notify_one();
+                Ok(search)
+            }
+            MovieReplace::Fetching => Err(MovieError::Fetching),
+            MovieReplace::NoFile => Err(MovieError::NotFound),
+        }
+    }
+
+    /// Keeps the file the movie has, whatever [`replace`](Self::replace) asked for.
+    pub async fn keep(&self, id: MovieId) -> Result<(), MovieError> {
+        found(self.inner.store.keep_movie_file(id).await?)
+    }
+
+    /// The movie that grabbed each of `jobs`, for those that a watched movie did, from one read of
+    /// the store, or none when the watcher grabbed none of them. A read that fails is logged, and
+    /// finds nothing: the jobs are listed without their movies.
+    pub async fn movies_of(&self, jobs: &[JobRow]) -> HashMap<NzoId, MovieOfJob> {
+        let grabbed: Vec<NzoId> = jobs
+            .iter()
+            .filter(|job| job.source.is_movie_grab())
+            .map(|job| job.nzo_id.clone())
+            .collect();
+        if grabbed.is_empty() {
+            return HashMap::new();
+        }
+        let found = self.inner.store.movies_of_jobs(grabbed).await;
+        let found = found.unwrap_or_else(|error: StoreError| {
+            tracing::warn!(%error, "the movies of the jobs could not be read");
+            HashMap::new()
+        });
+        found
+            .into_iter()
+            .map(|(job, (movie, title))| (job, MovieOfJob { movie, title }))
+            .collect()
     }
 
     /// Every watched movie by title, with what it is now.

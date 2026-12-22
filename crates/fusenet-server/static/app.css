@@ -4230,7 +4230,8 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   gap: var(--space-1) 0;
 }
 
-.movie-state > .state-quality {
+.movie-state > .state-quality,
+.movie-state > .state-next + .state-note {
   margin-left: var(--space-2);
 }
 
@@ -4243,22 +4244,44 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 }
 
 .movie-details > .facts {
-  margin-top: var(--space-3);
+  margin-block: var(--space-3);
   overflow-wrap: anywhere;
+}
+
+/* Add movie: whether a lower resolution will do, beside the one it is of. Any has nothing lower. */
+.hits > tbody > tr > .col-resolution > .show-lower {
+  margin-left: var(--space-3);
+  font-size: var(--text-small);
+  white-space: nowrap;
+}
+
+.hits > tbody > tr > .col-resolution:has(option[value="any"]:checked) > .show-lower {
+  display: none;
 }
 
 /* The credit TMDB asks for, quieter than fusenet's own name. */
 .tmdb-credit {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-3);
+  gap: var(--space-2) var(--space-3);
   margin-top: var(--space-6);
   color: var(--ink-soft);
   font-size: var(--text-small);
 }
 
+.tmdb-credit > h2 {
+  flex: 1 1 100%;
+  margin: 0;
+}
+
 .tmdb-credit > a {
   flex: none;
+}
+
+.tmdb-credit > p {
+  flex: 1 1 14rem;
+  margin: 0;
 }
 
 .tmdb-credit svg {
