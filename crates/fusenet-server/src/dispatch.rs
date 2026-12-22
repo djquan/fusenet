@@ -1089,7 +1089,14 @@ impl Actor {
         };
         let mut settled = settle(&stopped, before, bytes_now);
         if let (Settled::Keep(progress), Cause::Disk { needed, path }) = (&settled, &stopped.cause)
-            && hold::never_fits(path, *needed).await
+            && let Some(engine) = self.slot.get()
+            && hold::never_fits(
+                path,
+                *needed,
+                engine.work_dir(),
+                &(self.rules)().finished_dirs(),
+            )
+            .await
         {
             settled = Settled::Fail(*progress);
         }

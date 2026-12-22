@@ -22,6 +22,7 @@ use std::collections::HashSet;
 use std::fs;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::SystemTime;
 
 use crate::error::{DiscardError, SubmitError};
 use crate::ids::{FileIndex, JobId};
@@ -220,6 +221,11 @@ impl WorkDir {
     pub(crate) fn is_held(work_dir: &Path, id: JobId) -> bool {
         let journal = hold_journal(&work_dir.join(id.to_string()));
         matches!(journal, Err(DiscardError::InUse { .. }))
+    }
+
+    /// When the journal of the job in `work_dir` whose id is `id` was last written.
+    pub(crate) fn last_written(work_dir: &Path, id: JobId) -> io::Result<SystemTime> {
+        fs::metadata(work_dir.join(id.to_string()).join(JOURNAL))?.modified()
     }
 
     /// The jobs that have a directory in `work_dir`, in the order of their ids. A directory

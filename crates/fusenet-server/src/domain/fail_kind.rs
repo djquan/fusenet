@@ -111,8 +111,7 @@ impl FailKind {
     }
 
     /// What went wrong in a few words and by the names the person sees. The engine's own message,
-    /// which says how many articles were missing and where the partial files are, is what the panel
-    /// of a row in history holds.
+    /// which says how many articles were missing, is what the panel of a row in history holds.
     pub const fn headline(self) -> &'static str {
         match self {
             Self::Incomplete => "Missing articles",

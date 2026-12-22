@@ -1570,6 +1570,8 @@ The follower of each job adds what the servers sent in its run to `server_day`: 
 
 - Rows with one NZB share one directory. It stays while a job that is not finished has the NZB, and until the last failure of it is a week old.
 - The row changes first, in the write that finds nothing keeps the files (`Store::lose_partials`: no `storage`, zero bytes done), and then the engine discards the directory, in a task beside the dispatcher's own work and one directory at a time. The dispatcher submits no job for that NZB meanwhile. So a retry or an add that commits before the write keeps every file, and one after it starts at nothing. A crash between the two leaves a directory that the next look takes.
+- Its journal must be a week old as well (`Engine::last_written`), since `fusenet download` may share the work directory and have left files today for an NZB that failed here long ago. A journal whose age cannot be read keeps the files.
+- `storage` alone says where the files are. The engine's message ends with the same path for a job whose articles are missing, and that end is left out of `fail_message` and the stage log when the job fails, and of a row that an earlier version wrote when its files go.
 - A directory the engine will not discard is its rows' `storage` again and is tried at the next look. That, and a work directory that cannot be read, is one line in the log until it changes.
 - A work directory that no row has is an orphan, and is kept as before.
 

@@ -4,6 +4,7 @@
 //!   once in Timing::retention_every, with an engine:
 //!     Engine::leftovers ─▶ Store::old_partials ─▶ due
 //!   one of `due` at a time:
+//!     Engine::last_written ─▶ a journal of this week keeps them till a later look
 //!     Store::lose_partials ─▶ Engine::discard in a task of its own ─▶ gone
 //!       │ something keeps them                                      └▶ refused ─▶ Store::keep_partials
 //!       └▶ the next                                                      the next look tries again
@@ -19,6 +20,7 @@
 
 use std::collections::HashSet;
 use std::io;
+use std::time::UNIX_EPOCH;
 
 use fusenet::{DiscardError, Engine, JobId};
 use tokio::task::{JoinError, JoinHandle};
@@ -66,6 +68,22 @@ impl Partials {
     }
 }
 
+/// Whether no run has written to the files of `content` after `before`. Another program that shares
+/// the work directory may have, for an NZB that failed here long ago. Files whose journal does not
+/// say are kept.
+async fn untouched_since(engine: &Engine, content: JobId, before: Timestamp) -> bool {
+    match engine.last_written(content).await {
+        Ok(written) => {
+            let written = written.duration_since(UNIX_EPOCH).unwrap_or_default();
+            i64::try_from(written.as_secs()).is_ok_and(|written| written <= before.secs())
+        }
+        Err(error) => {
+            tracing::debug!(%error, job = %content, "the age of a failed job's partial files cannot be read; they are kept");
+            false
+        }
+    }
+}
+
 impl Actor {
     /// Looks for old partial files when a look is due, and begins to discard the next ones.
     pub(super) async fn let_partials_go(&mut self, engine: &Engine) -> Result<(), StoreError> {
@@ -88,6 +106,9 @@ impl Actor {
             }
         }
         while let Some(content) = self.partials.due.pop() {
+            if !untouched_since(engine, content, before).await {
+                continue;
+            }
             let dir = engine.work_dir().join(content.to_string());
             let Some(rows) = self.store.lose_partials(content, dir, before).await? else {
                 continue;

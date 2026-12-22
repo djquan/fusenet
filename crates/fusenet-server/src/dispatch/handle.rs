@@ -44,6 +44,17 @@ pub struct DownloadRules {
     pub scripts: ScriptRules,
 }
 
+impl DownloadRules {
+    /// The folders that hold finished jobs: `complete_dir` and the one of each category.
+    pub(super) fn finished_dirs(&self) -> Vec<PathBuf> {
+        let categories = self.category_dirs.iter();
+        std::iter::once(&self.complete_dir)
+            .chain(categories)
+            .cloned()
+            .collect()
+    }
+}
+
 /// Where scripts are and how long one may run, as the settings say when a job's step begins.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ScriptRules {

@@ -197,7 +197,7 @@ async fn a_week_after_it_failed_a_jobs_files_go_its_row_stays_and_a_retry_fetche
     assert_eq!(left(&row), (None, 0), "the row says no file is left");
     let (said, now) = (said(&failed), said(&row));
     assert_eq!(said, now, "and is the failure it was");
-    assert!(said.contains("segments are missing"), "{said}");
+    assert!(said.contains("1 of 5 segments is missing"), "{said}");
     assert!(!said.contains(dir.to_str().unwrap()), "{said}");
     for file in &others {
         assert!(file.is_file(), "{} is not the job's", file.display());
