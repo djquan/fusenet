@@ -13,6 +13,7 @@
 //! ```
 
 mod apps;
+mod arrivals;
 mod commands;
 mod dupes;
 mod edit;
@@ -52,6 +53,10 @@ use rusqlite::Connection;
 use tokio::sync::{mpsc, oneshot};
 
 pub use apps::{AppRemote, RemoteKind};
+pub use arrivals::{
+    Airs, ArrivedMovie, ArrivedRow, CalendarEpisode, CalendarMovie, ComingRow, Episode, MovieDays,
+    Week,
+};
 pub use edit::CategoryChange;
 pub use error::StoreError;
 pub use events::{

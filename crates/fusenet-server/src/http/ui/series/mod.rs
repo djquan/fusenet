@@ -33,6 +33,7 @@ use axum::http::{HeaderValue, Response, StatusCode};
 use super::notice::{Kind, with_notice};
 use super::{Chrome, Visit};
 use crate::domain::{AddHow, EpisodeId, Outcome, Phase, SeriesId, SeriesTarget, Timestamp};
+use crate::http::calendar;
 use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
@@ -348,6 +349,7 @@ pub async fn upcoming_page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
             tabs: view::tabs(&visit.base, "Upcoming"),
             count: model::upcoming_count(rows.len(), UPCOMING_DAYS),
             rows: rows.into_iter().map(model::AcrossLine::of).collect(),
+            calendar: calendar::link(visit),
         }),
     )
 }

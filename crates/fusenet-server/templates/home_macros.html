@@ -1,0 +1,46 @@
+{#- A part of Home: its heading, which leads to all of it, with its count, and its rows. A row is the
+    same whatever it is of: its name and when over what is known of it. The page prints the parts,
+    and the answer to its poller sends the ones that differ out of band. -#}
+{%- macro when(at) -%}
+<time class="home-when" datetime="{{ at.iso() }}"{% if let Some(secs) = at.secs() %} data-ts="{{ secs }}"{% endif %} data-week>{{ at.text() }}</time>
+{%- endmacro -%}
+
+{%- macro download(row, base) -%}
+<li class="home-row job--{{ row.look }}" id="job-{{ row.id }}">
+<a class="row-name" href="{{ base }}{{ row.path }}">{{ row.name }}</a>
+{% if let Some(live) = row.live %}<span class="home-when" data-f="eta">{{ live.left }}</span>
+<span class="row-facts"><span class="chip">{{ row.status }}</span><span data-f="pct">{{ live.percent }}</span><span data-f="speed">{{ live.speed }}</span></span>
+<progress max="1000"{% if let Some(bar) = live.bar %} value="{{ bar }}"{% endif %} data-f="bar" aria-label="Progress of {{ row.name }}"></progress>
+{% else %}<span class="row-facts"><span class="chip chip--{{ row.look }}">{{ row.status }}</span></span>
+{% endif %}</li>
+{%- endmacro -%}
+
+{%- macro notice(notice, base) -%}
+<li class="home-row home-row--notice"><span>{{ notice.text }}</span>{% if notice.link.is_empty() %}<a class="btn btn--quiet" href="{{ base }}/system/status">Open System</a>{% else %}<a class="btn btn--quiet" href="{{ notice.link }}">{{ notice.link_text }}{% if !notice.subject.is_empty() %}<span class="sr-only"> {{ notice.subject }}</span>{% endif %}</a>{% endif %}</li>
+{%- endmacro -%}
+
+{%- macro row(row, base) -%}
+<li class="home-row" id="{{ row.id }}">
+<a class="row-name" href="{{ base }}{{ row.path }}">{{ row.name }}</a>
+{% call when(row.when) %}{% endcall %}
+<span class="row-facts"><span>{{ row.what }}</span><span class="home-note">{{ row.note }}</span></span>
+</li>
+{%- endmacro -%}
+
+{%- macro part(p, base, oob) -%}
+<section id="{{ p.id }}" class="home-part"{% if oob %} hx-swap-oob="true"{% endif %}>
+<h2 class="home-head"><a href="{{ base }}{{ p.path }}">{{ p.heading }} <span class="count">{{ p.count }}</span></a></h2>
+{% match p.body %}
+{% when Listed::Downloads(rows) %}{% if !rows.is_empty() %}<ol class="home-list">{% for row in rows %}{% call download(row, base) %}{% endcall %}{% endfor %}</ol>{% endif %}
+{% when Listed::Notices(rows) %}{% if !rows.is_empty() %}<ul class="home-list">{% for row in rows %}{% call notice(row, base) %}{% endcall %}{% endfor %}</ul>{% endif %}
+{% when Listed::Rows(rows) %}{% if !rows.is_empty() %}<ol class="home-list">{% for r in rows %}{% call row(r, base) %}{% endcall %}{% endfor %}</ol>{% endif %}
+{% when Listed::Links(links) %}{% if !links.is_empty() %}<ul class="home-links">{% for link in links %}<li><a href="{{ base }}{{ link.path }}">{{ link.text }}</a></li>{% endfor %}</ul>{% endif %}
+{% endmatch %}
+</section>
+{%- endmacro -%}
+
+{#- The page's one poller: it asks once the queue or history changed, and now and then for what
+    changes on its own. -#}
+{%- macro poller(url, base, oob) -%}
+<div id="home-poll" hidden hx-get="{{ base }}{{ url }}" hx-trigger="sse:home, every 20s" hx-swap="none"{% if oob %} hx-swap-oob="true"{% endif %}></div>
+{%- endmacro -%}

@@ -258,4 +258,6 @@ pub struct UpcomingPage<'a> {
     pub tabs: Vec<Tab>,
     pub count: String,
     pub rows: Vec<AcrossLine>,
+    /// The address of the calendar feed, for its Copy button.
+    pub calendar: String,
 }

@@ -136,7 +136,13 @@ mod tests {
     fn the_rail_lists_its_sections_and_the_indexers_are_a_page_of_settings() {
         assert_eq!(
             Nav::shown().map(Nav::label).collect::<Vec<_>>(),
-            ["Queue", "Search", "Series", "History", "Settings", "System"]
+            [
+                "Home", "Queue", "Search", "Series", "Movies", "History", "Settings", "System",
+                "More"
+            ]
+            .into_iter()
+            .filter(|label| movies::BUILT || *label != "Movies")
+            .collect::<Vec<_>>()
         );
         assert!(
             matches!(of("/settings/indexers"), Page::Settings(which) if which.name() == "indexers"),
@@ -151,18 +157,21 @@ mod tests {
     }
 
     #[test]
-    fn the_queue_is_the_first_page_and_every_entry_of_the_navigation_has_a_page() {
-        assert_eq!(of("/"), Page::Queue);
+    fn home_is_the_first_page_and_every_entry_of_the_navigation_has_a_page() {
+        assert_eq!(of("/"), Page::Home);
         assert_eq!(of("/queue"), Page::Queue);
         for nav in Nav::shown() {
             let page = of(nav.path());
             match (nav, page) {
-                (Nav::Queue, Page::Queue)
+                (Nav::Home, Page::Home)
+                | (Nav::Queue, Page::Queue)
                 | (Nav::History, Page::History)
                 | (Nav::Search, Page::Search)
                 | (Nav::Series, Page::Series(Place::List))
+                | (Nav::Movies, Page::Movies(movies::Place::List))
                 | (Nav::Settings, Page::Settings(_))
-                | (Nav::System, Page::System) => {}
+                | (Nav::System, Page::System)
+                | (Nav::More, Page::More) => {}
                 (_, other) => panic!("{} is {other:?}", nav.path()),
             }
         }

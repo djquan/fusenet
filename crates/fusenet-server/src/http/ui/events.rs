@@ -1,7 +1,7 @@
 //! `GET /native/v1/events`: the Queue page's live stream, as server-sent events (HP18).
 //!
 //! A stream starts with the whole queue (or, for a page that has the list it would send, only the
-//! numbers), then sends each frame the hub makes, and only what changed in it. Seven kinds of event:
+//! numbers), then sends each frame the hub makes, and only what changed in it. Eight kinds of event:
 //!
 //! | `event:` | `data:` | The page does |
 //! | --- | --- | --- |
@@ -12,10 +12,13 @@
 //! | `numbers` | JSON: the speed, the time and sizes left, the free space, and the rows whose numbers moved | `app.js` writes each with `textContent` |
 //! | `notice` | JSON: `{"kind": "error", "text": ...}`, a link that could not be fetched | `app.js` shows the notice |
 //! | `history` | text: the number of times history has changed | the History page fetches its list again |
+//! | `home` | text: the number of the frame | Home asks for what changed in it |
 //!
-//! All but the last are the Queue page's. A stream of the History page (`?page=history&seen=N`, the
+//! All but the last two are the Queue page's. A stream of the History page (`?page=history&seen=N`, the
 //! counter its list was read at) is sent `history` events and nothing else: one at once when `N`
-//! is not the counter now (or there is none), and one each time the counter moves.
+//! is not the counter now (or there is none), and one each time the counter moves. A stream of Home
+//! (`?page=home&rev=…`, as the Queue's) is sent `numbers`, and `home` when the jobs, the pause or
+//! history changed: it shows a few jobs of the queue, and the server says which.
 //!
 //! The markup is rendered here, for the base this client's requests carry, from the frame's
 //! state. The numbers are encoded once for every client. A client that is not at the frame the
@@ -168,21 +171,23 @@ pub enum Feed {
     Queue { rev: Option<u64> },
     /// The History page. `seen` is the counter its list was read at.
     History { seen: Option<u64> },
+    /// Home. `rev` is the digest of the queue its markup was rendered from.
+    Home { rev: Option<u64> },
 }
 
 impl Feed {
-    /// The feed a request's query asks for: `page=history` with `seen`, or the Queue's with `rev`.
+    /// The feed a request's query asks for: `page=history` with `seen`, `page=home` with `rev`, or
+    /// the Queue's with `rev`.
     pub fn of(params: &Params) -> Self {
-        if params.get("page") == Some("history") {
-            Self::History {
+        let rev = params
+            .get("rev")
+            .and_then(|rev| u64::from_str_radix(rev, 16).ok());
+        match params.get("page") {
+            Some("history") => Self::History {
                 seen: params.get("seen").and_then(|seen| seen.parse().ok()),
-            }
-        } else {
-            Self::Queue {
-                rev: params
-                    .get("rev")
-                    .and_then(|rev| u64::from_str_radix(rev, 16).ok()),
-            }
+            },
+            Some("home") => Self::Home { rev },
+            _ => Self::Queue { rev },
         }
     }
 }
@@ -190,6 +195,26 @@ impl Feed {
 /// `history`: the counter, as text.
 fn history_event(counter: u64) -> Bytes {
     event("history", &counter.to_string())
+}
+
+/// `home`: the number of the frame that has the change, as text.
+fn home_event(frame: &Frame) -> Bytes {
+    event("home", &frame.seq.to_string())
+}
+
+/// What a stream of Home that is at frame `last`, and whose page was told of history at `history`,
+/// is sent for `frame`.
+fn home_messages(frame: &Frame, last: u64, history: u64) -> VecDeque<Bytes> {
+    let changed = frame.prev != last
+        || frame.delta.structure != Structure::Same
+        || frame.delta.controls
+        || frame.state.history != history;
+    let numbers = frame.numbers.as_ref().map(numbers_event);
+    changed
+        .then(|| home_event(frame))
+        .into_iter()
+        .chain(numbers)
+        .collect()
 }
 
 /// What a stream was let in by, and so when it must end.
@@ -250,14 +275,26 @@ impl Gate {
     }
 }
 
+/// Whose stream it is.
+enum Reader {
+    Queue,
+    /// `told` is the counter the page has been told of.
+    History {
+        told: u64,
+    },
+    /// `history` is the counter of the last frame.
+    Home {
+        history: u64,
+    },
+}
+
 struct Client {
     app: AppState,
     frames: watch::Receiver<Arc<Frame>>,
     stop: watch::Receiver<bool>,
     /// The frame this client has.
     last: u64,
-    /// For a History stream, the counter its page has been told of. `None` for a Queue stream.
-    told: Option<u64>,
+    reader: Reader,
     base: String,
     gate: Gate,
     pending: VecDeque<Bytes>,
@@ -277,13 +314,21 @@ async fn next(mut client: Client) -> Option<(Result<Bytes, Infallible>, Client)>
                 }
                 let frame = Arc::clone(&client.frames.borrow_and_update());
                 if frame.seq != client.last {
-                    match client.told {
-                        Some(told) if told != frame.state.history => {
-                            client.pending.push_back(history_event(frame.state.history));
-                            client.told = Some(frame.state.history);
+                    let now = frame.state.history;
+                    match &mut client.reader {
+                        Reader::Queue => {
+                            client.pending = messages(&frame, client.last, &client.base);
                         }
-                        Some(_) => {}
-                        None => client.pending = messages(&frame, client.last, &client.base),
+                        Reader::History { told } => {
+                            if *told != now {
+                                client.pending.push_back(history_event(now));
+                                *told = now;
+                            }
+                        }
+                        Reader::Home { history } => {
+                            client.pending = home_messages(&frame, client.last, *history);
+                            *history = now;
+                        }
                     }
                     client.last = frame.seq;
                 }
@@ -306,7 +351,8 @@ async fn next(mut client: Client) -> Option<(Result<Bytes, Infallible>, Client)>
 /// A Queue client says the digest `rev` of the queue its page was rendered from. When it is still
 /// the queue's, the client has the list and the controls, and is sent only the numbers; otherwise
 /// it is sent the whole state. A History client says the counter `seen` its list was read at, and
-/// is told when that is not the counter now, and again each time it moves.
+/// is told when that is not the counter now, and again each time it moves. A client of Home says the
+/// digest its page was rendered from, and is told when it is not the queue's now.
 pub async fn stream(app: AppState, base: String, gate: Gate, feed: Feed) -> Response<Body> {
     let hub = app.hub();
     let mut frames = hub.subscribe();
@@ -314,20 +360,30 @@ pub async fn stream(app: AppState, base: String, gate: Gate, feed: Feed) -> Resp
     hub.refresh().await;
     let first = Arc::clone(&frames.borrow_and_update());
     let mut pending = VecDeque::from([Bytes::from_static(b": connected\n\n")]);
-    let told = match feed {
+    let reader = match feed {
         Feed::Queue { rev } => {
             if rev == Some(first.state.digest()) {
                 pending.push_back(numbers_event(&first.all_numbers()));
             } else {
                 pending.extend(messages(&first, u64::MAX, &base));
             }
-            None
+            Reader::Queue
         }
         Feed::History { seen } => {
             if seen != Some(first.state.history) {
                 pending.push_back(history_event(first.state.history));
             }
-            Some(first.state.history)
+            Reader::History {
+                told: first.state.history,
+            }
+        }
+        Feed::Home { rev } => {
+            if rev != Some(first.state.digest()) {
+                pending.push_back(home_event(&first));
+            }
+            Reader::Home {
+                history: first.state.history,
+            }
         }
     };
     let client = Client {
@@ -335,7 +391,7 @@ pub async fn stream(app: AppState, base: String, gate: Gate, feed: Feed) -> Resp
         frames,
         stop,
         last: first.seq,
-        told,
+        reader,
         base,
         gate,
         pending,
@@ -433,6 +489,10 @@ mod tests {
         assert_eq!(
             Feed::of(&params("page=history&seen=-1")),
             Feed::History { seen: None }
+        );
+        assert_eq!(
+            Feed::of(&params("page=home&rev=ff")),
+            Feed::Home { rev: Some(255) }
         );
         assert_eq!(
             Feed::of(&params("page=queue&rev=1")),

@@ -72,7 +72,7 @@
   // still there after a change goes back to the height it had. `moved` are ids of rows that the
   // change itself moves. At the very top nothing is held, so what is new comes into view.
   const hold = (moved = new Set()) => {
-    const rows = document.querySelectorAll('#history > li, #queue > li');
+    const rows = document.querySelectorAll('#history > li, #queue > li, .home-list > li[id]');
     if (window.scrollY <= 0) return () => {};
     const seen = [];
     for (const row of rows) {
@@ -863,31 +863,46 @@
   // A time is written in UTC by the server, and in the visitor's own time here, for each <time>
   // the page has and each one that is swapped in. A time under a day old is said as how long ago
   // it was, and the full time is its title. An air date (data-day) says its day, with the time beside
-  // it only today and tomorrow.
+  // it only today and tomorrow. A time of the week around today (data-week) says the day as a person
+  // does: Yesterday, Tonight 9:00 PM, Thursday. One with no moment (no data-ts) is a day, the same day
+  // everywhere.
   const ago = (seconds) => {
     if (seconds < 60) return 'just now';
     if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
     return `${Math.floor(seconds / 3600)} h ago`;
   };
+  const daysAhead = (at) => Math.round((new Date(at).setHours(12, 0, 0, 0) - new Date().setHours(12, 0, 0, 0)) / 864e5);
+  const clock = (at) => at.toLocaleTimeString(undefined, { timeStyle: 'short' });
   const day = (at) => {
-    const today = new Date();
-    const ahead = Math.round((new Date(at).setHours(12, 0, 0, 0) - new Date().setHours(12, 0, 0, 0)) / 864e5);
-    if (ahead === 0 || ahead === 1) {
-      return `${ahead ? 'Tomorrow' : 'Today'} ${at.toLocaleTimeString(undefined, { timeStyle: 'short' })}`;
-    }
-    const year = at.getFullYear() === today.getFullYear() ? undefined : 'numeric';
+    const ahead = daysAhead(at);
+    if (ahead === 0 || ahead === 1) return `${ahead ? 'Tomorrow' : 'Today'} ${clock(at)}`;
+    const year = at.getFullYear() === new Date().getFullYear() ? undefined : 'numeric';
     return at.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year });
+  };
+  const week = (at, timed) => {
+    const ahead = daysAhead(at);
+    if (ahead === -1) return 'Yesterday';
+    if (ahead === 0) return timed ? `${at.getHours() < 18 ? 'Today' : 'Tonight'} ${clock(at)}` : 'Today';
+    if (ahead === 1) return timed ? `Tomorrow ${clock(at)}` : 'Tomorrow';
+    return Math.abs(ahead) < 7 ? at.toLocaleDateString(undefined, { weekday: 'long' }) : day(at);
   };
   const localize = (root) => {
     const now = Date.now();
     for (const time of root.querySelectorAll?.('time[data-ts]') ?? []) {
       const at = new Date(Number(time.dataset.ts) * 1000);
       const age = (now - at.getTime()) / 1000;
-      const text = 'day' in time.dataset ? day(at) : age >= 0 && age < 86400
-        ? ago(age)
-        : at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+      const text = 'day' in time.dataset ? day(at)
+        : age >= 0 && age < 86400 ? ago(age)
+          : 'week' in time.dataset ? week(at, true)
+            : at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
       if (time.textContent !== text) time.textContent = text;
       time.title = at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
+    }
+    for (const time of root.querySelectorAll?.('time[data-week]:not([data-ts])') ?? []) {
+      const at = new Date(`${time.getAttribute('datetime')}T12:00`);
+      const text = week(at, false);
+      if (time.textContent !== text) time.textContent = text;
+      time.title = at.toLocaleDateString(undefined, { dateStyle: 'medium' });
     }
   };
   localize(document);
