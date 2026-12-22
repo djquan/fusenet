@@ -11,3 +11,4 @@ for part in $PARTS; do
 done
 if [ -f "$STATE/version" ]; then echo "build: $(cat "$STATE/version")"; fi
 echo "open: $URL (password $PASSWORD)"
+echo "phone: $PHONE_URL (what a phone was sent)"

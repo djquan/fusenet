@@ -1,7 +1,15 @@
-# Sourced by up.sh, down.sh and status.sh: where the demo lives and what it is called.
+# Sourced by the demo's scripts: where the demo lives and what it is called. A second demo runs beside
+# the first with a FUSENET_DEMO_HOME, a FUSENET_DEMO_UNITS, a FUSENET_DEMO_PORT and, for
+# screenshots.sh, a FUSENET_DEMO_CHROME_PORT of its own, the same for every script. The scripts of the
+# first act on every unit whose name starts with `fusenet-demo-`, so the second takes another start.
 DEMO_HOME=${FUSENET_DEMO_HOME:-$HOME/fusenet-demo}
+UNITS=${FUSENET_DEMO_UNITS:-fusenet-demo}
+PORT=${FUSENET_DEMO_PORT:-8099}
+CHROME_PORT=${FUSENET_DEMO_CHROME_PORT:-9339}
 STATE=$DEMO_HOME/state
-PORT=8099
+# What the demo's phone was sent, a line of JSON for each message, and the page that shows it.
+MESSAGES=$STATE/phone.jsonl
+PHONE_PORT=$((PORT + 1))
 # This machine's address and name on the tailnet, from Tailscale itself: the repository is public,
 # and they are nobody's business. The demo's weak password is reached from the tailnet only, not
 # from the rest of the LAN.
@@ -9,13 +17,34 @@ LISTEN_IP=$(tailscale ip -4)
 LISTEN_NAME=$(tailscale status --json --peers=false | jq -r '.Self.DNSName | rtrimstr(".")')
 [ -n "$LISTEN_IP" ] && [ -n "$LISTEN_NAME" ] || { echo "the demo needs Tailscale to be up" >&2; exit 1; }
 URL=http://$LISTEN_NAME:$PORT/
+PHONE_URL=http://$LISTEN_NAME:$PHONE_PORT/
 PASSWORD=test
-# The units, in the order they start: the news server, the indexer, TVmaze, then fusenet serve.
-PARTS="news indexer tvmaze web"
+# The units, in the order they start: the news server, the two indexers, TVmaze, TMDB, Pushover, the
+# page of what the phone was sent, then fusenet serve.
+PARTS="news indexer indexer2 tvmaze tmdb pushover phone web"
 
-unit_of() { echo "fusenet-demo-$1.service"; }
+unit_of() { echo "$UNITS-$1.service"; }
 
 # The units of the demo that systemd knows, whatever their state.
 known_units() {
-  systemctl --user list-units --all --plain --no-legend 'fusenet-demo-*' | awk '{print $1}'
+  systemctl --user list-units --all --plain --no-legend "$UNITS-*" | awk '{print $1}'
 }
+
+# sign_in URL PASSWORD: prints the session cookie it gets, if any. URL has no `/` at its end.
+sign_in() {
+  curl -si -m 20 -H "Origin: $1" --data-urlencode "password=$2" "$1/login" |
+    sed -n 's/^set-cookie: *fusenet_session=\([0-9a-f]*\);.*/\1/Ip' | head -1
+}
+
+# wait_until SECONDS COMMAND...: runs COMMAND until it succeeds, or fails after SECONDS.
+wait_until() {
+  local end=$((SECONDS + $1))
+  shift
+  until "$@" > /dev/null 2>&1; do
+    [ "$SECONDS" -ge "$end" ] && return 1
+    sleep 0.5
+  done
+}
+
+# holds N PATTERN: at least N files below the state are of PATTERN, a pattern of find's -path.
+holds() { [ "$(find "$STATE" -path "$STATE/$2" -type f | wc -l)" -ge "$1" ]; }
