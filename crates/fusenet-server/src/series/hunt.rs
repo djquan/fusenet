@@ -3,7 +3,7 @@
 //! and Watcher sections of `docs/series/plan.md`).
 //!
 //! ```text
-//!   queue of searches ──► plan ──► tvsearch ──┐
+//!   queue of searches ──► next ──► tvsearch ──┐
 //!                                             ├─► offers ──► choose ──► grab_first ──► series_grab
 //!   every rss_every ────► tvsearch per indexer┘                 ▲            │
 //!                                                               └─ a release that could not be had
@@ -14,12 +14,13 @@
 //! reads the indexers' answer a page at a time, the newest releases first, while an episode it
 //! wants is not on the pages read and more pages are there, up to [`PAGES_PER_SEARCH`]. A season
 //! whose answer ran past that, with releases of the show numbered by episode or season on its
-//! pages, asks for each episode it still wants, in searches of their own; a show whose releases
-//! are all dated (a talk show) is asked for no episode, as no dated release is taken. A step asks
-//! the indexers at most [`SEARCHES_PER_STEP`] times, a page being one ask; a search that the
-//! step's asks ran out on waits for the next step and starts again.
+//! pages, is asked for each episode it still wants; a show whose releases are all dated (a talk
+//! show) is asked for no episode, as no dated release is taken. A search of a show asks for each
+//! season that wants something, and is one search with one result. A step asks the indexers at
+//! most [`SEARCHES_PER_STEP`] times, a page being one ask; a search that the step's asks ran out
+//! on goes on in the next step, from the ask that was cut short.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
 use std::sync::Arc;
 
 use fusenet_newznab::{Episode, Function, Request, Season};
@@ -28,7 +29,7 @@ use fusenet_tv::choose::{self, Offer, Pick, Show, Wants};
 use super::watch::{Reach, Stopped};
 use super::{Hunt, SeriesError, TV_NEWZNAB_CATEGORY};
 use crate::app::AppState;
-use crate::domain::{Asker, GrabOrigin, SearchNote, SeriesId, SeriesTarget, Timestamp};
+use crate::domain::{Asker, GrabOrigin, SearchNote, SeriesId, Timestamp};
 use crate::indexers::Who;
 use crate::indexers::aggregate::{Post, Scope, Search};
 use crate::release::{self, GrabError, Refused};
@@ -85,51 +86,68 @@ impl Ask {
     }
 }
 
-/// What a search of the queue comes to.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub(super) enum Plan {
-    /// The show wants nothing it names: the search is over.
-    Nothing,
-    /// The indexers are asked this.
-    Ask(Ask),
-    /// The search is a search of each season that wants something instead.
-    Split(Vec<SeriesTarget>),
+/// A search of the queue that has begun: what it asked the indexers for, and what it grabbed. The
+/// watcher keeps it in memory while the search waits for the next step, so a restart runs the
+/// search again from its start.
+#[derive(Debug, Default)]
+pub(super) struct Begun {
+    /// The seasons asked for, each with whether its pages ran out before every episode it wants
+    /// was on them: such a season is asked for episode by episode.
+    seasons: HashMap<u16, bool>,
+    /// The episodes asked for by themselves.
+    episodes: HashSet<(u16, u16)>,
+    /// The episodes that the releases it grabbed hold.
+    grabbed: u32,
 }
 
-/// What the search `scope` of the show comes to, from what the show wants now: a show is a
-/// search of each season that wants something, a season that wants one episode is a search of
-/// it, and one that wants more is one search of the season.
-pub(super) fn plan(scope: SearchScope, hunt: &Hunt) -> Plan {
-    let wants = &hunt.wants;
-    match scope {
-        SearchScope::Show => {
-            let mut seasons: Vec<u16> = wants.episodes.iter().map(|(season, _)| *season).collect();
-            seasons.dedup();
-            if seasons.is_empty() {
-                Plan::Nothing
-            } else {
-                Plan::Split(
-                    seasons
-                        .into_iter()
-                        .map(|season| SeriesTarget::Season(hunt.id, season))
-                        .collect(),
-                )
+impl Begun {
+    /// Notes what came of `ask`.
+    fn heard(&mut self, ask: Ask, grabbed: u32, deeper: bool) {
+        self.grabbed += grabbed;
+        match ask {
+            Ask::Season(season) => {
+                self.seasons.insert(season, deeper);
+            }
+            Ask::Episode(season, number) => {
+                self.seasons.entry(season).or_insert(false);
+                self.episodes.insert((season, number));
             }
         }
-        SearchScope::Season(season) => match wants.in_season(season).as_slice() {
-            [] => Plan::Nothing,
-            [(season, number)] => Plan::Ask(Ask::Episode(*season, *number)),
-            _ => Plan::Ask(Ask::Season(season)),
-        },
-        SearchScope::Episode(episode) => hunt
-            .episodes
-            .iter()
-            .find(|(_, id)| **id == episode)
-            .filter(|(key, _)| wants.episodes.contains(key))
-            .map_or(Plan::Nothing, |((season, number), _)| {
-                Plan::Ask(Ask::Episode(*season, *number))
-            }),
     }
+}
+
+/// The searches that have begun and wait for the next step: each by its show, what it looks for
+/// and when it was asked for. A row's number is not its name, as it is given again.
+pub(super) type Searching = HashMap<(SeriesId, SearchScope, Timestamp), Begun>;
+
+/// What the search `scope` of the show asks next, from what the show wants now and what the
+/// search has asked. A show is asked for season by season, each season that wants something. A
+/// season that wants one episode is asked for that episode, and one that wants more as a whole;
+/// when its pages ran out, each episode it still wants is asked for too. `None` once nothing is
+/// left to ask.
+fn next(scope: SearchScope, hunt: &Hunt, begun: &Begun) -> Option<Ask> {
+    let wants = &hunt.wants;
+    let seasons: BTreeSet<u16> = match scope {
+        SearchScope::Show => wants.episodes.iter().map(|(season, _)| *season).collect(),
+        SearchScope::Season(season) => [season].into(),
+        SearchScope::Episode(episode) => {
+            let (key, _) = hunt.episodes.iter().find(|(_, id)| **id == episode)?;
+            let left = wants.episodes.contains(key) && !begun.episodes.contains(key);
+            return left.then_some(Ask::Episode(key.0, key.1));
+        }
+    };
+    seasons.into_iter().find_map(|season| {
+        let wanted = wants.in_season(season);
+        match (begun.seasons.get(&season), wanted.as_slice()) {
+            (None, []) | (Some(false), _) => None,
+            (None, [(season, number)]) => Some(Ask::Episode(*season, *number)),
+            (None, _) => Some(Ask::Season(season)),
+            (Some(true), wanted) => wanted
+                .iter()
+                .find(|key| !begun.episodes.contains(key))
+                .map(|(season, number)| Ask::Episode(*season, *number)),
+        }
+    })
 }
 
 /// The request that asks the indexers for `ask` of a show: the TV category, the show by the id
@@ -184,7 +202,8 @@ pub(super) fn offers(posts: &[Post], is_blocked: impl Fn(&str) -> bool) -> Vec<O
 
 /// What came of asking the indexers.
 enum Answer {
-    /// Some indexer answered, and this many releases were grabbed of what they listed. `deeper`
+    /// Some indexer answered, and the releases grabbed of what they listed hold this many
+    /// episodes. `deeper`
     /// when a search of each episode asked for could find what the pages read lack: the pages
     /// ended before every episode was on them (the search read [`PAGES_PER_SEARCH`], or a later
     /// page had no answer), and they held releases of the show numbered by episode or season,
@@ -194,37 +213,6 @@ enum Answer {
     Postponed,
     /// No indexer answered the first page, and none refused the request, which is an answer.
     Silence,
-}
-
-/// What a search that ran came to, which the store keeps on its row for a week.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum End {
-    /// It grabbed this many releases.
-    Grabbed(u32),
-    /// The show wanted nothing the search names.
-    NothingWanted,
-    /// It became a search of each season that wants something.
-    BySeason,
-    /// Its pages ran out before every episode was on them, it grabbed nothing, and it became a
-    /// search of each episode it still wants.
-    ByEpisode,
-    /// The indexers answered, and nothing they listed was grabbed.
-    NothingFound,
-    /// No indexer answered.
-    NoAnswer,
-}
-
-impl End {
-    /// The releases it grabbed, and the note of why it grabbed none.
-    fn columns(self) -> (u32, Option<SearchNote>) {
-        match self {
-            Self::Grabbed(count) => (count, None),
-            Self::NothingWanted => (0, Some(SearchNote::NothingWanted)),
-            Self::BySeason | Self::ByEpisode => (0, None),
-            Self::NothingFound => (0, Some(SearchNote::NothingFound)),
-            Self::NoAnswer => (0, Some(SearchNote::NoIndexerAnswered)),
-        }
-    }
 }
 
 /// Whether the episodes a show holds from the grabs nobody asked for (see
@@ -273,10 +261,15 @@ pub(super) struct Hunter<'a> {
     /// no show takes a release another has.
     taken: HashSet<String>,
     gone: &'a mut Gone,
+    searching: &'a mut Searching,
 }
 
 impl<'a> Hunter<'a> {
-    pub(super) async fn new(app: &'a AppState, gone: &'a mut Gone) -> Result<Self, Stopped> {
+    pub(super) async fn new(
+        app: &'a AppState,
+        gone: &'a mut Gone,
+        searching: &'a mut Searching,
+    ) -> Result<Self, Stopped> {
         let now = app.series().clock().now().secs();
         gone.retain(|_, asked| asked.secs() + GONE_FOR_SECS > now);
         let since = Timestamp::from_secs(now - TAKEN_FOR_SECS);
@@ -292,6 +285,7 @@ impl<'a> Hunter<'a> {
             who: Who::default(),
             taken,
             gone,
+            searching,
         })
     }
 
@@ -330,12 +324,16 @@ impl<'a> Hunter<'a> {
                 return Ok(());
             };
             if queue.is_empty() {
+                self.searching.clear();
                 return Ok(());
             }
             for search in queue {
                 if !answerable {
                     match search.asker {
-                        Asker::Person => self.over(&search, End::NoAnswer).await?,
+                        Asker::Person => {
+                            let note = SearchNote::NoIndexerAnswered;
+                            self.over(&search, 0, Some(note)).await?
+                        }
                         Asker::Watcher => return Ok(()),
                     };
                     continue;
@@ -371,89 +369,53 @@ impl<'a> Hunter<'a> {
         Ok(Looked::Watched(hunt))
     }
 
+    /// Asks for each part of the search in turn, until nothing it names is left to ask for, the
+    /// step's asks run out, or no indexer answers. A search that waits keeps what it has done,
+    /// and goes on from there in the next step.
     async fn run(&mut self, search: SeriesSearch, asked: &mut usize) -> Result<Ran, Stopped> {
         let holds = Holds::of(search.scope);
-        let hunt = match self.look(search.series, holds).await? {
-            Looked::Watched(hunt) => hunt,
-            Looked::Gone => return self.over(&search, End::NothingWanted).await,
-            Looked::Unreadable => return Ok(Ran::Wait),
-        };
-        let end = match plan(search.scope, &hunt) {
-            Plan::Nothing => End::NothingWanted,
-            Plan::Split(targets) => {
-                if !self.queue(targets, search.asker).await? {
+        let key = (search.series, search.scope, search.asked);
+        let mut begun = self.searching.remove(&key).unwrap_or_default();
+        let note = loop {
+            let hunt = match self.look(search.series, holds).await? {
+                Looked::Watched(hunt) => hunt,
+                Looked::Gone => break Some(SearchNote::NothingWanted),
+                Looked::Unreadable => {
+                    self.searching.insert(key, begun);
                     return Ok(Ran::Wait);
                 }
-                End::BySeason
-            }
-            Plan::Ask(ask) => {
-                if *asked >= SEARCHES_PER_STEP {
-                    return Ok(Ran::Wait);
-                }
-                let (grabbed, deeper) = match self.ask(hunt, holds, ask, asked).await? {
-                    Answer::Heard { grabbed, deeper } => (grabbed, deeper),
-                    Answer::Silence if search.asker == Asker::Person => {
-                        return self.over(&search, End::NoAnswer).await;
-                    }
-                    Answer::Postponed | Answer::Silence => return Ok(Ran::Wait),
+            };
+            let Some(ask) = next(search.scope, &hunt, &begun) else {
+                break if begun.grabbed > 0 {
+                    None
+                } else if begun.seasons.is_empty() {
+                    Some(SearchNote::NothingWanted)
+                } else {
+                    Some(SearchNote::NothingFound)
                 };
-                match ask {
-                    Ask::Season(season) if deeper => {
-                        if !self.each_episode(&search, season).await? {
-                            return Ok(Ran::Wait);
-                        }
-                        if grabbed > 0 {
-                            End::Grabbed(grabbed)
-                        } else {
-                            End::ByEpisode
-                        }
-                    }
-                    _ if grabbed > 0 => End::Grabbed(grabbed),
-                    _ => End::NothingFound,
+            };
+            match self.ask(hunt, holds, ask, asked).await? {
+                Answer::Heard { grabbed, deeper } => begun.heard(ask, grabbed, deeper),
+                Answer::Silence if search.asker == Asker::Person => {
+                    break Some(SearchNote::NoIndexerAnswered);
+                }
+                Answer::Postponed | Answer::Silence => {
+                    self.searching.insert(key, begun);
+                    return Ok(Ran::Wait);
                 }
             }
         };
-        self.over(&search, end).await
+        self.over(&search, begun.grabbed, note).await
     }
 
-    /// Queues a search of each episode of `season` the show still wants, after a search of the
-    /// season whose pages ran out. `false` when the show could not be read or a search could not
-    /// be queued.
-    async fn each_episode(&self, search: &SeriesSearch, season: u16) -> Result<bool, Stopped> {
-        let series = search.series;
-        let Looked::Watched(hunt) = self.look(series, Holds::Kept).await? else {
-            return Ok(false);
-        };
-        let each = hunt
-            .wants
-            .in_season(season)
-            .iter()
-            .filter_map(|key| hunt.episodes.get(key))
-            .map(|&episode| SeriesTarget::Episode(series, episode))
-            .collect();
-        self.queue(each, search.asker).await
-    }
-
-    /// Queues a search of each target. `false` when one could not be queued.
-    async fn queue(&self, targets: Vec<SeriesTarget>, asker: Asker) -> Result<bool, Stopped> {
-        let now = self.app.series().clock().now();
-        for target in targets {
-            let queued = self
-                .app
-                .store()
-                .queue_series_search(target, now, asker)
-                .await;
-            if queued.reached("queue a search")?.is_none() {
-                return Ok(false);
-            }
-        }
-        Ok(true)
-    }
-
-    /// Takes the search out of the queue, with what it came to. A search whose row is gone, of
-    /// a show that was removed, is over all the same.
-    async fn over(&self, search: &SeriesSearch, end: End) -> Result<Ran, Stopped> {
-        let (grabbed, note) = end.columns();
+    /// Takes the search out of the queue, with the episodes it grabbed and why it grabbed none or
+    /// not all. A search whose row is gone, of a show that was removed, is over all the same.
+    async fn over(
+        &self,
+        search: &SeriesSearch,
+        grabbed: u32,
+        note: Option<SearchNote>,
+    ) -> Result<Ran, Stopped> {
         let now = self.app.series().clock().now();
         let finished = self
             .app
@@ -634,7 +596,7 @@ impl<'a> Hunter<'a> {
     /// left out and the rest chosen again, so that the next best is tried in the same step. The
     /// picks of one choice hold no episode twice, each grab is recorded with its job, and the
     /// show is read again, with the same `holds`, before the next choice, so an episode is never
-    /// grabbed twice. Says how many releases were grabbed.
+    /// grabbed twice. Says how many episodes the grabbed releases hold.
     async fn grab_best(
         &mut self,
         mut hunt: Box<Hunt>,
@@ -657,7 +619,7 @@ impl<'a> Hunter<'a> {
                     continue;
                 };
                 if self.grab(&hunt, post, pick).await? {
-                    grabbed += 1;
+                    grabbed += u32::try_from(pick.episodes.len()).unwrap_or(u32::MAX);
                 } else {
                     failed.extend(post.copies().map(|copy| copy.item.title.clone()));
                     unhad += 1;
@@ -810,27 +772,57 @@ mod tests {
         }
     }
 
+    /// Everything a search asks when each ask is heard and grabs nothing. The seasons `cut` run
+    /// out of pages.
+    fn asks(scope: SearchScope, hunt: &Hunt, cut: &[u16]) -> Vec<Ask> {
+        let mut begun = Begun::default();
+        let mut asked = Vec::new();
+        while let Some(ask) = next(scope, hunt, &begun) {
+            assert!(!asked.contains(&ask), "{ask:?} is asked twice");
+            asked.push(ask);
+            let deeper = matches!(ask, Ask::Season(season) if cut.contains(&season));
+            begun.heard(ask, 0, deeper);
+        }
+        asked
+    }
+
     #[test]
-    fn a_show_is_searched_season_by_season_for_the_seasons_that_want_something() {
+    fn a_show_is_asked_for_season_by_season_the_seasons_that_want_something() {
         let hunt = hunting(
             &[(1, 1), (1, 2), (2, 1), (3, 1)],
             &[(1, 1), (1, 2), (3, 1)],
             &[(1, 2, true), (2, 1, true), (3, 1, true)],
         );
         assert_eq!(
-            plan(SearchScope::Show, &hunt),
-            Plan::Split(vec![
-                SeriesTarget::Season(SHOW, 1),
-                SeriesTarget::Season(SHOW, 3)
-            ])
+            asks(SearchScope::Show, &hunt, &[]),
+            [Ask::Season(1), Ask::Episode(3, 1)]
         );
         let nothing = hunting(&[(1, 1)], &[], &[(1, 1, true)]);
-        assert_eq!(plan(SearchScope::Show, &nothing), Plan::Nothing);
+        assert_eq!(asks(SearchScope::Show, &nothing, &[]), []);
     }
 
     #[test]
-    fn a_season_that_wants_more_than_one_episode_is_one_search_whether_a_pack_could_be_taken_or_not()
-     {
+    fn a_season_whose_pages_ran_out_is_asked_for_each_episode_it_still_wants() {
+        let all = [(1, 1), (1, 2), (2, 1), (2, 2)];
+        let hunt = hunting(&all, &all, &[(1, 2, true), (2, 2, true)]);
+        let season_one = [Ask::Season(1), Ask::Episode(1, 1), Ask::Episode(1, 2)];
+        assert_eq!(asks(SearchScope::Season(1), &hunt, &[1]), season_one);
+        assert_eq!(
+            asks(SearchScope::Show, &hunt, &[1]),
+            [&season_one[..], &[Ask::Season(2)]].concat()
+        );
+        let mut begun = Begun::default();
+        begun.heard(Ask::Season(1), 1, true);
+        let left = hunting(&all, &[(1, 2)], &[(1, 2, true), (2, 2, true)]);
+        assert_eq!(
+            next(SearchScope::Season(1), &left, &begun),
+            Some(Ask::Episode(1, 2)),
+            "the first was grabbed meanwhile"
+        );
+    }
+
+    #[test]
+    fn a_season_that_wants_more_than_one_episode_is_one_ask_whether_a_pack_could_be_taken_or_not() {
         let all = [(1, 1), (1, 2), (1, 3)];
         for (what, wanted, seasons) in [
             ("a pack could be taken", &all[..], [(1, 3, true)]),
@@ -847,36 +839,36 @@ mod tests {
         ] {
             let hunt = hunting(&all, wanted, &seasons);
             assert_eq!(
-                plan(SearchScope::Season(1), &hunt),
-                Plan::Ask(Ask::Season(1)),
+                asks(SearchScope::Season(1), &hunt, &[]),
+                [Ask::Season(1)],
                 "{what}"
             );
         }
         let all: Vec<(u16, u16)> = (1..=170).map(|number| (1, number)).collect();
         assert_eq!(
-            plan(
+            asks(
                 SearchScope::Season(1),
-                &hunting(&all, &all, &[(1, 171, false)])
+                &hunting(&all, &all, &[(1, 171, false)]),
+                &[]
             ),
-            Plan::Ask(Ask::Season(1)),
-            "a season of more episodes than a step asks for is one search too"
+            [Ask::Season(1)],
+            "a season of more episodes than a step asks for is one ask too"
         );
     }
 
     #[test]
-    fn a_season_that_wants_one_episode_is_a_search_of_the_episode() {
-        let hunt = hunting(&[(1, 1), (1, 2)], &[(1, 2)], &[(1, 2, true)]);
+    fn a_season_that_wants_one_episode_asks_for_the_episode_and_one_that_wants_none_for_nothing() {
+        let hunt = hunting(
+            &[(1, 1), (1, 2), (2, 1)],
+            &[(1, 2)],
+            &[(1, 2, true), (2, 1, true)],
+        );
         assert_eq!(
-            plan(SearchScope::Season(1), &hunt),
-            Plan::Ask(Ask::Episode(1, 2))
+            asks(SearchScope::Season(1), &hunt, &[]),
+            [Ask::Episode(1, 2)]
         );
-    }
-
-    #[test]
-    fn a_season_that_wants_nothing_is_no_search() {
-        let hunt = hunting(&[(1, 1), (2, 1)], &[(2, 1)], &[(1, 1, true), (2, 1, true)]);
-        assert_eq!(plan(SearchScope::Season(1), &hunt), Plan::Nothing);
-        assert_eq!(plan(SearchScope::Season(9), &hunt), Plan::Nothing);
+        assert_eq!(asks(SearchScope::Season(2), &hunt, &[]), []);
+        assert_eq!(asks(SearchScope::Season(9), &hunt, &[]), []);
     }
 
     #[test]
@@ -896,17 +888,17 @@ mod tests {
     fn an_episode_search_asks_for_the_episode_if_it_is_still_wanted() {
         let hunt = hunting(&[(1, 1), (1, 2)], &[(1, 2)], &[(1, 2, true)]);
         assert_eq!(
-            plan(SearchScope::Episode(EpisodeId::new(102)), &hunt),
-            Plan::Ask(Ask::Episode(1, 2))
+            asks(SearchScope::Episode(EpisodeId::new(102)), &hunt, &[]),
+            [Ask::Episode(1, 2)]
         );
         assert_eq!(
-            plan(SearchScope::Episode(EpisodeId::new(101)), &hunt),
-            Plan::Nothing,
+            asks(SearchScope::Episode(EpisodeId::new(101)), &hunt, &[]),
+            [],
             "an episode that is had, fetched or not monitored"
         );
         assert_eq!(
-            plan(SearchScope::Episode(EpisodeId::new(999)), &hunt),
-            Plan::Nothing,
+            asks(SearchScope::Episode(EpisodeId::new(999)), &hunt, &[]),
+            [],
             "an episode the show does not have"
         );
     }

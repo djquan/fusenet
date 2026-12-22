@@ -77,7 +77,7 @@ pub struct Settlement {
 }
 
 /// What a queued search looks for.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum SearchScope {
     /// Every episode the show wants.
     Show,
@@ -399,8 +399,8 @@ impl Store {
         .await
     }
 
-    /// Takes a search out of the queue once it ran, and keeps what it came to on its row: the
-    /// releases it grabbed, and a note of why it grabbed none. The rows of searches that finished
+    /// Takes a search out of the queue once it ran, and keeps what it came to on its row: how many
+    /// episodes the releases it grabbed hold, and a note of why it grabbed none or not all. The rows of searches that finished
     /// more than a week before `now` go in the same commit. `false` when no waiting search has
     /// this id.
     pub async fn finish_series_search(

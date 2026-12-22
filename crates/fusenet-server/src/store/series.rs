@@ -197,7 +197,7 @@ pub struct SearchRow {
 /// What a search came to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SearchResult {
-    /// The releases it grabbed.
+    /// The episodes that the releases it grabbed hold.
     pub grabbed: u32,
     /// Why it grabbed none, or not all it looked for.
     pub note: Option<SearchNote>,
