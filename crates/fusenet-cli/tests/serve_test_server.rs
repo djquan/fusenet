@@ -21,6 +21,7 @@ use tokio::net::TcpListener;
 
 const SUCCESS: &str = "Connection Successful!";
 const AUTH_FAILED: &str = "Authentication failed, check username/password.";
+const LOGIN_NEEDED: &str = "Server requires username and password.";
 const TOO_MANY: &str = "Too many connections, please pause downloading or try again later";
 const MASKED: &str = "Password masked in ******, please re-enter";
 const TIMED_OUT_TIP: &str = "Timed out: Try enabling SSL or connecting on a different port.";
@@ -160,18 +161,25 @@ mod a_configured_server {
     }
 
     #[tokio::test]
-    async fn a_server_that_wants_no_login_is_let_in_and_so_is_one_that_is_asked_for_none() {
-        let server = news(Faults::default(), false).await;
-        let serve = start(&[("news", &server)], 0).await;
-        // fusenet's check stops at the greeting when it has no login to send, so a server that
-        // would ask for one later is not found out, as 4.5.4 finds it out with an ARTICLE.
+    async fn that_wants_a_login_and_is_given_none_says_so_and_one_that_wants_none_passes() {
+        let closed = news(Faults::default(), false).await;
+        let open = TestServer::start(ServerConfig::new(files_source(&[("a.bin", 1000)], 500)))
+            .await
+            .unwrap();
+        let serve = start(&[("news", &closed), ("open", &open)], 0).await;
         for login in ["", "username=me", "password=secret", "username=&password="] {
             assert_eq!(
-                test(&serve, &at(&server, login)).await,
+                test(&serve, &at(&closed, login)).await,
+                (false, LOGIN_NEEDED.to_owned()),
+                "{login}"
+            );
+            assert_eq!(
+                test(&serve, &at(&open, login)).await,
                 (true, SUCCESS.to_owned()),
                 "{login}"
             );
         }
+        assert_eq!(closed.stats().auth_attempts, 0, "no login was tried");
     }
 
     #[tokio::test]

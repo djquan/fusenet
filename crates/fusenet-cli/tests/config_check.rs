@@ -84,6 +84,34 @@ async fn a_wrong_password_is_named_and_exits_3() {
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn a_server_with_no_login_in_the_file_that_wants_one_exits_3_and_one_that_does_not_is_ok() {
+    let rig = Rig::plain(post()).await;
+    let open = fusenet_testserver::TestServer::start(fusenet_testserver::ServerConfig::new(post()))
+        .await
+        .unwrap();
+    let nameless = Setup {
+        password: Password::None,
+        ..rig.setup()
+    };
+    let config = rig.config(&nameless);
+    let run = check(&rig, &config, &[]).await;
+    assert_eq!(run.code(), 3, "{}", run.stdout());
+    assert!(
+        run.stdout().contains("authentication failed")
+            && run.stdout().contains("check `username` and the password"),
+        "{}",
+        run.stdout()
+    );
+    let json = check(&rig, &config, &["--json"]).await;
+    assert_eq!(json.events()[0].get("status").str(), "auth_failed");
+
+    let config = write_config(&rig.scratch, open.addr().port(), &nameless);
+    let run = check(&rig, &config, &[]).await;
+    assert_eq!(run.code(), 0, "{}", run.stdout());
+    assert!(run.stdout().contains(": ok ("), "{}", run.stdout());
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_port_nobody_listens_on_is_unreachable() {
     let rig = Rig::plain(post()).await;
     let dead = support::ClosedPort::new();

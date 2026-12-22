@@ -547,6 +547,41 @@ async fn after_a_save_the_list_shows_the_change_with_its_form_closed_and_a_new_s
 }
 
 #[tokio::test(flavor = "multi_thread")]
+async fn test_with_no_login_says_when_the_server_needs_one_and_only_connected_when_it_does_not() {
+    let (stack, visit) = signed_in("settings-test-no-login", false, "").await;
+    let open = fusenet_testserver::TestServer::start(fusenet_testserver::ServerConfig::new(
+        support::files_source(&[("a.bin", 1_000)], 1_000),
+    ))
+    .await
+    .unwrap();
+    let wanted = "The server needs a user name and password.";
+    let at = |port: u16| [("host", "127.0.0.1".to_owned()), ("port", port.to_string())];
+    let path = "/settings/servers/new/test";
+
+    let closed = at(stack.news.addr().port());
+    let closed: Vec<(&str, &str)> = closed.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let html = press(&stack, &visit, path, &closed).await.text();
+    assert!(
+        html.contains(&format!("<p class=\"alert\" role=\"alert\">{wanted}")),
+        "{html}"
+    );
+    let html = post(&stack, &visit, path, &closed).await.text();
+    assert_eq!(
+        error_of(&html, "snew-username").as_deref(),
+        Some(wanted),
+        "without a script it is on the field: {html}"
+    );
+
+    let open = at(open.addr().port());
+    let open: Vec<(&str, &str)> = open.iter().map(|(k, v)| (*k, v.as_str())).collect();
+    let html = press(&stack, &visit, path, &open).await.text();
+    assert!(
+        html.contains(">Connected (") && !html.contains("logged in"),
+        "{html}"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread")]
 async fn a_test_of_a_server_without_a_script_comes_back_with_its_form_open() {
     let (stack, visit) = signed_in("settings-list-test-open", false, "").await;
     let port = stack.news.addr().port().to_string();
