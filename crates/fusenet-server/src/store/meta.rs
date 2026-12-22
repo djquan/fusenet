@@ -40,7 +40,7 @@ pub enum MetaKey {
     /// The failures the History page has shown, as `id:finished` (the row id and when the job
     /// failed), one to a line: the rail's count of failed jobs leaves them out.
     FailedSeen,
-    /// The folders that had files of shows or of movies, a JSON object with a list of paths for each.
+    /// The folders that had files of shows or of movies, a JSON list of paths.
     Libraries,
     /// The folders of jobs that were published in such a folder while its disk was away, a JSON list
     /// of paths.

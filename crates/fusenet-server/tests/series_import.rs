@@ -1183,7 +1183,11 @@ async fn put_library_at(w: &World, dir: &Path) {
 /// store has an episode's file, and none in that folder, so it is the library and takes the next.
 #[tokio::test]
 async fn a_new_empty_folder_is_the_library_whatever_was_filed_in_another() {
-    let mut w = three_episodes(&[("The.Office.S01E01.mkv", 30_000)]).await;
+    let mut w = three_episodes(&[
+        ("The.Office.S01E01.mkv", 30_000),
+        ("The.Office.S01E03.mkv", 20_000),
+    ])
+    .await;
     let e3 = "The.Office.S01E03.1080p.WEB.h264-FUSE";
     w.indexer
         .set_releases(vec![release(E1, Some(TVDB), 1, 1, w.nzb(0))]);
@@ -1197,14 +1201,14 @@ async fn a_new_empty_folder_is_the_library_whatever_was_filed_in_another() {
     fs::create_dir(&dir).unwrap();
     put_library_at(&w, &dir).await;
     w.indexer
-        .set_releases(vec![release(e3, Some(TVDB), 1, 3, w.nzb(0))]);
+        .set_releases(vec![release(e3, Some(TVDB), 1, 3, w.nzb(1))]);
     w.advance(DAY);
     w.step().await;
     assert_eq!(w.live_titles().await, [e3]);
     w.completed(&w.live_grabs().await[0].nzo_id).await;
     w.step().await;
     let (file, _) = file_of(&w, id, 1, 3).await.expect("it is filed");
-    assert_eq!(fs::read(dir.join(file)).unwrap(), w.video(0));
+    assert_eq!(fs::read(dir.join(file)).unwrap(), w.video(1));
 }
 
 /// The show has files that its folder held, and fusenet never filed one there.

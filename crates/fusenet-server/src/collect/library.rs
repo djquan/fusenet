@@ -10,7 +10,7 @@
 //!   └── <Title (Year)>/               the same of a movie
 //! ```
 
-use std::collections::{HashMap, HashSet};
+use std::collections::HashSet;
 use std::ffi::OsString;
 use std::fs;
 use std::io;
@@ -79,10 +79,11 @@ impl Library {
     /// in. The look is made off the async runtime: a share whose machine does not answer holds up who
     /// asks, and nobody else.
     ///
-    /// It had files when it is noted ([`note`](Self::note)). One that is seen with something in it
-    /// while the store has files of its kind is noted by the look: an earlier version filed there and
-    /// noted nothing, or a show was added with the files its folder held. Before any library of the
-    /// kind is noted, the files that the store has are this one's.
+    /// It had files when it is noted ([`note`](Self::note)), or when the store has a job of it that was
+    /// imported, which an earlier version filed there and noted nothing. An empty folder of which the
+    /// store knows neither is a new library. One that is seen with something in it while the store has
+    /// files of its kind is noted by the look: it is that of the earlier version, or a show was added
+    /// with the files its folder held.
     pub async fn is_there(&self, store: &Store) -> Result<bool, StoreError> {
         if self.unnamed || !self.full_path {
             return Ok(!self.unnamed);
@@ -97,7 +98,7 @@ impl Library {
             return Ok(false);
         };
         let noted = noted(store).await?;
-        let is_noted = noted.values().flatten().any(|root| *root == self.root);
+        let is_noted = noted.contains(&self.root);
         if !is_noted && !store.has_library_files(self.kind).await? {
             return Ok(true);
         }
@@ -111,7 +112,7 @@ impl Library {
             None => false,
         };
         if is_empty {
-            return Ok(!is_noted && noted.contains_key(&self.kind));
+            return Ok(!is_noted && !store.has_imported_from(&self.incoming()).await?);
         }
         if !(is_noted && is_marked) {
             self.note(store).await?;
@@ -128,9 +129,7 @@ impl Library {
             return Ok(());
         }
         let mut libraries = noted(store).await?;
-        let of_kind = libraries.entry(self.kind).or_default();
-        if !of_kind.contains(&self.root) {
-            of_kind.push(self.root.clone());
+        if libraries.insert(self.root.clone()) {
             let text = serde_json::to_vec(&libraries).unwrap_or_default();
             store.set_meta(MetaKey::Libraries, text).await?;
         }
@@ -143,7 +142,7 @@ impl Library {
 /// folder is no more a sign of the library after that.
 pub async fn note_published(store: &Store, folder: &Path) -> Result<(), StoreError> {
     let noted = noted(store).await?;
-    for root in noted.into_values().flatten() {
+    for root in noted {
         let Some(name) = name_in(&root, folder).filter(|name| name != INCOMING) else {
             continue;
         };
@@ -205,8 +204,8 @@ fn look(root: &Path) -> Found {
     }
 }
 
-/// The libraries that had files, by what they are of.
-async fn noted(store: &Store) -> Result<HashMap<LibraryKind, Vec<PathBuf>>, StoreError> {
+/// The libraries that had files.
+async fn noted(store: &Store) -> Result<HashSet<PathBuf>, StoreError> {
     let text = store.meta(MetaKey::Libraries).await?;
     Ok(text
         .and_then(|text| serde_json::from_slice(&text).ok())

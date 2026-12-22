@@ -9,7 +9,7 @@ use fusenet_tv::Resolution;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use super::movies::{self, MoviePick, NewMovieGrab};
+use super::movies::{self, IMPORTED, MoviePick, NewMovieGrab};
 use super::series::{self, NewSeriesGrab, SeriesPick};
 use super::{Store, StoreError};
 use crate::domain::NzoId;
@@ -25,8 +25,7 @@ pub struct Placing {
 }
 
 /// What a library is of.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
-#[serde(rename_all = "lowercase")]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum LibraryKind {
     /// Watched shows.
     Series,
@@ -105,6 +104,26 @@ impl Store {
                     names.extend(name.map(ToOwned::to_owned));
                 }
                 Ok(names)
+            })
+            .await
+    }
+
+    /// Whether a job that was published in `incoming`, the hidden folder of a library, was imported into
+    /// the library. History may have forgotten the job.
+    pub async fn has_imported_from(&self, incoming: &Path) -> Result<bool, StoreError> {
+        let incoming = incoming.to_string_lossy().into_owned();
+        self.inner
+            .readers
+            .read(move |conn| {
+                Ok(conn
+                    .prepare(
+                        "SELECT EXISTS (SELECT 1 FROM job j WHERE j.output_dir = ?1 AND ( \
+                           EXISTS (SELECT 1 FROM series_grab g \
+                             WHERE g.nzo_id = j.nzo_id AND g.outcome = ?2) \
+                           OR EXISTS (SELECT 1 FROM movie_grab g \
+                             WHERE g.nzo_id = j.nzo_id AND g.outcome = ?2)))",
+                    )?
+                    .query_row(params![incoming, IMPORTED], |row| row.get(0))?)
             })
             .await
     }
