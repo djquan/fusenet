@@ -11,6 +11,36 @@ use crate::journal::{
 };
 use crate::messages::FileFacts;
 
+/// The engine's own moves and copies of files, for `share-probe`, which tries them on a filesystem.
+pub mod files {
+    use std::io;
+    use std::os::fd::AsFd;
+    use std::path::Path;
+
+    use rustix::fs::Mode;
+
+    use crate::fsutil;
+
+    /// Moves a file to a name nobody has, as a file whose articles have all arrived is.
+    pub fn move_file(from: &Path, to: &Path) -> io::Result<()> {
+        fsutil::move_file(from, to, &|| {})
+    }
+
+    /// Puts the bytes of a file under a name nobody has, as a result is published.
+    pub fn link_or_copy(from: &Path, to: &Path) -> io::Result<()> {
+        let (Some(parent), Some(name)) = (to.parent(), to.file_name()) else {
+            return Err(io::ErrorKind::InvalidInput.into());
+        };
+        let dir = rustix::fs::open(parent, fsutil::PASSAGE, Mode::empty())?;
+        fsutil::link_or_copy_unless(from, dir.as_fd(), name, &|| false)
+    }
+
+    /// Whether the filesystem of `dir` takes hard links, as a job's room is measured by.
+    pub fn hard_links_work(dir: &Path) -> bool {
+        fsutil::hard_links_work(dir)
+    }
+}
+
 /// Longest name the journal stores; a longer one is written as no name.
 const NAME_LIMIT: usize = 512;
 

@@ -132,7 +132,11 @@ impl Watch {
         self.settle(state).await?;
         self.refresh(state).await?;
         let library = self.app.movies().library();
-        if !library.is_there().await {
+        let there = library.is_there(self.app.store()).await;
+        let Some(there) = there.reached("read where the libraries are")? else {
+            return Ok(());
+        };
+        if !there {
             let text = format!(
                 "The library {} is not a folder that is there, so no movie is grabbed.",
                 library.root().display()
@@ -250,7 +254,11 @@ impl Watch {
         };
         let found = self.app.movies().library();
         let library = found.root().to_owned();
-        if !found.is_there().await {
+        let there = found.is_there(self.app.store()).await;
+        let Some(there) = there.reached("read where the libraries are")? else {
+            return Ok(());
+        };
+        if !there {
             let away = import::ImportError::Library(library);
             return self.failed_import(state, grab, &away).await;
         }
@@ -298,6 +306,10 @@ impl Watch {
             Ok(Err(error)) => return self.failed_import(state, grab, &error).await,
             Err(error) => return self.failed_import(state, grab, &error).await,
         };
+        if let Some(MovieEnd::Filed { .. }) = &imported.end {
+            let noted = found.note(self.app.store()).await;
+            noted.reached("note where a library is")?;
+        }
         let none = || MovieEnd::Blocked(BlockReason::NoVideo(movie.title));
         let end = imported.end.unwrap_or_else(none);
         crash_point!("after_library_place");
