@@ -1,6 +1,6 @@
 # fusenet-tv
 
-Watched series for fusenet, with no IO: it takes text and returns values. `fusenet serve` uses it to read what TVmaze says about a show, to read the name of a release, and to choose which of the releases that indexers offer to grab. It does not fetch, store or move anything; `fusenet-server` does that.
+Watched series and movies for fusenet, with no IO: it takes text and returns values. `fusenet serve` uses it to read what TVmaze says about a show, to read the name of a release, and to choose which of the releases that indexers offer to grab. It does not fetch, store or move anything; `fusenet-server` does that.
 
 The hostile input here is a release name from an indexer and a JSON answer from TVmaze. Both are read with limits that are checked before anything is built.
 
@@ -19,6 +19,10 @@ The hostile input here is a release name from an indexer and a JSON answer from 
 | `choose::choose` -> `Pick` | The offers to grab, from a `choose::Show`, the `Wants` and the `Offer`s: five rules, then a ranking, then no two picks that share an episode |
 | `choose::is_numbered_release` | Whether an offer is a release of the show numbered by episode or season, wanted or not: the first two rules of `choose`. The watcher asks a search of each episode only when a cut season search held one |
 | `choose::Wants::{in_season, season_pack}` | The episodes wanted in a season, and the episodes a pack of the whole season would give, when it has fully aired and every monitored episode of it is wanted. `choose` reads the season pack rule from it, and so does the watcher when it plans a search |
+| `movie::parse` -> `MovieRelease` | The name of a movie's release: the `title` before the year, the `year`, the `quality`, the `revision`, whether it is `dubbed`, and the `Flaw` that says nobody wants it: a leak (cam, telesync, telecine, screener, workprint, in every spelling), 3D, the files of a disc, several movies, extras |
+| `movie::key` | The key two spellings of a movie's title share. It keeps a year (`Wonder Woman 1984`), and reads `II`, `Two` and `2` as one |
+| `movie::choose` -> `Pick` | The one offer to grab for a `movie::Wanted`. `movie::read` and `choose_listed` are its two halves, for a list that many movies are compared with |
+| `tmdb::read_search`, `tmdb::read_movie` | `GET /3/search/movie` and `GET /3/movie/{id}?append_to_response=release_dates`, with the days it comes out in one region |
 | `AirDate`, `parse_rfc3339` | A calendar date from year 1 to 9999 and its unix second; an RFC 3339 time with its offset to unix seconds, by hand |
 
 `tvmaze::Show` is what TVmaze says, and `choose::Show` is what the choice needs (title keys, ids, the year of its first episode, and the resolution wanted); the two are different types in different modules.
@@ -40,6 +44,12 @@ The hostile input here is a release name from an indexer and a JSON answer from 
 - The key of the release's show part is one of the show's keys.
 - When that show part ends in a year (1900 to 2099, after another word), the year is the show's `year`: `Battlestar.Galactica.1978` is not the show of 2003. A release with no year matches by key, and a show with no year is no release that names one, since the year cannot be confirmed. A show whose own title ends in a year, such as `Space: 1999`, is matched by id, or by a release that names the year of its first episode.
 - A release may end its show part in a country word, `us`, `uk`, `au`, `nz` or `ca`, that the show's key lacks: `The.Office.US` is the show `The Office`. The whole key is tried first, so `This.Is.Us` is still the show `This Is Us`, and a show whose own title has another country (`The Office UK`) refuses `The.Office.US`. A show does not say which country it is of, so `The.Office.UK` is also the show `The Office` when the item has no id and no year to tell the two apart.
+
+## Movies
+
+The year of a release is the last word of 1900 to 2099 before the first word of the picture, so `Blade.Runner.2049.2017` and `1917.2019` are read right, and `The.Thing.1982.Remastered.2016` is of 1982. A name that numbers an episode or a season, or that says nothing of a picture, is no movie's.
+
+`movie::choose` takes an offer when its name has no flaw, it is this movie, it is no dub (unless the movie's own language is not English), the wish takes its resolution, and it is not blocked. It is this movie when an id both have (`tmdb`, `imdb`) is equal and the year is within one of the movie's; with no id in common, when the title is the movie's or its original one and the year is exactly the movie's, or the one it had before TMDB moved it. A name with no year needs an id. A flaw in the words of the title (`The.Matrix.Trilogy`, `Movie.TS.2024`) counts unless the title is the movie's own (`Cam`, `The Collection`).
 
 ## Examples
 

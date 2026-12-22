@@ -1,0 +1,537 @@
+//! Looking for the wanted movies: the queue of searches and the indexers' newest movie releases,
+//! and the grab of what [`choose`](fusenet_tv::movie::choose) picks from them.
+//!
+//! A search asks for the movie by its ids, then by its title and year, and then by its title in its
+//! own language, until one ask finds a release that is grabbed. An indexer that knows no ids, or
+//! knows this release under none, is reached by the title. Each ask reads the answer a page at a
+//! time, up to [`PAGES_PER_ASK`], until something on it can be taken.
+
+use std::collections::HashSet;
+use std::sync::Arc;
+
+use fusenet_newznab::{Function, Request};
+use fusenet_tv::movie::{self, Listed, Pick, Wanted};
+use fusenet_tv::tmdb::imdb_number;
+
+use super::{MovieError, MovieView};
+use crate::app::AppState;
+use crate::collect::offers::{GONE_FOR_SECS, Gone, has_indexer, offers, taken_since};
+use crate::collect::step::{Reach, Stopped};
+use crate::domain::{Asker, GrabOrigin, MovieId, MovieState, SearchNote, Timestamp};
+use crate::indexers::Who;
+use crate::indexers::aggregate::{Post, Scope, Search};
+use crate::release::{self, GrabError, Refused};
+use crate::settings::Snapshot;
+use crate::store::{LibraryPick, MoviePick, MovieRow, MovieSearch};
+
+/// The Newznab category movies are listed under.
+const MOVIES_NEWZNAB_CATEGORY: u32 = 2000;
+
+/// How many times one step asks the indexers before it begins no other search: each page of an
+/// answer is one ask.
+const ASKS_PER_STEP: usize = 20;
+
+/// How many pages of an answer one ask reads at most.
+const PAGES_PER_ASK: usize = 5;
+
+/// How many searches of the queue are read at a time.
+const QUEUE_READ: u32 = 100;
+
+/// The movie as the choice of a release reads it.
+fn wanted(row: &MovieRow) -> Wanted {
+    Wanted {
+        tmdb: row.tmdb,
+        imdb: row.imdb.as_deref().and_then(imdb_number),
+        titles: std::iter::once(&row.title)
+            .chain(&row.original)
+            .cloned()
+            .collect(),
+        year: row.year,
+        year_was: row.year_was,
+        foreign: row.original.is_some(),
+        wish: row.wish,
+    }
+}
+
+/// What a search asks the indexers for, in turn: the movie by its ids, then by its name and year,
+/// then by its name in its own language.
+fn requests(row: &MovieRow) -> Vec<Request> {
+    let mut by_id = feed_request();
+    by_id.ids.tmdb = Some(row.tmdb);
+    by_id.ids.imdb = row.imdb.as_deref().and_then(imdb_number);
+    let mut asks = vec![by_id];
+    for title in std::iter::once(&row.title).chain(&row.original) {
+        let Some(words) = search_words(title) else {
+            continue;
+        };
+        let mut by_name = feed_request();
+        by_name.function = Function::Search;
+        by_name.query = Some(match row.year {
+            Some(year) => format!("{words} {year}"),
+            None => words,
+        });
+        if !asks.contains(&by_name) {
+            asks.push(by_name);
+        }
+    }
+    asks
+}
+
+/// A title as an indexer searches for it: `Spider Man No Way Home`, `Oceans Eleven`. `None` when it
+/// leaves nothing.
+fn search_words(title: &str) -> Option<String> {
+    let plain = title
+        .replace('&', " and ")
+        .replace(['\'', '\u{2019}', '\u{2018}', '`'], "");
+    let words: Vec<&str> = plain
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    (!words.is_empty()).then(|| words.join(" "))
+}
+
+/// The request that reads an indexer's newest movie releases.
+fn feed_request() -> Request {
+    let mut request = Request::new(Function::Movie);
+    request.categories = vec![MOVIES_NEWZNAB_CATEGORY];
+    request
+}
+
+/// A movie that is looked for, and the releases it may not have.
+struct Hunt {
+    id: MovieId,
+    title: String,
+    wanted: Wanted,
+    /// The release names it may not have: those that are taken, and for the watcher those that are
+    /// blocked for it.
+    out: HashSet<String>,
+    /// The blocked ones, when a person searches: one is taken when there is no other.
+    last_resort: HashSet<String>,
+}
+
+/// What came of a search of the queue.
+enum Ran {
+    /// It is over, and out of the queue.
+    Over,
+    /// It stays in the queue, and no more searches are run in this step.
+    Wait,
+}
+
+/// What came of one ask.
+enum Answer {
+    /// Some indexer answered.
+    Heard(Vec<Post>),
+    /// No indexer answered, and none refused the request, which is an answer.
+    Silence,
+}
+
+/// One step's looking: what it has asked and what it has grabbed.
+pub(super) struct Hunter<'a> {
+    app: &'a AppState,
+    snap: Arc<Snapshot>,
+    who: Who,
+    /// The names of the releases that were grabbed for a movie lately, and those this step grabs:
+    /// no movie takes a release another has.
+    taken: HashSet<String>,
+    gone: &'a mut Gone,
+}
+
+impl<'a> Hunter<'a> {
+    pub(super) async fn new(app: &'a AppState, gone: &'a mut Gone) -> Result<Self, Stopped> {
+        let now = app.movies().clock().now();
+        gone.retain(|_, asked| asked.secs() + GONE_FOR_SECS > now.secs());
+        let taken = app
+            .store()
+            .movie_grab_titles(taken_since(now), None)
+            .await
+            .reached("read the grabs of the movies")?
+            .unwrap_or_default();
+        Ok(Self {
+            app,
+            snap: app.snapshot(),
+            who: Who::default(),
+            taken,
+            gone,
+        })
+    }
+
+    fn now(&self) -> Timestamp {
+        self.app.movies().clock().now()
+    }
+
+    /// Queues the searches that the schedule says are due (`Store::queue_due_movie_searches`). With
+    /// no indexer enabled nothing is queued.
+    pub(super) async fn backlog(&self) -> Result<(), Stopped> {
+        if !has_indexer(&self.snap) {
+            return Ok(());
+        }
+        let limit = u32::try_from(ASKS_PER_STEP).unwrap_or(u32::MAX);
+        self.app
+            .store()
+            .queue_due_movie_searches(self.now(), limit)
+            .await
+            .reached("queue the searches that are due")?;
+        Ok(())
+    }
+
+    /// Runs the searches of the queue, those of a person first and then the oldest, until the queue
+    /// is empty, the step has asked the indexers [`ASKS_PER_STEP`] times, or no indexer answers one
+    /// of the watcher's. With no indexer enabled those of a person end unanswered, and the
+    /// watcher's are left as they are.
+    pub(super) async fn searches(&mut self) -> Result<(), Stopped> {
+        let answerable = has_indexer(&self.snap);
+        let mut asked = 0;
+        loop {
+            let queue = self.app.store().queued_movie_searches(QUEUE_READ).await;
+            let queue = queue
+                .reached("read the queue of searches")?
+                .unwrap_or_default();
+            if queue.is_empty() {
+                return Ok(());
+            }
+            for search in queue {
+                if asked >= ASKS_PER_STEP {
+                    return Ok(());
+                }
+                let ran = match search.asker {
+                    _ if answerable => self.run(search, &mut asked).await?,
+                    Asker::Person => {
+                        self.over(search, Some(SearchNote::NoIndexerAnswered))
+                            .await?
+                    }
+                    Asker::Watcher => Ran::Wait,
+                };
+                if let Ran::Wait = ran {
+                    return Ok(());
+                }
+            }
+        }
+    }
+
+    /// The movie as it is looked for, if it is: one that is wanted and not held, or for a person
+    /// any that has no file and is not being fetched.
+    async fn look(&self, view: &MovieView, asker: Asker) -> Result<Option<Hunt>, Stopped> {
+        let store = self.app.store();
+        let row = &view.movie;
+        let person = asker == Asker::Person;
+        let is_looked_for = match view.state {
+            MovieState::Wanted => true,
+            MovieState::Have(_) | MovieState::Grabbed(_) => false,
+            _ => person,
+        };
+        if !is_looked_for {
+            return Ok(None);
+        }
+        let blocked = store.blocked_movie_titles(row.id).await;
+        let Some(blocked) = blocked.reached("read the blocks of a movie")? else {
+            return Ok(None);
+        };
+        let (out, last_resort) = if person {
+            let since = taken_since(self.now());
+            let taken = store.movie_grab_titles(since, Some(row.id)).await;
+            let Some(taken) = taken.reached("read the grabs of the movies")? else {
+                return Ok(None);
+            };
+            (taken, blocked)
+        } else {
+            let out = blocked.into_iter().chain(self.taken.iter().cloned());
+            (out.collect(), HashSet::new())
+        };
+        Ok(Some(Hunt {
+            id: row.id,
+            title: row.title.clone(),
+            wanted: wanted(row),
+            out,
+            last_resort,
+        }))
+    }
+
+    async fn run(&mut self, search: MovieSearch, asked: &mut usize) -> Result<Ran, Stopped> {
+        let view = match self.app.movies().detail(search.movie).await {
+            Ok(Some(view)) => view,
+            Ok(None) => return self.over(search, Some(SearchNote::NothingWanted)).await,
+            Err(error) => {
+                Err::<(), MovieError>(error).reached("read a movie")?;
+                return Ok(Ran::Wait);
+            }
+        };
+        let Some(hunt) = self.look(&view, search.asker).await? else {
+            return self.over(search, Some(SearchNote::NothingWanted)).await;
+        };
+        let mut heard = false;
+        for request in requests(&view.movie) {
+            let posts = match self.ask(&hunt, request, asked).await? {
+                Answer::Heard(posts) => posts,
+                Answer::Silence => continue,
+            };
+            if !heard {
+                heard = true;
+                self.app
+                    .store()
+                    .mark_movie_searched(hunt.id, self.now())
+                    .await
+                    .reached("mark a movie searched")?;
+            }
+            if self.grab_best(&hunt, &posts).await? {
+                return self.over(search, None).await;
+            }
+        }
+        match (heard, search.asker) {
+            (true, _) => self.over(search, Some(SearchNote::NothingFound)).await,
+            (false, Asker::Person) => self.over(search, Some(SearchNote::NoIndexerAnswered)).await,
+            (false, Asker::Watcher) => Ok(Ran::Wait),
+        }
+    }
+
+    /// Takes the search out of the queue, with why it grabbed nothing.
+    async fn over(&self, search: MovieSearch, note: Option<SearchNote>) -> Result<Ran, Stopped> {
+        let finished = self
+            .app
+            .store()
+            .finish_movie_search(search.id, self.now(), note)
+            .await;
+        Ok(match finished.reached("finish a search")? {
+            Some(_) => Ran::Over,
+            None => Ran::Wait,
+        })
+    }
+
+    /// The releases the indexers list for `request`, a page at a time, until the movie can have one
+    /// of them or the indexers have no more, up to [`PAGES_PER_ASK`].
+    async fn ask(
+        &self,
+        hunt: &Hunt,
+        mut request: Request,
+        asked: &mut usize,
+    ) -> Result<Answer, Stopped> {
+        let mut posts: Vec<Post> = Vec::new();
+        for page in 0..PAGES_PER_ASK {
+            *asked += 1;
+            request.offset = Some(u32::try_from(posts.len()).unwrap_or(u32::MAX));
+            let searched = self
+                .app
+                .indexers()
+                .search(Search {
+                    snap: &self.snap,
+                    request: &request,
+                    scope: Scope::All,
+                    who: &self.who,
+                })
+                .await;
+            let found = match searched.found {
+                Ok(found) => found,
+                Err(failure) => {
+                    tracing::debug!(movie = %hunt.title, status = failure.status, page, "no indexer answered a search");
+                    let mut failures = searched.failed.iter();
+                    if page == 0 && !failures.any(|(_, failure)| failure.refuses_request()) {
+                        return Ok(Answer::Silence);
+                    }
+                    break;
+                }
+            };
+            let more = !found.complete && !found.posts.is_empty();
+            posts.extend(found.posts);
+            let listed = offers(&posts, |_| false);
+            if !more
+                || self
+                    .pick(hunt, &movie::read(&listed), &posts, &HashSet::new())
+                    .is_some()
+            {
+                break;
+            }
+        }
+        Ok(Answer::Heard(posts))
+    }
+
+    /// The release of `posts` the movie takes, without those that `failed`. `listed` is what the
+    /// posts' names read as.
+    fn pick(
+        &self,
+        hunt: &Hunt,
+        listed: &[Listed<'_>],
+        posts: &[Post],
+        failed: &HashSet<usize>,
+    ) -> Option<Pick> {
+        let without = |last_resort: &HashSet<String>| {
+            let is_out = |index: usize| {
+                failed.contains(&index)
+                    || posts.get(index).is_none_or(|post| {
+                        post.copies().any(|copy| {
+                            let title = &copy.item.title;
+                            hunt.out.contains(title) || last_resort.contains(title)
+                        })
+                    })
+            };
+            movie::choose_listed(&hunt.wanted, None, listed, is_out, self.now().secs())
+        };
+        without(&hunt.last_resort).or_else(|| without(&HashSet::new()))
+    }
+
+    /// Reads each enabled indexer's newest movie releases and grabs, for every movie that is
+    /// wanted, the best of them. Says whether the indexers were asked: nothing is asked while no
+    /// movie is wanted.
+    pub(super) async fn feed(&mut self) -> Result<bool, Stopped> {
+        if !has_indexer(&self.snap) {
+            return Ok(false);
+        }
+        let movies = self.app.movies().list().await.reached("list the movies")?;
+        let held = self.app.store().held_movies(self.now()).await;
+        let held = held.reached("read the held movies")?;
+        let (Some(movies), Some(held)) = (movies, held) else {
+            return Ok(false);
+        };
+        let wanted: Vec<MovieView> = movies
+            .into_iter()
+            .filter(|view| view.state == MovieState::Wanted && !held.contains(&view.movie.id))
+            .collect();
+        if wanted.is_empty() {
+            return Ok(false);
+        }
+        let request = feed_request();
+        let snap = Arc::clone(&self.snap);
+        let mut posts: Vec<Post> = Vec::new();
+        let enabled = snap.settings.indexers.iter().filter(|one| one.enabled);
+        for indexer in enabled {
+            let only = [indexer.id.get()];
+            let searched = self
+                .app
+                .indexers()
+                .search(Search {
+                    snap: &snap,
+                    request: &request,
+                    scope: Scope::Only(&only),
+                    who: &self.who,
+                })
+                .await;
+            match searched.found {
+                Ok(found) => posts.extend(found.posts),
+                Err(failure) => {
+                    tracing::debug!(
+                        indexer = only[0],
+                        status = failure.status,
+                        "an indexer's newest releases could not be read"
+                    );
+                }
+            }
+        }
+        let offers = offers(&posts, |_| false);
+        let listed = movie::read(&offers);
+        for view in wanted {
+            if let Some(hunt) = self.look(&view, Asker::Watcher).await? {
+                self.grab_listed(&hunt, &listed, &posts).await?;
+            }
+        }
+        Ok(true)
+    }
+
+    async fn grab_best(&mut self, hunt: &Hunt, posts: &[Post]) -> Result<bool, Stopped> {
+        let offers = offers(posts, |_| false);
+        self.grab_listed(hunt, &movie::read(&offers), posts).await
+    }
+
+    /// Grabs the best release of `posts` for the movie. One that none of its copies could be had of
+    /// is left out and the next best tried. Says whether one was grabbed.
+    async fn grab_listed(
+        &mut self,
+        hunt: &Hunt,
+        listed: &[Listed<'_>],
+        posts: &[Post],
+    ) -> Result<bool, Stopped> {
+        let mut failed = HashSet::new();
+        while let Some(pick) = self.pick(hunt, listed, posts, &failed) {
+            if let Some(post) = posts.get(pick.offer)
+                && self.grab(hunt, post, pick).await?
+            {
+                return Ok(true);
+            }
+            failed.insert(pick.offer);
+        }
+        Ok(false)
+    }
+
+    /// Grabs the pick, from the first copy of its post that can be had, as a job and the grab that
+    /// names it, written together. `false` when no copy could be had or the job could not be added.
+    /// A release the add path refused, a duplicate that `no_dupes` discards, is blocked: another
+    /// fetch of it would be refused the same way.
+    async fn grab(&mut self, hunt: &Hunt, post: &Post, pick: Pick) -> Result<bool, Stopped> {
+        let store = self.app.store();
+        let mut copies = Vec::new();
+        for entry in post.copies() {
+            if self.gone.contains_key(&entry.release) {
+                continue;
+            }
+            let row = store.release_by_id(entry.release).await;
+            if let Some(Some(row)) = row.reached("read a release")? {
+                copies.push(row);
+            }
+        }
+        if copies.is_empty() {
+            return Ok(false);
+        }
+        let now = self.now();
+        let grabbed = release::grab_first(
+            self.app,
+            &self.snap,
+            &copies,
+            Some(self.snap.settings.movies.category.as_str()),
+            GrabOrigin::Movie,
+            &self.who,
+            Some(LibraryPick::Movie(MoviePick {
+                movie: hunt.id,
+                quality: pick.picture.quality,
+                revision: pick.picture.revision,
+                grabbed: now,
+            })),
+        )
+        .await;
+        let grabbed = match grabbed {
+            Ok(grabbed) => grabbed,
+            Err(error) => {
+                let title = &post.best().item.title;
+                tracing::warn!(movie = %hunt.title, release = %title, %error, "a release of a movie could not be grabbed");
+                match &error {
+                    GrabError::Failed(Refused::NotAdded(reason)) => {
+                        let reason = format!("not added: {reason}");
+                        store
+                            .block_movie_title(hunt.id, title, &reason, now)
+                            .await
+                            .reached("block a release")?;
+                    }
+                    GrabError::Failed(Refused::Sources(sources)) => {
+                        let gone = copies
+                            .iter()
+                            .zip(sources)
+                            .filter(|(_, source)| source.failure.release_is_gone())
+                            .map(|(copy, _)| (copy.id, now));
+                        self.gone.extend(gone);
+                    }
+                    GrabError::Unknown | GrabError::Store(_) => {}
+                }
+                return Ok(false);
+            }
+        };
+        self.taken.insert(grabbed.release.title.clone());
+        let copies = post.copies().map(|copy| copy.item.title.clone());
+        self.taken.extend(copies);
+        tracing::info!(movie = %hunt.title, release = %grabbed.release.title, job = %grabbed.job, "a release of a movie was grabbed");
+        Ok(true)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_title_is_searched_for_by_its_words() {
+        for (title, words) in [
+            ("Spider-Man: No Way Home", Some("Spider Man No Way Home")),
+            ("Ocean's Eleven", Some("Oceans Eleven")),
+            ("Fast & Furious", Some("Fast and Furious")),
+            ("Amélie", Some("Amélie")),
+            ("?!", None),
+        ] {
+            assert_eq!(search_words(title).as_deref(), words, "{title}");
+        }
+    }
+}
