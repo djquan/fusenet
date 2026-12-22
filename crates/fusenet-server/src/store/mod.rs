@@ -634,4 +634,46 @@ mod tests {
         assert_eq!(cache, "-512");
         assert!(write.is_err(), "a reader cannot write");
     }
+
+    /// The read calls the writer thread has made.
+    #[cfg(target_os = "linux")]
+    async fn writer_reads(store: &Store) -> u64 {
+        let count = |_: &Connection| {
+            let io = std::fs::read_to_string("/proc/thread-self/io").unwrap();
+            let calls = io.lines().find_map(|line| line.strip_prefix("syscr: "));
+            Ok(calls.unwrap().parse().unwrap())
+        };
+        store.sql(count).await.unwrap()
+    }
+
+    /// The step of every minute looks for the episodes that are due among those that are missing. By
+    /// an index of every episode it reads a page of the table for each one, wherever it is.
+    #[cfg(target_os = "linux")]
+    #[tokio::test]
+    async fn what_is_due_is_found_with_no_read_for_each_episode_that_is_here() {
+        let dir = TempDir::new("due-reads");
+        let lock = DataDirLock::acquire(dir.path()).unwrap();
+        let store = Store::open(lock).unwrap();
+        let fill = |conn: &Connection| {
+            conn.execute_batch(
+                "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 200) \
+                 INSERT INTO series (id, tvmaze, title, status, folder, resolution, monitored, added) \
+                   SELECT i, i, 'Show ' || i, 'Running', 'Show ' || i, '1080p', 1, 1 FROM n; \
+                 WITH RECURSIVE n(i) AS (SELECT 0 UNION ALL SELECT i + 1 FROM n WHERE i < 9999) \
+                 INSERT INTO episode (series, tvmaze, season, number, title, aired, monitored, file) \
+                   SELECT i / 50 + 1, i, 1, i % 50 + 1, 'Episode ' || i, (i % 50) * 604800 + i / 50, 1, \
+                     CASE WHEN i % 100 THEN 'Show/Season 01/Show - S01E01 - ' || i || '.mkv' END FROM n;",
+            )?;
+            Ok(())
+        };
+        store.sql(fill).await.unwrap();
+        let before = writer_reads(&store).await;
+        let now = Timestamp::from_secs(60 * 604_800);
+        assert_eq!(
+            store.queue_due_series_searches(now, 500).await.unwrap(),
+            100
+        );
+        let reads = writer_reads(&store).await - before;
+        assert!(reads < 1_000, "{reads} reads for 100 of 10,000 episodes");
+    }
 }
