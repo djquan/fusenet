@@ -15,6 +15,7 @@ use crate::series_watch_kit::{Spec, World, files_below, pack, release};
 use fusenet_server::collect::INCOMING;
 
 use std::fs;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use fusenet_config::HistoryRetention;
@@ -675,19 +676,7 @@ async fn a_job_that_landed_in_the_library_before_it_moved_is_filed_in_the_new_on
     let (_, folder) = grabbed_and_completed(&mut w).await;
     let moved = w.places.path().join("moved");
     fs::create_dir(&moved).unwrap();
-    let dir = moved.display().to_string();
-    w.app
-        .writer()
-        .edit(move |document| {
-            let categories = document["category"].as_array_of_tables_mut().unwrap();
-            let series = categories
-                .iter_mut()
-                .find(|table| table["name"].as_str() == Some("series"))
-                .unwrap();
-            series["dir"] = fusenet_config::toml_edit::value(dir);
-        })
-        .await
-        .unwrap();
+    put_library_at(&w, &moved).await;
 
     w.step().await;
 
@@ -1175,6 +1164,47 @@ async fn three_episodes(files: &[(&'static str, usize)]) -> World {
             .episode(1, 3, "Health Care", Some(w.now() - DAY)),
     ]);
     w
+}
+
+/// Writes `dir` as the folder of the shows' category.
+async fn put_library_at(w: &World, dir: &Path) {
+    let dir = dir.display().to_string();
+    let edit = w.app.writer().edit(move |document| {
+        let categories = document["category"].as_array_of_tables_mut().unwrap();
+        let series = (categories.iter_mut())
+            .find(|table| table["name"].as_str() == Some("series"))
+            .unwrap();
+        series["dir"] = fusenet_config::toml_edit::value(dir);
+    });
+    edit.await.unwrap();
+}
+
+/// A person chooses a new, empty folder before this version looked at the library for the first time. The
+/// store has an episode's file, and none in that folder, so it is the library and takes the next.
+#[tokio::test]
+async fn a_new_empty_folder_is_the_library_whatever_was_filed_in_another() {
+    let mut w = three_episodes(&[("The.Office.S01E01.mkv", 30_000)]).await;
+    let e3 = "The.Office.S01E03.1080p.WEB.h264-FUSE";
+    w.indexer
+        .set_releases(vec![release(E1, Some(TVDB), 1, 1, w.nzb(0))]);
+    let id = w.add_all(OFFICE).await;
+    grabbed_and_completed(&mut w).await;
+    w.step().await;
+    assert_eq!(w.library_files(), [PILOT]);
+    w.sql(|conn| conn.execute("DELETE FROM meta WHERE key = 'libraries'", []))
+        .unwrap();
+    let dir = w.places.path().join("new");
+    fs::create_dir(&dir).unwrap();
+    put_library_at(&w, &dir).await;
+    w.indexer
+        .set_releases(vec![release(e3, Some(TVDB), 1, 3, w.nzb(0))]);
+    w.advance(DAY);
+    w.step().await;
+    assert_eq!(w.live_titles().await, [e3]);
+    w.completed(&w.live_grabs().await[0].nzo_id).await;
+    w.step().await;
+    let (file, _) = file_of(&w, id, 1, 3).await.expect("it is filed");
+    assert_eq!(fs::read(dir.join(file)).unwrap(), w.video(0));
 }
 
 /// The show has files that its folder held, and fusenet never filed one there.

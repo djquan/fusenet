@@ -543,6 +543,24 @@ async fn a_library_of_an_earlier_version_that_is_emptied_or_moved_takes_movies_a
     }
 }
 
+/// A person chooses a new, empty folder before this version looked at the library for the first time. The
+/// store has a movie's file, and none in that folder, so it is the library and takes the next movie.
+#[tokio::test]
+async fn a_new_empty_folder_is_the_library_whatever_was_filed_in_another() {
+    let (mut w, _) = with_720().await;
+    as_the_version_before_left_it(&w);
+    let dir = w.places.path().join("new");
+    fs::create_dir(&dir).unwrap();
+    put_library_at(&w, &dir).await;
+    let id = add_second(&w).await;
+    w.step().await;
+    let job = fetching(&w).await.expect("the movie is fetched");
+    w.completed(&job).await;
+    w.step().await;
+    let file = w.view(id).await.movie.file.expect("it is filed").path;
+    assert_eq!(fs::read(dir.join(file)).unwrap(), w.video(P1080));
+}
+
 /// Writes `dir` as the folder of the movies' category.
 async fn put_library_at(w: &World, dir: &Path) {
     let dir = dir.display().to_string();
