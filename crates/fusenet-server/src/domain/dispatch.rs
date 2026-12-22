@@ -351,8 +351,7 @@ impl Failing {
         )
     }
 
-    /// The failure of a job that the disk cannot hold.
-    pub fn disk_full() -> Self {
+    fn disk_full() -> Self {
         Self::new(FailKind::DiskFull, DISK_FULL_TEXT)
     }
 }

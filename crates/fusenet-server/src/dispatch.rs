@@ -1074,7 +1074,7 @@ impl Actor {
         };
         let mut settled = settle(&stopped, before, bytes_now);
         if let (Settled::Keep(progress), Cause::Disk { needed, path }) = (&settled, &stopped.cause)
-            && hold::never_fits(path, *needed, (self.rules)().download_free).await
+            && hold::never_fits(path, *needed).await
         {
             settled = Settled::Fail(*progress);
         }
