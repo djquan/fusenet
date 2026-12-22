@@ -28,7 +28,7 @@ use tracing::Level;
 use crate::add::choice::output_dir;
 use crate::admin;
 use crate::app::{AppState, Startup};
-use crate::apps::AppSync;
+use crate::apps::{AppSync, Pace};
 use crate::config_writer::{ConfigWriter, ConfigWriterError};
 use crate::dispatch::{self, Dispatcher, DownloadRules, Inputs, ScriptRules, Timing};
 use crate::domain::Timestamp;
@@ -360,7 +360,7 @@ pub async fn run(options: ServeOptions) -> Result<Stopped, ServeError> {
     };
     tokio::spawn(sweep_sessions(store.clone()));
     indexers.spawn_upkeep();
-    apps.spawn();
+    apps.spawn(Pace::default());
     spawn_server_checks(&app, &writer);
     Watcher::new(Arc::clone(&live), app.adder().clone(), store.clone())
         .asked_by(app.scan_now().clone())

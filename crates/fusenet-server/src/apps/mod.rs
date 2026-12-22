@@ -42,16 +42,39 @@ use crate::store::{AppRemote, RemoteKind, Store};
 use arr::{Arr, ArrError, Resource, Status};
 pub use report::{Effect, Line, Outcome, Report, Task};
 
-/// A sweep of every app comes this long after the server starts, which finds a key that changed
-/// while it was stopped.
-const FIRST_SWEEP: Duration = Duration::from_secs(20);
+/// How long the syncer waits before each sweep.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Pace {
+    /// The first sweep comes this long after the server starts. It finds a key that changed while
+    /// the server was stopped.
+    pub first: Duration,
+    /// How often every app is swept: HP15's 6-hour sync.
+    pub every: Duration,
+    /// A change of the settings waits this long for the next, so that three indexers added in a
+    /// row are one sweep.
+    pub settle: Duration,
+}
 
-/// The sweep of every app that HP15 calls the 6-hour sync.
-const SWEEP_EVERY: Duration = Duration::from_secs(6 * 3600);
+impl Default for Pace {
+    fn default() -> Self {
+        Self {
+            first: Duration::from_secs(20),
+            every: Duration::from_secs(6 * 3600),
+            settle: Duration::from_secs(1),
+        }
+    }
+}
 
-/// A change of the settings waits this long for the next, so that three indexers added in a row
-/// are one sweep.
-const SETTLE: Duration = Duration::from_secs(1);
+impl Pace {
+    /// Waits short enough for a test, but for the sweep of every app, which no test waits for.
+    pub fn quick() -> Self {
+        Self {
+            first: Duration::ZERO,
+            settle: Duration::from_millis(10),
+            ..Self::default()
+        }
+    }
+}
 
 /// A run that failed this recently is not run again for a change that it already saw.
 const RECENT_SECS: i64 = 60;
@@ -204,21 +227,21 @@ impl AppSync {
         })
     }
 
-    /// The task that keeps every app in step: a sweep 20 s after start, one every 6 hours, and
-    /// one soon after the settings change. It runs until it is dropped.
-    pub fn spawn(&self) -> JoinHandle<()> {
+    /// The task that keeps every app in step: a sweep soon after start, one every 6 hours, and
+    /// one soon after the settings change. It runs until it is aborted.
+    pub fn spawn(&self, pace: Pace) -> JoinHandle<()> {
         let this = self.clone();
         let signal = self.inner.writer.apps_signal();
         tokio::spawn(async move {
-            tokio::time::sleep(FIRST_SWEEP).await;
+            tokio::time::sleep(pace.first).await;
             this.sweep(Why::Schedule).await;
             loop {
                 tokio::select! {
                     () = signal.notified() => {
-                        tokio::time::sleep(SETTLE).await;
+                        tokio::time::sleep(pace.settle).await;
                         this.sweep(Why::Changed).await;
                     }
-                    () = tokio::time::sleep(SWEEP_EVERY) => this.sweep(Why::Schedule).await,
+                    () = tokio::time::sleep(pace.every) => this.sweep(Why::Schedule).await,
                 }
             }
         })
