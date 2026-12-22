@@ -4509,6 +4509,10 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     display: block;
   }
 
+  .episodes--counted > tbody > tr > .col-number {
+    grid-row: 1 / span 2;
+  }
+
   .episodes--wanted {
     --number: 3.5rem;
   }
@@ -4617,7 +4621,11 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   gap: var(--space-2) var(--space-4);
 }
 
-.movie-file > .facts-line {
+.movie-file dt {
+  white-space: nowrap;
+}
+
+.movie-file dd {
   overflow-wrap: anywhere;
 }
 

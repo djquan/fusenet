@@ -382,7 +382,7 @@ async fn live(visit: &Visit, page: Polled) -> Result<Response<Body>, MovieError>
         };
         if let Some((_, Some(result))) = visit.app.store().movie_search_row(search).await? {
             said.push(model::result_text(&movie.title, &result));
-            if result.note.is_some_and(SearchNote::is_failure) {
+            if result.note == Some(SearchNote::NoIndexerAnswered) {
                 kind = Kind::Error;
             }
         }

@@ -104,18 +104,15 @@ pub enum SearchNote {
     OtherResolutions,
     /// No indexer answered.
     NoIndexerAnswered,
-    /// The library is not a folder that is there, so nothing was asked for.
-    NoLibrary,
 }
 
 impl SearchNote {
-    const ALL: [Self; 6] = [
+    const ALL: [Self; 5] = [
         Self::NothingWanted,
         Self::NothingFound,
         Self::OnlyLeaks,
         Self::OtherResolutions,
         Self::NoIndexerAnswered,
-        Self::NoLibrary,
     ];
 
     /// The words of the note, which are also the text the store holds.
@@ -126,7 +123,6 @@ impl SearchNote {
             Self::OnlyLeaks => "only a cam found",
             Self::OtherResolutions => "found only in other resolutions",
             Self::NoIndexerAnswered => "no indexer answered",
-            Self::NoLibrary => "the library's folder is not there",
         }
     }
 
@@ -138,13 +134,7 @@ impl SearchNote {
             Self::OnlyLeaks => Some("Only a cam"),
             Self::OtherResolutions => Some("Only other resolutions"),
             Self::NoIndexerAnswered => Some("No indexer answered"),
-            Self::NoLibrary => Some("The library's folder is not there"),
         }
-    }
-
-    /// Whether the search could not be made, and not only that it found nothing.
-    pub const fn is_failure(self) -> bool {
-        matches!(self, Self::NoIndexerAnswered | Self::NoLibrary)
     }
 
     /// The note a text of the store says. `None` for the notes an earlier version wrote of a
