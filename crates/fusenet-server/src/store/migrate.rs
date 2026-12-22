@@ -74,8 +74,13 @@ pub(super) fn migrate_keeping(
     Ok(())
 }
 
+/// The name a copy has until it is whole, so that one a kill cut short is never taken for a good one.
+/// The next upgrade removes it.
+const UNFINISHED: &str = "unfinished";
+
 /// A consistent copy of the database and of the settings files, `fusenet-v13-<time>.db` and
-/// `fusenet-v13-<time>.config.toml`, synced to disk before the migration changes anything.
+/// `fusenet-v13-<time>.config.toml`, synced to disk before the migration changes anything. The
+/// database's comes last, so one that is there has its settings beside it.
 fn back_up(
     conn: &Connection,
     dir: &Path,
@@ -85,18 +90,25 @@ fn back_up(
     files::create_dir_private(dir)?;
     files::restrict(dir, 0o700)?;
     let stem = format!("fusenet-v{version}-{}", Timestamp::now().secs());
+    let unfinished = dir.join(UNFINISHED);
+    match fs::remove_file(&unfinished) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => return Err(error.into()),
+        _ => {}
+    }
     for file in settings {
         let text = match fs::read(file) {
             Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
             read => read?,
         };
         let name = file.file_name().unwrap_or_default().to_string_lossy();
-        let mut copy = files::create_new_private(&dir.join(format!("{stem}.{name}")))?;
+        let mut copy = files::create_new_private(&unfinished)?;
         copy.write_all(&text)?;
         copy.sync_all()?;
+        fs::rename(&unfinished, dir.join(format!("{stem}.{name}")))?;
     }
     let path = dir.join(format!("{stem}.db"));
-    copy_into(conn, &path)?;
+    copy_into(conn, &unfinished)?;
+    fs::rename(&unfinished, &path)?;
     files::sync_dir(dir)?;
     Ok(path)
 }
@@ -960,6 +972,36 @@ mod tests {
             std::fs::write(backups.join(half), b"half").unwrap();
         }
         migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+    }
+
+    /// Whoever goes back to an older version takes the newest copy that has a good name.
+    #[test]
+    fn a_copy_that_was_cut_short_has_no_good_name_and_goes_with_the_next_upgrade() {
+        let dir = TempDir::new("migrate-cut-short");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        let backups = dir.path().join("backups");
+        migrate(&mut conn, &MIGRATIONS[..20], &backups).unwrap();
+        // A folder that is not empty stands where the copy goes: it is begun and cannot be kept.
+        let now = Timestamp::now().secs();
+        for second in 0..60 {
+            let taken = backups.join(format!("fusenet-v20-{}.db", now + second));
+            std::fs::create_dir_all(taken.join("x")).unwrap();
+        }
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap_err();
+        assert_eq!(version(&conn), 20, "nothing changes without a copy");
+        let unfinished = backups.join(UNFINISHED);
+        assert!(unfinished.is_file());
+        for second in 0..60 {
+            let taken = backups.join(format!("fusenet-v20-{}.db", now + second));
+            std::fs::remove_dir_all(taken).unwrap();
+        }
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+        let kept: Vec<_> = std::fs::read_dir(&backups)
+            .unwrap()
+            .map(|entry| entry.unwrap().path())
+            .collect();
+        assert_eq!(kept.len(), 1, "{kept:?}");
+        assert_eq!(version(&Connection::open(&kept[0]).unwrap()), 20);
     }
 
     #[test]
