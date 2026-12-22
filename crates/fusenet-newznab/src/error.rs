@@ -185,6 +185,8 @@ pub enum ProblemKind {
     MissingTitle,
     /// The item has no enclosure and no link, so there is nothing to download. It is left out.
     MissingDownloadUrl,
+    /// The item's title, guid or address is longer than any indexer's. It is left out.
+    TooLong,
     /// A `size` or an enclosure `length` that is not a number. The item is kept without a size.
     BadSize,
     /// A `usenetdate` or `pubDate` that is not an RFC 822 date. The item is kept without a date.
@@ -202,6 +204,7 @@ impl fmt::Display for ProblemKind {
         match self {
             Self::MissingTitle => f.write_str("the item has no title"),
             Self::MissingDownloadUrl => f.write_str("the item has no enclosure and no link"),
+            Self::TooLong => f.write_str("the item's title, guid or address is too long"),
             Self::BadSize => f.write_str("the item's size is not a number"),
             Self::BadDate => f.write_str("the item's date is not an RFC 822 date"),
             Self::BadCategory => f.write_str("a category has no number"),

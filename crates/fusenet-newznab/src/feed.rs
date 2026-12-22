@@ -437,6 +437,12 @@ impl FeedReader {
 /// search for a repeat from growing with a hostile document.
 pub const MAX_ITEM_CATEGORIES: usize = 64;
 
+/// The longest title of an item that is read, in bytes. A release name is under 256.
+pub const MAX_NAME_BYTES: usize = 1024;
+
+/// The longest guid and the longest address of an item that are read, in bytes.
+pub const MAX_URL_BYTES: usize = 8 * 1024;
+
 const ITEM_START: &str = "<item";
 const ITEM_END: &str = "</item>";
 

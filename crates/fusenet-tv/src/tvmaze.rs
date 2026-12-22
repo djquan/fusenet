@@ -24,6 +24,10 @@ pub const MAX_TITLES: usize = 100;
 /// The longest other title kept, in bytes.
 pub const MAX_TITLE_BYTES: usize = 300;
 
+/// The longest name of a show, an episode or a network that is kept whole, in bytes. A longer one
+/// is cut.
+pub const MAX_NAME_BYTES: usize = 500;
+
 /// An answer that could not be read.
 #[derive(Debug, thiserror::Error)]
 pub enum ReadError {
