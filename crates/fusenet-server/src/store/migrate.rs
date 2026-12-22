@@ -173,6 +173,7 @@ mod tests {
                 "series_grab",
                 "series_grab_episode",
                 "series_search",
+                "series_title",
                 "server_day",
                 "session",
                 "sqlite_sequence",
@@ -634,6 +635,7 @@ mod tests {
             "series_grab_episode",
             "series_block",
             "series_search",
+            "series_title",
         ] {
             assert_eq!(
                 count(table),

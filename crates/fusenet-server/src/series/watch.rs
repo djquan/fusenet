@@ -28,6 +28,7 @@ use crate::app::AppState;
 use crate::collect::files::remove_finished;
 use crate::collect::offers::Gone;
 use crate::collect::replaced;
+use crate::collect::stand::leaving;
 use crate::collect::step::{Failing, Reach, Stopped, import_wait, secs};
 use crate::domain::{Asker, BlockReason, Outcome, Phase, SeriesTarget, Timestamp};
 use crate::store::{SeriesGrab, Settlement};
@@ -279,19 +280,9 @@ impl Watch {
             return Ok(());
         };
         let root = series.library().root().to_owned();
-        let Some(leaving) = self
-            .app
-            .store()
-            .replaced_files()
-            .await
-            .reached("read the files that gave way")?
-        else {
+        let Some(leaving) = leaving(self.app.store(), &root).await? else {
             return Ok(());
         };
-        let leaving = leaving
-            .into_iter()
-            .filter(|old| old.moved.is_none() && old.file.library == root)
-            .map(|old| old.file.path);
         let plan = Plan {
             taken: (rows.episodes.iter())
                 .filter_map(|episode| Some(episode.file.as_ref()?.path.clone()))

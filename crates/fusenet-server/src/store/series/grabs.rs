@@ -2,11 +2,11 @@
 
 use std::collections::HashSet;
 
+use fusenet_tv::Quality;
 use fusenet_tv::upgrade::WINDOW_SECS;
-use fusenet_tv::{Quality, Resolution};
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::super::library::rename_grab;
+use super::super::library::{SEARCH_AFTER_FILE, due_sql, rename_grab, resolution_sql};
 use super::super::notices;
 use super::super::replaced::{GaveWay, gave_way};
 use super::{
@@ -117,10 +117,6 @@ const SEARCH_AFTER_AIRING: [i64; 4] = [3_600, 86_400, 7 * 86_400, 30 * 86_400];
 /// How long after its last search an episode is searched for again once the times of
 /// [`SEARCH_AFTER_AIRING`] have passed, in seconds: thirty days.
 const SEARCH_EVERY: i64 = 30 * 86_400;
-
-/// When a better file than the one it has is searched for: a day and a week after the first file
-/// came, or after a person asked for another, in seconds. The feeds are read for one all the while.
-const SEARCH_AFTER_FILE: [i64; 2] = [86_400, 7 * 86_400];
 
 /// An episode with this many grabs blocked within [`HOLD_WITHIN_SECS`] is held: only a search
 /// of the episode by name grabs it, not the feed, the schedule, or a search of its season or
@@ -402,6 +398,8 @@ impl Store {
         limit: u32,
     ) -> Result<usize, StoreError> {
         self.sql(move |conn| {
+            let due =
+                |since: &str, after: &[i64], every| due_sql("e.searched", since, after, every);
             Ok(conn
                 .prepare(&format!(
                     "WITH due AS ( \
@@ -426,9 +424,9 @@ impl Store {
                      SELECT series, CASE WHEN count = 1 THEN NULL ELSE season END, \
                        CASE WHEN count = 1 THEN one END, ?1 \
                      FROM seasons ORDER BY first, series, season",
-                    wanted = due_sql("e.aired", &SEARCH_AFTER_AIRING, Some(SEARCH_EVERY)),
-                    better = due_sql("e.file_first", &SEARCH_AFTER_FILE, None),
-                    another = due_sql("e.replace_asked", &SEARCH_AFTER_FILE, None),
+                    wanted = due("e.aired", &SEARCH_AFTER_AIRING, Some(SEARCH_EVERY)),
+                    better = due("e.file_first", &SEARCH_AFTER_FILE, None),
+                    another = due("e.replace_asked", &SEARCH_AFTER_FILE, None),
                     had = resolution_sql("e.file_quality"),
                     wish = resolution_sql("s.resolution"),
                     free = free_sql("?1"),
@@ -469,27 +467,6 @@ impl Store {
     }
 }
 
-/// When the episode `e` is next due for a search, in SQL: the first of the times `after` the SQL
-/// `since` that is after its last search, then `every` after that search, or never again.
-fn due_sql(since: &str, after: &[i64], every: Option<i64>) -> String {
-    let mut sql = String::from("CASE");
-    for (index, after) in after.iter().enumerate() {
-        let never = if index == 0 {
-            "e.searched IS NULL OR "
-        } else {
-            ""
-        };
-        sql.push_str(&format!(
-            " WHEN {never}e.searched < {since} + {after} THEN {since} + {after}"
-        ));
-    }
-    if let Some(every) = every {
-        sql.push_str(&format!(" ELSE e.searched + {every}"));
-    }
-    sql.push_str(" END");
-    sql
-}
-
 /// Whether nothing is under way for the episode `e` at the time `now`, in SQL: it is not held, no
 /// live grab holds it, and no waiting search names it, its season or its show.
 fn free_sql(now: &str) -> String {
@@ -511,23 +488,6 @@ pub(super) fn fetched_sql(episode: &str) -> String {
         "EXISTS (SELECT 1 FROM series_grab_episode ge JOIN series_grab g ON g.nzo_id = ge.nzo_id \
          WHERE ge.episode = {episode} AND g.settled IS NULL)"
     )
-}
-
-/// The resolution that the text of a quality or of a filter in the SQL `column` begins with, as a
-/// number that is larger for a larger one, in SQL.
-fn resolution_sql(column: &str) -> String {
-    let known = [
-        Resolution::R480,
-        Resolution::R576,
-        Resolution::R720,
-        Resolution::R1080,
-        Resolution::R2160,
-    ];
-    let cases: String = known
-        .iter()
-        .map(|known| format!(" WHEN {column} LIKE '{known}%' THEN {}", *known as u8))
-        .collect();
-    format!("CASE{cases} ELSE 0 END")
 }
 
 /// Whether the episode whose id is the SQL `episode` is held at the time `now`, in SQL.
