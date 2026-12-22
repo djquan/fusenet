@@ -98,15 +98,24 @@ pub enum SearchNote {
     NothingWanted,
     /// The indexers answered, and nothing they listed was grabbed.
     NothingFound,
+    /// The same, and each release of the movie that they listed is a cam or another leak.
+    OnlyLeaks,
+    /// The same, and they listed the movie in resolutions that are not wanted.
+    OtherResolutions,
     /// No indexer answered.
     NoIndexerAnswered,
+    /// The library is not a folder that is there, so nothing was asked for.
+    NoLibrary,
 }
 
 impl SearchNote {
-    const ALL: [Self; 3] = [
+    const ALL: [Self; 6] = [
         Self::NothingWanted,
         Self::NothingFound,
+        Self::OnlyLeaks,
+        Self::OtherResolutions,
         Self::NoIndexerAnswered,
+        Self::NoLibrary,
     ];
 
     /// The words of the note, which are also the text the store holds.
@@ -114,8 +123,28 @@ impl SearchNote {
         match self {
             Self::NothingWanted => "nothing wanted",
             Self::NothingFound => "nothing found",
+            Self::OnlyLeaks => "only a cam found",
+            Self::OtherResolutions => "found only in other resolutions",
             Self::NoIndexerAnswered => "no indexer answered",
+            Self::NoLibrary => "the library's folder is not there",
         }
+    }
+
+    /// The words a page has for it beside what is looked for. `None` when nothing was looked for.
+    pub const fn said(self) -> Option<&'static str> {
+        match self {
+            Self::NothingWanted => None,
+            Self::NothingFound => Some("Not found"),
+            Self::OnlyLeaks => Some("Only a cam"),
+            Self::OtherResolutions => Some("Only other resolutions"),
+            Self::NoIndexerAnswered => Some("No indexer answered"),
+            Self::NoLibrary => Some("The library's folder is not there"),
+        }
+    }
+
+    /// Whether the search could not be made, and not only that it found nothing.
+    pub const fn is_failure(self) -> bool {
+        matches!(self, Self::NoIndexerAnswered | Self::NoLibrary)
     }
 
     /// The note a text of the store says. `None` for the notes an earlier version wrote of a

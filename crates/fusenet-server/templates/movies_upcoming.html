@@ -11,7 +11,7 @@
 <thead><tr><th scope="col" class="col-aired">Date</th><th scope="col" class="col-title">Title</th><th scope="col" class="col-status">Release</th></tr></thead>
 <tbody>
 {% for row in rows %}<tr>
-<td class="col-aired"><time datetime="{{ row.day.iso }}">{{ row.day.text }}</time></td>
+<td class="col-aired"><time datetime="{{ row.day.iso }}" data-day>{{ row.day.text }}</time></td>
 <td class="col-title"><a href="{{ chrome.base }}/movies/{{ row.movie }}">{{ row.heading }}</a></td>
 <td class="col-status">{{ row.place }}</td>
 </tr>

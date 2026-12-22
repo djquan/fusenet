@@ -577,11 +577,7 @@ impl Note {
     /// What the last search for an episode that is not here came to. One that grabbed it says
     /// nothing: what became of the grab is said.
     fn of_search(search: &LastSearch) -> Option<Self> {
-        let text = match search.result.note? {
-            SearchNote::NothingWanted => return None,
-            SearchNote::NothingFound => "Not found",
-            SearchNote::NoIndexerAnswered => "No indexer answered",
-        };
+        let text = search.result.note?.said()?;
         Some(Self {
             at: Some(When::of(search.at)),
             ..Self::plain(text.to_owned())
@@ -753,7 +749,7 @@ pub fn result_text(target: SeriesTarget, label: &str, result: &SearchResult) -> 
 
 /// Whether a search came to nothing because it could not be made.
 pub fn is_failure(result: &SearchResult) -> bool {
-    result.grabbed == 0 && result.note == Some(SearchNote::NoIndexerAnswered)
+    result.grabbed == 0 && result.note.is_some_and(SearchNote::is_failure)
 }
 
 /// One row of a season's table.
@@ -763,6 +759,8 @@ pub struct Episode {
     pub show: SeriesId,
     /// `None` for a special TVmaze gives no number, which has no button: it is never wanted.
     pub number: Option<u16>,
+    /// Its number over all the seasons, where its releases have that one and it is another.
+    pub absolute: Option<u16>,
     pub title: String,
     /// `S01E02`. Empty for a special with no number.
     pub code: String,
@@ -815,6 +813,7 @@ impl Episode {
             id: view.id,
             show: show.id,
             number: Some(view.number),
+            absolute: view.absolute.filter(|number| *number != view.number),
             search: (view.state != EpisodeState::Unaired && !has && !coming)
                 .then(|| SearchButton::of(target, &name, searching)),
             replacing: (has && (view.better.is_none() || view.replacing()))
@@ -866,6 +865,7 @@ impl Episode {
                 .then(|| [("q", format!("{} {}", show.title, view.title))])
                 .and_then(|query| serde_urlencoded::to_string(query).ok()),
             number: None,
+            absolute: None,
             code: String::new(),
             wanted: false,
             coming: false,
@@ -937,6 +937,25 @@ impl Season {
             monitored: numbered().all(|episode| episode.monitored),
             folded: episodes.iter().all(|episode| episode.idle),
             episodes,
+        }
+    }
+
+    /// The class of its table, which makes room for numbers of three digits or of two counts.
+    pub fn numbers_class(&self) -> &'static str {
+        if self
+            .episodes
+            .iter()
+            .any(|episode| episode.absolute.is_some())
+        {
+            " episodes--counted"
+        } else if self
+            .episodes
+            .iter()
+            .any(|episode| episode.number > Some(99))
+        {
+            " episodes--long"
+        } else {
+            ""
         }
     }
 
@@ -1218,6 +1237,7 @@ mod tests {
             id: EpisodeId::new(id),
             season,
             number,
+            absolute: None,
             title: format!("Episode {number}"),
             aired: Some(Timestamp::from_secs(NOW.secs() - 100)),
             only_day: None,

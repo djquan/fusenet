@@ -726,8 +726,8 @@ async fn retitled(
     }
 }
 
-/// What the numbering of a show's page asks. The page shows the choice already, so the answer
-/// changes nothing on it and says that it was taken.
+/// What the numbering of a show's page asks. The answer is its seasons, whose episodes say the numbers
+/// that its releases have.
 async fn numbering(visit: &Visit, id: SeriesId, fields: &[(String, String)]) -> Response<Body> {
     let wanted = field(fields, "numbering");
     let Some(choice) = (model::NUMBERINGS.iter()).find(|choice| choice.value == wanted) else {
@@ -739,8 +739,14 @@ async fn numbering(visit: &Visit, id: SeriesId, fields: &[(String, String)]) -> 
     if !visit.htmx {
         return reply::redirect(&visit.at(&format!("/series/{id}")));
     }
+    let show = match open(visit, id).await {
+        Ok(show) => show,
+        Err(refusal) => return refusal,
+    };
+    let base = visit.base.as_str();
     let said = format!("Numbering: {}", choice.label);
-    with_notice(reply::empty(StatusCode::NO_CONTENT), Kind::Ok, &said)
+    let seasons = fragment(&view::ShowFragment { base, show: &show });
+    with_notice(seasons, Kind::Ok, &said)
 }
 
 async fn add(visit: &Visit, tvmaze: u32, fields: &[(String, String)]) -> Response<Body> {

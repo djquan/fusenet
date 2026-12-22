@@ -14,7 +14,7 @@
 <td class="col-network">{{ show.network }}</td>
 <td class="col-status">{{ show.status }}</td>
 <td class="col-count"><span class="had">{% call s::fuse(show.had, show.aired) %}{% endcall %}{{ show.had }}/{{ show.aired }}</span></td>
-<td class="col-aired" data-label="Next">{% call s::day(show.next) %}{% endcall %}</td>
+<td class="col-aired" data-label="Airs">{% call s::day(show.next) %}{% endcall %}</td>
 </tr>
 {% endfor %}</tbody>
 </table>

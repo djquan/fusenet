@@ -65,6 +65,7 @@ pub(super) struct Unanswered {
     target: SeriesTarget,
     asked: Timestamp,
     finished: Timestamp,
+    note: SearchNote,
 }
 
 impl Unanswered {
@@ -78,18 +79,22 @@ impl Unanswered {
     }
 }
 
-/// The searches of the show `series`, or of every show, that no indexer answered.
+/// The searches of the show `series`, or of every show, that no indexer answered, or that were not made
+/// for want of the library.
 pub(super) fn unanswered(
     conn: &Connection,
     series: Option<SeriesId>,
 ) -> Result<Vec<Unanswered>, StoreError> {
     let mut statement = conn.prepare(
-        "SELECT series, season, episode, asked, finished FROM series_search \
-         WHERE finished IS NOT NULL AND note = ?2 AND (?1 IS NULL OR series = ?1)",
+        "SELECT series, season, episode, asked, finished, note FROM series_search \
+         WHERE finished IS NOT NULL AND note IN (?2, ?3) AND (?1 IS NULL OR series = ?1)",
     )?;
-    let note = SearchNote::NoIndexerAnswered.as_str();
-    let rows = statement.query_map(params![series.map(SeriesId::get), note], |row| {
+    let [silent, away] = [SearchNote::NoIndexerAnswered, SearchNote::NoLibrary];
+    let of = params![series.map(SeriesId::get), silent.as_str(), away.as_str()];
+    let rows = statement.query_map(of, |row| {
+        let note: String = row.get(5)?;
         Ok(Unanswered {
+            note: if note == away.as_str() { away } else { silent },
             target: search_target(SeriesId::new(row.get(0)?), row.get(1)?, row.get(2)?),
             asked: time(row, 3)?,
             finished: time(row, 4)?,
@@ -138,13 +143,12 @@ impl Asked {
             .iter()
             .filter(|search| search.covers(series, season, id))
             .filter(|search| self.searched.is_none_or(|at| at < search.asked))
-            .map(|search| search.finished)
-            .max();
+            .max_by_key(|search| search.finished);
         let result = |grabbed, note| SearchResult { grabbed, note };
-        if let Some(at) = silent {
+        if let Some(search) = silent {
             return Some(LastSearch {
-                at,
-                result: result(0, Some(SearchNote::NoIndexerAnswered)),
+                at: search.finished,
+                result: result(0, Some(search.note)),
             });
         }
         let at = self.searched?;

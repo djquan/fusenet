@@ -9,7 +9,7 @@
 
 use fusenet_config::Settings;
 
-use crate::domain::MovieId;
+use crate::domain::{MovieId, SeriesId};
 use crate::http::body::Params;
 
 /// The most copies one result lists and one link names: more than the indexers anyone has.
@@ -19,12 +19,14 @@ pub const MAX_COPIES: usize = 16;
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Whose {
     Movie(MovieId),
+    Show(SeriesId),
 }
 
 impl std::fmt::Display for Whose {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
             Self::Movie(id) => write!(f, "movie-{id}"),
+            Self::Show(id) => write!(f, "show-{id}"),
         }
     }
 }
@@ -34,6 +36,7 @@ impl Whose {
     pub fn path(self) -> String {
         match self {
             Self::Movie(id) => format!("/movies/{id}"),
+            Self::Show(id) => format!("/series/{id}"),
         }
     }
 
@@ -41,6 +44,7 @@ impl Whose {
     pub fn category(self, settings: &Settings) -> &str {
         match self {
             Self::Movie(_) => settings.movies.category.as_str(),
+            Self::Show(_) => settings.series.category.as_str(),
         }
     }
 
@@ -49,6 +53,7 @@ impl Whose {
         let id = release_number(id)?;
         match kind {
             "movie" => Some(Self::Movie(MovieId::new(id))),
+            "show" => Some(Self::Show(SeriesId::new(id))),
             _ => None,
         }
     }

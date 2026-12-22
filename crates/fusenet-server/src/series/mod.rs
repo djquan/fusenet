@@ -27,6 +27,7 @@ mod error;
 mod hunt;
 mod import;
 mod model;
+mod pick;
 mod titles;
 mod tvmaze;
 mod watch;
@@ -341,13 +342,13 @@ impl Series {
         }))
     }
 
-    /// The show that grabbed each of `jobs`, for those that a watched show did, from one read of
-    /// the store, or none when the watcher grabbed none of them. A read that fails is logged, and
+    /// The show that each of `jobs` was grabbed for, by the watcher or by a person, from one read of
+    /// the store, or none when none of them can be one. A read that fails is logged, and
     /// finds nothing: the jobs are listed without their shows.
     pub async fn shows_of(&self, jobs: &[JobRow]) -> HashMap<NzoId, ShowOfJob> {
         let grabbed: Vec<NzoId> = jobs
             .iter()
-            .filter(|job| job.source.is_series_grab())
+            .filter(|job| job.source.is_series_grab() || job.source.is_picked())
             .map(|job| job.nzo_id.clone())
             .collect();
         if grabbed.is_empty() {

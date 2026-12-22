@@ -12,7 +12,7 @@
 - `mov-upgrade` a film with that tick takes the first release of the wanted resolution or a lower one, and for 14 days a better one replaces its file by the rules of [upgrades](upgrades.md). The replaced file is whole in `<library>/.fusenet/replaced/<n>/` for 7 days. Search is offered while the file is below the wanted resolution.
 - `mov-replace` Replace, in the Details of a film that is here, blocks the release its file came from, searches at once, and keeps the file until another is in the library. Keep takes it back.
 - `mov-told` a destination that wants movies is told once that a film is ready, and again after a Replace, with a link to its page. An upgrade is told to nobody.
-- `mov-links` the category of a film's job links to the film in the Queue and in History, and Upcoming has Copy calendar link.
+- `mov-links` the category of a film's job links to the film in the Queue and in History, and Upcoming has Copy link.
 - `mov-readd` Remove leaves the file, and a movie that is added again has it.
 
 ## How to get to it (user POV)

@@ -11,10 +11,10 @@
 <input type="hidden" name="csrf" value="{{ chrome.csrf }}"><input type="hidden" name="then" value="{{ then }}">
 <div class="fields">
 <div class="tmdb-key">{% call m::field(key) %}{% endcall %}
-<a href="{{ keys }}" rel="noreferrer noopener" target="_blank">TMDB</a></div>
+<a href="{{ keys }}" rel="noreferrer noopener" target="_blank">Get a key</a></div>
 {% call m::field(region) %}{% endcall %}
 {% call m::field(category) %}{% endcall %}
-<div id="movies-folder" class="series-folder" hx-get="{{ here }}" hx-trigger="change from:#movies-category" hx-include="#movies-category" hx-select="#movies-folder" hx-swap="outerHTML">{% call m::field(folder) %}{% endcall %}
+<div id="movies-folder" class="series-folder fields-row" hx-get="{{ here }}" hx-trigger="change from:#movies-category" hx-include="#movies-category" hx-select="#movies-folder" hx-swap="outerHTML">{% call m::field(folder) %}{% endcall %}
 {% if let Some(path) = self.lands_view() %}<code>{{ path }}</code>
 {% endif %}</div>
 </div>

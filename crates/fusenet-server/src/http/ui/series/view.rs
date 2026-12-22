@@ -11,6 +11,7 @@ use super::model::{
     Searching, Season, Show, Sort, SortKey, TVMAZE, Title,
 };
 use crate::domain::{EpisodeId, Monitor, SeriesId};
+use crate::http::calendar;
 use crate::http::ui::Chrome;
 use crate::http::ui::settings::Tab;
 
@@ -275,5 +276,5 @@ pub struct UpcomingPage<'a> {
     pub count: String,
     pub rows: Vec<AcrossLine>,
     /// The address of the calendar feed, for its Copy button.
-    pub calendar: String,
+    pub calendar: calendar::Link,
 }

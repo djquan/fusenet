@@ -382,7 +382,7 @@ async fn live(visit: &Visit, page: Polled) -> Result<Response<Body>, MovieError>
         };
         if let Some((_, Some(result))) = visit.app.store().movie_search_row(search).await? {
             said.push(model::result_text(&movie.title, &result));
-            if result.note == Some(SearchNote::NoIndexerAnswered) {
+            if result.note.is_some_and(SearchNote::is_failure) {
                 kind = Kind::Error;
             }
         }
@@ -493,7 +493,7 @@ async fn search(visit: &Visit, id: MovieId) -> Result<Response<Body>, MovieError
 }
 
 /// Asks for another file in the place of the one the movie has, or keeps that one, and answers with
-/// what the page says of it, whose Details stay open. The event wakes the page's poller, which says
+/// what the page says of it. The event wakes the page's poller, which says
 /// what the search came to.
 async fn replace(visit: &Visit, id: MovieId, on: bool) -> Result<Response<Body>, MovieError> {
     let movies = visit.app.movies();
@@ -506,8 +506,7 @@ async fn replace(visit: &Visit, id: MovieId, on: bool) -> Result<Response<Body>,
     if !visit.htmx {
         return Ok(go(visit, &format!("/movies/{id}")));
     }
-    let mut movie = open(visit, id).await?.ok_or(MovieError::NotFound)?;
-    movie.open = true;
+    let movie = open(visit, id).await?.ok_or(MovieError::NotFound)?;
     let search = search.map(|search| format!("{id}.{search}"));
     let mut answer = fragment(&view::ReplaceFragment {
         base: &visit.base,

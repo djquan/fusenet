@@ -56,8 +56,8 @@ pub(super) struct Part {
 
 /// The episodes of the show that `grab` holds, each with the file it has now. Whether the release
 /// beats that file is judged as of the grab: a window that closed while the release was fetched
-/// does not waste it.
-pub(super) fn parts(rows: &SeriesEpisodes, grab: &SeriesGrab) -> Vec<Part> {
+/// does not waste it. One a person picked on the Search page beats every file.
+pub(super) fn parts(rows: &SeriesEpisodes, grab: &SeriesGrab, is_picked: bool) -> Vec<Part> {
     let wish = wish(&rows.series);
     let picture = Picture {
         quality: grab.quality,
@@ -81,6 +81,7 @@ pub(super) fn parts(rows: &SeriesEpisodes, grab: &SeriesGrab) -> Vec<Part> {
                 picture,
                 grab.grabbed,
             )
+            .or_picked(is_picked)
         }),
     })
     .collect()

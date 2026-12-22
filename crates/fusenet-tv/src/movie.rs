@@ -94,11 +94,17 @@ pub struct Listed<'a> {
 
 /// The offers whose names read as a movie's and have no [`Flaw`] ([`parse`]).
 pub fn read(offers: &[Offer]) -> Vec<Listed<'_>> {
+    let mut listed = read_all(offers);
+    listed.retain(|listed| listed.release.flaw.is_none());
+    listed
+}
+
+fn read_all(offers: &[Offer]) -> Vec<Listed<'_>> {
     offers
         .iter()
         .enumerate()
         .filter_map(|(index, offer)| {
-            let release = parse(&offer.title).filter(|release| release.flaw.is_none())?;
+            let release = parse(&offer.title)?;
             Some(Listed {
                 index,
                 offer,
@@ -187,6 +193,35 @@ pub fn picture_of(name: &str) -> Option<Picture> {
         quality: release.quality,
         revision: release.revision,
     })
+}
+
+/// Why no release of a movie is taken though some are listed.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Refused {
+    /// Each is a [leak](Flaw::Leaked).
+    Leaked,
+    /// Some are none, and in a resolution that is not wanted.
+    Resolution,
+}
+
+/// Why none of the `offers` that are of `movie` is taken for it. `None` when there is another reason, or
+/// no such offer.
+pub fn refused(movie: &Wanted, offers: &[Offer]) -> Option<Refused> {
+    let keys = movie.keys();
+    let own = read_all(offers)
+        .into_iter()
+        .filter(|listed| (movie.foreign || !listed.release.dubbed) && listed.is_of(movie, &keys));
+    let mut leaked = false;
+    for listed in own {
+        match listed.release.flaw {
+            None if !movie.wish.takes(listed.release.quality.resolution) => {
+                return Some(Refused::Resolution);
+            }
+            Some(Flaw::Leaked) => leaked = true,
+            _ => {}
+        }
+    }
+    leaked.then_some(Refused::Leaked)
 }
 
 /// For each of `offers`, which of `movies` it is a release of by the first two rules of [`choose`],

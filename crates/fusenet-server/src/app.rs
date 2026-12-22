@@ -1,5 +1,6 @@
 //! The server's shared state, which every handler reaches through one cheap clone.
 
+use std::collections::HashSet;
 use std::net::{IpAddr, SocketAddr};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -87,6 +88,8 @@ struct Inner {
     logins: Mutex<LoginThrottle>,
     forwarded: Mutex<Option<(IpAddr, Instant)>>,
     failures: Mutex<FailureLog>,
+    /// The addresses whose calendar was refused, each told of once.
+    calendars_refused: Mutex<HashSet<IpAddr>>,
     /// The places of the tests of a news server that may run at once.
     server_tests: Semaphore,
     /// The news server's password the first-run page was sent and has not saved yet: the page
@@ -186,6 +189,7 @@ impl AppState {
                 logins: Mutex::default(),
                 forwarded: Mutex::default(),
                 failures: Mutex::default(),
+                calendars_refused: Mutex::default(),
                 server_tests: Semaphore::new(AT_ONCE),
                 setup_news_password: Mutex::new(None),
                 scan_now: ScanNow::new(),
@@ -305,6 +309,10 @@ impl AppState {
             0 => format!("{what} from {ip}"),
             n => format!("{what} from {ip} ({n} more since the last row)"),
         };
+        self.warn_of_refused(text);
+    }
+
+    fn warn_of_refused(&self, text: String) {
         tracing::warn!("{text}");
         // A login try that a dropped connection ends is written down from its drop, which may
         // come as the runtime shuts down.
@@ -317,6 +325,19 @@ impl AppState {
                 tracing::warn!(%error, "could not write a warning row");
             }
         });
+    }
+
+    /// A refused calendar request is written down once for an address while the server runs: a calendar
+    /// that follows an old link asks every few minutes for as long as it is there.
+    pub fn refused_calendar(&self, ip: IpAddr) {
+        /// The addresses that are remembered; none after them is written down.
+        const ADDRESSES: usize = 30;
+        let mut told = locked(&self.inner.calendars_refused);
+        if told.len() < ADDRESSES && told.insert(ip) {
+            self.warn_of_refused(format!(
+                "a calendar request without its key was refused from {ip}"
+            ));
+        }
     }
 
     /// Notes that a request arrived with forwarded headers from `peer`, which is not a trusted

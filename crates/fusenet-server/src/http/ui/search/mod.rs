@@ -36,6 +36,7 @@ use axum::body::Body;
 use axum::http::{Response, StatusCode};
 use fusenet_config::Settings;
 use fusenet_newznab::{STANDARD_CATEGORIES, category_name};
+use fusenet_tv::movie;
 
 use super::queue::model::QueueState;
 use super::{Chrome, Visit, fmt};
@@ -678,20 +679,23 @@ async fn rows_of(visit: &Visit, posts: Vec<&Post>, now: i64) -> Vec<ResultRow> {
         .collect()
 }
 
-/// The watched movie each of `posts` is a release of. A read of the store that fails is logged, and
-/// finds none: each goes where its category says.
+/// The watched movie or show each of `posts` is a release of. A read of the store that fails is
+/// logged, and finds none: each goes where its category says.
 async fn whose(visit: &Visit, posts: &[&Post]) -> Vec<Option<Whose>> {
     let offers = offers(posts.iter().copied(), |_| false);
-    match visit.app.movies().whose(&offers).await {
-        Ok(movies) => movies
-            .into_iter()
-            .map(|movie| movie.map(Whose::Movie))
-            .collect(),
-        Err(error) => {
-            tracing::warn!(%error, "the Search page could not look for the movies of its releases");
-            vec![None; posts.len()]
-        }
-    }
+    let movies = visit.app.movies().whose(&offers).await;
+    let movies = movies.unwrap_or_else(|error| {
+        tracing::warn!(%error, "the Search page could not look for the movies of its releases");
+        vec![None; posts.len()]
+    });
+    let shows = visit.app.series().whose(&offers).await;
+    let shows = shows.unwrap_or_else(|error| {
+        tracing::warn!(%error, "the Search page could not look for the shows of its releases");
+        vec![None; posts.len()]
+    });
+    let both = shows.into_iter().zip(movies);
+    both.map(|(show, movie)| show.map(Whose::Show).or(movie.map(Whose::Movie)))
+        .collect()
 }
 
 /// The copies of a post that its row lists: the best, then the others, at most [`MAX_COPIES`].
@@ -786,6 +790,9 @@ fn row_of(
             lands_in(settings, number)
         },
         of: whose.map(Whose::path),
+        cam: number.is_some_and(|number| number / 1000 == 2)
+            && movie::parse(&item.title)
+                .is_some_and(|release| release.flaw == Some(movie::Flaw::Leaked)),
         info: item.comments.clone().filter(|link| is_web_link(link)),
         mark,
         sources: String::new(),
@@ -1081,6 +1088,15 @@ async fn library_pick(
             (
                 picked.map(|pick| pick.map(LibraryPick::Movie)),
                 movies.library(),
+            )
+        }
+        Whose::Show(id) => {
+            let series = visit.app.series();
+            let picked = series.pick(id, &release.title, release.posted).await;
+            let picked = picked.map_err(|error| error.to_string());
+            (
+                picked.map(|pick| pick.map(LibraryPick::Series)),
+                series.library(),
             )
         }
     };

@@ -7,7 +7,7 @@
 # the file came from is blocked, the other is fetched and filed, the first 1080p file is in replaced/
 # too, and the phone is told. Each file is compared byte for byte with the one that was posted, and
 # three NZBs are fetched in all. History links the jobs to the movie, and the feed that Upcoming's
-# Copy calendar link gives has the day Film Returns came to cinemas. Everything a phone is told goes to the
+# Copy link gives has the day Film Returns came to cinemas. Everything a phone is told goes to the
 # fake Pushover. Needs:
 #   PAYLOAD="a.720p.mkv:200000 b.1080p.mkv:300000 c.1080p.mkv:310000" scripts/launch.sh --serve --serve-news --serve-tmdb --serve-pushover
 # The journey starts its own indexers. Writes evidence/movie-upgrades/ in the run directory.
@@ -169,7 +169,7 @@ expect "each of the three jobs in History links to the movie" \
 expect "Film Returns is added" test "$(post /movies/add/604)" = 303
 page /movies/upcoming > "$d/upcoming.html"
 link=$(sed -n 's|.*aria-hidden="true">\(http[^<]*/calendar.ics?key=[0-9a-f]*\)<.*|\1|p' "$d/upcoming.html")
-expect "Upcoming has Copy calendar link, at the address a phone uses" \
+expect "Upcoming has Copy link, at the address a phone uses" \
   sh -c "case '$link' in '$site'/calendar.ics\?key=*) ;; *) exit 1 ;; esac"
 curl -s -m 30 "$WEB_URL${link#"$site"}" > "$d/calendar.ics"
 expect "the calendar it gives has the day Film Returns came to cinemas" \

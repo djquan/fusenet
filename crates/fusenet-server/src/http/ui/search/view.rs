@@ -155,6 +155,8 @@ pub struct ResultRow {
     pub of: Option<String>,
     /// The release's page, when its indexer gave an http or https one.
     pub info: Option<String>,
+    /// Whether it is a movie filmed in a cinema or leaked another way, which no watcher takes.
+    pub cam: bool,
     pub mark: Mark,
     /// `3 sources` for a release that several indexers list, or empty.
     pub sources: String,
@@ -437,6 +439,7 @@ mod tests {
             category: title.to_owned(),
             lands: title.to_owned(),
             of: None,
+            cam: false,
             info: Some("https://indexer.example/details/7?a=1&b=2".to_owned()),
             mark,
             sources: String::new(),

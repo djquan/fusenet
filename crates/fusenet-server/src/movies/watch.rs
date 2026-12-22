@@ -27,7 +27,7 @@ use crate::collect::offers::Gone;
 use crate::collect::replaced;
 use crate::collect::stand::{Has, leaving};
 use crate::collect::step::{Failing, Reach, Stopped, import_wait, secs};
-use crate::domain::{BlockReason, Outcome, Phase, Timestamp};
+use crate::domain::{Asker, BlockReason, Outcome, Phase, SearchNote, Timestamp};
 use crate::store::{MovieEnd, MovieGrab, Placing};
 
 /// How long the watcher waits for something to wake it before it looks again.
@@ -42,6 +42,9 @@ const HELD: &str = "five of its releases were blocked in a week, so it is grabbe
 
 /// The warning of a key that TMDB takes no more, until it takes one again.
 const KEY_REFUSED: &str = "TMDB refused the key of Settings, Movies.";
+
+/// How many searches a person asked for are ended at a time while there is no library.
+const ASKED_AT_ONCE: u32 = 100;
 
 /// The watcher of the movies.
 pub struct Watch {
@@ -134,6 +137,7 @@ impl Watch {
         self.refresh(state).await?;
         let library = self.app.movies().library();
         if !library.is_there() {
+            self.give_up_searches().await?;
             let text = format!(
                 "The library {} is not a folder that is there, so no movie is grabbed.",
                 library.root().display()
@@ -150,6 +154,21 @@ impl Watch {
             .is_none_or(|at| now.secs().saturating_sub(at.secs()) >= secs(every));
         if due && hunter.feed().await? {
             state.fed = Some(now);
+        }
+        Ok(())
+    }
+
+    /// Ends each search that a person asked for while there is no library: they are told why, and the
+    /// watcher's own wait for it.
+    async fn give_up_searches(&self) -> Result<(), Stopped> {
+        let (store, now) = (self.app.store(), self.app.movies().clock().now());
+        let queue = store.queued_movie_searches(ASKED_AT_ONCE).await;
+        let queue = queue.reached("read the queue of searches")?;
+        for search in queue.unwrap_or_default() {
+            if search.asker == Asker::Person {
+                let ended = store.finish_movie_search(search.id, now, Some(SearchNote::NoLibrary));
+                ended.await.reached("finish a search")?;
+            }
         }
         Ok(())
     }

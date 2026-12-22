@@ -31,7 +31,7 @@ use crate::collect::offers::Gone;
 use crate::collect::replaced;
 use crate::collect::stand::leaving;
 use crate::collect::step::{Failing, Reach, Stopped, import_wait, secs};
-use crate::domain::{Asker, BlockReason, Outcome, Phase, SeriesTarget, Timestamp};
+use crate::domain::{Asker, BlockReason, Outcome, Phase, SearchNote, SeriesTarget, Timestamp};
 use crate::store::{Placing, SeriesGrab, Settlement};
 
 /// How long the watcher waits for something to wake it before it looks again.
@@ -44,6 +44,9 @@ const JOB_POLL: Duration = Duration::from_secs(2);
 /// What the warning of an episode that its blocks hold says after the show and the episode.
 const HELD: &str = "five of its releases were blocked in a week, so it is grabbed again only \
                     when it is searched for";
+
+/// How many searches a person asked for are ended at a time while there is no library.
+const ASKED_AT_ONCE: u32 = 100;
 
 /// The watcher of the shows.
 pub struct Watch {
@@ -143,6 +146,7 @@ impl Watch {
         self.refresh().await?;
         let library = self.app.series().library();
         if !library.is_there() {
+            self.give_up_searches().await?;
             let text = format!(
                 "The library {} is not a folder that is there, so no episode is grabbed.",
                 library.root().display()
@@ -159,6 +163,22 @@ impl Watch {
             .is_none_or(|at| now.secs().saturating_sub(at.secs()) >= secs(every));
         if due && hunter.feed().await? {
             state.fed = Some(now);
+        }
+        Ok(())
+    }
+
+    /// Ends each search that a person asked for while there is no library: they are told why, and the
+    /// watcher's own wait for it.
+    async fn give_up_searches(&self) -> Result<(), Stopped> {
+        let (store, now) = (self.app.store(), self.app.series().clock().now());
+        let queue = store.queued_series_searches(ASKED_AT_ONCE).await;
+        let queue = queue.reached("read the queue of searches")?;
+        for search in queue.unwrap_or_default() {
+            if search.asker == Asker::Person {
+                let ended =
+                    store.finish_series_search(search.id, now, 0, Some(SearchNote::NoLibrary));
+                ended.await.reached("finish a search")?;
+            }
         }
         Ok(())
     }
@@ -180,12 +200,13 @@ impl Watch {
             let Some(row) = store.job(&grab.nzo_id).await.reached("read a job")? else {
                 continue;
             };
+            let is_picked = row.as_ref().is_some_and(|row| row.source.is_picked());
             match row.map(|row| row.phase) {
                 None => self.block(state, &grab, BlockReason::Removed).await?,
                 Some(Phase::Finished(Outcome::Completed { .. }))
                     if grab.next_try.is_some_and(|at| at > now) => {}
                 Some(Phase::Finished(Outcome::Completed { storage, .. })) => {
-                    self.import(state, &grab, &storage).await?;
+                    self.import(state, &grab, &storage, is_picked).await?;
                 }
                 Some(Phase::Finished(Outcome::Failed { kind, .. })) => {
                     self.block(state, &grab, BlockReason::Failed(Some(kind)))
@@ -269,6 +290,7 @@ impl Watch {
         state: &mut State,
         grab: &SeriesGrab,
         storage: &Path,
+        is_picked: bool,
     ) -> Result<(), Stopped> {
         let series = self.app.series();
         let Some(Some(rows)) = self
@@ -294,7 +316,7 @@ impl Watch {
             storage: storage.to_owned(),
             quality: grab.quality,
             placing: grab.placing.clone(),
-            parts: import::parts(&rows, grab),
+            parts: import::parts(&rows, grab, is_picked),
             naming: import::naming(&rows, grab),
         };
         let (runtime, noting) = (Handle::current(), self.app.store().clone());
