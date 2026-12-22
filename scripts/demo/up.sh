@@ -96,7 +96,7 @@ tvmaze_port=$(port_of tvmaze)
   echo
   echo "[web]"
   echo "listen = \"$LISTEN_IP:$PORT\""
-  echo 'allowed_hosts = ["fw13", "fw13.taild6e7b.ts.net", "100.112.153.99", "localhost", "127.0.0.1"]'
+  echo "allowed_hosts = [\"${LISTEN_NAME%%.*}\", \"$LISTEN_NAME\", \"$LISTEN_IP\", \"localhost\", \"127.0.0.1\"]"
   # The hash of the demo's password, in the form fusenet stores it. `fusenet auth set-password`
   # takes 8 characters at least, and the demo's password is shorter.
   echo "password_hash = \"$(python3 -I "$here/seed.py" password-hash "$PASSWORD")\""

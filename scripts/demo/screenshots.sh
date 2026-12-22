@@ -5,18 +5,25 @@
 # PNGs to the branch pr-screenshots, under the current branch's name, and prints the Markdown that
 # shows them in the pull request's body. main never holds them.
 #
-# usage: scripts/demo/screenshots.sh [--publish] PATH...
+# A page that shows where this machine is (shows-place.js) is named, and nothing is published.
+# With --phone the pages are 390x844, in files that end in -phone, beside the others.
+#
+# usage: scripts/demo/screenshots.sh [--phone] [--publish] PATH...
 #   scripts/demo/screenshots.sh --publish /series /settings/series '/series/add?q=lantern'
 set -euo pipefail
 . "$(dirname "$0")/common.sh"
 repo=$(git -C "$(dirname "$0")" rev-parse --show-toplevel)
 
-publish=0
-if [ "${1:-}" = --publish ]; then
-  publish=1
+publish=0 width=1280 height=900 suffix=
+while :; do
+  case "${1:-}" in
+    --publish) publish=1 ;;
+    --phone) width=390 height=844 suffix=-phone ;;
+    *) break ;;
+  esac
   shift
-fi
-[ "$#" -gt 0 ] || { echo "usage: scripts/demo/screenshots.sh [--publish] PATH..." >&2; exit 2; }
+done
+[ "$#" -gt 0 ] || { echo "usage: scripts/demo/screenshots.sh [--phone] [--publish] PATH..." >&2; exit 2; }
 
 url=${URL%/}
 branch=$(git -C "$repo" branch --show-current)
@@ -28,14 +35,16 @@ cookie=$(curl -si -m 20 -H "Origin: $url" --data-urlencode "password=$PASSWORD" 
 [ -n "$cookie" ] || { echo "cannot sign in to the demo at $url: run scripts/demo/up.sh" >&2; exit 1; }
 
 # A path's file name: its letters and digits, the rest as dashes.
-name_of() { local name; name=$(printf '%s' "${1#/}" | tr -c 'A-Za-z0-9' '-'); echo "${name:-root}.png"; }
+name_of() { local name; name=$(printf '%s' "${1#/}" | tr -c 'A-Za-z0-9' '-'); echo "${name:-root}$suffix.png"; }
 
 commands() {
   jq -cn --arg url "$url" --arg value "$cookie" '{cmd: "cookie", name: "fusenet_session", value: $value, url: $url}'
-  jq -cn '{cmd: "viewport", width: 1280, height: 900, scale: 2}'
+  jq -cn --argjson w "$width" --argjson h "$height" '{cmd: "viewport", width: $w, height: $h, scale: 2}'
   jq -cn '{cmd: "scheme", value: "dark"}'
   for path in "$@"; do
     jq -cn --arg url "$url$path" '{cmd: "goto", url: $url}'
+    jq -cn --rawfile shows "$(dirname "$0")/shows-place.js" --arg name "$LISTEN_NAME" --arg page "$path" \
+      '{cmd: "eval", expr: "(\($shows | sub("^(//[^\n]*\n)+"; "") | rtrimstr("\n")))(\($name | tojson)) ? \("PLACE " + $page | tojson) : true"}'
     jq -cn --arg path "$out/$(name_of "$path")" '{cmd: "screenshot", path: $path}'
   done
 }
@@ -44,6 +53,12 @@ answers=$(commands "$@" | node "$repo/crates/fusenet-cli/tests/browser/drive.mjs
 if printf '%s\n' "$answers" | grep -q '"ok":false'; then
   printf '%s\n' "$answers" | grep '"ok":false' >&2
   exit 1
+fi
+
+places=$(printf '%s\n' "$answers" | sed -n 's/.*"PLACE \([^"]*\)".*/\1/p')
+if [ -n "$places" ]; then
+  echo "shows where this machine is, so not for publishing: $(echo $places)" >&2
+  [ "$publish" = 0 ] || exit 1
 fi
 
 if [ "$publish" = 0 ]; then
