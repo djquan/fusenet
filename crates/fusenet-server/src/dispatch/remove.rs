@@ -19,6 +19,7 @@ use fusenet_config::HistoryRetention;
 
 use super::owed::Then;
 use super::{Actor, Done, Run};
+use crate::collect::files::remove_folder;
 use crate::domain::dispatch::{Cleanup, Files, Gone, Shared, cleanup};
 use crate::domain::{JobRow, LiveStage, NzoId, Outcome, Phase, PostStep, QueueState, Timestamp};
 use crate::follow::Followed;
@@ -363,11 +364,9 @@ impl Actor {
         }
         if let Some(folder) = folder {
             let shown = folder.clone();
-            let removed =
-                tokio::task::spawn_blocking(move || std::fs::remove_dir_all(folder)).await;
+            let removed = tokio::task::spawn_blocking(move || remove_folder(&folder)).await;
             match removed {
                 Ok(Ok(())) => {}
-                Ok(Err(error)) if error.kind() == std::io::ErrorKind::NotFound => {}
                 Ok(Err(error)) => {
                     tracing::warn!(%error, folder = %shown.display(), "a deleted job's folder could not be removed");
                 }

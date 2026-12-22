@@ -385,10 +385,27 @@ pub fn remove_finished(storage: &Path) -> io::Result<()> {
     {
         return Ok(());
     }
-    match fs::remove_dir_all(storage) {
-        Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
-        _ => Ok(()),
+    remove_folder(storage)
+}
+
+/// Removes `folder` with all that is in it, or as much of that as goes, and then says what the first
+/// error was. On Unraid's user shares, as on any FUSE filesystem, a file that is open as it is removed
+/// stays under a hidden name until it is closed, and so does its folder. One that is not there is
+/// removed.
+pub(crate) fn remove_folder(folder: &Path) -> io::Result<()> {
+    let first = match fs::remove_dir_all(folder) {
+        Err(error) if error.kind() != io::ErrorKind::NotFound => error,
+        _ => return Ok(()),
+    };
+    for entry in fs::read_dir(folder)? {
+        let entry = entry?;
+        let _ = if entry.file_type()?.is_dir() {
+            remove_folder(&entry.path())
+        } else {
+            fs::remove_file(entry.path())
+        };
     }
+    fs::remove_dir(folder).map_err(|_| first)
 }
 
 #[cfg(test)]
