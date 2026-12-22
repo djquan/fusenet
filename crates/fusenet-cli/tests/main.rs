@@ -104,6 +104,7 @@ mod serve_ui_load;
 mod serve_ui_movies;
 mod serve_ui_notifications;
 mod serve_ui_notifications_browser;
+mod serve_ui_picked;
 mod serve_ui_prose;
 mod serve_ui_queue;
 mod serve_ui_queue_browser;

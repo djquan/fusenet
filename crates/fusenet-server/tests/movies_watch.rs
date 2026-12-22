@@ -161,7 +161,30 @@ async fn no_leak_is_taken_from_the_feed_the_schedule_or_a_persons_search() {
     world.step().await;
     assert_eq!(world.downloaded(), [""; 0]);
     let found = world.view(early).await.search.unwrap().result;
-    assert_eq!(found.note, Some(SearchNote::NothingFound));
+    assert_eq!(found.note, Some(SearchNote::OnlyLeaks));
+
+    // Nothing is listed, and then the movie in a resolution that is not wanted.
+    world.indexer.set_releases(Vec::new());
+    world.advance(DAY);
+    world.app.movies().ask_search(out).await.unwrap();
+    world.step().await;
+    let note = world.view(out).await.search.unwrap().result.note;
+    assert_eq!(note, Some(SearchNote::NothingFound));
+    let title = named(&world, -100, "720p.WEB-DL.H264-GRP");
+    let leak = named(&world, -100, "HDCAM.1080p.x264");
+    let both = [&leak, &title].map(|title| release(title, Some(7), world.nzb(0)));
+    world.indexer.set_releases(both.to_vec());
+    let wish = Wish {
+        resolution: ResolutionFilter::Only(Resolution::R1080),
+        upgrade: false,
+    };
+    world.app.movies().set_wish(out, wish).await.unwrap();
+    world.advance(DAY);
+    world.app.movies().ask_search(out).await.unwrap();
+    world.step().await;
+    let note = world.view(out).await.search.unwrap().result.note;
+    assert_eq!(note, Some(SearchNote::OtherResolutions));
+    assert_eq!(world.downloaded(), [""; 0]);
 }
 
 #[tokio::test]
@@ -582,6 +605,29 @@ async fn a_movie_whose_releases_hold_no_video_is_told_of_when_it_is_given_up() {
     }
     assert_eq!(world.downloaded().len(), 5);
     assert_eq!(world.notices(), ["failed"]);
+}
+
+/// The disk of the library is not mounted: a person who asks is told, and the watcher's own search
+/// waits for it.
+#[tokio::test]
+async fn a_persons_search_ends_and_says_so_while_the_library_is_not_there() {
+    let mut world = world().await;
+    let film = world.film(7, "Quiet Harbor", -100, Some(-10));
+    world.tmdb.set_movies(vec![film]);
+    offer(&world, &[named(&world, -100, "1080p.WEB-DL.H264-GRP")]);
+    let id = world.add(7).await;
+    let away = world.library.with_extension("away");
+    std::fs::rename(&world.library, &away).unwrap();
+    world.app.movies().ask_search(id).await.unwrap();
+    world.step().await;
+    let view = world.view(id).await;
+    assert_eq!(view.waiting, None);
+    let note = view.search.unwrap().result.note;
+    assert_eq!(note, Some(SearchNote::NoLibrary));
+    std::fs::rename(&away, &world.library).unwrap();
+    world.app.movies().ask_search(id).await.unwrap();
+    world.step().await;
+    assert!(matches!(world.state(id).await, MovieState::Grabbed(_)));
 }
 
 #[tokio::test]

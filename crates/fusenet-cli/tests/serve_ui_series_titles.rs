@@ -330,7 +330,7 @@ async fn titles_days_and_the_tick_in_the_browser_on_a_phone_and_a_desktop() {
     browser.goto(&format!("{url}/series/upcoming")).await;
     let shown = "document.querySelector('#upcoming tbody time').textContent";
     let local = format!(
-        "(() => {{ const at = new Date('{day}T12:00'); const days = Math.round((at - new Date().setHours(12, 0, 0, 0)) / 864e5); return days === 1 ? 'Tomorrow' : days === 0 ? 'Today' : at.toLocaleDateString(undefined, {{ month: 'short', day: 'numeric' }}); }})()"
+        "(() => {{ const at = new Date('{day}T12:00'); const days = Math.round((at - new Date().setHours(12, 0, 0, 0)) / 864e5); return days === 1 ? 'Tomorrow' : days === 0 ? 'Today' : days > 1 && days < 7 ? at.toLocaleDateString(undefined, {{ weekday: 'long' }}) : at.toLocaleDateString(undefined, {{ month: 'short', day: 'numeric' }}); }})()"
     );
     assert_eq!(
         browser.eval(shown).await,

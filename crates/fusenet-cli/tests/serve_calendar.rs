@@ -36,6 +36,12 @@ async fn link(world: &World) -> String {
         .to_owned()
 }
 
+/// How many warnings say that a calendar was refused.
+fn refusals(world: &World) -> i64 {
+    let count = "SELECT count(*) FROM warning WHERE text LIKE 'a calendar request%'";
+    world.db().query_row(count, [], |row| row.get(0)).unwrap()
+}
+
 /// What a calendar gets, which has no cookie.
 async fn fetch(world: &World, path: &str) -> Resp {
     world.stack.serve.get(path).await
@@ -221,6 +227,18 @@ async fn the_key_opens_the_feed_and_nothing_else_and_a_new_one_closes_the_old_li
         401,
         "the old link is closed"
     );
+    // The calendar goes on asking, and System says it once.
+    tokio::time::timeout(std::time::Duration::from_secs(60), async {
+        while refusals(&world) == 0 {
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+        }
+    })
+    .await
+    .unwrap();
+    for _ in 0..3 {
+        assert_eq!(fetch(&world, &link).await.status, 401);
+    }
+    assert_eq!(refusals(&world), 1);
     let new = self::link(&world).await;
     assert_ne!(new, link);
     assert_eq!(fetch(&world, &new).await.status, 200);

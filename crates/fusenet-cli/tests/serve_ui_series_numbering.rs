@@ -27,7 +27,9 @@ fn shows() -> Vec<FakeShow> {
     };
     vec![
         show(DAILY, "Late Desk").kind("Talk Show"),
-        show(ANIME, "Star Kitchen").genres(&["Anime"]),
+        show(ANIME, "Star Kitchen")
+            .genres(&["Anime"])
+            .episode(2, 1, "Three", Some(1_609_459_200)),
         show(PLAIN, "Harbour"),
     ]
 }
@@ -85,7 +87,8 @@ async fn the_page_of_a_show_says_how_it_is_numbered_and_a_choice_of_another_is_k
     };
     let path = |id: i64| format!("/series/{id}/numbering");
     let set = world.htmx(&path(daily), &[("numbering", "seasons")]).await;
-    assert_eq!(set.status, 204);
+    assert_eq!(set.status, 200);
+    assert!(set.text().contains("id=\"seasons\""));
     assert_eq!(
         notice(&set),
         json!({"notice": {"kind": "ok", "text": "Numbering: By season"}})
@@ -102,6 +105,16 @@ async fn the_page_of_a_show_says_how_it_is_numbered_and_a_choice_of_another_is_k
     let html = world.get(&format!("/series/{daily}")).await.text();
     assert_eq!(choices(&html).1, "By season");
     assert_eq!(world.searches(), [], "nothing is searched for");
+
+    // An episode says the number its releases have, beside its own when that is another.
+    let third = "<td class=\"col-number\">1 <span>(3)</span></td>";
+    let html = world.get(&format!("/series/{anime}")).await.text();
+    assert_eq!(html.matches("<span>(").count(), 1);
+    assert!(html.contains(third));
+    let plainly = world.htmx(&path(anime), &[("numbering", "seasons")]).await;
+    assert!(!plainly.text().contains("<span>("));
+    let counted = world.htmx(&path(anime), &[("numbering", "absolute")]).await;
+    assert!(counted.text().contains(third));
 
     for wrong in ["", "anime", "Daily"] {
         let refused = world.htmx(&path(daily), &[("numbering", wrong)]).await;

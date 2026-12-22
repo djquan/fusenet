@@ -210,7 +210,31 @@ pub struct Rig {
 pub struct Places(PathBuf);
 
 impl Places {
+    /// How long the directory of a test that failed is kept to be looked at.
+    const KEPT: Duration = Duration::from_secs(86_400);
+
+    /// Removes the directories that failed tests left a day ago or longer: they are in memory.
+    fn sweep() {
+        for entry in std::fs::read_dir(scratch_root())
+            .into_iter()
+            .flatten()
+            .flatten()
+        {
+            let is_ours = entry
+                .file_name()
+                .to_string_lossy()
+                .starts_with("fusenet-dispatch-");
+            let modified = entry.metadata().and_then(|meta| meta.modified());
+            let is_old = modified.is_ok_and(|at| at.elapsed().is_ok_and(|age| age > Self::KEPT));
+            if is_ours && is_old {
+                let _ = std::fs::remove_dir_all(entry.path());
+            }
+        }
+    }
+
     pub fn new() -> Self {
+        static SWEPT: std::sync::Once = std::sync::Once::new();
+        SWEPT.call_once(Self::sweep);
         static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
         let path = scratch_root().join(format!(
             "fusenet-dispatch-{}-{}",
