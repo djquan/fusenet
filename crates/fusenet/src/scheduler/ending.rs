@@ -488,6 +488,38 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A writer that is gone is at no work. It dies in the middle of the job's only article, so that no
+    /// other finds its channel closed: the stall limit is what ends the job.
+    #[tokio::test]
+    async fn a_job_whose_writer_died_at_work_ends() {
+        let source = ArticleSource::Files {
+            files: vec![("a.bin".into(), noise(22, 50_000))],
+            part_size: 50_000,
+        };
+        let root = std::env::temp_dir().join(format!("fusenet-dead-writer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let server = TestServer::start(ServerSetup::new(source.clone()))
+            .await
+            .unwrap();
+        let mut setup = ServerConfig::new("127.0.0.1", server.addr().port());
+        setup.tls = TlsMode::None;
+        setup.max_connections = 1;
+        let mut config = Config::new(vec![setup], root.join("work"));
+        config.tuning = crate::tuning::Tuning::quick();
+        let slow = slow_disk::before_commits(root.join("work"), |_| panic!("the writer dies"));
+        let engine = Engine::new(config).unwrap();
+        let options = JobOptions {
+            name: Some("job".into()),
+            post_process: PostProcess::DownloadOnly,
+            ..JobOptions::new(root.join("out"))
+        };
+        let nzb = source.nzb("news.test").into_bytes();
+        let handle = engine.submit(nzb, options).await.unwrap();
+        patiently(handle.wait()).await.unwrap_err();
+        drop(slow);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// a.bin's part 3 is b.bin's part 3 (same offsets, a file one byte longer), and the run
     /// stops before a.bin is finalized, with every segment of a.bin in the journal. The rerun has nothing to
     /// fetch when it is submitted; finalizing a.bin as it settles what the first run left rejects
