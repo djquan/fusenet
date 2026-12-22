@@ -101,10 +101,22 @@ impl Scheduler {
     ) -> Result<Vec<(PathBuf, u64)>, Stop> {
         let cancel = Arc::new(AtomicBool::new(false));
         let (work, target) = (self.job.work.clone(), self.job.target.clone());
+        let copies = self.job.reservation.copies();
         let flag = Arc::clone(&cancel);
         let moving = tokio::task::spawn_blocking(move || {
-            finish::publish_results(&work, &target, &results, whole, &|| {
-                flag.load(Ordering::Relaxed)
+            let cancelled = || flag.load(Ordering::Relaxed);
+            finish::publish_results(&work, &target, &results, whole, &cancelled).map_err(|error| {
+                let failure = match error {
+                    PublishError::Cancelled => return Stop::Cancelled,
+                    PublishError::Failed(failure) => failure,
+                };
+                let in_output = !failure.path.starts_with(&work.root);
+                let error = JobError::from_io(failure.path, failure.source);
+                Stop::Failed(if copies && in_output {
+                    error.needing(finish::bytes_to_place(&target, &results))
+                } else {
+                    error
+                })
             })
         });
         tokio::pin!(moving);
@@ -120,12 +132,7 @@ impl Scheduler {
             }
         };
         match done {
-            Ok(Ok(placed)) => Ok(placed),
-            Ok(Err(PublishError::Cancelled)) => Err(Stop::Cancelled),
-            Ok(Err(PublishError::Failed(failure))) => Err(Stop::Failed(JobError::from_io(
-                failure.path,
-                failure.source,
-            ))),
+            Ok(published) => published,
             Err(error) => Err(internal(&format!("publishing panicked: {error}"))),
         }
     }

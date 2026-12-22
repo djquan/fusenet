@@ -10,7 +10,7 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::time::Duration;
 
 use fusenet::{
@@ -19,9 +19,9 @@ use fusenet::{
 };
 use fusenet_server::domain::dispatch::downloading as downloading_row;
 use fusenet_server::domain::dispatch::{
-    Cause, DISK_FULL_TEXT, Ended, Failing, Next, Places, Preemption, Refused, Running, STRIKES,
-    Settled, Stopped, Suspend, Wait, World, due, next, on_ended, on_refused, pause_over,
-    paused_in_place, probe_article, settle, unwritten,
+    Cause, DISK_FULL_TEXT, Ended, Failing, Next, Preemption, Refused, Running, STRIKES, Settled,
+    Stopped, Suspend, Wait, World, due, next, on_ended, on_refused, pause_over, paused_in_place,
+    probe_article, settle,
 };
 use fusenet_server::domain::{
     CategoryName, FailKind, Fetched, Hold, JobRow, NzoId, PauseState, Phase, PostInput, PostStep,
@@ -1165,7 +1165,7 @@ fn all_servers_failed_holds_the_job_for_the_servers_with_a_strike_and_a_warning(
     let error = JobError::AllServersFailed {
         failures: refused_servers(),
     };
-    let Ended::Stop(stopped) = on_ended(&error, |_| 100) else {
+    let Ended::Stop(stopped) = on_ended(&error, 100) else {
         panic!();
     };
     assert_eq!(stopped.cause, Cause::Servers);
@@ -1187,7 +1187,7 @@ fn servers_failed_asks_a_server_and_carries_the_verdicts_kind_and_text_for_the_t
         failures: refused_servers(),
         verdict: Box::new(verdict),
     };
-    let Ended::AskServers(stopped) = on_ended(&error, |_| 100) else {
+    let Ended::AskServers(stopped) = on_ended(&error, 100) else {
         panic!();
     };
     assert_eq!(stopped.cause, Cause::Servers);
@@ -1208,7 +1208,7 @@ fn a_full_disk_holds_the_job_for_the_disk_needing_what_is_left_in_the_files_dire
         path: "/work/abc/file.bin".into(),
         needed: None,
     };
-    let Ended::Stop(stopped) = on_ended(&error, |_| 7 << 20) else {
+    let Ended::Stop(stopped) = on_ended(&error, 7 << 20) else {
         panic!();
     };
     assert_eq!(
@@ -1222,45 +1222,19 @@ fn a_full_disk_holds_the_job_for_the_disk_needing_what_is_left_in_the_files_dire
     assert_eq!(stopped.failing.message, DISK_FULL_TEXT);
 }
 
-/// Where a job whose own directory is `work` writes.
-fn places(work: impl Into<PathBuf>, copies: bool) -> Places {
-    Places {
-        work: work.into(),
-        copies,
-    }
-}
-
-/// A job that was fetched whole has all of itself to write in its output, and next to nothing to
-/// fetch: a hold for what is left to fetch would end at once, and the third fail the job.
-#[test]
-fn a_job_that_filled_the_disk_of_its_output_needs_room_there_for_all_of_it() {
-    let row = active(1);
-    let output = Path::new("/data/complete/tv/Job.1/film.mkv");
-    let work = Path::new("/work/abc/file.bin");
-    let copied = places("/work/abc", true);
-    assert_eq!(unwritten(&row, 990, &copied, output), 1_000);
-    assert_eq!(unwritten(&row, 990, &copied, work), 10);
-    assert_eq!(unwritten(&row, 1_001, &copied, work), 0);
-}
-
 /// `complete_dir = "/downloads"` with `work_dir = "/downloads/incomplete"`: a job of no category has
 /// its work folder below the folder its output goes in. What it fetched is on that disk already.
 #[test]
 fn a_job_that_filled_the_disk_of_its_work_folder_needs_what_is_left_wherever_that_folder_is() {
-    let row = active(1);
-    let output = row.nzb().unwrap().target.output_dir.clone();
-    let own = output.join("incomplete/abc");
-    let work = own.join("partial/file.bin");
-    let at = |copies| unwritten(&row, 990, &places(&own, copies), &work);
-    assert_eq!((at(true), at(false)), (10, 10));
-}
-
-/// Links take some blocks for their names, not the size of the job.
-#[test]
-fn a_job_whose_output_is_made_of_links_needs_no_room_there_for_its_size() {
-    let output = Path::new("/data/complete/tv/Job.1/film.mkv");
-    let linked = places("/data/work/abc", false);
-    assert_eq!(unwritten(&active(1), 990, &linked, output), 10);
+    let output = active(1).nzb().unwrap().target.output_dir.clone();
+    let error = JobError::DiskFull {
+        path: output.join("incomplete/abc/partial/file.bin"),
+        needed: None,
+    };
+    let Ended::Stop(stopped) = on_ended(&error, 10 << 20) else {
+        panic!();
+    };
+    assert!(matches!(stopped.cause, Cause::Disk { needed, .. } if needed == 10 << 20));
 }
 
 /// The archives' headers say what an unpack needs, and a post may write any number in them.
@@ -1271,7 +1245,7 @@ fn a_disk_hold_asks_for_what_the_engine_says_the_step_needs_as_far_as_a_row_hold
             path: "/work/abc/extracted".into(),
             needed: Some(said),
         };
-        let Ended::Stop(stopped) = on_ended(&error, |_| 0) else {
+        let Ended::Stop(stopped) = on_ended(&error, 0) else {
             panic!();
         };
         let Cause::Disk { needed, .. } = stopped.cause else {
@@ -1287,7 +1261,7 @@ fn a_disk_that_is_full_with_nothing_left_to_fetch_still_needs_a_mebibyte() {
         path: "/work/abc/file.bin".into(),
         needed: None,
     };
-    let Ended::Stop(stopped) = on_ended(&error, |_| 0) else {
+    let Ended::Stop(stopped) = on_ended(&error, 0) else {
         panic!();
     };
     assert_eq!(
@@ -1305,7 +1279,7 @@ fn an_io_error_with_enospc_is_a_full_disk_and_one_with_eio_holds_the_job_as_busy
         path: "/work/abc/file.bin".into(),
         source: io::Error::from_raw_os_error(errno),
     };
-    let Ended::Stop(full) = on_ended(&io(28), |_| 5 << 20) else {
+    let Ended::Stop(full) = on_ended(&io(28), 5 << 20) else {
         panic!();
     };
     assert_eq!(
@@ -1315,7 +1289,7 @@ fn an_io_error_with_enospc_is_a_full_disk_and_one_with_eio_holds_the_job_as_busy
             path: "/work/abc".into()
         }
     );
-    let Ended::Stop(busy) = on_ended(&io(5), |_| 50) else {
+    let Ended::Stop(busy) = on_ended(&io(5), 50) else {
         panic!();
     };
     assert_eq!(busy.cause, Cause::Busy);
@@ -1330,7 +1304,7 @@ fn any_other_io_error_ends_the_job_failed_with_its_text() {
         source: io::Error::from_raw_os_error(13),
     };
     assert_eq!(
-        on_ended(&error, |_| 50),
+        on_ended(&error, 50),
         Ended::Fail(Failing {
             kind: FailKind::Io,
             message: error.to_string()
@@ -1343,7 +1317,7 @@ fn an_interrupted_job_is_left_active_for_the_restart() {
     let error = JobError::Interrupted {
         work_dir: PathBuf::from("/work/abc"),
     };
-    assert_eq!(on_ended(&error, |_| 50), Ended::Leave);
+    assert_eq!(on_ended(&error, 50), Ended::Leave);
 }
 
 #[test]
@@ -1351,7 +1325,7 @@ fn a_job_that_ends_suspended_writes_nothing_because_its_row_was_committed_first(
     let error = JobError::Suspended {
         work_dir: PathBuf::from("/work/abc"),
     };
-    assert_eq!(on_ended(&error, |_| 50), Ended::Suspended);
+    assert_eq!(on_ended(&error, 50), Ended::Suspended);
 }
 
 #[test]
@@ -1407,7 +1381,7 @@ fn every_other_error_ends_the_job_failed_with_the_errors_kind_and_text() {
     for (error, engine_kind) in errors {
         assert_eq!(error.kind(), engine_kind);
         assert_eq!(
-            on_ended(&error, |_| 10),
+            on_ended(&error, 10),
             Ended::Fail(Failing {
                 kind: FailKind::parse(engine_kind.as_str()).unwrap(),
                 message: error.to_string()

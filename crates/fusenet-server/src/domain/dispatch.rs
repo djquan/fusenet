@@ -485,40 +485,19 @@ pub enum Ended {
     Fail(Failing),
 }
 
-/// Where a run of a job writes.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Places {
-    /// The job's own directory in the work directory, which may be below the output's. All else it
-    /// writes is its output.
-    pub work: PathBuf,
-    /// Whether the output is a copy, and not hard links to the files in `work`.
-    pub copies: bool,
-}
-
-/// The bytes that `row`, of which `bytes_done` are fetched, still needs on the disk of `file`: what is
-/// left to fetch, or in an output that is a copy, where nothing of it is until it is published, all
-/// of it. An output of links takes only blocks for their names, which [`LEAST_ROOM`] holds.
-pub fn unwritten(row: &JobRow, bytes_done: u64, places: &Places, file: &Path) -> u64 {
-    if places.copies && !file.starts_with(&places.work) {
-        return row.bytes_total;
-    }
-    row.bytes_total.saturating_sub(bytes_done)
-}
-
-/// What an error from `wait()` does. `needed` says how many bytes the job still needs on the disk of
-/// a file ([`unwritten`]), for a full disk of which the engine knows only the file.
-pub fn on_ended(error: &JobError, needed: impl Fn(&Path) -> u64) -> Ended {
+/// What an error from `wait()` does. `left` is how many bytes the job still has to fetch, which is what
+/// it needs on a full disk of which the engine knows only the file.
+pub fn on_ended(error: &JobError, left: u64) -> Ended {
     match error {
         JobError::AllServersFailed { .. } => Ended::Stop(servers_down(Failing::of_job(error))),
         JobError::ServersFailed { verdict, .. } => {
             Ended::AskServers(servers_down(Failing::of_job(verdict)))
         }
-        JobError::DiskFull {
-            path,
-            needed: known,
-        } => Ended::Stop(disk_short(path, known.unwrap_or_else(|| needed(path)))),
+        JobError::DiskFull { path, needed } => {
+            Ended::Stop(disk_short(path, needed.unwrap_or(left)))
+        }
         JobError::Io { path, source } => match source.raw_os_error() {
-            Some(ENOSPC) => Ended::Stop(disk_short(path, needed(path))),
+            Some(ENOSPC) => Ended::Stop(disk_short(path, left)),
             Some(EIO) => Ended::Stop(Stopped {
                 cause: Cause::Busy,
                 strike: true,

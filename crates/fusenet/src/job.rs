@@ -22,7 +22,6 @@ pub struct JobHandle {
     /// The servers the job runs with: the engine's list when it was submitted, or the caller's for
     /// [`Engine::submit_to`](crate::Engine::submit_to).
     pub(crate) servers: Arc<[ServerConfig]>,
-    pub(crate) copies: bool,
     pub(crate) outcome: oneshot::Receiver<Result<JobReport, JobError>>,
 }
 
@@ -52,12 +51,6 @@ impl JobHandle {
     /// [`Progress::server_bytes`] and the job's report count by these positions.
     pub fn servers(&self) -> &[ServerConfig] {
         &self.servers
-    }
-
-    /// Whether the job's results are copied into its output directory, which then needs room for all
-    /// of them. Otherwise they reach it as hard links, which need room for next to nothing.
-    pub fn copies_results(&self) -> bool {
-        self.copies
     }
 
     /// The latest progress snapshot. The receiver always holds a value, so reading is cheap

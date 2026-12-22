@@ -307,25 +307,3 @@ async fn an_unpack_the_disk_holds_is_not_refused_for_the_promise_of_the_job_besi
     beside.cancel().await;
     let _ = patiently(beside.wait()).await;
 }
-
-/// What a caller holds the job for when the disk of its output is full: all of it, or next to nothing.
-/// The second half needs `/dev/shm` on another filesystem than the temporary directory.
-#[tokio::test]
-async fn a_job_says_whether_its_results_are_copied_into_its_output() {
-    use std::os::unix::fs::MetadataExt;
-    let rig = Rig::plain(source()).await;
-    let elsewhere = Scratch::on_tmpfs("copied-output");
-    let device = |dir: &std::path::Path| std::fs::metadata(dir).unwrap().dev();
-    let is_elsewhere = device(&elsewhere.root) != device(&rig.scratch.root);
-    for (out, copied) in [(rig.scratch.out(), false), (elsewhere.out(), is_elsewhere)] {
-        let options = JobOptions {
-            output_dir: out,
-            ..rig.options(PostProcess::DownloadOnly)
-        };
-        let job = rig.engine.submit(rig.nzb(), options).await.unwrap();
-        assert_eq!(job.copies_results(), copied);
-        let id = job.id();
-        patiently(job.wait()).await.unwrap();
-        rig.engine.acknowledge(id).await.unwrap();
-    }
-}

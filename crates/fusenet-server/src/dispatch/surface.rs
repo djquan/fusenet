@@ -347,7 +347,6 @@ impl Actor {
         let Ok(Followed::Ended {
             error: JobError::Suspended { .. },
             bytes_done,
-            ..
         }) = joined
         else {
             self.followed(nzo.clone(), joined).await?;

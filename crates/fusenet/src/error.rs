@@ -149,8 +149,9 @@ pub enum JobError {
         /// The file being written.
         path: PathBuf,
         /// The free bytes its disk must have for the step that failed to be made, when the engine
-        /// knows them: what the archives unpack to, or what a repair has still to write. The
-        /// archives and PAR2 files say it, so it may be any number.
+        /// knows them: what the archives unpack to, what a repair has still to write, or what is
+        /// still to be copied to the output. The archives and PAR2 files say it, so it may be any
+        /// number.
         needed: Option<u64>,
     },
     /// A file operation failed.

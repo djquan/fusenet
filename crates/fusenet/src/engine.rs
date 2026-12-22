@@ -353,7 +353,6 @@ impl Engine {
             events: events.downgrade(),
             control: JobControl::new(inbox_tx.clone(), ended),
             servers: Arc::clone(&servers.configs),
-            copies: job.reservation.copies(),
             outcome,
         };
         let resources = Resources {
@@ -765,7 +764,6 @@ fn finished_earlier(
         events: events.downgrade(),
         control,
         servers,
-        copies: false,
         outcome,
     }
 }
