@@ -709,12 +709,12 @@
     };
     let mixed = false;
     const refresh = () => {
-      const needle = search.value.trim().toLowerCase();
+      const words = search.value.toLowerCase().split(/\s+/);
       const rows = Array.from(queueList.children);
       let shown = 0;
       for (const row of rows) {
         const name = row.querySelector('[data-f="name"]')?.textContent.toLowerCase() ?? '';
-        const show = (!needle || name.includes(needle)) && (!filter.value || row.dataset.cat === filter.value);
+        const show = words.every((word) => name.includes(word)) && (!filter.value || row.dataset.cat === filter.value);
         row.hidden = !show;
         if (show) shown += 1;
         else picked.delete(idOf(row));

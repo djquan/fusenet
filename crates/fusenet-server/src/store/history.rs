@@ -21,6 +21,9 @@ pub struct HistoryQuery {
     pub limit: u32,
     /// Keeps the jobs whose name has this text in it, without regard to case (ASCII only).
     pub search: Option<String>,
+    /// Keeps the jobs whose name has every one of these in it, in any order and without regard to
+    /// case, which is what the page's Find asks. `search` is the SABnzbd API's.
+    pub words: Vec<String>,
     /// Keeps the jobs of these categories. Empty keeps every category.
     pub categories: Vec<CategoryName>,
     /// Keeps these jobs. Empty keeps every job.
@@ -60,6 +63,10 @@ fn filter(query: &HistoryQuery) -> (String, Vec<Value>) {
         sql.push_str(" AND instr(lower(name), lower(?)) > 0");
         args.push(Value::from(search.clone()));
     }
+    for word in &query.words {
+        sql.push_str(" AND name GLOB ?");
+        args.push(Value::from(glob_of(word)));
+    }
     if !query.categories.is_empty() {
         sql.push_str(&format!(
             " AND category IN ({})",
@@ -85,6 +92,32 @@ fn filter(query: &HistoryQuery) -> (String, Vec<Value>) {
         );
     }
     (sql, args)
+}
+
+/// The GLOB pattern of a text that has `word` in it in any case: SQLite's own `lower` knows the
+/// ASCII letters only, and a set of a letter's cases holds any script's.
+fn glob_of(word: &str) -> String {
+    // A letter whose other case is more than one letter stands for itself.
+    fn one(letter: char, mut cased: impl Iterator<Item = char>) -> char {
+        match (cased.next(), cased.next()) {
+            (Some(case), None) => case,
+            _ => letter,
+        }
+    }
+    let mut pattern = String::from("*");
+    for letter in word.chars() {
+        let lower = one(letter, letter.to_lowercase());
+        let upper = one(letter, letter.to_uppercase());
+        if lower != upper {
+            pattern.extend(['[', lower, upper, ']']);
+        } else if matches!(letter, '*' | '?' | '[') {
+            pattern.extend(['[', letter, ']']);
+        } else {
+            pattern.push(letter);
+        }
+    }
+    pattern.push('*');
+    pattern
 }
 
 /// One page of history, its rows, their count and the active jobs read in one transaction.

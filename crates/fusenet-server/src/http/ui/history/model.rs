@@ -30,7 +30,7 @@ const LONGEST_SEARCH: usize = 200;
 /// What the form and the address ask to see.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Filter {
-    /// Part of a name, in any case.
+    /// Words of a name, in any case and order.
     pub search: String,
     /// One category's name, or nothing for every category.
     pub category: String,
@@ -115,7 +115,8 @@ impl Filter {
         Some(HistoryQuery {
             start: u32::try_from(skipped).unwrap_or(u32::MAX),
             limit: self.size,
-            search: (!self.search.is_empty()).then(|| self.search.clone()),
+            search: None,
+            words: self.search.split_whitespace().map(str::to_owned).collect(),
             categories,
             nzo_ids: Vec::new(),
             failed_only: self.failed,
@@ -845,16 +846,19 @@ mod tests {
 
     #[test]
     fn the_store_is_asked_for_the_page_and_the_filters() {
-        let filter = Filter::parse(&params("search=x&category=tv&failed=1&archived=1&page=3"));
+        let filter = Filter::parse(&params(
+            "search=night+harbor&category=tv&failed=1&archived=1&page=3",
+        ));
         let query = filter.query(3).unwrap();
         assert_eq!((query.start, query.limit), (100, 50));
-        assert_eq!(query.search.as_deref(), Some("x"));
+        assert_eq!(query.words, ["night", "harbor"]);
+        assert_eq!(query.search, None, "that is how the SABnzbd API searches");
         assert_eq!(query.categories, [CategoryName::new("tv").unwrap()]);
         assert!(query.failed_only && query.archived);
         let plain = Filter::parse(&params("")).query(1).unwrap();
         assert_eq!(
-            (plain.start, plain.search, plain.categories.len()),
-            (0, None, 0)
+            (plain.start, plain.words.len(), plain.categories.len()),
+            (0, 0, 0)
         );
         let hostile = Filter {
             category: "tv\n".into(),
