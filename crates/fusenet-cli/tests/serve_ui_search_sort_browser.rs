@@ -561,3 +561,42 @@ async fn on_a_phone_the_failures_fold_into_one_line_and_the_first_result_is_abov
     );
     browser.assert_clean("failures on a phone").await;
 }
+
+#[tokio::test]
+async fn back_and_reload_return_to_the_release_that_was_on_the_screen() {
+    let Some(browser) = Browser::start(390, 500, "light").await else {
+        return;
+    };
+    let (fleet, visit) = fleet("search-place").await;
+    open(&browser, &fleet, &visit, "S01").await;
+    let loaded = "document.querySelectorAll('#results tr.release').length === 8";
+    browser.eval("scrollTo(0, 400); true").await;
+    browser
+        .wait_for("scrollY === 400 && history.state?.top === 400", 15)
+        .await;
+    browser
+        .eval("window.__left = true; document.querySelector('.nav a[href$=\"/history\"]').click(); true")
+        .await;
+    browser
+        .wait_for("location.pathname === '/history' && !window.__left", 15)
+        .await;
+    browser.eval("history.back(); true").await;
+    browser
+        .wait_for(&format!("location.pathname === '/search' && {loaded}"), 30)
+        .await;
+    browser.wait_for("scrollY === 400", 5).await;
+
+    browser
+        .eval("window.__left = true; location.reload(); true")
+        .await;
+    browser
+        .wait_for(&format!("!window.__left && {loaded}"), 30)
+        .await;
+    browser.wait_for("scrollY === 400", 5).await;
+
+    // Another search is another page, which starts at its top.
+    browser.click("th a[data-sort=size]").await;
+    sorted_by(&browser, "size", "desc").await;
+    assert_eq!(browser.eval("scrollY").await, 0);
+    browser.assert_clean("the place in the results").await;
+}
