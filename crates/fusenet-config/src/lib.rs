@@ -7,6 +7,7 @@
 mod env;
 mod error;
 mod file;
+mod password;
 mod raw;
 mod secret;
 mod settings;
@@ -18,6 +19,7 @@ mod write;
 pub use env::Env;
 pub use error::{ConfigError, FileKind, Invalid, Located, Unresolved, ValueError, WriteError};
 pub use file::{ConfigFile, EngineConfig, SecretHome};
+pub use password::password_digest;
 pub use secret::{MASK, Secret, SecretSource, WebSecret, generate_key};
 pub use settings::{
     App, AppKind, AuthMode, Category, DEFAULT_METADATA_URL, DownloadMode, Downloads,

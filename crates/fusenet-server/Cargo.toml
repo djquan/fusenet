@@ -27,7 +27,6 @@ hmac.workspace = true
 hyper.workspace = true
 hyper-util.workspace = true
 multer.workspace = true
-pbkdf2.workspace = true
 reqwest.workspace = true
 rusqlite.workspace = true
 rustix.workspace = true

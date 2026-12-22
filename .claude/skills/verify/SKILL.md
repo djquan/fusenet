@@ -120,7 +120,7 @@ Journey scripts, one per mapped feature, each ending in `RESULT: pass` or `RESUL
 | `scripts/serve-import.sh [run]` | `launch.sh --serve` | [serve-import](features/serve-import.md) |
 | `scripts/series.sh [run]` | `PAYLOAD="Show.S01E01.1080p.WEB.h264-FUSE.mkv:300000" launch.sh --serve --serve-news --serve-indexer --serve-tvmaze` | [series](features/series.md) |
 
-`scripts/all.sh [script.sh ...]` runs every row above one after another (launch, doctor, journey, cleanup) and ends with a table of assertion counts; with names, only those scripts. It is the executable form of the table: change both together.
+`scripts/all.sh [script.sh ...]` runs every row above, four at a time or `JOBS` of them (launch, doctor, journey, cleanup), and ends with a table of assertion counts; with names, only those scripts. It is the executable form of the table: change both together.
 
 Helpers: `scripts/capture.sh <label> -- <command...>` runs one command and records `command.txt`, `stdout.txt`, `stderr.txt`, `exit-code.txt` under `$RUN/evidence/<label>/` (it always exits 0; read the exit code file). `scripts/reset.sh [run]` empties `work/` and `out/`: a failed or interrupted job leaves its work directory, and the next download of the same NZB resumes from it. Every journey script resets first so that it starts cold.
 
