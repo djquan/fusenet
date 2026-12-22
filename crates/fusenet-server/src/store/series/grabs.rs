@@ -403,7 +403,7 @@ impl Store {
                 .prepare(&format!(
                     "WITH due AS ( \
                        SELECT e.id, e.series, e.season, {wanted} AS at \
-                         FROM episode e JOIN series s ON s.id = e.series \
+                         FROM episode e INDEXED BY episode_missing CROSS JOIN series s ON s.id = e.series \
                          WHERE s.monitored = 1 AND e.monitored = 1 AND e.number IS NOT NULL \
                            AND e.aired IS NOT NULL AND e.file IS NULL AND {free} \
                        UNION ALL SELECT e.id, e.series, e.season, {better} \
