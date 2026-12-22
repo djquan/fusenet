@@ -404,3 +404,24 @@ fn a_filesystem_that_has_no_sync_of_folders_is_as_sure_as_it_can_be() {
     let missing = sync_folder(Path::new("/proc/self/not-there")).unwrap_err();
     assert_eq!(missing.kind(), io::ErrorKind::NotFound);
 }
+
+/// A person moved the finished folder to another disk and left a link to it. A folder that keeps the
+/// link from going, as one on a disk that turned read-only, does not make what it leads to the job's.
+#[test]
+fn a_link_that_cannot_go_is_never_followed_to_what_it_leads_to() {
+    use std::os::unix::fs::PermissionsExt;
+    let tmp = TempDir::new("import-remove-link");
+    let incoming = tmp.path().join("library/.fusenet");
+    fs::create_dir_all(&incoming).unwrap();
+    let kept = tmp.path().join("elsewhere");
+    write(&kept.join("film.mkv"), b"a person's");
+    write(&kept.join("extras/more.mkv"), b"a person's");
+    let job = incoming.join("Film.2020");
+    std::os::unix::fs::symlink(&kept, &job).unwrap();
+    fs::set_permissions(&incoming, fs::Permissions::from_mode(0o555)).unwrap();
+    let removed = remove_finished(&job);
+    fs::set_permissions(&incoming, fs::Permissions::from_mode(0o755)).unwrap();
+    assert!(removed.is_err());
+    assert!(kept.join("film.mkv").exists(), "the link was followed");
+    assert!(kept.join("extras/more.mkv").exists());
+}
