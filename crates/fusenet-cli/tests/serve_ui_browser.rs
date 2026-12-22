@@ -369,6 +369,52 @@ async fn a_test_that_fails_on_the_first_run_page_says_why_and_keeps_everything_t
         .await;
 }
 
+/// flows-01: with a script the first-run page marks the field too.
+#[tokio::test]
+async fn a_test_on_the_first_run_page_marks_the_field_it_fails_on_until_the_next_one() {
+    let Some(browser) = Browser::start(1280, 800, "light").await else {
+        return;
+    };
+    let first = FirstRun::start("browser-setup-test-login").await;
+    first.type_into(&browser).await;
+    let login = async |user: &str, password: &str| {
+        browser
+            .eval(&format!(
+                "document.getElementById('server_username').value = {user:?}; \
+                 document.getElementById('server_password').value = {password:?}; true"
+            ))
+            .await;
+        browser.click("button[value=test]").await;
+    };
+    let marked = crate::serve_ui_settings_browser::marked("server_username");
+    login("", "").await;
+    browser
+        .wait_for("document.activeElement.id === 'server_username'", 15)
+        .await;
+    assert_eq!(
+        browser.eval(&marked).await,
+        json!([
+            "The server needs a user name and password.",
+            true,
+            true,
+            true
+        ])
+    );
+    login(support::USER, support::PASSWORD).await;
+    browser
+        .wait_for(
+            "document.body.innerText.includes('Connected and logged in (')",
+            15,
+        )
+        .await;
+    let after = browser.eval(&marked).await;
+    assert_eq!((&after[0], &after[2]), (&json!(""), &json!(false)));
+    first
+        .typed_still(&browser, "after a test that marked a field")
+        .await;
+    browser.assert_clean("a mark on the first-run page").await;
+}
+
 #[tokio::test]
 async fn the_login_form_signs_in_and_log_out_everywhere_ends_this_browsers_session() {
     let Some(browser) = Browser::start(1280, 800, "light").await else {
