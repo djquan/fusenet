@@ -166,13 +166,14 @@ pub(crate) struct Disks {
 
 /// Reads the free space of the filesystems that hold `work_dir` and `output_dir`, and, when they
 /// share one, whether it takes hard links, tried in `scratch`, a directory on it that only the
-/// caller writes.
+/// caller writes. No link is made from one mount to another, not even of one filesystem, as two
+/// volumes of a container are.
 pub(crate) fn measure(work_dir: &Path, output_dir: &Path, scratch: &Path) -> (Room, Disks) {
     let work = Probe::of(work_dir);
     let output = Probe::of(output_dir);
     match (work, output) {
         (Some(work), Some(output)) if work.device == output.device => {
-            if hard_links_work(scratch) {
+            if work.mount == output.mount && hard_links_work(scratch) {
                 let disks = Disks {
                     work: Some(work.device),
                     copy: None,
@@ -203,6 +204,7 @@ pub(crate) fn measure(work_dir: &Path, output_dir: &Path, scratch: &Path) -> (Ro
 /// A filesystem, as read through the nearest directory that exists.
 struct Probe {
     device: Device,
+    mount: u64,
     /// `None` when the system reports nothing usable, such as a total of zero.
     available: Option<u64>,
 }
@@ -211,23 +213,62 @@ impl Probe {
     fn of(path: &Path) -> Option<Self> {
         let existing = path.ancestors().find(|ancestor| ancestor.exists())?;
         let device = Device::of(existing)?;
+        let mount = mount_of(existing);
         let available = fs4::statvfs(existing)
             .ok()
             .filter(|stats| stats.total_space() > 0)
             .map(|stats| stats.available_space());
-        Some(Self { device, available })
+        Some(Self {
+            device,
+            mount,
+            available,
+        })
     }
 }
 
+/// A filesystem: its device number, and for one that a program serves (FUSE) its mount too. Unraid's
+/// user shares are one device whatever disks each share is on, and each mount has its own free space.
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub(crate) struct Device(u64);
+pub(crate) struct Device {
+    number: u64,
+    served_at: Option<u64>,
+}
 
 impl Device {
     /// The filesystem of `path`, which must exist.
     fn of(path: &Path) -> Option<Self> {
         use std::os::unix::fs::MetadataExt;
-        std::fs::metadata(path).ok().map(|meta| Self(meta.dev()))
+        std::fs::metadata(path).ok().map(|meta| Self {
+            number: meta.dev(),
+            served_at: is_fuse(path).then(|| mount_of(path)),
+        })
     }
+}
+
+/// The number of the mount `path` is in, or 0 where the system does not tell.
+#[cfg(target_os = "linux")]
+fn mount_of(path: &Path) -> u64 {
+    use rustix::fs::{AtFlags, CWD, StatxFlags, statx};
+    statx(CWD, path, AtFlags::empty(), StatxFlags::MNT_ID)
+        .ok()
+        .filter(|found| StatxFlags::from_bits_retain(found.stx_mask).contains(StatxFlags::MNT_ID))
+        .map_or(0, |found| found.stx_mnt_id)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn mount_of(_: &Path) -> u64 {
+    0
+}
+
+#[cfg(target_os = "linux")]
+fn is_fuse(path: &Path) -> bool {
+    const FUSE_SUPER_MAGIC: u32 = 0x6573_5546;
+    rustix::fs::statfs(path).is_ok_and(|found| found.f_type as u32 == FUSE_SUPER_MAGIC)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn is_fuse(_: &Path) -> bool {
+    false
 }
 
 /// The refusal of a job that `short` says lacks room.
@@ -503,7 +544,10 @@ mod tests {
     }
 
     fn device(id: u64) -> Option<Device> {
-        Some(Device(id))
+        Some(Device {
+            number: id,
+            served_at: None,
+        })
     }
 
     #[test]

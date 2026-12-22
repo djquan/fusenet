@@ -114,7 +114,7 @@ static int make_parent(int disk, const char *path)
 	if (mkdir(here, st.st_mode & 07777) && errno != EEXIST)
 		return -errno;
 	chmod(here, st.st_mode & 07777);
-	return 0;
+	return geteuid() == 0 && lchown(here, st.st_uid, st.st_gid) ? -errno : 0;
 }
 
 static int turn(void)
@@ -399,9 +399,13 @@ static int do_chown(const char *path, uid_t uid, gid_t gid, struct fuse_file_inf
 {
 	(void)fi;
 	char real[PATH_MAX];
-	if (found(path, 0, real) < 0)
+	int disk = found(path, 0, real);
+	if (disk < 0)
 		return -ENOENT;
-	return lchown(real, uid, gid) ? -errno : 0;
+	for (; disk >= 0; disk = found(path, disk + 1, real))
+		if (lchown(real, uid, gid))
+			return -errno;
+	return 0;
 }
 
 static int do_utimens(const char *path, const struct timespec times[2], struct fuse_file_info *fi)
@@ -478,6 +482,8 @@ int main(int argc, char **argv)
 		return 2;
 	}
 	umask(0);
-	char *fuse_argv[] = {argv[0], argv[1], "-f", "-o", "fsname=share,subtype=sharefs", NULL};
+	char *as_user = "fsname=share,subtype=sharefs";
+	char *as_root = "fsname=share,subtype=sharefs,allow_other,default_permissions";
+	char *fuse_argv[] = {argv[0], argv[1], "-f", "-o", geteuid() ? as_user : as_root, NULL};
 	return fuse_main(5, fuse_argv, &operations, NULL);
 }
