@@ -157,7 +157,7 @@ impl ConfigFile {
 
     /// Each `_env` or `_file` source that gives nothing where nothing else gives the secret, and
     /// whether its entry is turned on: a `[web]` key that `secrets.toml` does not hold either, or
-    /// the secret of a server, an indexer or an app.
+    /// the secret of a server, an indexer, an app, TMDB or a destination of notifications.
     fn unresolved(&self) -> Result<Vec<(Unresolved, bool)>, ConfigError> {
         let mut found = Vec::new();
         for which in WebSecret::ALL {
@@ -183,9 +183,15 @@ impl ConfigFile {
                     .apps
                     .iter()
                     .map(|a| ("[[app]]", "api_key", &a.api_key, true)),
-            );
+            )
+            .chain([("[movies]", "api_key", &settings.movies.api_key, true)])
+            .filter_map(|(at, key, source, on)| Some((at, key, source.as_ref()?, on)))
+            .chain(settings.notify.iter().flat_map(|to| {
+                to.transport
+                    .secrets()
+                    .map(|(key, source)| ("[[notify]]", key, source, to.enabled))
+            }));
         for (at, key, source, on) in named {
-            let Some(source) = source else { continue };
             let gives = match source {
                 SecretSource::Inline(_) => true,
                 SecretSource::Env(name) => self.env.var(name).is_some(),
@@ -322,7 +328,7 @@ impl ConfigFile {
     }
 
     /// The value of a `[web]` secret: `config.toml` first, then its `_env` or `_file` source,
-    /// then `<data_dir>/secrets.toml`. `None` if none of them has it, which for the three keys
+    /// then `<data_dir>/secrets.toml`. `None` if none of them has it, which for the keys
     /// fusenet generates means it is time to generate one.
     pub fn web_secret(&self, which: WebSecret) -> Result<Option<Secret>, ConfigError> {
         if let Some(SecretSource::Inline(secret)) = self.settings.web.secret(which) {
@@ -600,6 +606,7 @@ impl ConfigFile {
             &web.api_key,
             &web.nzb_key,
             &web.feed_key,
+            &web.calendar_key,
             &web.prowlarr_api_key,
             &web.password_hash,
         ]
@@ -610,7 +617,13 @@ impl ConfigFile {
                 .indexers
                 .iter()
                 .any(|indexer| inline(&indexer.api_key))
-            || self.settings.apps.iter().any(|app| inline(&app.api_key));
+            || self.settings.apps.iter().any(|app| inline(&app.api_key))
+            || inline(&self.settings.movies.api_key)
+            || self.settings.notify.iter().any(|to| {
+                to.transport
+                    .secrets()
+                    .any(|(_, source)| matches!(source, SecretSource::Inline(_)))
+            });
         if readable(&self.path) {
             if holds_password {
                 warnings.push(format!(

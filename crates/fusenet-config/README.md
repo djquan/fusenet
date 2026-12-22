@@ -16,7 +16,7 @@ The one settings file of fusenet, read by `fusenet download` and `fusenet serve`
 | `ConfigFile::web_secret(WebSecret)` | A `[web]` key: `config.toml` first, then its `_env` or `_file` source, then `secrets.toml` |
 | `ConfigFile::secret(at, key, source)` | A server, indexer or app secret. A source that gives nothing is an error here |
 | `ConfigFile::edit(\|doc\| ..)` | Changes the file through a `toml_edit` document. The result goes through `Settings::parse` before anything is written |
-| `ConfigFile::store_secrets(..)`, `ensure_keys()` | Puts `[web]` secrets where their sources let them go, and makes the three keys fusenet generates |
+| `ConfigFile::store_secrets(..)`, `ensure_keys()` | Puts `[web]` secrets where their sources let them go, and makes the keys fusenet generates |
 | `ConfigFile::create(path, env, text)` | Makes a missing file for a first run, with mode 0600 in a 0700 directory |
 | `ConfigFile::check_unchanged()` | Whether the file is still what was read: `WriteError::Changed` if someone changed it since, the refusal every edit would give, and nothing written |
 | `ConfigFile::reload()` | Reads both files again. Until then a file that changed on disk refuses every write. A file in which a secret's variable is not set, or its file is missing or empty, and nothing else holds it, is refused (`WriteError::NotReloaded`), and the old state stays. A source that already gave nothing in the running settings, or one of a turned-off server or indexer, does not stop a reload |
@@ -50,7 +50,7 @@ Every key is optional unless it says required. `x`, `x_env` and `x_file` are one
 | `public_url` | none | `http` or `https`, no user name, query or fragment |
 | `data_dir` | the config file's directory | The database, stored NZBs and `secrets.toml` |
 | `tls_cert_file`, `tls_key_file` | none: plain HTTP | Built-in HTTPS. Both or neither. A PEM certificate chain with the server's own certificate first, and its private key (PKCS#8, SEC1 or PKCS#1). A relative path is relative to the config file |
-| `api_key`, `nzb_key`, `feed_key`, `prowlarr_api_key`, `password_hash` (each with `_env` and `_file`) | generated for the first three | `password_hash` must look like `pbkdf2-sha256$600000$<salt>$<hash>` |
+| `api_key`, `nzb_key`, `feed_key`, `calendar_key`, `prowlarr_api_key`, `password_hash` (each with `_env` and `_file`) | generated for the first four | `password_hash` must look like `pbkdf2-sha256$600000$<salt>$<hash>` |
 | `auth` | `required` | `required`, `local_bypass` or `external`. `external` needs `auth_header` and `trusted_proxies` |
 | `local_networks`, `trusted_proxies` | empty | Addresses or ranges like `192.168.1.0/24`, parsed over `std::net` |
 | `auth_header` | none | A header name like `Remote-User` |
@@ -70,6 +70,22 @@ Every key is optional unless it says required. `x`, `x_env` and `x_file` are one
 | `category` | `series` | The category of a watched show's downloads, whose folder is the library its episodes are filed in. The rule of a category's `name`: 1 to 64 characters, no `/`, `\`, control character or space at either end |
 | `rss_every` | `15m` | A duration from `5m` to `24h`: how often the indexers' feeds are read for new episodes |
 | `metadata_url` | `https://api.tvmaze.com` | `http` or `https` with no query. A trailing `/` is dropped. Tests point it at the fake TVmaze |
+| `[movies]` | | |
+| `category` | `films` | As `[series] category`, for watched movies. Not `movies`, which a connected Radarr imports from |
+| `rss_every` | `15m` | As `[series] rss_every` |
+| `api_key` (and `_env`, `_file`) | none | The operator's own key of TMDB's API, version 3 |
+| `region` | `US` | Two letters: the country whose release dates count |
+| `metadata_url` | `https://api.themoviedb.org` | As `[series] metadata_url`, for the fake TMDB |
+| `[[notify]]` | none | |
+| `name` | required | Unique, ignoring case |
+| `kind` | required | `pushover` |
+| `enabled` | `true` | |
+| `events` | `["episode", "movie", "failed", "stopped"]` | Of `episode`, `movie`, `failed`, `stopped`, `attention` and `finished`. An empty list wants nothing |
+| `user_key`, `app_token` (and `_env`, `_file`) | required | The key of a Pushover user or group, and the token of the application the operator registered |
+| `device` | none | Names of up to 25 letters, digits, `-` and `_`, with a comma between them. Every device when there is none |
+| `sound` | none | The name of a sound |
+| `[pushover]` | | |
+| `url` | `https://api.pushover.net` | As `[series] metadata_url`, for the fake Pushover. One for every destination |
 | `[[category]]` | none | |
 | `name` | required | 1 to 64 characters, no `/`, `\`, control character or space at either end. Unique, ignoring case. `*` is the default category |
 | `dir` | the name, or empty for `*` | Relative folder names with no `.` or `..`, or an absolute path |
@@ -133,7 +149,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let env = Env::fixed(Some(dir.clone()), None, None);
     let mut file = ConfigFile::create(&path, env, "# mine\n[web]\nlisten = \"0.0.0.0:7272\"\n")?;
 
-    assert_eq!(file.ensure_keys()?.len(), 3);
+    assert_eq!(file.ensure_keys()?.len(), 4);
     assert_eq!(file.web_secret(WebSecret::ApiKey)?.unwrap().expose().len(), 32);
 
     file.edit(|document| {

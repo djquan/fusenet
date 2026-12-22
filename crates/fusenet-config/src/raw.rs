@@ -14,9 +14,10 @@ use serde::{Deserialize, Deserializer};
 use crate::error::{ConfigError, Invalid, ValueError};
 use crate::secret::{Secret, SecretSource, WebSecret, check_password_hash};
 use crate::settings::{
-    App, AppKind, AuthMode, Category, DownloadMode, Downloads, HistoryRetention, Indexer,
-    IndexerId, LimitsUnit, MAX_RSS_EVERY, MAX_SCRIPT_TIMEOUT, MIN_RSS_EVERY, NoDupes, Pp, Priority,
-    Series, Server, Settings, SyncMode, Web, WebTls,
+    App, AppKind, AuthMode, Category, Destination, DownloadMode, Downloads, HistoryRetention,
+    Indexer, IndexerId, LimitsUnit, MAX_RSS_EVERY, MAX_SCRIPT_TIMEOUT, MIN_RSS_EVERY, Movies,
+    NoDupes, NoticeKind, Pp, Priority, Pushover, PushoverApi, Series, Server, Settings, SyncMode,
+    Transport, TransportKind, Web, WebTls,
 };
 use crate::units::{parse_duration, parse_rate, parse_size};
 use crate::values::{Cidr, FileMode, HostPattern, HttpUrl, UrlBase, parse_listen};
@@ -50,6 +51,9 @@ quoted_keys!(
     quoted_api_key = "api_key",
     quoted_nzb_key = "nzb_key",
     quoted_feed_key = "feed_key",
+    quoted_calendar_key = "calendar_key",
+    quoted_user_key = "user_key",
+    quoted_app_token = "app_token",
     quoted_prowlarr_api_key = "prowlarr_api_key",
     quoted_password_hash = "password_hash",
 );
@@ -67,6 +71,12 @@ struct Raw {
     downloads: RawDownloads,
     #[serde(default)]
     series: RawSeries,
+    #[serde(default)]
+    movies: RawMovies,
+    #[serde(default)]
+    notify: Vec<RawDestination>,
+    #[serde(default)]
+    pushover: RawPushover,
     #[serde(default, rename = "category")]
     categories: Vec<RawCategory>,
     #[serde(default, rename = "indexer")]
@@ -115,6 +125,10 @@ struct RawWeb {
     feed_key: Option<String>,
     feed_key_env: Option<String>,
     feed_key_file: Option<String>,
+    #[serde(default, deserialize_with = "quoted_calendar_key")]
+    calendar_key: Option<String>,
+    calendar_key_env: Option<String>,
+    calendar_key_file: Option<String>,
     #[serde(default, deserialize_with = "quoted_prowlarr_api_key")]
     prowlarr_api_key: Option<String>,
     prowlarr_api_key_env: Option<String>,
@@ -158,6 +172,44 @@ struct RawSeries {
     category: Option<String>,
     rss_every: Option<String>,
     metadata_url: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawMovies {
+    category: Option<String>,
+    rss_every: Option<String>,
+    #[serde(default, deserialize_with = "quoted_api_key")]
+    api_key: Option<String>,
+    api_key_env: Option<String>,
+    api_key_file: Option<String>,
+    region: Option<String>,
+    metadata_url: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawDestination {
+    name: String,
+    kind: String,
+    enabled: Option<bool>,
+    events: Option<Vec<String>>,
+    #[serde(default, deserialize_with = "quoted_user_key")]
+    user_key: Option<String>,
+    user_key_env: Option<String>,
+    user_key_file: Option<String>,
+    #[serde(default, deserialize_with = "quoted_app_token")]
+    app_token: Option<String>,
+    app_token_env: Option<String>,
+    app_token_file: Option<String>,
+    device: Option<String>,
+    sound: Option<String>,
+}
+
+#[derive(Deserialize, Default)]
+#[serde(deny_unknown_fields)]
+struct RawPushover {
+    url: Option<String>,
 }
 
 #[derive(Deserialize)]
@@ -226,6 +278,8 @@ struct RawSecretsWeb {
     nzb_key: Option<String>,
     #[serde(default, deserialize_with = "quoted_feed_key")]
     feed_key: Option<String>,
+    #[serde(default, deserialize_with = "quoted_calendar_key")]
+    calendar_key: Option<String>,
     #[serde(default, deserialize_with = "quoted_prowlarr_api_key")]
     prowlarr_api_key: Option<String>,
     #[serde(default, deserialize_with = "quoted_password_hash")]
@@ -267,6 +321,16 @@ pub(crate) fn parse(text: &str) -> Result<Settings, ConfigError> {
         web: web_of(raw.web)?,
         downloads: downloads_of(raw.downloads)?,
         series: series_of(raw.series)?,
+        movies: movies_of(raw.movies)?,
+        notify: destinations_of(raw.notify)?,
+        pushover: PushoverApi {
+            url: address(
+                "[pushover]",
+                "url",
+                raw.pushover.url,
+                PushoverApi::default().url,
+            )?,
+        },
         categories: categories_of(raw.categories)?,
         indexers: indexers_of(raw.indexers)?,
         apps: apps_of(raw.apps)?,
@@ -280,6 +344,7 @@ pub(crate) fn parse_secrets(text: &str) -> Result<BTreeMap<WebSecret, Secret>, C
         (WebSecret::ApiKey, web.api_key),
         (WebSecret::NzbKey, web.nzb_key),
         (WebSecret::FeedKey, web.feed_key),
+        (WebSecret::CalendarKey, web.calendar_key),
         (WebSecret::ProwlarrApiKey, web.prowlarr_api_key),
         (WebSecret::PasswordHash, web.password_hash),
     ] {
@@ -529,6 +594,12 @@ fn web_of(raw: RawWeb) -> Result<Web, ConfigError> {
         raw.feed_key_env,
         raw.feed_key_file,
     )?;
+    let calendar_key = web_secret(
+        WebSecret::CalendarKey,
+        raw.calendar_key,
+        raw.calendar_key_env,
+        raw.calendar_key_file,
+    )?;
     let prowlarr_api_key = web_secret(
         WebSecret::ProwlarrApiKey,
         raw.prowlarr_api_key,
@@ -588,6 +659,7 @@ fn web_of(raw: RawWeb) -> Result<Web, ConfigError> {
         api_key,
         nzb_key,
         feed_key,
+        calendar_key,
         prowlarr_api_key,
         password_hash,
         auth,
@@ -673,37 +745,209 @@ fn downloads_of(raw: RawDownloads) -> Result<Downloads, ConfigError> {
 fn series_of(raw: RawSeries) -> Result<Series, ConfigError> {
     const TABLE: &str = "[series]";
     let defaults = Series::default();
-    let category = match set(raw.category) {
-        Some(name) => {
-            category_name("category", &name).or_else(|message| refuse(TABLE, message))?;
-            name
-        }
-        None => defaults.category,
-    };
-    let rss_every = match set(raw.rss_every) {
-        Some(text) => {
-            let every = value(TABLE, "rss_every", parse_duration(&text))?;
-            if every < MIN_RSS_EVERY || every > MAX_RSS_EVERY {
-                return refuse(
-                    TABLE,
-                    format!("`rss_every` is `{text}`; it must be 5m to 24h"),
-                );
-            }
-            every
-        }
-        None => defaults.rss_every,
-    };
-    let metadata_url = match set(raw.metadata_url) {
-        Some(text) => value(TABLE, "metadata_url", text.parse::<HttpUrl>())?
-            .as_str()
-            .to_owned(),
-        None => defaults.metadata_url,
-    };
     Ok(Series {
-        category,
-        rss_every,
-        metadata_url,
+        category: library_category(TABLE, raw.category, defaults.category)?,
+        rss_every: feed_interval(TABLE, raw.rss_every, defaults.rss_every)?,
+        metadata_url: address(
+            TABLE,
+            "metadata_url",
+            raw.metadata_url,
+            defaults.metadata_url,
+        )?,
     })
+}
+
+/// The `category` of a table whose downloads fusenet files itself.
+fn library_category(
+    table: &str,
+    given: Option<String>,
+    default: String,
+) -> Result<String, ConfigError> {
+    let Some(name) = set(given) else {
+        return Ok(default);
+    };
+    category_name("category", &name).or_else(|message| refuse(table, message))?;
+    Ok(name)
+}
+
+/// The `rss_every` of a table.
+fn feed_interval(
+    table: &str,
+    given: Option<String>,
+    default: Duration,
+) -> Result<Duration, ConfigError> {
+    let Some(text) = set(given) else {
+        return Ok(default);
+    };
+    let every = value(table, "rss_every", parse_duration(&text))?;
+    if every < MIN_RSS_EVERY || every > MAX_RSS_EVERY {
+        return refuse(
+            table,
+            format!("`rss_every` is `{text}`; it must be 5m to 24h"),
+        );
+    }
+    Ok(every)
+}
+
+/// The address of a service, which only the file sets.
+fn address(
+    table: &str,
+    key: &str,
+    given: Option<String>,
+    default: String,
+) -> Result<String, ConfigError> {
+    match set(given) {
+        Some(text) => Ok(value(table, key, text.parse::<HttpUrl>())?
+            .as_str()
+            .to_owned()),
+        None => Ok(default),
+    }
+}
+
+fn movies_of(raw: RawMovies) -> Result<Movies, ConfigError> {
+    const TABLE: &str = "[movies]";
+    let defaults = Movies::default();
+    let region = match set(raw.region) {
+        Some(text) if text.len() == 2 && text.bytes().all(|b| b.is_ascii_alphabetic()) => {
+            text.to_ascii_uppercase()
+        }
+        Some(text) => {
+            return refuse(
+                TABLE,
+                format!("`region` is `{text}`; it must be a country's two letters, like US"),
+            );
+        }
+        None => defaults.region,
+    };
+    Ok(Movies {
+        category: library_category(TABLE, raw.category, defaults.category)?,
+        rss_every: feed_interval(TABLE, raw.rss_every, defaults.rss_every)?,
+        api_key: source(
+            TABLE,
+            "api_key",
+            set(raw.api_key),
+            raw.api_key_env,
+            raw.api_key_file,
+        )?,
+        region,
+        metadata_url: address(
+            TABLE,
+            "metadata_url",
+            raw.metadata_url,
+            defaults.metadata_url,
+        )?,
+    })
+}
+
+fn destinations_of(raw: Vec<RawDestination>) -> Result<Vec<Destination>, ConfigError> {
+    let mut destinations = Vec::new();
+    let mut names = Vec::new();
+    for (position, raw) in raw.into_iter().enumerate() {
+        let table = format!("[[notify]] number {}", position + 1);
+        if raw.name.trim().is_empty() {
+            return refuse(&table, "`name` is empty");
+        }
+        let kind =
+            TransportKind::choose("kind", &raw.kind).or_else(|message| refuse(&table, message))?;
+        let events = match raw.events {
+            Some(names) => {
+                let wanted: BTreeSet<NoticeKind> = names
+                    .iter()
+                    .map(|name| {
+                        NoticeKind::choose("events", name)
+                            .or_else(|message| refuse(&table, message))
+                    })
+                    .collect::<Result<_, _>>()?;
+                wanted.into_iter().collect()
+            }
+            None => NoticeKind::DEFAULT.to_vec(),
+        };
+        names.push((position, raw.name.clone()));
+        let required = |key: &str, given: Option<SecretSource>| {
+            given.map_or_else(
+                || {
+                    refuse(
+                        &table,
+                        format!("there is no `{key}`, `{key}_env` or `{key}_file`"),
+                    )
+                },
+                Ok,
+            )
+        };
+        let transport = match kind {
+            TransportKind::Pushover => Transport::Pushover(Pushover {
+                user_key: required(
+                    "user_key",
+                    source(
+                        &table,
+                        "user_key",
+                        set(raw.user_key),
+                        raw.user_key_env,
+                        raw.user_key_file,
+                    )?,
+                )?,
+                app_token: required(
+                    "app_token",
+                    source(
+                        &table,
+                        "app_token",
+                        set(raw.app_token),
+                        raw.app_token_env,
+                        raw.app_token_file,
+                    )?,
+                )?,
+                device: named(
+                    &table,
+                    "device",
+                    raw.device,
+                    "device names of letters, digits, - and _",
+                    |name| {
+                        name.split(',')
+                            .all(|one| (1..=25).contains(&one.len()) && is_word(one))
+                    },
+                )?,
+                sound: named(
+                    &table,
+                    "sound",
+                    raw.sound,
+                    "the name of a sound, like magic",
+                    is_word,
+                )?,
+            }),
+        };
+        destinations.push(Destination {
+            name: raw.name,
+            enabled: raw.enabled.unwrap_or(true),
+            events,
+            transport,
+        });
+    }
+    reject_repeated("[[notify]]", &names)?;
+    Ok(destinations)
+}
+
+/// A name a service knows something by, which `fits` holds to the service's rule.
+fn named(
+    table: &str,
+    key: &str,
+    given: Option<String>,
+    rule: &str,
+    fits: impl Fn(&str) -> bool,
+) -> Result<Option<String>, ConfigError> {
+    match set(given) {
+        Some(text) if !fits(&text) => {
+            refuse(table, format!("`{key}` is `{text}`; it must be {rule}"))
+        }
+        other => Ok(other),
+    }
+}
+
+/// Whether `text` is letters, digits, `-` and `_`, and not empty.
+fn is_word(text: &str) -> bool {
+    !text.is_empty()
+        && text
+            .bytes()
+            .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_'))
 }
 
 fn pp_of(table: &str, key: &str, level: i64) -> Result<Pp, ConfigError> {

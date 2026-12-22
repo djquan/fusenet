@@ -57,6 +57,8 @@ pub enum WebSecret {
     NzbKey,
     /// `feed_key`: Newznab feeds and download links.
     FeedKey,
+    /// `calendar_key`: the calendar feed, and nothing else.
+    CalendarKey,
     /// `prowlarr_api_key`: an optional second full key.
     ProwlarrApiKey,
     /// `password_hash`: the UI password.
@@ -65,16 +67,17 @@ pub enum WebSecret {
 
 impl WebSecret {
     /// Every one, in the order of the file.
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::ApiKey,
         Self::NzbKey,
         Self::FeedKey,
+        Self::CalendarKey,
         Self::ProwlarrApiKey,
         Self::PasswordHash,
     ];
 
-    /// The three keys fusenet generates when they are missing.
-    pub const GENERATED: [Self; 3] = [Self::ApiKey, Self::NzbKey, Self::FeedKey];
+    /// The keys fusenet generates when they are missing.
+    pub const GENERATED: [Self; 4] = [Self::ApiKey, Self::NzbKey, Self::FeedKey, Self::CalendarKey];
 
     /// The key in `[web]`: `api_key`, and so on. Its source keys add `_env` and `_file`.
     pub fn key(self) -> &'static str {
@@ -82,6 +85,7 @@ impl WebSecret {
             Self::ApiKey => "api_key",
             Self::NzbKey => "nzb_key",
             Self::FeedKey => "feed_key",
+            Self::CalendarKey => "calendar_key",
             Self::ProwlarrApiKey => "prowlarr_api_key",
             Self::PasswordHash => "password_hash",
         }
