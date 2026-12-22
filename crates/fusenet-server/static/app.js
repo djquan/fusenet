@@ -880,41 +880,57 @@
     if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
     return `${Math.floor(seconds / 3600)} h ago`;
   };
+  // Making a formatter costs more than writing with it many times, so each form has one. They are made
+  // again every half minute, for a visitor whose time zone changed.
+  const FORMS = {
+    clock: { timeStyle: 'short' },
+    weekday: { weekday: 'long' },
+    day: { month: 'short', day: 'numeric' },
+    dayAndYear: { month: 'short', day: 'numeric', year: 'numeric' },
+    date: { dateStyle: 'medium' },
+    moment: { dateStyle: 'medium', timeStyle: 'short' },
+    second: { dateStyle: 'medium', timeStyle: 'medium' },
+  };
+  let formatters = {};
+  const dated = (form, at) => (formatters[form] ??= new Intl.DateTimeFormat(undefined, FORMS[form])).format(at);
   const daysAhead = (at) => Math.round((new Date(at).setHours(12, 0, 0, 0) - new Date().setHours(12, 0, 0, 0)) / 864e5);
-  const clock = (at) => at.toLocaleTimeString(undefined, { timeStyle: 'short' });
   const day = (at, timed) => {
     const ahead = daysAhead(at);
     if (ahead === -1) return 'Yesterday';
     if (ahead === 0 || ahead === 1) {
       const name = ahead ? 'Tomorrow' : at.getHours() < 18 ? 'Today' : 'Tonight';
-      return timed ? `${name} ${clock(at)}` : name;
+      return timed ? `${name} ${dated('clock', at)}` : name;
     }
-    if (ahead > 1 && ahead < 7) return at.toLocaleDateString(undefined, { weekday: 'long' });
-    const year = at.getFullYear() === new Date().getFullYear() ? undefined : 'numeric';
-    return at.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year });
+    if (ahead > 1 && ahead < 7) return dated('weekday', at);
+    return dated(at.getFullYear() === new Date().getFullYear() ? 'day' : 'dayAndYear', at);
   };
   const localize = (root) => {
     const now = Date.now();
     for (const time of root.querySelectorAll?.('time[data-ts]') ?? []) {
       const at = new Date(Number(time.dataset.ts) * 1000);
+      if (Number.isNaN(at.getTime())) continue;
       const age = (now - at.getTime()) / 1000;
       const text = 'day' in time.dataset ? day(at, true)
         : age >= 0 && age < 86400 ? ago(age)
           : 'week' in time.dataset ? day(at, true)
-            : at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
+            : dated('moment', at);
       if (time.textContent !== text) time.textContent = text;
-      time.title = at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
+      time.title = dated('second', at);
     }
     for (const time of root.querySelectorAll?.('time:is([data-week], [data-day]):not([data-ts])') ?? []) {
       const at = new Date(`${time.getAttribute('datetime')}T12:00`);
+      if (Number.isNaN(at.getTime())) continue;
       const text = day(at, false);
       if (time.textContent !== text) time.textContent = text;
-      time.title = at.toLocaleDateString(undefined, { dateStyle: 'medium' });
+      time.title = dated('date', at);
     }
   };
   localize(document);
   body.addEventListener('htmx:load', (event) => localize(event.target));
-  setInterval(() => localize(document), 30000);
+  setInterval(() => {
+    formatters = {};
+    localize(document);
+  }, 30000);
 
   // A line of facts that a narrow page may cut has all of them in its title.
   const lines = '.release-facts, .release-lands, .result-job, .state-notes, .job .row-facts, .entry .row-facts';
