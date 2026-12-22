@@ -91,7 +91,7 @@ pub struct EndedJob {
 }
 
 /// What stops and works again.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "name", rename_all = "snake_case")]
 pub enum Service {
     /// The news server of this name.
@@ -101,7 +101,7 @@ pub enum Service {
 }
 
 /// What waits for a person.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord, Serialize, Deserialize)]
 #[serde(tag = "kind", content = "name", rename_all = "snake_case")]
 pub enum Matter {
     /// A disk with no room, which pauses the queue.
@@ -112,12 +112,13 @@ pub enum Matter {
     App(String),
 }
 
-/// What a message says.
+/// What a message says. [`Told::new`] is the only way to make one.
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub struct Told {
-    /// Its first line.
+    /// Its first line. Never empty.
     pub title: String,
-    /// What follows. Never empty: Pushover takes no message without one.
+    /// What follows. Never empty: a service may take no message without one.
     pub body: String,
     /// The page of it, below the site's own base.
     pub path: String,
@@ -125,6 +126,59 @@ pub struct Told {
 
 /// How many names one message lists.
 const NAMES: usize = 5;
+
+/// The most characters a listed name takes, so that five of them leave room for how many more
+/// there are.
+const NAME: usize = 140;
+
+impl Told {
+    /// A message of a title and the lines under it. Each may hold a name an indexer, a server or
+    /// a post chose, so each is made [`plain`] here, whatever wrote it.
+    fn new(title: &str, lines: impl IntoIterator<Item = String>, path: impl Into<String>) -> Self {
+        let lines: Vec<String> = lines
+            .into_iter()
+            .map(|line| plain(&line))
+            .filter(|line| !line.is_empty())
+            .collect();
+        let title = Some(plain(title)).filter(|title| !title.is_empty());
+        let title = title.unwrap_or_else(|| "fusenet".to_owned());
+        Self {
+            body: if lines.is_empty() {
+                title.clone()
+            } else {
+                lines.join("\n")
+            },
+            title,
+            path: path.into(),
+        }
+    }
+}
+
+/// `text` on one line: what breaks, moves or hides text on a screen is gone (control characters,
+/// line separators, marks that turn the direction of what follows, characters with no width), and
+/// a run of spaces is one.
+pub fn plain(text: &str) -> String {
+    let hides = |c: char| {
+        matches!(c,
+            '\u{200b}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}' | '\u{061c}' | '\u{feff}' | '\u{fff9}'..='\u{fffb}')
+    };
+    let shown: String = text
+        .chars()
+        .filter(|c| !hides(*c))
+        .map(|c| if c.is_control() { ' ' } else { c })
+        .collect();
+    shown.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
+/// `text` in at most `most` characters, with `…` for what is left out.
+pub fn cut(text: &str, most: usize) -> String {
+    if text.chars().count() <= most {
+        return text.to_owned();
+    }
+    let kept: String = text.chars().take(most.saturating_sub(1)).collect();
+    format!("{}…", kept.trim_end())
+}
 
 impl Event {
     /// An episode that is in the library.
@@ -260,14 +314,14 @@ impl Event {
             } => {
                 let of_show = format!("/series/{series}");
                 match episodes.as_slice() {
-                    [one] => Told {
-                        title: show.clone(),
-                        body: format!(
+                    [one] => Told::new(
+                        show,
+                        [format!(
                             "S{:02}E{:02} {} is ready",
                             one.season, one.number, one.title
-                        ),
-                        path: format!("{of_show}#episode-{}", one.id),
-                    },
+                        )],
+                        format!("{of_show}#episode-{}", one.id),
+                    ),
                     many => {
                         let of = match many.first().map(|first| first.season) {
                             Some(season) if many.iter().all(|e| e.season == season) => {
@@ -275,57 +329,54 @@ impl Event {
                             }
                             _ => String::new(),
                         };
-                        Told {
-                            title: show.clone(),
-                            body: format!("{} episodes{of} are ready", many.len()),
-                            path: of_show,
-                        }
+                        let body = format!("{} episodes{of} are ready", many.len());
+                        Told::new(show, [body], of_show)
                     }
                 }
             }
-            Self::MovieReady { movie, title, year } => Told {
-                title: match year {
+            Self::MovieReady { movie, title, year } => Told::new(
+                &match year {
                     Some(year) => format!("{title} ({year})"),
                     None => title.clone(),
                 },
-                body: "The movie is ready".to_owned(),
-                path: format!("/movies/{movie}"),
-            },
-            Self::DownloadsFailed { jobs } => Told {
-                title: counted(jobs.len(), "failed"),
-                body: listed(jobs, |job| {
-                    let why = job.why.as_deref().and_then(FailKind::parse);
-                    match why {
-                        Some(kind) => format!("{}: {}", job.name, kind.headline()),
-                        None => job.name.clone(),
+                ["The movie is ready".to_owned()],
+                format!("/movies/{movie}"),
+            ),
+            Self::DownloadsFailed { jobs } => Told::new(
+                &counted(jobs.len(), "failed"),
+                listed(jobs, |job| {
+                    let name = cut(&plain(&job.name), NAME);
+                    match job.why.as_deref().and_then(FailKind::parse) {
+                        Some(kind) => format!("{name}: {}", kind.headline()),
+                        None => name,
                     }
                 }),
-                path: "/history?failed=1".to_owned(),
-            },
-            Self::DownloadsFinished { jobs } => Told {
-                title: counted(jobs.len(), "finished"),
-                body: listed(jobs, |job| job.name.clone()),
-                path: "/history".to_owned(),
-            },
-            Self::Stopped { service, why } => Told {
-                title: format!("{} stopped working", service.name()),
-                body: why.clone(),
-                path: service.path(),
-            },
-            Self::Works { service } => Told {
-                title: format!("{} works again", service.name()),
-                body: service.what().to_owned(),
-                path: service.path(),
-            },
-            Self::Attention { about, text } => Told {
-                title: match about {
+                "/history?failed=1",
+            ),
+            Self::DownloadsFinished { jobs } => Told::new(
+                &counted(jobs.len(), "finished"),
+                listed(jobs, |job| cut(&plain(&job.name), NAME)),
+                "/history",
+            ),
+            Self::Stopped { service, why } => Told::new(
+                &format!("{} stopped working", service.name()),
+                [why.clone()],
+                service.path(),
+            ),
+            Self::Works { service } => Told::new(
+                &format!("{} works again", service.name()),
+                [service.what().to_owned()],
+                service.path(),
+            ),
+            Self::Attention { about, text } => Told::new(
+                &match about {
                     Matter::Disk => "Downloads are paused".to_owned(),
                     Matter::Engine => "Downloads cannot start".to_owned(),
                     Matter::App(name) => format!("{name} is out of step"),
                 },
-                body: text.clone(),
-                path: "/system/status".to_owned(),
-            },
+                [text.clone()],
+                "/system/status",
+            ),
         }
     }
 }
@@ -344,12 +395,11 @@ impl Service {
         }
     }
 
-    fn path(&self) -> String {
+    fn path(&self) -> &'static str {
         match self {
             Self::NewsServer(_) => "/settings/servers",
             Self::Indexer(_) => "/settings/indexers",
         }
-        .to_owned()
     }
 }
 
@@ -367,12 +417,12 @@ fn counted(count: usize, how: &str) -> String {
 }
 
 /// The first [`NAMES`] jobs, a line each, and how many more there are.
-fn listed(jobs: &[EndedJob], line: impl Fn(&EndedJob) -> String) -> String {
+fn listed(jobs: &[EndedJob], line: impl Fn(&EndedJob) -> String) -> Vec<String> {
     let mut lines: Vec<String> = jobs.iter().take(NAMES).map(line).collect();
     if jobs.len() > NAMES {
         lines.push(format!("and {} more", jobs.len() - NAMES));
     }
-    lines.join("\n")
+    lines
 }
 
 #[cfg(test)]
@@ -502,5 +552,59 @@ mod tests {
         .map(|service| Event::Works { service }.topic())
         .collect();
         assert_ne!(topics[0], topics[1]);
+    }
+
+    #[test]
+    fn a_hostile_name_stays_on_its_line_and_hides_nothing() {
+        let hostile = "A\r\nB\0C\u{1b}[31m\u{202e}gpj.exe\u{2066}\u{200b}\t D\u{2028}E\u{feff}";
+        let failed =
+            |name: &str| Event::download_failed(&job("aaaaaaaa"), name, FailKind::DiskFull);
+        let told = failed(hostile).told();
+        assert_eq!(told.body, "A B C [31mgpj.exe D E: Disk full");
+        let show = Event::episodes_ready(
+            SeriesId::new(1),
+            hostile,
+            [(EpisodeId::new(1), 1, 1, hostile.to_owned())],
+        );
+        let told = show.told();
+        assert_eq!(told.title, "A B C [31mgpj.exe D E");
+        assert_eq!(told.body, "S01E01 A B C [31mgpj.exe D E is ready");
+        assert_eq!(
+            plain("Amélie 👩\u{200d}🚀 東京"),
+            "Amélie 👩\u{200d}🚀 東京"
+        );
+    }
+
+    #[test]
+    fn a_message_with_nothing_to_say_still_has_a_title_and_a_body() {
+        let told = Event::Stopped {
+            service: Service::Indexer("Idx".into()),
+            why: "\u{202e}\n".into(),
+        }
+        .told();
+        assert_eq!(told.body, "Idx stopped working");
+        let told = Event::movie_ready(MovieId::new(1), "\0", None).told();
+        assert_eq!(told.title, "fusenet");
+    }
+
+    #[test]
+    fn long_names_leave_room_for_how_many_more_there_are() {
+        let failed = |n: usize| {
+            let name = "名".repeat(5_000);
+            Event::download_failed(&job(&format!("aaaaaa{n:02}")), &name, FailKind::Incomplete)
+        };
+        let told = (1..40)
+            .fold(failed(0), |event, n| event.join(failed(n)))
+            .told();
+        assert!(told.body.ends_with("\nand 35 more"));
+        assert!(told.body.chars().count() < 1_000, "{}", told.body.len());
+        assert!(told.body.contains("名…: Missing articles"));
+    }
+
+    #[test]
+    fn a_cut_counts_characters_and_says_that_it_cut() {
+        assert_eq!(cut("éééé", 4), "éééé");
+        assert_eq!(cut("ééééé", 4), "ééé…");
+        assert_eq!(cut("ab cd", 4), "ab…");
     }
 }

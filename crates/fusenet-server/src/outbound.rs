@@ -1,5 +1,5 @@
 //! The one outbound HTTP client, with every rule of HP12 in `docs/web-server/plan.md`: the
-//! indexer client, `addurl` and the calls to apps all go through it.
+//! indexer client, `addurl`, the calls to apps and the notifications all go through it.
 //!
 //! ```text
 //!   Purpose ──► Access ──┬─► before the request: scheme, and a host that is an address
@@ -12,8 +12,9 @@
 //!
 //! A client is built for one [`Purpose`], which says what private addresses it may reach, so the
 //! caller states why it is fetching and gets a typed [`Refusal`] that names the setting to
-//! change. Keys travel only in the query string: the client has no way to set a header, so no
-//! key can follow a redirect in one, and a redirect's `Location` replaces the query.
+//! change. Keys travel only in the query string, or in the body of a call that follows no
+//! redirect: the client has no way to set a header, so no key can follow a redirect in one, and a
+//! redirect's `Location` replaces the query.
 
 mod access;
 mod address;
@@ -54,6 +55,13 @@ pub enum Purpose {
         /// Whether `metadata_url` is something other than the default.
         allow_private: bool,
     },
+    /// A message to the service a destination of notifications is reached through. Private
+    /// addresses only when the settings file gives the service an address of the operator's own.
+    /// No redirect is followed: the body holds the keys.
+    Notify {
+        /// Whether the service is at another address than its default.
+        allow_private: bool,
+    },
     /// A call to an `[[app]]`: the operator typed its URL, so private addresses are allowed, and
     /// no redirect is followed.
     App,
@@ -88,7 +96,7 @@ impl Default for Timeouts {
     }
 }
 
-/// A body to send with a call to an app.
+/// A body to send with a call to an app or to a service of notifications. It is never logged.
 #[derive(Debug, Clone)]
 pub struct Payload {
     /// Its `Content-Type`.
@@ -221,7 +229,7 @@ impl Outbound {
     ) -> Result<Self, BuildError> {
         let access = Access::new(&purpose);
         let redirects = match purpose {
-            Purpose::App => Policy::none(),
+            Purpose::App | Purpose::Notify { .. } => Policy::none(),
             Purpose::Indexer { .. }
             | Purpose::Metadata { .. }
             | Purpose::AddUrlFullKey

@@ -3134,6 +3134,33 @@ input:disabled {
   }
 }
 
+/* Notifications: what a destination is sent, a box to tick for each. */
+
+.notify-kinds {
+  grid-column: 1 / -1;
+  flex-flow: row wrap;
+  gap: var(--space-1) var(--space-5);
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+
+.notify-kinds legend {
+  margin-bottom: var(--space-1);
+  padding: 0;
+  font-size: var(--text-small);
+  font-weight: 600;
+}
+
+.notify-kinds label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+  min-height: var(--control);
+  font-size: inherit;
+  font-weight: 400;
+}
+
 /* Security: a key and its Copy button on one line. */
 
 .key-line {

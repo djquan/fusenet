@@ -1,7 +1,7 @@
-//! The Settings pages: News servers, Categories, Downloads, Series, Apps and Security.
+//! The Settings pages: News servers, Categories, Downloads, Series, Notifications, Apps and Security.
 //!
 //! ```text
-//!   GET  /settings/{servers,categories,downloads,series,apps,security} ──► Frame (tabs, notices) + the page
+//!   GET  /settings/{servers,categories,downloads,series,notifications,apps,security} ──► Frame (tabs, notices) + the page
 //!   POST /settings/<page>/...  ──► guarded_post ──► Values ──► checked ──► ConfigWriter ──► file
 //!                                                       │                      │
 //!                                  the page again, 422, with each message ◄────┘ refused
@@ -490,6 +490,7 @@ mod tests {
                 "Categories",
                 "Downloads",
                 "Series",
+                "Notifications",
                 "Apps",
                 "Security",
                 "Import"
