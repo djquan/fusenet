@@ -2217,7 +2217,7 @@ a.chip {
   padding: var(--space-3) 0;
   border-bottom: 1px solid var(--rule);
   content-visibility: auto;
-  contain-intrinsic-size: auto 4rem;
+  contain-intrinsic-size: auto 2.54rem;
 }
 
 @media (min-width: 90rem) {
@@ -2539,6 +2539,7 @@ progress::-moz-progress-bar {
     gap: 0;
     position: relative;
     padding: var(--space-2) 0;
+    contain-intrinsic-size: auto 5.47rem;
   }
 
   .job > .pick {
@@ -4041,7 +4042,7 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   border-bottom: 1px solid var(--rule);
   /* A show may have thousands: those off the screen are not laid out. The focus ring is outside. */
   content-visibility: auto;
-  contain-intrinsic-size: auto 2.56rem;
+  contain-intrinsic-size: auto var(--row-control);
   overflow-clip-margin: 5px;
 }
 
@@ -4511,7 +4512,7 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     align-items: start;
     min-height: 4.85rem;
     padding: var(--space-2) 0;
-    contain-intrinsic-size: auto 4.85rem;
+    contain-intrinsic-size: auto calc(4.85rem - 2 * var(--space-2) - 1px);
   }
 
   .episodes {
@@ -4710,13 +4711,13 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     /* A thousand rows: those off the screen are not laid out. The size is a row's of three lines, and
        the focus ring of its link and its Search is outside it. */
     content-visibility: auto;
-    contain-intrinsic-size: auto 4.4rem;
+    contain-intrinsic-size: auto 3.9rem;
     overflow-clip-margin: 5px;
   }
 
   /* A movie that is here has two lines. */
   .movies > tbody > tr:has(.state--have) {
-    contain-intrinsic-size: auto 3.22rem;
+    contain-intrinsic-size: auto 2.72rem;
   }
 
   .movies > tbody > tr > .col-title {
