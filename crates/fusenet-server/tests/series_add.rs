@@ -13,6 +13,7 @@ use fusenet_server::store::SearchScope;
 use fusenet_testserver::{FakeShow, HttpFaults};
 use fusenet_tv::Resolution;
 use fusenet_tv::choose::ResolutionFilter;
+use fusenet_tv::upgrade::Wish;
 use futures_util::FutureExt;
 use outbound_support::{Answer, MIB, Origin};
 use series_kit::{DAY, OFFICE, Rig, how, office};
@@ -83,7 +84,10 @@ async fn adding_a_show_stores_it_with_its_episodes_and_a_folder_of_its_name_and_
         .add(
             OFFICE,
             AddHow {
-                resolution: ResolutionFilter::Only(Resolution::R1080),
+                wish: Wish {
+                    resolution: ResolutionFilter::Only(Resolution::R1080),
+                    upgrade: true,
+                },
                 monitor: Monitor::All,
             },
         )
@@ -99,6 +103,10 @@ async fn adding_a_show_stores_it_with_its_episodes_and_a_folder_of_its_name_and_
     assert_eq!(show.tvdb, Some(73244));
     assert_eq!(show.folder, "The Office (2005)");
     assert_eq!(show.resolution, ResolutionFilter::Only(Resolution::R1080));
+    assert!(
+        show.upgrade,
+        "a lower one will do until then, as it was added"
+    );
     assert!(show.monitored);
     assert_eq!(show.added, rig.clock.now());
     assert_eq!(show.refreshed, Some(rig.clock.now()));
@@ -132,9 +140,10 @@ async fn adding_a_show_stores_it_with_its_episodes_and_a_folder_of_its_name_and_
         rig.tvmaze.requests(),
         [
             format!("/shows/{OFFICE}"),
-            format!("/shows/{OFFICE}/episodes?specials=1")
+            format!("/shows/{OFFICE}/episodes?specials=1"),
+            format!("/shows/{OFFICE}/akas")
         ],
-        "the show, then its episodes with the specials, which TVmaze embeds in no show"
+        "the show, its episodes with the specials, which TVmaze embeds in no show, and its titles"
     );
     assert_eq!(rig.rows("episode"), 6);
     assert_eq!(
@@ -505,7 +514,11 @@ async fn tvmaze_follows_a_redirect_as_its_lookups_do() {
         rig.series.detail(id).await.unwrap().unwrap().show.title,
         "The Office"
     );
-    assert_eq!(origin.seen().len(), 2, "the show and its episodes");
+    assert_eq!(
+        origin.seen().len(),
+        3,
+        "the show, its episodes and its titles"
+    );
 }
 
 #[test]

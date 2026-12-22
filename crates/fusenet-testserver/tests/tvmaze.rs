@@ -633,3 +633,49 @@ async fn config_starts_with_the_faults_it_carries() {
     assert_eq!(get(&server, "/shows/1001").await.status, 500);
     server.shutdown().await;
 }
+
+#[tokio::test]
+async fn the_other_titles_of_a_show_are_listed_by_themselves_as_tvmaze_lists_them() {
+    let server = start().await;
+    server.set_shows(vec![
+        FakeShow::new(7, "Gamma", None)
+            .title("Ganma", Some("JP"))
+            .title("The Gamma", None),
+        FakeShow::new(8, "Delta", None),
+    ]);
+    let listed = get(&server, "/shows/7/akas").await;
+    assert_eq!(listed.status, 200);
+    let titles = listed.json();
+    assert_eq!(titles[0]["name"], "Ganma");
+    assert_eq!(titles[0]["country"]["code"], "JP");
+    assert_eq!(
+        titles[1],
+        serde_json::json!({"name": "The Gamma", "country": null})
+    );
+    assert_eq!(keys(&titles[0]), BTreeSet::from(["country", "name"]));
+    assert_eq!(
+        get(&server, "/shows/8/akas").await.json(),
+        Value::Array(Vec::new())
+    );
+    assert_eq!(get(&server, "/shows/9/akas").await.status, 404);
+    server.shutdown().await;
+}
+
+#[tokio::test]
+async fn faults_of_one_path_leave_the_others_served() {
+    let server = start().await;
+    server.set_faults(faults(|faults| {
+        faults.only = "/akas";
+        faults.too_many = 1;
+        faults.error = true;
+    }));
+    assert_eq!(get(&server, "/shows/1001").await.status, 200);
+    assert_eq!(
+        get(&server, "/shows/1001/akas").await.status,
+        429,
+        "the count is of that path"
+    );
+    assert_eq!(get(&server, "/shows/1001/akas").await.status, 500);
+    assert_eq!(get(&server, "/shows/1001/episodes").await.status, 200);
+    server.shutdown().await;
+}

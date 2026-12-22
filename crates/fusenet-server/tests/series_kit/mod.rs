@@ -18,6 +18,7 @@ use fusenet_server::store::{EpisodeFile, NewSeriesGrab, SeriesPick, Settlement, 
 use fusenet_testserver::{FakeShow, TvmazeConfig, TvmazeServer};
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::{Episode, Show};
+use fusenet_tv::upgrade::Wish;
 use fusenet_tv::{AirDate, Quality, Resolution, Scheme, Source};
 use rusqlite::Connection;
 
@@ -134,10 +135,18 @@ impl Rig {
     }
 }
 
+/// Any resolution.
+pub fn any() -> Wish {
+    Wish {
+        resolution: ResolutionFilter::Any,
+        upgrade: false,
+    }
+}
+
 /// Any resolution, and `monitor`.
 pub fn how(monitor: Monitor) -> AddHow {
     AddHow {
-        resolution: ResolutionFilter::Any,
+        wish: any(),
         monitor,
     }
 }
@@ -264,6 +273,7 @@ pub fn show(
                 timed: aired.is_some(),
             })
             .collect(),
+        titles: Some(Vec::new()),
     }
 }
 

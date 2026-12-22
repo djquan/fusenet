@@ -31,7 +31,8 @@ usage: serve-tvmaze [options]
   --catalog FILE         know the shows of this JSON file instead of the one above: an array
                          of objects with id, name, and optionally premiered, ended, status,
                          network, web_channel, country (null for none, US if left out), tvdb,
-                         updated, type, genres, days (of the week) and episodes, each with
+                         updated, type, genres, days (of the week), titles (other ones, each
+                         a name or [name, country]) and episodes, each with
                          season, title, number (none for a special), airstamp (seconds since
                          1970, none for no date), airdate (where it airs, when that is another
                          day) and untimed (true for an episode TVmaze gives no time of day)
@@ -192,6 +193,19 @@ fn show_from(entry: &Value) -> Result<FakeShow, String> {
     }
     if let Some(status) = text(entry, "status")? {
         show = show.status(status);
+    }
+    for title in entry
+        .get("titles")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        let part = |at: usize| title.get(at).and_then(Value::as_str);
+        let name = title
+            .as_str()
+            .or_else(|| part(0))
+            .ok_or("titles needs names")?;
+        show = show.title(name, part(1));
     }
     if let Some(network) = text(entry, "network")? {
         show = show.network(network);

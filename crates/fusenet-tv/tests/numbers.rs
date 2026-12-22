@@ -3,7 +3,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use fusenet_tv::choose::{self, Offer, ResolutionFilter, SeasonFacts, Show, Wants};
+use fusenet_tv::choose::{self, Doubtful, Offer, ResolutionFilter, SeasonFacts, Show, Wants};
 use fusenet_tv::release::parse_as;
 use fusenet_tv::title::key;
 use fusenet_tv::tvmaze::read_show;
@@ -353,6 +353,7 @@ fn a_day_of_two_episodes_is_neither() {
 fn show() -> Show {
     Show {
         keys: vec![key("Star Kitchen")],
+        doubtful: Vec::new(),
         tvdb: Some(700),
         tvmaze: Some(70),
         year: Some(2020),
@@ -527,4 +528,29 @@ fn a_daily_show_is_chosen_by_its_day() {
         picked(&wants(&[5], &[(1, 3)], Scheme::Absolute), &offers),
         []
     );
+}
+
+/// A bare number needs a title of the show whatever the ids say, and an equal id settles one that
+/// more shows have.
+#[test]
+fn a_count_beside_a_doubtful_title_is_taken_with_an_equal_id_and_a_season_of_it_never() {
+    let anime = wants(&[12, 12], &[(1, 2), (2, 2)], Scheme::Absolute);
+    let doubted = Show {
+        doubtful: vec![Doubtful {
+            key: key("SKN"),
+            namesakes: Vec::new(),
+        }],
+        ..show()
+    };
+    let taken = |title: &str, tvdb| {
+        let offer = Offer {
+            tvdb,
+            ..offer(title)
+        };
+        choose::choose(&doubted, &anime, &[offer], aired((60, 1))).len()
+    };
+    assert_eq!(taken("[Fuse] SKN - 02 (1080p)", None), 0);
+    assert_eq!(taken("[Fuse] SKN - 02 (1080p)", Some(700)), 1);
+    assert_eq!(taken("[Fuse] SKN - 02 (1080p)", Some(701)), 0);
+    assert_eq!(taken("[Fuse] SKN Second Season - 02 (1080p)", Some(700)), 0);
 }

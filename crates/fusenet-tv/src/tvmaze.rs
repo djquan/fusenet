@@ -18,6 +18,12 @@ pub const MAX_EPISODES: usize = 20_000;
 /// The most hits read from one search.
 pub const MAX_HITS: usize = 1_000;
 
+/// The most other titles kept of one show, the first ones. Game of Thrones has 18.
+pub const MAX_TITLES: usize = 100;
+
+/// The longest other title kept, in bytes.
+pub const MAX_TITLE_BYTES: usize = 300;
+
 /// An answer that could not be read.
 #[derive(Debug, thiserror::Error)]
 pub enum ReadError {
@@ -81,6 +87,17 @@ pub struct Show {
     /// (`significant_special`). TVmaze embeds no special in a show: only [`read_episodes`] reads
     /// them.
     pub episodes: Vec<Episode>,
+    /// The other titles, which only [`read_titles`] reads. `None` when they were not read.
+    pub titles: Option<Vec<OtherTitle>>,
+}
+
+/// Another title of a show, as people of some country know it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OtherTitle {
+    /// The title.
+    pub name: String,
+    /// The country, as ISO 3166 writes it. `None` for the country the show is from.
+    pub country: Option<String>,
 }
 
 /// An episode.
@@ -166,6 +183,22 @@ pub fn read_episodes(bytes: &[u8]) -> Result<Vec<Episode>, ReadError> {
         });
     }
     Ok(episodes(raw.items))
+}
+
+/// Reads the answer of `GET /shows/{id}/akas`: the other titles of a show, in TVmaze's order.
+///
+/// Fails when the answer is over [`MAX_BYTES`] or is not a list of `{"name", "country"}`. A title
+/// that is empty or over [`MAX_TITLE_BYTES`] is left out, and those after the first [`MAX_TITLES`]
+/// are.
+pub fn read_titles(bytes: &[u8]) -> Result<Vec<OtherTitle>, ReadError> {
+    check_size(bytes)?;
+    let raw: Capped<RawNamed, MAX_TITLES> = serde_json::from_slice(bytes)?;
+    let titles = raw.items.into_iter().filter_map(|raw| {
+        let country = raw.country();
+        let name = raw.name?.trim().to_owned();
+        (!name.is_empty() && name.len() <= MAX_TITLE_BYTES).then_some(OtherTitle { name, country })
+    });
+    Ok(titles.collect())
 }
 
 fn check_size(bytes: &[u8]) -> Result<(), ReadError> {
@@ -298,6 +331,7 @@ impl<Embedded> RawShow<Embedded> {
             imdb,
             numbering,
             episodes: episodes(raw_episodes),
+            titles: None,
         }
     }
 }

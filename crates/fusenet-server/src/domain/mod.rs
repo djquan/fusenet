@@ -73,5 +73,6 @@ pub use row::{JobColumns, JobRow, RowError, Unrepresentable};
 pub use script::{ScriptName, ScriptOutput, is_no_script};
 pub use series::{
     AddHow, Asker, BlockReason, EpisodeId, EpisodeState, GrabOutcome, Monitor, SearchId,
-    SearchNote, SeriesId, SeriesTarget, counts_as_aired, episode_state, has_aired,
+    SearchNote, SeriesId, SeriesTarget, TitleId, TitleSource, counts_as_aired, episode_state,
+    has_aired,
 };

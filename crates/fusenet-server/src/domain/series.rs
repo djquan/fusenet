@@ -4,7 +4,7 @@
 use std::fmt;
 
 use fusenet_tv::Quality;
-use fusenet_tv::choose::ResolutionFilter;
+use fusenet_tv::upgrade::Wish;
 
 use super::{FailKind, NzoId, Timestamp};
 
@@ -24,6 +24,20 @@ row_id! {
     SearchId
 }
 
+row_id! {
+    /// Another title of a watched show, the number of its row. Never reused.
+    TitleId
+}
+
+/// Who says that a show has a title.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TitleSource {
+    /// TVmaze lists it.
+    Tvmaze,
+    /// A person added it.
+    Person,
+}
+
 /// Which episodes of a new show are monitored.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Monitor {
@@ -40,8 +54,8 @@ pub enum Monitor {
 /// What a user chooses when adding a show.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct AddHow {
-    /// The resolutions the show is wanted in.
-    pub resolution: ResolutionFilter,
+    /// What the show is wanted in, and whether a lower resolution will do until it is found.
+    pub wish: Wish,
     /// Which episodes are monitored.
     pub monitor: Monitor,
 }

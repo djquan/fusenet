@@ -15,9 +15,11 @@ The hostile input here is a release name from an indexer and a JSON answer from 
 | `Quality`, `Resolution`, `Source` | `480p`, `576p`, `720p`, `1080p` (and `1080i`), `2160p` (`4K`, `UHD`); `HDTV` (and `PDTV`, `SDTV`) as `Tv`, `WEBRip`, `WEB-DL` (and `WEB`), `BluRay` (and `BDRip`, `BRRip`) and `REMUX`. Read from the words after the numbering, the first of each. Each has one text (`1080p`, `WEB-DL`, `1080p WEB-DL`, `unknown`, and `any` or a resolution for `choose::ResolutionFilter`) that `Display` writes and `FromStr` reads in any case, which is how a store keeps them |
 | `title::key` | The key two spellings of a title share: lowercase, `&` read as `and`, a Latin letter with a mark (Latin-1 Supplement and Latin Extended-A) read as the letter without it, every run of other characters dropped, a last word that is a year (1900 to 2099) dropped when a word comes before it |
 | `title::Name::new` | A title or a release's show part read for comparing: its `key`, the `year` that ended it, which the key leaves out, and the key `without_country` when its last word is `us`, `uk`, `au`, `nz` or `ca` and a word comes before it |
+| `title::worth` -> `Worth` | What another title of a show is good for: a release that has it is the show, or is it only when an id agrees (too short, or of common words), or never (a season's or a part's title, or one of another year) |
 | `tvmaze::read_search` -> `ShowHit` | `GET /search/shows?q=`: the score and the `Show` of each hit |
 | `tvmaze::read_show` -> `Show` | `GET /shows/{id}`: id, name, page, premiere (`AirDate`), status, network (the web channel when there is none) and its country (ISO 3166, `US`, `GB`), `thetvdb` and `imdb` ids, and the `Episode`s of `?embed=episodes` when it has them, which TVmaze lists with no special |
 | `tvmaze::read_episodes` -> `Vec<Episode>` | `GET /shows/{id}/episodes?specials=1`: the episodes with their air time in unix seconds, and the `significant_special`s with no number among them, the only answer that lists them. Held to the same limits as a show |
+| `tvmaze::read_titles` -> `Vec<OtherTitle>` | `GET /shows/{id}/akas`: the other titles, each with its country, `None` for the show's own. The first `MAX_TITLES` (100) of up to `MAX_TITLE_BYTES` (300) are kept and the rest left out |
 | `choose::choose` -> `Pick` | The offers to grab, from a `choose::Show`, the `Wants` and the `Offer`s: five rules, then a ranking, then no two picks that share an episode |
 | `choose::is_numbered_release` | Whether an offer is a release of the show numbered by episode or season, wanted or not: the first two rules of `choose`. The watcher asks a search of each episode only when a cut season search held one |
 | `choose::Wants` | What the show wants now: the `episodes` that have no file, those `held` that have one a better file may replace, and the facts of each season |
@@ -28,7 +30,7 @@ The hostile input here is a release name from an indexer and a JSON answer from 
 | `tmdb::read_search`, `tmdb::read_movie` | `GET /3/search/movie` and `GET /3/movie/{id}?append_to_response=release_dates`, with the days it comes out in one region |
 | `AirDate`, `parse_rfc3339` | A calendar date from year 1 to 9999 and its unix second; an RFC 3339 time with its offset to unix seconds, by hand |
 
-`tvmaze::Show` is what TVmaze says, and `choose::Show` is what the choice needs (title keys, ids, the year of its first episode, and the resolution wanted); the two are different types in different modules.
+`tvmaze::Show` is what TVmaze says, and `choose::Show` is what the choice needs (title keys, the doubtful ones apart, ids, the year of its first episode, and the resolution wanted); the two are different types in different modules.
 
 ## What the readers do with what they are sent
 
@@ -44,7 +46,7 @@ The hostile input here is a release name from an indexer and a JSON answer from 
 
 **Which show an offer is.** The item's `tvdb` or `tvmaze` id decides when both it and the show have one of a kind (an id of 0 is no id; the newznab reader leaves it out). With no id to compare, the title decides:
 
-- The key of the release's show part is one of the show's keys.
+- The key of the release's show part is one of the show's keys. One that is among its `doubtful` titles, which other shows have or which means no show by itself, is not enough: an equal id has to say so, or the year or the country the release names has to be this show's and none of the others'. A bare absolute number needs a title of the show even with an equal id, and a doubtful one does then.
 - When that show part ends in a year (1900 to 2099, after another word), the year is the show's `year`: `Battlestar.Galactica.1978` is not the show of 2003. A release with no year matches by key, and a show with no year is no release that names one, since the year cannot be confirmed. A show whose own title ends in a year, such as `Space: 1999`, is matched by id, or by a release that names the year of its first episode.
 - A release may end its show part in a country word, `us`, `uk`, `au`, `nz` or `ca`, that the show's key lacks: `The.Office.US` is the show `The Office`. The whole key is tried first, so `This.Is.Us` is still the show `This Is Us`, and a show whose own title has another country (`The Office UK`) refuses `The.Office.US`. A show does not say which country it is of, so `The.Office.UK` is also the show `The Office` when the item has no id and no year to tell the two apart.
 
@@ -163,6 +165,7 @@ fn offer(indexer: u16, title: &str) -> Offer {
 fn main() {
     let show = Show {
         keys: vec![key("The Office")],
+        doubtful: Vec::new(),
         tvdb: Some(73244),
         tvmaze: Some(526),
         year: Some(2005),

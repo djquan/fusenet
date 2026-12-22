@@ -27,6 +27,7 @@ mod error;
 mod hunt;
 mod import;
 mod model;
+mod titles;
 mod tvmaze;
 mod watch;
 
@@ -34,22 +35,28 @@ use std::collections::HashMap;
 use std::sync::{Arc, Mutex};
 
 use fusenet_tv::Scheme;
+use fusenet_tv::title::key;
+use fusenet_tv::tvmaze::MAX_TITLE_BYTES;
 use fusenet_tv::upgrade::Wish;
 use tokio::sync::Notify;
 
 pub use add::{REFRESH_EVERY_SECS, REFRESH_PER_CALL, RefreshReport};
 pub use error::SeriesError;
 pub use model::{EpisodeView, Hunt, ShowDetail, ShowOfJob, ShowSummary, SpecialView, Wanted};
+pub use titles::{Standing, TitleView};
 pub use tvmaze::{Tvmaze, TvmazeError};
 pub use watch::{Stepped, Watch};
 
 use model::Named;
+use titles::Names;
 
 use crate::collect::Library;
 use crate::collect::files::{Seen, look};
 use crate::collect::offers::has_indexer;
 use crate::config_writer::ConfigWriter;
-use crate::domain::{Asker, EpisodeId, JobRow, NzoId, SeriesId, SeriesTarget, Timestamp};
+use crate::domain::{
+    Asker, EpisodeId, JobRow, NzoId, SearchId, SeriesId, SeriesTarget, Timestamp, TitleId,
+};
 use crate::indexers::Clock;
 use crate::outbound::BuildError;
 use crate::settings::{Live, set_series_category};
@@ -80,6 +87,8 @@ struct Inner {
     wake: Arc<Notify>,
     /// When the refresh of a show last failed.
     tried: Mutex<HashMap<SeriesId, Timestamp>>,
+    /// When the other titles of a show were last asked for in vain.
+    untitled: Mutex<HashMap<SeriesId, Timestamp>>,
 }
 
 impl Series {
@@ -100,6 +109,7 @@ impl Series {
                 clock,
                 wake: Arc::new(Notify::new()),
                 tried: Mutex::default(),
+                untitled: Mutex::default(),
             }),
         })
     }
@@ -167,6 +177,41 @@ impl Series {
         }
     }
 
+    /// The other titles of the show, in the order they came. Read apart from
+    /// [`detail`](Self::detail), as what a title is good for depends on every watched show.
+    pub async fn titles(&self, id: SeriesId) -> Result<Vec<TitleView>, SeriesError> {
+        let store = &self.inner.store;
+        let show = store.series(id).await?.ok_or(SeriesError::NotFound)?;
+        let named = store.named_shows().await?;
+        let others = named.iter().find(|named| named.id == id);
+        let others = others.map_or(&[][..], |named| &named.others);
+        Ok(titles::views(&show, others, &Names::of(&named)))
+    }
+
+    /// Finds the show by `title` too from now on, whatever TVmaze says later. Nothing is searched
+    /// for because of it. Refused with [`SeriesError::NotATitle`] when it has no letter or digit, or
+    /// is over [`MAX_TITLE_BYTES`].
+    pub async fn add_title(&self, id: SeriesId, title: &str) -> Result<(), SeriesError> {
+        let title = title.split_whitespace().collect::<Vec<_>>().join(" ");
+        if key(&title).is_empty() || title.len() > MAX_TITLE_BYTES {
+            return Err(SeriesError::NotATitle);
+        }
+        if self.inner.store.add_series_title(id, title).await? {
+            Ok(())
+        } else {
+            Err(SeriesError::NotFound)
+        }
+    }
+
+    /// Finds the show by the title no more, whatever TVmaze says later. What came of it stays.
+    pub async fn remove_title(&self, id: SeriesId, title: TitleId) -> Result<(), SeriesError> {
+        if self.inner.store.remove_series_title(id, title).await? {
+            Ok(())
+        } else {
+            Err(SeriesError::NotFound)
+        }
+    }
+
     /// Asks for another file in the place of the one the episode has, and searches for it now: the
     /// release that file came from is never taken again, and the file stays until another is in the
     /// library. Asked twice it is one ask. Refused with [`SeriesError::Fetching`] while a release
@@ -211,22 +256,19 @@ impl Series {
     /// fetched or has not aired is not searched for. The ask is a row of the queue (`Store::queued_series_searches`), so it
     /// survives a restart, and one that waits already is not made twice. This is a person's ask
     /// ([`Asker::Person`]): it always ends, and with no indexer on it is refused with
-    /// [`SeriesError::NoIndexer`] and queues nothing.
-    pub async fn ask_search(&self, target: SeriesTarget) -> Result<(), SeriesError> {
+    /// [`SeriesError::NoIndexer`] and queues nothing. Says which row it is.
+    pub async fn ask_search(&self, target: SeriesTarget) -> Result<SearchId, SeriesError> {
         if !has_indexer(&self.inner.live.snapshot()) {
             return Err(SeriesError::NoIndexer);
         }
         let now = self.inner.clock.now();
         let store = &self.inner.store;
-        if store
+        let search = store
             .queue_series_search(target, now, Asker::Person)
-            .await?
-        {
-            self.inner.wake.notify_one();
-            Ok(())
-        } else {
-            Err(SeriesError::NotFound)
-        }
+            .await?;
+        let search = search.ok_or(SeriesError::NotFound)?;
+        self.inner.wake.notify_one();
+        Ok(search)
     }
 
     /// Sets `[series] category`, whose folder is the library, to the category the file names
@@ -337,11 +379,22 @@ impl Series {
     /// now, the show as the choice of a release reads it, the row of each episode by season and
     /// number, and the release titles that are blocked.
     pub async fn hunt(&self, id: SeriesId) -> Result<Hunt, SeriesError> {
-        self.hunt_for(id, Named::Wants).await
+        self.hunt_for(id, Named::Wants, &self.names().await?).await
     }
 
-    /// [`hunt`](Self::hunt) for the episodes the rules of `named` say.
-    async fn hunt_for(&self, id: SeriesId, named: Named) -> Result<Hunt, SeriesError> {
+    /// Who has each title now.
+    async fn names(&self) -> Result<Names, SeriesError> {
+        Ok(Names::of(&self.inner.store.named_shows().await?))
+    }
+
+    /// [`hunt`](Self::hunt) for the episodes the rules of `named` say, where `names` says which
+    /// titles other shows have.
+    async fn hunt_for(
+        &self,
+        id: SeriesId,
+        named: Named,
+        names: &Names,
+    ) -> Result<Hunt, SeriesError> {
         let now = self.inner.clock.now();
         let rows = self
             .inner
@@ -350,6 +403,6 @@ impl Series {
             .await?
             .ok_or(SeriesError::NotFound)?;
         let blocked = self.inner.store.blocked_series_titles(id).await?;
-        Ok(Hunt::of(&rows, blocked, now, named))
+        Ok(Hunt::of(&rows, names, blocked, now, named))
     }
 }

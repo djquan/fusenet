@@ -6,10 +6,10 @@ use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::path::PathBuf;
 
 use fusenet_tv::choose::{SeasonFacts, Show, Wants};
-use fusenet_tv::title::key;
 use fusenet_tv::upgrade::{Held, Picture, Wish};
-use fusenet_tv::{Listed, Numbers, Scheme};
+use fusenet_tv::{AirDate, Listed, Numbers, Scheme};
 
+use super::titles::{self, Names, Titles};
 use crate::domain::{
     EpisodeId, EpisodeState, NzoId, SeriesId, Timestamp, episode_state, has_aired,
 };
@@ -38,6 +38,8 @@ pub struct ShowSummary {
     pub aired: u32,
     /// When the next episode airs, if one is dated after now.
     pub next_air: Option<Timestamp>,
+    /// The day of that one, when TVmaze gives it no time of day.
+    pub next_day: Option<AirDate>,
 }
 
 impl ShowSummary {
@@ -47,6 +49,7 @@ impl ShowSummary {
             had,
             aired,
             next_air,
+            next_day,
         } = counts;
         Self {
             id: series.id,
@@ -59,6 +62,7 @@ impl ShowSummary {
             had,
             aired,
             next_air,
+            next_day,
         }
     }
 }
@@ -114,6 +118,8 @@ pub struct Hunt {
     pub id: SeriesId,
     /// Its title as TVmaze last said it.
     pub title: String,
+    /// Its other titles that the indexers are asked by, after its own, in order.
+    pub other_titles: Vec<String>,
     /// Its folder of the library.
     pub folder: String,
     /// The show as the choice of a release reads it.
@@ -197,6 +203,7 @@ impl Hunt {
 
     pub(super) fn of(
         rows: &SeriesEpisodes,
+        names: &Names,
         blocked: HashSet<String>,
         now: Timestamp,
         named: Named,
@@ -205,14 +212,16 @@ impl Hunt {
             numbers: numbers(rows, rows.series.numbering),
             ..wants(&rows.series, &views(rows, now), now, named)
         };
+        let mut titles = titles::titles(&rows.series, &rows.titles, names);
         let wish = wish(&rows.series);
         let below = wants.held.iter();
         let below = below.filter(|(_, held)| wish.seeks(held, now.secs()));
         Self {
             id: rows.series.id,
             title: rows.series.title.clone(),
+            other_titles: std::mem::take(&mut titles.asked_by),
             folder: rows.series.folder.clone(),
-            show: choose_show(&rows.series),
+            show: choose_show(&rows.series, titles),
             sought: (wants.episodes.iter())
                 .chain(below.map(|(key, _)| key))
                 .copied()
@@ -241,6 +250,9 @@ pub struct EpisodeView {
     pub title: String,
     /// When it airs or aired, if TVmaze says.
     pub aired: Option<Timestamp>,
+    /// The day it airs where it airs, when TVmaze gives no time of day: `aired` is then a moment of
+    /// it that TVmaze made up.
+    pub only_day: Option<AirDate>,
     /// Whether it is monitored itself. The watcher looks for it when its show is watched too.
     pub monitored: bool,
     /// What it is now. See [`episode_state`].
@@ -289,6 +301,8 @@ pub struct SpecialView {
     pub title: String,
     /// When it airs or aired, if TVmaze says.
     pub aired: Option<Timestamp>,
+    /// The day it airs where it airs, when TVmaze gives no time of day.
+    pub only_day: Option<AirDate>,
     /// What it is now. See [`episode_state`].
     pub state: EpisodeState,
 }
@@ -302,6 +316,7 @@ pub(super) fn special_views(rows: &SeriesEpisodes, now: Timestamp) -> Vec<Specia
             season: special.season,
             title: special.title.clone(),
             aired: special.aired,
+            only_day: special.airdate.filter(|_| !special.timed),
             state: episode_state(
                 special.aired,
                 false,
@@ -323,6 +338,7 @@ pub(super) fn views(rows: &SeriesEpisodes, now: Timestamp) -> Vec<EpisodeView> {
             number: episode.number,
             title: episode.title.clone(),
             aired: episode.aired,
+            only_day: episode.airdate.filter(|_| !episode.timed),
             monitored: episode.monitored,
             last: rows.settled.get(&episode.id).cloned(),
             file: episode.file.as_ref().map(|file| file.path.clone()),
@@ -404,20 +420,11 @@ pub(super) fn numbers(rows: &SeriesEpisodes, scheme: Scheme) -> Numbers {
     Numbers::new(scheme, episodes.chain(specials))
 }
 
-/// What a release must say to be this show: the key of its title. `title::key` leaves out a year
-/// that ends a title, so the title with and without it has one key. A title with nothing in it
-/// that a key keeps has none.
-pub(super) fn keys(title: &str) -> Vec<String> {
-    Some(key(title))
-        .filter(|key| !key.is_empty())
-        .into_iter()
-        .collect()
-}
-
-/// What the choice of a release needs of the show.
-pub(super) fn choose_show(series: &SeriesRow) -> Show {
+/// What the choice of a release needs of the show, whose titles are `titles`.
+fn choose_show(series: &SeriesRow, titles: Titles) -> Show {
     Show {
-        keys: keys(&series.title),
+        keys: titles.keys,
+        doubtful: titles.doubtful,
         tvdb: series.tvdb,
         tvmaze: Some(series.tvmaze),
         year: series.year,
@@ -508,6 +515,7 @@ mod tests {
     fn snapshot(episodes: Vec<EpisodeRow>, grabs: &[(i64, &str)]) -> SeriesEpisodes {
         SeriesEpisodes {
             series: series(),
+            titles: Vec::new(),
             episodes,
             specials: Vec::new(),
             settled: HashMap::new(),
@@ -666,8 +674,17 @@ mod tests {
         assert!(!wants(&rows.series, &views(&rows, now), now, Named::Wants).seasons[&1].aired);
     }
 
+    fn shown(series: &SeriesRow) -> Show {
+        choose_show(series, titles::titles(series, &[], &Names::default()))
+    }
+
     #[test]
     fn the_title_is_the_key_with_or_without_its_year() {
+        let keys = |title: &str| {
+            let mut series = series();
+            series.title = title.to_owned();
+            shown(&series).keys
+        };
         assert_eq!(keys("The Office (2005)"), ["theoffice"]);
         assert_eq!(keys("The Office"), ["theoffice"]);
         assert_eq!(
@@ -682,7 +699,7 @@ mod tests {
 
     #[test]
     fn the_show_the_choice_reads_has_the_ids_the_keys_and_the_resolution() {
-        let shown = choose_show(&series());
+        let shown = shown(&series());
         assert_eq!(shown.keys, ["theoffice"]);
         assert_eq!(shown.tvdb, Some(73244));
         assert_eq!(shown.tvmaze, Some(526));

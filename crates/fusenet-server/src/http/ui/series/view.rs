@@ -8,7 +8,7 @@ use fusenet_tv::choose::ResolutionFilter;
 use super::live::Listed;
 use super::model::{
     AcrossLine, Choice, Episode, Group, Header, Hit, Line, MONITORS, RESOLUTIONS, SearchButton,
-    Searching, Season, Show, Sort, SortKey, TVMAZE,
+    Searching, Season, Show, Sort, SortKey, TVMAZE, Title,
 };
 use crate::domain::{EpisodeId, Monitor, SeriesId};
 use crate::http::ui::Chrome;
@@ -146,6 +146,18 @@ impl<'a> AddPage<'a> {
 pub struct ShowPage<'a> {
     pub chrome: &'a Chrome,
     pub show: &'a Show,
+    pub titles: Vec<Title>,
+}
+
+/// The other titles of the show, their count and, for one that was added, an empty box, out of band:
+/// the answer to a button of theirs.
+#[derive(Template)]
+#[template(path = "series_titles_fragment.html")]
+pub struct TitlesFragment<'a> {
+    pub base: &'a str,
+    pub show: SeriesId,
+    pub titles: Vec<Title>,
+    pub added: bool,
 }
 
 impl Show {
@@ -181,6 +193,8 @@ pub struct EpisodeFragment<'a> {
     pub show: &'a Show,
     pub season: &'a Season,
     pub episode: &'a Episode,
+    /// The searches asked for on the page, when the button asked for one.
+    pub asked: Option<String>,
 }
 
 /// The answer of a show's poller: the rows that differ, the rows that are gone, the counts of their
@@ -210,6 +224,8 @@ pub struct PollerFragment<'a> {
 pub struct SearchFragment<'a> {
     pub base: &'a str,
     pub button: &'a SearchButton,
+    /// The searches asked for on the page, as `asked=` names them.
+    pub asked: String,
 }
 
 /// `/series/wanted`: the watched shows that want episodes, each folded over them, the one whose

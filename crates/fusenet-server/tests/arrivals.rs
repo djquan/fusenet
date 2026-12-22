@@ -4,12 +4,11 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use crate::common::{self, TempDir};
-use crate::series_kit::{at, show};
+use crate::series_kit::{any, at, show};
 
 use fusenet_server::domain::Monitor;
 use fusenet_server::store::{Airs, CalendarMovie, NewSeries, Store, Week};
 use fusenet_tv::AirDate;
-use fusenet_tv::choose::ResolutionFilter;
 use rusqlite::Connection;
 
 const DAY: i64 = 86_400;
@@ -47,7 +46,7 @@ impl Rig {
                 show: show(id, name, None, &episodes),
                 folder: name.to_owned(),
                 on_disk: None,
-                resolution: ResolutionFilter::Any,
+                wish: any(),
                 monitor: Monitor::All,
                 now: at(1_000),
             })

@@ -19,17 +19,17 @@ const KITCHEN_TVDB: u32 = 424_536;
 
 const VIDEOS: [&str; 4] = ["one.mkv", "two.mkv", "three.mkv", "four.mkv"];
 
-fn spec() -> Spec {
+pub(crate) fn spec() -> Spec {
     Spec::new(&VIDEOS.map(|name| (name, 10_000)))
 }
 
 /// A release that was posted now, with only the ids an indexer is sure to give, which are none.
-fn posted(w: &World, title: &str, file: usize) -> Release {
+pub(crate) fn posted(w: &World, title: &str, file: usize) -> Release {
     Release::new(title, title, w.now(), 1_500_000_000, w.nzb(file))
 }
 
 /// The same in the category of anime.
-fn anime(w: &World, title: &str, file: usize) -> Release {
+pub(crate) fn anime(w: &World, title: &str, file: usize) -> Release {
     let mut release = posted(w, title, file);
     release.item.categories = vec![5000, 5070];
     release
@@ -81,7 +81,7 @@ fn star_kitchen(now: i64) -> FakeShow {
 }
 
 /// What the indexer was asked, without the feed: its function and what says which episodes.
-fn asked(w: &World) -> Vec<String> {
+pub(crate) fn asked(w: &World) -> Vec<String> {
     w.tv_searches()
         .iter()
         .filter(|seen| seen.param("season").is_some() || seen.param("q").is_some())
@@ -101,21 +101,21 @@ async fn numbering(w: &World, id: SeriesId) -> Scheme {
     w.store.series(id).await.unwrap().unwrap().numbering
 }
 
-async fn search(w: &World, id: SeriesId, season: u16, number: u16) {
+pub(crate) async fn search(w: &World, id: SeriesId, season: u16, number: u16) {
     let episode = w.episode(id, season, number).await.id;
     let target = SeriesTarget::Episode(id, episode);
     w.app.series().ask_search(target).await.unwrap();
 }
 
 /// Waits for the jobs of the grabs that are live, and imports them.
-async fn import(w: &mut World) {
+pub(crate) async fn import(w: &mut World) {
     for grab in w.live_grabs().await {
         w.completed(&grab.nzo_id).await;
     }
     w.step().await;
 }
 
-async fn have(w: &World, id: SeriesId, season: u16, number: u16) -> bool {
+pub(crate) async fn have(w: &World, id: SeriesId, season: u16, number: u16) -> bool {
     matches!(w.state(id, season, number).await, EpisodeState::Have(_))
 }
 

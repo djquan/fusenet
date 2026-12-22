@@ -4,8 +4,8 @@
 
 use fusenet_tv::AirDate;
 use fusenet_tv::tvmaze::{
-    Episode, MAX_BYTES, MAX_EPISODES, MAX_HITS, ReadError, Show, read_episodes, read_search,
-    read_show,
+    Episode, MAX_BYTES, MAX_EPISODES, MAX_HITS, MAX_TITLE_BYTES, MAX_TITLES, ReadError, Show,
+    read_episodes, read_search, read_show, read_titles,
 };
 use std::collections::BTreeMap;
 
@@ -367,6 +367,7 @@ fn a_show_needs_only_an_id_and_a_name() {
             imdb: None,
             numbering: fusenet_tv::Scheme::Seasons,
             episodes: Vec::new(),
+            titles: None,
         }
     );
     for missing in [
@@ -964,4 +965,69 @@ fn how_a_show_is_numbered_is_told_by_its_genres_its_type_and_its_days() {
         of(r#","type":"Talk Show","genres":["Anime"]"#),
         Scheme::Absolute
     );
+}
+
+/// The titles of an answer, each with its country.
+fn titles(bytes: &[u8]) -> Vec<(String, Option<String>)> {
+    let read = read_titles(bytes).unwrap();
+    read.into_iter().map(|of| (of.name, of.country)).collect()
+}
+
+fn titled(name: &str, country: Option<&str>) -> (String, Option<String>) {
+    (name.to_owned(), country.map(str::to_owned))
+}
+
+#[test]
+fn the_other_titles_of_a_show_are_read_with_the_country_of_each() {
+    assert_eq!(
+        titles(&fixture("titles-frieren", "akas.json")),
+        [
+            titled("Sousou no Frieren", Some("JP")),
+            titled("Фрірен, що проводжає в останню путь", Some("UA")),
+            titled("Frieren: Nach dem Ende der Reise", Some("DE")),
+        ]
+    );
+    let thrones = titles(&fixture("titles-game-of-thrones", "akas.json"));
+    assert_eq!(thrones.len(), 18);
+    assert!(
+        thrones.contains(&titled("GoT", None)),
+        "the show's own country is none"
+    );
+}
+
+#[test]
+fn an_answer_of_titles_is_read_as_far_as_it_makes_sense() {
+    assert_eq!(titles(b"[]"), []);
+    let odd = format!(
+        r#"[{{"name":null}},{{"name":"  "}},{{}},{{"name":"{}"}},{{"name":" Kept ","country":{{"code":"x"}}}},
+           {{"name":"Too","country":null,"more":[1]}}]"#,
+        "x".repeat(MAX_TITLE_BYTES + 1)
+    );
+    assert_eq!(
+        titles(odd.as_bytes()),
+        [titled("Kept", None), titled("Too", None)]
+    );
+    let many: Vec<String> = (0..MAX_TITLES + 5)
+        .map(|n| format!(r#"{{"name":"T{n}"}}"#))
+        .collect();
+    let kept = titles(format!("[{}]", many.join(",")).as_bytes());
+    assert_eq!(kept.len(), MAX_TITLES, "the first ones, and no error");
+    assert_eq!(kept[0].0, "T0");
+    for wrong in [
+        "{}",
+        "",
+        "[1]",
+        r#"{"name":"Not Found","status":404}"#,
+        r#"[{"name":7}]"#,
+    ] {
+        assert!(
+            matches!(read_titles(wrong.as_bytes()), Err(ReadError::Json(_))),
+            "{wrong}"
+        );
+    }
+    let long = vec![b' '; MAX_BYTES + 1];
+    assert!(matches!(
+        read_titles(&long),
+        Err(ReadError::TooLarge { .. })
+    ));
 }
