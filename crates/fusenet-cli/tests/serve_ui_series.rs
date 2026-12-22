@@ -1590,7 +1590,7 @@ async fn a_show_page_has_a_table_for_each_season_and_the_state_of_each_episode()
     for button in [
         "aria-disabled=\"true\" aria-busy=\"true\" aria-label=\"Search The Office\">Searching…</button>".to_owned(),
         format!(
-            "hx-post=\"/series/{id}/unmonitor\" hx-target=\"#seasons\" hx-swap=\"outerHTML\">Monitored</button>"
+            "hx-post=\"/series/{id}/unmonitor\" hx-target=\"#seasons\" hx-swap=\"outerHTML\"><span class=\"toggle-word\">Monitored</span></button>"
         ),
         format!(
             "hx-post=\"/series/{id}/remove\" hx-swap=\"none\" hx-confirm=\"Remove The Office? Its files stay.\">Remove</button>"
@@ -1599,7 +1599,7 @@ async fn a_show_page_has_a_table_for_each_season_and_the_state_of_each_episode()
             "hx-post=\"/series/{id}/season/1/search\" hx-target=\"this\" hx-swap=\"outerHTML\" aria-label=\"Search Season 1\">Search</button>"
         ),
         format!(
-            "hx-post=\"/series/{id}/season/1/unmonitor\" hx-target=\"#season-1-rows\" hx-swap=\"outerHTML\">Monitored"
+            "hx-post=\"/series/{id}/season/1/unmonitor\" hx-target=\"#season-1-rows\" hx-swap=\"outerHTML\"><span class=\"toggle-word\">Monitored"
         ),
     ] {
         assert!(html.contains(&button), "{button}\n{html}");

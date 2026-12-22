@@ -16,7 +16,7 @@ use std::time::Duration;
 
 use fusenet_testserver::{ErrorReply, IndexerConfig, IndexerFaults, IndexerServer, dated_episodes};
 use serde_json::{Value, json};
-use support::browser::Browser;
+use support::browser::{Browser, FACES};
 use support::fleet::{Fleet, Spec};
 use support::indexers::NEWEST;
 use support::serve::{Opts, Req, Serve, config_text};
@@ -2332,17 +2332,19 @@ async fn on_a_phone_a_list_of_settings_starts_near_the_top_and_a_row_with_nothin
         assert!(seen["first"].as_f64().unwrap() <= 300.0, "{page}: {seen}");
         assert_eq!(seen["wide"], false, "{page}: {seen}");
         assert_eq!(seen["small"], 0, "{page}: {seen}");
-        // The folder of a category is as long as the test's own path, which takes lines of its own.
-        if page != "categories" {
+        for face in FACES {
+            browser.face(face).await;
+            browser.assert_on_screen(&format!("{page}: {face}")).await;
+            let tall = browser
+                .eval("Array.from(document.querySelectorAll('.items > .item'), (e) => e.getBoundingClientRect().height / parseFloat(getComputedStyle(document.documentElement).fontSize)).filter((rem) => rem > 6)")
+                .await;
+            // The folder of a category is as long as the test's own path, which takes lines of its own.
             assert!(
-                seen["heights"]
-                    .as_array()
-                    .unwrap()
-                    .iter()
-                    .all(|height| height.as_f64().unwrap() <= 96.0),
-                "{page}: {seen}"
+                page == "categories" || tall == json!([]),
+                "{page}: {face}: {tall}"
             );
         }
+        browser.face("own").await;
     }
     browser.assert_clean("a phone's lists").await;
 }

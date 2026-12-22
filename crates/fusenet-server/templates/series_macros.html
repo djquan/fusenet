@@ -15,11 +15,13 @@
 {%- else -%}<span class="state-next chip chip--{{ next.chip }}">{{ next.word }}</span>
 {%- endif -%}
 {%- endif -%}
+{%- if !s.notes.is_empty() -%}<span class="state-notes">
 {%- for note in s.notes -%}
 {%- if let Some(href) = note.href -%}<a class="state-note" href="{{ base }}{{ href }}">{{ note.text }}</a>
 {%- else -%}<span class="state-note">{{ note.text }}{% if note.at.is_some() %} {% call when(note.at) %}{% endcall %}{% endif %}</span>
 {%- endif -%}
 {%- endfor -%}
+</span>{%- endif -%}
 {%- endmacro -%}
 
 {#- A Search button, with an id that keeps the focus on it across its swaps. While its search waits
@@ -66,7 +68,7 @@
 <h2>{{ season.name }}</h2>
 {% call season_count(season, false) %}{% endcall %}
 {% if let Some(search) = season.search %}<span class="season-actions">
-<button id="monitor-season-{{ season.number }}" class="toggle" type="button" aria-pressed="{{ season.monitored }}" hx-post="{{ base }}/series/{{ season.show }}/season/{{ season.number }}/{% if season.monitored %}unmonitor{% else %}monitor{% endif %}" hx-target="#season-{{ season.number }}-rows" hx-swap="outerHTML">Monitored<span class="sr-only"> {{ season.name }}</span></button>
+<button id="monitor-season-{{ season.number }}" class="toggle" type="button" aria-pressed="{{ season.monitored }}" hx-post="{{ base }}/series/{{ season.show }}/season/{{ season.number }}/{% if season.monitored %}unmonitor{% else %}monitor{% endif %}" hx-target="#season-{{ season.number }}-rows" hx-swap="outerHTML"><span class="toggle-word">Monitored</span><span class="sr-only"> {{ season.name }}</span></button>
 {% call search_button(base, search, false) %}{% endcall %}
 </span>
 {% endif %}
@@ -137,7 +139,7 @@
 {%- endmacro -%}
 
 {%- macro show_toggle(base, show, oob) -%}
-<button id="monitor-show" class="toggle" type="button" aria-pressed="{{ show.monitored }}" hx-post="{{ base }}/series/{{ show.id }}/{% if show.monitored %}unmonitor{% else %}monitor{% endif %}" hx-target="#seasons" hx-swap="outerHTML"{% if oob %} hx-swap-oob="true"{% endif %}>Monitored</button>
+<button id="monitor-show" class="toggle" type="button" aria-pressed="{{ show.monitored }}" hx-post="{{ base }}/series/{{ show.id }}/{% if show.monitored %}unmonitor{% else %}monitor{% endif %}" hx-target="#seasons" hx-swap="outerHTML"{% if oob %} hx-swap-oob="true"{% endif %}><span class="toggle-word">Monitored</span></button>
 {%- endmacro -%}
 
 {#- The seasons of a show: what the show's own toggle answers with. -#}

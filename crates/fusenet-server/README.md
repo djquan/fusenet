@@ -776,6 +776,8 @@ The frame (`templates/app.html`, the first part of `static/app.js`, the top and 
 
 What a page is drawn with is in `static/app.css`, above the sections of the pages. The spaces are `--space-1` to `--space-6`, the type `--text-small`, `--text-body`, `--text-head`, `--text-title` and the Queue's `--text-speed`, and a box or a button is `--control` tall (`--row-control` in a row; both are 2.75rem on a phone).
 
+A page is drawn in the font of the device, and a phone's row keeps its lines in any of them, and with the browser's text a fifth larger. A line of a row never wraps: its end gives way, with the whole line in its `title` (written by `app.js`), so the fact that matters least is the last. What gives way first is the priority and then the category in the Queue, whose size goes whole or not at all; the category in History, and the time when the reason of a failure takes two lines (both are in the Details); the grabs and then the size in Search; the quality and then the date in Series. The word for a state and why a job failed or waits are the last to go.
+
 | For | Use | Notes |
 | --- | --- | --- |
 | The head of a page | `.page-head` around the `h1` and what stands at its right | The page's one filled button (`.btn--primary`), or a `.facts-line` |
