@@ -1,2 +1,2 @@
-{%- for error in errors %}<p class="alert" role="alert">{{ error.message }}</p>{% endfor -%}
+{%- for error in errors %}{% if error.field.is_empty() %}<p class="alert" role="alert">{{ error.message }}</p>{% else %}{% let field = error.field %}{% let message = error.message.as_str() %}{% include "field_note.html" %}{% endif %}{% endfor -%}
 {%- if let Some(probe) = tested %}{% include "server_test.html" %}{% endif -%}

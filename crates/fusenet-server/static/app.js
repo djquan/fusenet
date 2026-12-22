@@ -937,6 +937,28 @@
     }
   });
 
+  // A Test that fails on a field answers with that field's note, which goes under it, as the page
+  // without a script has it, until the next Test of the form. A person who types keeps the focus.
+  body.addEventListener('htmx:afterSwap', (event) => {
+    const result = event.target;
+    const form = result.matches('.test-result') && result.closest('form');
+    if (!form) return;
+    const fieldOf = (note) => document.getElementById(note.id.slice(0, -'-note'.length));
+    for (const old of form.querySelectorAll('.field-error[data-tested]')) {
+      fieldOf(old).removeAttribute('aria-invalid');
+      old.remove();
+    }
+    for (const note of result.querySelectorAll('.field-error')) {
+      const field = fieldOf(note);
+      note.dataset.tested = '';
+      field.after(note);
+      field.setAttribute('aria-invalid', 'true');
+      field.setAttribute('aria-describedby', note.id);
+      if (!document.activeElement.matches('input, select, textarea')) field.focus();
+    }
+    if (!result.firstElementChild) result.replaceChildren();
+  });
+
   // The list of indexers asks for itself every 30 seconds, so that a hold counts down and ends,
   // unless a form is open or a request is at work.
   if (document.getElementById('indexers')) {

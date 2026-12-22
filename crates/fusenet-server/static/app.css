@@ -2870,9 +2870,7 @@ h2.count {
   padding-top: 0;
 }
 
-.field--bad input,
-.field--bad select,
-.field--bad textarea {
+:is(input, select, textarea)[aria-invalid="true"] {
   border-color: var(--red);
 }
 

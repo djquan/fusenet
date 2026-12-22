@@ -50,6 +50,16 @@ pub enum Target {
     New,
 }
 
+impl Target {
+    /// What the ids of the fields of its form start with.
+    fn prefix(self) -> String {
+        match self {
+            Self::Index(i) => format!("s{i}"),
+            Self::New => "snew".to_owned(),
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Action {
     Save(Target),
@@ -423,9 +433,10 @@ fn card(
     errors: &Errors,
     password_note: Option<String>,
 ) -> Card {
-    let (prefix, anchor, path) = match target {
-        Target::Index(i) => (format!("s{i}"), format!("server-{i}"), i.to_string()),
-        Target::New => ("snew".to_owned(), "server-new".to_owned(), "new".to_owned()),
+    let prefix = target.prefix();
+    let (anchor, path) = match target {
+        Target::Index(i) => (format!("server-{i}"), i.to_string()),
+        Target::New => ("server-new".to_owned(), "new".to_owned()),
     };
     let at = |action: &str| format!("{base}/settings/servers/{path}/{action}");
     let mut password = Field::secret(
@@ -565,6 +576,14 @@ struct Page<'a> {
 #[template(path = "server_test.html")]
 struct Tested<'a> {
     probe: &'a Probe,
+}
+
+/// What a Test says on one field of the form, which the page's script puts under it.
+#[derive(Template)]
+#[template(path = "field_note.html")]
+struct FieldNote<'a> {
+    field: &'a str,
+    message: &'a str,
 }
 
 /// One server's row, which a button htmx sent swaps for the one it changed.
@@ -986,7 +1005,14 @@ async fn test(
         {
             return row(visit, chrome, index, Some(found)).await;
         }
-        return reply::html(StatusCode::OK, render(&Tested { probe: &found }));
+        let piece = match errors.of("username") {
+            Some(message) => render(&FieldNote {
+                field: &format!("{}-username", target.prefix()),
+                message,
+            }),
+            None => render(&Tested { probe: &found }),
+        };
+        return reply::html(StatusCode::OK, piece);
     }
     // A typed password goes back only in an answer that refuses the form, which a test is not.
     let values = Values {
