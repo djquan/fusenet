@@ -10,6 +10,7 @@
 - **No fixed sentence** in the UI but the TMDB notice of lane 3. An empty list shows its count.
 - **`BUILT` in your page's module turns true in your last commit**, when the page is whole. Nothing else shows it.
 - **Never a real service.** The key of a test or a journey is a fake's. `[pushover] url` and `metadata_url` point at the fakes before anything is sent.
+- **The repository is public.** No tailnet or LAN address, tailnet name, home path or real key goes in a commit, a fixture, a doc or a picture. The calendar link, the link of a notification and `public_url` are where one slips in: tests and docs use `127.0.0.1` or a name under `.example`. Pictures are published through `scripts/demo/screenshots.sh` alone, and each is looked at first.
 - `AGENTS.md`, D1 to D61 and the kit (`crates/fusenet-server/README.md`) hold.
 
 ## Shared files
