@@ -100,7 +100,9 @@ async fn a_stop_that_gives_up_on_a_job_being_published_does_not_fail_it() {
     rig.dispatcher.stop().await;
     let stopping = rig.engine.clone().shutdown();
     assert!(
-        tokio::time::timeout(Duration::ZERO, stopping).await.is_err(),
+        tokio::time::timeout(Duration::ZERO, stopping)
+            .await
+            .is_err(),
         "the engine waits for the publish"
     );
     drop(hold);

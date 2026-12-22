@@ -96,9 +96,7 @@ impl Sonarr {
         match (seen.method.as_str(), path) {
             ("GET", "system/status") => Answer::ok(recorded("system-status.json")),
             ("GET", "downloadclient/schema") => Answer::ok(recorded("downloadclient-schema.json")),
-            ("GET", "downloadclient") => {
-                Answer::ok(Value::Array(now.clients.clone()).to_string())
-            }
+            ("GET", "downloadclient") => Answer::ok(Value::Array(now.clients.clone()).to_string()),
             ("GET", "indexer") => Answer::ok("[]"),
             ("POST", "downloadclient") => {
                 let mut made: Value = serde_json::from_slice(&seen.body).unwrap();
