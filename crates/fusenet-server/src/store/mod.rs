@@ -45,7 +45,6 @@ mod target;
 pub(crate) mod testing;
 mod writer;
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -94,7 +93,7 @@ pub use series::{
 };
 pub use session::{SessionRow, WarningRow};
 
-use crate::domain::{JobRow, NzoId, Timestamp};
+use crate::domain::{JobRow, NzoId, Said, Timestamp};
 use files::Layout;
 use readers::Readers;
 use writer::{Command, Counters, Message, Reply, Sql, Writer};
@@ -105,6 +104,10 @@ const READERS: usize = 4;
 const CHANNEL: usize = 1024;
 /// `PRAGMA cache_size`: 512 KiB per connection.
 const CACHE_SIZE: i64 = -512;
+/// `PRAGMA journal_size_limit`: 4 MiB, a little over what SQLite lets the write-ahead log grow to
+/// between two checkpoints (1,000 pages). Without it the log of one large commit keeps its size on
+/// the disk for as long as the server runs.
+const WAL_KEPT: i64 = 4 << 20;
 /// How long a connection waits for a lock another holds, in milliseconds.
 const BUSY_TIMEOUT: u64 = 5_000;
 
@@ -131,7 +134,7 @@ struct Inner {
     writes: mpsc::Sender<Message>,
     readers: Readers,
     counters: Arc<Counters>,
-    retiring: Mutex<HashSet<String>>,
+    retiring: Mutex<Said>,
 }
 
 impl Store {
@@ -554,6 +557,7 @@ fn open_writer(layout: &Layout, config: Option<&Path>) -> Result<Connection, Sto
     conn.pragma_update(None, "synchronous", "FULL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "cache_size", CACHE_SIZE)?;
+    conn.pragma_update_and_check(None, "journal_size_limit", WAL_KEPT, |_| Ok(()))?;
     let mut settings = vec![layout.data_dir().join("secrets.toml")];
     settings.extend(config.map(Path::to_owned));
     migrate::migrate_keeping(&mut conn, migrate::MIGRATIONS, &layout.backups(), &settings)?;

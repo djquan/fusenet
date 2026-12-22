@@ -5,7 +5,8 @@
 mod support;
 
 use fusenet_newznab::{
-    ApiError, MAX_ITEM_CATEGORIES, ProblemKind, ReadError, read_caps, read_feed, write_feed,
+    ApiError, MAX_ITEM_CATEGORIES, MAX_NAME_BYTES, MAX_URL_BYTES, ProblemKind, ReadError,
+    read_caps, read_feed, write_feed,
 };
 use support::fixture;
 
@@ -96,6 +97,42 @@ fn a_hundred_thousand_categories_keep_sixty_four_and_the_rest_stay_attributes() 
     assert_eq!(again.items, feed.items, "the overflow is stable");
 }
 
+/// A release's title, guid and address are stored and shown, so one of 16 MiB would be too.
+#[test]
+fn an_item_whose_title_guid_or_address_is_too_long_is_left_out_and_the_rest_are_read() {
+    let item = |title: usize, guid: usize, link: usize| {
+        let long = |what: &str, len: usize| format!("{what}{}", "x".repeat(len - what.len()));
+        format!(
+            "<item><title>{}</title><guid>{}</guid><link>{}</link></item>",
+            long("t", title),
+            long("g", guid),
+            long("http://h/", link),
+        )
+    };
+    let (name, url) = (MAX_NAME_BYTES, MAX_URL_BYTES);
+    let doc = format!(
+        "<rss><channel>{}{}{}{}</channel></rss>",
+        item(name, url, url),
+        item(name + 1, 10, 10),
+        item(10, url + 1, 10),
+        item(10, 10, url + 1),
+    );
+    let feed = read_feed(doc.as_bytes()).unwrap();
+    assert_eq!(feed.items.len(), 1);
+    assert_eq!(feed.items[0].title.len(), name);
+    assert_eq!(feed.items_in_document(), 4);
+    let left_out: Vec<_> = feed
+        .problems
+        .iter()
+        .map(|problem| (problem.item, &problem.kind))
+        .collect();
+    let long = &ProblemKind::TooLong;
+    assert_eq!(
+        left_out,
+        [(Some(1), long), (Some(2), long), (Some(3), long)]
+    );
+}
+
 #[test]
 fn a_repeated_category_counts_once() {
     let mut doc = String::from("<rss><channel><item><title>t</title><link>http://h/x</link>");
@@ -180,10 +217,10 @@ fn what_an_error_document_says_is_cut_to_a_length_a_log_can_hold() {
 fn a_huge_value_is_one_value_and_its_memory_is_the_documents() {
     let big = "A".repeat(7 << 20);
     let doc = format!(
-        "<rss><channel><item><title>{big}</title><link>http://h/x</link><newznab:attr name=\"poster\" value=\"{big}\"/></item></channel></rss>"
+        "<rss><channel><item><title>t</title><link>http://h/x</link><description>{big}</description><newznab:attr name=\"poster\" value=\"{big}\"/></item></channel></rss>"
     );
     let feed = read_feed(doc.as_bytes()).unwrap();
-    assert_eq!(feed.items[0].title.len(), 7 << 20);
+    assert_eq!(feed.items[0].description.as_ref().unwrap().len(), 7 << 20);
     assert_eq!(feed.items[0].poster.as_ref().unwrap().len(), 7 << 20);
 }
 

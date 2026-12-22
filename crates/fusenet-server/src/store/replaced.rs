@@ -2,14 +2,13 @@
 //! commit that puts the new file on its episode, and kept until the old one was a week in
 //! `.fusenet/replaced/` and is removed. `collect::replaced` does the file work.
 
-use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 
 use rusqlite::{Connection, params};
 use tokio::sync::MutexGuard;
 
 use super::{Store, StoreError};
-use crate::domain::Timestamp;
+use crate::domain::{Said, Timestamp};
 
 /// A file an import saw whole in the library, and put another in the place of.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -49,7 +48,7 @@ impl Store {
     /// The turn to move and remove the files that gave way. The watcher of the shows and that of the
     /// movies both do, of one table, and two at once would copy one file twice. It holds what could
     /// not be done and was said.
-    pub(crate) async fn retiring(&self) -> MutexGuard<'_, HashSet<String>> {
+    pub(crate) async fn retiring(&self) -> MutexGuard<'_, Said> {
         self.inner.retiring.lock().await
     }
 

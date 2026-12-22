@@ -1951,3 +1951,32 @@ async fn a_search_marks_the_episodes_it_asked_for_and_they_are_asked_for_again_a
     );
     assert_eq!(w.searched(id, 1, 1).await, Some(added + 30 * DAY));
 }
+
+/// What was said is kept while the trouble is met, and a week after: a disk that goes away again a
+/// month later is news.
+#[tokio::test]
+async fn a_library_that_goes_away_is_said_once_and_again_when_it_goes_away_weeks_later() {
+    let mut w = World::start(spec()).await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24")).tvdb(TVDB),
+    ]);
+    w.indexer.set_releases(Vec::new());
+    w.add_all(OFFICE).await;
+    let away = |w: &World| std::fs::remove_dir_all(&w.library).unwrap();
+    away(&w);
+    for _ in 0..20 {
+        w.step().await;
+        w.advance(DAY);
+    }
+    assert_eq!(w.store.recent_warnings(50).await.unwrap().len(), 1);
+    std::fs::create_dir(&w.library).unwrap();
+    for _ in 0..8 {
+        w.step().await;
+        w.advance(DAY);
+    }
+    away(&w);
+    w.step().await;
+    let warnings = w.store.recent_warnings(50).await.unwrap();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert_eq!(warnings[0].text, warnings[1].text);
+}

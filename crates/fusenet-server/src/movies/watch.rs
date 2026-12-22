@@ -11,7 +11,6 @@
 //! What became of a job is read from its row, never from a notice, so a step that runs after a
 //! crash, a restart or a long pause finds the same things to do and does them.
 
-use std::collections::HashSet;
 use std::io;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
@@ -28,7 +27,7 @@ use crate::collect::offers::Gone;
 use crate::collect::replaced;
 use crate::collect::stand::{Has, leaving};
 use crate::collect::step::{Failing, Reach, Stopped, has_passed, import_is_due, import_wait, secs};
-use crate::domain::{BlockReason, Outcome, Phase, SearchNote, Timestamp};
+use crate::domain::{BlockReason, Outcome, Phase, Said, SearchNote, Timestamp};
 use crate::store::{MovieEnd, MovieGrab, Placing};
 
 /// How long the watcher waits for something to wake it before it looks again.
@@ -50,7 +49,7 @@ pub struct Watch {
     tick: Duration,
     /// The warnings already written, so that one that meets the same trouble again does not write
     /// it again.
-    said: Mutex<HashSet<String>>,
+    said: Mutex<Said>,
     /// Held while jobs are settled, which both loops of [`run`](Self::run) do.
     settling: tokio::sync::Mutex<()>,
 }
@@ -368,7 +367,7 @@ impl Watch {
         let movies = self.app.movies();
         let report = movies.refresh_due(self.now()).await;
         if !report.refreshed.is_empty() {
-            self.said().remove(KEY_REFUSED);
+            self.said().is_over(KEY_REFUSED);
         }
         for (id, error) in report.failed {
             if error.is_closed() {
@@ -393,19 +392,20 @@ impl Watch {
         Ok(())
     }
 
-    fn said(&self) -> MutexGuard<'_, HashSet<String>> {
+    fn said(&self) -> MutexGuard<'_, Said> {
         self.said.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Writes `text` down as a `warning` row and a log line, unless it was written before.
+    /// Writes `text` down as a `warning` row and a log line, unless it was said lately ([`Said`]).
     async fn say(&self, text: &str) -> Result<(), Stopped> {
-        if !self.said().insert(text.to_owned()) {
+        let now = self.now();
+        if !self.said().is_news(text, now) {
             return Ok(());
         }
         tracing::warn!("{text}");
         self.app
             .store()
-            .add_warning(self.now(), "movies", text)
+            .add_warning(now, "movies", text)
             .await
             .reached("write a warning")?;
         Ok(())

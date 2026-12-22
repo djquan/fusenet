@@ -653,6 +653,34 @@ async fn a_key_that_is_refused_is_said_once_and_the_movies_go_on() {
     assert!(matches!(world.state(id).await, MovieState::Grabbed(_)));
 }
 
+/// What was said is kept while the trouble is met, and a week after: a disk that goes away again a
+/// month later is news.
+#[tokio::test]
+async fn a_library_that_goes_away_is_said_once_and_again_when_it_goes_away_weeks_later() {
+    let mut world = world().await;
+    world
+        .tmdb
+        .set_movies(vec![world.film(7, "Quiet Harbor", -100, Some(-10))]);
+    world.add(7).await;
+    let away = |world: &World| std::fs::remove_dir_all(&world.library).unwrap();
+    away(&world);
+    for _ in 0..20 {
+        world.step().await;
+        world.advance(DAY);
+    }
+    assert_eq!(world.warnings().len(), 1, "{:?}", world.warnings());
+    std::fs::create_dir(&world.library).unwrap();
+    for _ in 0..8 {
+        world.step().await;
+        world.advance(DAY);
+    }
+    away(&world);
+    world.step().await;
+    let warnings = world.warnings();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert_eq!(warnings[0], warnings[1]);
+}
+
 #[tokio::test]
 async fn a_movie_that_is_removed_while_it_downloads_leaves_its_job_alone() {
     let mut world = world().await;

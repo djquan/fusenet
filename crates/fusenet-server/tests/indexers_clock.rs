@@ -17,7 +17,9 @@ use fusenet_newznab::read_feed;
 use fusenet_server::domain::{Timestamp, Timestamp as T};
 use fusenet_server::http::key::{KeyLevel, Presented};
 use fusenet_server::indexers::token::{LinkSecret, sign};
-use fusenet_server::indexers::{Answer, Clock, DownloadCall, FeedCall, Indexers, Links, Who};
+use fusenet_server::indexers::{
+    Answer, CachedBytes, Clock, DownloadCall, FeedCall, Indexers, Links, Who,
+};
 use fusenet_server::redact::Redactor;
 use fusenet_server::settings::Live;
 use fusenet_server::store::{MetaKey, Store};
@@ -830,6 +832,30 @@ mod memory_and_ids {
         assert!(peak > 1 << 20, "the pages were cached at all: {peak}");
         assert!(peak <= 8 << 20, "the cache held {peak} bytes");
         assert!(rig.requests_seen() > 150);
+    }
+
+    /// A page is no use once it is too old to be served, and a server that is asked nothing more
+    /// would hold a burst's 16 MiB until it stops.
+    #[tokio::test]
+    async fn what_the_caches_may_serve_no_more_is_gone_with_the_next_answer_or_the_next_prune() {
+        let rig = rig_of("", 100).await;
+        let ask = async |year: &str| {
+            let query = [("t", "tvsearch"), ("cat", "5000"), ("year", year)];
+            assert_eq!(rig.feed(&query).await.status, 200);
+            rig.indexers.cached_bytes().responses
+        };
+        let one = ask("1900").await;
+        let mut held = 0;
+        for year in 1901..1910u32 {
+            held = ask(&year.to_string()).await;
+        }
+        assert!(held > 9 * one, "ten pages of {one} bytes are {held}");
+        rig.clock.advance(300);
+        let left = ask("1950").await;
+        assert!(left < 2 * one, "one page of {one} bytes is {left}");
+        rig.clock.advance(300);
+        rig.indexers.prune().await.unwrap();
+        assert_eq!(rig.indexers.cached_bytes(), CachedBytes::default());
     }
 
     #[tokio::test]

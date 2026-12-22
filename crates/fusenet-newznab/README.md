@@ -25,7 +25,7 @@ The reader follows `fusenet-nzb`'s rule: real indexers are sloppy, so it records
 - A **syntax error** inside one `<item>` drops that item, and the reader goes on after its `</item>`. A document cut off in the middle keeps the items before the cut. `Feed::items_in_document` counts the items the document had, kept or not, which is what decides whether a page was full.
 - **Entities:** the five XML ones, numeric references, and the HTML 4 named ones (`&eacute;`, `&nbsp;`). A DTD can neither declare nor expand an entity, and its `DOCTYPE` is skipped, so a billion-laughs document reads in time proportional to its length. Anything else, such as `&lol9;`, stays as written. A lone `&` is text, as indexers leave it in links.
 - Characters XML cannot hold are dropped on the way in and on the way out. An `<error>` document is `ReadError::Api`. A root that is neither (a Cloudflare page) is `WrongRoot`.
-- Documents over `MAX_CAPS_BYTES` (1 MiB) and `MAX_FEED_BYTES` (16 MiB) are refused before anything is read. An item keeps at most `MAX_ITEM_CATEGORIES` categories, text echoed into an error is cut to 1024 characters, and a request lists at most `MAX_CATEGORIES`.
+- Documents over `MAX_CAPS_BYTES` (1 MiB) and `MAX_FEED_BYTES` (16 MiB) are refused before anything is read. An item whose title is over `MAX_NAME_BYTES` (1,024), or whose guid or address is over `MAX_URL_BYTES` (8 KiB), is left out and noted (`TooLong`), as all three are stored for each release. An item keeps at most `MAX_ITEM_CATEGORIES` categories, text echoed into an error is cut to 1024 characters, and a request lists at most `MAX_CATEGORIES`.
 
 ## Examples
 
