@@ -103,15 +103,10 @@ async fn free_space(path: &Path) -> Option<u64> {
 /// leaves the promises out of because they change as those jobs write and end. A disk that
 /// cannot be read has room: the engine's own check at submit decides. One that takes no new file has
 /// none, whatever it tells: a user share of Unraid that is below its "Minimum free space" is one.
-async fn has_room(
-    path: &Path,
-    needed: u64,
-    download_free: Option<u64>,
-    engine: Option<&Engine>,
-) -> bool {
-    let (path, engine) = (path.to_owned(), engine.cloned());
+async fn has_room(path: &Path, needed: u64, download_free: Option<u64>, engine: &Engine) -> bool {
+    let (path, engine) = (path.to_owned(), engine.clone());
     tokio::task::spawn_blocking(move || {
-        let promised = engine.map_or(0, |engine| engine.promised_at(&path));
+        let promised = engine.promised_at(&path);
         free_space_now(&path)
             .is_none_or(|free| watchdog::room(free, needed, promised, download_free))
             && takes_a_file(&path)
@@ -190,15 +185,20 @@ fn seconds(later: Timestamp, now: Timestamp) -> Duration {
 
 impl Actor {
     /// Releases the holds that are due: a busy job at its next try, a disk-held job when its disk
-    /// has the room, and, when the servers are held and the next probe is due, asks them. Says
-    /// whether it released a job, which the rule must read again.
+    /// has the room, and, when the servers are held and the next probe is due, asks them, unless a
+    /// job is `downloading`: its connections may be all the servers allow. With no engine there is
+    /// nothing to try a job with. Says whether it released a job, which the rule must read again.
     pub(super) async fn release_due(
         &mut self,
         rows: &[JobRow],
         now: Timestamp,
         engine: Option<&Engine>,
+        downloading: bool,
     ) -> Result<bool, StoreError> {
         let mut released = false;
+        let Some(engine) = engine else {
+            return Ok(false);
+        };
         let download_free = (self.rules)().download_free;
         for row in rows {
             let Phase::Queued {
@@ -223,6 +223,9 @@ impl Actor {
                 }
             }
         }
+        if downloading {
+            return Ok(released);
+        }
         let held = rows
             .iter()
             .find_map(|row| held_for(row, HoldKind::Servers).map(|hold| (row, hold)));
@@ -231,7 +234,6 @@ impl Actor {
             self.ask_refused = false;
         }
         if self.questions.idle()
-            && let Some(engine) = engine
             && let Some((row, hold)) = held
             && (self.probe_now || due(hold, now))
             && let Some(nzb) = row.nzb()
@@ -340,15 +342,17 @@ impl Actor {
     }
 
     /// How long until something the dispatcher watches is due: the end of a timed pause, the next
-    /// probe while a server is left to ask, the next try of a busy job, the next look at the disks
-    /// (always, so that a `download_free` that is added while a job runs is read within one), and
-    /// when the rule says to look again at a job a higher priority waits for (`look_again`).
+    /// probe while a server is left to ask and no job is `downloading`, the next try of a busy job,
+    /// the next look at the disks (always, so that a `download_free` that is added while a job runs
+    /// is read within one), and when the rule says to look again at a job a higher priority waits
+    /// for (`look_again`).
     pub(super) fn nap_for(
         &self,
         rows: &[JobRow],
         pause: &PauseState,
         now: Timestamp,
         look_again: Option<Duration>,
+        downloading: bool,
     ) -> Option<Duration> {
         let mut least: Option<Duration> = None;
         let mut soon = |wait: Duration| least = Some(least.map_or(wait, |least| least.min(wait)));
@@ -369,10 +373,14 @@ impl Actor {
                 continue;
             };
             match hold {
-                Hold::Busy { next_try, .. } => soon(seconds(*next_try, now)),
+                Hold::Busy { next_try, .. } if self.engine().is_some() => {
+                    soon(seconds(*next_try, now));
+                }
+                Hold::Busy { .. } => {}
                 Hold::Disk { .. } => {}
                 Hold::Servers { next_probe, .. } => {
                     if !std::mem::replace(&mut servers_seen, true)
+                        && !downloading
                         && self.questions.idle()
                         && !self.status.usable().is_empty()
                     {

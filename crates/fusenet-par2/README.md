@@ -9,6 +9,7 @@ It does not fetch recovery volumes and does not create PAR2 sets. The [`fusenet`
 | Item | Role |
 | --- | --- |
 | `scan(source)` | Reads the packets of one PAR2 file, an index or a recovery volume |
+| `scan_keeping(source, kept)` | The same for one of a post's files: the scans of all of them share a `Kept` |
 | `RecoverySet::from_scans` | Merges the scans of a post into one validated recovery set |
 | `RecoverySet::identify`, `first_16k_md5` | Finds which described file a renamed file is, from the MD5 of its first 16 KiB |
 | `RecoverySet::verify` | Checks files slice by slice and reports exactly which slices are bad, as a `DamageReport` |
@@ -43,6 +44,7 @@ It reports `3 slices lost of 32, 15 blocks available`, then `3 slices rebuilt`, 
 - A packet is accepted only when its MD5 holds. After a bad one, the scanner resynchronises on the next packet magic, and work on false packet headers is capped at a small multiple of the input size.
 - Lengths are checked against the real input size before anything is allocated. Slices are at most `MAX_SLICE_SIZE` (256 MiB). A repair solves for at most `MAX_LOST_SLICES` (8192) lost slices, and fewer when the slices are small.
 - Recovery slice data is never held in memory beyond one bounded pass of a repair.
-- A scan keeps at most 64 MiB of what a file's packets say, whatever sets they belong to and however small they are, and `RecoverySet::from_scans` borrows the scans and copies out only its own set's packets. A set of more than 32768 slices, which the format has no recovery constants for, is refused.
+- A pass reads a few KiB of every slice, which is one seek a slice on a hard disk whose files the system does not have in its cache. `RepairOptions::read_ahead` has repair tell its readers (`ReadAt::will_read`, `has_read`) what the passes to come read, so that a reader can have it fetched in one go. It costs the process no memory.
+- The scans that share a `Kept` keep at most 64 MiB between them of what their files' packets say, whatever sets they belong to and however small they are, and each packet that describes the set once. `RecoverySet::from_scans` borrows the scans; give it all of them, and it copies out only its own set's packets. A set of more than 32768 slices, which the format has no recovery constants for, is refused.
 - File names in a PAR2 set are data. Check them before you use them as paths.
 - `unsafe` code is limited to the SIMD kernels in `src/gf/kernel.rs` (NEON, SSSE3, AVX2, GFNI) and `src/md5_lanes/kernel.rs` (MD5 in 8, 16 or 32 lanes). Each runs only after runtime CPU feature detection, and tests hold each to a scalar oracle.

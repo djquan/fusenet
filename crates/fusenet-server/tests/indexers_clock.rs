@@ -24,7 +24,8 @@ use fusenet_server::redact::Redactor;
 use fusenet_server::settings::Live;
 use fusenet_server::store::{MetaKey, Store};
 use fusenet_testserver::{
-    ArticleSource, ErrorReply, IndexerConfig, IndexerFaults, IndexerServer, dated_episodes,
+    ArticleSource, ErrorReply, IndexerConfig, IndexerFaults, IndexerServer, Malformed,
+    dated_episodes,
 };
 
 const KEY: &str = "idxkey-0123456789abcdef0123456789abcdef";
@@ -274,6 +275,28 @@ mod backoff {
             })
             .unwrap();
         assert_eq!(until, None);
+    }
+
+    /// Cloudflare sends a page with a 403 where the indexer would answer. The key is not what was
+    /// refused, so the indexer is asked again in a while, without an edit.
+    #[tokio::test]
+    async fn a_firewalls_page_backs_the_indexer_off_and_is_no_refused_key() {
+        let rig = rig("").await;
+        rig.tokens().await;
+        rig.indexer.set_faults(IndexerFaults {
+            malformed: Some(Malformed::Blocked),
+            ..IndexerFaults::default()
+        });
+        let blocked = rig.feed(&[("t", "tvsearch"), ("cat", "5040")]).await;
+        assert_eq!(blocked.status, 502, "{}", blocked.text());
+        rig.indexer.set_faults(IndexerFaults::default());
+        let held = rig.feed(&[("t", "tvsearch"), ("cat", "5040")]).await;
+        assert_eq!((held.status, Rig::retry_after(&held)), (429, 5 * 60));
+        rig.clock.advance(5 * 60);
+        assert_eq!(
+            rig.feed(&[("t", "tvsearch"), ("cat", "5040")]).await.status,
+            200
+        );
     }
 
     #[tokio::test]

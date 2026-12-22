@@ -386,17 +386,23 @@ impl Permits {
             }
             free = self
                 .freed
-                .wait_timeout(free, POLL)
-                .unwrap_or_else(PoisonError::into_inner)
-                .0;
+                .wait(free)
+                .unwrap_or_else(PoisonError::into_inner);
         }
+    }
+
+    /// Has every thread that waits look at its gate again: one of them was told to stop. The lock
+    /// is taken so that a thread between its look and its wait is not missed.
+    fn look_again(&self) {
+        let _free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
+        self.freed.notify_all();
     }
 }
 
 impl Drop for Permit {
     fn drop(&mut self) {
         *self.0.free.lock().unwrap_or_else(PoisonError::into_inner) += 1;
-        self.0.freed.notify_one();
+        self.0.freed.notify_all();
     }
 }
 
@@ -523,6 +529,7 @@ pub(crate) struct DirectUnpack {
     /// The volumes the thread reads as they are written.
     growing: Vec<Arc<Growth>>,
     gate: Arc<Gate>,
+    permits: Arc<Permits>,
     thread: Option<JoinHandle<Result<Done, DirectUnpackDiscard>>>,
     staging: PathBuf,
 }
@@ -577,6 +584,7 @@ impl DirectUnpack {
             .name("fusenet-direct-unpack".to_owned())
             .spawn({
                 let (name, gate) = (name.clone(), Arc::clone(&gate));
+                let permits = Arc::clone(&permits);
                 move || unpack(&name, &settings, source, &gate, &events, &permits)
             })?;
         Ok(Self {
@@ -585,6 +593,7 @@ impl DirectUnpack {
             arrivals: Some(sender),
             growing: growing.into_iter().map(|(_, growth)| growth).collect(),
             gate,
+            permits,
             thread: Some(thread),
             staging,
         })
@@ -641,6 +650,7 @@ impl DirectUnpack {
     /// Stops the thread, which removes what it made. It does not wait.
     pub(crate) fn halt(&mut self, reason: DirectUnpackDiscard) {
         self.gate.halt(reason);
+        self.permits.look_again();
         self.close();
     }
 
@@ -661,7 +671,7 @@ impl DirectUnpack {
             .is_some_and(|thread| !thread.is_finished())
         {
             if !go_on() {
-                self.gate.halt(DirectUnpackDiscard::Failed);
+                self.halt(DirectUnpackDiscard::Failed);
                 break;
             }
             thread::sleep(POLL);
@@ -1013,6 +1023,7 @@ mod tests {
         };
         sleep(Duration::from_millis(50));
         second.halt(DirectUnpackDiscard::DamagedVolume);
+        permits.look_again();
         assert_eq!(
             waiting.join().unwrap(),
             Err(DirectUnpackDiscard::DamagedVolume)

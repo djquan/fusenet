@@ -65,10 +65,12 @@ fn options() -> impl Strategy<Value = RepairOptions> {
         (1..40usize).prop_map(|words| RepairOptions {
             chunk_size: words * 4,
             memory_limit: usize::MAX,
+            ..RepairOptions::default()
         }),
         (200..4000usize).prop_map(|memory| RepairOptions {
             chunk_size: 1 << 20,
             memory_limit: memory,
+            ..RepairOptions::default()
         }),
     ]
 }

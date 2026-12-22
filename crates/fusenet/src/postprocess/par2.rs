@@ -8,9 +8,9 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use fusenet_par2::{
-    DamageReport, FileDescription, FileHashes, FileId, FileState, FileStatus, Par2Error, ReadAt,
-    RecoverySet, RepairError, RepairOptions, RepairPlan, RepairStats, RepairStorage, Scan,
-    SliceHasher, Source, first_16k_md5, scan,
+    DamageReport, FileDescription, FileHashes, FileId, FileState, FileStatus, Kept, Par2Error,
+    ReadAt, RecoverySet, RepairError, RepairOptions, RepairPlan, RepairStats, RepairStorage, Scan,
+    SliceHasher, Source, first_16k_md5, scan_keeping,
 };
 use md5::{Digest, Md5};
 use rayon::prelude::*;
@@ -23,6 +23,7 @@ use crate::error::{JobError, RepairFailure};
 use crate::events::JobEvent;
 use crate::ids::FileIndex;
 use crate::names::{NameRegistry, article_file_name, generated_file_name, numbered};
+use crate::readahead::{Announced, SideBySide, at_once};
 use crate::report::SkippedFile;
 
 /// A PAR2 file and what its packets held.
@@ -95,9 +96,11 @@ fn at(path: &Path, error: io::Error) -> io::Error {
     io::Error::new(error.kind(), format!("{}: {error}", path.display()))
 }
 
-pub(super) fn scan_file(path: &Path) -> Result<Scan, JobError> {
-    let mut file = File::open(path).map_err(|error| JobError::from_io(path, error))?;
-    scan(&mut file).map_err(|error| par2_error(path, "scanning a PAR2 file", error))
+/// Reads the packets of one of the job's PAR2 files. `kept` is shared by all of them.
+pub(super) fn scan_file(path: &Path, kept: &Kept) -> Result<Scan, JobError> {
+    let file = File::open(path).map_err(|error| JobError::from_io(path, error))?;
+    let mut file = SideBySide::new(file);
+    scan_keeping(&mut file, kept).map_err(|error| par2_error(path, "scanning a PAR2 file", error))
 }
 
 /// What the scans say of the post's recovery set.
@@ -160,7 +163,7 @@ pub(crate) fn read_index(path: &Path) -> Option<RecoverySet> {
     if Signature::of(path, &name).ok()? != Signature::Par2 {
         return None;
     }
-    RecoverySet::from_scans([scan_file(path).ok()?]).ok()
+    RecoverySet::from_scans([scan_file(path, &Kept::default()).ok()?]).ok()
 }
 
 impl IndexFacts {
@@ -399,7 +402,7 @@ fn open_member<'m, 'h>(
     file: &FileDescription,
     slice_size: u64,
     meter: &'m Meter<'m>,
-) -> io::Result<Source<'h, Counted<'m, File>>> {
+) -> io::Result<Source<'h, Counted<'m, SideBySide>>> {
     let Some(&held) = members.get(&file.id) else {
         return Ok(Source::Missing);
     };
@@ -419,7 +422,7 @@ fn open_member<'m, 'h>(
         }
         None => None,
     };
-    let reader = Counted::new(handle, meter);
+    let reader = Counted::new(SideBySide::new(handle), meter);
     match hashes {
         Some(hashes) => {
             meter.add(file.length)?;
@@ -641,7 +644,7 @@ struct Storage<'a> {
 
 /// A file repair reads, which records its path in `failed` when a read fails.
 struct Input<'a> {
-    file: Counted<'a, File>,
+    file: Counted<'a, Announced>,
     path: PathBuf,
     failed: &'a Mutex<Option<PathBuf>>,
 }
@@ -655,12 +658,20 @@ impl ReadAt for Input<'_> {
                 .get_or_insert_with(|| self.path.clone());
         })
     }
+
+    fn will_read(&self, offset: u64, len: u64) {
+        self.file.will_read(offset, len);
+    }
+
+    fn has_read(&self, offset: u64, len: u64) {
+        self.file.has_read(offset, len);
+    }
 }
 
 impl<'a> Storage<'a> {
     fn input(&self, file: File, path: &Path) -> Input<'a> {
         Input {
-            file: Counted::new(file, self.meter),
+            file: Counted::new(Announced(file), self.meter),
             path: path.to_path_buf(),
             failed: self.failed,
         }
@@ -728,6 +739,27 @@ impl<'a> RepairStorage for Storage<'a> {
     }
 }
 
+/// What a repair by `plan` reads: every good slice of the set, whichever file it is in, the
+/// recovery blocks it uses, and then the damaged files once more, to check them.
+fn bytes_to_read(recovery: &Recovery, plan: &RepairPlan) -> u64 {
+    let slice_size = recovery.set.slice_size;
+    let files = recovery.report.files.iter().filter_map(|(id, state)| {
+        let length = recovery.set.file(*id)?.length;
+        Some(match state {
+            FileState::Complete | FileState::Missing => length,
+            FileState::Damaged { bad_slices, .. } => {
+                let lost = bad_slices.iter().fold(0u64, |sum, &slice| {
+                    let start = u64::from(slice).saturating_mul(slice_size);
+                    sum.saturating_add(length.saturating_sub(start).min(slice_size))
+                });
+                length.saturating_sub(lost).saturating_add(length)
+            }
+        })
+    });
+    let blocks = (plan.blocks_used().len() as u64).saturating_mul(slice_size);
+    files.fold(blocks, u64::saturating_add)
+}
+
 /// Rebuilds what the plan says is lost, from the recovery blocks of `scans`, then checks the
 /// files that were damaged again.
 ///
@@ -753,14 +785,7 @@ pub(super) fn repair(
     for file in held.iter() {
         names.claim(&file.name());
     }
-    let to_read = recovery
-        .report
-        .files
-        .iter()
-        .filter(|(_, state)| *state != FileState::Complete)
-        .filter_map(|(id, _)| set.file(*id))
-        .fold(0u64, |sum, file| sum.saturating_add(file.length))
-        .saturating_add((plan.blocks_used().len() as u64).saturating_mul(set.slice_size));
+    let to_read = bytes_to_read(recovery, plan);
     let meter = Meter::new(observe, to_read);
     let failed = Mutex::new(None);
     let mut storage = Storage {
@@ -777,15 +802,16 @@ pub(super) fn repair(
         failed: &failed,
         meter: &meter,
     };
-    let stats = set
-        .repair(plan, &mut storage, &RepairOptions::default())
-        .map_err(|error| {
-            let failed = failed.lock().unwrap_or_else(PoisonError::into_inner).take();
-            repair_failure(error, failed.or(storage.touched.take()), &paths, set)
-        });
+    let options = RepairOptions {
+        read_ahead: at_once(to_read),
+        ..RepairOptions::default()
+    };
+    let stats = set.repair(plan, &mut storage, &options).map_err(|error| {
+        let failed = failed.lock().unwrap_or_else(PoisonError::into_inner).take();
+        repair_failure(error, failed.or(storage.touched.take()), &paths, set)
+    });
     let created = std::mem::take(&mut storage.created);
     drop(storage);
-    meter.finish();
     for (id, path, name) in created {
         let mut made = Held::new(None, path, 0, false);
         made.name = name;
@@ -810,6 +836,7 @@ pub(super) fn repair(
                 return Ok(false);
             };
             let file = File::open(path).map_err(|source| JobError::from_io(path, source))?;
+            let file = Counted::new(SideBySide::new(file), &meter);
             match recovery.set.verify_file(id, file) {
                 Ok(FileStatus::Complete) => Ok(true),
                 Ok(FileStatus::Damaged { .. }) => Ok(false),
@@ -830,6 +857,7 @@ pub(super) fn repair(
             },
         });
     }
+    meter.finish();
     recovery.mark_clean();
     Ok(stats)
 }
@@ -891,7 +919,7 @@ mod tests {
         let open = |name: &str| {
             let path = dir.join(name);
             Input {
-                file: Counted::new(File::open(&path).unwrap(), &meter),
+                file: Counted::new(Announced(File::open(&path).unwrap()), &meter),
                 path,
                 failed: &failed,
             }

@@ -37,7 +37,7 @@ pub use error::{Inconsistency, Par2Error, RepairError};
 pub use ids::{FileId, SetId};
 pub use plan::{MAX_LOST_SLICES, RepairPlan};
 pub use repair::{ReadAt, RepairOptions, RepairStats, RepairStorage};
-pub use scan::{Scan, looks_like_par2, scan};
+pub use scan::{Kept, Scan, looks_like_par2, scan, scan_keeping};
 pub use set::{
     FileDescription, MAX_SLICE_SIZE, RecoveryBlock, RecoverySet, SliceChecksum, first_16k_md5,
 };

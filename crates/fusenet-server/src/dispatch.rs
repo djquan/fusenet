@@ -542,7 +542,10 @@ impl Actor {
             if downloads.is_none() {
                 self.servers_changed = false;
             }
-            if downloads.is_none() && self.release_due(&rows, now, engine.as_ref()).await? {
+            if self
+                .release_due(&rows, now, engine.as_ref(), downloads.is_some())
+                .await?
+            {
                 continue;
             }
             match next(world) {
@@ -564,7 +567,7 @@ impl Actor {
                         return Ok(None);
                     };
                     if !self.suspend(&nzo, why).await? {
-                        return Ok(self.nap_for(&rows, &pause, now, None));
+                        return Ok(self.nap_for(&rows, &pause, now, None, true));
                     }
                 }
                 Next::Wait(why) => {
@@ -573,7 +576,7 @@ impl Actor {
                         Wait::Preempting(look_again) => Some(look_again),
                         _ => None,
                     };
-                    return Ok(self.nap_for(&rows, &pause, now, again));
+                    return Ok(self.nap_for(&rows, &pause, now, again, downloads.is_some()));
                 }
             }
         }

@@ -430,6 +430,64 @@ mod tests {
         let _ = std::fs::remove_dir_all(&root);
     }
 
+    /// A disk that holds a write for longer than the stall limit holds up every connection, and
+    /// no byte of an article comes in meanwhile. That is no fault of the servers: the job goes on
+    /// when the disk does.
+    #[tokio::test]
+    async fn a_disk_that_stalls_for_longer_than_the_stall_limit_does_not_fail_the_servers() {
+        const PART: u64 = 70_000;
+        let source = ArticleSource::Files {
+            files: vec![("a.bin".into(), noise(21, 6 * PART))],
+            part_size: PART as usize,
+        };
+        let root = std::env::temp_dir().join(format!("fusenet-disk-stall-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let server = TestServer::start(ServerSetup::new(source.clone()))
+            .await
+            .unwrap();
+        let mut setup = ServerConfig::new("127.0.0.1", server.addr().port());
+        setup.tls = TlsMode::None;
+        setup.max_connections = 2;
+        let config = Config::new(vec![setup], root.join("work"));
+        let stall_limit = config.tuning.stall_limit;
+        let (arrived, mut at_disk) = tokio::sync::mpsc::unbounded_channel();
+        let (release, released) = std::sync::mpsc::channel::<()>();
+        let released = std::sync::Mutex::new(Some(released));
+        let slow = slow_disk::before_commits(root.join("work"), move |_| {
+            let _ = arrived.send(());
+            let held = released.lock().ok().and_then(|mut held| held.take());
+            if let Some(held) = held {
+                let _ = held.recv();
+            }
+        });
+        let engine = Engine::new(config).unwrap();
+        let options = JobOptions {
+            name: Some("job".into()),
+            post_process: PostProcess::DownloadOnly,
+            ..JobOptions::new(root.join("out"))
+        };
+        let nzb = source.nzb("news.test").into_bytes();
+        let handle = engine.submit(nzb, options).await.unwrap();
+        patiently(at_disk.recv()).await.unwrap();
+        // Each connection holds one article that waits for the disk, and has the next one coming.
+        patiently(async {
+            while server.stats().bodies_read < 3 {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await;
+        tokio::time::pause();
+        for _ in 0..2 * stall_limit.as_secs() {
+            tokio::time::advance(Duration::from_secs(1)).await;
+        }
+        tokio::time::resume();
+        release.send(()).unwrap();
+        let report = patiently(handle.wait()).await.unwrap();
+        assert!(report.missing.is_empty(), "{:?}", report.missing);
+        drop(slow);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
     /// a.bin's part 3 is b.bin's part 3 (same offsets, a file one byte longer), and the run
     /// stops before a.bin is finalized, with every segment of a.bin in the journal. The rerun has nothing to
     /// fetch when it is submitted; finalizing a.bin as it settles what the first run left rejects

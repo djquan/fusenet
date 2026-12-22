@@ -77,7 +77,7 @@ mod rate;
 mod resuming;
 mod trouble;
 
-/// How often progress is published.
+/// How often progress is published, unless the job is at rest.
 const TICK: Duration = Duration::from_millis(200);
 
 /// Writer threads per job. Files are sharded across them, so one file's handle has one owner.
@@ -150,7 +150,8 @@ struct Slot {
     mailbox: Option<mpsc::Sender<Assignment>>,
     /// Whether the task holds a socket.
     open: bool,
-    /// Never given work again: the server allows fewer connections than were configured.
+    /// Given no work: the server said it has too many connections. It is tried again later
+    /// ([`ServerState::regain`]).
     parked: bool,
     /// Failures in a row since it last brought an answer. They set its backoff, and judge a
     /// server that has never let a connection in.
@@ -243,6 +244,8 @@ pub(crate) struct Scheduler {
     tasks: JoinSet<()>,
     writer_senders: Vec<std::sync::mpsc::Sender<WriterCommand>>,
     writer_joins: Vec<JoinHandle<()>>,
+    /// Each writer's word on whether it is carrying a command out.
+    writers_busy: Vec<Arc<AtomicBool>>,
     /// The job's place at the download gate, while it asks for or holds the slot.
     seat: Option<Seat>,
     /// The post gate's permit, from the end of the download to the end of the job.
@@ -259,8 +262,8 @@ pub(crate) struct Scheduler {
     counters: Counters,
     meter: RateMeter,
     started: Instant,
-    /// When a byte of an article last arrived, an article was last answered for or written,
-    /// or the job last started or resumed.
+    /// When a byte of an article last arrived, an article was last answered for or written, a
+    /// writer was last seen at work, or the job last started or resumed.
     last_progress: Instant,
     /// Body bytes the connections have received, shared with them.
     heard: Arc<AtomicU64>,
@@ -402,6 +405,7 @@ impl Scheduler {
             tasks: JoinSet::new(),
             writer_senders: Vec::new(),
             writer_joins: Vec::new(),
+            writers_busy: Vec::new(),
             seat: None,
             post: None,
             start_paused: false,
@@ -490,6 +494,7 @@ impl Scheduler {
     async fn pump(&mut self) -> Result<(), Stop> {
         let mut tick = tokio::time::interval(TICK);
         tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Skip);
+        let mut rested = false;
         loop {
             if *self.resources.shutdown.borrow() {
                 return Err(Stop::Interrupted);
@@ -497,13 +502,18 @@ impl Scheduler {
             if self.state == JobState::Downloading && self.is_done() {
                 return Ok(());
             }
+            let at_rest = self.at_rest();
+            if at_rest && !rested {
+                self.publish();
+            }
+            rested = at_rest;
             let wake = self.next_wake();
             tokio::select! {
                 message = self.inbox.recv() => match message {
                     Some(message) => self.handle(message)?,
                     None => return Err(internal("the job's inbox closed")),
                 },
-                _ = tick.tick() => {
+                _ = tick.tick(), if !at_rest => {
                     self.publish();
                     self.check_stall()?;
                 }
@@ -531,6 +541,15 @@ impl Scheduler {
                 () = sleep_until(wake) => self.assign()?,
             }
         }
+    }
+
+    /// The job is paused and every article it had asked for is in its file, so nothing about it
+    /// changes until someone says so.
+    fn at_rest(&self) -> bool {
+        self.state == JobState::Paused
+            && self.counters.writing == 0
+            && self.counters.finalizing == 0
+            && self.slots.iter().all(|slot| slot.in_flight == 0)
     }
 
     /// Waits until the job's seat says go. A waiting job can be cancelled, suspended and
@@ -653,7 +672,7 @@ impl Scheduler {
         }
         for kept in kept {
             let (sender, receiver) = std::sync::mpsc::channel();
-            self.writer_joins.push(writer::spawn(
+            let writer = writer::spawn(
                 receiver,
                 self.inbox_tx.clone(),
                 self.job.work.partial.clone(),
@@ -661,7 +680,9 @@ impl Scheduler {
                 Arc::clone(&self.resources.pool),
                 self.journal.moves(),
                 kept,
-            ));
+            );
+            self.writer_joins.push(writer.task);
+            self.writers_busy.push(writer.busy);
             self.writer_senders.push(sender);
         }
     }
@@ -691,7 +712,7 @@ impl Scheduler {
             } else {
                 self.tuning.backup_idle_hangup
             };
-            for _ in 0..self.servers[position].target() {
+            for number in 0..self.servers[position].configured() {
                 let conn = self.slots.len();
                 let depth = runtime.pipeline_depth.max(1);
                 let (mailbox_tx, mailbox_rx) = mpsc::channel(depth);
@@ -710,7 +731,7 @@ impl Scheduler {
                     server: runtime.id,
                     mailbox: Some(mailbox_tx),
                     open: false,
-                    parked: false,
+                    parked: number >= self.servers[position].target(),
                     failures: 0,
                     depth,
                     in_flight: 0,
@@ -828,6 +849,8 @@ impl Scheduler {
             }
             Control::Resume(ack) => {
                 if self.state == JobState::Paused {
+                    // The last report may be hours old, and the speed is measured from it.
+                    self.publish();
                     self.direct_pause(false);
                     self.enter(JobState::Downloading)?;
                     self.last_progress = Instant::now();
@@ -960,6 +983,7 @@ impl Scheduler {
         for server in &mut self.servers {
             server.end_penalty(now);
         }
+        self.regain_connections(now);
         self.refresh(now);
     }
 

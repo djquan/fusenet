@@ -27,6 +27,7 @@ use std::fs::{File, OpenOptions};
 use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::mpsc::Receiver;
 
 use tokio::sync::mpsc::Sender;
@@ -76,8 +77,10 @@ pub(crate) fn spawn(
     pool: Arc<rayon::ThreadPool>,
     moves: Moves,
     kept: HashMap<FileIndex, Ranges>,
-) -> JoinHandle<()> {
-    tokio::task::spawn_blocking(move || {
+) -> Spawned {
+    let busy = Arc::new(AtomicBool::new(false));
+    let told = Arc::clone(&busy);
+    let task = tokio::task::spawn_blocking(move || {
         Writer {
             open: HashMap::new(),
             handles: Vec::new(),
@@ -89,8 +92,16 @@ pub(crate) fn spawn(
             hasher: Hasher::new(pool),
             moves,
         }
-        .run(&commands, &reports);
-    })
+        .run(&commands, &reports, &told);
+    });
+    Spawned { task, busy }
+}
+
+/// A writer that was started.
+pub(crate) struct Spawned {
+    pub(crate) task: JoinHandle<()>,
+    /// True while the writer carries a command out, however long the disk takes.
+    pub(crate) busy: Arc<AtomicBool>,
 }
 
 struct Writer {
@@ -399,64 +410,74 @@ impl Open {
 }
 
 impl Writer {
-    fn run(&mut self, commands: &Receiver<WriterCommand>, reports: &Sender<Inbound>) {
+    fn run(
+        &mut self,
+        commands: &Receiver<WriterCommand>,
+        reports: &Sender<Inbound>,
+        busy: &AtomicBool,
+    ) {
         while let Ok(command) = commands.recv() {
-            let report = match command {
-                WriterCommand::Write(job) => {
-                    let file = job.segment.file;
-                    let report = self.write(job);
-                    self.used(file);
-                    match report {
-                        Some(report) => Inbound::Written(report),
-                        None => continue,
-                    }
-                }
-                WriterCommand::Abort { segment } => {
-                    self.failed.remove(&segment);
-                    if let Some(open) = self.open.get_mut(&segment.file)
-                        && let Err(source) = open.abort(segment)
-                    {
-                        let path = partial_path(&self.partial_dir, segment.file);
-                        self.failed.insert(segment, WriteFailure { path, source });
-                    }
-                    self.used(segment.file);
-                    continue;
-                }
-                WriterCommand::Disown {
-                    segment,
-                    offset,
-                    len,
-                } => {
-                    let end = offset.saturating_add(len);
-                    match self.open.get_mut(&segment.file) {
-                        Some(open) => open.disown(segment, offset, end),
-                        None => {
-                            if let Some(kept) = self.kept.get_mut(&segment.file) {
-                                kept.remove(offset, end);
-                            }
-                        }
-                    }
-                    continue;
-                }
-                WriterCommand::Finalize { file, name, size } => {
-                    Inbound::Finalized(self.finalize(file, &name, size))
-                }
-                WriterCommand::Index(layout) => {
-                    self.index_read(layout);
-                    continue;
-                }
-                WriterCommand::Follow { file, growth } => {
-                    match self.open.get_mut(&file) {
-                        Some(open) => open.follow(growth),
-                        None => {
-                            self.following.insert(file, growth);
-                        }
-                    }
-                    continue;
-                }
-            };
-            if reports.blocking_send(report).is_err() {
+            busy.store(true, Ordering::Relaxed);
+            let report = self.carry_out(command);
+            busy.store(false, Ordering::Relaxed);
+            if let Some(report) = report
+                && reports.blocking_send(report).is_err()
+            {
                 return;
+            }
+        }
+    }
+
+    fn carry_out(&mut self, command: WriterCommand) -> Option<Inbound> {
+        match command {
+            WriterCommand::Write(job) => {
+                let file = job.segment.file;
+                let report = self.write(job);
+                self.used(file);
+                report.map(Inbound::Written)
+            }
+            WriterCommand::Abort { segment } => {
+                self.failed.remove(&segment);
+                if let Some(open) = self.open.get_mut(&segment.file)
+                    && let Err(source) = open.abort(segment)
+                {
+                    let path = partial_path(&self.partial_dir, segment.file);
+                    self.failed.insert(segment, WriteFailure { path, source });
+                }
+                self.used(segment.file);
+                None
+            }
+            WriterCommand::Disown {
+                segment,
+                offset,
+                len,
+            } => {
+                let end = offset.saturating_add(len);
+                match self.open.get_mut(&segment.file) {
+                    Some(open) => open.disown(segment, offset, end),
+                    None => {
+                        if let Some(kept) = self.kept.get_mut(&segment.file) {
+                            kept.remove(offset, end);
+                        }
+                    }
+                }
+                None
+            }
+            WriterCommand::Finalize { file, name, size } => {
+                Some(Inbound::Finalized(self.finalize(file, &name, size)))
+            }
+            WriterCommand::Index(layout) => {
+                self.index_read(layout);
+                None
+            }
+            WriterCommand::Follow { file, growth } => {
+                match self.open.get_mut(&file) {
+                    Some(open) => open.follow(growth),
+                    None => {
+                        self.following.insert(file, growth);
+                    }
+                }
+                None
             }
         }
     }
@@ -837,6 +858,7 @@ mod tests {
             Moves::unrecorded(),
             kept,
         )
+        .task
         .await
         .unwrap();
         let mut reports = Vec::new();
@@ -1891,6 +1913,7 @@ mod tests {
                 Moves::unrecorded(),
                 HashMap::new(),
             )
+            .task
             .await
             .unwrap();
             let mut landed = Vec::new();
@@ -2075,15 +2098,18 @@ mod tests {
                 let mut joins = Vec::new();
                 for _ in 0..WRITERS {
                     let (commands, receiver) = mpsc::channel();
-                    joins.push(spawn(
-                        receiver,
-                        reports.clone(),
-                        dir.join("partial"),
-                        dir.join("files"),
-                        pool(),
-                        Moves::unrecorded(),
-                        HashMap::new(),
-                    ));
+                    joins.push(
+                        spawn(
+                            receiver,
+                            reports.clone(),
+                            dir.join("partial"),
+                            dir.join("files"),
+                            pool(),
+                            Moves::unrecorded(),
+                            HashMap::new(),
+                        )
+                        .task,
+                    );
                     writers.push(commands);
                 }
                 drop(reports);
