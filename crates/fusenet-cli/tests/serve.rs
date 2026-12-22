@@ -743,7 +743,7 @@ async fn the_first_run_page_says_which_password_is_which_and_leaves_the_port_and
 }
 
 #[tokio::test]
-async fn a_refused_first_run_keeps_the_token_names_every_mistake_on_its_field_and_masks_the_news_password()
+async fn a_refused_first_run_keeps_the_token_names_every_mistake_on_its_field_and_keeps_what_was_typed()
  {
     let news = news_server().await;
     let serve = Serve::start("first-run-refused", Opts::default()).await;
@@ -797,13 +797,38 @@ async fn a_refused_first_run_keeps_the_token_names_every_mistake_on_its_field_an
         "the cursor goes to the first field at fault"
     );
     assert!(input_tag(&page, "password").contains("autofocus"));
+    for (field, typed) in [
+        ("password", "short"),
+        ("confirm", "different"),
+        ("server_password", PASSWORD),
+    ] {
+        assert!(
+            input_tag(&page, field).contains(&format!("value=\"{typed}\"")),
+            "{field} is still typed in: {page}"
+        );
+    }
+    assert_eq!(refused.header("cache-control"), Some("no-store"));
+    let fresh = serve.get("/setup").await.text();
+    for secret in [PASSWORD, "different", token.as_str()] {
+        assert!(!fresh.contains(secret), "only the refused answer has it");
+        assert!(!serve.log().contains(secret), "no log has it");
+    }
+
+    // Test, with no script, is no refusal: its page has the mask, which the next save reads.
+    let mut tested = with(&[("password", "short")]);
+    tested.retain(|(name, _)| *name != "action");
+    tested.push(("action", "test".to_owned()));
+    let tested = serve.send(&post_setup(&tested)).await;
+    assert_eq!(tested.status, 200);
+    let page = tested.text();
     assert!(
         input_tag(&page, "server_password").contains(&format!("value=\"{MASK}\"")),
-        "the news server's password comes back as the mask: {page}"
+        "{page}"
     );
-    for secret in [PASSWORD, "short", "different"] {
-        assert!(!page.contains(secret), "{secret} came back");
-    }
+    assert!(
+        !page.contains(PASSWORD) && !page.contains("short"),
+        "{page}"
+    );
 
     let saved = serve
         .send(&post_setup(&with(&[("server_password", MASK)])))

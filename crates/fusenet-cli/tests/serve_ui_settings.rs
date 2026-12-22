@@ -391,13 +391,28 @@ async fn a_server_form_that_comes_back_with_errors_is_open_with_what_was_typed()
             ("name", "second"),
             ("host", "typed.example"),
             ("port", "99999"),
+            ("username", USER),
+            ("password", "typed <\"&'> once"),
             ("connections", "4"),
             ("priority", "1"),
         ],
     )
     .await;
     assert_eq!(new.status, 422);
+    assert_eq!(new.header("cache-control"), Some("no-store"));
     let html = new.text();
+    assert_eq!(
+        support::markup::unescape(&input_value(section(&html, "server-new"), "snew-password")),
+        "typed <\"&'> once",
+        "the password is not typed twice for a typo in the port"
+    );
+    assert!(
+        !page(&stack, &visit, "/settings/servers")
+            .await
+            .contains("typed &"),
+        "only the refused answer has it"
+    );
+    assert!(!stack.serve.log().contains("&'> once"), "no log has it");
     assert!(
         add_open(&html, "server-new"),
         "the add form shows its error"
@@ -453,6 +468,12 @@ async fn a_server_form_that_comes_back_with_errors_is_open_with_what_was_typed()
         "0",
         "the typed value comes back"
     );
+    assert_eq!(
+        input_value(section(&html, "server-0"), "s0-password"),
+        MASK,
+        "and a password nobody typed is still the mask"
+    );
+    assert!(!html.contains(NEWS_PASSWORD));
     assert_eq!(
         fact(section(&html, "server-0"), "Connections"),
         "4",
@@ -2813,10 +2834,19 @@ async fn changing_the_password_needs_the_current_one_ends_the_other_sessions_and
         let html = response.text();
         let message = error_of(&html, id).unwrap_or_else(|| panic!("{what}: none at {id}"));
         assert!(message.contains(wanted), "{what}: {message}");
-        assert!(
-            !html.contains("a new password 99"),
-            "{what}: a password is not sent back"
-        );
+        for (field, typed) in &fields {
+            assert_eq!(
+                input_value(&html, &format!("pw-{field}")),
+                *typed,
+                "{what}: what was typed in {field} is still there"
+            );
+        }
+        assert_eq!(response.header("cache-control"), Some("no-store"));
+        let html = page(&stack, &visit, "/settings/security").await;
+        for (_, typed) in fields.iter().filter(|(_, typed)| typed.len() > 8) {
+            assert!(!html.contains(typed), "{what}: only that answer has it");
+            assert!(!stack.serve.log().contains(typed), "{what}: no log has it");
+        }
         assert_eq!(config(&stack), before, "{what}");
     }
 

@@ -264,6 +264,11 @@ async fn an_app_that_cannot_be_reached_is_not_the_app_asked_for_or_refuses_the_k
             )
             .await;
             assert_eq!(response.status, 422, "{url}");
+            assert_eq!(
+                response.header("cache-control"),
+                Some("no-store"),
+                "an answer with a typed key in it is kept nowhere"
+            );
             response.text()
         }
     };
@@ -271,6 +276,16 @@ async fn an_app_that_cannot_be_reached_is_not_the_app_asked_for_or_refuses_the_k
     let closed = support::ClosedPort::new();
     let dead = closed.url();
     let html = connect(dead.clone(), APP_KEY).await;
+    assert_eq!(
+        input_value(&html, "anew-api_key"),
+        APP_KEY,
+        "the key is not pasted twice for a typo in the address"
+    );
+    assert_eq!(html.matches(APP_KEY).count(), 1, "and is nowhere else");
+    assert!(
+        !page(&stack, &visit).await.contains(APP_KEY),
+        "only the refused answer has it"
+    );
     let error = error_of(&html, "anew-url").unwrap();
     assert_eq!(
         error,
@@ -298,6 +313,11 @@ async fn an_app_that_cannot_be_reached_is_not_the_app_asked_for_or_refuses_the_k
     let html = connect(locked.url(""), APP_KEY).await;
     let error = error_of(&html, "anew-api_key").unwrap();
     assert!(error.contains("did not accept the API key"), "{error}");
+    assert_eq!(
+        input_value(&html, "anew-api_key"),
+        APP_KEY,
+        "a key with a wrong letter is mended, not pasted again"
+    );
     assert!(
         locked.requests()[0].contains(&format!("apikey={APP_KEY}")),
         "the app got the key it was given"
@@ -519,7 +539,7 @@ async fn a_connected_app_shows_a_mask_a_key_from_the_environment_is_not_the_form
     );
     assert!(
         !html.contains("typed-over-the-environment"),
-        "a typed key is never sent back"
+        "a field that is off holds nothing"
     );
     assert_eq!(config(&stack), before, "nothing was written");
 
