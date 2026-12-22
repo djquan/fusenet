@@ -16,6 +16,7 @@ use super::transport::{Clients, Outgoing, SendError};
 use crate::domain::notice::{cut, plain};
 use crate::outbound::{self, BodyCap, Method, Outbound, Payload, Reply};
 use crate::plain::Phrase;
+use crate::redact::Redactor;
 
 /// The most characters Pushover takes in each field. It counts characters, not bytes.
 const TITLE: usize = 250;
@@ -139,7 +140,11 @@ impl Pushover {
             .send(Method::POST, url, Some(payload), BodyCap::Notify)
             .await;
         match answer {
-            Ok(reply) => judge(&reply),
+            Ok(reply) => {
+                let keys = Redactor::new();
+                keys.replace([self.user_key.expose(), self.app_token.expose()]);
+                judge(&reply, &keys)
+            }
             Err(error) => {
                 let why = error.plain(WHAT).to_string();
                 Err(match error {
@@ -169,17 +174,20 @@ fn fields_of(message: &Outgoing) -> Vec<(&'static str, String)> {
     fields
 }
 
-fn judge(reply: &Reply) -> Result<(), SendError> {
+/// What the answer comes to, with none of the `keys` in it.
+fn judge(reply: &Reply, keys: &Redactor) -> Result<(), SendError> {
     let status = reply.status;
     let answer: Option<Answer> = serde_json::from_slice(&reply.body).ok();
     if status.is_client_error() {
-        return Err(SendError::Refused(refusal(answer, status.as_u16())));
+        return Err(SendError::Refused(refusal(answer, status.as_u16(), keys)));
     }
     match answer {
         Some(answer) if status.is_success() && answer.status == 1 => Ok(()),
-        Some(answer) if status.is_success() => {
-            Err(SendError::Refused(refusal(Some(answer), status.as_u16())))
-        }
+        Some(answer) if status.is_success() => Err(SendError::Refused(refusal(
+            Some(answer),
+            status.as_u16(),
+            keys,
+        ))),
         None if status.is_success() => {
             let what = WHAT.to_owned();
             Err(SendError::Later(Phrase::Unreadable { what }.to_string()))
@@ -189,11 +197,11 @@ fn judge(reply: &Reply) -> Result<(), SendError> {
 }
 
 /// The refusal in the words of the form, or in Pushover's own.
-fn refusal(answer: Option<Answer>, status: u16) -> String {
+fn refusal(answer: Option<Answer>, status: u16, keys: &Redactor) -> String {
     let Some(answer) = answer else {
         return answered(None, status);
     };
-    let said = cut(&plain(&answer.errors.join(", ")), QUOTED);
+    let said = cut(&keys.redact(&plain(&answer.errors.join(", "))), QUOTED);
     let invalid = |value: Option<serde_json::Value>| {
         value.is_some_and(|value| value.as_str().is_some_and(|word| word.contains("invalid")))
     };
@@ -268,11 +276,12 @@ mod tests {
     #[test]
     fn a_4xx_is_refused_in_the_words_of_the_form_and_anything_else_that_is_not_taken_is_later() {
         let judged = |status: u16, body: &str| {
-            judge(&Reply {
+            let reply = Reply {
                 status: StatusCode::from_u16(status).unwrap(),
                 headers: HeaderMap::new(),
                 body: body.as_bytes().to_vec(),
-            })
+            };
+            judge(&reply, &Redactor::new())
         };
         let refused = |why: &str| Err(SendError::Refused(why.to_owned()));
         let later = |why: &str| Err(SendError::Later(why.to_owned()));

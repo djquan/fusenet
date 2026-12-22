@@ -39,7 +39,7 @@ use super::model::Named;
 use super::titles::{Names, OTHERS_ASKED};
 use super::{ANIME_NEWZNAB_CATEGORY, Hunt, SeriesError, TV_NEWZNAB_CATEGORY};
 use crate::app::AppState;
-use crate::collect::offers::{GONE_FOR_SECS, Gone, has_indexer, offers, taken_since};
+use crate::collect::offers::{GONE_FOR_SECS, Gone, Misses, has_indexer, offers, taken_since};
 use crate::collect::step::{Reach, Stopped};
 use crate::domain::{Asker, GrabOrigin, SearchNote, SeriesId, Timestamp};
 use crate::indexers::Who;
@@ -329,6 +329,8 @@ pub(super) struct Hunter<'a> {
     /// looked at: a title that two of them have would be taken for either.
     names: Option<Names>,
     gone: &'a mut Gone,
+    /// What this search, or this read of the feeds, asked each indexer for in vain.
+    misses: Misses,
     searching: &'a mut Searching,
 }
 
@@ -354,6 +356,7 @@ impl<'a> Hunter<'a> {
             who: Who::default(),
             taken,
             gone,
+            misses: Misses::default(),
             searching,
         })
     }
@@ -472,6 +475,7 @@ impl<'a> Hunter<'a> {
     /// step's asks run out, or no indexer answers. A search that waits keeps what it has done,
     /// and goes on from there in the next step.
     async fn run(&mut self, search: SeriesSearch, asked: &mut usize) -> Result<Ran, Stopped> {
+        self.misses = Misses::default();
         let named = named(&search);
         let key = (search.series, search.scope, search.asked);
         let mut begun = self.searching.remove(&key).unwrap_or_default();
@@ -683,6 +687,7 @@ impl<'a> Hunter<'a> {
     /// them. Says whether the indexers were asked: nothing is asked while no show wants
     /// anything and no file could be replaced.
     pub(super) async fn feed(&mut self) -> Result<bool, Stopped> {
+        self.misses = Misses::default();
         if !has_indexer(&self.snap) {
             return Ok(false);
         }
@@ -789,7 +794,7 @@ impl<'a> Hunter<'a> {
         let store = self.app.store();
         let mut copies = Vec::new();
         for entry in post.copies() {
-            if self.gone.contains_key(&entry.release) {
+            if self.gone.contains_key(&entry.release) || self.misses.is_out(entry.indexer) {
                 continue;
             }
             if let Some(Some(row)) = store
@@ -828,6 +833,9 @@ impl<'a> Hunter<'a> {
         let grabbed = match grabbed {
             Ok(grabbed) => grabbed,
             Err(error) => {
+                for copy in &copies {
+                    self.misses.note(copy.indexer_id);
+                }
                 let title = &post.best().item.title;
                 tracing::warn!(show = %hunt.title, release = %title, %error, "a release of a show could not be grabbed");
                 let now = self.app.series().clock().now();

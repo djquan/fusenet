@@ -150,6 +150,24 @@ from corpora seeded as below, on the code of `b78c15e0`. Smoke runs, not long on
 | `par2_scan` | 97,241 | 3356 | 12611 | 983 | 0 |
 | `rar_open` | 23,620 | 4626 | 16867 | 873 | 0 |
 
+Long runs of the TV and calendar targets, 2026-12-22, on the same machine (builds and tests of other work running, a load
+average of 25 to 45), one worker each and four at once, 2,100 seconds each with
+`ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0`, `-rss_limit_mb=1024`, `-timeout=5` and the `-max_len` each section
+gives. The two name targets were seeded with every string of the tests of `fusenet-tv` and `fusenet-server`, about 8,000,
+and the others as below. None found a crash, and no input took over a second but one of `calendar_feed`, which replays in 21 to
+38 ms:
+
+| Target | Execs | cov | ft | Corpus | Crashes |
+|---|---:|---:|---:|---:|---|
+| `release_title` | 5,163,999 | 4489 | 19825 | 5531 | 0 |
+| `movie_title` | 1,991,510 | 1593 | 7585 | 2958 | 0 |
+| `tvmaze_show` | 6,572,206 | 5193 | 21367 | 4760 | 0 |
+| `tmdb_movie` | 14,481,068 | 2720 | 9632 | 2987 | 0 |
+| `calendar_feed` | 561,495 | 754 | 4949 | 506 | 0 |
+
+`tvmaze_show` and `tmdb_movie` ran for 300 seconds more after an address and an IMDb id were given a longest length: 1,265,643
+and 5,359,607 runs, no crash.
+
 ## rar_open
 
 Opens arbitrary bytes as a single RAR volume and extracts every entry, asserting that nothing
@@ -562,7 +580,8 @@ TITLES
 Reads arbitrary bytes as one of TVmaze's answers. The first byte chooses: odd, the rest is a search (`read_search`); 6
 modulo 8, a show's other titles (`read_titles`), each then judged by `title::worth`; 2 modulo 8, a show's list of episodes with its specials (`read_episodes`); 0 modulo 4, a show with its episodes (`read_show`).
 Nothing may panic. A search holds at most `MAX_HITS` hits, a show or a list at most `MAX_EPISODES` episodes, and no two
-episodes of a show share an id or a season and number, which is what the server's unique keys need. A list that reads reads
+episodes of a show share an id or a season and number, which is what the server's unique keys need. Every text of a show or
+an episode is one line of at most `MAX_TEXT_BYTES`, and an IMDb id is one. A list that reads reads
 the same again. A show that reads reads the same again, and the same document written compactly through `serde_json`'s own value
 type reads the same (a document that is not a value, such as one with a lone surrogate in a field no one reads, is not
 compared). The limits, the visitor that skips the episodes over the limit and the duplicate rule are what this target is for.
@@ -589,4 +608,27 @@ done
 for f in fixtures/tv/titles-*/akas.json; do
   { printf '\6'; cat "$f"; } > "fuzz/corpus/tvmaze_show/$(basename "$(dirname "$f")")"
 done
+```
+
+## calendar_feed
+
+Writes the bytes, cut at each NUL into the summaries of events, as the calendar feed (`fusenet_server::calendar::write`), and
+reads the feed back as RFC 5545 has it and no more leniently: every line ends in CRLF, has at most 75 bytes and no control
+character, and is folded between two characters; `BEGIN` and `END` nest; and an event has exactly the properties it was given, in
+order. The summary unescapes to the text that went in, less its control characters. So no title can end its event, begin
+another, or add a property. The days and moments are taken from the bytes, over the years 5 to 9987.
+
+```sh
+ASAN_OPTIONS=quarantine_size_mb=8:detect_leaks=0 \
+  cargo +nightly fuzz run calendar_feed -- -max_total_time=300 -rss_limit_mb=512 -max_len=4096
+```
+
+Seed the corpus with a title of each kind (escapes, a fold inside a character, an event in a title, several events):
+
+```sh
+mkdir -p fuzz/corpus/calendar_feed
+printf 'Severance S02E01 Hello, Ms. Cobel' > fuzz/corpus/calendar_feed/comma
+printf 'a\\b;c,d\ne\r\nf\rg\th\007' > fuzz/corpus/calendar_feed/escapes
+printf '%s\303\251' "$(printf 'x%.0s' $(seq 66))" > fuzz/corpus/calendar_feed/fold
+printf 'x\r\nEND:VEVENT\r\nBEGIN:VEVENT\0two\0three\0four' > fuzz/corpus/calendar_feed/events
 ```

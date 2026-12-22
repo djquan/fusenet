@@ -889,6 +889,49 @@ fn the_errors_say_what_went_wrong() {
     assert!(json.contains("TVmaze"), "{json}");
 }
 
+/// TVmaze's texts go on pages, in log lines, messages and a calendar, each show's on every page that
+/// lists it, so no answer may put 8 MB or a second line in one.
+#[test]
+fn a_hostile_text_is_one_line_and_short() {
+    let long = "é".repeat(1_000);
+    let hostile = serde_json::json!({
+        "id": 1,
+        "name": format!(" a\nb\u{0}{long}"),
+        "url": format!("https://x/{long}"),
+        "status": format!("Running\r\n{long}"),
+        "network": { "name": format!("N\u{1b}[31m{long}") },
+        "externals": { "imdb": "tt1\"><b>" },
+        "_embedded": { "episodes": [
+            { "id": 1, "season": 1, "number": 1, "name": format!("one\ntwo{long}") },
+        ] },
+    });
+    let show = read(&hostile.to_string());
+    assert!(show.name.starts_with("a b é"), "{}", show.name);
+    assert!(show.episodes[0].name.starts_with("one twoé"));
+    assert_eq!(show.url, None, "a part of an address goes nowhere");
+    let texts = [
+        Some(&show.name),
+        show.status.as_ref(),
+        show.network.as_ref(),
+        Some(&show.episodes[0].name),
+    ];
+    for text in texts.map(Option::unwrap) {
+        assert!(!text.contains(char::is_control), "{text:?}");
+        assert!((499..=500).contains(&text.len()), "{} bytes", text.len());
+    }
+    assert_eq!(show.imdb, None);
+
+    let hits = serde_json::json!([{ "score": 1, "show": hostile }]).to_string();
+    assert_eq!(
+        read_search(hits.as_bytes()).unwrap()[0].show.name,
+        show.name
+    );
+    assert_eq!(
+        titles(br#"[{"name":" a\nb "},{"name":"\n"}]"#),
+        [titled("a b", None)]
+    );
+}
+
 #[test]
 fn text_in_any_script_is_kept_as_sent() {
     let show = read(

@@ -200,4 +200,7 @@ fn an_imdb_id_is_tt_and_digits() {
     for wrong in ["", "tt", "0133093", "tt0", "tt12x", "tt99999999999", "TT12"] {
         assert_eq!(imdb_number(wrong), None, "{wrong}");
     }
+    // It is kept as it came, so no number of zeros makes a long one an id.
+    let long = format!("tt{}133093", "0".repeat(1_000));
+    assert_eq!(imdb_number(&long), None);
 }
