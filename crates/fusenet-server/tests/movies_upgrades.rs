@@ -578,6 +578,27 @@ async fn a_persons_job_published_on_the_empty_mount_point_does_not_make_it_the_l
     assert_eq!(w.library_files(), published);
 }
 
+/// The person clears History while the disk is away, or it is pruned. Their download stays on the disk
+/// below the mount point, and is no more a sign of the library than it was before.
+#[tokio::test]
+async fn a_persons_job_that_history_forgot_does_not_make_the_mount_point_the_library() {
+    let (mut w, _) = with_720().await;
+    unmount(&w);
+    let staged = w.store.stage(w.nzb(OTHER_720)).await.unwrap();
+    let mut mine = new_job(nzo(90), staged);
+    mine.target.output_dir = w.library.clone();
+    mine.target.folder = "Mine.2020.720p".to_owned();
+    w.store.add_job(mine).await.unwrap();
+    w.dispatcher.wake();
+    w.completed(&nzo(90)).await;
+    let id = nzo(90).to_string();
+    w.sql(move |conn| conn.execute("DELETE FROM job WHERE nzo_id = ?1", [id]))
+        .unwrap();
+    add_second(&w).await;
+    w.step().await;
+    assert!(fetching(&w).await.is_none(), "nothing is grabbed");
+}
+
 /// Whoever empties a library leaves what is hidden in it, or puts something in it.
 #[tokio::test]
 async fn a_library_that_somebody_emptied_takes_movies_again() {
