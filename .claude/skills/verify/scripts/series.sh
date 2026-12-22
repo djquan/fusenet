@@ -120,7 +120,7 @@ expect "the episode row holds the file under the library" \
 expect "the job was published in the library's .fusenet folder" \
   test "$(db "SELECT output_dir FROM job WHERE nzo_id = '$id'")" = "$library/.fusenet"
 expect "and its folder there is gone: the video moved out of it" \
-  test -z "$(find "$library/.fusenet" -mindepth 1)"
+  test -z "$(find "$library/.fusenet" -mindepth 1 ! -name replaced)"
 
 # --- the episode that has not aired is left alone, though the indexer lists a release for it
 expect "the indexer lists a release for episode 2" \

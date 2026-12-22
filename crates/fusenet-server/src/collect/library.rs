@@ -4,16 +4,20 @@
 //!   <library>/                        the category's folder, as any job's is resolved
 //!   ├── .fusenet/<job name>/          where a job of the library is published, which media
 //!   │                                 servers skip for its dot
-//!   ├── .fusenet/replaced/<n>/        where a file that gave way to a better one is kept a week
+//!   ├── .fusenet/replaced/<n>/        where a file that gave way to a better one is kept a week. The
+//!   │                                 folder is there from the first file on, and marks the library
 //!   ├── <Show (Year)>/Season NN/      where the import of a show renames each video to
 //!   └── <Title (Year)>/               the same of a movie
 //! ```
 
+use std::fs;
+use std::io;
 use std::path::{Path, PathBuf};
 
 use crate::add::choice::{category, output_dir};
 use crate::download_dirs::held;
 use crate::settings::Snapshot;
+use crate::store::{MetaKey, Store, StoreError};
 
 /// The folder of a library that a job grabbed for it is published in.
 pub const INCOMING: &str = ".fusenet";
@@ -62,22 +66,81 @@ impl Library {
         self.root.join(INCOMING)
     }
 
-    /// Whether a release may be grabbed into the library. A job's publish makes the folders it
-    /// goes in, so a library on a disk that is not mounted would be made on the disk below it:
-    /// a full path has to be a folder that is there. One of a category the settings do not have is
-    /// not there. The look is made off the async runtime: a share whose machine does not answer holds
-    /// up who asks, and nobody else.
-    pub async fn is_there(&self) -> bool {
+    /// Whether a release may be grabbed into the library, or a file moved. A job's publish makes the
+    /// folders it goes in, so a library on a disk that is not mounted would be made on the disk below
+    /// it: a full path has to be a folder that is there. One of a category the settings do not have is
+    /// not there. Neither is one that files went to ([`note`](Self::note)) and that is empty now, with
+    /// [`REPLACED`] gone too: that is a mount point. Somebody who empties a library leaves the hidden
+    /// folder or puts another in. The look is made off the async runtime: a share whose machine does
+    /// not answer holds up who asks, and nobody else.
+    pub async fn is_there(&self, store: &Store) -> Result<bool, StoreError> {
         if self.unnamed || !self.full_path {
-            return !self.unnamed;
+            return Ok(!self.unnamed);
         }
         let root = self.root.clone();
         let look = move || {
             held::at(&root);
-            root.is_dir()
+            look(&root)
         };
-        tokio::task::spawn_blocking(look).await.unwrap_or(false)
+        let found = tokio::task::spawn_blocking(look).await;
+        Ok(match found.unwrap_or(Found::Nothing) {
+            Found::Nothing => false,
+            Found::Library => true,
+            Found::Empty => !noted(store).await?.contains(&self.root),
+        })
     }
+
+    /// Notes that a file went to the library, and leaves [`REPLACED`] in it, by which
+    /// [`is_there`](Self::is_there) knows it when it has nothing else.
+    pub async fn note(&self, store: &Store) -> Result<(), StoreError> {
+        let kept = self.incoming().join(REPLACED);
+        let made = tokio::task::spawn_blocking(move || fs::create_dir_all(kept)).await;
+        if !matches!(made, Ok(Ok(()))) {
+            return Ok(());
+        }
+        let mut libraries = noted(store).await?;
+        if !libraries.contains(&self.root) {
+            libraries.push(self.root.clone());
+            let text = serde_json::to_vec(&libraries).unwrap_or_default();
+            store.set_meta(MetaKey::Libraries, text).await?;
+        }
+        Ok(())
+    }
+}
+
+/// What is at the path of a library.
+enum Found {
+    /// No folder.
+    Nothing,
+    /// A folder with nothing but what a publish makes in it.
+    Empty,
+    Library,
+}
+
+fn look(root: &Path) -> Found {
+    let has_more = || -> io::Result<bool> {
+        for entry in fs::read_dir(root)? {
+            if entry?.file_name() != INCOMING {
+                return Ok(true);
+            }
+        }
+        Ok(false)
+    };
+    if !root.is_dir() {
+        Found::Nothing
+    } else if root.join(INCOMING).join(REPLACED).is_dir() || has_more().unwrap_or(true) {
+        Found::Library
+    } else {
+        Found::Empty
+    }
+}
+
+/// The libraries that files went to.
+async fn noted(store: &Store) -> Result<Vec<PathBuf>, StoreError> {
+    let text = store.meta(MetaKey::Libraries).await?;
+    Ok(text
+        .and_then(|text| serde_json::from_slice(&text).ok())
+        .unwrap_or_default())
 }
 
 #[cfg(test)]
@@ -86,6 +149,7 @@ mod tests {
 
     use super::*;
     use crate::download_dirs::held::Hold;
+    use crate::store::DataDirLock;
     use crate::store::testing::TempDir;
 
     /// On the one thread of this test, a look that held it would hold the test too.
@@ -97,12 +161,14 @@ mod tests {
             full_path: true,
             unnamed: false,
         };
+        let data = TempDir::new("library-held-data");
+        let store = Store::open(DataDirLock::acquire(data.path()).unwrap()).unwrap();
         let hold = Hold::new(dir.path());
-        let looking = tokio::spawn(async move { library.is_there().await });
+        let looking = tokio::spawn(async move { library.is_there(&store).await });
         let reached = tokio::time::timeout(Duration::from_secs(60), hold.reached());
         reached.await.expect("nobody looked at the folder");
         assert!(!looking.is_finished());
         drop(hold);
-        assert!(looking.await.unwrap());
+        assert!(looking.await.unwrap().unwrap());
     }
 }

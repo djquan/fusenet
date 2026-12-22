@@ -7,7 +7,7 @@ use super::StoreError;
 /// `LinkSecret` is 32 raw bytes. `SetupTokenHash` and `CredentialsDigest` are 32 raw bytes of a
 /// SHA-256. Every other value is
 /// UTF-8 text: `CleanExit` is `0` or `1`, `HistoryCounter` and `PauseUntil` are decimal numbers,
-/// `BootId` is the kernel's boot id, and `PauseReasons`, `IndexerIdsUsed` are JSON.
+/// `BootId` is the kernel's boot id, and `PauseReasons`, `IndexerIdsUsed`, `Libraries` are JSON.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum MetaKey {
     /// The secret that signs grab links.
@@ -39,6 +39,8 @@ pub enum MetaKey {
     /// The failures the History page has shown, as `id:finished` (the row id and when the job
     /// failed), one to a line: the rail's count of failed jobs leaves them out.
     FailedSeen,
+    /// The folders that shows or movies were filed in, a JSON list of paths.
+    Libraries,
 }
 
 impl MetaKey {
@@ -57,6 +59,7 @@ impl MetaKey {
             Self::CredentialsDigest => "credentials_digest",
             Self::PowerLoss => "power_loss",
             Self::FailedSeen => "failed_seen",
+            Self::Libraries => "libraries",
         }
     }
 }

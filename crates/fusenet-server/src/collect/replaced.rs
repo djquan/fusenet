@@ -159,7 +159,7 @@ fn leave(file: &GaveWay, id: i64, had: &[PathBuf]) -> io::Result<Left> {
 
 /// Removes the file that left the library, if it is as it was moved, and its folder once nothing is
 /// in it. What a person put there or changed stays. `false` while the folder of all of them is not
-/// there, as when its disk is not mounted.
+/// there, as when its disk is not mounted, and while a player still has the file open.
 fn remove(file: &GaveWay, id: i64) -> io::Result<bool> {
     let Some((folder, kept)) = kept(&file.library, &file.path, id) else {
         return Ok(true);
@@ -171,18 +171,29 @@ fn remove(file: &GaveWay, id: i64) -> io::Result<bool> {
         fs::remove_file(&kept)?;
     }
     match fs::remove_dir(&folder) {
+        Err(error) if error.kind() == io::ErrorKind::DirectoryNotEmpty => Ok(!is_held(&folder)?),
         Err(error)
-            if ![
-                io::ErrorKind::NotFound,
-                io::ErrorKind::DirectoryNotEmpty,
-                io::ErrorKind::NotADirectory,
-            ]
-            .contains(&error.kind()) =>
+            if ![io::ErrorKind::NotFound, io::ErrorKind::NotADirectory].contains(&error.kind()) =>
         {
             Err(error)
         }
         _ => Ok(true),
     }
+}
+
+/// Whether `folder` has a file that was removed while it was open. A FUSE filesystem, as Unraid's user
+/// shares, keeps it under such a name until it is closed.
+fn is_held(folder: &Path) -> io::Result<bool> {
+    for entry in fs::read_dir(folder)? {
+        if entry?
+            .file_name()
+            .as_encoded_bytes()
+            .starts_with(b".fuse_hidden")
+        {
+            return Ok(true);
+        }
+    }
+    Ok(false)
 }
 
 #[cfg(test)]

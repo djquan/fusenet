@@ -8,6 +8,7 @@ use std::time::Duration;
 use fusenet::{Engine, JobId, human_size};
 
 use super::{Actor, Probe, Probed, Why, held_for};
+use crate::category_dir::write_probe;
 use crate::domain::dispatch::{Cause, Stopped, due};
 use crate::domain::watchdog::{self, Move};
 use crate::domain::{
@@ -79,6 +80,16 @@ fn free_space_now(path: &Path) -> Option<u64> {
         .map(|stats| stats.available_space())
 }
 
+/// Whether the disk `path` is on takes a new file, as far as its room goes. Blocks.
+fn takes_a_file(path: &Path) -> bool {
+    let made = path
+        .ancestors()
+        .find(|dir| dir.is_dir())
+        .map_or(Ok(()), write_probe);
+    let full = [io::ErrorKind::StorageFull, io::ErrorKind::QuotaExceeded];
+    !made.is_err_and(|error| full.contains(&error.kind()))
+}
+
 async fn free_space(path: &Path) -> Option<u64> {
     let path = path.to_owned();
     tokio::task::spawn_blocking(move || free_space_now(&path))
@@ -90,7 +101,8 @@ async fn free_space(path: &Path) -> Option<u64> {
 /// Whether the disk `path` is on has `needed` bytes free beside what `engine`'s jobs are promised
 /// there, and `download_free` on top: the engine's rule at submit, which the refusal's `needed`
 /// leaves the promises out of because they change as those jobs write and end. A disk that
-/// cannot be read has room: the engine's own check at submit decides.
+/// cannot be read has room: the engine's own check at submit decides. One that takes no new file has
+/// none, whatever it tells: a user share of Unraid that is below its "Minimum free space" is one.
 async fn has_room(
     path: &Path,
     needed: u64,
@@ -102,6 +114,7 @@ async fn has_room(
         let promised = engine.map_or(0, |engine| engine.promised_at(&path));
         free_space_now(&path)
             .is_none_or(|free| watchdog::room(free, needed, promised, download_free))
+            && takes_a_file(&path)
     })
     .await
     .unwrap_or(true)

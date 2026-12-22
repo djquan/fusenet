@@ -259,3 +259,21 @@ fn a_path_that_leaves_the_library_is_never_followed() {
         assert_eq!(kept(library, Path::new(path), 1), None, "{path}");
     }
 }
+
+/// A file removed while a player has it open stays under such a name on a FUSE filesystem, as
+/// Unraid's user shares, until the player closes it.
+#[tokio::test]
+async fn the_folder_of_a_file_that_is_still_open_goes_once_it_is_closed() {
+    let rig = Rig::new("replaced-open");
+    assert!(rig.retire(0).await.is_empty());
+    let folder = rig.kept().parent().unwrap().to_owned();
+    let hidden = folder.join(".fuse_hidden0002593a000001a6");
+    write(&hidden, OLD);
+    assert!(rig.retire(KEPT_SECS).await.is_empty());
+    assert!(!rig.kept().exists());
+    assert_eq!(rig.rows(), 1, "its folder is still to go");
+    fs::remove_file(&hidden).unwrap();
+    assert!(rig.retire(KEPT_SECS + 60).await.is_empty());
+    assert!(!folder.exists());
+    assert_eq!(rig.rows(), 0);
+}
