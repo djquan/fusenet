@@ -133,7 +133,7 @@ impl Watch {
         self.settle(state).await?;
         self.refresh(state).await?;
         let library = self.app.movies().library();
-        if !library.is_there() {
+        if !library.is_there().await {
             let text = format!(
                 "The library {} is not a folder that is there, so no movie is grabbed.",
                 library.root().display()
@@ -248,7 +248,7 @@ impl Watch {
         };
         let found = self.app.movies().library();
         let library = found.root().to_owned();
-        if !found.is_there() {
+        if !found.is_there().await {
             let away = import::ImportError::Library(library);
             return self.failed_import(state, grab, &away).await;
         }

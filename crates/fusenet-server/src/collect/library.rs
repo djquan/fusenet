@@ -12,6 +12,7 @@
 use std::path::{Path, PathBuf};
 
 use crate::add::choice::{category, output_dir};
+use crate::download_dirs::held;
 use crate::settings::Snapshot;
 
 /// The folder of a library that a job grabbed for it is published in.
@@ -63,8 +64,45 @@ impl Library {
 
     /// Whether a release may be grabbed into the library. A job's publish makes the folders it
     /// goes in, so a library on a disk that is not mounted would be made on the disk below it:
-    /// a full path has to be a folder that is there. So does one in the settings.
-    pub fn is_there(&self) -> bool {
-        !self.unnamed && (!self.full_path || self.root.is_dir())
+    /// a full path has to be a folder that is there. One of a category the settings do not have is
+    /// not there. The look is made off the async runtime: a share whose machine does not answer holds
+    /// up who asks, and nobody else.
+    pub async fn is_there(&self) -> bool {
+        if self.unnamed || !self.full_path {
+            return !self.unnamed;
+        }
+        let root = self.root.clone();
+        let look = move || {
+            held::at(&root);
+            root.is_dir()
+        };
+        tokio::task::spawn_blocking(look).await.unwrap_or(false)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+    use crate::download_dirs::held::Hold;
+    use crate::store::testing::TempDir;
+
+    /// On the one thread of this test, a look that held it would hold the test too.
+    #[tokio::test]
+    async fn a_library_on_a_disk_that_does_not_answer_holds_up_nobody_else() {
+        let dir = TempDir::new("library-held");
+        let library = Library {
+            root: dir.path().to_owned(),
+            full_path: true,
+            unnamed: false,
+        };
+        let hold = Hold::new(dir.path());
+        let looking = tokio::spawn(async move { library.is_there().await });
+        let reached = tokio::time::timeout(Duration::from_secs(60), hold.reached());
+        reached.await.expect("nobody looked at the folder");
+        assert!(!looking.is_finished());
+        drop(hold);
+        assert!(looking.await.unwrap());
     }
 }

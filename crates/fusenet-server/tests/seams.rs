@@ -14,9 +14,10 @@ use fusenet_server::domain::{EpisodeState, MovieState, SearchNote, SeriesTarget}
 use fusenet_server::settings::ensure_category;
 use fusenet_testserver::FakeShow;
 
+use crate::dispatch_kit::PATIENCE;
 use crate::movies_kit;
 use crate::series_kit::{DAY, OFFICE};
-use crate::series_watch_kit::{Spec, World, files_below, release};
+use crate::series_watch_kit::{Running, Spec, World, files_below, release};
 
 const TVDB: u32 = 73_244;
 const YEAR: i64 = 365 * DAY;
@@ -285,4 +286,48 @@ async fn a_persons_search_of_a_movie_ends_when_the_library_is_not_there() {
         view.search.unwrap().result.note,
         Some(SearchNote::NoLibrary)
     );
+}
+
+/// A database from before the last imports is put back: the files they brought are taken as they are,
+/// and no second copy lands beside one.
+#[tokio::test]
+async fn an_older_database_put_back_finds_the_files_that_came_since() {
+    let mut w = world().await;
+    w.tvmaze.set_shows(vec![office(&w, 1)]);
+    w.indexer.set_releases(vec![listed(&w, 1)]);
+    let id = w.add_all(OFFICE).await;
+    let database = w.dir.path().join("fusenet.db");
+    let older = w.dir.path().join("older.db");
+    w.sql(|conn| conn.execute("VACUUM INTO ?1", [older.to_str().unwrap()]))
+        .unwrap();
+    w.step().await;
+    import(&mut w).await;
+    let files = w.library_files();
+    assert_eq!(files.len(), 1);
+
+    let stopped = w.stop().await;
+    for left in ["fusenet.db-wal", "fusenet.db-shm"] {
+        let _ = fs::remove_file(stopped.dir.path().join(left));
+    }
+    fs::rename(&older, &database).unwrap();
+    let mut again = Running::open(stopped.dir.path()).await;
+    again.clock.advance(stopped.now - again.clock.now().secs());
+    assert!(again.watch.step().await);
+    let live = again.store.live_series_grabs().await.unwrap();
+    for grab in &live {
+        let started = std::time::Instant::now();
+        while !(again.store.job(&grab.nzo_id).await.unwrap()).is_some_and(|job| job.is_finished()) {
+            assert!(started.elapsed() < PATIENCE);
+            tokio::time::sleep(std::time::Duration::from_millis(20)).await;
+        }
+    }
+    assert!(again.watch.step().await);
+    let detail = again.app.series().detail(id).await.unwrap().unwrap();
+    assert!(matches!(detail.episodes[0].state, EpisodeState::Have(_)));
+    let now: Vec<String> = files_below(&stopped.library)
+        .into_iter()
+        .filter(|path| !path.starts_with(".fusenet/"))
+        .collect();
+    assert_eq!(now, files);
+    again.stop().await;
 }

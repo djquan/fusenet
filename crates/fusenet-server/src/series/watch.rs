@@ -142,7 +142,7 @@ impl Watch {
         self.settle(state).await?;
         self.refresh().await?;
         let library = self.app.series().library();
-        if !library.is_there() {
+        if !library.is_there().await {
             let text = format!(
                 "The library {} is not a folder that is there, so no episode is grabbed.",
                 library.root().display()
@@ -291,7 +291,7 @@ impl Watch {
         };
         let library = series.library();
         let root = library.root().to_owned();
-        if !library.is_there() {
+        if !library.is_there().await {
             let away = import::ImportError::Library(root);
             return self.failed_import(state, grab, &away).await;
         }
