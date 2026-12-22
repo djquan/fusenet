@@ -210,31 +210,45 @@ async fn row_now(visit: &Visit, id: &NzoId) -> Response<Body> {
     }
 }
 
-/// Where Move to the top put a job below higher priorities, which the queue keeps above it:
-/// `Up.Next is first among Normal jobs; High jobs stay above it.` Nothing when it is on top.
-fn landed(state: &model::QueueState, id: &NzoId) -> Option<String> {
+/// Where Move to the top or to the bottom put a job: `Up.Next is next in line.`, or, when jobs of
+/// another priority are beyond it, `Up.Next is first among Normal jobs; High jobs stay above it.`
+fn landed(state: &model::QueueState, id: &NzoId, place: Place) -> Option<String> {
     let row = state.row(id)?;
-    let mut above: Vec<Priority> = state
+    let priority = row.fixed.priority;
+    let mut beyond: Vec<Priority> = state
         .rows
         .iter()
         .map(|other| other.fixed.priority)
-        .filter(|priority| *priority > row.fixed.priority)
+        .filter(|other| match place {
+            Place::First => *other > priority,
+            Place::Last => *other < priority,
+        })
         .collect();
-    above.sort_by_key(|priority| std::cmp::Reverse(*priority));
-    above.dedup();
-    let names: Vec<&str> = above
+    beyond.sort_by_key(|priority| std::cmp::Reverse(*priority));
+    beyond.dedup();
+    let names: Vec<&str> = beyond
         .into_iter()
         .map(crate::http::sab::slot::priority_name)
         .collect();
-    let (last, rest) = names.split_last()?;
-    let higher = if rest.is_empty() {
+    let name = &row.fixed.name;
+    let Some((last, rest)) = names.split_last() else {
+        return Some(match place {
+            Place::First if row.fixed.next => format!("{name} is next in line."),
+            Place::First => format!("{name} is at the top."),
+            Place::Last => format!("{name} is at the bottom."),
+        });
+    };
+    let others = if rest.is_empty() {
         (*last).to_owned()
     } else {
         format!("{} and {last}", rest.join(", "))
     };
+    let (end, side) = match place {
+        Place::First => ("first", "above"),
+        Place::Last => ("last", "below"),
+    };
     Some(format!(
-        "{} is first among {} jobs; {higher} jobs stay above it.",
-        row.fixed.name,
+        "{name} is {end} among {} jobs; {others} jobs stay {side} it.",
         row.priority_name()
     ))
 }
@@ -325,15 +339,16 @@ pub async fn run(
                 Ok(()) if visit.htmx && job == JobAction::Delete => {
                     reply::html(StatusCode::OK, String::new())
                 }
-                Ok(()) if visit.htmx && job == JobAction::Move(Place::First) => {
+                Ok(()) if visit.htmx => {
                     let row = row_now(visit, &id).await;
-                    let frame = visit.app.hub().latest();
-                    match landed(&frame.state, &id) {
+                    let JobAction::Move(place) = job else {
+                        return row;
+                    };
+                    match landed(&visit.app.hub().latest().state, &id, place) {
                         Some(text) => with_notice(row, Kind::Ok, &text),
                         None => row,
                     }
                 }
-                Ok(()) if visit.htmx => row_now(visit, &id).await,
                 Ok(()) => back(visit),
                 Err(error) if is_gone(&error) => gone(),
                 Err(error) => failed(&error),

@@ -10,8 +10,8 @@
 <nav id="history-tabs" class="tabs" aria-label="History or archive"><a href="{{ self.history_href() }}"{% if !filter.archived %} aria-current="page"{% endif %}>History</a><a href="{{ self.archive_href() }}"{% if filter.archived %} aria-current="page"{% endif %}>Archive ({{ archived_total }})</a></nav>
 <div class="list-head">
 <span id="history-count" class="count" data-f="total">{{ self.count_text() }}</span>
-<form id="history-filter" class="list-tools" method="get" action="{{ chrome.base }}/history" hx-get="{{ chrome.base }}/history" hx-target="#history-results" hx-select="#history-results" hx-select-oob="#history-tabs, #history-sizes, #history-count, #history-acts" hx-swap="outerHTML" hx-push-url="true" hx-trigger="submit, change, input changed delay:300ms from:#history-search">
-<div class="field"><label for="history-search">Find</label><input id="history-search" type="search" name="search" value="{{ filter.search }}" autocomplete="off"></div>
+<form id="history-filter" class="list-tools" method="get" action="{{ chrome.base }}/history" hx-get="{{ chrome.base }}/history" hx-target="#history-results" hx-select="#history-results" hx-select-oob="#history-tabs, #history-sizes, #history-count, #history-acts" hx-swap="outerHTML" hx-push-url="true" hx-sync="#history-live:replace" hx-trigger="submit, change, input changed delay:300ms from:#history-search">
+<div class="field field--find"><label for="history-search">Find</label><input id="history-search" type="search" name="search" value="{{ filter.search }}" autocomplete="off"></div>
 <div class="field"><label for="history-category">Category</label><select id="history-category" name="category"><option value="">All categories</option>{% for option in categories %}<option value="{{ option.name }}"{% if option.selected %} selected{% endif %}>{{ option.label }}</option>{% endfor %}</select></div>
 <label class="check"><input id="history-failed" type="checkbox" name="failed" value="1"{% if filter.failed %} checked{% endif %}> Failed only</label>
 {% if filter.archived %}<input type="hidden" name="archived" value="1">{% endif %}
@@ -25,8 +25,8 @@
 </div></details>{% endif %}</div>
 </div>
 <ul id="retrying" class="retrying" aria-live="polite"></ul>
-<div id="history-results">
-<i hx-get="{{ refresh }}" hx-trigger="sse:history" hx-target="#history-results" hx-select="#history-results" hx-select-oob="#history-tabs, #history-sizes, #history-count, #history-acts" hx-swap="outerHTML" hidden></i>
+<div id="history-results" data-seen="{{ counter }}">
+<i hx-get="{{ refresh }}" hx-trigger="sse:history" hx-target="#history-results" hx-select="#history-results" hx-select-oob="#history-tabs, #history-sizes, #history-count, #history-acts" hx-swap="outerHTML" hx-sync="#history-live:drop" hidden></i>
 {% include "history_pager.html" %}
 <ol id="history" class="entries">{% for entry in listing.entries %}<li class="entry entry--{{ entry.look() }}" id="job-{{ entry.id }}" data-path="{{ entry.path() }}">
 <div class="entry-id">

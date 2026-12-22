@@ -51,7 +51,7 @@
   });
 
   // A swap the page did not ask for (the stream, History's refresh, a poll) keeps what the person
-  // has open, typed and focused in what it replaces. Each is found again in the new markup by the
+  // has open, typed and focused in what it replaces, and the place of the row they look at. Each is found again in the new markup by the
   // id of its nearest ancestor that has one, and its place among that ancestor's elements of its
   // kind. The focus leaves before the swap: Chrome otherwise scrolls the page to keep the focused
   // element where it was, which inserting the new markup above it moves down.
@@ -67,6 +67,27 @@
     const owner = document.getElementById(id);
     return at < 0 ? owner : owner?.getElementsByTagName(tag)[at];
   };
+  // A list the page scrolled into keeps its place: of the rows on the screen, the first that is
+  // still there after a change goes back to the height it had. `moved` are ids of rows that the
+  // change itself moves. At the very top nothing is held, so what is new comes into view.
+  const hold = (moved = new Set()) => {
+    const rows = document.querySelectorAll('#history > li, #queue > li');
+    if (window.scrollY <= 0) return () => {};
+    const seen = [];
+    for (const row of rows) {
+      const { top, bottom } = row.getBoundingClientRect();
+      if (top >= window.innerHeight) break;
+      if (bottom > 0 && !row.hidden && !moved.has(row.id)) seen.push([row.id, top]);
+    }
+    return () => {
+      for (const [id, top] of seen) {
+        const row = document.getElementById(id);
+        if (!row) continue;
+        window.scrollBy({ top: row.getBoundingClientRect().top - top, behavior: 'instant' });
+        return;
+      }
+    };
+  };
   const keep = (root) => {
     if (!(root instanceof Element)) return;
     const open = [...root.querySelectorAll('details[open]')].map(keyOf);
@@ -75,11 +96,14 @@
       .map((field) => [keyOf(field), field.value]);
     const focused = root.contains(document.activeElement) ? keyOf(document.activeElement) : null;
     if (focused) document.activeElement.blur();
+    const settle = hold();
     queueMicrotask(() => {
+      localize(document);
       for (const key of open) {
         const details = findKey(key);
         if (details) details.open = true;
       }
+      settle();
       for (const [key, value] of typed) {
         const field = findKey(key);
         if (field) field.value = value;
@@ -98,6 +122,8 @@
   body.addEventListener('htmx:beforeSwap', (event) => {
     const asker = event.detail.requestConfig?.elt;
     if (!event.detail.shouldSwap) return;
+    // A row that leaves, or adds a line over the list, moves no other.
+    if (asker?.matches('#history > li, #queue > li')) queueMicrotask(hold(new Set([asker.id])));
     if (asker !== body && !asker?.matches('[hx-trigger*="sse:"], [hx-trigger*="every "]')) return;
     quietly();
     keep(event.detail.target);
@@ -225,6 +251,10 @@
     for (const button of [...busy.keys()]) clearBusy(button);
   });
 
+  // The jobs of the Queue that were paused on this page, which keep their place in the list, each
+  // with whether its row has said so yet.
+  const pinned = new Map();
+
   // The action of a row: its buttons post from here, and not from an hx-post each: a queue has
   // hundreds of rows, and htmx sets up every attribute again each time a list is swapped in. The
   // answer replaces the row (and is empty for a row that is gone).
@@ -251,6 +281,8 @@
     const target = document.getElementById(row.id) || row;
     const next = target.nextElementSibling ?? target.previousElementSibling;
     await htmx.ajax('POST', url, { source: target, target, swap: 'outerHTML', values });
+    // A pause that was refused holds nothing.
+    if (pinned.get(id) === false && !document.getElementById(row.id)?.querySelector('[data-post$="/resume"]')) unpin([id]);
     if (!target.isConnected && document.activeElement === body) {
       (document.getElementById(row.id) ?? next)?.querySelector('[data-menu]')?.focus();
     }
@@ -271,7 +303,7 @@
   const closeMenu = (refocus = false) => {
     if (!menu || menu.hidden) return;
     menu.hidden = true;
-    const more = menuRow?.querySelector('[data-menu]');
+    const more = (document.getElementById(menuRow?.id) ?? menuRow)?.querySelector('[data-menu]');
     more?.setAttribute('aria-expanded', 'false');
     if (refocus) more?.focus();
     menuRow = null;
@@ -369,7 +401,7 @@
     const target = event.target;
     const more = target.closest('button[data-menu]');
     if (more) {
-      const wasOpen = menuRow === more.closest('li') && !menu.hidden;
+      const wasOpen = menuRow?.id === more.closest('li').id && !menu.hidden;
       closeMenu();
       if (!wasOpen) openMenu(more);
       return;
@@ -792,12 +824,25 @@
         if (!(await ask(question, button))) return;
       }
       button.closest('details')?.removeAttribute('open');
+      if (what === 'pause') pin(ids);
+      else if (what === 'priority') unpin(ids);
       const values = { ids: ids.join(',') };
       if ('value' in button.dataset) values.value = button.dataset.value;
       htmx.ajax('POST', `${base}/queue/bulk/${what}`, { source: bar, target: queueList, swap: 'none', values });
     });
     refresh();
   }
+
+  // History changed while its list was being fetched: the list says at which count of the changes
+  // it was read, and is fetched again until that is the last one the stream told.
+  let told = 0;
+  body.addEventListener('sse:history', (event) => { told = Number(event.detail.data); });
+  body.addEventListener('htmx:afterSettle', () => {
+    const results = document.getElementById('history-results');
+    if (results && Number(results.dataset.seen) < told) {
+      htmx.trigger(results.querySelector('[hx-get]'), 'sse:history', { data: told });
+    }
+  });
 
   // The filters of History put only what is set in the address.
   body.addEventListener('htmx:configRequest', (event) => {
@@ -951,30 +996,104 @@
       fetching = false;
     }
   };
+  // The rows in the server's order, while a paused row is held out of it.
+  let order = null;
+  const rowIds = (list) => Array.from(list.children, (row) => row.id.slice(4));
+  // `order` with the jobs that left out of it, and those that joined at its end.
+  const sync = (list) => {
+    const here = rowIds(list);
+    const known = new Set(order);
+    order = [...order.filter((id) => document.getElementById(`job-${id}`)), ...here.filter((id) => !known.has(id))];
+  };
+  // Puts the rows in `order`, but for the held ones, which stay where they are in the list.
+  const arrange = (list) => {
+    const here = rowIds(list);
+    const wanted = order.filter((id) => !pinned.has(id));
+    here.forEach((id, at) => { if (pinned.has(id)) wanted.splice(at, 0, id); });
+    wanted.forEach((id, at) => {
+      const row = document.getElementById(`job-${id}`);
+      if (list.children[at] !== row) list.insertBefore(row, list.children[at] ?? null);
+    });
+    if (pinned.size === 0) order = null;
+  };
   const place = (steps) => {
     const list = document.getElementById('queue');
     if (!list) return;
     // A row that is moved loses the focus, which goes back to it.
     const focused = document.activeElement;
-    for (const [id, after] of steps) {
-      const row = document.getElementById(`job-${id}`);
-      if (!row) continue;
-      const anchor = after === null ? null : document.getElementById(`job-${after}`);
-      if (after !== null && !anchor) {
-        fetchList();
-        return;
+    const settle = hold(new Set(steps.map(([id]) => `job-${id}`).filter((id) => !pinned.has(id.slice(4)))));
+    if (order) {
+      sync(list);
+      for (const [id, after] of steps) {
+        const from = order.indexOf(id);
+        if (from < 0) continue;
+        if (after !== null && !order.includes(after)) {
+          pinned.clear();
+          order = null;
+          fetchList();
+          return;
+        }
+        order.splice(from, 1);
+        order.splice(after === null ? 0 : order.indexOf(after) + 1, 0, id);
       }
-      list.insertBefore(row, anchor ? anchor.nextSibling : list.firstChild);
+      arrange(list);
+    } else {
+      for (const [id, after] of steps) {
+        const row = document.getElementById(`job-${id}`);
+        if (!row) continue;
+        const anchor = after === null ? null : document.getElementById(`job-${after}`);
+        if (after !== null && !anchor) {
+          fetchList();
+          return;
+        }
+        list.insertBefore(row, anchor ? anchor.nextSibling : list.firstChild);
+      }
     }
+    settle();
     if (focused !== document.activeElement && focused.isConnected) focused.focus({ preventScroll: true });
   };
 
+  // A job that is paused here keeps its place while the page is open, so that its Resume is where
+  // its Pause was, though the server's order puts the job that runs above it. It takes the place
+  // the server gives it when it is resumed or moved.
+  const pin = (ids) => {
+    const list = document.getElementById('queue');
+    if (order === null) order = rowIds(list);
+    for (const id of ids) pinned.set(id, false);
+  };
+  const unpin = (ids) => {
+    const held = ids.filter((id) => pinned.delete(id));
+    const list = document.getElementById('queue');
+    if (held.length === 0 || !list) return;
+    const settle = hold(new Set(held.map((id) => `job-${id}`)));
+    sync(list);
+    arrange(list);
+    settle();
+  };
+  // A pin holds from the click, before the server says the job is paused, and ends when the job
+  // was paused and is not any more.
+  const recheck = () => {
+    const over = [];
+    for (const [id, paused] of pinned) {
+      const row = document.getElementById(`job-${id}`);
+      const now = row?.querySelector('[data-post$="/resume"]') != null;
+      if (now) pinned.set(id, true);
+      else if (paused || !row) over.push(id);
+    }
+    unpin(over);
+  };
   // The numbers, the ids of the jobs that left and the rows that changed place are applied here,
   // before htmx sees the message, and htmx is told not to swap it: a message that is not markup
   // has nothing to swap, and the swap costs more than the write. A row that is already gone is
   // nothing to remove.
   body.addEventListener('htmx:sseBeforeMessage', (event) => {
     const { type, data } = event.detail;
+    // The whole list, as after a lost connection, is in the server's order.
+    if (type === 'queue' && data.startsWith('<ol')) {
+      pinned.clear();
+      order = null;
+    }
+    if (type === 'queue' || type === 'gone') queueMicrotask(recheck);
     if (type !== 'numbers' && type !== 'gone' && type !== 'place' && type !== 'notice') return;
     event.preventDefault();
     try {
@@ -982,7 +1101,11 @@
       if (type === 'numbers') apply(message);
       else if (type === 'place') place(message);
       else if (type === 'notice') say(message.text, message.kind);
-      else for (const id of message) document.getElementById(`job-${id}`)?.remove();
+      else {
+        const settle = hold(new Set(message.map((id) => `job-${id}`)));
+        for (const id of message) document.getElementById(`job-${id}`)?.remove();
+        settle();
+      }
     } catch (error) {
       console.error(`a ${type} message that does not parse`, error);
     }
