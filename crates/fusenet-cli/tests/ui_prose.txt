@@ -26,7 +26,7 @@
 /series p: N series
 /series/add?q=nothing+has+this p: N shows
 /series/add?q=office p: N shows
-/series/upcoming p: N upcoming
+/series/upcoming p: N in N days
 /series/wanted p: N wanted
 /settings/apps hint: Empty: Lidarr.
 /settings/apps hint: Empty: Radarr.

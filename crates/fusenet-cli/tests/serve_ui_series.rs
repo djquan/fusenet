@@ -256,8 +256,18 @@ impl World {
     pub(crate) fn finish_search(&self, id: i64, grabbed: i64, note: Option<&str>) {
         self.db()
             .execute(
-                "UPDATE series_search SET finished = 1, grabbed = ?2, note = ?3 WHERE id = ?1",
-                params![id, grabbed, note],
+                "UPDATE series_search SET finished = ?4, grabbed = ?2, note = ?3 WHERE id = ?1",
+                params![id, grabbed, note, now()],
+            )
+            .unwrap();
+    }
+
+    /// The indexers were asked for the episode now, as every search of it writes.
+    pub(crate) fn searched(&self, episode: i64) {
+        self.db()
+            .execute(
+                "UPDATE episode SET searched = ?2 WHERE id = ?1",
+                params![episode, now()],
             )
             .unwrap();
     }
@@ -398,8 +408,8 @@ impl World {
     pub(crate) fn settle(&self, job: &str) {
         self.db()
             .execute(
-                "UPDATE series_grab SET settled = 2 WHERE nzo_id = ?1",
-                params![job],
+                "UPDATE series_grab SET settled = ?2, outcome = 'imported' WHERE nzo_id = ?1",
+                params![job, now()],
             )
             .unwrap();
     }
@@ -480,7 +490,8 @@ fn rows(html: &str) -> Vec<Row> {
                 quality: between(html, "class=\"state-quality\">", "</span>")
                     .unwrap_or_default()
                     .to_owned(),
-                link: between(html, "class=\"state state--grabbed\" href=\"", "\"")
+                link: between(html, "class=\"state state--coming", ">")
+                    .and_then(|tag| between(tag, "href=\"", "\""))
                     .unwrap_or_default()
                     .to_owned(),
                 monitored: html.contains("toggle\" type=\"button\" aria-pressed=\"true\""),
@@ -517,9 +528,7 @@ fn season_count(html: &str, season: u16) -> String {
         .split_once(&format!("id=\"season-{season}-head\""))
         .unwrap()
         .1;
-    between(head, "class=\"season-count\">", "</span>")
-        .unwrap()
-        .to_owned()
+    between(head, "-count\">", "</span>").unwrap().to_owned()
 }
 
 /// The seasons of the page in its order: each one's heading, and whether it is open.
@@ -696,67 +705,130 @@ async fn the_shows_are_by_title_without_its_article_and_each_header_sorts_them()
     ));
 }
 
-/// The cells of the rows of a table of episodes across shows: show, episode, title, state.
-fn wanted_rows(html: &str) -> Vec<[String; 4]> {
-    html.split("<tr class=\"episode-across\"")
+/// A show of Wanted: its heading, its count, whether it is open, and the code and title of each row.
+#[derive(Debug, PartialEq, Eq)]
+struct Wants {
+    show: String,
+    count: String,
+    open: bool,
+    rows: Vec<String>,
+    more: Option<String>,
+}
+
+fn wanted(html: &str) -> Vec<Wants> {
+    html.split("<details class=\"season\" id=\"wanted-")
         .skip(1)
-        .map(|row| {
-            let row = row.split("</tr>").next().unwrap();
-            let show = between(row, "<td class=\"col-show\">", "</td>").unwrap();
-            [
-                between(show, "\">", "</a>").unwrap().to_owned(),
-                between(row, "data-label=\"Episode\">", "</td>")
+        .map(|group| {
+            let group = group.split("</details>").next().unwrap();
+            Wants {
+                show: between(group, "<h2>", "</h2>").unwrap().to_owned(),
+                count: between(group, "class=\"season-count\"", "</span>")
+                    .and_then(|span| span.split_once('>'))
                     .unwrap()
+                    .1
                     .to_owned(),
-                between(row, "<td class=\"col-title\">", "</td>")
-                    .unwrap()
-                    .to_owned(),
-                between(row, "class=\"state state--", "</")
-                    .map(|rest| rest.split_once('>').unwrap().1.to_owned())
-                    .unwrap(),
-            ]
+                open: group.split('>').next().unwrap().ends_with(" open"),
+                rows: group
+                    .split("<tr class=\"episode\"")
+                    .skip(1)
+                    .map(|row| {
+                        let code = between(row, "class=\"col-number\"", "</a>").unwrap();
+                        let title = between(row, "<td class=\"col-title\">", "</td>").unwrap();
+                        format!("{} {title}", code.rsplit_once('>').unwrap().1)
+                    })
+                    .collect(),
+                more: between(group, "class=\"more-rows\"", "</a>")
+                    .map(|link| link.split_once('>').unwrap().1.to_owned()),
+            }
         })
         .collect()
 }
 
+/// The line that counts what is wanted.
+fn wanted_total(html: &str) -> Option<&str> {
+    between(
+        html,
+        "<p class=\"count\" id=\"wanted-total\" data-f=\"total\">",
+        "</p>",
+    )
+}
+
+/// The auditor added one long show, and Wanted was 98 rows and 19.9 screens of it: the shows after it
+/// were out of sight, and five of the nine that were "wanted" before were coming already.
 #[tokio::test]
-async fn wanted_lists_every_shows_aired_episodes_that_have_no_file_newest_first() {
+async fn wanted_is_the_shows_that_want_episodes_each_with_its_own_search_and_a_long_one_folded() {
     let world = World::start("series-wanted").await;
+    let now = now();
+    let mut every = shows();
+    every.push((1..=30).fold(
+        FakeShow::new(3104, "Lanternfield", Some("2016-01-01")),
+        |show, number| {
+            show.episode(
+                1,
+                number,
+                format!("Part {number}"),
+                Some(now - 100 * DAY + i64::from(number)),
+            )
+        },
+    ));
+    world.tvmaze.set_shows(every);
     let office = world.add(526, "any", "all").await;
     let uk = world.add(527, "any", "all").await;
+    let long = world.add(3104, "any", "all").await;
     world.add(335, "any", "future").await;
-    let empty_count = |html: &str| {
-        between(html, "<p class=\"count\" data-f=\"total\">", "</p>").map(str::to_owned)
-    };
     let html = world.get("/series/wanted").await.text();
     assert_no_prose(&html, "wanted");
-    assert_eq!(empty_count(&html).as_deref(), Some("4 wanted"));
-    let row = |show: &str, code: &str, title: &str, state: &str| {
-        [
-            show.to_owned(),
-            code.to_owned(),
-            title.to_owned(),
-            state.to_owned(),
-        ]
-    };
+    assert_eq!(wanted_total(&html), Some("34 wanted"));
+    let shown = wanted(&html);
+    assert_eq!(shown.len(), 3, "{shown:?}");
     assert_eq!(
-        wanted_rows(&html),
-        [
-            row("The Office (2005)", "S02E01", "The Dundies", "Wanted"),
-            row("The Office (2005)", "S01E02", "Diversity Day", "Wanted"),
-            row("The Office (2005)", "S01E01", "Pilot", "Wanted"),
-            row("The Office (UK) (2001)", "S01E01", "Downsize", "Wanted"),
-        ]
+        shown[0],
+        Wants {
+            show: "The Office (2005)".to_owned(),
+            count: "3".to_owned(),
+            open: true,
+            rows: vec![
+                "S02E01 The Dundies".to_owned(),
+                "S01E02 Diversity Day".to_owned(),
+                "S01E01 Pilot".to_owned(),
+            ],
+            more: None,
+        },
+        "the show whose newest wanted episode aired last is first"
     );
+    assert_eq!(
+        (
+            shown[1].show.as_str(),
+            shown[1].count.as_str(),
+            shown[1].open
+        ),
+        ("Lanternfield (2016)", "30", false),
+        "a long one is folded under its heading"
+    );
+    assert_eq!(shown[1].rows.len(), 20);
+    assert_eq!(shown[1].rows[0], "S01E30 Part 30");
+    assert_eq!(shown[1].more.as_deref(), Some("10 more"));
     assert!(html.contains(&format!(
-        "<a href=\"/series/{office}\">The Office (2005)</a>"
+        "<a class=\"more-rows\" href=\"/series/{long}\">10 more</a>"
     )));
+    assert_eq!(shown[2].show, "The Office (UK) (2001)");
     let pilot = world.episode(office, 1, 1);
+    assert_eq!(
+        busy(&html),
+        ["The Office", "Lanternfield", "The Office (UK)"],
+        "each show has a Search of its own, and the one its add queued waits"
+    );
     assert!(
         html.contains(&format!(
-            "hx-post=\"/series/{office}/episode/{pilot}/search\" hx-target=\"this\" hx-swap=\"outerHTML\" aria-label=\"Search S01E01 Pilot\">Search</button>"
+            "hx-post=\"/series/{office}/episode/{pilot}/search\""
         )),
-        "{html}"
+        "and so has each episode"
+    );
+    assert!(
+        html.contains(&format!(
+            "<a href=\"/series/{office}#episode-{pilot}\">S01E01</a>"
+        )),
+        "an episode leads to its own row: {html}"
     );
 
     let waiting = world.paused_job("Waiting.Job").await;
@@ -765,28 +837,112 @@ async fn wanted_lists_every_shows_aired_episodes_that_have_no_file_newest_first(
     world.htmx(&format!("/series/{uk}/unmonitor"), &[]).await;
     let html = world.get("/series/wanted").await.text();
     assert_eq!(
-        empty_count(&html).as_deref(),
-        Some("2 wanted"),
+        wanted_total(&html),
+        Some("32 wanted"),
         "a show that is not watched wants nothing, and an episode that is coming is not missing"
     );
+    let shown = wanted(&html);
+    assert_eq!(shown[0].count, "2");
+    assert_eq!(shown[0].rows, ["S02E01 The Dundies", "S01E01 Pilot"]);
+    assert_eq!(state_cell(&html, pilot), "Wanted | removed");
+
+    for show in [office, long] {
+        world.htmx(&format!("/series/{show}/unmonitor"), &[]).await;
+    }
+    let html = world.get("/series/wanted").await.text();
+    assert_eq!(wanted_total(&html), Some("0 wanted"));
+    assert!(!html.contains("<table"), "an empty list is its count");
+}
+
+/// Wanted follows what it shows with no reload, and no row leaves from under a finger.
+#[tokio::test]
+async fn the_poller_of_wanted_says_what_became_of_a_row_and_leaves_it_where_it_is() {
+    let world = World::fresh_with_indexer("series-wanted-live").await;
+    let office = world.add(526, "any", "none").await;
+    let uk = world.add(527, "any", "none").await;
+    // The watcher has no search of its own that is due.
+    world
+        .db()
+        .execute("UPDATE episode SET searched = ?1", params![now()])
+        .unwrap();
+    for season in [1, 2] {
+        world
+            .htmx(&format!("/series/{office}/season/{season}/monitor"), &[])
+            .await;
+    }
+    world
+        .htmx(&format!("/series/{uk}/season/1/monitor"), &[])
+        .await;
+    let (pilot, diversity) = (world.episode(office, 1, 1), world.episode(office, 1, 2));
+    let html = world.get("/series/wanted").await.text();
+    let (idle, trigger) = poller(&html).unwrap();
     assert_eq!(
-        wanted_rows(&html)
-            .iter()
-            .map(|cells| cells[3].as_str())
-            .collect::<Vec<_>>(),
-        ["Wanted", "Wanted"]
+        trigger, IDLE,
+        "nothing can change by itself, so it waits for a Search"
+    );
+    assert_eq!(world.htmx_get(&idle).await.status, 204);
+
+    let asked = world
+        .htmx(&format!("/series/{office}/episode/{pilot}/search"), &[])
+        .await;
+    assert_eq!(asked.status, 200);
+    let begun = world.htmx_get(&idle).await.text();
+    let (url, trigger) = poller(&begun).unwrap();
+    assert_eq!(trigger, MOVING);
+    assert_eq!(world.htmx_get(&url).await.status, 204, "it waits still");
+
+    let release = world.paused_job("Release").await;
+    world.grab(office, pilot, &release);
+    world.finish_search(world.search_id(office, None, Some(pilot)), 1, None);
+    let over = world.htmx_get(&url).await;
+    assert_eq!(
+        notice(&over),
+        serde_json::json!({"notice": {"kind": "ok", "text": "S01E01 Pilot: grabbed"}})
+    );
+    let html = over.text();
+    assert_eq!(
+        state_cell(&html, pilot),
+        format!("Paused -> /queue#job-{release}")
     );
     assert!(
-        html.contains("<span class=\"state-note\">removed</span>"),
-        "{html}"
+        !html.contains(&format!("id=\"episode-{diversity}\"")),
+        "only the row that changed: {html}"
     );
+    assert!(
+        html.contains("id=\"wanted-total\" data-f=\"total\" hx-swap-oob=\"true\">3 wanted</p>")
+    );
+    assert!(html.contains(&format!(
+        "id=\"wanted-{office}-count\" hx-swap-oob=\"true\">2</span>"
+    )));
 
-    world
-        .htmx(&format!("/series/{office}/unmonitor"), &[])
-        .await;
-    let html = world.get("/series/wanted").await.text();
-    assert_eq!(empty_count(&html).as_deref(), Some("0 wanted"));
-    assert!(!html.contains("<table"), "an empty list is its count");
+    let (url, _) = poller(&html).unwrap();
+    assert_eq!(world.htmx_get(&url).await.status, 204);
+    world.give_file(pilot, "720p");
+    world.settle(&release);
+    let html = world.htmx_get(&url).await.text();
+    assert!(state_cell(&html, pilot).starts_with("Have"), "{html}");
+    let (last, trigger) = poller(&html).unwrap();
+    assert_eq!(trigger, IDLE, "nothing moves any more");
+    assert_eq!(world.htmx_get(&last).await.status, 204);
+
+    // The show of a row is removed on another page while one of its searches waits.
+    world.htmx(&format!("/series/{uk}/search"), &[]).await;
+    let html = world.htmx_get(&last).await.text();
+    let (url, _) = poller(&html).unwrap();
+    world.htmx(&format!("/series/{uk}/remove"), &[]).await;
+    let gone = world.htmx_get(&url).await;
+    assert!(
+        gone.text().contains(&format!(
+            "<div id=\"wanted-{uk}\" hx-swap-oob=\"delete\"></div>"
+        )),
+        "{}",
+        gone.text()
+    );
+    assert_eq!(
+        gone.header("hx-trigger"),
+        None,
+        "a search that is gone says nothing"
+    );
 }
 
 #[tokio::test]
@@ -798,8 +954,8 @@ async fn upcoming_lists_the_monitored_episodes_that_air_in_the_next_fourteen_day
     assert_no_prose(&html, "upcoming");
     assert_eq!(
         between(&html, "<p class=\"count\" data-f=\"total\">", "</p>"),
-        Some("2 upcoming"),
-        "the third airs in 17 days, and The Office's next in 20"
+        Some("2 in 14 days"),
+        "the third airs in 17 days, and The Office's next in 20, which the count says"
     );
     let rows: Vec<(String, String)> = html
         .split("<tr class=\"episode-across\"")
@@ -830,7 +986,7 @@ async fn upcoming_lists_the_monitored_episodes_that_air_in_the_next_fourteen_day
     let html = world.get("/series/upcoming").await.text();
     assert_eq!(
         between(&html, "<p class=\"count\" data-f=\"total\">", "</p>"),
-        Some("1 upcoming"),
+        Some("1 in 14 days"),
         "an unmonitored episode is not fetched when it airs"
     );
 }
@@ -1296,9 +1452,7 @@ async fn a_show_page_has_a_table_for_each_season_and_the_state_of_each_episode()
     assert!(pressed(&html, "monitor-show"));
     assert!(pressed(&html, "monitor-season-1"));
     for button in [
-        format!(
-            "hx-get=\"/series/{id}/search?id=1\" hx-trigger=\"every 2s\" hx-target=\"this\" hx-swap=\"outerHTML\" aria-label=\"Search The Office\">Searching…</button>"
-        ),
+        "aria-disabled=\"true\" aria-busy=\"true\" aria-label=\"Search The Office\">Searching…</button>".to_owned(),
         format!(
             "hx-post=\"/series/{id}/unmonitor\" hx-target=\"#seasons\" hx-swap=\"outerHTML\">Monitored</button>"
         ),
@@ -1453,21 +1607,30 @@ async fn the_newest_season_is_first_the_specials_last_and_a_season_with_nothing_
     );
 }
 
-/// The page's one poller: where it asks, and how often. `None` when the page asks for nothing.
+/// The page's one poller: where it asks, and when. `None` when the page asks for nothing.
 fn poller(html: &str) -> Option<(String, String)> {
-    let tag = between(html, "<div id=\"show-poll\"", ">")?;
+    let tag = between(html, "<div id=\"series-poll\"", ">")?;
     let url = between(tag, "hx-get=\"", "\"")?.replace("&#38;", "&");
-    let every = between(tag, "hx-trigger=\"", "\"")?.to_owned();
-    Some((url, every))
+    let when = between(tag, "hx-trigger=\"", "\"")?.to_owned();
+    Some((url, when))
 }
 
-/// The reviewer measured each grabbed row asking for itself every two seconds and the server
-/// reading the whole show for each: a page of 250 grabbed rows took half a core. The page has one
-/// poller, which names the grabbed rows, and its answer is nothing until one of them changes.
+/// How a poller asks while something of the page can change by itself, and while nothing can.
+const MOVING: &str = "every 2s, series-asked from:body";
+const IDLE: &str = "series-asked from:body";
+
+/// The auditor added a show, and its page said "Wanted" while six episodes were downloaded and
+/// filed. The page has one poller, which names what it shows that can change, and its answer is
+/// nothing until something did.
 #[tokio::test]
-async fn an_episode_that_has_a_file_or_a_grab_says_so_and_one_poller_follows_the_grabs() {
+async fn an_episode_says_the_word_of_its_job_and_one_poller_follows_it_until_it_is_here() {
     let world = World::with_news("series-states").await;
-    let id = world.add(526, "any", "all").await;
+    let id = world.add(526, "any", "none").await;
+    for season in [1, 2] {
+        world
+            .htmx(&format!("/series/{id}/season/{season}/monitor"), &[])
+            .await;
+    }
     let done = world.unimportable_job("Finished.Job").await;
     let running = world.paused_job("Waiting.Job").await;
     let (pilot, diversity, dundies) = (
@@ -1480,7 +1643,11 @@ async fn an_episode_that_has_a_file_or_a_grab_says_so_and_one_poller_follows_the
     world.grab(id, dundies, &done);
 
     let html = world.get(&format!("/series/{id}")).await.text();
-    assert_eq!(states(&html), ["Have", "Grabbed", "Grabbed", "Unaired"]);
+    assert_eq!(
+        states(&html),
+        ["Have", "Paused", "Completed", "Unaired"],
+        "the Queue's word for a job, and History's for one that is over and not filed yet"
+    );
     let all = by_episode(&html);
     assert_eq!(all[0].quality, "1080p WEB-DL");
     assert!(all.iter().all(|row| !row.polls), "no row asks for itself");
@@ -1490,17 +1657,18 @@ async fn an_episode_that_has_a_file_or_a_grab_says_so_and_one_poller_follows_the
         format!("/history#job-{done}"),
         "a job that finished is in history"
     );
-    let (url, every) = poller(&html).expect("the page asks while something is grabbed");
-    assert_eq!(every, "every 2s");
-    assert_eq!(
-        url,
-        format!("/series/{id}/grabbed?queue={diversity}&history={dundies}")
+    let row = between(&html, &format!("id=\"episode-{diversity}\""), "</tr>").unwrap();
+    assert!(
+        !row.contains("/search\""),
+        "what is coming is not searched for"
     );
-    assert_eq!(
-        season_count(&html, 1),
-        "1/2",
-        "one file of two that are wanted"
+    let (url, when) = poller(&html).expect("the page asks while a job fetches an episode");
+    assert_eq!(when, MOVING);
+    assert!(
+        url.starts_with(&format!("/series/{id}/live?since=")),
+        "{url}"
     );
+    assert_eq!(season_count(&html, 1), "1/2");
     assert_eq!(show_count(&html), "1/3");
 
     let quiet = world.htmx_get(&url).await;
@@ -1509,6 +1677,24 @@ async fn an_episode_that_has_a_file_or_a_grab_says_so_and_one_poller_follows_the
         (204, ""),
         "nothing changed, so nothing is sent"
     );
+
+    // The job goes on: the row says so, and nothing else is drawn.
+    world.stack.call("mode=pause").await;
+    world
+        .stack
+        .call(&format!("mode=queue&name=resume&value={running}"))
+        .await;
+    let answer = world.htmx_get(&url).await.text();
+    assert_eq!(
+        rows(&answer).iter().map(|row| row.id).collect::<Vec<_>>(),
+        [diversity]
+    );
+    assert_eq!(
+        state_cell(&answer, diversity),
+        format!("Queued -> /queue#job-{running} | queue paused"),
+        "why it stands still"
+    );
+    let (url, _) = poller(&answer).unwrap();
 
     world.give_file(diversity, "720p");
     world.settle(&running);
@@ -1527,29 +1713,47 @@ async fn an_episode_that_has_a_file_or_a_grab_says_so_and_one_poller_follows_the
     assert!(changed.contains(&format!(
         "<tr class=\"episode\" id=\"episode-{diversity}\" hx-swap-oob=\"true\">"
     )));
-    assert!(
-        changed.contains("id=\"season-1-head\" hx-swap-oob=\"true\""),
+    assert_eq!(
+        sent_season_count(&changed, 1).as_deref(),
+        Some("2/2"),
         "the season's count follows its rows: {changed}"
     );
-    assert_eq!(season_count(&changed, 1), "2/2");
-    assert!(!changed.contains("id=\"season-2-head\""));
+    assert_eq!(sent_season_count(&changed, 2), None);
     assert_eq!(sent_count(&changed).as_deref(), Some("2/3"));
-    assert!(changed.contains("<div id=\"show-poll\" hx-swap-oob=\"true\""));
-    let (url, _) = poller(&changed).expect("one row is grabbed still");
-    assert_eq!(url, format!("/series/{id}/grabbed?history={dundies}"));
+    assert!(
+        !changed.contains("id=\"season-1-head\"") && !changed.contains("id=\"show-facts\""),
+        "no button of a heading is drawn again for it: {changed}"
+    );
+    let (url, _) = poller(&changed).expect("a job is not filed yet");
 
     world.give_file(dundies, "720p");
     world.settle(&done);
     let last = world.htmx_get(&url).await.text();
-    assert_eq!(rows(&last)[0].state, "Have");
     assert_eq!(
-        poller(&last),
-        None,
-        "nothing is grabbed, so the page stops asking"
+        rows(&last)
+            .iter()
+            .find(|row| row.id == dundies)
+            .unwrap()
+            .state,
+        "Have"
     );
-    assert!(last.contains("<div id=\"show-poll\" hx-swap-oob=\"true\" hidden></div>"));
+    assert_eq!(
+        poller(&last).unwrap().1,
+        IDLE,
+        "nothing is fetched, so the page stops asking"
+    );
     let html = world.get(&format!("/series/{id}")).await.text();
-    assert_eq!(poller(&html), None);
+    assert_eq!(poller(&html).unwrap().1, IDLE);
+}
+
+/// The count of the season as the poller sends it out of band.
+fn sent_season_count(answer: &str, season: u16) -> Option<String> {
+    between(
+        answer,
+        &format!("id=\"season-{season}-count\" hx-swap-oob=\"true\">"),
+        "</span>",
+    )
+    .map(str::to_owned)
 }
 
 #[tokio::test]
@@ -1557,16 +1761,18 @@ async fn the_poller_answers_a_row_that_is_gone_and_a_show_that_is_gone() {
     let world = World::start("series-poll-gone").await;
     let id = world.add(526, "any", "all").await;
     let pilot = world.episode(id, 1, 1);
-    let other = world.add(527, "any", "all").await;
+    let other = world.add(527, "any", "none").await;
     let theirs = world.episode(other, 1, 1);
     let answer = world
-        .htmx_get(&format!("/series/{id}/grabbed?queue={pilot},{theirs},999"))
+        .htmx_get(&format!(
+            "/series/{id}/live?rows={pilot}.00000000,{theirs}.00000000,999.00000000"
+        ))
         .await
         .text();
     assert_eq!(
         rows(&answer).iter().map(|row| row.id).collect::<Vec<_>>(),
         [pilot],
-        "the row the page has as grabbed is wanted, which it says now"
+        "the row the page has as fetched is wanted, which it says now"
     );
     for gone in [theirs, 999] {
         assert!(
@@ -1577,18 +1783,18 @@ async fn the_poller_answers_a_row_that_is_gone_and_a_show_that_is_gone() {
         );
     }
     world.htmx(&format!("/series/{id}/remove"), &[]).await;
-    let gone = world
-        .htmx_get(&format!("/series/{id}/grabbed?queue={pilot}"))
-        .await;
+    let gone = world.htmx_get(&format!("/series/{id}/live?since=1")).await;
     assert_eq!(gone.status, 200);
     assert_eq!(
         gone.text(),
-        "<div id=\"show-poll\" hx-swap-oob=\"true\" hidden></div>",
+        "<div id=\"series-poll\" hx-swap-oob=\"true\" hidden></div>",
         "the page stops asking"
     );
     for path in [
-        format!("/series/{other}/grabbed?queue=x"),
-        format!("/series/{other}/grabbed"),
+        format!("/series/{other}/live?rows=x&searches=x&since=x"),
+        format!("/series/{other}/live"),
+        "/series/wanted/live".to_owned(),
+        "/series/wanted/live?showx=1&show9=x&coming=y".to_owned(),
     ] {
         let answer = world.htmx_get(&path).await;
         assert_eq!(answer.status, 204, "{path}: nothing to answer");
@@ -1680,7 +1886,7 @@ async fn a_grab_of_a_job_in_the_queue_is_grabbed_after_a_step_of_the_watcher() {
     assert!(!world.is_settled(&waiting), "the job is in the queue");
     assert_eq!(world.block_reason(id, "Release"), None);
     let html = world.get(&format!("/series/{id}")).await.text();
-    assert_eq!(states(&html), ["Wanted", "Grabbed", "Wanted", "Unaired"]);
+    assert_eq!(states(&html), ["Wanted", "Paused", "Wanted", "Unaired"]);
     assert_eq!(by_episode(&html)[1].link, format!("/queue#job-{waiting}"));
 }
 
@@ -2010,21 +2216,26 @@ async fn a_button_for_a_part_the_show_does_not_have_changes_nothing() {
     assert_eq!(world.searches(), asked, "and nothing was asked for");
 }
 
-/// The search of a target, as its busy button asks for it: where, and the row it waits on.
-fn busy(html: &str) -> Option<String> {
-    let end = html.find(">Searching…</button>")?;
-    let tag = &html[html[..end].rfind("<button")?..end];
-    assert!(
-        tag.contains("aria-busy=\"true\"") && tag.contains("hx-trigger=\"every 2s\""),
-        "{tag}"
-    );
-    between(tag, "hx-get=\"", "\"").map(str::to_owned)
+/// What each busy Search of the markup is of: `Season 1`, `S01E01 Pilot`, `The Office`.
+fn busy(html: &str) -> Vec<String> {
+    html.match_indices(">Searching…</button>")
+        .map(|(end, _)| {
+            let tag = &html[html[..end].rfind("<button").unwrap()..end];
+            assert!(
+                tag.contains("aria-busy=\"true\"") && !tag.contains("hx-get"),
+                "the page's poller asks, and no button: {tag}"
+            );
+            let label = between(tag, "aria-label=\"Search ", "\"").unwrap();
+            label.to_owned()
+        })
+        .collect()
 }
 
-/// The reviewer's "Searching for Season 1." never said what the search found. A search's button is
-/// busy until the watcher has run it, and then says what came of it.
+/// The auditor's search of a season of ten answered "Season 10: 1 grabbed", and the rows under it said
+/// "Wanted" until a reload. A search's button is busy until the watcher has run it. Then the page's
+/// poller draws it again with every row the search touched, and says how many episodes it grabbed.
 #[tokio::test]
-async fn a_search_is_a_row_of_the_queue_and_its_button_waits_for_it_and_says_what_it_found() {
+async fn a_search_makes_its_button_busy_and_its_end_draws_all_it_touched_and_says_what_it_found() {
     let world = World::with_indexer("series-search-button").await;
     let id = world.add(526, "any", "none").await;
     assert_eq!(
@@ -2032,103 +2243,110 @@ async fn a_search_is_a_row_of_the_queue_and_its_button_waits_for_it_and_says_wha
         [],
         "a show added to watch nothing is not searched for"
     );
-    let pilot = world.episode(id, 1, 1);
+    let (pilot, diversity, dundies) = (
+        world.episode(id, 1, 1),
+        world.episode(id, 1, 2),
+        world.episode(id, 2, 1),
+    );
+    let page = world.get(&format!("/series/{id}")).await.text();
+    let (idle, when) = poller(&page).unwrap();
+    assert_eq!(when, IDLE);
 
     let season = world
         .htmx(&format!("/series/{id}/season/1/search"), &[])
         .await;
     assert_eq!(season.status, 200, "{}", season.text());
-    assert_eq!(season.header("hx-trigger"), None, "the button says it");
-    let html = season.text();
-    let first = world.search_id(id, Some(1), None);
     assert_eq!(
-        busy(&html).as_deref(),
-        Some(format!("/series/{id}/season/1/search?id={first}").as_str()),
-        "{html}"
+        season.header("hx-trigger"),
+        Some("{\"series-asked\":true}"),
+        "the poller is told"
     );
-    assert!(html.contains("aria-label=\"Search Season 1\""));
-    let url = format!("/series/{id}/season/1/search?id={first}");
-    let waiting = world.htmx_get(&url).await;
-    assert_eq!((waiting.status, waiting.text().as_str()), (204, ""));
+    assert_eq!(busy(&season.text()), ["Season 1"]);
+    let begun = world.htmx_get(&idle).await.text();
+    assert_eq!(busy(&begun), ["Season 1"]);
+    let (url, when) = poller(&begun).unwrap();
+    assert_eq!(when, MOVING);
+    assert_eq!(world.htmx_get(&url).await.status, 204);
     let page = world.get(&format!("/series/{id}")).await.text();
     assert_eq!(
-        busy(&page).as_deref(),
-        Some(url.as_str()),
+        busy(&page),
+        ["Season 1"],
         "a page opened while it waits shows it waiting"
     );
 
-    world.finish_search(first, 2, None);
-    let done = world.htmx_get(&url).await;
-    assert_eq!(done.status, 200);
+    let release = world.paused_job("Release").await;
+    world.grab(id, pilot, &release);
+    world.searched(pilot);
+    world.searched(diversity);
+    world.finish_search(world.search_id(id, Some(1), None), 1, None);
+    let over = world.htmx_get(&url).await;
+    assert_eq!(over.status, 200);
     assert_eq!(
-        notice(&done),
-        serde_json::json!({"notice": {"kind": "ok", "text": "Season 1: 2 grabbed"}})
+        notice(&over),
+        serde_json::json!({"notice": {"kind": "ok", "text": "Season 1: 1 episode grabbed"}})
     );
+    let html = over.text();
+    assert_eq!(busy(&html), [""; 0]);
     assert!(
-        done.text().contains(&format!(
-            "hx-post=\"/series/{id}/season/1/search\" hx-target=\"this\" hx-swap=\"outerHTML\" aria-label=\"Search Season 1\">Search</button>"
+        html.contains(&format!(
+            "hx-post=\"/series/{id}/season/1/search\" hx-target=\"this\" hx-swap=\"outerHTML\" hx-swap-oob=\"true\" aria-label=\"Search Season 1\">Search</button>"
         )),
-        "the button is the button again: {}",
-        done.text()
+        "the button is the button again: {html}"
     );
     assert_eq!(
-        busy(&world.get(&format!("/series/{id}")).await.text()),
-        None
+        state_cell(&html, pilot),
+        format!("Paused -> /queue#job-{release}")
     );
+    let said = state_cell(&html, diversity);
+    assert!(
+        said.starts_with("Unmonitored | Not found  | 20"),
+        "a row says what its last search came to, and when: {said}"
+    );
+    assert!(!html.contains(&format!("id=\"episode-{dundies}\"")));
 
-    world
-        .htmx(&format!("/series/{id}/episode/{pilot}/search"), &[])
-        .await;
-    let asked = world.search_id(id, None, Some(pilot));
-    world.finish_search(asked, 0, Some("nothing found"));
-    let found = world
-        .htmx_get(&format!("/series/{id}/episode/{pilot}/search?id={asked}"))
-        .await;
-    assert_eq!(
-        notice(&found)["notice"]["text"],
-        "S01E01 Pilot: nothing found"
-    );
-    // The episode came in before the button asked: the notice says so, and the button goes.
-    world.give_file(pilot, "1080p WEB-DL");
-    let here = world
-        .htmx_get(&format!("/series/{id}/episode/{pilot}/search?id={asked}"))
-        .await;
-    assert_eq!(here.text(), "");
-    assert_eq!(
-        notice(&here)["notice"]["text"],
-        "S01E01 Pilot: nothing found"
-    );
+    // Several that end at once are one notice, and one that could not be made is an error.
+    let (url, _) = poller(&html).unwrap();
     world.htmx(&format!("/series/{id}/search"), &[]).await;
-    let whole = world.search_id(id, None, None);
-    world.finish_search(whole, 0, None);
-    let nothing = world
-        .htmx_get(&format!("/series/{id}/search?id={whole}"))
+    world
+        .htmx(&format!("/series/{id}/episode/{dundies}/search"), &[])
         .await;
-    assert_eq!(
-        notice(&nothing)["notice"]["text"],
-        "The Office: nothing new"
+    let html = world.htmx_get(&url).await.text();
+    assert_eq!(busy(&html), ["S02E01 The Dundies", "The Office"]);
+    let (url, _) = poller(&html).unwrap();
+    world.finish_search(world.search_id(id, None, None), 12, None);
+    world.finish_search(
+        world.search_id(id, None, Some(dundies)),
+        0,
+        Some("no indexer answered"),
     );
+    let over = world.htmx_get(&url).await;
+    assert_eq!(
+        notice(&over),
+        serde_json::json!({"notice": {
+            "kind": "error",
+            "text": "The Office: 12 episodes grabbed. S02E01 The Dundies: no indexer answered"
+        }})
+    );
+    assert!(state_cell(&over.text(), dundies).starts_with("Unmonitored | No indexer answered"));
 
-    // A row that is gone (pruned, or the show removed) ends the wait and says nothing.
+    // A row that is gone (pruned) ends the wait and says nothing.
+    let (url, _) = poller(&over.text()).unwrap();
     world
         .htmx(&format!("/series/{id}/season/2/search"), &[])
         .await;
+    let (url, _) = poller(&world.htmx_get(&url).await.text()).unwrap();
     let pruned = world.search_id(id, Some(2), None);
     world
         .db()
         .execute("DELETE FROM series_search WHERE id = ?1", params![pruned])
         .unwrap();
-    let gone = world
-        .htmx_get(&format!("/series/{id}/season/2/search?id={pruned}"))
-        .await;
+    let gone = world.htmx_get(&url).await;
     assert_eq!(gone.status, 200);
     assert_eq!(gone.header("hx-trigger"), None);
-    assert!(gone.text().contains(">Search</button>"));
-    // An id that is another target's says nothing of it.
-    let other = world
-        .htmx_get(&format!("/series/{id}/season/2/search?id={asked}"))
-        .await;
-    assert_eq!(other.header("hx-trigger"), None);
+    assert!(
+        gone.text()
+            .contains("aria-label=\"Search Season 2\">Search</button>")
+    );
 
     let plain = world
         .form(&format!("/series/{id}/season/1/search"), &[])
@@ -2138,6 +2356,25 @@ async fn a_search_is_a_row_of_the_queue_and_its_button_waits_for_it_and_says_wha
         plain.header("location"),
         Some(format!("/series/{id}").as_str())
     );
+}
+
+/// An episode can be fetched and filed between two looks of a page, as one is whose phone was
+/// locked: the page never saw it fetched, and says it is here all the same.
+#[tokio::test]
+async fn an_episode_that_landed_between_two_looks_is_drawn_too() {
+    let world = World::with_indexer("series-landed").await;
+    let id = world.add(526, "any", "none").await;
+    let pilot = world.episode(id, 1, 1);
+    world.htmx(&format!("/series/{id}/search"), &[]).await;
+    let page = world.get(&format!("/series/{id}")).await.text();
+    let (url, _) = poller(&page).unwrap();
+    let release = world.paused_job("Release").await;
+    world.grab(id, pilot, &release);
+    world.give_file(pilot, "1080p WEB-DL");
+    world.settle(&release);
+    let answer = world.htmx_get(&url).await.text();
+    assert_eq!(states(&answer), ["Have"], "{answer}");
+    assert_eq!(sent_season_count(&answer, 1).as_deref(), Some("1/2"));
 }
 
 /// The reviewer turned the only indexer off, and Search said "Searching…" for ever.
@@ -2157,7 +2394,7 @@ async fn a_search_with_no_indexer_on_is_refused_at_once_and_queues_nothing() {
     }
     assert_eq!(world.searches(), []);
     let page = world.get(&format!("/series/{id}")).await.text();
-    assert_eq!(busy(&page), None);
+    assert!(busy(&page).is_empty());
 }
 
 #[tokio::test]
@@ -2168,7 +2405,7 @@ async fn a_search_that_waits_is_asked_once() {
         let again = world
             .htmx(&format!("/series/{id}/season/1/search"), &[])
             .await;
-        assert!(busy(&again.text()).is_some());
+        assert_eq!(busy(&again.text()), ["Season 1"]);
     }
     let season = (id, Some(1), None);
     let asked = world.searches();
@@ -2248,14 +2485,12 @@ async fn a_show_with_a_hostile_name_is_text_on_every_page_and_in_every_answer() 
     world
         .htmx(&format!("/series/{id}/episode/{episode}/search"), &[])
         .await;
-    let asked = world.search_id(id, None, Some(episode));
-    world.finish_search(asked, 1, None);
-    let search = world
-        .htmx_get(&format!("/series/{id}/episode/{episode}/search?id={asked}"))
-        .await;
+    let page = world.get(&format!("/series/{id}")).await.text();
+    world.finish_search(world.search_id(id, None, Some(episode)), 1, None);
+    let search = world.htmx_get(&poller(&page).unwrap().0).await;
     assert_eq!(
         notice(&search)["notice"]["text"],
-        format!("S01E01 {HOSTILE}: 1 grabbed"),
+        format!("S01E01 {HOSTILE}: grabbed"),
         "a notice is text, which the page writes as text"
     );
     assert!(!search.text().contains("<img src=x"));

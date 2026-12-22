@@ -3221,7 +3221,7 @@ async fn a_show_is_added_with_nothing_set_first_and_its_episodes_are_listed_and_
     world.grab(1, diversity, &release);
     browser.goto(&format!("{url}/series/1")).await;
     assert_eq!(browser.eval(&state(pilot)).await, "Have");
-    assert_eq!(browser.eval(&state(diversity)).await, "Grabbed");
+    assert_eq!(browser.eval(&state(diversity)).await, "Paused");
     assert_eq!(browser.eval(&state(dundies)).await, "Wanted");
     photograph_series(&browser, "show").await;
     photograph_series_on_a_phone(&browser, "show").await;
@@ -3421,9 +3421,8 @@ async fn the_newest_season_is_first_and_a_season_with_nothing_to_do_opens_on_a_c
     browser.assert_clean("the seasons of a show").await;
 }
 
-/// How many elements of the page ask the server on a timer about its rows: a row that asks for
-/// itself, or the page's poller. (A busy Search asks about its search.)
-const POLLERS: &str = "document.querySelectorAll('tr[hx-trigger], [hx-trigger*=\"every\"][hx-get*=\"/grabbed\"]').length";
+/// How many elements of the page ask the server on a timer.
+const POLLERS: &str = "document.querySelectorAll('[hx-trigger*=\"every\"]').length";
 
 #[tokio::test]
 async fn one_poller_follows_every_grabbed_row_of_a_show_in_the_browser() {
@@ -3431,7 +3430,7 @@ async fn one_poller_follows_every_grabbed_row_of_a_show_in_the_browser() {
         return;
     };
     let world = World::start("browser-series-poll").await;
-    let id = world.add(526, "any", "all").await;
+    let id = world.add(526, "any", "none").await;
     let (diversity, dundies) = (world.episode(id, 1, 2), world.episode(id, 2, 1));
     let first = world.paused_job("First.Job").await;
     let second = world.paused_job("Second.Job").await;
@@ -3441,8 +3440,8 @@ async fn one_poller_follows_every_grabbed_row_of_a_show_in_the_browser() {
     browser.sign_in(&url, &world.visit.session).await;
     browser.goto(&format!("{url}/series/{id}")).await;
     let state = |id: i64| format!("document.querySelector('#episode-{id} .state')?.textContent");
-    assert_eq!(browser.eval(&state(diversity)).await, "Grabbed");
-    assert_eq!(browser.eval(&state(dundies)).await, "Grabbed");
+    assert_eq!(browser.eval(&state(diversity)).await, "Paused");
+    assert_eq!(browser.eval(&state(dundies)).await, "Paused");
     assert_eq!(
         browser.eval(POLLERS).await,
         1,
@@ -3454,7 +3453,7 @@ async fn one_poller_follows_every_grabbed_row_of_a_show_in_the_browser() {
     browser
         .wait_for(&format!("{} === 'Have'", state(diversity)), 20)
         .await;
-    assert_eq!(browser.eval(&state(dundies)).await, "Grabbed");
+    assert_eq!(browser.eval(&state(dundies)).await, "Paused");
     assert_eq!(browser.eval(POLLERS).await, 1);
     assert_eq!(
         browser
@@ -3543,13 +3542,48 @@ async fn a_search_button_waits_for_its_search_and_a_notice_says_what_it_found_in
     browser
         .wait_for(&format!("{button}?.textContent === 'Searching…'"), 15)
         .await;
-    world.finish_search(world.search_id(id, Some(1), None), 2, None);
+    // The search grabs one episode of the two. Every row it touched, the state of each and what the
+    // page asks next follow it with no reload, and no other row is drawn.
+    let (pilot, diversity) = (world.episode(id, 1, 1), world.episode(id, 1, 2));
+    browser
+        .eval("window.__other = document.querySelector('#season-2 tr.episode'); true")
+        .await;
+    let release = world.paused_job("Release").await;
+    world.grab(id, pilot, &release);
+    world.searched(pilot);
+    world.searched(diversity);
+    world.finish_search(world.search_id(id, Some(1), None), 1, None);
     browser
         .wait_for(
-            "document.getElementById('notice-text')?.textContent === 'Season 1: 2 grabbed'",
+            "document.getElementById('notice-text')?.textContent === 'Season 1: 1 episode grabbed'",
             15,
         )
         .await;
+    let state = |id: i64| {
+        format!(
+            "document.querySelector('#episode-{id} .col-state').textContent.replace(/\\s+/g, ' ').trim()"
+        )
+    };
+    assert_eq!(browser.eval(&state(pilot)).await, "Paused");
+    // A row says what the last search for it came to, in the visitor's own time.
+    browser
+        .wait_for(
+            &format!("{} === 'UnmonitoredNot found just now'", state(diversity)),
+            5,
+        )
+        .await;
+    assert_eq!(browser.eval("window.__other.isConnected").await, true);
+    world.give_file(pilot, "1080p WEB-DL");
+    world.settle(&release);
+    browser
+        .wait_for(&format!("{} === 'Have1080p WEB-DL'", state(pilot)), 15)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('season-1-count').textContent + ' ' + document.getElementById('show-count').textContent")
+            .await,
+        "1/2 1/3"
+    );
     assert_eq!(
         browser.eval(&format!("{button}.textContent")).await,
         "Search"
@@ -3602,7 +3636,7 @@ async fn the_shows_sort_by_a_header_and_the_tabs_list_what_is_wanted_and_upcomin
     browser
         .wait_for(
             &format!(
-                "document.querySelector('#wanted [hx-get^=\"/series/{office}/episode/{pilot}/search\"]')?.textContent === 'Searching…'"
+                "document.querySelector('#wanted #search-series-{office}-episode-{pilot}')?.textContent === 'Searching…'"
             ),
             15,
         )

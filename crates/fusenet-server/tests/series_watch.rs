@@ -1723,13 +1723,15 @@ async fn what_became_of_the_last_search_can_be_asked_of_an_episode_a_season_and_
         .set_monitored(SeriesTarget::Season(id, 1), true)
         .await
         .unwrap();
-    let (rows, total) = w.app.series().wanted(10, 0).await.unwrap();
-    assert_eq!(total, 2);
-    assert_eq!(
-        rows.iter().map(|row| row.search).collect::<Vec<_>>(),
-        [nothing(first), nothing(last)],
-        "the newest first"
-    );
+    let found = w.app.series().wanted(10, 0).await.unwrap();
+    assert_eq!((found.shows.len(), found.episodes), (1, 2));
+    let of_the_wanted: Vec<_> = found.shows[0]
+        .episodes
+        .iter()
+        .filter(|episode| episode.state == EpisodeState::Wanted)
+        .map(|episode| episode.search)
+        .collect();
+    assert_eq!(of_the_wanted, [nothing(last), nothing(first)]);
 }
 
 #[tokio::test]
