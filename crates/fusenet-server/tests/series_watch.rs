@@ -9,8 +9,9 @@
 use crate::series_kit::{DAY, OFFICE, office};
 use crate::series_watch_kit::{SearchRow, Spec, World, pack, release};
 
-use fusenet_server::domain::{EpisodeState, Monitor, SeriesId, SeriesTarget};
-use fusenet_server::series::{SeriesError, Watch};
+use fusenet_server::domain::{EpisodeState, Monitor, SearchNote, SeriesId, SeriesTarget};
+use fusenet_server::series::{SeriesError, ShowDetail, Watch};
+use fusenet_server::store::{LastSearch, SearchResult};
 use fusenet_testserver::{ErrorReply, FakeShow, IndexerFaults, Release, Takedown};
 use fusenet_tv::Resolution;
 use fusenet_tv::choose::ResolutionFilter;
@@ -171,6 +172,8 @@ async fn the_job_of_a_grab_is_in_the_series_category_and_says_a_show_asked() {
 #[tokio::test]
 async fn an_episode_with_a_grab_is_never_grabbed_again_whoever_asks() {
     let mut w = World::start(spec()).await;
+    // The job never ends, so the grab is live all the while.
+    w.dispatcher.pause_all(None).await.unwrap();
     w.tvmaze.set_shows(vec![office(w.now())]);
     w.indexer.set_releases(vec![
         release(E1, Some(TVDB), 1, 1, w.nzb(0)),
@@ -1621,6 +1624,113 @@ async fn a_search_that_ran_keeps_what_it_grabbed_and_why_it_grabbed_nothing_for_
 }
 
 const HOUR: i64 = 3_600;
+
+#[tokio::test]
+async fn what_became_of_the_last_search_can_be_asked_of_an_episode_a_season_and_a_show() {
+    let mut w = World::start(spec()).await;
+    w.dispatcher.pause_all(None).await.unwrap();
+    w.tvmaze.set_shows(vec![two_seasons(w.now())]);
+    w.indexer
+        .set_releases(vec![release(E1, Some(TVDB), 1, 1, w.nzb(0))]);
+    let id = w.add(OFFICE, ResolutionFilter::Any, Monitor::Future).await;
+    let nothing = |at| {
+        Some(LastSearch {
+            at,
+            result: SearchResult {
+                grabbed: 0,
+                note: Some(SearchNote::NothingFound),
+            },
+        })
+    };
+    let silent = |at| {
+        Some(LastSearch {
+            at,
+            result: SearchResult {
+                grabbed: 0,
+                note: Some(SearchNote::NoIndexerAnswered),
+            },
+        })
+    };
+    let grabbed = |at| {
+        Some(LastSearch {
+            at,
+            result: SearchResult {
+                grabbed: 1,
+                note: None,
+            },
+        })
+    };
+    let ask = |w: &World, target| {
+        let series = w.app.series().clone();
+        async move { series.ask_search(target).await.unwrap() }
+    };
+    let detail = |w: &World| {
+        let series = w.app.series().clone();
+        async move { series.detail(id).await.unwrap().unwrap() }
+    };
+    let of_season_one = |detail: &ShowDetail| -> Vec<Option<LastSearch>> {
+        detail.episodes[..3].iter().map(|e| e.search).collect()
+    };
+    let fresh = detail(&w).await;
+    assert_eq!((fresh.search, fresh.season_searches.len()), (None, 0));
+    assert_eq!(of_season_one(&fresh), [None, None, None]);
+
+    // The season: one episode of three is there.
+    ask(&w, SeriesTarget::Season(id, 1)).await;
+    let first = w.clock.now();
+    w.step().await;
+    let shown = detail(&w).await;
+    assert_eq!(shown.season_searches[&1], grabbed(first).unwrap());
+    assert!(!shown.season_searches.contains_key(&2));
+    assert_eq!(shown.search, None, "the show was not searched for");
+    assert_eq!(
+        of_season_one(&shown),
+        [grabbed(first), nothing(first), nothing(first)],
+        "an episode was looked for by the search of its season"
+    );
+
+    // The second episode by itself, while the indexer is down.
+    w.advance(HOUR);
+    w.indexer.set_faults(down());
+    let second = w.episode(id, 1, 2).await.id;
+    ask(&w, SeriesTarget::Episode(id, second)).await;
+    let later = w.clock.now();
+    w.step().await;
+    let shown = detail(&w).await;
+    assert_eq!(
+        of_season_one(&shown),
+        [grabbed(first), silent(later), nothing(first)]
+    );
+    assert_eq!(shown.season_searches[&1], grabbed(first).unwrap());
+
+    // An indexer answers again: the last search is the one it answered.
+    w.indexer.set_faults(IndexerFaults::default());
+    w.advance(HOUR);
+    ask(&w, SeriesTarget::Episode(id, second)).await;
+    let last = w.clock.now();
+    w.step().await;
+    assert_eq!(w.episode(id, 1, 2).await.search, nothing(last));
+
+    // Wanted says the same of the episodes it lists. The show wants nothing yet.
+    ask(&w, SeriesTarget::Show(id)).await;
+    w.step().await;
+    assert_eq!(
+        detail(&w).await.search.map(|search| search.result.note),
+        Some(Some(SearchNote::NothingWanted))
+    );
+    w.app
+        .series()
+        .set_monitored(SeriesTarget::Season(id, 1), true)
+        .await
+        .unwrap();
+    let (rows, total) = w.app.series().wanted(10, 0).await.unwrap();
+    assert_eq!(total, 2);
+    assert_eq!(
+        rows.iter().map(|row| row.search).collect::<Vec<_>>(),
+        [nothing(first), nothing(last)],
+        "the newest first"
+    );
+}
 
 #[tokio::test]
 async fn an_episode_the_feed_missed_is_searched_for_an_hour_after_it_airs() {
