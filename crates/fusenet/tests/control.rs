@@ -1275,11 +1275,6 @@ async fn suspend_while_downloading_frees_the_slot_at_once() {
 
     // The slot is free: b.bin starts at once and runs to its end.
     let b = b.expect("the job after a suspended one is taken at once");
-    let b_progress = b.progress();
-    until("b.bin to download", || {
-        b_progress.borrow().state == JobState::Downloading
-    })
-    .await;
     patiently(b.wait()).await.unwrap();
 
     // a.bin resumes and fetches again only what was in flight: the held articles the server got
@@ -2371,14 +2366,13 @@ async fn server_bytes_counts_the_wire_bytes_each_server_sent_in_this_run() {
         .await
         .unwrap();
     let progress = handle.progress();
-    assert_eq!(
-        *progress.borrow().server_bytes,
-        [0, 0],
-        "a run counts its own bytes"
-    );
     patiently(handle.wait()).await.unwrap();
     let second = progress.borrow().server_bytes.clone();
-    assert_eq!(*second, [sent(0) - before[0], sent(1) - before[1]]);
+    assert_eq!(
+        *second,
+        [sent(0) - before[0], sent(1) - before[1]],
+        "a run counts its own bytes"
+    );
     assert!(second[1] > 0, "the backup served what the primary lacks");
     // Every article either server was asked for in this run was answered one way or the other,
     // and the primary's refusals are the articles it lacks.

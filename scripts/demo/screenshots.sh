@@ -30,8 +30,7 @@ branch=$(git -C "$repo" branch --show-current)
 out=$DEMO_HOME/screenshots/$branch
 mkdir -p "$out"
 
-cookie=$(curl -si -m 20 -H "Origin: $url" --data-urlencode "password=$PASSWORD" "$url/login" |
-  sed -n 's/^set-cookie: *fusenet_session=\([0-9a-f]*\);.*/\1/Ip' | head -1)
+cookie=$(sign_in "$url" "$PASSWORD")
 [ -n "$cookie" ] || { echo "cannot sign in to the demo at $url: run scripts/demo/up.sh" >&2; exit 1; }
 
 # A path's file name: its letters and digits, the rest as dashes.
@@ -48,7 +47,7 @@ commands() {
     jq -cn --arg path "$out/$(name_of "$path")" '{cmd: "screenshot", path: $path}'
   done
 }
-config=$(jq -cn --arg chrome "${FUSENET_CHROME:-google-chrome}" '{chrome: $chrome, port: 9339, width: 1280, height: 900}')
+config=$(jq -cn --arg chrome "${FUSENET_CHROME:-google-chrome}" --argjson port "$CHROME_PORT" '{chrome: $chrome, port: $port, width: 1280, height: 900}')
 answers=$(commands "$@" | node "$repo/crates/fusenet-cli/tests/browser/drive.mjs" "$config")
 if printf '%s\n' "$answers" | grep -q '"ok":false'; then
   printf '%s\n' "$answers" | grep '"ok":false' >&2

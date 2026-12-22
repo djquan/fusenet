@@ -2,7 +2,8 @@
 # Runs the jobs of .github/workflows/ci.yml on Linux the way a GitHub ubuntu-latest runner does:
 # tests on 4 CPUs, as the runner has, with a target directory of their
 # own and TMPDIR on disk, and, where the CPU can fault CPUID, with AVX-512, GFNI and VBMI2 hidden
-# from the tests as on the runner's AMD EPYC. The test build must fit in TEST_BUILD_BUDGET_GIB, which a
+# from the tests as on the runner's AMD EPYC, and Chrome with the runner's fonts, clock and language
+# where DejaVu Sans is installed. The test build must fit in TEST_BUILD_BUDGET_GIB, which a
 # runner's free disk holds with room to spare (the workflow's first step prints its CPUs, memory
 # and free disk): a build bigger than that fails here before it fills the runner's disk.
 #
@@ -83,6 +84,17 @@ job_test() (
     # The UI's browser tests need Chrome and Node 22, as the runner has; here they are required
     # too, so a machine without them says so and does not pass without having looked at a page.
     export FUSENET_REQUIRE_BROWSER=1
+    # The runner's clock is UTC and its language C.UTF-8, which Chrome takes for American English.
+    export TZ=UTC LANG=C.UTF-8 LC_ALL=C.UTF-8
+    unset LANGUAGE
+    # Its `system-ui` is DejaVu Sans, a tenth wider than the Noto Sans of an Ubuntu desktop: a row that
+    # fits here takes a line more there.
+    if [ "$(FONTCONFIG_FILE=$root/scripts/ci-local/fonts.conf fc-match -f '%{family}' system-ui 2> /dev/null)" = "DejaVu Sans" ]; then
+        export FONTCONFIG_FILE=$root/scripts/ci-local/fonts.conf
+    else
+        echo "ci-local: no DejaVu Sans here (fonts-dejavu-core); the pages are drawn in this machine's font" >&2
+    fi
+    echo "ci-local: $("${FUSENET_CHROME:-google-chrome}" --version 2> /dev/null || echo 'no google-chrome'); the runner's is in the runner image's readme (actions/runner-images)"
     build_tests
     if [ "$(target_gib)" -gt "$TEST_BUILD_BUDGET_GIB" ]; then
         # The directory outlives a run, and holds what older builds left. A runner starts empty.

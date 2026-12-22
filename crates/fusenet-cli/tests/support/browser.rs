@@ -18,6 +18,16 @@ use super::serve::reserve;
 
 const DRIVER: &str = concat!(env!("CARGO_MANIFEST_DIR"), "/tests/browser/drive.mjs");
 
+/// The text a phone may show the pages in: its own font, whichever that is, a wide one, and its own
+/// with the browser's text a fifth larger. A row keeps its lines in each (`Browser::face`).
+pub const FACES: [&str; 3] = ["own", "wide", "large"];
+
+/// What of a phone's page is past its right edge, or cut off by it, other than in a line that scrolls.
+const PAST_THE_EDGE: &str = "Array.from(document.querySelectorAll('a, button, summary, select, input, .chip, .entry-headline')) \
+    .filter((e) => e.checkVisibility() && !e.closest('.sr-only, .wide, .tabs, .releases > thead')) \
+    .filter((e) => { const r = e.getBoundingClientRect(); return r.width > 1 && (r.right > innerWidth + 0.5 || r.left < -0.5); }) \
+    .map((e) => e.outerHTML.slice(0, 120))";
+
 fn on_path(names: &[&str]) -> Option<PathBuf> {
     let path = std::env::var_os("PATH")?;
     std::env::split_paths(&path)
@@ -159,6 +169,16 @@ impl Browser {
 
     pub async fn eval(&self, expr: &str) -> Value {
         self.call(json!({"cmd": "eval", "expr": expr})).await
+    }
+
+    /// Shows the page that is open in one of `FACES`. The next page is in the machine's font.
+    pub async fn face(&self, face: &str) {
+        self.call(json!({"cmd": "face", "value": face})).await;
+    }
+
+    /// Asserts that every act and state of a phone's page is on the screen, from edge to edge.
+    pub async fn assert_on_screen(&self, what: &str) {
+        assert_eq!(self.eval(PAST_THE_EDGE).await, json!([]), "{what}");
     }
 
     /// Waits until `expr` is truthy, and gives its value. Panics with the last value after

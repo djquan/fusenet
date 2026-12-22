@@ -778,11 +778,12 @@ textarea:focus-visible {
 
   .nav a {
     flex: 1 1 0;
-    padding: var(--space-3) var(--space-1);
+    min-width: 0;
+    padding: var(--space-3) 0;
     border-left: 0;
     border-top: 2px solid transparent;
     border-radius: 0;
-    font-size: var(--text-small);
+    font-size: min(var(--text-small), 3.4vw);
     text-align: center;
     position: relative;
   }
@@ -1104,6 +1105,34 @@ textarea:focus-visible {
   align-items: center;
 }
 
+/* A line of a phone's row has the font of the phone, which may be a wide one, and the text size of
+   its owner. It never wraps: its end gives way, so the fact that matters least is the last. */
+@media (max-width: 47.5rem) {
+  .release-facts,
+  .release-lands,
+  .result-job,
+  .job .row-facts,
+  .entry .row-facts > [data-f="size"],
+  .entry-when > *,
+  .episodes > tbody > tr > .col-aired,
+  .state-quality,
+  .state-notes,
+  .toggle-word {
+    min-width: 0;
+    overflow-x: clip;
+    text-overflow: ellipsis;
+    white-space: nowrap;
+  }
+
+  .job .row-facts > * + * {
+    margin-left: var(--space-3);
+  }
+
+  .release-facts > * + * {
+    margin-left: var(--space-2);
+  }
+}
+
 /* The Search page */
 
 .search {
@@ -1304,13 +1333,10 @@ a[data-f="category"]:hover,
   font-size: var(--text-small);
 }
 
-/* The facts a phone reads in a line are the table's columns on a wide page, where only the link
+/* The facts a phone reads in lines are the table's columns on a wide page, where only the link
    stays beside the name. */
-.release-facts {
-  display: contents;
-}
-
-.release-facts > span {
+.release-facts,
+.release-lands {
   display: none;
 }
 
@@ -1560,13 +1586,16 @@ a.chip {
   margin-bottom: var(--space-3);
 }
 
-/* On a phone a release is its name, then its facts beside its acts:
+/* On a phone a release is its name, then its facts beside its act:
 
-     | name, over the whole width             |
-     | the sources, if several | state   Grab |
-     | facts, in soft words    |              |
+     | name, over the whole width              |
+     | the sources, if several        |        |
+     | indexer  age  size  grabs      |  Grab  |
+     | where it goes, or its job  ↗   |        |
 
-   The facts of the table's columns are in one line of the title's cell, and the cells are away. */
+   The facts of the table's columns are in one line of the title's cell, and the cells are away. The
+   act keeps its room while there is none, so that a row is as tall whatever its job is at. In a wide
+   font the grabs go first, then the size; the job's word and its category are the last. */
 
 @media (max-width: 47.5rem) {
   .search {
@@ -1596,7 +1625,7 @@ a.chip {
 
   .releases > thead tr {
     display: flex;
-    gap: 0 var(--space-4);
+    gap: 0 var(--space-3);
     align-items: center;
     overflow-x: auto;
     scrollbar-width: none;
@@ -1604,13 +1633,15 @@ a.chip {
   }
 
   .releases > thead tr::before {
-    flex: none;
+    flex: 0 1 auto;
+    line-height: 1.2;
     content: "Sort by";
     color: var(--ink-soft);
     font-size: var(--text-small);
   }
 
   .releases > thead th {
+    flex: none;
     padding: 0;
     border: 0;
   }
@@ -1626,7 +1657,7 @@ a.chip {
 
   .releases > tbody > tr {
     display: grid;
-    grid-template-columns: minmax(0, 1fr) fit-content(62%);
+    grid-template-columns: [facts] minmax(0, auto) [info] 1fr [act] auto;
     column-gap: var(--space-3);
     align-items: center;
     padding: var(--space-2) 0;
@@ -1653,7 +1684,7 @@ a.chip {
 
   .result-sources > summary {
     grid-row: 2;
-    grid-column: 1;
+    grid-column: facts / act;
     flex-wrap: nowrap;
   }
 
@@ -1668,46 +1699,101 @@ a.chip {
   }
 
   .result-sources::details-content {
-    grid-row: 5;
+    grid-row: 6;
     grid-column: 1 / -1;
   }
 
   .release-facts {
-    display: flex;
+    display: block;
     grid-row: 3;
-    grid-column: 1;
+    grid-column: facts / act;
   }
 
-  .release-facts > span {
+  .release-lands,
+  .result-job,
+  .result-blocked {
+    display: block;
+    grid-row: 4;
+    grid-column: facts;
+    color: var(--ink-soft);
+    font-size: var(--text-small);
+    text-align: left;
+  }
+
+  .result-info {
+    display: block;
+    grid-row: 4;
+    grid-column: info;
+    justify-self: start;
+    white-space: nowrap;
+  }
+
+  .releases > tbody > tr > .col-state,
+  .result-state {
+    display: contents;
+  }
+
+  .releases > tbody > tr {
+    --act: 3 / act / 5;
+  }
+
+  .releases > tbody > tr:has(.result-sources) {
+    --act: 2 / act / 5;
+  }
+
+  .releases > tbody > tr > .col-state::before {
+    grid-area: var(--act);
+    height: var(--row-control);
+    content: "";
+  }
+
+  .result-state > :is(.grab-split, [data-regrab]) {
+    grid-area: var(--act);
+  }
+
+  .result-job > a {
     display: inline;
   }
 
-  /* The chip of a release that a job has says where that is. */
-  .release:has(.result-job) .release-lands {
-    display: none;
+  .result-pct {
+    margin-left: var(--space-2);
   }
 
-  .releases > tbody > tr > .col-state {
-    display: block;
-    grid-row: 2 / 4;
-    grid-column: 2;
+  /* The job, or why there can be none, stands where the row says what a grab would do. Which of
+     several sources it came from is in the job's own row. */
+  .release:has(.result-job, .result-blocked) .release-lands,
+  .result-via {
+    display: none;
   }
 
   /* What a refused grab says takes the row's width. */
   .releases > tbody > tr:has(.result-refused) > .col-state {
-    grid-row: 4;
+    display: block;
+    grid-row: 5;
     grid-column: 1 / -1;
   }
 
+  .releases > tbody > tr:has(.result-refused) > .col-state::before {
+    content: none;
+  }
+
+  .result-state:has(.result-refused) {
+    display: flex;
+  }
+
   /* The link and the disclosure stand in a line of facts, and take a finger's touch around it. */
-  .row-facts > a,
+  .row-facts a,
+  .result-job > a,
+  .release .result-info,
   .release .result-sources > summary {
     position: relative;
     min-height: 0;
     margin: 0;
   }
 
-  .row-facts > a::after,
+  .row-facts a::after,
+  .result-job > a::after,
+  .result-info::after,
   .result-sources > summary::after {
     content: "";
     position: absolute;
@@ -2252,7 +2338,10 @@ progress::-moz-progress-bar {
      [ ] Name.Of.The.Job.S01E01.1080p
          Downloading  tv                 | Pause | More |
          31.2%  3.4 GB  0:12:40          |       |      |
-     -----=============-------------------------------- */
+     -----=============--------------------------------
+
+   In a wide font the priority goes first and then the category, which More has too; of the second
+   line, the size. */
 
 @media (max-width: 47.5rem) {
   #queue-readouts {
@@ -2295,13 +2384,24 @@ progress::-moz-progress-bar {
   }
 
   .state--paused {
-    min-width: 0;
+    flex: 0 1 min-content;
     font-size: var(--text-small);
     line-height: 1.3;
   }
 
+  /* Its menu marks the limit there is. */
   .speed-menu {
+    flex: 0 1 auto;
+    min-width: 0;
     margin-left: auto;
+  }
+
+  .speed-menu > summary {
+    display: block;
+    overflow: clip;
+    align-content: center;
+    text-overflow: ellipsis;
+    white-space: nowrap;
   }
 
   .speed-menu > .menu-items {
@@ -2332,7 +2432,17 @@ progress::-moz-progress-bar {
 
   #queue-bar .field--find {
     flex: 1 1 0;
+    min-width: 5rem;
+  }
+
+  #queue-bar .field:has(select) {
+    flex: 0 1 auto;
     min-width: 0;
+  }
+
+  #queue-bar select {
+    width: 100%;
+    text-overflow: ellipsis;
   }
 
   /* The box to type in has a lens and the box to choose from says "All categories": their labels
@@ -2352,16 +2462,21 @@ progress::-moz-progress-bar {
     padding: var(--space-2);
   }
 
+  .bulkbar .btn {
+    padding-inline: var(--space-2);
+  }
+
+  /* The room of the bar, whose acts take three lines in a wide font with large text. */
   .is-picking .page {
-    padding-bottom: 13rem;
+    padding-bottom: 14.5rem;
   }
 
   .is-picking .notice-live {
-    bottom: 11.5rem;
+    bottom: 14.5rem;
   }
 
   .job {
-    grid-template-columns: auto auto auto minmax(0, 1fr) auto;
+    grid-template-columns: auto auto minmax(0, auto) 1fr auto;
     grid-template-rows: auto auto 1fr;
     grid-template-areas:
       "pick name name name name"
@@ -2386,12 +2501,24 @@ progress::-moz-progress-bar {
   }
 
   .job .row-facts {
+    display: block;
     grid-area: facts;
+  }
+
+  /* Why the job waits is said whole. */
+  .job .job-note {
+    display: block;
+    margin: 0;
+    white-space: normal;
   }
 
   .job > .row-actions {
     align-self: center;
     margin: 0 0 0 var(--space-3);
+  }
+
+  .job > .row-actions > .btn {
+    padding-inline: var(--space-2);
   }
 
   .job-wire b {
@@ -2421,12 +2548,26 @@ progress::-moz-progress-bar {
     display: none;
   }
 
-  .job-num--rate {
-    align-items: flex-start;
+  /* A size cut short is another size: one that does not fit wraps under its line, out of sight. */
+  .job-num--size {
+    flex-wrap: wrap;
+    gap: 0;
+    height: 1lh;
+    min-width: 0;
+    overflow: clip;
   }
 
-  /* A note says why the job waits, and has the size's line. */
-  .job:has(.job-note:not(:empty)) .job-num--size {
+  .job-num--size::before {
+    content: "\200B";
+  }
+
+  .job-num--rate {
+    align-items: flex-start;
+    white-space: nowrap;
+  }
+
+  /* A note says why the job waits, and has the line of the numbers: the fuse says how far it is. */
+  .job:has(.job-note:not(:empty)) :is(.job-num, .job-wire b) {
     display: none;
   }
 }
@@ -2597,6 +2738,19 @@ progress::-moz-progress-bar {
   width: 10rem;
 }
 
+.entry-when {
+  display: contents;
+}
+
+/* The size stands between the category and the time. */
+.entry [data-f="size"] {
+  order: 1;
+}
+
+.entry-when > time {
+  order: 2;
+}
+
 .list-head:has(#history-acts) {
   justify-content: flex-end;
 }
@@ -2652,8 +2806,11 @@ progress::-moz-progress-bar {
    of a failed job is in its Details, so that the three buttons leave its facts two lines.
 
      Name.Of.The.Job.S01E01.1080p
-     Missing articles  tv      | Details | Retry | More |
-     23 min ago                |         |       |      | */
+     Missing articles          | Details | Retry | More |
+     23 min ago  tv            |         |       |      |
+
+   Why it failed is said whole, on two lines if it must, and then has the room of the line under it,
+   whose facts are in the Details as well. In that line the category gives way to the time. */
 
 @media (max-width: 47.5rem) {
   .facts > div,
@@ -2715,8 +2872,41 @@ progress::-moz-progress-bar {
   }
 
   .entry .row-facts {
+    display: grid;
     grid-area: 2 / 1;
+    grid-template-rows: auto minmax(0, 1fr);
+    grid-template-columns: auto minmax(0, 1fr);
     align-self: start;
+    min-height: 2lh;
+  }
+
+  .entry-headline {
+    grid-column: 1 / -1;
+  }
+
+  .entry-when {
+    container-type: size;
+    display: flex;
+    align-self: stretch;
+    grid-row: 2;
+    grid-column: 1 / -1;
+    gap: var(--space-3);
+    align-items: baseline;
+  }
+
+  .entry-when > time {
+    flex: none;
+    max-width: 100%;
+  }
+
+  .entry-when > [data-f="category"] {
+    order: 3;
+  }
+
+  @container (height < 1em) {
+    .entry-when > * {
+      display: none;
+    }
   }
 
   .entry > .row-actions,
@@ -4002,7 +4192,7 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 }
 
 .state-quality,
-.state-note {
+.state-notes {
   color: var(--ink-soft);
   font-size: var(--text-small);
 }
@@ -4176,10 +4366,6 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     clip-path: inset(50%);
   }
 
-  .episodes--wanted .state--wanted + .state-note::before {
-    content: none;
-  }
-
   .show-facts {
     gap: 0 var(--space-3);
   }
@@ -4200,21 +4386,50 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     gap: var(--space-2);
   }
 
+  .season-actions {
+    min-width: 0;
+  }
+
+  /* The tick is said by the box: its word gives way to the name of the season. */
+  .show .season-head > :is(h2, .season-count) {
+    flex: none;
+  }
+
+  .show-head > .page-head > .row-actions {
+    max-width: 100%;
+  }
+
+  .show-head .row-actions > .btn {
+    flex: none;
+    padding-inline: var(--space-2);
+  }
+
+  .show-head .row-actions > .toggle,
+  .season-actions > .toggle {
+    flex: 0 1 auto;
+    min-width: 0;
+  }
+
   .season-actions > .toggle {
     padding-left: 0;
+  }
+
+  .toggle::after {
+    flex: none;
   }
 
   .show :is(.season-count, .show-facts) progress {
     display: none;
   }
 
-  /* An episode is its title over its air date and what it is, with its toggle and its act beside
-     both. Every row has the room of the second line that a search's result takes. */
+  /* An episode is its title, then its air date and what it is, then why it is not here, with its
+     toggle and its act beside them. Every row has the room of that last line, which a search's result
+     takes. In a wide font the quality goes first, then the date; the state is the last. */
   .episodes > tbody > tr {
     grid-template-columns:
-      [number] var(--number) [title aired] auto [state] minmax(0, 1fr)
+      [number] var(--number) [title aired] minmax(0, auto) [state] auto [quality] minmax(0, 1fr)
       [monitor] var(--monitor) [act] var(--act);
-    grid-template-rows: auto auto auto;
+    grid-template-rows: auto auto auto auto;
     gap: 0 var(--space-2);
     align-content: center;
     align-items: start;
@@ -4242,17 +4457,41 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     display: none;
   }
 
-  .episodes > tbody > tr > .col-aired:empty + .col-state {
-    grid-column: title / monitor;
+  .episodes > tbody > tr > .col-state {
+    display: contents;
   }
 
-  .episodes > tbody > tr > :is(.col-aired, .col-state) {
+  .episodes > tbody > tr > .col-aired,
+  .episodes .col-state > :is(.state, .state-quality) {
     grid-row: 2;
     font-size: var(--text-small);
   }
 
-  a + .state-quality {
+  .episodes .col-state > .state {
+    grid-column: state;
+  }
+
+  .episodes .col-aired:empty + .col-state > .state {
+    grid-column: title / quality;
+  }
+
+  .episodes .col-state > .state-quality {
+    grid-column: quality;
     margin-left: 0;
+  }
+
+  /* A link is wider than its word. */
+  .episodes .col-state > a.state + .state-quality {
+    margin-left: calc(-1 * var(--space-2));
+  }
+
+  .episodes .col-state > .state-notes {
+    grid-row: 3;
+    grid-column: title / monitor;
+  }
+
+  .state-notes > :first-child::before {
+    content: none;
   }
 
   /* The source of a file would take a second line as it lands. Its name in the Details has it. */
@@ -4261,12 +4500,12 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   }
 
   .episodes > tbody > tr > :is(.col-monitor, .col-act) {
-    grid-row: 1 / 3;
+    grid-row: 1 / 4;
     align-self: center;
   }
 
   .episode-panel > summary {
-    grid-row: 1 / 3;
+    grid-row: 1 / 4;
   }
 }
 

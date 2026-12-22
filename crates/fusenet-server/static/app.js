@@ -909,6 +909,15 @@
   body.addEventListener('htmx:load', (event) => localize(event.target));
   setInterval(() => localize(document), 30000);
 
+  // A line of facts that a narrow page may cut has all of them in its title.
+  const lines = '.release-facts, .release-lands, .result-job, .state-notes, .job .row-facts, .entry .row-facts';
+  body.addEventListener('pointerover', (event) => {
+    const line = event.target.closest(lines);
+    if (!line) return;
+    const facts = Array.from(line.children, (fact) => fact.textContent.trim()).filter(Boolean);
+    line.title = facts.join(', ') || line.textContent;
+  });
+
   // An indexer was added: the list is made again with the forms shut, and the focus goes back to
   // the button that opened them, where the notice says what was added.
   body.addEventListener('htmx:load', (event) => {
