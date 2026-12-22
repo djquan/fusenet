@@ -1,45 +1,34 @@
-//! Notifications up to the transport: what is written down with the commit that made it happen,
-//! what it becomes for which destination, and what a crash leaves (`docs/features/plan.md`).
+//! Notifications: what is written down with the commit that made it happen, what it becomes for
+//! which destination, and what a crash leaves (`docs/features/plan.md`).
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fusenet_server::add::Wanted;
 use fusenet_server::domain::notice::Event;
 use fusenet_server::domain::{EpisodeState, FailKind, NzoId, SeriesId, Timestamp};
-use fusenet_server::notify::Notify;
 use fusenet_server::store::{ClaimedMessage, Store};
 use fusenet_testserver::FakeShow;
 
 use crate::common::{self, TempDir};
+use crate::notify_kit::{Phone, SITE, TOKEN, USER, destination, said};
 use crate::series_kit::OFFICE;
-use crate::series_watch_kit::{DAY, Spec, World, pack};
+use crate::series_watch_kit::{DAY, Spec, pack};
 
 const TVDB: u32 = 73_244;
 
 /// Three destinations: one that wants what is on by default, one that is told of finished
 /// downloads alone, and one that is off.
-const DESTINATIONS: &str = r#"
-[[notify]]
-name = "Phone"
-kind = "pushover"
-user_key = "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuu"
-app_token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-
-[[notify]]
-name = "Log"
-kind = "pushover"
-events = ["finished"]
-user_key = "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuu"
-app_token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-
-[[notify]]
-name = "Off"
-kind = "pushover"
-enabled = false
-events = ["episode", "finished"]
-user_key = "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuu"
-app_token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
-"#;
+fn destinations() -> String {
+    [
+        destination("Phone", ""),
+        destination("Log", "events = [\"finished\"]\ndevice = \"log\""),
+        destination(
+            "Off",
+            "enabled = false\nevents = [\"episode\", \"finished\"]",
+        ),
+    ]
+    .concat()
+}
 
 const PACK: &str = "The.Office.S01.1080p.WEB.h264-GRP";
 
@@ -87,14 +76,12 @@ async fn claim(store: &Store, to: &[&str], now: i64) -> Option<ClaimedMessage> {
 
 #[tokio::test]
 async fn a_season_pack_is_one_message_to_each_destination_that_wants_episodes() {
-    let mut w = World::start(Spec {
-        series: DESTINATIONS,
-        ..Spec::new(&[
-            ("The.Office.S01E01.1080p.WEB.h264-GRP.mkv", 60_000),
-            ("The.Office.S01E02.1080p.WEB.h264-GRP.mkv", 70_000),
-        ])
-    })
-    .await;
+    let files = [
+        ("The.Office.S01E01.1080p.WEB.h264-GRP.mkv", 60_000),
+        ("The.Office.S01E02.1080p.WEB.h264-GRP.mkv", 70_000),
+    ];
+    let mut phone = Phone::start(Spec::new(&files), &destinations()).await;
+    let w = &mut phone.world;
     let show = FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
         .tvdb(TVDB)
         .episode(1, 1, "Pilot", Some(w.now() - 30 * DAY))
@@ -117,34 +104,42 @@ async fn a_season_pack_is_one_message_to_each_destination_that_wants_episodes() 
         ("The Office", "2 episodes of season 1 are ready")
     );
 
-    let mut notify = Notify::new(w.app.clone());
-    assert!(notify.step().await);
-    assert!(
-        w.store.waiting_messages().await.unwrap().is_empty(),
-        "the next episode may be seconds away"
-    );
-    w.advance(31);
-    assert!(notify.step().await);
-    assert!(notify.step().await);
-    let waiting = w.store.waiting_messages().await.unwrap();
-    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    let landed = w.now();
+    phone.step().await;
+    assert_eq!(phone.asked(), 0, "the next episode may be seconds away");
+    phone.told().await;
+    phone.step().await;
+    let messages = phone.messages();
+    assert_eq!(messages.len(), 1, "one message, to the one that wants it");
     assert_eq!(
-        waiting["Phone"], 1,
-        "one message, which waits for its service"
+        said(&messages[0]),
+        ("The Office", "2 episodes of season 1 are ready")
     );
-    assert!(w.store.notice_topics().await.unwrap().is_empty());
+    let link = format!("{SITE}/series/{}", id.get());
+    let field = |name| messages[0].field(name);
+    assert_eq!(field("url"), Some(link.as_str()));
+    assert_eq!(field("timestamp"), Some(landed.to_string().as_str()));
+    assert_eq!((field("user"), field("token")), (Some(USER), Some(TOKEN)));
+    assert_eq!((field("device"), field("sound")), (None, None));
+    assert_eq!(
+        phone.pushover.requests(),
+        ["/1/messages.json"],
+        "no key is in the address"
+    );
+    let topics = phone.world.store.notice_topics().await.unwrap();
+    let mut left = topics.iter().flat_map(|topic| &topic.waiting);
+    assert!(left.all(|waiting| matches!(waiting.event, Event::Works { .. })));
+    assert_eq!((phone.waiting().await, phone.trouble().await), (0, vec![]));
 }
 
 #[tokio::test]
 async fn a_download_nobody_watches_for_is_told_of_when_it_finishes_and_when_it_fails() {
-    let w = World::start(Spec {
-        series: DESTINATIONS,
-        ..Spec::new(&[("Some.Film.2020.1080p.WEB.h264-GRP.mkv", 60_000)])
-    })
-    .await;
+    let files = [("Some.Film.2020.1080p.WEB.h264-GRP.mkv", 60_000)];
+    let mut phone = Phone::start(Spec::new(&files), &destinations()).await;
+    let w = &phone.world;
     let snap = w.app.snapshot();
     let add = |name: &'static str| {
-        let (w, snap) = (&w, &snap);
+        let snap = &snap;
         async move {
             let upload = w.dir.path().join(format!("{name}.nzb"));
             std::fs::write(&upload, w.nzb_all()).unwrap();
@@ -171,11 +166,18 @@ async fn a_download_nobody_watches_for_is_told_of_when_it_finishes_and_when_it_f
             Event::download_failed(&bad, "Bad", FailKind::Incomplete),
         ]
     );
-    w.advance(31);
-    assert!(Notify::new(w.app.clone()).step().await);
-    let waiting = w.store.waiting_messages().await.unwrap();
-    assert_eq!((waiting["Log"], waiting["Phone"]), (1, 1));
-    assert_eq!(waiting.len(), 2, "{waiting:?}");
+    phone.told().await;
+    let messages = phone.messages();
+    let to_log = |device| {
+        let to = messages.iter().filter(move |m| m.field("device") == device);
+        to.map(said).collect::<Vec<_>>()
+    };
+    assert_eq!(to_log(Some("log")), [("A download finished", "Good")]);
+    assert_eq!(
+        to_log(None),
+        [("A download failed", "Bad: Missing articles")]
+    );
+    assert_eq!(messages.len(), 2);
 }
 
 #[tokio::test]
@@ -251,11 +253,27 @@ async fn a_destination_is_in_trouble_from_a_message_given_up_until_the_next_that
     let two = claim(&store, &["A"], 152).await.unwrap();
     store.end_message(two.id, at(153), None).await.unwrap();
     assert!(store.unreached_destinations().await.unwrap().is_empty());
-    store.forget_messages_but(names(&["A"])).await.unwrap();
+    store.forget_messages(names(&["A"]), at(0)).await.unwrap();
     assert!(
         store.waiting_messages().await.unwrap().is_empty(),
         "B was removed"
     );
+}
+
+#[tokio::test]
+async fn trouble_is_forgotten_for_the_destination_that_was_mended_and_no_other() {
+    let dir = TempDir::new("notices-mended");
+    let store = Store::open(common::lock(dir.path())).unwrap();
+    store.add_notice(finished(1), at(100)).await.unwrap();
+    route(&store, &["A", "B"], 150).await;
+    for _ in 0..2 {
+        let message = claim(&store, &["A", "B"], 150).await.unwrap();
+        let why = Some("No.".to_owned());
+        store.end_message(message.id, at(151), why).await.unwrap();
+    }
+    store.forget_trouble("A".to_owned()).await.unwrap();
+    let unreached = store.unreached_destinations().await.unwrap();
+    assert_eq!(unreached.into_keys().collect::<Vec<_>>(), ["B"]);
 }
 
 #[tokio::test]

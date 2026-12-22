@@ -9,6 +9,7 @@
 mod common;
 mod dispatch_kit;
 mod jobs_kit;
+mod notify_kit;
 mod outbound_support;
 mod sab_rows;
 mod sab_support;
@@ -73,6 +74,9 @@ mod memory;
 mod metrics;
 mod metrics_store;
 mod notify;
+mod notify_health;
+mod notify_seam;
+mod notify_send;
 mod outbound;
 mod outbound_address;
 mod outbound_bodies;

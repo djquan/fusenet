@@ -1,0 +1,225 @@
+//! What the health watcher of the notifications tells of, against a real news server, a real fake
+//! indexer and a fake Pushover: a stop that lasts, a stop that is over at once, a service that
+//! flaps, and what waits for a person.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use fusenet_server::notify::Notify;
+use fusenet_server::server_status::{self, Probe};
+use fusenet_testserver::{ErrorReply, FakeShow, Faults, IndexerFaults};
+
+use crate::notify_kit::{Phone, SITE, destination, eventually, said};
+use crate::series_kit::OFFICE;
+use crate::series_watch_kit::{DAY, Spec};
+
+const STOPPED: &str = "events = [\"stopped\"]";
+const ATTENTION: &str = "events = [\"attention\"]";
+
+/// Half a minute passes, and the watcher looks.
+async fn look(phone: &mut Phone) {
+    phone.world.advance(30);
+    phone.step().await;
+}
+
+/// The news server goes down, or comes back, and a job finds out.
+async fn news(phone: &Phone, up: bool) {
+    phone.world.news.set_faults(Faults {
+        close_new_sessions: !up,
+        ..Faults::default()
+    });
+}
+
+fn is_up(phone: &Phone) -> bool {
+    let seen = phone.world.app.server_status().get("news");
+    matches!(seen, Some(seen) if matches!(seen.probe, Probe::Ok { .. }))
+}
+
+async fn a_job_finds_out(phone: &Phone) {
+    let status = phone.world.app.server_status();
+    let server = status.servers().remove(0);
+    let found = server_status::probe(&server.target()).await;
+    status.record(&server.name, server.login, found);
+}
+
+/// A phone that is told of services, whose news server works.
+async fn working() -> Phone {
+    let mut phone = Phone::start(Spec::new(&[]), &destination("Phone", STOPPED)).await;
+    a_job_finds_out(&phone).await;
+    assert!(is_up(&phone));
+    for _ in 0..6 {
+        look(&mut phone).await;
+    }
+    assert_eq!(phone.asked(), 0, "that it works is no news");
+    phone
+}
+
+fn titles(phone: &Phone) -> Vec<String> {
+    let messages = phone.messages();
+    messages.iter().map(|m| said(m).0.to_owned()).collect()
+}
+
+/// Down until it was told of, then up until that was.
+async fn a_stop_and_its_end(phone: &mut Phone) {
+    news(phone, false).await;
+    a_job_finds_out(phone).await;
+    for _ in 0..6 {
+        look(phone).await;
+    }
+    news(phone, true).await;
+    a_job_finds_out(phone).await;
+    for _ in 0..6 {
+        look(phone).await;
+    }
+}
+
+#[tokio::test]
+async fn a_server_that_stops_for_a_minute_is_no_message() {
+    let mut phone = working().await;
+    news(&phone, false).await;
+    a_job_finds_out(&phone).await;
+    look(&mut phone).await;
+    news(&phone, true).await;
+    look(&mut phone).await;
+    // The watcher itself had the server asked again: no job runs, and the check of every failing
+    // server is two minutes away.
+    eventually("the server is known to be back", || is_up(&phone)).await;
+    for _ in 0..12 {
+        look(&mut phone).await;
+    }
+    assert_eq!(phone.asked(), 0);
+}
+
+#[tokio::test]
+async fn a_server_that_stops_for_three_minutes_is_one_message_and_one_when_it_works_again() {
+    let mut phone = working().await;
+    news(&phone, false).await;
+    a_job_finds_out(&phone).await;
+    for _ in 0..6 {
+        look(&mut phone).await;
+    }
+    let messages = phone.messages();
+    assert_eq!(messages.len(), 1);
+    let (title, body) = said(&messages[0]);
+    assert_eq!(title, "news stopped working");
+    assert!(body.starts_with("Could not reach 127.0.0.1:"), "{body}");
+    let link = format!("{SITE}/settings/servers");
+    assert_eq!(messages[0].field("url"), Some(link.as_str()));
+
+    // A restart in the middle says nothing a second time.
+    phone.notify = Notify::new(phone.world.app.clone());
+    for _ in 0..20 {
+        look(&mut phone).await;
+    }
+    assert_eq!(phone.asked(), 1);
+
+    news(&phone, true).await;
+    a_job_finds_out(&phone).await;
+    for _ in 0..6 {
+        look(&mut phone).await;
+    }
+    assert_eq!(titles(&phone), ["news stopped working", "news works again"]);
+    assert_eq!(said(&phone.messages()[1]).1, "News server");
+}
+
+#[tokio::test]
+async fn a_server_that_came_back_while_fusenet_was_down_is_said_to_work() {
+    let mut phone = working().await;
+    news(&phone, false).await;
+    a_job_finds_out(&phone).await;
+    for _ in 0..6 {
+        look(&mut phone).await;
+    }
+    news(&phone, true).await;
+    a_job_finds_out(&phone).await;
+    phone.notify = Notify::new(phone.world.app.clone());
+    for _ in 0..6 {
+        look(&mut phone).await;
+    }
+    assert_eq!(titles(&phone), ["news stopped working", "news works again"]);
+}
+
+#[tokio::test]
+async fn a_server_that_flaps_is_told_of_once_in_the_hour() {
+    let mut phone = working().await;
+    a_stop_and_its_end(&mut phone).await;
+    assert_eq!(phone.asked(), 2);
+    for _ in 0..4 {
+        a_stop_and_its_end(&mut phone).await;
+    }
+    assert_eq!(phone.asked(), 2, "{:?}", titles(&phone));
+}
+
+#[tokio::test]
+async fn an_indexer_that_refuses_the_key_is_a_message_and_one_that_fails_once_is_none() {
+    let mut phone = Phone::start(Spec::new(&[]), &destination("Phone", STOPPED)).await;
+    let refuses = |status, code, description: &str| IndexerFaults {
+        error: Some(ErrorReply {
+            status,
+            code,
+            description: description.to_owned(),
+        }),
+        ..IndexerFaults::default()
+    };
+    let show = FakeShow::new(OFFICE, "The Office", Some("2005-03-24")).episode(
+        1,
+        1,
+        "Pilot",
+        Some(phone.world.now() - 30 * DAY),
+    );
+    phone.world.tvmaze.set_shows(vec![show]);
+    phone.world.indexer.set_faults(refuses(503, 900, "down"));
+    phone.world.add_all(OFFICE).await;
+    phone.world.step().await;
+    for _ in 0..8 {
+        look(&mut phone).await;
+    }
+    assert_eq!(phone.asked(), 0, "it was asked once and failed once");
+
+    phone
+        .world
+        .indexer
+        .set_faults(refuses(200, 100, "Incorrect user credentials"));
+    phone.world.advance(3_600);
+    phone.world.step().await;
+    for _ in 0..8 {
+        look(&mut phone).await;
+    }
+    let messages = phone.messages();
+    assert_eq!(titles(&phone), ["Fake stopped working"]);
+    assert_eq!(said(&messages[0]).1, "The API key was refused.");
+}
+
+#[tokio::test]
+async fn a_disk_with_no_room_and_an_app_out_of_step_are_told_of_once() {
+    let app = "\n[[app]]\nname = \"Sonarr\"\nkind = \"sonarr\"\nurl = \"http://127.0.0.1:1\"\n\
+               api_key = \"k\"\nfusenet_url = \"http://127.0.0.1:2\"\ncategory = \"gone\"\n";
+    let to = format!("{}{app}", destination("Phone", ATTENTION));
+    let spec = Spec {
+        downloads: "download_free = \"5G\"\n",
+        ..Spec::new(&[])
+    };
+    let mut phone = Phone::start(spec, &to).await;
+    phone.world.store.set_disk_pause(true).await.unwrap();
+    for _ in 0..20 {
+        look(&mut phone).await;
+    }
+    let messages = phone.messages();
+    let mut told: Vec<_> = messages.iter().map(said).collect();
+    told.sort_unstable();
+    assert_eq!(told.len(), 2, "{told:?}");
+    assert_eq!(
+        told[0],
+        ("Downloads are paused", "Less than 4.7 GB is free.")
+    );
+    assert_eq!(told[1].0, "Sonarr is out of step");
+    assert!(told[1].1.contains("the category gone"), "{told:?}");
+
+    // It fills up again within six hours: the same matter.
+    phone.world.store.set_disk_pause(false).await.unwrap();
+    look(&mut phone).await;
+    phone.world.store.set_disk_pause(true).await.unwrap();
+    for _ in 0..4 {
+        look(&mut phone).await;
+    }
+    assert_eq!(phone.asked(), 2);
+}

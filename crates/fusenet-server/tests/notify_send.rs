@@ -1,0 +1,313 @@
+//! How a message is sent through a fake Pushover: what it says, what is given up, what is tried
+//! again, and what a person who turns a destination on is not sent.
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use fusenet_server::domain::notice::Event;
+use fusenet_server::domain::{FailKind, MovieId};
+use fusenet_server::notify::Notify;
+use fusenet_testserver::{HttpFaults, PushoverConfig};
+
+use crate::common::nzo;
+use crate::notify_kit::{Phone, TOKEN, USER, destination, destination_with, eventually, said};
+use crate::series_watch_kit::{DAY, Spec};
+
+const FINISHED: &str = "events = [\"finished\"]";
+
+async fn phone(destinations: &str) -> Phone {
+    Phone::start(Spec::new(&[]), destinations).await
+}
+
+fn failing() -> HttpFaults {
+    HttpFaults {
+        error: true,
+        ..HttpFaults::default()
+    }
+}
+
+/// More than the longest wait between two tries.
+const LATER: i64 = 7_300;
+
+#[tokio::test]
+async fn a_refusal_is_given_up_at_once_and_says_why() {
+    let wrong = "x".repeat(30);
+    let known = || PushoverConfig::new(TOKEN, USER);
+    let spent = PushoverConfig {
+        remaining: 0,
+        ..known()
+    };
+    for (user, token, config, why) in [
+        (wrong.as_str(), TOKEN, known(), "The user key is not valid."),
+        (
+            USER,
+            wrong.as_str(),
+            known(),
+            "The application token is not valid.",
+        ),
+        (
+            USER,
+            TOKEN,
+            spent,
+            "Pushover answered with an error: application is over its monthly message limit.",
+        ),
+    ] {
+        let to = destination_with("Phone", user, token, FINISHED);
+        let mut phone = Phone::on(Spec::new(&[]), &to, config).await;
+        phone.finishes(1).await;
+        phone.told().await;
+        for _ in 0..5 {
+            phone.world.advance(LATER);
+            phone.step().await;
+        }
+        assert_eq!(phone.asked(), 1, "{why}");
+        let trouble = phone.trouble().await;
+        assert_eq!(trouble, [("Phone".to_owned(), why.to_owned())]);
+        assert_eq!(phone.waiting().await, 0);
+    }
+}
+
+#[tokio::test]
+async fn a_5xx_is_tried_five_times_in_all_and_then_given_up() {
+    let mut phone = phone(&destination("Phone", FINISHED)).await;
+    phone.faults(failing());
+    phone.finishes(1).await;
+    phone.told().await;
+    phone.step().await;
+    assert_eq!(phone.asked(), 1, "the next try waits");
+    assert!(phone.trouble().await.is_empty(), "it is not given up");
+    for (wait, asked) in [(60, 2), (300, 3), (1_800, 4), (7_200, 5)] {
+        phone.world.advance(wait - 1);
+        phone.step().await;
+        assert_eq!(phone.asked(), asked - 1, "not before {wait} s");
+        phone.world.advance(1);
+        phone.step().await;
+        assert_eq!(phone.asked(), asked, "after {wait} s");
+    }
+    phone.world.advance(LATER);
+    phone.step().await;
+    assert_eq!(phone.asked(), 5);
+    let why = "Pushover answered with an error (HTTP 500).";
+    assert_eq!(phone.trouble().await, [("Phone".into(), why.into())]);
+
+    phone.faults(HttpFaults::default());
+    phone.finishes(2).await;
+    phone.told().await;
+    assert_eq!(said(&phone.messages()[0]), ("A download finished", "Job 2"));
+    assert!(phone.trouble().await.is_empty(), "it is reached again");
+}
+
+#[tokio::test]
+async fn an_answer_that_is_lost_is_asked_for_again() {
+    let mut phone = phone(&destination("Phone", FINISHED)).await;
+    phone.faults(HttpFaults {
+        lose: 1,
+        ..HttpFaults::default()
+    });
+    phone.finishes(1).await;
+    phone.told().await;
+    phone.world.advance(60);
+    phone.step().await;
+    phone.world.advance(LATER);
+    phone.step().await;
+    assert_eq!(phone.asked(), 2);
+    assert!(phone.trouble().await.is_empty());
+    assert_eq!(phone.waiting().await, 0);
+}
+
+#[tokio::test]
+async fn a_stop_in_the_middle_of_a_send_costs_a_try_and_not_the_message() {
+    let mut phone = phone(&destination("Phone", FINISHED)).await;
+    phone.finishes(1).await;
+    phone.world.advance(31);
+    phone.faults(HttpFaults {
+        hold: true,
+        ..HttpFaults::default()
+    });
+    for asked in 1..=5 {
+        let mut before = Notify::new(phone.world.app.clone());
+        let sending = tokio::spawn(async move { before.step().await });
+        let pushover = &phone.pushover;
+        eventually("the send is at the service", || {
+            pushover.requests().len() == asked
+        })
+        .await;
+        sending.abort();
+        let _ = sending.await;
+        phone.notify = Notify::new(phone.world.app.clone());
+        phone.step().await;
+        assert_eq!(phone.asked(), asked, "a restart does not send it at once");
+        phone.world.advance(LATER);
+    }
+    phone.faults(HttpFaults::default());
+    phone.step().await;
+    assert_eq!(phone.asked(), 5, "five tries, each a process that stopped");
+    let why = "fusenet stopped while it was sent.";
+    assert_eq!(phone.trouble().await, [("Phone".into(), why.into())]);
+}
+
+#[tokio::test]
+async fn a_destination_that_does_not_answer_holds_up_no_other_and_spends_one_try_a_step() {
+    let both = [
+        destination("Down", "events = [\"finished\", \"movie\"]"),
+        destination("Up", FINISHED),
+    ];
+    let mut phone = phone(&both.concat()).await;
+    phone
+        .happens(Event::movie_ready(MovieId::new(1), "Film", None))
+        .await;
+    phone.finishes(1).await;
+    phone.faults(HttpFaults {
+        lose: 1,
+        ..HttpFaults::default()
+    });
+    phone.told().await;
+    assert_eq!(phone.asked(), 2, "one to each");
+    let waiting = phone.world.store.waiting_messages().await.unwrap();
+    assert_eq!(waiting.get("Down"), Some(&2));
+    assert_eq!(waiting.get("Up"), None);
+    phone.step().await;
+    assert_eq!(phone.asked(), 3, "its second message was not tried before");
+}
+
+#[tokio::test]
+async fn a_destination_turned_on_after_a_week_is_not_sent_the_week() {
+    let off = destination("Phone", "enabled = false\nevents = [\"finished\"]");
+    let mut phone = phone(&off).await;
+    for n in 0..7 {
+        phone.finishes(n).await;
+        phone.told().await;
+        phone.world.advance(DAY);
+    }
+    phone.tell(&destination("Phone", FINISHED)).await;
+    phone.told().await;
+    phone.step().await;
+    assert_eq!(phone.asked(), 0);
+    phone.finishes(8).await;
+    phone.told().await;
+    assert_eq!(said(&phone.messages()[0]), ("A download finished", "Job 8"));
+    assert_eq!(phone.asked(), 1);
+}
+
+#[tokio::test]
+async fn a_destination_turned_off_while_it_was_down_is_not_sent_what_waited() {
+    let on = destination("Phone", FINISHED);
+    let mut phone = phone(&on).await;
+    phone.faults(failing());
+    phone.finishes(1).await;
+    phone.told().await;
+    phone.tell(&destination("Phone", "enabled = false")).await;
+    phone.step().await;
+    phone.faults(HttpFaults::default());
+    phone.tell(&on).await;
+    phone.world.advance(LATER);
+    phone.step().await;
+    assert_eq!((phone.asked(), phone.messages().len()), (1, 0));
+}
+
+#[tokio::test]
+async fn what_waited_while_fusenet_did_not_run_for_days_is_forgotten_without_a_trouble() {
+    let mut phone = phone(&destination("Phone", FINISHED)).await;
+    phone.faults(failing());
+    phone.finishes(1).await;
+    phone.told().await;
+    phone.finishes(2).await;
+    phone.world.advance(3 * DAY);
+    phone.faults(HttpFaults::default());
+    phone.notify = Notify::new(phone.world.app.clone());
+    phone.step().await;
+    phone.step().await;
+    assert_eq!(phone.asked(), 1, "the one try before the stop");
+    assert_eq!((phone.waiting().await, phone.trouble().await), (0, vec![]));
+}
+
+#[tokio::test]
+async fn what_was_unsaid_before_a_stop_is_said_with_what_came_after() {
+    let mut phone = phone(&destination("Phone", FINISHED)).await;
+    phone.finishes(1).await;
+    phone.world.advance(3 * DAY);
+    phone.finishes(2).await;
+    phone.told().await;
+    let messages = phone.messages();
+    assert_eq!(said(&messages[0]), ("2 downloads finished", "Job 1\nJob 2"));
+}
+
+#[tokio::test]
+async fn a_hostile_name_reaches_the_phone_as_one_line_with_no_key_in_it() {
+    let mut phone = phone(&destination("Phone", "")).await;
+    let key = phone.world.app.snapshot();
+    let api_key = key.keys.api_key();
+    let name = format!(
+        "A\r\nB\u{202e}\u{0} {TOKEN} {api_key} apikey=hunter2 {}",
+        "名".repeat(9_000)
+    );
+    for n in 0..9 {
+        let event = Event::download_failed(&nzo(n), &name, FailKind::Incomplete);
+        phone.happens(event).await;
+    }
+    let show = Event::episodes_ready(
+        fusenet_server::domain::SeriesId::new(1),
+        &name,
+        [(
+            fusenet_server::domain::EpisodeId::new(1),
+            1,
+            1,
+            name.clone(),
+        )],
+    );
+    phone.happens(show).await;
+    phone.told().await;
+    let messages = phone.messages();
+    assert_eq!(
+        messages.len(),
+        2,
+        "the fake refuses a field that is too long"
+    );
+    for message in &messages {
+        let (title, body) = said(message);
+        let url = message.field("url").unwrap();
+        for secret in [TOKEN, USER, api_key, "hunter2"] {
+            assert!(
+                !format!("{title}{body}{url}").contains(secret),
+                "{title}\n{body}"
+            );
+        }
+        assert!(!title.contains(char::is_control));
+        assert!(!body.contains(['\r', '\0', '\u{202e}']), "{body}");
+    }
+    let (_, failures) = said(&messages[0]);
+    assert_eq!(failures.lines().count(), 6, "{failures}");
+    assert!(failures.ends_with("and 4 more"), "{failures}");
+}
+
+#[tokio::test]
+async fn a_name_that_holds_form_syntax_adds_no_field() {
+    let mut phone = phone(&destination("Phone", FINISHED)).await;
+    let name = "x&priority=2&retry=30&user=other&html=1";
+    phone.happens(Event::download_finished(&nzo(1), name)).await;
+    phone.told().await;
+    let message = &phone.messages()[0];
+    assert_eq!(said(message).1, name);
+    for field in ["priority", "retry", "html"] {
+        assert_eq!(message.field(field), None);
+    }
+}
+
+#[tokio::test]
+async fn a_device_and_a_sound_go_with_the_message() {
+    let more = "events = [\"finished\"]\ndevice = \"phone\"\nsound = \"magic\"";
+    let mut phone = phone(&destination("Phone", more)).await;
+    phone.finishes(1).await;
+    phone.told().await;
+    let message = &phone.messages()[0];
+    assert_eq!(message.field("device"), Some("phone"));
+    assert_eq!(message.field("sound"), Some("magic"));
+}
+
+#[tokio::test]
+async fn the_task_ends_when_the_store_closes() {
+    let phone = phone(&destination("Phone", FINISHED)).await;
+    let store = phone.world.store.clone();
+    let task = Notify::new(phone.world.app.clone()).spawn();
+    store.shutdown().await.unwrap();
+    task.await.unwrap();
+}

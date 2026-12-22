@@ -86,6 +86,9 @@ async fn the_unspecified_address_is_never_reachable_though_it_connects_to_this_m
             Purpose::Metadata {
                 allow_private: true,
             },
+            Purpose::Notify {
+                allow_private: true,
+            },
             Purpose::App,
         ] {
             let refused = refusal(client(purpose).get(&url, BodyCap::Nzb).await);
@@ -154,6 +157,12 @@ async fn metadata_and_other_never_addresses_are_refused_for_every_purpose_withou
             Purpose::Metadata {
                 allow_private: false,
             },
+            Purpose::Notify {
+                allow_private: true,
+            },
+            Purpose::Notify {
+                allow_private: false,
+            },
             Purpose::App,
         ] {
             // A connection to an address that does not answer waits out the 120 s connect clock.
@@ -200,6 +209,14 @@ async fn a_refusal_names_the_setting_that_would_open_the_address() {
     assert!(refused.to_string().contains("metadata_url"), "{refused}");
     assert!(refused.to_string().contains("127.0.0.1"), "{refused}");
 
+    let service = client(Purpose::Notify {
+        allow_private: false,
+    });
+    let refused = refusal(service.get(&url, BodyCap::Notify).await);
+    assert_eq!(refused.setting(), Some(Setting::NotifyUrl));
+    assert!(refused.to_string().contains("127.0.0.1"), "{refused}");
+
+    assert_eq!(Setting::NotifyUrl.name(), "url");
     assert_eq!(Setting::IndexerAllowPrivate.name(), "allow_private");
     assert_eq!(Setting::AddUrlAllowedHosts.name(), "addurl_allowed_hosts");
     assert_eq!(Setting::MetadataUrl.name(), "metadata_url");
@@ -584,31 +601,31 @@ async fn a_redirect_to_a_scheme_other_than_http_is_not_followed() {
 }
 
 #[tokio::test]
-async fn an_app_call_follows_no_redirect() {
+async fn a_call_to_an_app_or_with_a_notification_follows_no_redirect() {
     let second = origin_saying("SECOND");
     let to = second.url("/next");
     let first = Origin::start(move |_| Answer::redirect(302, &to).with("X-Seen", "first"));
-    let app = client(Purpose::App);
-
-    let reply = ok(app.get(first.url("/api"), BodyCap::Caps).await);
-    assert_eq!(reply.status, StatusCode::FOUND);
-    assert_eq!(
-        reply.headers.get("location").unwrap(),
-        second.url("/next").as_str()
-    );
-    let payload = Payload {
-        content_type: "application/json",
-        bytes: b"{\"a\":1}".to_vec(),
-    };
-    let reply = ok(app
-        .send(
-            Method::POST,
-            first.url("/api"),
-            Some(payload),
-            BodyCap::Caps,
-        )
-        .await);
-    assert_eq!(reply.status, StatusCode::FOUND);
+    for purpose in [
+        Purpose::App,
+        Purpose::Notify {
+            allow_private: true,
+        },
+    ] {
+        let client = client(purpose);
+        let reply = ok(client.get(first.url("/api"), BodyCap::Caps).await);
+        assert_eq!(reply.status, StatusCode::FOUND);
+        assert_eq!(
+            reply.headers.get("location").unwrap(),
+            second.url("/next").as_str()
+        );
+        let payload = Some(Payload {
+            content_type: "application/json",
+            bytes: b"{\"a\":1}".to_vec(),
+        });
+        let to = first.url("/api");
+        let reply = ok(client.send(Method::POST, to, payload, BodyCap::Caps).await);
+        assert_eq!(reply.status, StatusCode::FOUND);
+    }
     assert!(
         second.untouched(),
         "the redirect target was never contacted"
