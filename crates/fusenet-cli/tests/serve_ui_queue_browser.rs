@@ -356,3 +356,33 @@ async fn find_takes_words_in_any_order_and_a_phone_starts_with_its_jobs() {
     }
     browser.assert_clean("the Queue on a phone").await;
 }
+
+/// The answer to a choice may come after the stream has drawn the controls again, which keeps what
+/// is open, so the menu cannot wait for it to close.
+#[tokio::test]
+async fn a_menu_over_the_jobs_closes_as_its_choice_is_made() {
+    let Some(browser) = Browser::start(PHONE.0, PHONE.1, "light").await else {
+        return;
+    };
+    let stack = stack("queue-browser-menus", true, "").await;
+    open_queue(&browser, &stack, "").await;
+    phone(&browser).await;
+    let pick = |menu: &str, choice: &str| {
+        format!(
+            "(() => {{ const menu = document.querySelector('{menu}'); menu.open = true; \
+             menu.querySelector(`{choice}`).click(); \
+             return [menu.open, document.activeElement === menu.querySelector('summary')]; }})()"
+        )
+    };
+    for (menu, choice) in [
+        (".pause details", "button[hx-post$='/pause/60']"),
+        (".speed-menu", "button[value='5M']"),
+    ] {
+        let seen = browser.eval(&pick(menu, choice)).await;
+        assert_eq!(seen, json!([false, true]), "{menu}");
+        browser
+            .wait_for(&format!("!document.querySelector('{menu}').open"), 5)
+            .await;
+    }
+    browser.assert_clean("the menus over the jobs").await;
+}
