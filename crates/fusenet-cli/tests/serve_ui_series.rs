@@ -486,9 +486,10 @@ fn rows(html: &str) -> Vec<Row> {
                     .unwrap()
                     .to_owned(),
                 state: state.unwrap_or_default(),
-                quality: between(html, "class=\"state-quality\">", "</span>")
+                quality: between(html, "class=\"state-quality\">", "</td>")
                     .unwrap_or_default()
-                    .to_owned(),
+                    .replace("<span class=\"state-source\">", "")
+                    .replace("</span>", ""),
                 link: between(html, "class=\"state state--coming", ">")
                     .and_then(|tag| between(tag, "href=\"", "\""))
                     .unwrap_or_default()
@@ -1975,7 +1976,7 @@ async fn a_row_says_how_its_last_grab_ended_and_where_its_file_is() {
     assert_no_prose(&html, "a show with outcomes");
     assert_eq!(
         state_cell(&html, pilot),
-        format!("Have -> /history#job-{imported} | 1080p WEB-DL")
+        format!("Have -> /history#job-{imported} | 1080p |  WEB-DL")
     );
     let row = between(&html, &format!("id=\"episode-{pilot}\""), "</tr>").unwrap();
     assert!(

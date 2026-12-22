@@ -3862,6 +3862,32 @@ async fn the_rows_of_a_season_have_one_height_and_its_controls_stand_in_columns(
         assert_eq!(seen["edges"], json!([0]), "a toggle is its box alone");
     }
 
+    // On a phone a file that lands beside a long date moves no row.
+    let uk = world.add(527, "any", "all").await;
+    let old = "document.querySelector('tr.episode').getBoundingClientRect().height";
+    browser.goto(&format!("{url}/series/{uk}")).await;
+    let wanted = browser.eval(old).await;
+    world.searched(world.episode(uk, 1, 1));
+    browser.goto(&format!("{url}/series/{uk}")).await;
+    browser
+        .wait_for(
+            "document.querySelector('.state-note')?.textContent === 'Not found just now'",
+            5,
+        )
+        .await;
+    assert_eq!(
+        browser.eval(old).await,
+        wanted,
+        "nor does what a search came to"
+    );
+    world.give_file(world.episode(uk, 1, 1), "1080p WEB-DL");
+    browser.goto(&format!("{url}/series/{uk}")).await;
+    browser
+        .eval("document.getElementById('season-1').open = true; true")
+        .await;
+    assert_eq!(browser.eval(old).await, wanted);
+    browser.goto(&format!("{url}/series/{id}")).await;
+
     // The file is one click away, under its row, and the row is what it was once it is shut.
     let height =
         "document.querySelector('.episode-panel').closest('tr').getBoundingClientRect().height";
