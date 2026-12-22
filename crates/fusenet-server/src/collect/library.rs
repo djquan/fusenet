@@ -74,8 +74,9 @@ impl Library {
     /// folders it goes in, so a library on a disk that is not mounted would be made on the disk below
     /// it: a full path has to be a folder that is there. One of a category the settings do not have is
     /// not there. Neither is one that had files and that is empty now, with [`REPLACED`] gone too:
-    /// that is a mount point, also when a job that a person put in the category was published on it.
-    /// Somebody who empties a library leaves the hidden folder or puts another in. The look is made off the async runtime: a share whose machine does not answer holds up who
+    /// that is a mount point, also when a job that a person put in the category was published on it
+    /// ([`note_published`]). Somebody who empties a library leaves the hidden folder or puts another
+    /// in. The look is made off the async runtime: a share whose machine does not answer holds up who
     /// asks, and nobody else.
     ///
     /// It had files when it is noted ([`note`](Self::note)). One that is seen with something in it
@@ -101,7 +102,12 @@ impl Library {
             return Ok(true);
         }
         let is_empty = match others {
-            Some(others) => others.is_subset(&store.published_in(&self.root).await?),
+            Some(others) => {
+                let mut jobs = store.published_in(&self.root).await?;
+                let strays = strays(store).await?;
+                jobs.extend(strays.iter().filter_map(|stray| name_in(&self.root, stray)));
+                others.is_subset(&jobs)
+            }
             None => false,
         };
         if is_empty {
@@ -130,6 +136,40 @@ impl Library {
         }
         Ok(())
     }
+}
+
+/// Notes the folder that a job was published as, if it is on what looks like the mount point of a
+/// library: in the folder of one that is noted and has not its mark. History may forget the job, and its
+/// folder is no more a sign of the library after that.
+pub async fn note_published(store: &Store, folder: &Path) -> Result<(), StoreError> {
+    let noted = noted(store).await?;
+    for root in noted.into_values().flatten() {
+        let Some(name) = name_in(&root, folder).filter(|name| name != INCOMING) else {
+            continue;
+        };
+        let mark = root.join(INCOMING).join(REPLACED);
+        let looked = tokio::task::spawn_blocking(move || mark.is_dir()).await;
+        let mut strays = strays(store).await?;
+        if !looked.unwrap_or(true) && strays.insert(root.join(name)) {
+            let text = serde_json::to_vec(&strays).unwrap_or_default();
+            store.set_meta(MetaKey::LibraryStrays, text).await?;
+        }
+    }
+    Ok(())
+}
+
+/// The name in the folder `root` that `path` is, or is below.
+fn name_in(root: &Path, path: &Path) -> Option<OsString> {
+    let below = path.strip_prefix(root).ok()?;
+    below.iter().next().map(ToOwned::to_owned)
+}
+
+/// The folders of jobs that were published on the mount points of libraries.
+async fn strays(store: &Store) -> Result<HashSet<PathBuf>, StoreError> {
+    let text = store.meta(MetaKey::LibraryStrays).await?;
+    Ok(text
+        .and_then(|text| serde_json::from_slice(&text).ok())
+        .unwrap_or_default())
 }
 
 /// What is at the path of a library.
