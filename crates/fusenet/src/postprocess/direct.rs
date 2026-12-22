@@ -463,28 +463,37 @@ struct Arrivals {
     /// The volume that is open. Only one is, so a set of hundreds of volumes needs one file
     /// handle.
     open: Option<(u32, Volume)>,
+    /// The bytes read of all the volumes.
+    read: Arc<AtomicU64>,
 }
 
-/// A volume being read.
-enum Volume {
+/// A volume being read, which counts the bytes read of it.
+struct Volume {
+    bytes: Bytes,
+    read: Arc<AtomicU64>,
+}
+
+enum Bytes {
     Growing(GrowingReader),
     Whole(BufReader<File>),
 }
 
 impl io::Read for Volume {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
-        match self {
-            Self::Growing(reader) => reader.read(out),
-            Self::Whole(reader) => reader.read(out),
-        }
+        let read = match &mut self.bytes {
+            Bytes::Growing(reader) => reader.read(out),
+            Bytes::Whole(reader) => reader.read(out),
+        }?;
+        self.read.fetch_add(read as u64, Ordering::Relaxed);
+        Ok(read)
     }
 }
 
 impl io::Seek for Volume {
     fn seek(&mut self, to: io::SeekFrom) -> io::Result<u64> {
-        match self {
-            Self::Growing(reader) => reader.seek(to),
-            Self::Whole(reader) => reader.seek(to),
+        match &mut self.bytes {
+            Bytes::Growing(reader) => reader.seek(to),
+            Bytes::Whole(reader) => reader.seek(to),
         }
     }
 }
@@ -502,8 +511,8 @@ impl VolumeSource for Arrivals {
                 Some(growth) => GrowingReader::open(Arc::clone(growth))?,
                 None => None,
             };
-            let volume = match growing {
-                Some(reader) => Volume::Growing(reader),
+            let bytes = match growing {
+                Some(reader) => Bytes::Growing(reader),
                 None => {
                     while !self.paths.contains_key(&number) {
                         match self.coming.recv() {
@@ -516,8 +525,12 @@ impl VolumeSource for Arrivals {
                     let Some(path) = self.paths.get(&number) else {
                         return Ok(None);
                     };
-                    Volume::Whole(BufReader::new(File::open(path)?))
+                    Bytes::Whole(BufReader::new(File::open(path)?))
                 }
+            };
+            let volume = Volume {
+                bytes,
+                read: Arc::clone(&self.read),
             };
             self.open = Some((number, volume));
         }
@@ -535,6 +548,8 @@ pub(crate) struct DirectUnpack {
     /// The volumes the thread reads as they are written.
     growing: Vec<Arc<Growth>>,
     gate: Arc<Gate>,
+    /// The bytes the thread has read of the volumes.
+    read: Arc<AtomicU64>,
     permits: Arc<Permits>,
     thread: Option<JoinHandle<Result<Done, DirectUnpackDiscard>>>,
     staging: PathBuf,
@@ -576,6 +591,7 @@ impl DirectUnpack {
         let gate = Arc::new(Gate::default());
         gate.remaining.store(settings.remaining, Ordering::Relaxed);
         let staging = settings.staging.clone();
+        let read = Arc::new(AtomicU64::new(0));
         let source = Arrivals {
             coming,
             paths: HashMap::new(),
@@ -585,6 +601,7 @@ impl DirectUnpack {
                 .collect(),
             volumes: u32::try_from(volumes).unwrap_or(u32::MAX),
             open: None,
+            read: Arc::clone(&read),
         };
         let thread = thread::Builder::new()
             .name("fusenet-direct-unpack".to_owned())
@@ -599,6 +616,7 @@ impl DirectUnpack {
             arrivals: Some(sender),
             growing: growing.into_iter().map(|(_, growth)| growth).collect(),
             gate,
+            read,
             permits,
             thread: Some(thread),
             staging,
@@ -624,6 +642,11 @@ impl DirectUnpack {
         } else if let Some(arrivals) = &self.arrivals {
             let _ = arrivals.send(arrival);
         }
+    }
+
+    /// Counts the bytes the thread reads of the volumes, each about once: how far it has come.
+    pub(super) fn read(&self) -> Arc<AtomicU64> {
+        Arc::clone(&self.read)
     }
 
     /// Pauses and resumes the thread when post-processing has it.
