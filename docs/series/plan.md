@@ -192,7 +192,7 @@ A grab is live while `settled` is NULL. The watcher settles it when the job row 
 | `ask_search(target)` | A person's ask: a row of the queue of searches, and a notification on `wake()`. With no indexer on it is refused with `NoIndexer` and queues nothing |
 | `set_resolution(id, resolution)` | What later grabs of the show are of. The files that are here stay, and nothing is searched for because of it |
 | `set_category(name)`, `library()` | Writes `[series] category` as the file spells the name, refused with `NoCategory` for a name the file has no category of. `library()` is that category's folder, resolved as every job's folder is |
-| `list()`, `detail(id)` | What the Series pages read: a count line for each show, and a show with its seasons, the state of each episode, the grab of each the watcher settled last (`last`), its file, and its specials with no number apart |
+| `list()`, `detail(id)` | What the Series pages read: a count line for each show, and a show with its seasons, the state of each episode, the grab of each the watcher settled last (`last`), its file, what became of the last search of the show, each season and each episode (`LastSearch`: when, and the episodes grabbed or why none), and its specials with no number apart |
 | `wanted(limit, offset)`, `upcoming()` | The episodes across shows: those wanted now (aired, looked for, no file and no live grab), the newest first, with their count; those that air in the next 14 days, the soonest first |
 | `hunt(id)` | What the watcher reads of a show, in one read: the episodes it wants and the facts of each season, the show as `choose` reads it (its keys, ids, year, country and resolution), the row of each episode by season and number, and the blocked titles |
 

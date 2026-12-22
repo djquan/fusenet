@@ -223,8 +223,8 @@ impl Series {
         Ok(self.inner.store.upcoming_episodes(now, until).await?)
     }
 
-    /// A show with the state of each episode now, by season and number, from one read of the
-    /// store. `None` when no such show is watched.
+    /// A show with the state of each episode now, by season and number, and what became of the
+    /// last search of the show, each season and each episode, from one read of the store. `None` when no such show is watched.
     pub async fn detail(&self, id: SeriesId) -> Result<Option<ShowDetail>, SeriesError> {
         let now = self.inner.clock.now();
         let Some(rows) = self.inner.store.series_episodes(id).await? else {
@@ -233,6 +233,8 @@ impl Series {
         Ok(Some(ShowDetail {
             episodes: model::views(&rows, now),
             specials: model::special_views(&rows, now),
+            search: rows.search,
+            season_searches: rows.season_searches,
             show: rows.series,
         }))
     }

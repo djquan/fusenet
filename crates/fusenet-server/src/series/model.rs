@@ -9,7 +9,7 @@ use fusenet_tv::choose::{SeasonFacts, Show, Wants};
 use fusenet_tv::title::key;
 
 use crate::domain::{EpisodeId, EpisodeState, SeriesId, Timestamp, episode_state, has_aired};
-use crate::store::{SeriesCounts, SeriesEpisodes, SeriesRow, SettledGrab};
+use crate::store::{LastSearch, SeriesCounts, SeriesEpisodes, SeriesRow, SettledGrab};
 
 /// One line of the list of shows.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -68,6 +68,10 @@ pub struct ShowDetail {
     pub episodes: Vec<EpisodeView>,
     /// Its specials with no number, by air date, each with what it is now.
     pub specials: Vec<SpecialView>,
+    /// The last search of the show as a whole that ended in the last week.
+    pub search: Option<LastSearch>,
+    /// The same of each season that was searched for by itself.
+    pub season_searches: BTreeMap<u16, LastSearch>,
 }
 
 /// What the watcher needs to look for the episodes of one show, read together.
@@ -175,6 +179,8 @@ pub struct EpisodeView {
     pub last: Option<SettledGrab>,
     /// Where its file is, below the library.
     pub file: Option<PathBuf>,
+    /// The last search for it, of the episode, its season or its show, whoever asked.
+    pub search: Option<LastSearch>,
 }
 
 /// A special with no number, with what it is now: never wanted, so `Unaired`, `Unmonitored` or
@@ -226,6 +232,7 @@ pub(super) fn views(rows: &SeriesEpisodes, now: Timestamp) -> Vec<EpisodeView> {
             monitored: episode.monitored,
             last: rows.settled.get(&episode.id).cloned(),
             file: episode.file.as_ref().map(|file| file.path.clone()),
+            search: episode.search,
             state: episode_state(
                 episode.aired,
                 rows.series.monitored && episode.monitored,
@@ -332,6 +339,7 @@ mod tests {
             aired: aired.map(Timestamp::from_secs),
             monitored,
             file: None,
+            search: None,
         }
     }
 
@@ -352,6 +360,8 @@ mod tests {
             episodes,
             specials: Vec::new(),
             settled: HashMap::new(),
+            search: None,
+            season_searches: BTreeMap::new(),
             grabs: grabs
                 .iter()
                 .map(|(episode, nzo)| (EpisodeId::new(*episode), NzoId::parse(nzo).unwrap()))

@@ -886,6 +886,7 @@ mod tests {
             state,
             last: None,
             file: None,
+            search: None,
         }
     }
 
@@ -894,6 +895,8 @@ mod tests {
             show: row(),
             episodes,
             specials: Vec::new(),
+            search: None,
+            season_searches: BTreeMap::new(),
         }
     }
 

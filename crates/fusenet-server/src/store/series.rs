@@ -8,8 +8,9 @@
 
 mod grabs;
 mod refresh;
+mod searches;
 
-use std::collections::HashMap;
+use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
 use std::str::FromStr;
 
@@ -29,6 +30,8 @@ use grabs::queue_whole_show_search;
 pub(super) use grabs::record as record_grab;
 pub use grabs::{NewSeriesGrab, SearchScope, SeriesGrab, SeriesPick, SeriesSearch, Settlement};
 pub use refresh::Refreshed;
+pub use searches::LastSearch;
+use searches::{Asked, Unanswered, asked_columns, unanswered};
 
 /// A watched show.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -89,6 +92,8 @@ pub struct EpisodeRow {
     pub monitored: bool,
     /// The file the import placed, once it did.
     pub file: Option<EpisodeFile>,
+    /// The last search for it, of the episode, its season or its show.
+    pub search: Option<LastSearch>,
 }
 
 /// A special TVmaze gives no number. It is listed with its show and never wanted, so no grab
@@ -199,6 +204,8 @@ pub struct AcrossRow {
     pub live: Option<NzoId>,
     /// The grab of it the watcher settled last, with its outcome written.
     pub last: Option<SettledGrab>,
+    /// The last search for it, of the episode, its season or its show.
+    pub search: Option<LastSearch>,
 }
 
 /// A search of the queue, as the button that asked for it reads it.
@@ -211,7 +218,7 @@ pub struct SearchRow {
 }
 
 /// What a search came to.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct SearchResult {
     /// The episodes that the releases it grabbed hold.
     pub grabbed: u32,
@@ -246,6 +253,10 @@ pub struct SeriesEpisodes {
     pub grabs: HashMap<EpisodeId, NzoId>,
     /// For each episode a settled grab held, the one settled last with its outcome written.
     pub settled: HashMap<EpisodeId, SettledGrab>,
+    /// The last search of the show as a whole that ended in the last week.
+    pub search: Option<LastSearch>,
+    /// The same of each season that was searched for by itself.
+    pub season_searches: BTreeMap<u16, LastSearch>,
 }
 
 /// A grab the watcher settled, and how.
@@ -271,16 +282,19 @@ const EPISODE_GRABS: &str = "SELECT e.id, e.file IS NOT NULL, \
      WHERE e.series = ?1";
 
 /// The columns of an [`AcrossRow`], of `episode e` joined to `series s` and its grab settled
-/// `last`: the episode, its show, its newest live grab, that last grab, and whether that one's job
-/// is in history.
+/// `last`: the episode, its show, its newest live grab, that last grab, whether that one's job is
+/// in history, and what its last search is read from.
 macro_rules! across_columns {
     () => {
-        "e.series, s.title, s.year, e.id, e.season, e.number, e.title, e.aired, \
+        concat!(
+            "e.series, s.title, s.year, e.id, e.season, e.number, e.title, e.aired, \
          (SELECT g.nzo_id FROM series_grab_episode ge CROSS JOIN series_grab g \
             ON g.nzo_id = ge.nzo_id WHERE ge.episode = e.id AND g.settled IS NULL \
            ORDER BY g.grabbed DESC, g.nzo_id DESC LIMIT 1), \
          last.nzo_id, last.outcome, \
-         EXISTS (SELECT 1 FROM job j WHERE j.nzo_id = last.nzo_id AND j.phase = 'finished')"
+         EXISTS (SELECT 1 FROM job j WHERE j.nzo_id = last.nzo_id AND j.phase = 'finished'), ",
+            asked_columns!()
+        )
     };
 }
 
@@ -351,8 +365,11 @@ const UPCOMING: &str = concat!(
 const SERIES_COLUMNS: &str = "id, tvmaze, tvdb, imdb, title, year, status, network, country, \
                               folder, resolution, monitored, monitor_new, added, refreshed";
 
-const EPISODE_COLUMNS: &str = "id, series, tvmaze, season, number, title, aired, monitored, \
-                               file, file_size, file_quality";
+const EPISODE_COLUMNS: &str = concat!(
+    "e.id, e.series, e.tvmaze, e.season, e.number, e.title, e.aired, e.monitored, \
+     e.file, e.file_size, e.file_quality, ",
+    asked_columns!()
+);
 
 impl Store {
     /// Stores a show with its episodes, as [`NewSeries`] says, in one commit. A show that is
@@ -478,11 +495,12 @@ impl Store {
                     return Ok(None);
                 };
                 let mut statement = tx.prepare(&format!(
-                    "SELECT {EPISODE_COLUMNS} FROM episode \
-                     WHERE series = ?1 AND number IS NOT NULL ORDER BY season, number"
+                    "SELECT {EPISODE_COLUMNS} FROM episode e \
+                     WHERE e.series = ?1 AND e.number IS NOT NULL ORDER BY e.season, e.number"
                 ))?;
+                let silent = unanswered(&tx, Some(id))?;
                 let episodes = statement
-                    .query_map([id.get()], episode_row)?
+                    .query_map([id.get()], |row| episode_row(row, &silent))?
                     .collect::<Result<_, _>>()?;
                 let mut statement = tx.prepare(
                     "SELECT id, tvmaze, season, title, aired, file, file_size, file_quality \
@@ -523,7 +541,10 @@ impl Store {
                         ))
                     })?
                     .collect::<Result<_, _>>()?;
+                let (search, season_searches) = searches::of_show(&tx, id)?;
                 Ok(Some(SeriesEpisodes {
+                    search,
+                    season_searches,
                     series,
                     episodes,
                     specials,
@@ -638,9 +659,12 @@ impl Store {
                 let total: u32 = tx
                     .prepare(WANTED_COUNT)?
                     .query_row([now.secs()], |row| row.get(0))?;
+                let silent = unanswered(&tx, None)?;
                 let mut statement = tx.prepare(WANTED_PAGE)?;
                 let rows = statement
-                    .query_map(params![now.secs(), limit, offset], across_row)?
+                    .query_map(params![now.secs(), limit, offset], |row| {
+                        across_row(row, &silent)
+                    })?
                     .collect::<Result<_, _>>()?;
                 Ok((rows, total))
             })
@@ -657,9 +681,11 @@ impl Store {
         self.inner
             .readers
             .read(move |conn| {
-                let mut statement = conn.prepare(UPCOMING)?;
+                let tx = conn.unchecked_transaction()?;
+                let silent = unanswered(&tx, None)?;
+                let mut statement = tx.prepare(UPCOMING)?;
                 let rows = statement
-                    .query_map([now.secs(), until.secs()], across_row)?
+                    .query_map([now.secs(), until.secs()], |row| across_row(row, &silent))?
                     .collect::<Result<_, _>>()?;
                 Ok(rows)
             })
@@ -837,21 +863,28 @@ fn series_row(row: &Row<'_>) -> rusqlite::Result<SeriesRow> {
     })
 }
 
-fn episode_row(row: &Row<'_>) -> rusqlite::Result<EpisodeRow> {
+fn episode_row(row: &Row<'_>, silent: &[Unanswered]) -> rusqlite::Result<EpisodeRow> {
+    let id = EpisodeId::new(row.get(0)?);
+    let series = SeriesId::new(row.get(1)?);
+    let season = row.get(3)?;
     Ok(EpisodeRow {
-        id: EpisodeId::new(row.get(0)?),
-        series: SeriesId::new(row.get(1)?),
+        id,
+        series,
         tvmaze: row.get(2)?,
-        season: row.get(3)?,
+        season,
         number: row.get(4)?,
         title: row.get(5)?,
         aired: time_opt(row, 6)?,
         monitored: row.get(7)?,
         file: file_at(row, 8)?,
+        search: Asked::at(row, 11)?.last(series, season, id, silent),
     })
 }
 
-fn across_row(row: &Row<'_>) -> rusqlite::Result<AcrossRow> {
+fn across_row(row: &Row<'_>, silent: &[Unanswered]) -> rusqlite::Result<AcrossRow> {
+    let series = SeriesId::new(row.get(0)?);
+    let id = EpisodeId::new(row.get(3)?);
+    let season = row.get(4)?;
     let live = match row.get::<_, Option<String>>(8)? {
         Some(_) => Some(nzo_id(row, 8)?),
         None => None,
@@ -865,16 +898,17 @@ fn across_row(row: &Row<'_>) -> rusqlite::Result<AcrossRow> {
         None => None,
     };
     Ok(AcrossRow {
-        series: SeriesId::new(row.get(0)?),
+        series,
         show: row.get(1)?,
         year: row.get(2)?,
-        id: EpisodeId::new(row.get(3)?),
-        season: row.get(4)?,
+        id,
+        season,
         number: row.get(5)?,
         title: row.get(6)?,
         aired: time_opt(row, 7)?,
         live,
         last,
+        search: Asked::at(row, 12)?.last(series, season, id, silent),
     })
 }
 
