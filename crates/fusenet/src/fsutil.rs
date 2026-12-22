@@ -145,7 +145,7 @@ fn partial_name(name: &OsStr) -> OsString {
 /// A file already at the temporary name is a copy that a run killed part way left: a folder is
 /// one job's, which one process runs, and its copies are made one at a time. It is removed and the
 /// copy starts again, or the file could never be placed.
-fn copy_into_place(
+pub(crate) fn copy_into_place(
     from: &Path,
     dir: BorrowedFd<'_>,
     name: &OsStr,
@@ -492,45 +492,6 @@ mod tests {
 
         copy_into_place(&dir.join("a"), at(&dir).as_fd(), OsStr::new("b"), &|| false).unwrap();
         assert_eq!(fs::read(dir.join("b")).unwrap(), vec![1u8; 3 * COPY_CHUNK]);
-        assert_eq!(listed(&dir), ["a", "b"], "the half copy is gone");
-        fs::remove_dir_all(&dir).unwrap();
-    }
-
-    /// Run as a process of its own by the test below, it dies in the middle of a copy.
-    #[test]
-    #[ignore = "the process that the test of a killed run starts"]
-    fn child_dies_in_the_middle_of_a_copy() {
-        let dir = std::path::PathBuf::from(std::env::var_os("FUSENET_TEST_COPY_IN").unwrap());
-        let chunks = std::cell::Cell::new(0);
-        let killed_after_two = || {
-            chunks.set(chunks.get() + 1);
-            if chunks.get() > 2 {
-                std::process::abort();
-            }
-            false
-        };
-        let from = dir.join("a");
-        let _ = copy_into_place(&from, at(&dir).as_fd(), OsStr::new("b"), &killed_after_two);
-    }
-
-    /// The next run has another process id, but for one in a container.
-    #[test]
-    fn a_half_copy_goes_whatever_process_left_it() {
-        let dir = scratch("killed-process");
-        fs::write(dir.join("a"), vec![1u8; 3 * COPY_CHUNK]).unwrap();
-        let killed = std::process::Command::new(std::env::current_exe().unwrap())
-            .args([
-                "--ignored",
-                "--exact",
-                "fsutil::tests::child_dies_in_the_middle_of_a_copy",
-            ])
-            .env("FUSENET_TEST_COPY_IN", &dir)
-            .output()
-            .unwrap();
-        assert!(!killed.status.success());
-        assert_eq!(listed(&dir).len(), 2, "the killed run left its half copy");
-
-        copy_into_place(&dir.join("a"), at(&dir).as_fd(), OsStr::new("b"), &|| false).unwrap();
         assert_eq!(listed(&dir), ["a", "b"], "the half copy is gone");
         fs::remove_dir_all(&dir).unwrap();
     }
