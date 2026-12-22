@@ -176,14 +176,6 @@ pub struct ShowFragment<'a> {
     pub show: &'a Show,
 }
 
-/// The rows of a season that the page was sent without.
-#[derive(Template)]
-#[template(path = "series_season_rows.html")]
-pub struct SeasonRows<'a> {
-    pub base: &'a str,
-    pub season: &'a Season,
-}
-
 /// A season, with the show's count out of band: the answer to its own Monitored button.
 #[derive(Template)]
 #[template(path = "series_season_fragment.html")]
@@ -214,6 +206,8 @@ pub struct ShowLive<'a> {
     pub base: &'a str,
     pub show: &'a Show,
     pub rows: Vec<&'a Episode>,
+    /// The seasons that were opened and whose rows the page did not have.
+    pub opened: Vec<&'a Season>,
     pub gone: Vec<EpisodeId>,
     pub seasons: Vec<&'a Season>,
     pub buttons: Vec<&'a SearchButton>,

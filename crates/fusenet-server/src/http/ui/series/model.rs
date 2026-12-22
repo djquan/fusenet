@@ -1070,6 +1070,14 @@ impl Show {
         }
     }
 
+    /// Has the page show the season `number` open, with its rows.
+    pub fn open(&mut self, number: &str) {
+        let mut seasons = self.seasons.iter_mut();
+        if let Some(season) = seasons.find(|season| season.number.to_string() == number) {
+            (season.folded, season.later) = (false, false);
+        }
+    }
+
     /// The count the facts show: `3/10`.
     pub fn count(&self) -> String {
         format!("{}/{}", self.had, self.aired)
