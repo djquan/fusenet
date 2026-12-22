@@ -241,19 +241,24 @@ impl Store {
     }
 
     /// The names of the releases grabbed for any show since `since`, and of every release whose
-    /// grab is not settled: the releases no show may grab again.
+    /// grab is not settled: the releases no show may grab again. The settled grabs of the show
+    /// `but` are left out: what it may grab again when a person asks for it.
     pub async fn series_grab_titles(
         &self,
         since: Timestamp,
+        but: Option<SeriesId>,
     ) -> Result<HashSet<String>, StoreError> {
         self.inner
             .readers
             .read(move |conn| {
                 let mut statement = conn.prepare(
-                    "SELECT title FROM series_grab WHERE settled IS NULL OR grabbed >= ?1",
+                    "SELECT title FROM series_grab \
+                     WHERE settled IS NULL OR (grabbed >= ?1 AND series IS NOT ?2)",
                 )?;
                 let titles = statement
-                    .query_map([since.secs()], |row| row.get(0))?
+                    .query_map(params![since.secs(), but.map(SeriesId::get)], |row| {
+                        row.get(0)
+                    })?
                     .collect::<Result<_, _>>()?;
                 Ok(titles)
             })

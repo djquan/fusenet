@@ -42,6 +42,8 @@ pub use model::{EpisodeView, Hunt, ShowDetail, ShowSummary, SpecialView};
 pub use tvmaze::{Tvmaze, TvmazeError};
 pub use watch::{Stepped, Watch};
 
+use model::Named;
+
 use crate::config_writer::ConfigWriter;
 use crate::domain::{Asker, SeriesId, SeriesTarget, Timestamp};
 use crate::indexers::Clock;
@@ -133,8 +135,10 @@ impl Series {
         }
     }
 
-    /// Asks the watcher to search for what the show, the season or the episode still wants,
-    /// and wakes it. The ask is a row of the queue (`Store::queued_series_searches`), so it
+    /// Asks the watcher to search for what `target` names, and wakes it: an episode, whether it
+    /// is monitored, held or its releases blocked; the monitored episodes of a season, or all of
+    /// one that has none; what a show wants. No monitor flag changes, and what is here, is being
+    /// fetched or has not aired is not searched for. The ask is a row of the queue (`Store::queued_series_searches`), so it
     /// survives a restart, and one that waits already is not made twice. This is a person's ask
     /// ([`Asker::Person`]): it always ends, and with no indexer on it is refused with
     /// [`SeriesError::NoIndexer`] and queues nothing.
@@ -221,6 +225,11 @@ impl Series {
     /// now, the show as the choice of a release reads it, the row of each episode by season and
     /// number, and the release titles that are blocked.
     pub async fn hunt(&self, id: SeriesId) -> Result<Hunt, SeriesError> {
+        self.hunt_for(id, Named::Wants).await
+    }
+
+    /// [`hunt`](Self::hunt) for the episodes the rules of `named` say.
+    async fn hunt_for(&self, id: SeriesId, named: Named) -> Result<Hunt, SeriesError> {
         let now = self.inner.clock.now();
         let rows = self
             .inner
@@ -229,6 +238,6 @@ impl Series {
             .await?
             .ok_or(SeriesError::NotFound)?;
         let blocked = self.inner.store.blocked_series_titles(id).await?;
-        Ok(Hunt::of(&rows, blocked, now))
+        Ok(Hunt::of(&rows, blocked, now, named))
     }
 }

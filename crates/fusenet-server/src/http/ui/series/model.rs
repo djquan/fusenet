@@ -567,7 +567,7 @@ pub struct Episode {
     pub aired: Option<When>,
     pub monitored: bool,
     pub state: State,
-    /// Its Search: none for an episode that has not aired or has no number.
+    /// Its Search: none for an episode that has not aired, is here, or has no number.
     pub search: Option<SearchButton>,
     /// Where its file is, below the library.
     pub file: Option<String>,
@@ -593,7 +593,7 @@ impl Episode {
             id: view.id,
             show: show.id,
             number: Some(view.number),
-            search: (view.state != EpisodeState::Unaired).then(|| {
+            search: (view.state != EpisodeState::Unaired && !has).then(|| {
                 SearchButton::of(SeriesTarget::Episode(show.id, view.id), &name, searching)
             }),
             name,
@@ -785,6 +785,15 @@ impl Show {
         }
     }
 
+    /// What a notice calls `target`, where the show has it.
+    pub fn name_of(&self, target: SeriesTarget) -> Option<&str> {
+        match target {
+            SeriesTarget::Show(_) => Some(&self.title),
+            SeriesTarget::Season(_, number) => Some(&self.season(number)?.name),
+            SeriesTarget::Episode(_, id) => Some(&self.episode(id)?.1.name),
+        }
+    }
+
     /// The season with this number.
     pub fn season(&self, number: u16) -> Option<&Season> {
         self.seasons.iter().find(|season| season.number == number)
@@ -925,13 +934,20 @@ mod tests {
     }
 
     #[test]
-    fn an_episode_that_has_not_aired_or_has_no_number_has_no_search_and_a_waiting_one_is_busy() {
+    fn an_episode_that_has_not_aired_is_here_or_has_no_number_has_no_search_and_a_waiting_one_is_busy()
+     {
         let target = SeriesTarget::Episode(SeriesId::new(3), EpisodeId::new(1));
         let searching = HashMap::from([(target, SearchId::new(9))]);
         let mut unaired = view(2, 1, 2, EpisodeState::Unaired, true);
         unaired.aired = Some(Timestamp::from_secs(NOW.secs() + 100));
         let mut shown = detail(vec![view(1, 1, 1, EpisodeState::Wanted, true), unaired]);
         shown.specials = vec![special(3, 1, "Special", EpisodeState::Unmonitored)];
+        let quality = Quality {
+            resolution: Resolution::R1080,
+            source: Source::WebDl,
+        };
+        let had = view(4, 1, 4, EpisodeState::Have(quality), true);
+        shown.episodes.push(had);
         let show = Show::of(shown, NOW, &HashSet::new(), &searching);
         let search = |id: i64| show.episode(EpisodeId::new(id)).unwrap().1.search.clone();
         assert_eq!(
@@ -946,6 +962,7 @@ mod tests {
         assert_eq!(search(1).unwrap().dom_id(), "search-series-3-episode-1");
         assert_eq!(search(2), None, "unaired");
         assert_eq!(search(3), None, "no number");
+        assert_eq!(search(4), None, "here");
         assert_eq!(show.search.path, "/series/3/search");
         assert!(!show.search.quiet);
         assert_eq!(show.search.waiting, None);
