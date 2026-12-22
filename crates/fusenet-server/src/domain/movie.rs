@@ -26,6 +26,15 @@ pub struct ReleaseDates {
     pub physical: Option<Timestamp>,
 }
 
+/// How long a release day goes on in the Americas after it began in UTC, in seconds: 30 hours, which is
+/// one in the morning in New York. A day has no time, and is told of as coming until it is over.
+const DAY_LASTS_SECS: i64 = 30 * 3_600;
+
+/// Whether the release day that begins at `day` in UTC is ahead at `now`, or is today.
+pub fn is_day_ahead(day: Timestamp, now: Timestamp) -> bool {
+    day.secs() + DAY_LASTS_SECS > now.secs()
+}
+
 impl ReleaseDates {
     /// The day it comes out at home: the earlier of the digital and the physical one.
     pub fn home(self) -> Option<Timestamp> {

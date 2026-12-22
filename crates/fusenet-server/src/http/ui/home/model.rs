@@ -13,7 +13,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use fusenet_tv::AirDate;
 
-use crate::domain::{JobRow, NzoId, Outcome, Phase, Timestamp};
+use crate::domain::{JobRow, NzoId, Outcome, Phase, Timestamp, is_day_ahead};
 use crate::http::date::iso8601;
 use crate::http::sab::slot::Status;
 use crate::http::ui::attention::Notice;
@@ -277,7 +277,7 @@ fn days(movie: &MovieDays, now: Timestamp, until: Timestamp) -> impl Iterator<It
     ]
     .into_iter()
     .filter_map(move |(key, what, day)| {
-        let day = day.filter(|day| *day > now && *day <= until)?;
+        let day = day.filter(|day| is_day_ahead(*day, now) && *day <= until)?;
         Some(Row {
             id: format!("coming-m{}-{key}", movie.id),
             name: movie_name(&movie.title, movie.year),

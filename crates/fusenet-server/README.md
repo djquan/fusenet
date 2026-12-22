@@ -625,7 +625,7 @@ One frame is built for all streams, and the numbers are encoded once. A stream g
 | Downloads | the jobs that are worked on, up to 5, and with fewer than 3 of them the next of the queue, so that a paused one is seen; the count is of the whole queue | `/queue` |
 | Needs attention | `attention::notices`, as System; the count in the navigation is of the same read | `/system/status` |
 | Arrived | the episodes and movies whose first file came in the last 7 days, 4 rows | `/history` |
-| Coming | the monitored episodes that air and the movies that come out in the next 7 days, 6 rows | `/series/upcoming` |
+| Coming | the monitored episodes that air and the movies that come out in the next 7 days, 6 rows. A day with no time stays until it is over in New York (`domain::is_day_ahead`), as on Upcoming | `/series/upcoming` |
 | Wanted | a link for the episodes and one for the movies | `/series/wanted` |
 
 - **One row for all of them.** A name with when at its right, over what is known of it. A row has two lines whatever is in it. The episodes of a season that came within 12 hours, or air at one moment, are one row (`S01E01-E08`, `8 episodes`).

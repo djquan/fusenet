@@ -9,7 +9,7 @@ use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tmdb::{MovieHit, imdb_number};
 
 use crate::domain::{
-    Asker, BlockReason, GrabOutcome, MovieId, MovieState, NzoId, SearchId, Timestamp,
+    Asker, BlockReason, GrabOutcome, MovieId, MovieState, NzoId, SearchId, Timestamp, is_day_ahead,
 };
 use crate::http::ui::fmt::{PathBreaks, path_breaks};
 use crate::http::ui::series::model::{
@@ -481,7 +481,7 @@ pub fn coming(views: &[MovieView], now: Timestamp, until: Timestamp) -> Vec<Comi
             ("Home", movie.dates.home()),
         ];
         for (place, at) in places {
-            if let Some(at) = at.filter(|at| *at > now && *at <= until)
+            if let Some(at) = at.filter(|at| is_day_ahead(*at, now) && *at <= until)
                 && let Some(day) = Day::of(at, now)
             {
                 let coming = Coming {

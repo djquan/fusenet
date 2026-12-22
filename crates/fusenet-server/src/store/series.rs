@@ -343,12 +343,14 @@ const WANTED_COUNT: &str = concat!(
 );
 
 /// The episodes that air after `?1` and by `?2` across shows: monitored with a number, of a
-/// watched show, the soonest first.
+/// watched show, the soonest first. One with a day and no time stays for 18 hours after the moment
+/// TVmaze made up for it, which is of that day, while it has no file.
 const UPCOMING: &str = concat!(
     "SELECT e.series, s.title, s.year, e.id, e.season, e.number, e.title, e.aired, \
      CASE WHEN e.timed = 0 THEN e.airdate END ",
     monitored_episodes!("episode_airs"),
-    "WHERE e.monitored = 1 AND e.number IS NOT NULL AND e.aired > ?1 AND e.aired <= ?2 \
+    "WHERE e.monitored = 1 AND e.number IS NOT NULL AND e.aired > ?1 - 64800 AND e.aired <= ?2 \
+     AND (e.aired > ?1 OR (e.timed = 0 AND e.file IS NULL)) \
      AND s.monitored = 1 ORDER BY e.aired, e.id"
 );
 
