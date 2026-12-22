@@ -129,6 +129,29 @@ The scenario: the missing post (10 GB stored RAR5, 5 % of the RAR articles gone)
 - **The first job ends 2.2 s later** (ranges apart): its repair and unpack share the CPU and the disk with the second job's download. CPU in all is the same (ranges overlap), and peak RSS is 2 MB higher with two jobs in the engine at once.
 - The same 29,406 articles were asked for in every run of both builds: the overlap fetches nothing twice.
 
+## The pages and the idle server with a large library (2026-12-21)
+
+`python3 -I bench/pages.py` ([bench/README.md](../bench/README.md)): main at `581edc7c` against the branch of the movies, notifications, upgrades and Home at `2fb02906`, release builds, in turn, 7 rounds, load 0.3 to 1.4. Every number is measured, median and range. The phone is Chrome at 390x844 and a quarter of the CPU, over loopback, so no transfer time is in it.
+
+| Page, on a phone, a next visit | Main thread, main | This branch | Bytes |
+| --- | --- | --- | --- |
+| Home (the queue on main) | 214 (202 to 248) ms | 25 (19 to 27) ms | 8 kB |
+| Queue, 500 jobs | 173 (168 to 184) ms | 175 (170 to 182) ms | 783 kB |
+| History | 69 (65 to 115) ms | 68 (64 to 98) ms | 109 kB |
+| Series, 300 shows | 283 (275 to 308) ms | 183 (177 to 218) ms | 127 kB |
+| Upcoming, 400 episodes | 391 (368 to 409) ms | 178 (166 to 239) ms | 145 kB |
+| A show | 113 (107 to 128) ms | 111 (102 to 190) ms | 68 kB |
+| Movies, 1,000 | | 227 (223 to 252) ms | 558 kB |
+| System, Log | 269 (263 to 327) ms | 142 (128 to 212) ms | 170 kB |
+
+- **What limits them:** elements. Queue and Movies have 11,000 to 16,000, of which only those on the screen are laid out. A date took a formatter of its own before this branch, which was half of Upcoming's and the log's time.
+- **The server's part is small:** 0.2 to 16 ms a page. History's 16 ms (18 on main) counts its 50,000 rows. Wanted of Series is slower than main, 8.9 (8.5 to 9.5) ms against 1.1 (1.1 to 1.2), since it reads each of its 50 shows whole.
+- **The start** on main's store of 98 MB, migration included: 0.16 s, one run. After it: 19 (19 to 21) ms, main 25 (23 to 26).
+- **Idle, no jobs, 5 indexers, 1 open page** (fresh servers, 5 runs of 60 s, 130 s after the start): RSS 19.63 (19.60 to 19.80) MB, main 17.98 (17.87 to 17.99), the budget 20. CPU 0.09 (0.06 to 0.12) % of a core, main 0.07 (0.05 to 0.11), the budget 0.2. The rest over main is the code of the features.
+- **With the library and nobody there** a step of each minute makes 3,744 reads, main's 850. One run of 125 s: 0.083 % of a core, main 0.036. Nothing is written.
+
+A page's memory of its file counts in RSS, and depends on how the file came into the page cache: a binary copied later measured 1 MB more for the same code. Copy the builds together before you compare them.
+
 ## fusenet serve against the plan's budgets, after the operator's two calls (M12, 2026-12-06)
 
 `suite --only binary posts compare api serve-idle --base-rev 49421bb` on `web-m12-bench` at `aa8ce1d`, with NZBGet 26.3 (`FUSENET_BENCH_NZBGET` and `FUSENET_BENCH_NZBGET_TEMPLATE` as in [What it needs](#what-it-needs)). Raw results, kept outside the repository: `m12-final3.json`, with `m12-final3.log`, `m12-final3.report.md` and `m12-final3-conditions.log` (drive temperature, battery and load every 30 s). Every number is measured unless it says inferred.

@@ -31,6 +31,7 @@ Other top-level directories:
 | `fixtures/` | Checked-in test inputs, one directory per case, with provenance in `fixtures/README.md`. `fixtures/import/` holds real files of SABnzbd and Prowlarr, made by `scripts/import-fixtures/` |
 | `fuzz/` | cargo-fuzz targets. `fuzz/README.md` has each target's command, seeds and last long run |
 | `bench/run.py` | The benchmark suite against SABnzbd and NZBGet. `docs/benchmarks.md` has its results |
+| `bench/pages.py` | What the pages, polls and idle loops of `fusenet serve` cost with a large library, one build against another (`bench/README.md`) |
 | `scripts/ci-local/run.sh` | Runs the CI jobs the way the GitHub runner does |
 | `docs/` | `benchmarks.md`, `series/` and `features/`, the plans of what fusenet watches, and `web-server/`, the plan for `fusenet serve`, which is built milestone by milestone |
 | `scripts/demo/` | The demo on fw13: `up.sh`, `down.sh`, `status.sh`, `check.sh`, and `seed.py`, its content |
