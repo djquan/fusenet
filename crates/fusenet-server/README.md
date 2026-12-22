@@ -993,7 +993,7 @@ Settings, Apps connects Sonarr, Radarr and Lidarr in one step: fusenet becomes t
 | `domain/appsync.rs` | Pure. `Wanted`, `Owned`, `RemoteClient` and `RemoteIndexer`, and `plan_client` and `plan_indexers`, which say one `Change` for each entry: create, update (with the fields that differ), keep, delete, forget, wait. Whose entry it is: the row of `app_remote`, else an address that is unmistakably fusenet's (adopted), else the user's, which is never touched |
 | `apps/arr.rs` | The calls a sync makes of an app, through `Outbound` of `Purpose::App` (no redirect, private addresses allowed, the key in the query), with the app's own words when it refuses |
 | `apps/wire.rs` | An app's JSON as the diff reads it, and a new or changed entry as the app's own schema writes it, filling only the fields fusenet sets |
-| `apps/mod.rs` | `AppSync`: the probe, `run(app, Sync \| Test \| Disconnect)` under one lock, the sweep every 6 hours and 20 seconds after start and when the settings signal a change, and the report of each app's last run |
+| `apps/mod.rs` | `AppSync`: the probe, `run(app, Sync \| Test \| Disconnect)` under one lock, the sweep every 6 hours and 20 seconds after start and when the settings signal a change, which syncs every app at once, the next try of an app that could not be asked (after 1 minute, then twice as long each time, up to an hour), and the report of each app's last run |
 | `store/apps.rs` | `app_remote` and its key digests |
 | `http/ui/settings/apps.rs` | The page and its six buttons |
 

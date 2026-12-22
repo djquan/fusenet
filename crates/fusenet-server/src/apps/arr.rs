@@ -107,7 +107,9 @@ impl Arr {
         let name = body.get("appName").and_then(Value::as_str);
         if name != Some(self.app()) {
             return Err(ArrError::NotThatApp(match name {
-                Some(other) => format!("That address is {other}, not {}.", self.app()),
+                Some(other) => {
+                    format!("That address is {}, not {}.", clip(other), self.app())
+                }
                 None => format!(
                     "That address does not answer as {} does. Check the address, and the URL base if {} has one.",
                     self.app(),
@@ -274,7 +276,7 @@ impl Arr {
                 .headers
                 .get("location")
                 .and_then(|value| value.to_str().ok())
-                .map(|location| blank_named(location).chars().take(200).collect::<String>());
+                .map(clip);
             return Err(ArrError::NotThatApp(format!(
                 "{} answered with a redirect ({}){}. fusenet does not follow redirects: give the address it redirects to.",
                 self.app(),
@@ -307,23 +309,33 @@ impl Arr {
     }
 }
 
+/// The most reasons of one refusal that are kept. An app gives one for each field it finds wrong.
+const MOST_REASONS: usize = 5;
+
+/// The most characters of each thing an app says that are kept: the page prints them.
+const LONGEST: usize = 300;
+
+/// What an app says, with no key of a URL in it, cut to what a person reads.
+fn clip(text: &str) -> String {
+    blank_named(text).chars().take(LONGEST).collect()
+}
+
 /// What an app says when it refuses: a list of validation failures, or one message. It may name
 /// the URL of a call it made to fusenet, whose key goes.
 fn refusal(body: &[u8]) -> Option<String> {
     let body: Value = serde_json::from_slice(body).ok()?;
-    let clip = |text: &str| blank_named(text).chars().take(300).collect::<String>();
     let one = |value: &Value| {
         let message = value
             .get("errorMessage")
             .or_else(|| value.get("message"))
             .and_then(Value::as_str)?;
         Some(match value.get("propertyName").and_then(Value::as_str) {
-            Some(name) if !name.is_empty() => format!("{name}: {}", clip(message)),
+            Some(name) if !name.is_empty() => format!("{}: {}", clip(name), clip(message)),
             _ => clip(message),
         })
     };
     let said: Vec<String> = match &body {
-        Value::Array(all) => all.iter().filter_map(one).collect(),
+        Value::Array(all) => all.iter().filter_map(one).take(MOST_REASONS).collect(),
         other => one(other).into_iter().collect(),
     };
     (!said.is_empty()).then(|| said.join("; "))

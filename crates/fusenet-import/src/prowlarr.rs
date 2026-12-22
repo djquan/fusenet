@@ -25,6 +25,8 @@ const MAX_INDEXERS: usize = 1000;
 const MAX_APPS: usize = 200;
 /// The longest `Settings` text of one row that is read.
 const MAX_SETTINGS: usize = 1024 * 1024;
+/// The longest text of a row's `Settings` that is kept: an address, a key or parameters.
+const MAX_TEXT: usize = 4096;
 /// The longest text or blob SQLite loads for the importer; reading a longer one is an error. A
 /// `Settings` over [`MAX_SETTINGS`] is measured without being loaded, so it is never one.
 const MAX_VALUE: i32 = 2 * 1024 * 1024;
@@ -241,6 +243,12 @@ fn string<'a>(json: &'a Json, key: &str) -> &'a str {
     json.get(key).and_then(Json::as_str).unwrap_or("").trim()
 }
 
+/// Why a row is left behind of which a text that is read is longer than any that is meant.
+fn too_long(json: &Json, keys: &[&str]) -> Option<String> {
+    let key = keys.iter().find(|key| string(json, key).len() > MAX_TEXT)?;
+    Some(format!("its {key} is longer than {MAX_TEXT} bytes"))
+}
+
 fn count(json: &Json, path: &[&str]) -> Option<i64> {
     let mut at = json;
     for key in path {
@@ -315,6 +323,12 @@ fn indexer(
     let Some(json) = settings(settings_text) else {
         return Found::skip(Kind::Indexer, name, "its settings cannot be read");
     };
+    if let Some(why) = too_long(
+        &json,
+        &["baseUrl", "apiPath", "apiKey", "additionalParameters"],
+    ) {
+        return Found::skip(Kind::Indexer, name, why);
+    }
     let url = string(&json, "baseUrl").to_owned();
     if url.is_empty() {
         return Found::skip(Kind::Indexer, name, "it has no address");
@@ -461,6 +475,9 @@ fn application(name: String, implementation: &str, settings_text: &str, level: i
     let Some(json) = settings(settings_text) else {
         return Found::skip(Kind::App, name, "its settings cannot be read");
     };
+    if let Some(why) = too_long(&json, &["baseUrl", "prowlarrUrl", "apiKey"]) {
+        return Found::skip(Kind::App, name, why);
+    }
     let url = string(&json, "baseUrl").to_owned();
     let fusenet_url = string(&json, "prowlarrUrl")
         .trim_end_matches('/')

@@ -10,7 +10,7 @@ use std::collections::BTreeSet;
 use fusenet_config::{AppKind, LimitsUnit, Secret, Settings, WebSecret};
 use fusenet_import::{
     AppIntent, Destination, Found, Group, IndexerIntent, Intent, Kind, Line, Plan, Replace,
-    Verdict, apply, apply_to, read_sabnzbd,
+    Verdict, What, apply, apply_to, read_sabnzbd,
 };
 use support::{Scratch, ServerPasswords, config_file, make_plan, plan_replacing, settings, target};
 
@@ -1027,6 +1027,42 @@ fn a_thousand_indexers_and_a_hundred_categories_are_planned_in_a_few_seconds() {
     assert_eq!(settings(&plan).indexers.len(), 999);
     assert!(took < std::time::Duration::from_secs(30), "{took:?}");
     eprintln!("999 indexers planned in {took:?}");
+}
+
+/// Each item is tried against the whole file, so a file that grows without end takes time by the
+/// square of it: a backup of 2.4 MB held the thread that writes the config for minutes.
+#[test]
+fn what_would_make_the_config_file_larger_than_a_mebibyte_is_left_behind() {
+    let found = (1..=20u16)
+        .map(|id| {
+            let mut item = indexer(
+                Some(id),
+                &format!("i{id}"),
+                &format!("https://i{id}.example"),
+                "k",
+            );
+            if let What::Take(Intent::Indexer(indexer)) = &mut item.what
+                && id != 20
+            {
+                indexer.additional_parameters = format!("&{}", "x".repeat(100_000));
+            }
+            item
+        })
+        .collect();
+    let plan = make_plan(found, &target(BASE), false);
+    assert!(
+        plan.new_text().len() <= 1 << 20,
+        "{}",
+        plan.new_text().len()
+    );
+    assert_eq!(
+        settings(&plan).indexers.len(),
+        11,
+        "ten long ones, and the short one after them"
+    );
+    let left = line(&plan, Kind::Indexer, "i11");
+    assert_eq!(left.verdict, Verdict::Skipped);
+    assert!(left.detail.contains("larger than 1 MiB"), "{}", left.detail);
 }
 
 #[test]
