@@ -185,7 +185,7 @@ fn words(error: &SeriesError) -> String {
 pub(in crate::http::ui) fn refused(error: &SeriesError) -> Response<Body> {
     let status = match error {
         SeriesError::NotFound | SeriesError::Tvmaze(TvmazeError::NotFound) => StatusCode::NOT_FOUND,
-        SeriesError::Already(_) => StatusCode::CONFLICT,
+        SeriesError::Already(_) | SeriesError::NoIndexer => StatusCode::CONFLICT,
         SeriesError::NoCategory => StatusCode::UNPROCESSABLE_ENTITY,
         SeriesError::Tvmaze(_) => StatusCode::BAD_GATEWAY,
         SeriesError::Config(_) | SeriesError::Store(_) => {
@@ -617,8 +617,8 @@ async fn search(visit: &Visit, target: SeriesTarget) -> Response<Body> {
 /// What a busy Search button asks every two seconds: whether the search `?id=` of its target
 /// has run. While it waits the answer is 204. Once it finished, the answer is the button again
 /// and a notice of what it came to; once it is gone, the button again and nothing to say. A
-/// target the show has no Search for any more is answered with nothing, which takes the button
-/// away.
+/// target the show has no Search for any more, as an episode that is here, is answered with the
+/// notice alone, which takes the button away.
 pub async fn search_state(visit: &Visit, target: SeriesTarget) -> Response<Body> {
     let asked = visit.params.get("id").and_then(row).map(SearchId::new);
     let found = match asked {
@@ -638,20 +638,21 @@ pub async fn search_state(visit: &Visit, target: SeriesTarget) -> Response<Body>
         Ok(show) => show,
         Err(error) => return read_failed(&error),
     };
-    let Some(button) = show.as_ref().and_then(|show| show.search_of(target)) else {
+    let Some(show) = show else {
         return reply::html(StatusCode::OK, String::new());
     };
-    let answer = fragment(&view::SearchFragment {
-        base: &visit.base,
-        button,
-    });
-    match result {
-        Some(result) => with_notice(
-            answer,
-            Kind::Ok,
-            &model::result_text(&button.label, &result),
-        ),
-        None => answer,
+    let answer = match show.search_of(target) {
+        Some(button) => fragment(&view::SearchFragment {
+            base: &visit.base,
+            button,
+        }),
+        None => reply::html(StatusCode::OK, String::new()),
+    };
+    match (show.name_of(target), result) {
+        (Some(name), Some(result)) => {
+            with_notice(answer, Kind::Ok, &model::result_text(name, &result))
+        }
+        _ => answer,
     }
 }
 

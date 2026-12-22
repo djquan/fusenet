@@ -10,7 +10,9 @@ use crate::support;
 use std::path::PathBuf;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use fusenet_testserver::{FakeShow, TvmazeConfig, TvmazeFaults, TvmazeServer};
+use fusenet_testserver::{
+    FakeShow, IndexerConfig, IndexerFaults, IndexerServer, TvmazeConfig, TvmazeFaults, TvmazeServer,
+};
 use rusqlite::{Connection, params};
 use support::Scratch;
 use support::serve::{Opts, Req, Resp, Serve, config_text};
@@ -18,6 +20,9 @@ use support::stack::{Make, Stack};
 use support::ui::{HOSTILE, HOSTILE_ESCAPED, PASSWORD, Visit, set_password};
 
 const DAY: i64 = 86_400;
+
+/// The key the fake indexer asks for.
+const INDEXER_KEY: &str = "idxkey-0123456789abcdef0123456789abcdef";
 
 fn now() -> i64 {
     i64::try_from(
@@ -71,6 +76,7 @@ pub(crate) struct World {
     pub(crate) stack: Stack,
     pub(crate) tvmaze: TvmazeServer,
     pub(crate) library: Scratch,
+    _indexer: Option<IndexerServer>,
     pub(crate) visit: Visit,
 }
 
@@ -84,12 +90,50 @@ impl World {
         Self::build(name, false, true).await
     }
 
+    /// The same with an indexer that holds every search of the watcher, so that a Search can be
+    /// asked for and waits for the test to finish it (`finish_search`).
+    pub(crate) async fn with_indexer(name: &str) -> Self {
+        Self::build_with(name, true, true, Some(Self::held_indexer().await)).await
+    }
+
+    /// The same with no series category in the file.
+    pub(crate) async fn fresh_with_indexer(name: &str) -> Self {
+        Self::build_with(name, false, true, Some(Self::held_indexer().await)).await
+    }
+
+    async fn held_indexer() -> IndexerServer {
+        let indexer = IndexerServer::start(IndexerConfig::new(INDEXER_KEY, Vec::new()))
+            .await
+            .unwrap();
+        indexer.set_faults(IndexerFaults {
+            hold_api: true,
+            ..IndexerFaults::default()
+        });
+        indexer
+    }
+
     /// The same with a news server, so that a job can finish.
     pub(crate) async fn with_news(name: &str) -> Self {
         Self::build(name, true, false).await
     }
 
     async fn build(name: &str, library: bool, no_server: bool) -> Self {
+        Self::build_with(name, library, no_server, None).await
+    }
+
+    async fn build_with(
+        name: &str,
+        library: bool,
+        no_server: bool,
+        indexer: Option<IndexerServer>,
+    ) -> Self {
+        let indexer_lines = indexer.as_ref().map_or_else(String::new, |indexer| {
+            format!(
+                "\n[[indexer]]\nid = 3\nname = \"Fake\"\nurl = \"{}\"\napi_key = \"{INDEXER_KEY}\"\n\
+                 allow_private = true\ntimeout = \"10m\"\n",
+                indexer.url()
+            )
+        });
         let tvmaze = TvmazeServer::start(TvmazeConfig::new(shows()))
             .await
             .unwrap();
@@ -110,7 +154,7 @@ impl World {
                 part_size: 100_000,
                 no_server,
                 downloads: format!(
-                    "\n[series]\nmetadata_url = \"{}\"\n{library_line}",
+                    "\n[series]\nmetadata_url = \"{}\"\n{library_line}{indexer_lines}",
                     tvmaze.url()
                 ),
                 ..Make::default()
@@ -123,6 +167,7 @@ impl World {
             stack,
             tvmaze,
             library: outside,
+            _indexer: indexer,
             visit,
         }
     }
@@ -569,7 +614,8 @@ async fn the_series_pages_are_the_shows_the_wanted_episodes_and_the_upcoming_one
 #[tokio::test]
 async fn the_shows_are_by_title_without_its_article_and_each_header_sorts_them() {
     let world = World::start("series-sort").await;
-    world.add(335, "any", "future").await;
+    let sherlock = world.add(335, "any", "future").await;
+    world.give_file(world.episode(sherlock, 4, 1), "1080p WEB-DL");
     world.add(526, "any", "all").await;
     world.add(527, "any", "all").await;
     let html = world.get("/series").await.text();
@@ -720,15 +766,15 @@ async fn wanted_lists_every_shows_aired_episodes_that_have_no_file_newest_first(
     let html = world.get("/series/wanted").await.text();
     assert_eq!(
         empty_count(&html).as_deref(),
-        Some("3 wanted"),
-        "a show that is not watched wants nothing"
+        Some("2 wanted"),
+        "a show that is not watched wants nothing, and an episode that is coming is not missing"
     );
     assert_eq!(
         wanted_rows(&html)
             .iter()
             .map(|cells| cells[3].as_str())
             .collect::<Vec<_>>(),
-        ["Wanted", "Grabbed", "Wanted"]
+        ["Wanted", "Wanted"]
     );
     assert!(
         html.contains("<span class=\"state-note\">removed</span>"),
@@ -1583,7 +1629,7 @@ async fn a_row_says_how_its_last_grab_ended_and_where_its_file_is() {
     world.give_file(pilot, "1080p WEB-DL");
     world.settled_grab(id, pilot, &imported, "imported");
     world.settled_grab(id, diversity, &failed, "no video for S01E02");
-    world.settled_grab(id, dundies, "SABnzbd_nzo_deadbeef", "removed");
+    world.settled_grab(id, dundies, "SABnzbd_nzo_deadbeef", "failed: incomplete");
 
     let html = world.get(&format!("/series/{id}")).await.text();
     assert_no_prose(&html, "a show with outcomes");
@@ -1591,11 +1637,14 @@ async fn a_row_says_how_its_last_grab_ended_and_where_its_file_is() {
         state_cell(&html, pilot),
         format!("Have -> /history#job-{imported} | 1080p WEB-DL")
     );
+    let row = between(&html, &format!("id=\"episode-{pilot}\""), "</tr>").unwrap();
     assert!(
-        between(&html, &format!("id=\"episode-{pilot}\""), "</tr>")
-            .unwrap()
-            .contains("<span class=\"episode-file\">Season 01/a.mkv</span>"),
+        row.contains("<span class=\"episode-file\">Season 01/a.mkv</span>"),
         "the file's path below the library"
+    );
+    assert!(
+        !row.contains(">Search</button>"),
+        "an episode that is here is not searched for: {row}"
     );
     assert_eq!(
         state_cell(&html, diversity),
@@ -1603,8 +1652,8 @@ async fn a_row_says_how_its_last_grab_ended_and_where_its_file_is() {
     );
     assert_eq!(
         state_cell(&html, dundies),
-        "Wanted | removed",
-        "a job that is gone has no row to link to"
+        "Wanted | Missing articles",
+        "History's words for the failure, and a job that is gone has no row to link to"
     );
 }
 
@@ -1612,19 +1661,12 @@ async fn a_row_says_how_its_last_grab_ended_and_where_its_file_is() {
 async fn a_grab_of_a_job_in_the_queue_is_grabbed_after_a_step_of_the_watcher() {
     let world = World::start("series-watcher-step").await;
     let id = world.add(526, "any", "all").await;
-    let (pilot, diversity, dundies) = (
-        world.episode(id, 1, 1),
-        world.episode(id, 1, 2),
-        world.episode(id, 2, 1),
-    );
+    let (diversity, dundies) = (world.episode(id, 1, 2), world.episode(id, 2, 1));
     let waiting = world.paused_job("Waiting.Job").await;
     world.grab(id, diversity, &waiting);
     world.grab_of_a_job_that_is_gone(id, dundies, "SABnzbd_nzo_deadbeef", "Gone");
 
-    let asked = world
-        .htmx(&format!("/series/{id}/episode/{pilot}/search"), &[])
-        .await;
-    assert_eq!(asked.status, 200, "{}", asked.text());
+    world.add(527, "any", "all").await;
     support::eventually("the watcher settles the grab of a job that is gone", || {
         world.is_settled("SABnzbd_nzo_deadbeef")
     })
@@ -1692,13 +1734,17 @@ async fn monitoring_an_episode_a_season_or_the_show_answers_with_what_changed() 
         !pressed(&html, "monitor-season-1"),
         "not every episode is monitored"
     );
-    assert_eq!(season_count(&html, 1), "0/1");
+    assert_eq!(season_count(&html, 1), "0/2");
     let page = world.get(&format!("/series/{id}")).await.text();
     assert_eq!(
         states(&page),
         ["Unmonitored", "Wanted", "Wanted", "Unaired"]
     );
-    assert_eq!(season_count(&page, 1), "0/1");
+    assert_eq!(
+        season_count(&page, 1),
+        "0/2",
+        "an episode that is not monitored aired all the same"
+    );
     assert!(
         pressed(&page, "monitor-show"),
         "the show still takes new episodes"
@@ -1822,14 +1868,14 @@ async fn the_shows_toggle_watches_the_show_and_leaves_each_episodes_own_choice()
         ["Unmonitored", "Unmonitored", "Unmonitored", "Unaired"]
     );
     assert_eq!(toggles(&html), [false, false, true, true]);
-    assert!(html.contains("<dt>Episodes</dt><dd>0/0</dd>"), "{html}");
+    assert!(html.contains("<dt>Episodes</dt><dd>0/3</dd>"), "{html}");
     world.htmx(&format!("/series/{id}/monitor"), &[]).await;
     let html = page().await;
     assert_eq!(
         states(&html),
         ["Unmonitored", "Unmonitored", "Wanted", "Unaired"]
     );
-    assert!(html.contains("<dt>Episodes</dt><dd>0/1</dd>"), "{html}");
+    assert!(html.contains("<dt>Episodes</dt><dd>0/3</dd>"), "{html}");
 }
 
 /// The show's facts as an answer sends them out of band: what its `Episodes` says.
@@ -1842,9 +1888,9 @@ fn episodes_fact(answer: &str) -> Option<String> {
     between(facts, "<dt>Episodes</dt><dd>", "</dd>").map(str::to_owned)
 }
 
-/// The reviewer turned an episode off and the show's `Episodes 1/10` stayed as it was.
+/// The facts beside the rows an answer changed are read with them.
 #[tokio::test]
-async fn a_toggle_sends_the_shows_count_of_episodes_with_the_rows_it_changed() {
+async fn a_toggle_sends_the_shows_count_of_episodes_which_monitoring_does_not_change() {
     let world = World::start("series-facts").await;
     let id = world.add(526, "any", "all").await;
     let pilot = world.episode(id, 1, 1);
@@ -1852,23 +1898,19 @@ async fn a_toggle_sends_the_shows_count_of_episodes_with_the_rows_it_changed() {
         .htmx(&format!("/series/{id}/episode/{pilot}/unmonitor"), &[])
         .await
         .text();
-    assert_eq!(episodes_fact(&off).as_deref(), Some("0/2"), "{off}");
+    assert_eq!(episodes_fact(&off).as_deref(), Some("0/3"), "{off}");
+    world.give_file(pilot, "1080p WEB-DL");
     let season = world
         .htmx(&format!("/series/{id}/season/1/unmonitor"), &[])
         .await
         .text();
-    assert_eq!(episodes_fact(&season).as_deref(), Some("0/1"), "{season}");
-    let on = world
-        .htmx(&format!("/series/{id}/season/1/monitor"), &[])
-        .await
-        .text();
-    assert_eq!(episodes_fact(&on).as_deref(), Some("0/3"));
+    assert_eq!(episodes_fact(&season).as_deref(), Some("1/3"), "{season}");
     let page = world.get(&format!("/series/{id}")).await.text();
     assert!(
         page.contains("<dl class=\"facts-line\" id=\"show-facts\">"),
         "the page's facts are what an answer replaces: {page}"
     );
-    assert!(page.contains("<dt>Episodes</dt><dd>0/3</dd>"));
+    assert!(page.contains("<dt>Episodes</dt><dd>1/3</dd>"));
 }
 
 #[tokio::test]
@@ -1917,7 +1959,7 @@ fn busy(html: &str) -> Option<String> {
 /// busy until the watcher has run it, and then says what came of it.
 #[tokio::test]
 async fn a_search_is_a_row_of_the_queue_and_its_button_waits_for_it_and_says_what_it_found() {
-    let world = World::start("series-search-button").await;
+    let world = World::with_indexer("series-search-button").await;
     let id = world.add(526, "any", "none").await;
     assert_eq!(
         world.searches(),
@@ -1980,6 +2022,16 @@ async fn a_search_is_a_row_of_the_queue_and_its_button_waits_for_it_and_says_wha
         notice(&found)["notice"]["text"],
         "S01E01 Pilot: nothing found"
     );
+    // The episode came in before the button asked: the notice says so, and the button goes.
+    world.give_file(pilot, "1080p WEB-DL");
+    let here = world
+        .htmx_get(&format!("/series/{id}/episode/{pilot}/search?id={asked}"))
+        .await;
+    assert_eq!(here.text(), "");
+    assert_eq!(
+        notice(&here)["notice"]["text"],
+        "S01E01 Pilot: nothing found"
+    );
     world.htmx(&format!("/series/{id}/search"), &[]).await;
     let whole = world.search_id(id, None, None);
     world.finish_search(whole, 0, None);
@@ -2022,15 +2074,43 @@ async fn a_search_is_a_row_of_the_queue_and_its_button_waits_for_it_and_says_wha
     );
 }
 
+/// The reviewer turned the only indexer off, and Search said "Searching…" for ever.
+#[tokio::test]
+async fn a_search_with_no_indexer_on_is_refused_at_once_and_queues_nothing() {
+    let world = World::start("series-search-no-indexer").await;
+    let id = world.add(526, "any", "none").await;
+    let pilot = world.episode(id, 1, 1);
+    for path in [
+        format!("/series/{id}/search"),
+        format!("/series/{id}/season/1/search"),
+        format!("/series/{id}/episode/{pilot}/search"),
+    ] {
+        let refused = world.htmx(&path, &[]).await;
+        assert_eq!(refused.status, 409, "{path}");
+        assert_eq!(refused.text(), "No indexer is on.");
+    }
+    assert_eq!(world.searches(), []);
+    let page = world.get(&format!("/series/{id}")).await.text();
+    assert_eq!(busy(&page), None);
+}
+
 #[tokio::test]
 async fn a_search_that_waits_is_asked_once() {
-    let world = World::start("series-search-once").await;
-    let id = world.add(526, "any", "none").await;
+    let world = World::with_indexer("series-search-once").await;
+    let id = world.add(526, "any", "all").await;
     for _ in 0..2 {
-        let again = world.htmx(&format!("/series/{id}/search"), &[]).await;
+        let again = world
+            .htmx(&format!("/series/{id}/season/1/search"), &[])
+            .await;
         assert!(busy(&again.text()).is_some());
     }
-    assert_eq!(world.searches(), [(id, None, None)]);
+    let season = (id, Some(1), None);
+    let asked = world.searches();
+    assert_eq!(
+        asked.iter().filter(|search| **search == season).count(),
+        1,
+        "{asked:?}"
+    );
 }
 
 #[tokio::test]
@@ -2076,7 +2156,7 @@ async fn removing_a_show_takes_its_rows_and_leaves_its_files() {
 
 #[tokio::test]
 async fn a_show_with_a_hostile_name_is_text_on_every_page_and_in_every_answer() {
-    let world = World::start("series-hostile").await;
+    let world = World::with_indexer("series-hostile").await;
     let id = world.add(900, "any", "all").await;
     let list = world.get("/series").await.text();
     assert!(!list.contains("<img src=x"), "{list}");

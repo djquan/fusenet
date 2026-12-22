@@ -16,10 +16,11 @@ use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::ShowHit;
 
 use crate::domain::{
-    EpisodeId, EpisodeState, GrabOutcome, Monitor, NzoId, SearchId, SeriesId, SeriesTarget,
-    Timestamp, counts_as_aired, episode_state,
+    BlockReason, EpisodeId, EpisodeState, GrabOutcome, Monitor, NzoId, SearchId, SeriesId,
+    SeriesTarget, Timestamp, counts_as_aired, episode_state,
 };
 use crate::http::date::iso8601;
+use crate::http::ui::history::model::headline;
 use crate::series::{EpisodeView, ShowDetail, ShowSummary, SpecialView};
 use crate::store::{AcrossRow, SearchResult, SeriesRow, SettledGrab};
 
@@ -432,7 +433,8 @@ pub struct State {
 /// Why the last grab of an episode that is wanted again was blocked, and where its job is.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Note {
-    /// The reason the watcher wrote: `no video for S01E08`, `removed`, `failed: …`.
+    /// `no video for S01E08`, `removed`, or for a job that failed the words History has for it:
+    /// `Missing articles`.
     pub text: String,
     /// The job's row in History, while it is there.
     pub href: Option<String>,
@@ -442,6 +444,16 @@ pub struct Note {
 fn history_row(last: &SettledGrab) -> Option<String> {
     last.in_history
         .then(|| format!("/history#job-{}", last.nzo_id))
+}
+
+/// Why a release was blocked, in History's words when its job failed (D24).
+fn reason_text(reason: &BlockReason) -> String {
+    match reason {
+        BlockReason::Failed(Some(kind)) => headline(*kind).to_owned(),
+        BlockReason::Removed | BlockReason::Failed(None) | BlockReason::NoVideo(_) => {
+            reason.to_string()
+        }
+    }
 }
 
 impl State {
@@ -473,7 +485,7 @@ impl State {
                     },
                 ),
             ) => Some(Note {
-                text: reason.clone(),
+                text: reason_text(reason),
                 href: history_row(last),
             }),
             _ => None,
@@ -535,8 +547,8 @@ impl SearchButton {
 /// What a notice says a finished search came to: `Season 1: 2 grabbed`, `S01E02 Pilot: nothing
 /// found` (the watcher's note), `The Office: nothing new`.
 pub fn result_text(label: &str, result: &SearchResult) -> String {
-    match (result.grabbed, result.note.as_deref()) {
-        (0, Some(note)) => format!("{label}: {note}"),
+    match (result.grabbed, result.note) {
+        (0, Some(note)) => format!("{label}: {}", note.as_str()),
         (0, None) => format!("{label}: nothing new"),
         (grabbed, _) => format!("{label}: {grabbed} grabbed"),
     }
@@ -555,7 +567,7 @@ pub struct Episode {
     pub aired: Option<When>,
     pub monitored: bool,
     pub state: State,
-    /// Its Search: none for an episode that has not aired or has no number.
+    /// Its Search: none for an episode that has not aired, is here, or has no number.
     pub search: Option<SearchButton>,
     /// Where its file is, below the library.
     pub file: Option<String>,
@@ -566,8 +578,6 @@ pub struct Episode {
 }
 
 impl Episode {
-    /// `watched` is whether the show is: an episode is looked for when its show is watched and it
-    /// is monitored itself.
     fn of(
         show: &SeriesRow,
         view: EpisodeView,
@@ -576,7 +586,6 @@ impl Episode {
         searching: &Searching,
     ) -> Self {
         let has = matches!(view.state, EpisodeState::Have(_));
-        let looked_for = show.monitored && view.monitored;
         let name = format!("S{:02}E{:02} {}", view.season, view.number, view.title)
             .trim_end()
             .to_owned();
@@ -584,11 +593,11 @@ impl Episode {
             id: view.id,
             show: show.id,
             number: Some(view.number),
-            search: (view.state != EpisodeState::Unaired).then(|| {
+            search: (view.state != EpisodeState::Unaired && !has).then(|| {
                 SearchButton::of(SeriesTarget::Episode(show.id, view.id), &name, searching)
             }),
             name,
-            counted: counts_as_aired(view.aired, looked_for, has, now),
+            counted: counts_as_aired(view.aired, true, has, now),
             idle: is_idle(&view.state),
             title: view.title,
             aired: view.aired.map(When::of),
@@ -633,7 +642,7 @@ pub struct Season {
     pub name: String,
     /// How many of its episodes have a file.
     pub had: usize,
-    /// How many have aired and are monitored, or have a file.
+    /// How many have aired and have a number, or have a file.
     pub aired: usize,
     /// Whether every episode of it that has a number is monitored.
     pub monitored: bool,
@@ -776,6 +785,15 @@ impl Show {
         }
     }
 
+    /// What a notice calls `target`, where the show has it.
+    pub fn name_of(&self, target: SeriesTarget) -> Option<&str> {
+        match target {
+            SeriesTarget::Show(_) => Some(&self.title),
+            SeriesTarget::Season(_, number) => Some(&self.season(number)?.name),
+            SeriesTarget::Episode(_, id) => Some(&self.episode(id)?.1.name),
+        }
+    }
+
     /// The season with this number.
     pub fn season(&self, number: u16) -> Option<&Season> {
         self.seasons.iter().find(|season| season.number == number)
@@ -823,6 +841,7 @@ mod tests {
     use fusenet_tv::{Quality, Resolution, Source};
 
     use super::*;
+    use crate::domain::{FailKind, SearchNote};
 
     const NOW: Timestamp = Timestamp::from_secs(1_000_000);
 
@@ -867,6 +886,7 @@ mod tests {
             state,
             last: None,
             file: None,
+            search: None,
         }
     }
 
@@ -875,6 +895,8 @@ mod tests {
             show: row(),
             episodes,
             specials: Vec::new(),
+            search: None,
+            season_searches: BTreeMap::new(),
         }
     }
 
@@ -890,22 +912,23 @@ mod tests {
 
     #[test]
     fn a_finished_search_says_what_it_grabbed_or_why_it_grabbed_nothing() {
-        let result = |grabbed, note: Option<&str>| SearchResult {
-            grabbed,
-            note: note.map(str::to_owned),
-        };
+        let result = |grabbed, note| SearchResult { grabbed, note };
         assert_eq!(
             result_text("Season 1", &result(2, None)),
             "Season 1: 2 grabbed"
         );
         assert_eq!(
-            result_text("Season 1", &result(1, Some("nothing found"))),
+            result_text("Season 1", &result(1, Some(SearchNote::NothingFound))),
             "Season 1: 1 grabbed",
             "what it grabbed says enough"
         );
         assert_eq!(
-            result_text("S01E02 Pilot", &result(0, Some("nothing found"))),
+            result_text("S01E02 Pilot", &result(0, Some(SearchNote::NothingFound))),
             "S01E02 Pilot: nothing found"
+        );
+        assert_eq!(
+            result_text("Season 1", &result(0, Some(SearchNote::NoIndexerAnswered))),
+            "Season 1: no indexer answered"
         );
         assert_eq!(
             result_text("The Office", &result(0, None)),
@@ -914,13 +937,20 @@ mod tests {
     }
 
     #[test]
-    fn an_episode_that_has_not_aired_or_has_no_number_has_no_search_and_a_waiting_one_is_busy() {
+    fn an_episode_that_has_not_aired_is_here_or_has_no_number_has_no_search_and_a_waiting_one_is_busy()
+     {
         let target = SeriesTarget::Episode(SeriesId::new(3), EpisodeId::new(1));
         let searching = HashMap::from([(target, SearchId::new(9))]);
         let mut unaired = view(2, 1, 2, EpisodeState::Unaired, true);
         unaired.aired = Some(Timestamp::from_secs(NOW.secs() + 100));
         let mut shown = detail(vec![view(1, 1, 1, EpisodeState::Wanted, true), unaired]);
         shown.specials = vec![special(3, 1, "Special", EpisodeState::Unmonitored)];
+        let quality = Quality {
+            resolution: Resolution::R1080,
+            source: Source::WebDl,
+        };
+        let had = view(4, 1, 4, EpisodeState::Have(quality), true);
+        shown.episodes.push(had);
         let show = Show::of(shown, NOW, &HashSet::new(), &searching);
         let search = |id: i64| show.episode(EpisodeId::new(id)).unwrap().1.search.clone();
         assert_eq!(
@@ -935,6 +965,7 @@ mod tests {
         assert_eq!(search(1).unwrap().dom_id(), "search-series-3-episode-1");
         assert_eq!(search(2), None, "unaired");
         assert_eq!(search(3), None, "no number");
+        assert_eq!(search(4), None, "here");
         assert_eq!(show.search.path, "/series/3/search");
         assert!(!show.search.quiet);
         assert_eq!(show.search.waiting, None);
@@ -1085,10 +1116,10 @@ mod tests {
         let season = show.season(1).unwrap();
         assert_eq!(season.had, 2);
         assert_eq!(
-            season.aired, 4,
-            "two files, a wanted episode and a grabbed one"
+            season.aired, 5,
+            "two files, a wanted episode, a grabbed one and one nobody monitors"
         );
-        assert_eq!(season.count(), "2/4");
+        assert_eq!(season.count(), "2/5");
         assert!(!season.monitored, "one episode is not monitored");
         assert_eq!(season.name, "Season 1");
     }
@@ -1241,7 +1272,10 @@ mod tests {
             outcome,
             in_history,
         };
-        let blocked = settled(GrabOutcome::Blocked("no video for S01E08".to_owned()), true);
+        let blocked = settled(
+            GrabOutcome::Blocked(BlockReason::NoVideo("S01E08".to_owned())),
+            true,
+        );
         let wanted = State::of(&EpisodeState::Wanted, &finished, Some(&blocked));
         assert_eq!(
             wanted.note,
@@ -1251,7 +1285,7 @@ mod tests {
             })
         );
         assert_eq!(wanted.job, None);
-        let gone = settled(GrabOutcome::Blocked("removed".to_owned()), false);
+        let gone = settled(GrabOutcome::Blocked(BlockReason::Removed), false);
         assert_eq!(
             State::of(&EpisodeState::Wanted, &finished, Some(&gone)).note,
             Some(Note {
@@ -1259,6 +1293,15 @@ mod tests {
                 href: None
             })
         );
+        for (kind, text) in [
+            (Some(FailKind::Incomplete), "Missing articles"),
+            (Some(FailKind::Script), "Script failed"),
+            (None, "failed"),
+        ] {
+            let failed = settled(GrabOutcome::Blocked(BlockReason::Failed(kind)), true);
+            let shown = State::of(&EpisodeState::Wanted, &finished, Some(&failed));
+            assert_eq!(shown.note.unwrap().text, text);
+        }
         let imported = settled(GrabOutcome::Imported, true);
         assert_eq!(
             State::of(&EpisodeState::Wanted, &finished, Some(&imported)).note,
@@ -1330,8 +1373,8 @@ mod tests {
         assert_eq!(show.link, "https://www.tvmaze.com/shows/526");
         assert_eq!(
             show.count(),
-            "0/2",
-            "the episode of season 2 is not monitored"
+            "0/3",
+            "the episode of season 2 aired, though it is not monitored"
         );
         assert_eq!(
             show.seasons

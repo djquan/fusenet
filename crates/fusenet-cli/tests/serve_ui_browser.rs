@@ -3141,7 +3141,7 @@ async fn a_show_is_added_with_nothing_set_first_and_its_episodes_are_listed_and_
     let Some(browser) = Browser::start(1280, 900, "light").await else {
         return;
     };
-    let world = World::fresh("browser-series").await;
+    let world = World::fresh_with_indexer("browser-series").await;
     let url = base(&world.stack);
     browser.sign_in(&url, &world.visit.session).await;
 
@@ -3257,8 +3257,8 @@ async fn a_show_is_added_with_nothing_set_first_and_its_episodes_are_listed_and_
         browser
             .eval("document.querySelector('#show-facts div:nth-last-child(2) dd').textContent")
             .await,
-        "2/2",
-        "the show's count follows its episode"
+        "2/3",
+        "the show's count is of what aired, monitored or not"
     );
     assert_eq!(
         browser
@@ -3531,7 +3531,7 @@ async fn a_search_button_waits_for_its_search_and_a_notice_says_what_it_found_in
     let Some(browser) = Browser::start(1280, 900, "light").await else {
         return;
     };
-    let world = World::start("browser-series-search").await;
+    let world = World::with_indexer("browser-series-search").await;
     let id = world.add(526, "any", "none").await;
     let url = base(&world.stack);
     browser.sign_in(&url, &world.visit.session).await;
@@ -3565,7 +3565,7 @@ async fn the_shows_sort_by_a_header_and_the_tabs_list_what_is_wanted_and_upcomin
     let Some(browser) = Browser::start(1280, 900, "light").await else {
         return;
     };
-    let world = World::start("browser-series-tabs").await;
+    let world = World::with_indexer("browser-series-tabs").await;
     world.add(335, "any", "all").await;
     let office = world.add(526, "any", "all").await;
     world.add(4000, "any", "all").await;
@@ -3846,7 +3846,7 @@ async fn a_search_button_pressed_from_the_keyboard_keeps_the_focus_while_it_wait
     let Some(browser) = Browser::start(1280, 900, "light").await else {
         return;
     };
-    let world = World::start("browser-series-search-focus").await;
+    let world = World::with_indexer("browser-series-search-focus").await;
     let id = world.add(526, "any", "none").await;
     let url = base(&world.stack);
     browser.sign_in(&url, &world.visit.session).await;
