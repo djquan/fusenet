@@ -3,14 +3,15 @@
 # show, whose episode aired in the evening in America and so on the next day in UTC, and an anime of
 # two seasons. The talk show's page says By air date and the anime's By absolute number. A Search of
 # each asks the indexer by the day and by the title and the count, and each release is filed under its
-# season and number:
+# season and number. Another title of the anime finds what its own does not, when a person says so:
 #   Late.Desk.2024.01.15...          ->  Late Desk (1996) - S29E48 - Guest 48
 #   [Fuse] Star Kitchen - 03 ...     ->  Star Kitchen (2023) - S02E01 - Fish
+#   [Fuse] Hoshi no Daidokoro - 04   ->  Star Kitchen (2023) - S02E02 - Tea
 # byte for byte as it was posted. The indexer lists the names that must not be taken beside them, at a
 # better resolution: the next day, a part of the day, a day that can be read two ways, the OVA, a
 # recap (03.5) and a second season that counts from 1 again. Numbering is then set by hand, which
 # moves no file and outlives a refresh. Needs:
-#   PAYLOAD="desk.mkv:200000 kitchen.mkv:300000 wrong.mkv:100000" scripts/launch.sh --serve --serve-news --serve-indexer --serve-tvmaze
+#   PAYLOAD="desk.mkv:200000 kitchen.mkv:300000 tea.mkv:250000 wrong.mkv:100000" scripts/launch.sh --serve --serve-news --serve-indexer --serve-tvmaze
 # Writes evidence/numbering/ in the run directory.
 #
 # usage: scripts/numbering.sh [run-dir]
@@ -37,7 +38,7 @@ import json, pathlib, re, sys
 post, out = pathlib.Path(sys.argv[1]).read_text(), pathlib.Path(sys.argv[2])
 files = re.findall(r"<file .*?</file>", post, re.S)
 head, tail = post[: post.index("<file ")], "</nzb>\n"
-for name in ("desk.mkv", "kitchen.mkv", "wrong.mkv"):
+for name in ("desk.mkv", "kitchen.mkv", "tea.mkv", "wrong.mkv"):
     (out / f"{name}.nzb").write_text(head + next(f for f in files if name in f) + tail)
 DAY = 86400
 evening = 1705374000  # 2024-01-16 03:00 UTC, the evening of the 15th in America
@@ -48,7 +49,8 @@ def episode(season, number, title, at, **more):
         episode(29, 47, "Guest 47", evening - DAY, airdate="2024-01-14"),
         episode(29, 48, "Guest 48", evening, airdate="2024-01-15"),
         episode(29, 49, "Guest 49", evening + DAY, airdate="2024-01-16")]),
-    dict(id=502, name="Star Kitchen", premiered="2023-01-07", tvdb=424536, type="Animation", genres=["Comedy", "Anime"], episodes=[
+    dict(id=502, name="Star Kitchen", premiered="2023-01-07", tvdb=424536, type="Animation", genres=["Comedy", "Anime"],
+         titles=[["Hoshi no Daidokoro", "JP"], "HnD", "Star Kitchen II"], episodes=[
         episode(1, 1, "Rice", evening - 370 * DAY), episode(1, 2, "Soup", evening - 363 * DAY),
         episode(2, 1, "Fish", evening), episode(2, 2, "Tea", evening + 7 * DAY)]),
 ]))
@@ -62,6 +64,8 @@ tv, anime = [5000, 5040], [5000, 5070]
     release("Late.Desk.2024.01.15.Part.1.2160p.WEB.h264-FUSE", "wrong.mkv", tv, 71256, aired_on="2024-01-15"),
     release("Late.Desk.01.02.2024.2160p.WEB.h264-FUSE", "wrong.mkv", tv, 71256, aired_on="2024-01-15"),
     release("[Fuse] Star Kitchen - 03 (1080p) [ABCD1234]", "kitchen.mkv", anime, 424536),
+    release("[Fuse] Hoshi no Daidokoro - 04 (1080p)", "tea.mkv", anime, 424536),
+    release("[Fuse] Star Kitchen II - 04 (2160p)", "wrong.mkv", anime, 424536),
     release("[Fuse] Star Kitchen OVA - 03 (2160p)", "wrong.mkv", anime, 424536),
     release("[Fuse] Star Kitchen - 03.5 (2160p)", "wrong.mkv", anime, 424536),
     release("[Fuse] Star Kitchen Second Season - 03 (2160p)", "wrong.mkv", anime, 424536),
@@ -146,5 +150,30 @@ db "SELECT file, file_size FROM episode WHERE file IS NOT NULL" > "$d/files-afte
 expect "every file stays as it was recorded" cmp -s "$d/files-before.txt" "$d/files-after.txt"
 expect "and where it was" sh -c "cmp -s '$library/$desk' '$RUN/payload/desk.mkv' && cmp -s '$library/$fish' '$RUN/payload/kitchen.mkv'"
 expect "a numbering that is none is refused" test "$(post /series/1/numbering numbering=anime)" = 400
+
+# --- the anime's other titles
+expect "the anime is counted again" test "$(post /series/2/numbering numbering=absolute) $(chosen 2)" = '303 By absolute number'
+others() { page /series/2 | tr -d '\n' | sed 's/.*<div id="title-list">//; s/<\/div>.*//' | grep -oE '<td class="col-(title|match)"[^>]*>[^<]*' | sed 's/.*>//' | paste -sd'|'; }
+expect "its page lists what TVmaze calls it, and when each counts" \
+  test "$(others)" = 'Hoshi no Daidokoro|Always|HnD|With ID|Star Kitchen II|Never'
+expect "its own title found the first, so no other was asked by" sh -c "! grep -q Hoshi '$d/searches.txt'"
+hoshi=$(db "SELECT id FROM series_title WHERE series = 2 AND title = 'Hoshi no Daidokoro'")
+expect "a person takes the Japanese one away" test "$(post "/series/2/title/$hoshi/remove")" = 303
+expect "and it is gone" test "$(others)" = 'HnD|With ID|Star Kitchen II|Never'
+tea=$(number_of 2 2 2)
+over() { test "$(db "SELECT COUNT(*) FROM series_search WHERE episode = $tea AND finished IS NOT NULL")" = "$1"; }
+expect "a Search of the fourth is taken" test "$(post "/series/2/episode/$tea/search")" = 303
+wait_until 60 over 1
+expect "it finds nothing" test "$(db "SELECT grabbed FROM series_search WHERE episode = $tea")" = 0
+expect "a person adds it again" test "$(post /series/2/title title='Hoshi no Daidokoro')" = 303
+expect "another Search is taken" test "$(post "/series/2/episode/$tea/search")" = 303
+third() { test "$(db 'SELECT COUNT(*) FROM episode WHERE file IS NOT NULL')" = 3; }
+wait_until 180 third
+expect "the fourth is filed under the show's own title, as it was posted" \
+  cmp -s "$library/Star Kitchen (2023)/Season 02/Star Kitchen (2023) - S02E02 - Tea [1080p].mkv" "$RUN/payload/tea.mkv"
+indexer_synced "$indexer" "$d/indexer-requests.txt"
+grep '^search ' "$d/indexer-requests.txt" | grep -oE 'q=[^& ]*' > "$d/asked-by.txt"
+expect "the indexer was asked by its own title first, and by the other only then" \
+  test "$(tail -2 "$d/asked-by.txt" | tr '+' ' ' | sed 's/%20/ /g' | paste -sd'|')" = 'q=Star Kitchen 04|q=Hoshi no Daidokoro 04'
 
 finish

@@ -10,17 +10,19 @@ The releases of a talk show are named by the day it aired, and those of an anime
 - `num-neither` a name that can be read two ways, a part of a day, an OVA and a recap are left alone.
 - `num-choice` Numbering on the page of a show changes how its releases are read from then on, moves no file, and outlives every refresh.
 
+- `num-titles` the page of a show lists its other titles, TVmaze's and a person's, and when each counts. An episode its own title does not find is asked for by another. A title that is taken away finds nothing, and one that is added does.
+
 ## How to get to it (user POV)
 
-- Open a show. Numbering is the last of the facts under its title.
+- Open a show. Numbering is the last of the facts under its title, and Other titles is folded under the last season.
 
 ## Driving it with scripts/numbering.sh
 
-Preconditions: `PAYLOAD="desk.mkv:200000 kitchen.mkv:300000 wrong.mkv:100000" .claude/skills/verify/scripts/launch.sh --serve --serve-news --serve-indexer --serve-tvmaze`, then `scripts/doctor.sh` is all `ok`.
+Preconditions: `PAYLOAD="desk.mkv:200000 kitchen.mkv:300000 tea.mkv:250000 wrong.mkv:100000" .claude/skills/verify/scripts/launch.sh --serve --serve-news --serve-indexer --serve-tvmaze`, then `scripts/doctor.sh` is all `ok`.
 
 - **`numbering.sh`.** Starts a TVmaze and an indexer of its own from catalogs it writes, and points the settings at them. It adds a talk show and an anime, searches for an episode of each, and compares each file with the posted one. Every wrong release is listed at 2160p, so that it would be taken first if it were read. Evidence: `$RUN/evidence/numbering/` (the catalogs, the library's files, the request files).
 
 ## Gotchas
 
 - The TVmaze and the indexer that `launch.sh` starts are asked for nothing. The journey stops its own when it ends.
-- Batches, versions, a shared day, a hole in the count and a change of the numbering while a release is fetched are held by `crates/fusenet-server/tests/series_numbering.rs` and `crates/fusenet-tv/tests/`.
+- Batches, versions, a shared day, a hole in the count and a change of the numbering while a release is fetched are held by `crates/fusenet-server/tests/series_numbering.rs`, and a title that two shows have, a refresh and a TVmaze that gives no titles by `series_titles.rs` beside it, and `crates/fusenet-tv/tests/`.
