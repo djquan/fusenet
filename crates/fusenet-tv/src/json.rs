@@ -47,3 +47,21 @@ impl<'de, T: Deserialize<'de>, const LIMIT: usize> Deserialize<'de> for Capped<T
         deserializer.deserialize_seq(Items(PhantomData))
     }
 }
+
+/// `text` on one line: each control character is a space, and what is over `limit` bytes is cut.
+/// `None` when that leaves nothing. Every text an outside service sends goes through here before it
+/// is kept, as it ends up on pages, in log lines, in messages and in a calendar.
+pub(crate) fn line(text: &str, limit: usize) -> Option<String> {
+    let mut line = String::new();
+    for c in text
+        .trim_start_matches(|c: char| c.is_control() || c.is_whitespace())
+        .chars()
+    {
+        if line.len() + c.len_utf8() > limit {
+            break;
+        }
+        line.push(if c.is_control() { ' ' } else { c });
+    }
+    line.truncate(line.trim_end().len());
+    (!line.is_empty()).then_some(line)
+}

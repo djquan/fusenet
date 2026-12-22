@@ -234,7 +234,7 @@ pub struct LineWriter {
 impl Write for LineWriter {
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         let text = String::from_utf8_lossy(buf);
-        let text = self.logs.inner.redactor.redact(&text);
+        let text = one_line(&self.logs.inner.redactor.redact(&text));
         let _ = io::stderr().lock().write_all(text.as_bytes());
         if let Some(attached) = self.logs.file().as_mut() {
             attached.write(text.as_bytes());
@@ -245,6 +245,22 @@ impl Write for LineWriter {
     fn flush(&mut self) -> io::Result<()> {
         Ok(())
     }
+}
+
+/// An event as one line: a line break or another control character in it, which only a text from
+/// outside has, is written as an escape, so that no name of a show or a release can put a line of
+/// its own into the log or send a terminal a command.
+fn one_line(event: &str) -> String {
+    let mut line = String::with_capacity(event.len());
+    for c in event.strip_suffix('\n').unwrap_or(event).chars() {
+        if c.is_control() {
+            line.extend(c.escape_default());
+        } else {
+            line.push(c);
+        }
+    }
+    line.push('\n');
+    line
 }
 
 impl<'a> MakeWriter<'a> for Logs {
