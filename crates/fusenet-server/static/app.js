@@ -1039,6 +1039,27 @@
     });
   }
 
+  // A filter that changes the address in place (History, Add show) is a step of the browser's
+  // history. htmx keeps no copy of the page, whose rows hold passwords: Back and Forward load it
+  // again, and it goes to where it was left, which the browser forgets when the list it leaves is
+  // the shorter one.
+  const stored = (key) => JSON.parse(sessionStorage.getItem(key) ?? 'null');
+  let seenAt = scrollY;
+  window.addEventListener('scroll', () => { seenAt = scrollY; }, { passive: true });
+  body.addEventListener('htmx:beforeHistorySave', (event) => {
+    sessionStorage.setItem('places', JSON.stringify({ ...stored('places'), [event.detail.path]: seenAt }));
+  });
+  window.addEventListener('popstate', (event) => {
+    if (event.state?.htmx) sessionStorage.setItem('returning', 'true');
+  });
+  if (stored('returning')) {
+    sessionStorage.removeItem('returning');
+    history.scrollRestoration = 'manual';
+    scrollTo({ top: stored('places')?.[location.pathname + location.search] ?? 0, behavior: 'instant' });
+    // Not before: the browser puts its own place back as late as the end of the load.
+    window.addEventListener('pagehide', () => { history.scrollRestoration = 'auto'; });
+  }
+
   // The tabs of a section are one line on a phone, which starts at the current one.
   for (const tab of document.querySelectorAll('.tabs a[aria-current]')) {
     const line = tab.parentElement;
@@ -1174,6 +1195,7 @@
     arrange(list);
     settle();
   };
+  const unpinAll = () => unpin([...pinned.keys()]);
   // A pin holds from the click, before the server says the job is paused, and ends when the job
   // was paused and is not any more.
   const recheck = () => {
@@ -1204,7 +1226,6 @@
       const message = JSON.parse(data);
       if (type === 'numbers') apply(message);
       else if (type === 'place') place(message);
-  const unpinAll = () => unpin([...pinned.keys()]);
       else if (type === 'notice') say(message.text, message.kind);
       else {
         const settle = hold(new Set(message.map((id) => `job-${id}`)));
