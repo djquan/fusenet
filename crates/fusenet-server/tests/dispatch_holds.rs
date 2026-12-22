@@ -603,3 +603,29 @@ async fn a_refusal_the_judging_probe_meets_under_a_login_saved_over_meanwhile_is
         rig.status.get(SERVER)
     );
 }
+
+/// A machine whose clock was a year ahead held the queue for the servers then, and was started again with
+/// the clock right: the next probe is not a year away.
+#[tokio::test]
+async fn a_queue_held_by_a_clock_that_was_ahead_goes_on_once_it_is_set_right() {
+    let (rig, ids) = held_queue(Faults {
+        close_new_sessions: true,
+        ..Faults::default()
+    })
+    .await;
+    let (data, places, setup) = rig.stop().await;
+    let changed = rusqlite::Connection::open(data.path().join("fusenet.db"))
+        .unwrap()
+        .execute(
+            "UPDATE job SET next_try = next_try + 365 * 86400 WHERE next_try IS NOT NULL",
+            [],
+        )
+        .unwrap();
+    assert!(changed > 0);
+    let setup = Setup {
+        faults: Faults::default(),
+        ..setup
+    };
+    let rig = Rig::open(data, places, setup).await;
+    all_complete(&rig, &ids).await;
+}
