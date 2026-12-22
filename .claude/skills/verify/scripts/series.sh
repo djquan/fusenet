@@ -51,7 +51,7 @@ episode_states() {
 html = sys.stdin.read()
 for row in re.findall(r"<tr class=\"episode\".*?</tr>", html, re.S):
     number = re.search(r"col-number[^>]*>(\d+)<", row).group(1)
-    word = re.search(r"class=\"state state--(\w+)\"", row).group(1)
+    word = re.search(r"class=\"state state--(\w+)[ \"]", row).group(1)
     print(number, word)'
 }
 

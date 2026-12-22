@@ -1,1 +1,1 @@
-{% import "series_macros.html" as s %}{% call s::seasons(base, show) %}{% endcall %}{% call s::show_toggle(base, show, true) %}{% endcall %}{% call s::show_count(show, true) %}{% endcall %}{% call s::poller(base, show, true) %}{% endcall %}
+{% import "series_macros.html" as s %}{% call s::seasons(base, show) %}{% endcall %}{% call s::show_toggle(base, show, true) %}{% endcall %}{% call s::show_count(show, true) %}{% endcall %}{% call s::poller(base, show.poller(), true) %}{% endcall %}

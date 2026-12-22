@@ -14,7 +14,7 @@
 
 ## How to get to it (user POV)
 
-- Open `/series`, press Add, type the show's name, choose its resolution and Monitor, press Add on the row. The show page lists each season with the state of each episode (Unaired, Unmonitored, Wanted, Grabbed with a link to the job, Have with its quality), and Search and Monitored buttons for the show, a season and an episode.
+- Open `/series`, press Add, type the show's name, choose its resolution and Monitor, press Add on the row. The show page lists each season with the state of each episode (Unaired, Unmonitored, Wanted, the Queue's word for the job that fetches it with a link to it, Have with its quality), and Search and Monitored buttons for the show, a season and an episode.
 
 ## Driving it with scripts/series.sh
 
@@ -27,4 +27,4 @@ Preconditions: `PAYLOAD="Show.S01E01.1080p.WEB.h264-FUSE.mkv:300000" .claude/ski
 - The journey takes about a minute. The watcher learns a job's end by reading the job row once a minute (S-D3 of the plan), not from a hook, so the file lands up to a minute after the job completes.
 - The TVmaze and indexer request files are written every 100 ms. The journey sends a request of its own and waits for it in the file (`indexer_synced URL FILE`) before it reads either.
 - `launch.sh --serve-tvmaze` writes `[series] metadata_url` to the config before the server starts, so a launch with it needs no reload. The library is `$RUN/web-complete/series`, which cleanup deletes with the rest of `web-complete` after the proof has been copied to the evidence.
-- The Series pages in a browser (the Add and Search buttons, the state cell polling while an episode is Grabbed) are driven by `crates/fusenet-cli/tests/serve_ui_browser.rs`; this journey uses the same requests the pages send, with curl.
+- The Series pages in a browser (the Add and Search buttons, the poller while an episode is fetched) are driven by `crates/fusenet-cli/tests/serve_ui_browser.rs`; this journey uses the same requests the pages send, with curl.

@@ -5,13 +5,49 @@
 use askama::Template;
 use fusenet_tv::choose::ResolutionFilter;
 
+use super::live::Listed;
 use super::model::{
-    AcrossLine, Choice, Episode, Header, Hit, Line, MONITORS, RESOLUTIONS, SearchButton, Season,
-    Show, Sort, SortKey, TVMAZE,
+    AcrossLine, Choice, Episode, Group, Header, Hit, Line, MONITORS, RESOLUTIONS, SearchButton,
+    Searching, Season, Show, Sort, SortKey, TVMAZE,
 };
-use crate::domain::{EpisodeId, Monitor};
+use crate::domain::{EpisodeId, Monitor, SeriesId};
 use crate::http::ui::Chrome;
 use crate::http::ui::settings::Tab;
+
+/// The event that an answer to a Search button triggers, which the page's poller hears.
+pub const ASKED: &str = r#"{"series-asked":true}"#;
+
+/// The one poller of a page, a hidden element. It asks every two seconds while something of the page
+/// can change by itself, and else only once a Search was asked for.
+pub struct Poller {
+    /// Where it asks. Empty for one that is over.
+    pub url: String,
+    pub moving: bool,
+}
+
+impl Poller {
+    fn of_show(show: &Show) -> Self {
+        Self {
+            url: show.poll(),
+            moving: show.is_moving(),
+        }
+    }
+
+    pub fn of_wanted(listed: &Listed, searching: &Searching) -> Self {
+        Self {
+            url: listed.poll(searching),
+            moving: !listed.coming.is_empty() || !searching.is_empty(),
+        }
+    }
+
+    /// The poller of a show that is watched no more.
+    pub fn over() -> Self {
+        Self {
+            url: String::new(),
+            moving: false,
+        }
+    }
+}
 
 /// The tabs of the Series pages, `current` marked: Shows, Wanted, Upcoming.
 pub fn tabs(base: &str, current: &str) -> Vec<Tab> {
@@ -112,6 +148,12 @@ pub struct ShowPage<'a> {
     pub show: &'a Show,
 }
 
+impl Show {
+    pub fn poller(&self) -> Poller {
+        Poller::of_show(self)
+    }
+}
+
 /// The seasons of the show, with its toggle, its count and the poller out of band: the answer to
 /// its own Monitored button.
 #[derive(Template)]
@@ -141,20 +183,28 @@ pub struct EpisodeFragment<'a> {
     pub episode: &'a Episode,
 }
 
-/// The answer of a show's poller once a grabbed row changed: the rows that changed, the rows
-/// that are gone, their seasons' headings, the show's count and the poller, all out of band.
-/// With no show, the poller stops.
+/// The answer of a show's poller: the rows that differ, the rows that are gone, the counts of their
+/// seasons and of the show, the Search buttons and the poller, all out of band.
 #[derive(Template)]
-#[template(path = "series_grabbed.html")]
-pub struct GrabbedAnswer<'a> {
+#[template(path = "series_show_live.html")]
+pub struct ShowLive<'a> {
     pub base: &'a str,
-    pub show: Option<&'a Show>,
+    pub show: &'a Show,
     pub rows: Vec<&'a Episode>,
     pub gone: Vec<EpisodeId>,
-    pub heads: Vec<&'a Season>,
+    pub seasons: Vec<&'a Season>,
+    pub buttons: Vec<&'a SearchButton>,
 }
 
-/// A Search button, as its own click and its poll answer it.
+/// The poller by itself, out of band.
+#[derive(Template)]
+#[template(path = "series_poller.html")]
+pub struct PollerFragment<'a> {
+    pub base: &'a str,
+    pub poller: Poller,
+}
+
+/// A Search button, as its own click answers it.
 #[derive(Template)]
 #[template(path = "series_search_button.html")]
 pub struct SearchFragment<'a> {
@@ -162,14 +212,16 @@ pub struct SearchFragment<'a> {
     pub button: &'a SearchButton,
 }
 
-/// `/series/wanted`: the episodes every watched show wants, or has grabbed, the newest first.
+/// `/series/wanted`: the watched shows that want episodes, each folded over them, the one whose
+/// newest wanted episode aired last first.
 #[derive(Template)]
 #[template(path = "series_wanted.html")]
 pub struct WantedPage<'a> {
     pub chrome: &'a Chrome,
     pub tabs: Vec<Tab>,
     pub count: String,
-    pub rows: Vec<AcrossLine>,
+    pub groups: Vec<Group>,
+    pub poller: Poller,
     /// The page of them, from 1, and how many pages there are.
     pub page: u32,
     pub pages: u32,
@@ -180,6 +232,22 @@ impl WantedPage<'_> {
     pub fn page_href(&self, page: u32) -> String {
         format!("{}/series/wanted?page={page}", self.chrome.base)
     }
+}
+
+/// The answer of the poller of Wanted: the rows that differ, those that are gone, the shows that
+/// are watched no more, the Search buttons, the counts and the poller, all out of band.
+#[derive(Template)]
+#[template(path = "series_wanted_live.html")]
+pub struct WantedLive<'a> {
+    pub base: &'a str,
+    /// The shows that were looked at.
+    pub groups: Vec<Group>,
+    pub rows: Vec<&'a Episode>,
+    pub gone: Vec<EpisodeId>,
+    pub removed: Vec<SeriesId>,
+    pub buttons: Vec<&'a SearchButton>,
+    pub count: String,
+    pub poller: Poller,
 }
 
 /// `/series/upcoming`: the episodes that air in the next days, the soonest first.

@@ -168,20 +168,7 @@ pub enum SeriesAdded {
     Elsewhere(String),
 }
 
-/// What a page that shows an episode as grabbed asks of it again: whether it has a file now, and
-/// the live grab that holds it.
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct EpisodeGrab {
-    /// The episode.
-    pub id: EpisodeId,
-    /// Whether it has a file.
-    pub has_file: bool,
-    /// The job of the newest live grab that holds it.
-    pub live: Option<NzoId>,
-}
-
-/// An episode of a watched show, as the pages that list episodes across shows read it: Wanted and
-/// Upcoming.
+/// An episode of a watched show that airs soon, as the page that lists them across shows reads it.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AcrossRow {
     /// The show.
@@ -198,14 +185,19 @@ pub struct AcrossRow {
     pub number: u16,
     /// Its title.
     pub title: String,
-    /// When it airs or aired.
+    /// When it airs.
     pub aired: Option<Timestamp>,
-    /// The job of the newest live grab that holds it.
-    pub live: Option<NzoId>,
-    /// The grab of it the watcher settled last, with its outcome written.
-    pub last: Option<SettledGrab>,
-    /// The last search for it, of the episode, its season or its show.
-    pub search: Option<LastSearch>,
+}
+
+/// A page of the shows that want episodes, the one whose newest wanted episode aired last first.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct WantedShows {
+    /// The shows of the page.
+    pub shows: Vec<SeriesId>,
+    /// How many shows want an episode.
+    pub shows_in_all: u32,
+    /// How many episodes they want.
+    pub episodes: u32,
 }
 
 /// A search of the queue, as the button that asked for it reads it.
@@ -266,36 +258,10 @@ pub struct SettledGrab {
     pub nzo_id: NzoId,
     /// How it ended.
     pub outcome: GrabOutcome,
+    /// When the watcher settled it.
+    pub settled: Timestamp,
     /// Whether its job is in history still, where a link can find it.
     pub in_history: bool,
-}
-
-/// The episodes named in the JSON list `?2` that are the show `?1`'s, each with whether it has
-/// a file and its newest live grab. `CROSS JOIN` keeps the order: each named row is found by its
-/// id, and not the show's every row by the show.
-const EPISODE_GRABS: &str = "SELECT e.id, e.file IS NOT NULL, \
-       (SELECT g.nzo_id FROM series_grab_episode ge \
-          CROSS JOIN series_grab g ON g.nzo_id = ge.nzo_id \
-         WHERE ge.episode = e.id AND g.settled IS NULL \
-         ORDER BY g.grabbed DESC, g.nzo_id DESC LIMIT 1) \
-     FROM json_each(?2) named CROSS JOIN episode e ON e.id = named.value \
-     WHERE e.series = ?1";
-
-/// The columns of an [`AcrossRow`], of `episode e` joined to `series s` and its grab settled
-/// `last`: the episode, its show, its newest live grab, that last grab, whether that one's job is
-/// in history, and what its last search is read from.
-macro_rules! across_columns {
-    () => {
-        concat!(
-            "e.series, s.title, s.year, e.id, e.season, e.number, e.title, e.aired, \
-         (SELECT g.nzo_id FROM series_grab_episode ge CROSS JOIN series_grab g \
-            ON g.nzo_id = ge.nzo_id WHERE ge.episode = e.id AND g.settled IS NULL \
-           ORDER BY g.grabbed DESC, g.nzo_id DESC LIMIT 1), \
-         last.nzo_id, last.outcome, \
-         EXISTS (SELECT 1 FROM job j WHERE j.nzo_id = last.nzo_id AND j.phase = 'finished'), ",
-            asked_columns!()
-        )
-    };
 }
 
 /// The episodes of a watched show that are monitored and have a number, by an index that holds
@@ -311,16 +277,6 @@ macro_rules! monitored_episodes {
     };
 }
 
-/// The grab of the episode `e` that the watcher settled last, with its outcome written.
-macro_rules! last_settled {
-    () => {
-        "LEFT JOIN series_grab last ON last.nzo_id = (SELECT g.nzo_id FROM series_grab_episode ge \
-           CROSS JOIN series_grab g ON g.nzo_id = ge.nzo_id \
-           WHERE ge.episode = e.id AND g.settled IS NOT NULL AND g.outcome IS NOT NULL \
-           ORDER BY g.settled DESC, g.grabbed DESC, g.nzo_id DESC LIMIT 1) "
-    };
-}
-
 /// The episodes that are wanted across shows at `?1`: aired, no file, monitored with a number, of
 /// a watched show, and held by no live grab.
 macro_rules! wanted {
@@ -332,20 +288,17 @@ macro_rules! wanted {
     };
 }
 
-/// A page of the wanted episodes, the newest first: `?2` of them from `?3`.
-const WANTED_PAGE: &str = concat!(
-    "SELECT ",
-    across_columns!(),
-    " ",
+/// The shows that want an episode, by the air date of the newest: `?2` of them from `?3`.
+const WANTED_SHOWS: &str = concat!(
+    "SELECT e.series ",
     monitored_episodes!("episode_missing"),
-    last_settled!(),
     wanted!(),
-    " ORDER BY e.aired DESC, e.id DESC LIMIT ?2 OFFSET ?3"
+    " GROUP BY e.series ORDER BY max(e.aired) DESC, e.series LIMIT ?2 OFFSET ?3"
 );
 
-/// How many episodes are wanted.
+/// How many shows want an episode, and how many episodes are wanted.
 const WANTED_COUNT: &str = concat!(
-    "SELECT count(*) ",
+    "SELECT count(DISTINCT e.series), count(*) ",
     monitored_episodes!("episode_missing"),
     wanted!()
 );
@@ -353,11 +306,8 @@ const WANTED_COUNT: &str = concat!(
 /// The episodes that air after `?1` and by `?2` across shows: monitored with a number, of a
 /// watched show, the soonest first.
 const UPCOMING: &str = concat!(
-    "SELECT ",
-    across_columns!(),
-    " ",
+    "SELECT e.series, s.title, s.year, e.id, e.season, e.number, e.title, e.aired ",
     monitored_episodes!("episode_airs"),
-    last_settled!(),
     "WHERE e.monitored = 1 AND e.number IS NOT NULL AND e.aired > ?1 AND e.aired <= ?2 \
      AND s.monitored = 1 ORDER BY e.aired, e.id"
 );
@@ -523,7 +473,7 @@ impl Store {
                 let mut statement = tx.prepare(
                     "SELECT ge.episode, g.nzo_id, g.outcome, \
                        EXISTS (SELECT 1 FROM job j \
-                                WHERE j.nzo_id = g.nzo_id AND j.phase = 'finished') \
+                                WHERE j.nzo_id = g.nzo_id AND j.phase = 'finished'), g.settled \
                      FROM series_grab g CROSS JOIN series_grab_episode ge ON ge.nzo_id = g.nzo_id \
                      WHERE g.series = ?1 AND g.settled IS NOT NULL AND g.outcome IS NOT NULL \
                      ORDER BY g.settled, g.grabbed, g.nzo_id",
@@ -537,6 +487,7 @@ impl Store {
                                 nzo_id: nzo_id(row, 1)?,
                                 outcome: GrabOutcome::of(&outcome),
                                 in_history: row.get(3)?,
+                                settled: time(row, 4)?,
                             },
                         ))
                     })?
@@ -551,35 +502,6 @@ impl Store {
                     grabs,
                     settled,
                 }))
-            })
-            .await
-    }
-
-    /// Of `episodes`, those of the show `series`, each with whether it has a file and its live
-    /// grab: the read a page's poller makes every two seconds, by the rows' ids and the grabs'
-    /// index, which costs the episodes asked for and not the show.
-    pub async fn series_episode_grabs(
-        &self,
-        series: SeriesId,
-        episodes: Vec<EpisodeId>,
-    ) -> Result<Vec<EpisodeGrab>, StoreError> {
-        let ids = serde_json::Value::from(episodes.iter().map(|id| id.get()).collect::<Vec<_>>())
-            .to_string();
-        self.inner
-            .readers
-            .read(move |conn| {
-                let mut statement = conn.prepare(EPISODE_GRABS)?;
-                let rows = statement.query_map(params![series.get(), ids], |row| {
-                    Ok(EpisodeGrab {
-                        id: EpisodeId::new(row.get(0)?),
-                        has_file: row.get(1)?,
-                        live: match row.get::<_, Option<String>>(2)? {
-                            Some(_) => Some(nzo_id(row, 2)?),
-                            None => None,
-                        },
-                    })
-                })?;
-                Ok(rows.collect::<Result<_, _>>()?)
             })
             .await
     }
@@ -643,30 +565,33 @@ impl Store {
             .await
     }
 
-    /// The episodes that aired by `now` and have no file and no live grab, of every watched
-    /// show, that are monitored and have a number: the newest first, `limit` of them from
-    /// `offset`, and how many there are.
-    pub async fn wanted_episodes(
+    /// The watched shows with an episode that is wanted at `now`: aired, monitored, with a number, no
+    /// file and no live grab. `limit` of them from `offset`, the one whose newest such episode aired
+    /// last first, and how many shows and episodes there are.
+    pub async fn wanted_shows(
         &self,
         now: Timestamp,
         limit: u32,
         offset: u32,
-    ) -> Result<(Vec<AcrossRow>, u32), StoreError> {
+    ) -> Result<WantedShows, StoreError> {
         self.inner
             .readers
             .read(move |conn| {
                 let tx = conn.unchecked_transaction()?;
-                let total: u32 = tx
+                let (shows_in_all, episodes) = tx
                     .prepare(WANTED_COUNT)?
-                    .query_row([now.secs()], |row| row.get(0))?;
-                let silent = unanswered(&tx, None)?;
-                let mut statement = tx.prepare(WANTED_PAGE)?;
-                let rows = statement
+                    .query_row([now.secs()], |row| Ok((row.get(0)?, row.get(1)?)))?;
+                let shows = tx
+                    .prepare(WANTED_SHOWS)?
                     .query_map(params![now.secs(), limit, offset], |row| {
-                        across_row(row, &silent)
+                        row.get(0).map(SeriesId::new)
                     })?
                     .collect::<Result<_, _>>()?;
-                Ok((rows, total))
+                Ok(WantedShows {
+                    shows,
+                    shows_in_all,
+                    episodes,
+                })
             })
             .await
     }
@@ -681,11 +606,9 @@ impl Store {
         self.inner
             .readers
             .read(move |conn| {
-                let tx = conn.unchecked_transaction()?;
-                let silent = unanswered(&tx, None)?;
-                let mut statement = tx.prepare(UPCOMING)?;
+                let mut statement = conn.prepare(UPCOMING)?;
                 let rows = statement
-                    .query_map([now.secs(), until.secs()], |row| across_row(row, &silent))?
+                    .query_map([now.secs(), until.secs()], across_row)?
                     .collect::<Result<_, _>>()?;
                 Ok(rows)
             })
@@ -881,34 +804,16 @@ fn episode_row(row: &Row<'_>, silent: &[Unanswered]) -> rusqlite::Result<Episode
     })
 }
 
-fn across_row(row: &Row<'_>, silent: &[Unanswered]) -> rusqlite::Result<AcrossRow> {
-    let series = SeriesId::new(row.get(0)?);
-    let id = EpisodeId::new(row.get(3)?);
-    let season = row.get(4)?;
-    let live = match row.get::<_, Option<String>>(8)? {
-        Some(_) => Some(nzo_id(row, 8)?),
-        None => None,
-    };
-    let last = match row.get::<_, Option<String>>(10)? {
-        Some(outcome) => Some(SettledGrab {
-            nzo_id: nzo_id(row, 9)?,
-            outcome: GrabOutcome::of(&outcome),
-            in_history: row.get(11)?,
-        }),
-        None => None,
-    };
+fn across_row(row: &Row<'_>) -> rusqlite::Result<AcrossRow> {
     Ok(AcrossRow {
-        series,
+        series: SeriesId::new(row.get(0)?),
         show: row.get(1)?,
         year: row.get(2)?,
-        id,
-        season,
+        id: EpisodeId::new(row.get(3)?),
+        season: row.get(4)?,
         number: row.get(5)?,
         title: row.get(6)?,
         aired: time_opt(row, 7)?,
-        live,
-        last,
-        search: Asked::at(row, 12)?.last(series, season, id, silent),
     })
 }
 
@@ -997,7 +902,7 @@ fn column_error(
 mod tests {
     use rusqlite::Connection;
 
-    use super::{EPISODE_GRABS, UPCOMING, WANTED_COUNT, WANTED_PAGE};
+    use super::{UPCOMING, WANTED_COUNT, WANTED_SHOWS};
     use crate::store::testing::TempDir;
 
     fn store() -> (Connection, TempDir) {
@@ -1026,7 +931,7 @@ mod tests {
     fn the_reads_across_shows_walk_the_episodes_they_list_by_air_date() {
         let (conn, _dir) = store();
         for (sql, values, index) in [
-            (WANTED_PAGE, 3, "episode_missing (aired<?)"),
+            (WANTED_SHOWS, 3, "episode_missing (aired<?)"),
             (WANTED_COUNT, 1, "episode_missing (aired<?)"),
             (UPCOMING, 2, "episode_airs (aired>? AND aired<?)"),
         ] {
@@ -1041,38 +946,6 @@ mod tests {
             assert!(
                 steps.iter().all(|step| !step.starts_with("SCAN")),
                 "{steps:?}"
-            );
-        }
-    }
-
-    /// The poller of a page asks every two seconds: its read finds each row it names by its id,
-    /// whatever the planner knows of the tables.
-    #[test]
-    fn the_read_of_a_pollers_rows_finds_each_by_its_id() {
-        let (conn, _dir) = store();
-        for analyzed in [false, true] {
-            if analyzed {
-                conn.execute_batch("ANALYZE").unwrap();
-            }
-            let mut plan = conn
-                .prepare(&format!("EXPLAIN QUERY PLAN {EPISODE_GRABS}"))
-                .unwrap();
-            let steps: Vec<String> = plan
-                .query_map(rusqlite::params![1, "[1,2]"], |row| row.get(3))
-                .unwrap()
-                .collect::<Result<_, _>>()
-                .unwrap();
-            assert!(
-                steps
-                    .iter()
-                    .any(|step| step == "SEARCH e USING INTEGER PRIMARY KEY (rowid=?)"),
-                "{steps:?}"
-            );
-            assert!(
-                steps.iter().all(|step| !step.starts_with("SCAN")
-                    || step.contains("json_each")
-                    || step.starts_with("SCAN named")),
-                "analyzed {analyzed}: {steps:?}"
             );
         }
     }
