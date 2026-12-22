@@ -1159,4 +1159,39 @@ mod tests {
         assert!(!staging.exists(), "the halted thread removed its directory");
         let _ = fs::remove_dir_all(&scratch);
     }
+
+    /// A set that waits for its turn sleeps until someone wakes it, and a job that is cancelled
+    /// waits for the set to end.
+    #[test]
+    fn finish_told_to_stop_ends_a_set_that_waits_for_its_turn() {
+        let scratch =
+            std::env::temp_dir().join(format!("fusenet-direct-turn-{}", std::process::id()));
+        let (events, _heard) = broadcast::channel(16);
+        let permits = Permits::new();
+        let _held = permits.acquire(&Gate::default()).unwrap();
+        let direct = DirectUnpack::start(
+            "archive.part1.rar".to_owned(),
+            4,
+            Settings {
+                staging: scratch.join("early-0"),
+                password: None,
+                dictionary_cap: u64::MAX,
+                remaining: 0,
+            },
+            Vec::new(),
+            Vec::new(),
+            events,
+            Arc::clone(&permits),
+        )
+        .unwrap();
+        sleep(Duration::from_millis(50));
+        let (told, ended) = mpsc::channel();
+        thread::spawn(move || {
+            let _ = told.send(direct.finish(&|| false));
+        });
+        let result = ended
+            .recv_timeout(Duration::from_secs(60))
+            .expect("finish waited for a set whose turn never came");
+        assert_eq!(result.err(), Some(DirectUnpackDiscard::Failed));
+    }
 }
