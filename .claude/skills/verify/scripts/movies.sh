@@ -134,7 +134,7 @@ expect "only the good release was fetched: no cam, no trilogy, no remake" \
   test "$(grep '^download ' "$d/indexer-requests.txt" | cut -d' ' -f2 | tr '\n' ' ')" = "Film.2020.1080p.WEB-DL.H264-FUSE "
 expect "its job is of the movies watcher, in the category films" \
   test "$(db "SELECT grab_origin, category, outcome FROM job")" = "movie|films|completed"
-expect "and its folder below .fusenet is gone" test -z "$(find "$library/.fusenet" -mindepth 1)"
+expect "and its folder below .fusenet is gone" test -z "$(find "$library/.fusenet" -mindepth 1 ! -name replaced)"
 
 # --- the one in cinemas is left alone
 expect "Film Returns says that it is in cinemas" sh -c "printf %s \"\$1\" | grep -q '>In cinemas<'" _ "$(page /movies/2)"

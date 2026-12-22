@@ -142,7 +142,11 @@ impl Watch {
         self.settle(state).await?;
         self.refresh().await?;
         let library = self.app.series().library();
-        if !library.is_there().await {
+        let there = library.is_there(self.app.store()).await;
+        let Some(there) = there.reached("read where the libraries are")? else {
+            return Ok(());
+        };
+        if !there {
             let text = format!(
                 "The library {} is not a folder that is there, so no episode is grabbed.",
                 library.root().display()
@@ -294,7 +298,11 @@ impl Watch {
         };
         let library = series.library();
         let root = library.root().to_owned();
-        if !library.is_there().await {
+        let there = library.is_there(self.app.store()).await;
+        let Some(there) = there.reached("read where the libraries are")? else {
+            return Ok(());
+        };
+        if !there {
             let away = import::ImportError::Library(root);
             return self.failed_import(state, grab, &away).await;
         }
@@ -327,6 +335,10 @@ impl Watch {
             Ok(Err(error)) => return self.failed_import(state, grab, &error).await,
             Err(error) => return self.failed_import(state, grab, &error).await,
         };
+        if !imported.files.is_empty() {
+            let noted = library.note(self.app.store()).await;
+            noted.reached("note where a library is")?;
+        }
         let block = (!imported.missing.is_empty()).then(|| {
             let codes: Vec<String> = imported
                 .missing

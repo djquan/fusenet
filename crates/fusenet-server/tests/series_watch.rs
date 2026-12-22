@@ -12,7 +12,7 @@ use crate::series_watch_kit::{SearchRow, Spec, World, pack, release};
 use fusenet_server::domain::{EpisodeState, Monitor, SearchNote, SeriesId, SeriesTarget};
 use fusenet_server::series::{SeriesError, ShowDetail, Watch};
 use fusenet_server::store::{LastSearch, SearchResult};
-use fusenet_testserver::{ErrorReply, FakeShow, IndexerFaults, Release, Takedown};
+use fusenet_testserver::{ErrorReply, FakeShow, Faults, IndexerFaults, Release, Takedown};
 use fusenet_tv::Resolution;
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::upgrade::Wish;
@@ -705,6 +705,11 @@ async fn the_feed_is_read_every_fifteen_minutes_and_not_between() {
     ]);
     w.indexer
         .set_releases(vec![release(E1, Some(TVDB), 1, 1, w.nzb(0))]);
+    // Neither job ends, so both grabs are live at the end.
+    w.news.set_faults(Faults {
+        hold: [0, 1].map(|file| w.source.message_id(file, 1)).into(),
+        ..Faults::default()
+    });
     let id = w.add(OFFICE, ResolutionFilter::Any, Monitor::Future).await;
     w.advance(2 * DAY);
 

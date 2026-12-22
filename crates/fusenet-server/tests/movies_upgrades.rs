@@ -400,7 +400,10 @@ async fn an_upgrade_waits_while_the_disk_of_the_file_is_away() {
     fs::rename(&away, &w.library).unwrap();
     assert_eq!(on_the_mount_point, [""; 0]);
     sound(&w).await;
-    assert_eq!(w.warnings().len(), 1, "{:?}", w.warnings());
+    let warnings = w.warnings();
+    assert_eq!(warnings.len(), 2, "{warnings:?}");
+    assert!(warnings[0].contains("could not be imported"));
+    assert!(warnings[1].contains("no movie is grabbed"));
 
     w.advance(DAY);
     w.step().await;
@@ -434,6 +437,87 @@ async fn an_upgrade_that_is_fetched_while_the_disk_is_away_is_not_filed_below_it
     sound(&w).await;
     assert_eq!(recorded(&w, id).await.0, Path::new(&sd));
     assert_eq!(library_bytes(&w, &sd), w.video(P720));
+}
+
+/// Puts an empty folder in the place of the library, as the mount point of a disk that is not mounted.
+fn unmount(w: &World) -> PathBuf {
+    let away = w.library.with_extension("away");
+    fs::rename(&w.library, &away).unwrap();
+    fs::create_dir(&w.library).unwrap();
+    away
+}
+
+/// Lists a release of a second movie, which has no file yet, and adds the movie.
+async fn add_second(w: &World) -> MovieId {
+    w.tmdb.set_movies(vec![
+        w.film(TMDB, "Quiet Harbor", CINEMAS, Some(-10)),
+        w.film(8, "Loud River", CINEMAS, Some(-10)),
+    ]);
+    let title = format!("Loud.River.{}.1080p.WEB.h264-FUSE", w.year(CINEMAS));
+    w.indexer
+        .set_releases(vec![release(&title, Some(8), w.nzb(P1080))]);
+    w.app.movies().add(8, any()).await.unwrap()
+}
+
+/// The movie has no file whose folder could be missed, so only the library itself can tell.
+#[tokio::test]
+async fn the_first_file_of_a_movie_waits_while_the_library_is_an_empty_mount_point() {
+    let (mut w, _) = with_720().await;
+    let away = unmount(&w);
+    let id = add_second(&w).await;
+    w.step().await;
+    assert!(fetching(&w).await.is_none(), "nothing is grabbed");
+    assert_eq!(files_below(&w.library), [""; 0]);
+
+    fs::remove_dir(&w.library).unwrap();
+    fs::rename(&away, &w.library).unwrap();
+    w.app.movies().ask_search(id).await.unwrap();
+    w.step().await;
+    import(&mut w).await;
+    assert_eq!(w.library_files().len(), 2);
+}
+
+/// It was grabbed before the disk went, and its job is published on the mount point.
+#[tokio::test]
+async fn a_first_file_that_was_fetched_is_not_filed_below_an_empty_mount_point() {
+    let (mut w, _) = with_720().await;
+    let id = add_second(&w).await;
+    w.news.set_faults(Faults {
+        hold: [w.source.message_id(P1080, 1)].into(),
+        ..Faults::default()
+    });
+    w.step().await;
+    let job = fetching(&w).await.expect("the second movie is fetched");
+    unmount(&w);
+    w.news.set_faults(Faults::default());
+    w.completed(&job).await;
+    w.step().await;
+    assert_eq!(w.library_files(), [""; 0]);
+    assert_eq!(w.view(id).await.movie.file, None);
+    assert_eq!(fetching(&w).await, Some(job), "it is tried again");
+}
+
+/// Whoever empties a library leaves what is hidden in it, or puts something in it.
+#[tokio::test]
+async fn a_library_that_somebody_emptied_takes_movies_again() {
+    for whole in [false, true] {
+        let (mut w, _) = with_720().await;
+        for entry in fs::read_dir(&w.library).unwrap() {
+            let entry = entry.unwrap();
+            if whole || entry.file_name() != INCOMING {
+                fs::remove_dir_all(entry.path()).unwrap();
+            }
+        }
+        if whole {
+            fs::create_dir(w.library.join("Mine (2001)")).unwrap();
+        }
+        add_second(&w).await;
+        w.step().await;
+        let job = fetching(&w).await.expect("the second movie is fetched");
+        w.completed(&job).await;
+        w.step().await;
+        assert_eq!(w.library_files().len(), 1, "{whole}");
+    }
 }
 
 /// The feed missed it: a file below the wanted resolution is searched for a day and a week after it
@@ -691,6 +775,7 @@ async fn a_replaced_file_that_cannot_leave_stays_and_is_moved_once_it_can() {
     let (mut w, _, _) = with_1080_fetched().await;
     let (sd, hd) = (path(&w, 1, "720p"), path(&w, 1, "1080p"));
     let kept = w.library.join(INCOMING).join(REPLACED);
+    fs::remove_dir(&kept).unwrap();
     fs::write(&kept, b"a file where the folder goes").unwrap();
     let mut shows = fusenet_server::series::Watch::new(w.app.clone()).stepped();
     for _ in 0..3 {
@@ -1077,6 +1162,7 @@ async fn an_import_that_runs_again_tells_the_new_file_from_those_that_gave_way()
     w.step().await;
     import(&mut w).await;
     let kept = w.library.join(INCOMING).join(REPLACED);
+    fs::remove_dir(&kept).unwrap();
     fs::write(&kept, b"in the way").unwrap();
     let bring = async |w: &mut World, file: usize| {
         offer(w, file);
