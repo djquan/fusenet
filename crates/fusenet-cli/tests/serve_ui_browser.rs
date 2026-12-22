@@ -3629,6 +3629,48 @@ async fn a_season_of_a_long_show_has_its_rows_once_it_is_opened_and_a_link_to_on
     browser.assert_clean("a long show").await;
 }
 
+/// A page that is loaded again is where the person left it, whichever season they were reading: the
+/// rows of one that a long show is sent without come after the browser has put the page back.
+#[tokio::test]
+async fn a_reload_of_a_long_show_stays_at_the_episode_of_the_season_that_was_opened() {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-long-reload").await;
+    let id = world.add(4100, "any", "all").await;
+    let row = world.episode(id, 4, 15);
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    browser
+        .eval("document.querySelector('#season-4:not([open]) h2')?.click(); true")
+        .await;
+    let there = format!("!!document.getElementById('episode-{row}')");
+    browser.wait_for(&there, 15).await;
+    browser
+        .eval(&format!(
+            "document.getElementById('episode-{row}').scrollIntoView({{ block: 'center' }})"
+        ))
+        .await;
+    let on_screen = format!(
+        "(() => {{ const r = document.getElementById('episode-{row}').getBoundingClientRect(); return r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; }})()"
+    );
+    browser.wait_for(&on_screen, 15).await;
+    browser
+        .eval("window.left = true; setTimeout(() => location.reload(), 0); true")
+        .await;
+    browser
+        .wait_for(
+            &format!("!window.left && document.readyState === 'complete' && {there}"),
+            15,
+        )
+        .await;
+    browser.wait_for(&on_screen, 5).await;
+    browser
+        .assert_clean("a long show that is loaded again")
+        .await;
+}
+
 #[tokio::test]
 async fn the_folder_of_settings_series_follows_the_category_that_is_chosen() {
     let Some(browser) = Browser::start(1280, 900, "light").await else {
