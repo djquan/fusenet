@@ -391,6 +391,12 @@ impl Permits {
         }
     }
 
+    /// Takes a permit, so that no thread gets its turn until it is dropped.
+    #[cfg(test)]
+    pub(super) fn hold(self: &Arc<Self>) -> impl Sized + use<> {
+        self.acquire(&Gate::default()).ok()
+    }
+
     /// Has every thread that waits look at its gate again: one of them was told to stop. The lock
     /// is taken so that a thread between its look and its wait is not missed.
     fn look_again(&self) {
@@ -618,6 +624,13 @@ impl DirectUnpack {
         } else if let Some(arrivals) = &self.arrivals {
             let _ = arrivals.send(arrival);
         }
+    }
+
+    /// Pauses and resumes the thread when post-processing has it.
+    #[cfg(test)]
+    pub(super) fn pausing(&self) -> impl Fn(bool) + Send + Sync + use<> {
+        let gate = Arc::clone(&self.gate);
+        move |paused| gate.set_paused(paused)
     }
 
     /// Why the thread was told to stop, if it was.

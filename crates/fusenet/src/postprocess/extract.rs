@@ -716,6 +716,15 @@ mod tests {
     }
 
     #[test]
+    fn claims_keep_the_name_of_a_file_once() {
+        let mut claims = Claims::default();
+        for i in 0..100 {
+            claims.claim(&path(&format!("file{i:02}"))).unwrap();
+        }
+        assert_eq!(claims.held_bytes(), 100 * "file00".len());
+    }
+
+    #[test]
     fn claims_keep_memory_linear_in_the_bytes_of_the_paths_they_were_given() {
         let mut claims = Claims::default();
         let mut given = 0;
