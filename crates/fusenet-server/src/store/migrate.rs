@@ -944,6 +944,24 @@ mod tests {
         assert!(read < 1_000, "{read} steps to delete 10 of 3,000 events");
     }
 
+    /// A supervisor starts the server again in the second it was killed in, in the middle of the copy.
+    #[test]
+    fn an_upgrade_goes_on_after_one_that_was_killed_in_the_same_second() {
+        let dir = TempDir::new("migrate-killed");
+        let mut conn = Connection::open(dir.path().join("db")).unwrap();
+        let backups = dir.path().join("backups");
+        migrate(&mut conn, &MIGRATIONS[..20], &backups).unwrap();
+        std::fs::create_dir_all(&backups).unwrap();
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap();
+        for second in 0..60 {
+            let half = format!("fusenet-v20-{}.db", now.as_secs() + second);
+            std::fs::write(backups.join(half), b"half").unwrap();
+        }
+        migrate(&mut conn, MIGRATIONS, &backups).unwrap();
+    }
+
     #[test]
     fn a_current_database_is_left_alone_and_gets_no_backup() {
         let dir = TempDir::new("migrate-reopen");
