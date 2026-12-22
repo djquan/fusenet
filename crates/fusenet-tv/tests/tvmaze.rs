@@ -897,7 +897,7 @@ fn a_hostile_text_is_one_line_and_short() {
     let hostile = serde_json::json!({
         "id": 1,
         "name": format!(" a\nb\u{0}{long}"),
-        "url": format!("https://x/\n{long}"),
+        "url": format!("https://x/{long}"),
         "status": format!("Running\r\n{long}"),
         "network": { "name": format!("N\u{1b}[31m{long}") },
         "externals": { "imdb": "tt1\"><b>" },
@@ -908,16 +908,16 @@ fn a_hostile_text_is_one_line_and_short() {
     let show = read(&hostile.to_string());
     assert!(show.name.starts_with("a b é"), "{}", show.name);
     assert!(show.episodes[0].name.starts_with("one twoé"));
+    assert_eq!(show.url, None, "a part of an address goes nowhere");
     let texts = [
         Some(&show.name),
-        show.url.as_ref(),
         show.status.as_ref(),
         show.network.as_ref(),
         Some(&show.episodes[0].name),
     ];
     for text in texts.map(Option::unwrap) {
         assert!(!text.contains(char::is_control), "{text:?}");
-        assert!(text.len() <= 500, "{} bytes", text.len());
+        assert!((499..=500).contains(&text.len()), "{} bytes", text.len());
     }
     assert_eq!(show.imdb, None);
 
