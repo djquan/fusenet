@@ -317,12 +317,17 @@ impl Movies {
 
     /// The movie with what it is now. `None` when no such movie is watched.
     pub async fn detail(&self, id: MovieId) -> Result<Option<MovieView>, MovieError> {
-        Ok(self.views(Some(id)).await?.pop())
+        Ok(self.these(vec![id]).await?.pop())
     }
 
-    async fn views(&self, id: Option<MovieId>) -> Result<Vec<MovieView>, MovieError> {
+    /// Those of the movies `ids` that are watched, by title, with what each is now.
+    pub async fn these(&self, ids: Vec<MovieId>) -> Result<Vec<MovieView>, MovieError> {
+        self.views(Some(ids)).await
+    }
+
+    async fn views(&self, these: Option<Vec<MovieId>>) -> Result<Vec<MovieView>, MovieError> {
         let now = self.inner.clock.now();
-        let standings = self.inner.store.movie_standings(id).await?;
+        let standings = self.inner.store.movie_standings(these).await?;
         Ok(standings
             .into_iter()
             .map(|standing| MovieView::of(standing, now))

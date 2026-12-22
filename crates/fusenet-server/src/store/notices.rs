@@ -246,21 +246,15 @@ impl Store {
             .await
     }
 
-    /// The destinations whose last message was given up, with why. One that got a message since is
-    /// not among them.
-    pub async fn unreached_destinations(&self) -> Result<BTreeMap<String, String>, StoreError> {
+    /// Those of `destinations` whose last message was given up, with why. One that got a message
+    /// since is not among them.
+    pub async fn unreached_destinations(
+        &self,
+        destinations: Vec<String>,
+    ) -> Result<BTreeMap<String, String>, StoreError> {
         self.inner
             .readers
-            .read(|conn| {
-                let mut statement = conn.prepare(
-                    "SELECT m.destination, m.error FROM notice_message m \
-                     JOIN (SELECT max(id) AS id FROM notice_message WHERE ended IS NOT NULL \
-                           GROUP BY destination) last ON last.id = m.id \
-                     WHERE m.error IS NOT NULL",
-                )?;
-                let rows = statement.query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?;
-                Ok(rows.collect::<Result<_, _>>()?)
-            })
+            .read(move |conn| unreached(conn, destinations))
             .await
     }
 
@@ -384,4 +378,47 @@ fn event_at(row: &Row<'_>, index: usize) -> rusqlite::Result<Option<Event>> {
     Ok(serde_json::from_str(&data)
         .inspect_err(|error| tracing::warn!(%error, "a stored event is not read"))
         .ok())
+}
+
+/// What [`Store::unreached_destinations`] says. Every page asks for it.
+fn unreached(
+    conn: &Connection,
+    destinations: Vec<String>,
+) -> Result<BTreeMap<String, String>, StoreError> {
+    let mut last = conn.prepare(
+        "SELECT error FROM notice_message INDEXED BY notice_message_last \
+         WHERE destination = ?1 AND ended IS NOT NULL ORDER BY id DESC LIMIT 1",
+    )?;
+    let mut unreached = BTreeMap::new();
+    for destination in destinations {
+        let error: Option<Option<String>> = last
+            .query_row([&destination], |row| row.get(0))
+            .optional()?;
+        unreached.extend(error.flatten().map(|error| (destination, error)));
+    }
+    Ok(unreached)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::store::testing::{steps_of, with_library};
+
+    #[test]
+    fn whether_a_destination_is_reached_is_read_from_its_last_message() {
+        let (mut conn, _dir) = with_library(1);
+        conn.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 5000) \
+             INSERT INTO notice_message (destination, data, at, due, ended, error) \
+               SELECT CASE i % 3 WHEN 0 THEN 'A' WHEN 1 THEN 'B' ELSE 'Gone' END, '{}', i, i, \
+                 CASE WHEN i < 4990 THEN i END, CASE WHEN i % 3 <> 1 AND i < 4990 THEN 'No ' || i END FROM n;",
+        )
+        .unwrap();
+        let names = ["A", "B", "New"].map(str::to_owned);
+        let steps = steps_of(&mut conn, |conn| {
+            let found = unreached(conn, names.to_vec()).unwrap();
+            assert_eq!(found, BTreeMap::from([("A".into(), "No 4989".into())]));
+        });
+        assert!(steps < 200, "{steps} steps for 3 of 5,000 messages");
+    }
 }

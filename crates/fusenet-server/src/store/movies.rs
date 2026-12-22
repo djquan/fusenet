@@ -410,14 +410,14 @@ impl Store {
             .await
     }
 
-    /// The movie `id` with what its state is worked out from, or every movie, by title.
+    /// The movies `these` with what the state of each is worked out from, or every movie, by title.
     pub async fn movie_standings(
         &self,
-        id: Option<MovieId>,
+        these: Option<Vec<MovieId>>,
     ) -> Result<Vec<MovieStanding>, StoreError> {
         self.inner
             .readers
-            .read(move |conn| standings(conn, id))
+            .read(move |conn| standings(conn, these.as_deref()))
             .await
     }
 
@@ -965,10 +965,16 @@ fn have_openings(conn: &Connection, now: Timestamp) -> Result<bool, StoreError> 
         .query_row([now.secs()], |row| row.get(0))?)
 }
 
-fn standings(conn: &Connection, id: Option<MovieId>) -> Result<Vec<MovieStanding>, StoreError> {
+fn standings(
+    conn: &Connection,
+    these: Option<&[MovieId]>,
+) -> Result<Vec<MovieStanding>, StoreError> {
     let tx = conn.unchecked_transaction()?;
-    let of = |column: &str| match id {
-        Some(id) => format!("{column} = {id}"),
+    let of = |column: &str| match these {
+        Some(ids) => {
+            let ids: Vec<String> = ids.iter().map(ToString::to_string).collect();
+            format!("{column} IN ({})", ids.join(", "))
+        }
         None => "1".to_owned(),
     };
     let movies: Vec<MovieRow> = tx
@@ -1439,6 +1445,31 @@ mod tests {
             }));
         }
         assert!(steps[1] < steps[0] + 200, "{steps:?}");
+    }
+
+    /// The poller of the Movies page asks for the movies that move, every 2 seconds.
+    #[test]
+    fn a_few_movies_are_read_without_the_others() {
+        let (mut conn, _dir) = with_library(200);
+        conn.execute_batch(
+            "WITH RECURSIVE n(i) AS (SELECT 1 UNION ALL SELECT i + 1 FROM n WHERE i < 1000) \
+             INSERT INTO movie_grab (nzo_id, movie, indexer, guid, title, quality, grabbed, settled, outcome) \
+               SELECT printf('SABnzbd_nzo_%08d', i), i, 1, 'g', 't', '720p', 1, \
+                 CASE WHEN i <> 7 THEN 2 END, CASE WHEN i <> 7 THEN 'imported' END FROM n;",
+        )
+        .unwrap();
+        let steps = steps_of(&mut conn, |conn| {
+            let these = [MovieId::new(907), MovieId::new(7), MovieId::new(9_999)];
+            let read = standings(conn, Some(&these)).unwrap();
+            let read: Vec<_> = read
+                .iter()
+                .map(|of| (of.movie.id.get(), of.live.is_some(), of.last.is_some()))
+                .collect();
+            assert_eq!(read, [(7, true, false), (907, false, true)]);
+        });
+        assert!(steps < 500, "{steps} steps for 2 of 1,000 movies");
+        assert_eq!(standings(&conn, None).unwrap().len(), 1_000);
+        assert!(standings(&conn, Some(&[])).unwrap().is_empty());
     }
 
     #[test]
