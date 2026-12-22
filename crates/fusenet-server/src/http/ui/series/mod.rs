@@ -503,7 +503,7 @@ pub async fn show_live(visit: &Visit, id: SeriesId) -> Response<Body> {
     if rows.is_empty() && gone.is_empty() && opened.is_empty() && turned.is_none() {
         return reply::empty(StatusCode::NO_CONTENT);
     }
-    let mut seasons: Vec<&model::Season> = Vec::new();
+    let mut seasons = opened.clone();
     for (season, _) in rows.iter().filter_map(|row| show.episode(row.id)) {
         if !seasons.iter().any(|known| known.number == season.number) {
             seasons.push(season);

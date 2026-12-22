@@ -68,11 +68,16 @@
 <h2>{{ season.name }}</h2>
 {% call season_count(season, false) %}{% endcall %}
 {% if let Some(search) = season.search %}<span class="season-actions">
-<button id="monitor-season-{{ season.number }}" class="toggle" type="button" aria-pressed="{{ season.monitored }}" hx-post="{{ base }}/series/{{ season.show }}/season/{{ season.number }}/{% if season.monitored %}unmonitor{% else %}monitor{% endif %}" hx-target="#season-{{ season.number }}-rows" hx-swap="outerHTML"><span class="toggle-word">Monitored</span><span class="sr-only"> {{ season.name }}</span></button>
+{% call season_toggle(base, season, false) %}{% endcall %}
 {% call search_button(base, search, false) %}{% endcall %}
 </span>
 {% endif %}
 </summary>
+{%- endmacro -%}
+
+{#- The Monitored of a season. The answer with the rows of one that was opened sends it out of band. -#}
+{%- macro season_toggle(base, season, oob) -%}
+<button id="monitor-season-{{ season.number }}"{% if oob %} hx-swap-oob="true"{% endif %} class="toggle" type="button" aria-pressed="{{ season.monitored }}" hx-post="{{ base }}/series/{{ season.show }}/season/{{ season.number }}/{% if season.monitored %}unmonitor{% else %}monitor{% endif %}" hx-target="#season-{{ season.number }}-rows" hx-swap="outerHTML"><span class="toggle-word">Monitored</span><span class="sr-only"> {{ season.name }}</span></button>
 {%- endmacro -%}
 
 {#- How many of the aired episodes of a season are here. The page's poller sends it out of band. -#}
