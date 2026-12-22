@@ -508,7 +508,10 @@ fn generated_keys_are_32_hex_characters_in_config_toml_and_made_once() {
             "{key}"
         );
     }
-    assert!(keys[0] != keys[1] && keys[1] != keys[2] && keys[0] != keys[2]);
+    let mut different = keys.clone();
+    different.sort();
+    different.dedup();
+    assert_eq!(different.len(), keys.len());
     let text = scratch.read("config.toml");
     assert!(
         text.starts_with("# mine\n[web]\nlisten = \"0.0.0.0:7272\"\n"),
@@ -541,14 +544,20 @@ fn generated_keys_are_32_hex_characters_in_config_toml_and_made_once() {
 fn keys_are_made_for_a_config_with_no_web_table_and_for_an_empty_key() {
     let scratch = Scratch::new("ensure-keys-bare");
     let mut file = open(&scratch, "[[server]]\nhost = \"a\"\n");
-    assert_eq!(file.ensure_keys().unwrap().len(), 3);
+    assert_eq!(
+        file.ensure_keys().unwrap().len(),
+        WebSecret::GENERATED.len()
+    );
     assert!(
         scratch
             .read("config.toml")
             .contains("[[server]]\nhost = \"a\"")
     );
     let mut file = open(&scratch, "[web]\napi_key = \"\"\n");
-    assert_eq!(file.ensure_keys().unwrap().len(), 3);
+    assert_eq!(
+        file.ensure_keys().unwrap().len(),
+        WebSecret::GENERATED.len()
+    );
     assert_eq!(
         scratch.read("config.toml").matches("api_key").count(),
         1,
@@ -568,7 +577,10 @@ fn a_key_whose_source_is_the_environment_goes_to_secrets_toml_and_only_that_key(
     )
     .unwrap();
     let made = file.ensure_keys().unwrap();
-    assert_eq!(made, [WebSecret::ApiKey, WebSecret::NzbKey]);
+    assert_eq!(
+        made,
+        [WebSecret::ApiKey, WebSecret::NzbKey, WebSecret::CalendarKey]
+    );
     let secrets = scratch.read("secrets.toml");
     assert!(
         secrets.contains("api_key = ") && !secrets.contains("nzb_key"),

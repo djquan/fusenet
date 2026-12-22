@@ -9,8 +9,8 @@ use std::time::Duration;
 
 use fusenet_config::{
     AppKind, AuthMode, Cidr, ConfigError, DownloadMode, HistoryRetention, HostPattern, IndexerId,
-    LimitsUnit, MASK, NoDupes, Pp, Priority, RESERVED_URL_BASES, SecretSource, Series, Settings,
-    SyncMode, WebTls,
+    LimitsUnit, MASK, NoDupes, NoticeKind, Pp, Priority, RESERVED_URL_BASES, SecretSource, Series,
+    Settings, SyncMode, Transport, WebTls,
 };
 
 fn parse(text: &str) -> Settings {
@@ -697,6 +697,101 @@ fn each_refusal_names_the_table_and_the_key() {
             &["in [series], metadata_url:", "query or a fragment"],
         ),
         (
+            "a movies category with a slash",
+            "[movies]\ncategory = \"tv/films\"\n".into(),
+            &["in [movies]:", "`category` cannot hold"],
+        ),
+        (
+            "a movies feed interval under five minutes",
+            "[movies]\nrss_every = \"1m\"\n".into(),
+            &["in [movies]:", "`rss_every` is `1m`; it must be 5m to 24h"],
+        ),
+        (
+            "a movies region that is not a country code",
+            "[movies]\nregion = \"usa\"\n".into(),
+            &[
+                "in [movies]:",
+                "`region` is `usa`; it must be a country's two letters, like US",
+            ],
+        ),
+        (
+            "a movies metadata url with a query",
+            "[movies]\nmetadata_url = \"http://127.0.0.1:1?api_key=x\"\n".into(),
+            &["in [movies], metadata_url:", "query or a fragment"],
+        ),
+        (
+            "a TMDB key given twice",
+            "[movies]\napi_key = \"a\"\napi_key_env = \"B\"\n".into(),
+            &["in [movies]:", "`api_key` and `api_key_env` are both set"],
+        ),
+        (
+            "a TMDB key that is no string",
+            "[movies]\napi_key = 12345\n".into(),
+            &["`api_key` must be a quoted string"],
+        ),
+        (
+            "an unknown movies key",
+            "[movies]\nlibrary = \"/media/films\"\n".into(),
+            &["unknown field `library`"],
+        ),
+        (
+            "a destination with no name",
+            "[[notify]]\nname = \" \"\nkind = \"pushover\"\n".into(),
+            &["in [[notify]] number 1:", "`name` is empty"],
+        ),
+        (
+            "a destination of a kind there is none of",
+            "[[notify]]\nname = \"Phone\"\nkind = \"pager\"\n".into(),
+            &[
+                "in [[notify]] number 1:",
+                "`kind` is `pager`; it must be pushover",
+            ],
+        ),
+        (
+            "a Pushover destination with no user key",
+            format!("[[notify]]\nname = \"Phone\"\nkind = \"pushover\"\napp_token = \"{TOKEN}\"\n"),
+            &[
+                "in [[notify]] number 1:",
+                "there is no `user_key`, `user_key_env` or `user_key_file`",
+            ],
+        ),
+        (
+            "a Pushover destination with no application token",
+            format!("[[notify]]\nname = \"Phone\"\nkind = \"pushover\"\nuser_key = \"{USER}\"\n"),
+            &["there is no `app_token`, `app_token_env` or `app_token_file`"],
+        ),
+        (
+            "two destinations of one name",
+            format!("{0}{0}", pushover("")),
+            &[
+                "in [[notify]] number 2:",
+                "`name` Phone is also used by [[notify]] number 1",
+            ],
+        ),
+        (
+            "an event there is none of",
+            pushover("events = [\"episode\", \"weather\"]\n"),
+            &[
+                "in [[notify]] number 1:",
+                "`events` is `weather`; it must be episode, movie, failed, stopped, attention, finished",
+            ],
+        ),
+        (
+            "a device name with a space",
+            pushover("device = \"my phone\"\n"),
+            &["`device` is `my phone`; it must be device names of letters, digits, - and _"],
+        ),
+        (
+            "a sound with a space",
+            pushover("sound = \"big ben\"\n"),
+            &["`sound` is `big ben`; it must be the name of a sound, like magic"],
+        ),
+        (
+            "a notification address with a query",
+            "[pushover]\nurl = \"http://127.0.0.1:1?a=b\"\n".into(),
+            &["in [pushover], url:", "query or a fragment"],
+        ),
+        (
             "an unknown series key",
             "[series]\nlibary = \"/media/tv\"\n".into(),
             &["unknown field `libary`"],
@@ -1010,6 +1105,16 @@ fn a_value_that_is_not_a_string_is_refused_without_being_shown() {
         ("api_key", "[web]\n"),
         ("nzb_key", "[web]\n"),
         ("feed_key", "[web]\n"),
+        ("calendar_key", "[web]\n"),
+        ("api_key", "[movies]\n"),
+        (
+            "user_key",
+            "[[notify]]\nname = \"P\"\nkind = \"pushover\"\n",
+        ),
+        (
+            "app_token",
+            "[[notify]]\nname = \"P\"\nkind = \"pushover\"\n",
+        ),
         ("prowlarr_api_key", "[web]\n"),
         ("password_hash", "[web]\n"),
     ] {
@@ -1200,4 +1305,94 @@ fn the_series_metadata_url_is_http_or_https_and_keeps_no_trailing_slash() {
 fn a_refused_series_url_does_not_quote_a_password() {
     let message = refusal("[series]\nmetadata_url = \"http://user:hunter2@host\"\n");
     assert!(!message.contains("hunter2"), "{message}");
+}
+
+const USER: &str = "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuu";
+const TOKEN: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+
+/// A Pushover destination called Phone, with `more` lines.
+fn pushover(more: &str) -> String {
+    format!(
+        "[[notify]]\nname = \"Phone\"\nkind = \"pushover\"\nuser_key = \"{USER}\"\napp_token = \"{TOKEN}\"\n{more}"
+    )
+}
+
+#[test]
+fn the_movies_table_is_optional_and_its_defaults_leave_the_movies_category_to_radarr() {
+    let movies = parse("").movies;
+    assert_eq!(movies.category, "films");
+    assert_eq!(movies.rss_every, Duration::from_secs(900));
+    assert_eq!(movies.region, "US");
+    assert_eq!(movies.metadata_url, "https://api.themoviedb.org");
+    assert!(movies.api_key.is_none());
+}
+
+#[test]
+fn the_movies_table_says_where_movies_go_and_where_they_are_known_from() {
+    let movies = parse(
+        r#"
+[movies]
+category = "movies"
+rss_every = "1h"
+region = "gb"
+api_key_env = "TMDB_KEY"
+metadata_url = "http://127.0.0.1:8080/"
+"#,
+    )
+    .movies;
+    assert_eq!(movies.category, "movies");
+    assert_eq!(movies.rss_every, Duration::from_secs(3600));
+    assert_eq!(movies.region, "GB");
+    assert_eq!(movies.metadata_url, "http://127.0.0.1:8080");
+    assert!(matches!(&movies.api_key, Some(SecretSource::Env(name)) if name == "TMDB_KEY"));
+    assert!(
+        parse("[movies]\napi_key = \"\"\n").movies.api_key.is_none(),
+        "an empty key is none"
+    );
+}
+
+#[test]
+fn a_destination_wants_what_is_ready_what_failed_and_what_stopped_unless_it_says_otherwise() {
+    let notify = parse(&pushover("")).notify;
+    assert_eq!(notify.len(), 1);
+    assert_eq!(notify[0].name, "Phone");
+    assert!(notify[0].enabled);
+    assert_eq!(
+        notify[0].events,
+        [
+            NoticeKind::Episode,
+            NoticeKind::Movie,
+            NoticeKind::Failed,
+            NoticeKind::Stopped
+        ]
+    );
+    let Transport::Pushover(to) = &notify[0].transport;
+    assert!(matches!(&to.user_key, SecretSource::Inline(key) if key.expose() == USER));
+    assert!(matches!(&to.app_token, SecretSource::Inline(token) if token.expose() == TOKEN));
+    assert_eq!((&to.device, &to.sound), (&None, &None));
+    assert!(!format!("{notify:?}").contains(USER));
+}
+
+#[test]
+fn a_destination_names_its_events_once_each_and_may_name_none() {
+    let some = parse(&pushover(
+        "enabled = false\nevents = [\"finished\", \"episode\", \"finished\"]\ndevice = \"phone,tab-let_2\"\nsound = \"magic\"\n",
+    ))
+    .notify;
+    assert!(!some[0].enabled);
+    assert_eq!(some[0].events, [NoticeKind::Episode, NoticeKind::Finished]);
+    let Transport::Pushover(to) = &some[0].transport;
+    assert_eq!(to.device.as_deref(), Some("phone,tab-let_2"));
+    assert_eq!(to.sound.as_deref(), Some("magic"));
+    let none = parse(&pushover("events = []\n")).notify;
+    assert!(none[0].events.is_empty());
+}
+
+#[test]
+fn where_pushover_is_is_the_files_to_say_once_for_every_destination() {
+    assert_eq!(parse("").pushover.url, "https://api.pushover.net");
+    let own = parse("[pushover]\nurl = \"http://127.0.0.1:9/\"\n");
+    assert_eq!(own.pushover.url, "http://127.0.0.1:9");
+    let error = refusal(&pushover("url = \"http://127.0.0.1:9\"\n"));
+    assert!(error.contains("unknown field `url`"), "{error}");
 }
