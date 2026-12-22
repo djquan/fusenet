@@ -38,7 +38,7 @@ Entry `i` is written to `/tmp/rar-out.i`. Their SHA-256 sums match `fixtures/e2e
 
 - `tests/fixtures.rs` opens and extracts every archive under [`fixtures/rar/`](../../fixtures/rar/), made with the real `rar`, and checks the exact result against `unrar`'s. A directory without an assertion fails the test.
 - `tests/compressed/` is the RAR 5.0 corpus: every method, dictionary sizes, solid chains, volumes, encryption, each filter, and streams that must be refused. One case decodes 4.7 GB and is `#[ignore]`d.
-- `tests/encryption.rs`, `tests/hostile.rs`, `tests/open_options.rs`, `tests/lazy.rs`, `tests/read_ahead.rs` and `tests/memory.rs` cover passwords, hand-built hostile headers, the dictionary cap, reading volumes as they arrive, the RAR 5.0 decoder's read-ahead, and memory use.
+- `tests/encryption.rs`, `tests/hostile.rs`, `tests/open_options.rs`, `tests/lazy.rs`, `tests/read_ahead.rs`, `tests/memory.rs` and `tests/listing_memory.rs` cover passwords, hand-built hostile headers, the dictionary cap, reading volumes as they arrive, the RAR 5.0 decoder's read-ahead, and the memory that decoding and listing take.
 - `src/unpack3/tests.rs` tests the RAR 4 decoder. Its randomized differential run against `unrar` is `#[ignore]`d and needs `FUSENET_RAR4_CAMPAIGN`; `fixtures/README.md` says how to run it.
 - `benches/unpack5.rs` measures RAR 5.0 decompression over the checked-in fixtures.
 - Fuzz targets: `rar_open` opens and extracts arbitrary volumes, `rar4_unpack` and `rar5_unpack` drive the decoders directly ([`fuzz/README.md`](../../fuzz/README.md)).

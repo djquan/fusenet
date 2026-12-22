@@ -14,8 +14,11 @@ impl Scheduler {
                     file,
                     segment: kept.segment,
                 };
+                let Some(facts) = restored.facts.get(usize::from(kept.facts)) else {
+                    continue;
+                };
                 let state = &mut self.files[file.index()];
-                let vote = state.tally.vote(kept.facts, kept.segment);
+                let vote = state.tally.vote(facts.clone(), kept.segment);
                 if vote == OVERFLOW || self.table.restore(segment, vote).is_err() {
                     continue;
                 }

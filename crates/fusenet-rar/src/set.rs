@@ -29,9 +29,9 @@ use crate::source::{VolumeLabel, VolumeSource};
 use crate::volume::{Encryption, Fail, FileCrypto, Header, RawFile, read_exact_at};
 use crate::{rar4, rar5};
 
-/// The most entries an archive lists. Listing keeps about 260 bytes for an entry, from a header
-/// that can be 16 bytes, so a volume of empty files would otherwise make listing take 16 times
-/// its size. Real posts hold thousands of files at most; 2^20 entries is about 270 MiB.
+/// The most entries an archive lists. Listing keeps about 180 bytes for an entry, from a header
+/// that can be 16 bytes, so a volume of empty files would otherwise make listing take 11 times
+/// its size. Real posts hold thousands of files at most; 2^20 entries is about 180 MiB.
 const MAX_ENTRIES: usize = 1 << 20;
 
 /// Where a piece of an entry's data lives.
@@ -46,11 +46,7 @@ pub(crate) struct Part {
 /// Where an entry's data lives and how to decrypt it.
 pub(crate) struct Record {
     pub(crate) parts: Vec<Part>,
-    pub(crate) crypto: Option<FileCrypto>,
-    /// The checksum of the entry's first part. Each part's header carries one of the same kind,
-    /// of that part's packed data, and only the last one's is the whole entry's: so until the
-    /// last part is read this says what kind of checksum to compute, and nothing more.
-    pub(crate) first_checksum: Checksum,
+    pub(crate) crypto: Option<Box<FileCrypto>>,
 }
 
 /// The entry whose data goes on in the next volume.
@@ -232,10 +228,9 @@ impl<S: VolumeSource> Set<S> {
                 self.records.push(Record {
                     parts: vec![part],
                     crypto: match file.encryption {
-                        Encryption::Rar5(crypto) => Some(crypto),
+                        Encryption::Rar5(crypto) => Some(Box::new(crypto)),
                         Encryption::None | Encryption::Rar4 => None,
                     },
-                    first_checksum: file.checksum,
                 });
                 if file.split_after {
                     self.open = Some(Open { index, first: file });
@@ -255,10 +250,9 @@ impl<S: VolumeSource> Set<S> {
             volume: record.parts.first().map_or(0, |p| p.volume as usize),
             reason,
         })?;
-        record.crypto = record.crypto.map(|crypto| FileCrypto {
-            tweaked: tweaked(last),
-            ..crypto
-        });
+        if let Some(crypto) = &mut record.crypto {
+            crypto.tweaked = tweaked(last);
+        }
         self.entries[index].checksum = Some(if first.kind == EntryKind::Directory {
             Checksum::None
         } else {
@@ -303,11 +297,19 @@ impl<S: VolumeSource> Set<S> {
         self.records.get(index)?.parts.get(part).copied()
     }
 
-    /// The kind of checksum entry `index` has, and its value once its last part is read.
-    pub(crate) fn checksum(&self, index: usize) -> Checksum {
+    /// The kind of checksum entry `index` has, and its value once its last part is read. Each part's
+    /// header carries one of the same kind, of that part's packed data, so until then it is the
+    /// first part's, which says what kind to compute and nothing more. An entry that lost the parts
+    /// after its first has none.
+    pub(crate) fn checksum(&self, index: usize) -> Result<Checksum, RarError> {
+        let open = self.open.as_ref().filter(|open| open.index == index);
         self.entries[index]
             .checksum
-            .unwrap_or(self.records[index].first_checksum)
+            .or(open.map(|open| open.first.checksum))
+            .ok_or(RarError::Corrupt {
+                volume: self.read as usize,
+                reason: CorruptReason::BadSplit,
+            })
     }
 
     /// The reader of volume `number`, which must have been read.
@@ -377,6 +379,9 @@ pub(crate) fn volume_label<R: Read + Seek>(
         }
     }
 }
+
+/// Holds [`MAX_ENTRIES`] to the memory it promises.
+const _: () = assert!(size_of::<Entry>() + size_of::<Record>() <= 112);
 
 fn tweaked(file: &RawFile) -> bool {
     matches!(file.encryption, Encryption::Rar5(c) if c.tweaked)

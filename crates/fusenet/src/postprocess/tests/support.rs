@@ -516,6 +516,25 @@ impl Rig {
     /// every volume whole at once, into the directory of set `set`, and waits until that has
     /// ended.
     pub(super) fn unpack_early(&self, set: usize, volumes: &[&str]) -> DirectUnpack {
+        let direct = self.begin_early(set, volumes, DirectPermits::new());
+        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
+        while !direct.ended() {
+            assert!(
+                std::time::Instant::now() < deadline,
+                "the unpack never ended"
+            );
+            std::thread::sleep(std::time::Duration::from_millis(2));
+        }
+        direct
+    }
+
+    /// Begins what [`unpack_early`](Self::unpack_early) waits for, once `permits` gives a turn.
+    pub(super) fn begin_early(
+        &self,
+        set: usize,
+        volumes: &[&str],
+        permits: Arc<DirectPermits>,
+    ) -> DirectUnpack {
         let names: Vec<(FileIndex, String)> = self
             .files
             .iter()
@@ -556,25 +575,16 @@ impl Rig {
             .min_by_key(|name| name.to_lowercase())
             .unwrap()
             .to_owned();
-        let direct = DirectUnpack::start(
+        DirectUnpack::start(
             name,
             volumes.len(),
             settings,
             arrived,
             Vec::new(),
             events,
-            DirectPermits::new(),
+            permits,
         )
-        .unwrap();
-        let deadline = std::time::Instant::now() + std::time::Duration::from_secs(30);
-        while !direct.ended() {
-            assert!(
-                std::time::Instant::now() < deadline,
-                "the unpack never ended"
-            );
-            std::thread::sleep(std::time::Duration::from_millis(2));
-        }
-        direct
+        .unwrap()
     }
 
     /// Runs a fresh processor once, which is handed the unpacks that were started early.

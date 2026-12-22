@@ -2,7 +2,7 @@
 
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File, OpenOptions};
-use std::io::{self, Read, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::os::fd::{AsFd, BorrowedFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::Path;
@@ -201,6 +201,32 @@ fn copy_chunks(
             return Ok(());
         }
         target.write_all(&chunk[..read])?;
+    }
+}
+
+/// Whether both hold the same bytes, read a [`COPY_CHUNK`] at a time and asking `cancelled` between
+/// two.
+pub(crate) fn same_bytes(
+    one: impl Read,
+    other: impl Read,
+    cancelled: &dyn Fn() -> bool,
+) -> io::Result<bool> {
+    let mut one = BufReader::with_capacity(COPY_CHUNK, one);
+    let mut other = BufReader::with_capacity(COPY_CHUNK, other);
+    loop {
+        if cancelled() {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        let (left, right) = (one.fill_buf()?, other.fill_buf()?);
+        let length = left.len().min(right.len());
+        if length == 0 {
+            return Ok(left.len() == right.len());
+        }
+        if left[..length] != right[..length] {
+            return Ok(false);
+        }
+        one.consume(length);
+        other.consume(length);
     }
 }
 
