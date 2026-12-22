@@ -28,7 +28,7 @@ use crate::collect::replaced;
 use crate::collect::stand::{Has, leaving};
 use crate::collect::step::{Failing, Reach, Stopped, has_passed, import_is_due, import_wait, secs};
 use crate::domain::{BlockReason, Outcome, Phase, Said, SearchNote, Timestamp};
-use crate::store::{MovieEnd, MovieGrab, Placing};
+use crate::store::{LibraryKind, MovieEnd, MovieGrab, Placing};
 
 /// How long the watcher waits for something to wake it before it looks again.
 const TICK: Duration = Duration::from_secs(60);
@@ -166,13 +166,8 @@ impl Watch {
                 library.root().display()
             );
             // A server that never watched a movie has no category for them yet.
-            if self
-                .app
-                .movies()
-                .list()
-                .await
-                .is_ok_and(|movies| !movies.is_empty())
-            {
+            let watches = self.app.store().watches_any(LibraryKind::Movies).await;
+            if watches.reached("read whether anything is watched")? == Some(true) {
                 self.say(&text).await?;
             }
             let hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching);

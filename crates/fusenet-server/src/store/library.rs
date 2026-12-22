@@ -112,6 +112,21 @@ impl Store {
             .await
     }
 
+    /// Whether a show, or a movie, is watched at all.
+    pub async fn watches_any(&self, kind: LibraryKind) -> Result<bool, StoreError> {
+        let table = match kind {
+            LibraryKind::Series => "series",
+            LibraryKind::Movies => "movie",
+        };
+        self.inner
+            .readers
+            .read(move |conn| {
+                let sql = format!("SELECT EXISTS (SELECT 1 FROM {table})");
+                Ok(conn.query_row(&sql, [], |row| row.get(0))?)
+            })
+            .await
+    }
+
     /// Whether an episode, or a movie, has a file in the library of its kind.
     pub async fn has_library_files(&self, kind: LibraryKind) -> Result<bool, StoreError> {
         let table = match kind {
