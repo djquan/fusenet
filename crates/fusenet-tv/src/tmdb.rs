@@ -3,7 +3,7 @@
 use serde::Deserialize;
 
 use crate::AirDate;
-use crate::json::Capped;
+use crate::json::{Capped, MAX_TEXT_BYTES, text};
 
 /// The largest answer read, in bytes.
 pub const MAX_BYTES: usize = 8 << 20;
@@ -15,7 +15,7 @@ pub const MAX_HITS: usize = 200;
 pub const MAX_RELEASES: usize = 1_000;
 
 /// The longest title that is kept, in bytes.
-pub const MAX_TITLE_BYTES: usize = 500;
+pub const MAX_TITLE_BYTES: usize = MAX_TEXT_BYTES;
 
 /// An answer that could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -227,19 +227,4 @@ fn id(id: Option<u64>) -> Option<u32> {
 /// `1999-03-31T00:00:00.000Z`, and an empty text for none.
 fn day(text: Option<&str>) -> Option<AirDate> {
     AirDate::parse_iso(text?.get(..10)?)
-}
-
-/// A text on one line with no control character, cut to [`MAX_TITLE_BYTES`]. `None` for one that
-/// is empty.
-fn text(text: Option<String>) -> Option<String> {
-    let line: String = text?
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let mut end = line.len().min(MAX_TITLE_BYTES);
-    while !line.is_char_boundary(end) {
-        end -= 1;
-    }
-    let line = line[..end].trim();
-    (!line.is_empty()).then(|| line.to_owned())
 }

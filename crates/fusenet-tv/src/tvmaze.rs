@@ -5,7 +5,7 @@ use std::collections::HashSet;
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 
-use crate::json::Capped;
+use crate::json::{Capped, MAX_TEXT_BYTES, text};
 use crate::{AirDate, Scheme, parse_rfc3339};
 
 /// The largest answer read, in bytes.
@@ -26,7 +26,7 @@ pub const MAX_TITLE_BYTES: usize = 300;
 
 /// The longest name of a show, an episode or a network that is kept whole, in bytes. A longer one
 /// is cut.
-pub const MAX_NAME_BYTES: usize = 500;
+pub const MAX_NAME_BYTES: usize = MAX_TEXT_BYTES;
 
 /// An answer that could not be read.
 #[derive(Debug, thiserror::Error)]
@@ -313,7 +313,8 @@ impl<Embedded> RawShow<Embedded> {
             .as_ref()
             .and_then(RawNamed::country)
             .or_else(|| self.web_channel.as_ref().and_then(RawNamed::country));
-        let named = |named: Option<RawNamed>| named.and_then(|n| n.name).filter(|n| !n.is_empty());
+        let named = |named: Option<RawNamed>| text(named?.name);
+        let short = |text: &String| text.len() <= MAX_TEXT_BYTES;
         let (tvdb, imdb) = match self.externals {
             Some(e) => (
                 e.thetvdb
@@ -325,14 +326,14 @@ impl<Embedded> RawShow<Embedded> {
         };
         Show {
             id: self.id,
-            name: self.name,
-            url: self.url,
+            name: text(Some(self.name)).unwrap_or_default(),
+            url: self.url.filter(short),
             premiered: self.premiered.as_deref().and_then(AirDate::parse_iso),
-            status: self.status,
+            status: text(self.status),
             network: named(self.network).or_else(|| named(self.web_channel)),
             country,
             tvdb,
-            imdb,
+            imdb: imdb.filter(short),
             numbering,
             episodes: episodes(raw_episodes),
             titles: None,
@@ -363,7 +364,7 @@ fn episodes(raw: Vec<RawEpisode>) -> Vec<Episode> {
             id: e.id,
             season,
             number,
-            name: e.name.unwrap_or_default(),
+            name: text(e.name).unwrap_or_default(),
             aired,
             airdate,
             timed: stamp.is_some() && e.airtime.is_some_and(|time| !time.is_empty()),
