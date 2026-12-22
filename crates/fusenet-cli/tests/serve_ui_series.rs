@@ -1847,22 +1847,32 @@ async fn a_long_show_sends_the_rows_of_its_newest_seasons_and_each_other_ones_on
         ids.starts_with(&format!("{first} {second} ")),
         "a link finds its season: {ids}"
     );
-    let from = between(later, "data-from=\"", "\"").unwrap();
-    let fragment = world.get(from).await.text();
-    assert_eq!(rows(&fragment).len(), 25);
+    let (poll, _) = poller(&page).unwrap();
+    let opened = world
+        .get(&format!("{poll}&asked=&open=4&later=3"))
+        .await
+        .text();
+    assert_eq!(rows(&opened).len(), 25, "the page's poller asks for them");
     assert!(
-        fragment.starts_with("<tbody id=\"season-4-rows\""),
-        "{fragment}"
+        opened.contains("<tbody id=\"season-4-rows\" hx-swap-oob=\"true\""),
+        "{opened}"
     );
-    for path in [
-        format!("/series/{id}/season/99"),
-        "/series/99/season/1".to_owned(),
-    ] {
-        assert_eq!(world.get(&path).await.status, 404, "{path}");
-    }
+    assert!(poller(&opened).is_some(), "and is told what it has now");
+
+    // With no script the season is a link, which opens it.
+    let link = format!("/series/{id}?season=4#season-4");
+    let without_script = between(&page, "id=\"season-4-head\"", "<table").unwrap();
+    assert!(
+        without_script.contains(&format!(
+            "<noscript><a href=\"{link}\">Season 4</a></noscript>"
+        )),
+        "{without_script}"
+    );
+    let page_of_it = world.get(&format!("/series/{id}?season=4")).await.text();
+    assert!(seasons(&page_of_it).contains(&("Season 4".to_owned(), true)));
+    assert_eq!(rows(&page_of_it).len(), 225);
 
     // The poller says what became of an episode whose row the page does not have by the counts alone.
-    let (poll, _) = poller(&page).unwrap();
     let release = world.paused_job("Release").await;
     world.grab(id, first, &release);
     world.give_file(first, "1080p WEB-DL");
@@ -1879,7 +1889,7 @@ async fn a_long_show_sends_the_rows_of_its_newest_seasons_and_each_other_ones_on
     let office = world.add(526, "any", "all").await;
     let page = world.get(&format!("/series/{office}")).await.text();
     assert!(
-        !page.contains("data-from"),
+        !page.contains("data-episodes"),
         "a show of a few seasons is sent whole"
     );
 }

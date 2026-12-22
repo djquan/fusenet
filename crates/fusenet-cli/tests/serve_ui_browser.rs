@@ -3671,6 +3671,130 @@ async fn a_reload_of_a_long_show_stays_at_the_episode_of_the_season_that_was_ope
         .await;
 }
 
+/// Waits until the browser keeps `count` requests back (`hold`).
+async fn held(browser: &Browser, count: u64) {
+    let started = std::time::Instant::now();
+    while browser.call(json!({"cmd": "held"})).await.as_u64().unwrap() < count {
+        assert!(
+            started.elapsed() < support::PATIENCE,
+            "{count} requests are not made"
+        );
+        tokio::time::sleep(Duration::from_millis(20)).await;
+    }
+}
+
+/// A person who moves on while the rows of an opened season are on their way stays where they went.
+#[tokio::test]
+async fn a_long_show_that_is_loaded_again_does_not_take_a_person_back_who_has_moved_on() {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-long-moved").await;
+    let id = world.add(4100, "any", "all").await;
+    let row = world.episode(id, 4, 15);
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    browser.click("#season-4-head h2").await;
+    let there = format!("document.getElementById('episode-{row}')");
+    browser.wait_for(&format!("!!{there}"), 15).await;
+    browser
+        .eval(&format!("{there}.scrollIntoView({{ block: 'center' }})"))
+        .await;
+    browser.wait_for("scrollY > 1000", 15).await;
+    browser
+        .call(json!({"cmd": "hold", "pattern": "*open=*"}))
+        .await;
+    browser
+        .eval("window.left = true; setTimeout(() => location.reload(), 0); true")
+        .await;
+    browser
+        .wait_for("!window.left && document.readyState === 'complete'", 15)
+        .await;
+    held(&browser, 1).await;
+    browser.call(json!({"cmd": "press", "key": "Home"})).await;
+    browser.wait_for("scrollY === 0", 15).await;
+    browser.call(json!({"cmd": "release"})).await;
+    browser.wait_for(&format!("!!{there}"), 15).await;
+    browser
+        .eval("new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(() => done(true))))")
+        .await;
+    assert_eq!(browser.eval("scrollY").await, 0);
+    browser.assert_clean("a long show that is left").await;
+}
+
+/// The reviewer opened a season whose episode a job had begun to fetch since the page was drawn: its
+/// row said "Paused" long after the file was there, as nothing on the page had moved until then.
+#[tokio::test]
+async fn an_episode_of_a_season_that_is_opened_is_followed() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-long-followed").await;
+    let id = world.add(4100, "any", "none").await;
+    let (row, other) = (world.episode(id, 4, 1), world.episode(id, 3, 1));
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    assert_eq!(browser.eval(POLLERS).await, 0, "nothing moves");
+    let says = |row: i64, word: &str| {
+        format!("document.querySelector('#episode-{row} .state')?.textContent === '{word}'")
+    };
+    // By its heading, and by its Monitored, which answers with the rows too.
+    for (name, row, open) in [
+        ("First", row, "#season-4-head h2"),
+        ("Second", other, "#monitor-season-3"),
+    ] {
+        let job = world.paused_job(name).await;
+        world.grab(id, row, &job);
+        browser.click(open).await;
+        browser.wait_for(&says(row, "Paused"), 15).await;
+        world.give_file(row, "1080p WEB-DL");
+        world.settle(&job);
+        browser.wait_for(&says(row, "Have"), 15).await;
+    }
+    browser.assert_clean("a season that is followed").await;
+}
+
+/// A look of the poller that was on its way when a season was opened knows nothing of the rows that
+/// came meanwhile, and has the page follow them from what it saw itself.
+#[tokio::test]
+async fn a_look_that_was_on_its_way_when_a_season_was_opened_leaves_no_row_behind() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-long-late").await;
+    let id = world.add(4100, "any", "none").await;
+    let (row, other) = (world.episode(id, 4, 1), world.episode(id, 12, 1));
+    let moving = world.paused_job("Moving").await;
+    world.grab(id, other, &moving);
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser
+        .call(json!({"cmd": "hold", "pattern": "*/live?*", "first": 1}))
+        .await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    held(&browser, 1).await;
+    let job = world.paused_job("Release").await;
+    world.grab(id, row, &job);
+    browser.click("#season-4-head h2").await;
+    let says = |word: &str| {
+        format!("document.querySelector('#episode-{row} .state')?.textContent === '{word}'")
+    };
+    browser.wait_for(&says("Paused"), 15).await;
+    world.give_file(row, "1080p WEB-DL");
+    world.settle(&job);
+    // A look sends what moved in its own second again, whoever asked before.
+    let settled = crate::serve_ui_series::now();
+    support::eventually("the next second", || {
+        crate::serve_ui_series::now() > settled
+    })
+    .await;
+    browser.call(json!({"cmd": "release"})).await;
+    browser.wait_for(&says("Have"), 15).await;
+    browser.assert_clean("a look that came late").await;
+}
+
 #[tokio::test]
 async fn the_folder_of_settings_series_follows_the_category_that_is_chosen() {
     let Some(browser) = Browser::start(1280, 900, "light").await else {
