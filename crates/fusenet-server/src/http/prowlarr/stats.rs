@@ -15,7 +15,7 @@ use serde::Serialize;
 use super::{message, ok, read};
 use crate::http::body::Params;
 use crate::http::ctx::Ctx;
-use crate::store::{EventKind, EventScope, GroupBy, KindTotals, Tally};
+use crate::store::{EventCounts, EventKind, EventScope, KindTotals};
 
 /// Prowlarr's `IndexerStatistics`.
 #[derive(Serialize, Debug, Default, PartialEq, Eq)]
@@ -124,16 +124,11 @@ fn per_indexer(names: &BTreeMap<u16, &str>, totals: &[KindTotals]) -> Vec<Indexe
     stats.into_values().collect()
 }
 
-fn resource(
-    names: &BTreeMap<u16, &str>,
-    totals: &[KindTotals],
-    agents: Vec<Tally>,
-    hosts: Vec<Tally>,
-) -> Stats {
+fn resource(names: &BTreeMap<u16, &str>, counts: EventCounts) -> Stats {
     Stats {
         id: 0,
-        indexers: per_indexer(names, totals),
-        user_agents: agents
+        indexers: per_indexer(names, &counts.totals),
+        user_agents: (counts.agents)
             .into_iter()
             .map(|tally| UserAgentStats {
                 user_agent: tally.who,
@@ -141,7 +136,7 @@ fn resource(
                 number_of_grabs: whole(tally.grabs),
             })
             .collect(),
-        hosts: hosts
+        hosts: (counts.hosts)
             .into_iter()
             .map(|tally| HostStats {
                 host: tally.who,
@@ -189,14 +184,8 @@ pub fn stats(ctx: &Ctx) -> impl Future<Output = Response<Body>> + Send + use<> {
             Ok(scope) => scope,
             Err(text) => return message(StatusCode::BAD_REQUEST, &text),
         };
-        let store = app.store();
-        let read = tokio::try_join!(
-            store.kind_totals(scope.clone()),
-            store.tallies(scope.clone(), GroupBy::UserAgent),
-            store.tallies(scope, GroupBy::Host),
-        );
-        let (totals, agents, hosts) = match read {
-            Ok(read) => read,
+        let counts = match app.store().event_counts(scope).await {
+            Ok(counts) => counts,
             Err(error) => {
                 tracing::warn!(%error, "the indexer stats could not be read");
                 return message(
@@ -211,7 +200,7 @@ pub fn stats(ctx: &Ctx) -> impl Future<Output = Response<Body>> + Send + use<> {
             .iter()
             .map(|cfg| (cfg.id.get(), cfg.name.as_str()))
             .collect();
-        ok(&resource(&names, &totals, agents, hosts))
+        ok(&resource(&names, counts))
     }
 }
 

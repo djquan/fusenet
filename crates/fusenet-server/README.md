@@ -517,7 +517,7 @@ flowchart LR
   res --> out["JSON, no request to an indexer"]
 ```
 
-No read sends a request to an indexer: a dashboard that polls every few seconds must not cost the indexer one. The counts, the history and the failures are `indexer_event` rows (`store/events.rs`), which the client writes for each caps fetch, search and download that reached an indexer; a repeat served from `nzb/` is no request to it and is in none of them, so the grabs are the ones the indexer's own grab limit counts. The rows are kept 90 days.
+No read sends a request to an indexer: a dashboard that polls every few seconds must not cost the indexer one. The counts, the history and the failures are `indexer_event` rows (`store/events.rs`), which the client writes for each caps fetch, search and download that reached an indexer; a repeat served from `nzb/` is no request to it and is in none of them, so the grabs are the ones the indexer's own grab limit counts. The rows are kept 90 days. The store keeps the counts of all of them in memory: a read counts the events that are new since the last one, and every one again after the hourly prune deleted some. A request with dates reads the events of those dates, by `indexer_event_at`.
 
 Decisions the plan left open:
 

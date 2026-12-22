@@ -155,6 +155,8 @@ pub(super) struct Counters {
     pub(super) jobs: AtomicU64,
     /// How many rows of `session` commits have deleted, counted the same way.
     pub(super) sessions: AtomicU64,
+    /// How many rows of `indexer_event` commits have deleted, counted the same way.
+    pub(super) events: AtomicU64,
 }
 
 pub(super) struct Writer {
@@ -377,9 +379,10 @@ impl Writer {
                 // What the triggers counted in this transaction, published once it has committed.
                 let changes = changes(&tx);
                 let committed = tx.commit().map_err(|error| error.to_string());
-                if let (Ok(()), Some((jobs, sessions))) = (&committed, changes) {
+                if let (Ok(()), Some([jobs, sessions, events])) = (&committed, changes) {
                     self.counters.jobs.store(jobs, Ordering::Release);
                     self.counters.sessions.store(sessions, Ordering::Release);
+                    self.counters.events.store(events, Ordering::Release);
                 }
                 crash_point!("after_add_commit", if adds && committed.is_ok());
                 for answer in settled {
@@ -391,12 +394,11 @@ impl Writer {
 }
 
 /// What the temporary triggers of [`super::count_changes`] have counted on this connection: the
-/// changes of `job` rows, and the deletes of `session` rows. `None` if it cannot say.
-fn changes(conn: &Connection) -> Option<(u64, u64)> {
-    let (jobs, sessions): (i64, i64) = conn
-        .query_row("SELECT jobs, sessions FROM temp.changes", [], |row| {
-            Ok((row.get(0)?, row.get(1)?))
-        })
-        .ok()?;
-    Some((u64::try_from(jobs).ok()?, u64::try_from(sessions).ok()?))
+/// changes of `job` rows, and the deletes of `session` and of `indexer_event` rows. `None` if it cannot
+/// say.
+fn changes(conn: &Connection) -> Option<[u64; 3]> {
+    let sql = "SELECT jobs, sessions, events FROM temp.changes";
+    let read = |row: &rusqlite::Row<'_>| Ok([row.get(0)?, row.get(1)?, row.get(2)?]);
+    let counts: [i64; 3] = conn.query_row(sql, [], read).ok()?;
+    Some(counts.map(i64::cast_unsigned))
 }
