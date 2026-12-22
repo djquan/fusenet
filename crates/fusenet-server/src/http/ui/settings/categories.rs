@@ -611,23 +611,23 @@ fn indexer_categories(numbers: &[u32]) -> String {
 
 /// What the row of a category says besides where its files land: what is done after the download,
 /// how urgent it is and which indexer categories it covers. What it takes from the default
-/// category is said as such, with what that is now.
+/// category is "Default", with what that is now in its title.
 fn facts(own: &Category, is_default: bool, inherited: Inherited) -> Vec<Fact> {
-    let pp = match own.pp {
-        Some(pp) => pp_label(pp).to_owned(),
-        None if is_default => pp_label(inherited.pp).to_owned(),
-        None => format!("Default ({})", pp_label(inherited.pp)),
-    };
-    let priority = match own.priority {
-        Priority::Default if !is_default => {
-            format!("Default ({})", priority_label(inherited.priority))
-        }
-        priority => priority_label(priority).to_owned(),
-    };
+    const AFTER: &str = "After downloading";
     vec![
-        Fact::text("After downloading", pp),
-        Fact::text("Priority", priority),
-        Fact::text("Indexer categories", indexer_categories(&own.newznab)),
+        match own.pp {
+            Some(pp) => Fact::text(AFTER, pp_label(pp)),
+            None if is_default => Fact::text(AFTER, pp_label(inherited.pp)),
+            None => Fact::inherited(AFTER, pp_label(inherited.pp)),
+        },
+        match own.priority {
+            Priority::Default if !is_default => {
+                Fact::inherited("Priority", priority_label(inherited.priority))
+            }
+            priority => Fact::text("Priority", priority_label(priority)),
+        },
+        Fact::text("Indexer categories", indexer_categories(&own.newznab))
+            .quiet_if(own.newznab.is_empty()),
     ]
 }
 

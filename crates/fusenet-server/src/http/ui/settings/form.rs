@@ -266,6 +266,13 @@ impl Unchanged {
 pub struct Fact {
     pub label: &'static str,
     pub value: String,
+    /// Whether the value is what the item has with nothing set: it is drawn soft, and a phone
+    /// leaves it out.
+    pub quiet: bool,
+    /// Whether System counts it too, so that a phone leaves it out here.
+    pub counted: bool,
+    /// What a value that says only "Default" is now. Empty for none.
+    pub title: String,
 }
 
 impl Fact {
@@ -273,7 +280,32 @@ impl Fact {
         Self {
             label,
             value: value.into(),
+            quiet: false,
+            counted: false,
+            title: String::new(),
         }
+    }
+
+    /// A value the item takes from the default, which is `now`.
+    pub fn inherited(label: &'static str, now: &str) -> Self {
+        Self {
+            quiet: true,
+            title: now.to_owned(),
+            ..Self::text(label, "Default")
+        }
+    }
+
+    /// A sum that System's table of the servers has too.
+    pub fn counted(label: &'static str, value: impl Into<String>) -> Self {
+        Self {
+            counted: true,
+            ..Self::text(label, value)
+        }
+    }
+
+    /// `value`, soft when there is nothing in it.
+    pub fn quiet_if(self, quiet: bool) -> Self {
+        Self { quiet, ..self }
     }
 }
 

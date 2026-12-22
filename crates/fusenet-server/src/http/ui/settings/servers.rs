@@ -500,8 +500,8 @@ fn facts(server: &Server, days: &ServerDays) -> Vec<Fact> {
         Fact::text("Connections", server.connections.to_string()),
         Fact::text("Priority", server.priority.to_string()),
         Fact::text("Today", fmt::bytes(sums.day)),
-        Fact::text("This week", fmt::bytes(sums.week)),
-        Fact::text("In total", fmt::bytes(sums.total)),
+        Fact::counted("This week", fmt::bytes(sums.week)),
+        Fact::counted("In total", fmt::bytes(sums.total)),
     ]
 }
 

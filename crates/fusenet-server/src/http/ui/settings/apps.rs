@@ -430,8 +430,8 @@ fn say_of(report: &Report, last_good: Option<Timestamp>, app_name: &str) -> Say 
         (Task::Sync, Outcome::Off) => (
             "sync",
             false,
-            "Sync is off. fusenet leaves this app alone.".to_owned(),
-            String::new(),
+            "Sync is off".to_owned(),
+            ".".to_owned(),
             None,
         ),
         (Task::Sync, Outcome::Done) if report.is_ok() => {
@@ -507,21 +507,12 @@ fn say_of(report: &Report, last_good: Option<Timestamp>, app_name: &str) -> Say 
     }
 }
 
-fn blank_standing(chip: &'static str, label: &str, say: Option<&str>) -> Standing {
+/// The standing of an app that no run has reported on.
+fn blank_standing(chip: &'static str, label: &str) -> Standing {
     Standing {
         chip,
         label: label.to_owned(),
-        says: say
-            .map(|text| Say {
-                kind: "sync",
-                bad: false,
-                lead: text.to_owned(),
-                at: None,
-                text: String::new(),
-                then: None,
-            })
-            .into_iter()
-            .collect(),
+        says: Vec::new(),
         steps: Vec::new(),
     }
 }
@@ -552,24 +543,14 @@ fn told(effect: &Effect, app: &App) -> (String, String) {
 
 fn standing(app: Option<&App>, runs: Option<&Runs>) -> Standing {
     let Some(app) = app else {
-        return blank_standing("off", "", None);
+        return blank_standing("off", "");
     };
     let app_name = facts(app.kind).app_name;
     let Some(runs) = runs else {
         return if app.sync == SyncMode::Off {
-            blank_standing(
-                "off",
-                "Sync is off",
-                Some("Sync is off. fusenet leaves this app alone."),
-            )
+            blank_standing("off", "Sync is off")
         } else {
-            blank_standing(
-                "wait",
-                "Not synced yet",
-                Some(
-                    "fusenet has not synced this app since it started. It does within a minute, or press Sync now.",
-                ),
-            )
+            blank_standing("wait", "Not synced yet")
         };
     };
     let disconnect_failed = runs.latest == Task::Disconnect
@@ -578,7 +559,12 @@ fn standing(app: Option<&App>, runs: Option<&Runs>) -> Standing {
             .as_ref()
             .is_some_and(|report| !report.is_ok());
     let mut says = Vec::new();
-    if let Some(sync) = &runs.sync {
+    // The chip says that the sync is off.
+    if let Some(sync) = runs
+        .sync
+        .as_ref()
+        .filter(|sync| sync.outcome != Outcome::Off)
+    {
         says.push(say_of(sync, runs.last_good_sync, app_name));
     }
     if let Some(test) = &runs.test {

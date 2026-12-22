@@ -971,6 +971,12 @@
     });
   }
 
+  // The tabs of a section are one line on a phone, which starts at the current one.
+  for (const tab of document.querySelectorAll('.tabs a[aria-current]')) {
+    const line = tab.parentElement;
+    line.scrollLeft = tab.offsetLeft - line.offsetLeft - (line.clientWidth - tab.offsetWidth) / 2;
+  }
+
   // The numbers of the live stream: a message a second at most, naming only what moved.
   const write = (root, field, text) => {
     const element = root.querySelector(`[data-f="${field}"]`);

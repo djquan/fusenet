@@ -11,11 +11,12 @@
 <li class="indexer item{% if !r.enabled %} item--off{% endif %}" id="indexer-{{ r.id }}"{% if !r.mend.is_empty() %} data-mend="{{ r.mend }}"{% endif %}{% if r.fresh %} data-fresh{% endif %}{% if r.auto_test %} hx-post="{{ base }}/settings/indexers/{{ r.id }}/test" hx-trigger="load" hx-vals='{"auto":"1"}' hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML"{% endif %}>
 <div class="item-id">
 <div class="item-title"><span class="item-name" data-f="name">{{ r.name }}</span><span class="chip chip--{{ r.look }}" data-f="status">{{ r.status }}</span></div>
-<span class="indexer-url" data-f="url">{{ r.url }}</span>
-<span class="indexer-priority" data-f="priority">Priority {{ r.priority }}</span>
-{%- if !r.error.is_empty() -%}<span class="item-health" data-f="error">{{ r.error }}</span>{%- endif -%}
+<span class="item-sub" data-f="url">{{ r.url }}</span>
 </div>
-<dl class="item-facts" data-f="limits">{% for stat in r.stats %}<div data-stat="{{ loop.index }}"><dt data-f="stat-label">{{ stat.label }}</dt><dd><span data-f="stat-value">{{ stat.value }}</span>{% if !stat.warn.is_empty() %}<span class="stat-warn" data-f="stat-warn">{{ stat.warn }}</span>{% endif %}</dd></div>{% endfor %}</dl>
+<dl class="item-facts" data-f="limits"><div{% if r.priority == "25" %} class="is-default"{% endif %}><dt>Priority</dt><dd data-f="priority">{{ r.priority }}</dd></div>{% for stat in r.stats %}<div data-stat="{{ loop.index }}"><dt data-f="stat-label">{{ stat.label }}</dt><dd><span data-f="stat-value">{{ stat.value }}</span>{% if !stat.warn.is_empty() %}<span class="stat-warn" data-f="stat-warn">{{ stat.warn }}</span>{% endif %}</dd></div>{% endfor %}</dl>
+{%- if !r.error.is_empty() %}
+<span class="item-health" data-f="error">{{ r.error }}</span>
+{%- endif %}
 <div class="item-actions">
 <button class="btn btn--quiet" type="button" data-act="test" aria-label="Test {{ r.name }}" data-busy="Testing…" hx-post="{{ base }}/settings/indexers/{{ r.id }}/test" hx-target="#indexer-{{ r.id }}" hx-swap="outerHTML">Test</button>
 <details class="item-edit-box" id="edit-{{ r.id }}"{% if r.open %} open{% endif %}>

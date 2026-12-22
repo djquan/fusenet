@@ -147,7 +147,7 @@ pub struct ResultRow {
     /// when none says.
     pub grabs: String,
     pub category: String,
-    /// The category a grab would put the job in.
+    /// The category a grab would put the job in, or the one the job that has it is in.
     pub lands: String,
     /// The release's page, when its indexer gave an http or https one.
     pub info: Option<String>,
