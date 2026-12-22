@@ -452,8 +452,8 @@ pub struct State {
     pub chip: &'static str,
     /// Where the job of an episode that is being fetched or is here is listed, at its row.
     pub job: Option<String>,
-    /// What a file the episode has is.
-    pub quality: Option<String>,
+    /// What a file the episode has is: its resolution and its source, which may be nothing.
+    pub quality: Option<(String, String)>,
     /// Why it is not here.
     pub notes: Vec<Note>,
 }
@@ -568,7 +568,11 @@ impl State {
             EpisodeState::Have(quality) => Self {
                 chip: "done",
                 job: last.and_then(history_row),
-                quality: Some(quality.to_string()),
+                quality: Some({
+                    let text = quality.to_string();
+                    let (resolution, source) = text.split_once(' ').unwrap_or((&text, ""));
+                    (resolution.to_owned(), source.to_owned())
+                }),
                 ..quiet("Have", "have")
             },
         }
@@ -1472,7 +1476,10 @@ mod tests {
     fn a_state_says_its_word_and_a_file_its_quality() {
         let have = state(&EpisodeState::Have(quality()));
         assert_eq!((have.word, have.look), ("Have", "have"));
-        assert_eq!(have.quality.as_deref(), Some("1080p WEB-DL"));
+        assert_eq!(
+            have.quality,
+            Some(("1080p".to_owned(), "WEB-DL".to_owned()))
+        );
         for (of, word) in [
             (EpisodeState::Unaired, "Unaired"),
             (EpisodeState::Unmonitored, "Unmonitored"),

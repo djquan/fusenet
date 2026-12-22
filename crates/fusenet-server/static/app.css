@@ -3416,14 +3416,16 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   }
 
   /* An episode is its title over its air date and what it is, with its toggle and its act beside
-     both. */
+     both. Every row has the room of the second line that a search's result takes. */
   .episodes > tbody > tr {
     grid-template-columns:
       [number] var(--number) [title aired] auto [state] minmax(0, 1fr)
       [monitor] var(--monitor) [act] var(--act);
     grid-template-rows: auto auto auto;
     gap: 0 var(--space-2);
+    align-content: center;
     align-items: start;
+    min-height: 4.85rem;
     padding: var(--space-2) 0;
   }
 
@@ -3446,6 +3448,15 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   .episodes > tbody > tr > :is(.col-aired, .col-state) {
     grid-row: 2;
     font-size: var(--text-small);
+  }
+
+  a + .state-quality {
+    margin-left: 0;
+  }
+
+  /* The source of a file would take a second line as it lands. Its name in the Details has it. */
+  .state-source {
+    display: none;
   }
 
   .episodes > tbody > tr > :is(.col-monitor, .col-act) {

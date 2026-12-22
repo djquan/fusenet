@@ -9,7 +9,7 @@
 {%- else -%}<span class="state state--{{ s.look }}{% if !s.chip.is_empty() %} chip chip--{{ s.chip }}{% endif %}">{{ s.word }}</span>
 {%- endif -%}
 {%- endif -%}
-{%- if let Some(quality) = s.quality -%}<span class="state-quality">{{ quality }}</span>{%- endif -%}
+{%- if let Some((resolution, source)) = s.quality -%}<span class="state-quality">{{ resolution }}{% if !source.is_empty() %}<span class="state-source"> {{ source }}</span>{% endif %}</span>{%- endif -%}
 {%- for note in s.notes -%}
 {%- if let Some(href) = note.href -%}<a class="state-note" href="{{ base }}{{ href }}">{{ note.text }}</a>
 {%- else -%}<span class="state-note">{{ note.text }}{% if note.at.is_some() %} {% call when(note.at) %}{% endcall %}{% endif %}</span>
