@@ -138,7 +138,7 @@ expect "and the API agrees" test "$(status_of "$c")" = Queued
 # --- Add NZB: the file is the first thing to add, and a link is behind a disclosure
 expect "Add NZB is the Queue page's primary button" \
   test "$(b_eval "document.getElementById('add-pick').textContent + ' ' + document.getElementById('add-pick').className")" = 'Add NZB btn btn--primary'
-expect "the link field is behind Add by link, closed" test "$(b_eval "document.querySelector('.add-link').open")" = false
+expect "the link field is behind Link or options, closed" test "$(b_eval "document.querySelector('.add-link').open")" = false
 up=$RUN/upload
 mkdir -p "$up"
 sed 's#</nzb>#<!-- upload one --></nzb>#' "$RUN/c.nzb" > "$up/Upload.One.nzb"
@@ -188,7 +188,7 @@ expect "a file dropped on the page is added, and the drop state ends" \
 expect "its row arrives too" b_wait "document.querySelectorAll('#queue > li').length === 7" 20
 
 b_click '.add-link > summary' > /dev/null
-expect "Add by link opens the link field" b_wait "document.getElementById('add-url').checkVisibility()" 10
+expect "Link or options opens the link field" b_wait "document.getElementById('add-url').checkVisibility()" 10
 settled_shot "$shots/upload-link.png"
 b_click '.add-link > summary' > /dev/null
 expect "and closes it" b_wait "!document.querySelector('.add-link').open" 10
@@ -300,6 +300,19 @@ expect "Failed only keeps what the API's failed_only keeps" \
   b_wait "Array.from(document.querySelectorAll('#history > li')).map((e) => e.id.slice(4)).join(',') === '$(hist_ids 'failed_only=1')'" 15
 b_eval "document.querySelector('#history-failed').click(); true" > /dev/null
 expect "Failed only off lists everything again" b_wait "Array.from(document.querySelectorAll('#history > li')).map((e) => e.id.slice(4)).join(',') === '$(hist_ids '')'" 15
+
+# the words of Find, and a bulk act for what they show: the job that failed while the page was open
+b_eval "document.querySelector('#history-search').value = '2024 LIVE'; document.querySelector('#history-filter').requestSubmit(); true" > /dev/null
+expect "Find takes words in any order and case" b_wait "document.querySelectorAll('#history > li').length === 1 && $(hrow "$live") !== null" 15
+expect "the API's search is one text, and finds none" test -z "$(hist_ids 'search=2024%20LIVE')"
+expect "the bulk acts count what is shown" \
+  test "$(b_eval "Array.from(document.querySelectorAll('[data-bulk]')).map((e) => e.textContent).join('|')")" = 'Retry all failed (1)…|Delete all failed (1)…'
+b_click '[data-bulk=failed]' > /dev/null
+b_confirm
+expect "Delete all failed takes the one job shown" b_wait "$(hrow "$live") === null" 15
+expect "and leaves the other failures" both_failed
+b_eval "document.querySelector('#history-search').value = ''; document.querySelector('#history-filter').requestSubmit(); true" > /dev/null
+expect "an empty Find lists the rest" b_wait "Array.from(document.querySelectorAll('#history > li')).map((e) => e.id.slice(4)).join(',') === '$(hist_ids '')'" 15
 
 # the buttons
 b_click "#job-$e button[data-post\$='/retry']" > /dev/null

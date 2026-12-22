@@ -554,9 +554,9 @@ impl Entry {
         fmt::bytes(self.size)
     }
 
-    pub fn took_text(&self) -> String {
-        self.took
-            .map_or_else(String::new, |secs| format!("took {}", fmt::duration(secs)))
+    /// How long it took, for a job that says.
+    pub fn took_text(&self) -> Option<String> {
+        self.took.map(fmt::duration)
     }
 
     /// The instant as `<time datetime>` writes it.
@@ -1012,9 +1012,9 @@ mod tests {
         assert_eq!(entry.iso(), "2023-11-14T22:13:20Z");
         assert_eq!(entry.when_text(), "2023-11-14 22:13 UTC");
         entry.took = Some(201);
-        assert_eq!(entry.took_text(), "took 0:03:21");
+        assert_eq!(entry.took_text().as_deref(), Some("0:03:21"));
         entry.took = None;
-        assert_eq!(entry.took_text(), "");
+        assert_eq!(entry.took_text(), None);
     }
 
     #[test]

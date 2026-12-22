@@ -855,6 +855,50 @@ body:has(.offline:not([hidden])) .page {
   white-space: nowrap;
 }
 
+/* Words that a phone leaves to a screen reader. */
+@media (max-width: 47.5rem) {
+  .wide {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+
+  /* A box to find in shows a lens where its label would be. */
+  .field--find {
+    position: relative;
+  }
+
+  .field--find::before,
+  .field--find::after {
+    content: "";
+    position: absolute;
+    top: calc(50% - 0.45rem);
+    left: 0.7rem;
+    width: 0.7rem;
+    height: 0.7rem;
+    border: 1.5px solid var(--ink-soft);
+    border-radius: 50%;
+    pointer-events: none;
+  }
+
+  .field--find::after {
+    top: calc(50% + 0.2rem);
+    left: 1.25rem;
+    width: 0.4rem;
+    height: 0;
+    border-width: 0 0 1.5px;
+    border-radius: 0;
+    transform: rotate(45deg);
+  }
+
+  .field--find > input[type="search"] {
+    padding-left: 2.1rem;
+  }
+}
+
 .btn.htmx-request {
   opacity: 0.55;
   pointer-events: none;
@@ -1489,6 +1533,12 @@ a.chip:hover {
   gap: var(--space-2);
 }
 
+.pause {
+  display: flex;
+  align-items: center;
+  gap: var(--space-2);
+}
+
 .state {
   color: var(--ink-soft);
   font-weight: 600;
@@ -1533,18 +1583,22 @@ a.chip:hover {
   gap: var(--space-2);
 }
 
-.add-actions > select {
-  order: -1;
-  width: auto;
-}
-
 .add-link .menu-items {
   gap: var(--space-1);
   min-width: min(24rem, calc(100vw - 2rem));
-  padding: var(--space-3);
+  padding: var(--space-3) var(--space-4) var(--space-4);
 }
 
-:is(.add-form, .add-opts-box, .edit-form, .speed-custom) label {
+.add-form > label:not(:first-of-type) {
+  margin-top: var(--space-2);
+}
+
+.add-form > .btn {
+  align-self: flex-end;
+  margin-top: var(--space-3);
+}
+
+:is(.add-form, .edit-form, .speed-custom) label {
   font-size: var(--text-small);
   font-weight: 600;
 }
@@ -1553,16 +1607,6 @@ a.chip:hover {
   display: flex;
   align-items: center;
   gap: var(--space-2);
-}
-
-.add-opts-box {
-  gap: var(--space-1);
-  min-width: min(18rem, calc(100vw - 2rem));
-  padding: var(--space-3);
-}
-
-.add-opts-box .of {
-  font-weight: 400;
 }
 
 .upload-problems {
@@ -1651,17 +1695,22 @@ a.chip:hover {
 }
 
 .job-next {
-  display: block;
-  color: var(--ink-soft);
-  font-size: var(--text-small);
-  letter-spacing: 0.05em;
-  text-transform: uppercase;
+  color: var(--ink);
+  font-weight: 600;
 }
 
 .edit-form {
   display: grid;
   gap: var(--space-1);
-  min-width: min(22rem, calc(100vw - 4rem));
+}
+
+.edit-form > .actions {
+  margin-top: var(--space-4);
+}
+
+.edit-form > .confirm-text {
+  margin-bottom: var(--space-3);
+  overflow-wrap: anywhere;
 }
 
 .job--new {
@@ -1704,12 +1753,6 @@ a.chip:hover {
   color: var(--ink-soft);
 }
 
-@media (min-width: 90rem) {
-  .job {
-    grid-template-columns: 1.5rem minmax(20rem, 3fr) minmax(8rem, 10rem) 9.5rem 7.5rem 7.5rem;
-  }
-}
-
 .controls .alert {
   overflow-wrap: anywhere;
 }
@@ -1732,20 +1775,26 @@ a.chip:hover {
   height: 1.1rem;
 }
 
+/* The bar over a selection floats, so that it takes no place in the list: the next box to tick is
+   where it was. The end of the page and the notice make room for it. */
 .bulkbar {
-  position: sticky;
-  bottom: 0.75rem;
+  position: fixed;
+  bottom: var(--space-3);
+  left: calc(var(--rail) + var(--space-5));
   z-index: 5;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-1) var(--space-2);
-  margin: var(--space-1) 0 var(--space-2);
+  gap: var(--space-2);
   padding: var(--space-2) var(--space-3);
   border: 1px solid var(--edge);
   border-radius: 4px;
   background: var(--panel);
   box-shadow: 0 6px 20px rgb(0 0 0 / 0.16);
+}
+
+body:has(.bulkbar:not([hidden])) .page {
+  padding-bottom: 6rem;
 }
 
 .bulkbar .menu-items {
@@ -1769,6 +1818,7 @@ a.chip:hover {
 }
 
 .retrying-line {
+  overflow-wrap: anywhere;
   margin-top: var(--space-2);
   padding: var(--space-1) var(--space-3);
   border-left: 3px solid var(--signal);
@@ -1783,14 +1833,27 @@ a.chip:hover {
 .job {
   --wire: var(--ink-soft);
   display: grid;
-  grid-template-columns: 1.5rem minmax(12rem, 3fr) minmax(8rem, 10rem) 9.5rem 7.5rem 7.5rem;
+  grid-template-columns: 1.5rem minmax(12rem, 1fr) 8rem 8.5rem 5rem 9rem;
   grid-template-areas: "pick id wire size rate actions";
   gap: var(--space-1) var(--space-4);
-  align-items: center;
+  align-items: baseline;
   padding: var(--space-3) 0;
   border-bottom: 1px solid var(--rule);
   content-visibility: auto;
-  contain-intrinsic-size: auto 3.6rem;
+  contain-intrinsic-size: auto 4rem;
+}
+
+@media (min-width: 90rem) {
+  .job {
+    grid-template-columns: 1.5rem minmax(20rem, 1fr) 14rem 10rem 7rem 9rem;
+  }
+}
+
+/* The words of a row's buttons stand on the line of its name, and the buttons reach into the
+   row's own padding: they do not make it taller. */
+:is(.job, .entry) > .row-actions,
+.entry-panel > summary {
+  margin-block: calc(-1 * var(--space-2));
 }
 
 .job--run {
@@ -1812,6 +1875,8 @@ a.chip:hover {
 
 .job > .pick {
   grid-area: pick;
+  align-self: start;
+  margin-top: 0.15rem;
 }
 
 .job-id {
@@ -1823,8 +1888,17 @@ a.chip:hover {
   grid-area: wire;
   display: grid;
   grid-template-columns: minmax(0, 1fr) 3.6rem;
-  align-items: center;
+  align-items: baseline;
   gap: var(--space-2);
+}
+
+.job-wire progress {
+  align-self: center;
+}
+
+/* A job that has nothing yet has no fuse to look at. */
+.job-wire progress[value="0"] {
+  visibility: hidden;
 }
 
 .job-num {
@@ -1934,32 +2008,189 @@ progress::-moz-progress-bar {
   font-size: var(--text-small);
 }
 
+/* The Queue on a phone. What stands over the list is one line each: the page's name and its act,
+   the readouts, the pause and the speed, and the list's own. A row is its name, then its facts
+   with its acts at their right; the fuse burns along the rule under it.
+
+     [ ] Name.Of.The.Job.S01E01.1080p
+         Downloading  tv                 | Pause | More |
+         31.2%  3.4 GB  0:12:40          |       |      |
+     -----=============-------------------------------- */
+
 @media (max-width: 47.5rem) {
-  .add-actions {
-    justify-content: flex-start;
+  #queue-readouts {
+    margin-bottom: var(--space-2);
   }
 
-  .add-actions > .btn--primary {
-    flex: 1 1 8rem;
+  /* The speed menu under it says the limit. */
+  .readout--speed .of {
+    display: none;
   }
 
-  .add-actions > select {
-    order: 1;
-    flex: 1 1 100%;
+  .controls {
+    margin-bottom: var(--space-2);
+  }
+
+  .controls-row {
+    flex-wrap: nowrap;
+  }
+
+  .pause {
+    flex: none;
+    align-items: stretch;
+    gap: 0;
+  }
+
+  .pause > .btn {
+    border-top-right-radius: 0;
+    border-bottom-right-radius: 0;
+  }
+
+  .pause summary {
+    border-left: 0;
+    border-color: var(--edge);
+    border-top-left-radius: 0;
+    border-bottom-left-radius: 0;
+  }
+
+  .pause summary::after {
+    content: "\25BE";
+  }
+
+  .state--paused {
+    min-width: 0;
+    font-size: var(--text-small);
+    line-height: 1.3;
+  }
+
+  .speed-menu {
+    margin-left: auto;
+  }
+
+  .speed-menu > .menu-items {
+    right: 0;
+    left: auto;
+  }
+
+  #queue-bar {
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: var(--space-2);
+    padding-bottom: var(--space-2);
+  }
+
+  #queue-bar > .count {
+    flex: none;
+    width: 4.4rem;
+    margin: 0;
+    line-height: 1.2;
+  }
+
+  #queue-bar > .list-tools {
+    flex: 1 1 0;
+    flex-wrap: nowrap;
+    gap: var(--space-2);
+    min-width: 0;
+  }
+
+  #queue-bar .field--find {
+    flex: 1 1 0;
+    min-width: 0;
+  }
+
+  /* The box to type in has a lens and the box to choose from says "All categories": their labels
+     are for a screen reader. */
+  :is(#queue-bar, #history-filter) .field > label {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+  }
+
+  .bulkbar {
+    right: var(--space-4);
+    bottom: calc(3.5rem + env(safe-area-inset-bottom));
+    left: var(--space-4);
+    padding: var(--space-2);
+  }
+
+  body:has(.bulkbar:not([hidden])) .page {
+    padding-bottom: 13rem;
+  }
+
+  body:has(.bulkbar:not([hidden])) .notice-live {
+    bottom: 11.5rem;
   }
 
   .job {
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: auto auto auto minmax(0, 1fr) auto;
+    grid-template-rows: auto auto 1fr;
     grid-template-areas:
-    "pick id actions"
-    "wire wire wire"
-    "size size rate";
-    gap: var(--space-2) var(--space-3);
+      "pick name name name name"
+      ". facts facts facts actions"
+      ". done size rate actions";
+    gap: 0;
+    position: relative;
+    padding: var(--space-2) 0;
+  }
+
+  .job > .pick {
+    margin: 0.05rem var(--space-3) 0 0;
+  }
+
+  .job-id,
+  .job-wire {
+    display: contents;
+  }
+
+  .job .row-name {
+    grid-area: name;
+  }
+
+  .job .row-facts {
+    grid-area: facts;
+  }
+
+  .job > .row-actions {
+    align-self: center;
+    margin: 0 0 0 var(--space-3);
+  }
+
+  .job-wire b {
+    grid-area: done;
+    font-size: var(--text-small);
+    text-align: left;
+  }
+
+  .job-wire b:not(:empty),
+  .job-num--size {
+    margin-right: var(--space-3);
+  }
+
+  .job-wire progress {
+    position: absolute;
+    inset: auto 0 0;
+    height: 2px;
+    background: none;
+  }
+
+  .job-wire progress::-webkit-progress-bar {
+    background: none;
+  }
+
+  .job-num--size :is([data-f="done"], .of-sep),
+  .job-num--rate > [data-f="speed"]:has(+ :not(:empty)) {
+    display: none;
   }
 
   .job-num--rate {
-    flex-direction: row;
-    gap: var(--space-2);
+    align-items: flex-start;
+  }
+
+  /* A note says why the job waits, and has the size's line. */
+  .job:has(.job-note:not(:empty)) .job-num--size {
+    display: none;
   }
 }
 
@@ -1976,11 +2207,9 @@ progress::-moz-progress-bar {
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto auto;
   gap: 0 var(--space-2);
-  align-items: center;
+  align-items: baseline;
   padding: var(--space-3) 0;
   border-bottom: 1px solid var(--rule);
-  content-visibility: auto;
-  contain-intrinsic-size: auto 4rem;
 }
 
 .entry--failed {
@@ -2000,7 +2229,7 @@ progress::-moz-progress-bar {
 
 .entry-panel > summary {
   grid-area: 1 / 2;
-  align-self: center;
+  align-self: baseline;
   pointer-events: auto;
 }
 
@@ -2014,6 +2243,7 @@ progress::-moz-progress-bar {
   grid-area: 1 / 1 / 3 / 4;
   grid-template-columns: subgrid;
   grid-template-rows: subgrid;
+  align-items: baseline;
   pointer-events: none;
 }
 
@@ -2128,11 +2358,167 @@ progress::-moz-progress-bar {
   color: var(--ink-soft);
 }
 
+#history-filter input[type="search"] {
+  width: 10rem;
+}
+
+.list-head:has(#history-acts) {
+  justify-content: flex-end;
+}
+
+#history-results > .pager {
+  margin-block: var(--space-3);
+}
+
+/* What can be done to the whole list, and on a phone what it adds up to, is behind More. A wide
+   page has room for it: the box of the disclosure is not drawn, and its acts stand in the line. */
+
+.list-more .facts-line {
+  flex-direction: column;
+  padding: var(--space-2) var(--space-3);
+}
+
+@media (min-width: 47.51rem) {
+  .list-more,
+  .list-more::details-content {
+    display: contents;
+    content-visibility: visible;
+  }
+
+  .list-more > summary,
+  .list-more .facts-line {
+    display: none;
+  }
+
+  .list-more > .menu-items {
+    position: static;
+    flex-direction: row;
+    gap: var(--space-2);
+    min-width: 0;
+    padding: 0;
+    border: 0;
+    background: none;
+    box-shadow: none;
+  }
+
+  .list-more .btn {
+    border-color: var(--rule);
+    background: var(--panel);
+    font-size: var(--text-small);
+  }
+
+  .list-more .btn:is(:hover, :focus-visible) {
+    border-color: var(--edge);
+    background: var(--panel);
+  }
+}
+
+/* History on a phone: the list's own line, as the Queue has it, and a row as the Queue's, with a
+   mark for Details.
+
+     Name.Of.The.Job.S01E01.1080p
+     Missing articles  tv            | > | Retry | More |
+     432.2 KB  23 min ago            |   |       |      | */
+
 @media (max-width: 47.5rem) {
   .facts > div,
   .stages li {
     grid-template-columns: minmax(0, 1fr);
     gap: var(--space-1);
+  }
+
+  #history-sizes {
+    display: none;
+  }
+
+  #history-tabs {
+    margin-bottom: var(--space-3);
+  }
+
+  .list-head:has(#history-filter) {
+    align-items: center;
+    gap: var(--space-2);
+    padding-bottom: var(--space-2);
+  }
+
+  #history-filter {
+    display: contents;
+  }
+
+  #history-filter > .field--find {
+    flex: 1 1 7rem;
+  }
+
+  #history-filter input[type="search"] {
+    width: 100%;
+  }
+
+  #history-count {
+    width: 4.4rem;
+    margin: 0;
+    line-height: 1.2;
+  }
+
+  #history-filter > .check {
+    margin-right: auto;
+  }
+
+  #history-results > .pager:first-of-type {
+    display: none;
+  }
+
+  .entry {
+    padding-block: var(--space-2);
+  }
+
+  .entry-id {
+    display: contents;
+  }
+
+  .entry .row-name {
+    grid-area: 1 / 1 / 2 / -1;
+  }
+
+  .entry .row-facts {
+    grid-area: 2 / 1;
+    align-self: start;
+  }
+
+  .entry > .row-actions,
+  .entry-panel > summary {
+    align-self: center;
+    margin-block: 0;
+  }
+
+  .entry > .row-actions {
+    grid-area: 2 / 3;
+  }
+
+  .entry-panel {
+    grid-row: 1 / 4;
+  }
+
+  .entry-panel > summary {
+    grid-area: 2 / 2;
+    font-size: 0;
+  }
+
+  .entry-panel > summary::after {
+    content: "\25B8";
+    font-size: var(--text-body);
+  }
+
+  .entry-panel[open] > summary::after {
+    content: "\25BE";
+  }
+
+  .entry-panel::details-content {
+    grid-row: 3;
+  }
+
+  /* The headline says that it failed, and why. */
+  .chip:has(+ .entry-headline) {
+    display: none;
   }
 }
 
@@ -3329,31 +3715,5 @@ a.state-note:hover {
 
   .items--table > .item > .item-id {
     grid-column: 1;
-  }
-
-  /* A job of the history: its name and facts over the whole width, then its acts at the right. */
-  .entry-id {
-    grid-column: 1 / -1;
-  }
-
-  .entry > .row-actions,
-  .entry-panel > summary {
-    margin-top: var(--space-2);
-  }
-
-  .entry > .row-actions {
-    grid-row: 2;
-  }
-
-  .entry-panel {
-    grid-row: 1 / 4;
-  }
-
-  .entry-panel > summary {
-    grid-row: 2;
-  }
-
-  .entry-panel::details-content {
-    grid-row: 3;
   }
 }

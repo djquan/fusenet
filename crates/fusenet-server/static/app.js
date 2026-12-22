@@ -137,10 +137,6 @@
     const { elt, successful } = event.detail;
     if (!successful || elt.id !== 'add-form') return;
     elt.reset();
-    for (const input of ['add-password', 'add-name']) {
-      const field = document.getElementById(input);
-      if (field) field.value = '';
-    }
     elt.closest('details')?.removeAttribute('open');
   });
 
@@ -652,10 +648,7 @@
           pick.disabled = false;
         }
         watching = Date.now() + 20000;
-        for (const input of ['add-priority', 'add-password', 'add-name']) {
-          const field = document.getElementById(input);
-          if (field) field.value = '';
-        }
+        document.getElementById('add-form')?.reset();
         if (problems && (failures.length > 1 || (added > 0 && failures.length))) {
           for (const failure of failures) {
             const item = document.createElement('li');
