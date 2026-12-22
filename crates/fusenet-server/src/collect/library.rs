@@ -10,7 +10,8 @@
 //!   └── <Title (Year)>/               the same of a movie
 //! ```
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
+use std::ffi::OsString;
 use std::fs;
 use std::io;
 use std::path::{Path, PathBuf};
@@ -73,8 +74,8 @@ impl Library {
     /// folders it goes in, so a library on a disk that is not mounted would be made on the disk below
     /// it: a full path has to be a folder that is there. One of a category the settings do not have is
     /// not there. Neither is one that had files and that is empty now, with [`REPLACED`] gone too:
-    /// that is a mount point. Somebody who empties a library leaves the hidden folder or puts another
-    /// in. The look is made off the async runtime: a share whose machine does not answer holds up who
+    /// that is a mount point, also when a job that a person put in the category was published on it.
+    /// Somebody who empties a library leaves the hidden folder or puts another in. The look is made off the async runtime: a share whose machine does not answer holds up who
     /// asks, and nobody else.
     ///
     /// It had files when it is noted ([`note`](Self::note)). One that is seen with something in it
@@ -91,11 +92,7 @@ impl Library {
             look(&root)
         };
         let found = tokio::task::spawn_blocking(look).await;
-        let Found::Folder {
-            is_marked,
-            is_empty,
-        } = found.unwrap_or(Found::Nothing)
-        else {
+        let Found::Folder { is_marked, others } = found.unwrap_or(Found::Nothing) else {
             return Ok(false);
         };
         let noted = noted(store).await?;
@@ -103,7 +100,11 @@ impl Library {
         if !is_noted && !store.has_library_files(self.kind).await? {
             return Ok(true);
         }
-        if is_empty && !is_marked {
+        let is_empty = match others {
+            Some(others) => others.is_subset(&store.published_in(&self.root).await?),
+            None => false,
+        };
+        if is_empty {
             return Ok(!is_noted && noted.contains_key(&self.kind));
         }
         if !(is_noted && is_marked) {
@@ -138,26 +139,29 @@ enum Found {
     Folder {
         /// Whether [`REPLACED`] is in it.
         is_marked: bool,
-        /// Whether it has nothing but [`INCOMING`], which a publish makes.
-        is_empty: bool,
+        /// What it has beside what fusenet hides in it, when it is not marked and can be listed.
+        others: Option<HashSet<OsString>>,
     },
 }
 
 fn look(root: &Path) -> Found {
-    let has_more = || -> io::Result<bool> {
+    let others = || -> io::Result<HashSet<OsString>> {
+        let mut others = HashSet::new();
         for entry in fs::read_dir(root)? {
-            if entry?.file_name() != INCOMING {
-                return Ok(true);
+            let name = entry?.file_name();
+            if !name.as_encoded_bytes().starts_with(INCOMING.as_bytes()) {
+                others.insert(name);
             }
         }
-        Ok(false)
+        Ok(others)
     };
     if !root.is_dir() {
         return Found::Nothing;
     }
+    let is_marked = root.join(INCOMING).join(REPLACED).is_dir();
     Found::Folder {
-        is_marked: root.join(INCOMING).join(REPLACED).is_dir(),
-        is_empty: !has_more().unwrap_or(true),
+        is_marked,
+        others: (!is_marked).then(others).and_then(Result::ok),
     }
 }
 

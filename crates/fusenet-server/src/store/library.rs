@@ -1,7 +1,9 @@
 //! What the watched series and the watched movies share of the store: a job that a watcher grabbed
 //! for one of its libraries, whichever it is.
 
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 use fusenet_tv::Resolution;
 use rusqlite::{Connection, params};
@@ -78,6 +80,32 @@ impl Store {
         self.inner
             .readers
             .read(move |conn| is_grab(conn, &nzo_id))
+            .await
+    }
+
+    /// The names in the folder `dir` that jobs are published under, now, before or to come: the job's
+    /// own folder, or the one on the way to it.
+    pub async fn published_in(&self, dir: &Path) -> Result<HashSet<OsString>, StoreError> {
+        let dir = dir.to_owned();
+        self.inner
+            .readers
+            .read(move |conn| {
+                let mut jobs = conn.prepare(
+                    "SELECT output_dir, folder FROM job \
+                     WHERE folder IS NOT NULL AND substr(output_dir, 1, length(?1)) = ?1",
+                )?;
+                let paths = jobs.query_map([dir.to_string_lossy()], |row| {
+                    Ok(PathBuf::from(row.get::<_, String>(0)?).join(row.get::<_, String>(1)?))
+                })?;
+                let mut names = HashSet::new();
+                for path in paths {
+                    let path = path?;
+                    let below = path.strip_prefix(&dir).ok();
+                    let name = below.and_then(|below| below.iter().next());
+                    names.extend(name.map(ToOwned::to_owned));
+                }
+                Ok(names)
+            })
             .await
     }
 
