@@ -3533,6 +3533,86 @@ async fn a_season_stays_as_it_was_left_and_a_link_to_an_episode_opens_its_season
     browser.assert_clean("the folds of a show").await;
 }
 
+/// htmx says that the body is loaded once the page is there, and each time of a long list was written
+/// a second time then.
+#[tokio::test]
+async fn the_times_of_a_page_are_written_once_and_those_that_are_swapped_in_too() {
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let world = World::start("browser-times").await;
+    let id = world.add(526, "any", "all").await;
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/series/{id}")).await;
+    let titled =
+        "[...document.querySelectorAll('.episode time')].filter((time) => time.title).length";
+    assert_eq!(browser.eval(titled).await, 4);
+    browser
+        .eval("(() => { for (const time of document.querySelectorAll('.episode time')) time.title = ''; htmx.trigger(document.body, 'htmx:load'); return true; })()")
+        .await;
+    assert_eq!(browser.eval(titled).await, 0, "the body's own are written");
+    browser.click("#monitor-season-2").await;
+    browser.wait_for(&format!("{titled} === 2"), 15).await;
+    browser.assert_clean("the times of a show").await;
+}
+
+/// A long show is sent without the rows of its older seasons, which come when one is opened, and only
+/// the rows on the screen are laid out.
+#[tokio::test]
+async fn a_season_of_a_long_show_has_its_rows_once_it_is_opened_and_a_link_to_one_of_them_opens_it()
+{
+    let Some(browser) = Browser::start(390, 844, "light").await else {
+        return;
+    };
+    let world = World::start("browser-series-long").await;
+    let id = world.add(4100, "any", "all").await;
+    let url = base(&world.stack);
+    let show = format!("{url}/series/{id}");
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&show).await;
+    let rows = "document.querySelectorAll('tr.episode').length";
+    assert_eq!(browser.eval(rows).await, 200);
+    let drawn = "[...document.querySelectorAll('tr.episode > .col-title')]\
+        .filter((cell) => cell.checkVisibility({ contentVisibilityAuto: true })).length";
+    let drawn = browser.eval(drawn).await.as_u64().unwrap();
+    assert!(drawn < 100, "{drawn} of 200 rows are laid out");
+
+    browser.click("#season-4-head h2").await;
+    browser.wait_for(&format!("{rows} === 225"), 15).await;
+    browser.click("#season-4-head h2").await;
+    browser.click("#season-4-head h2").await;
+    assert_eq!(browser.eval(rows).await, 225, "they came once");
+    let toggle = "document.getElementById('monitor-season-4').getAttribute('aria-pressed')";
+    browser.click("#monitor-season-4").await;
+    browser.wait_for(&format!("{toggle} === 'false'"), 15).await;
+    assert_eq!(browser.eval(rows).await, 225);
+
+    // The show's own toggle draws the seasons again, and the one that was opened has its rows.
+    browser.click("#monitor-show").await;
+    browser
+        .wait_for(
+            "document.getElementById('monitor-show').getAttribute('aria-pressed') === 'false'",
+            15,
+        )
+        .await;
+    browser
+        .wait_for(
+            "document.querySelectorAll('#season-4-rows > .episode').length === 25",
+            15,
+        )
+        .await;
+
+    let old = world.episode(id, 1, 20);
+    browser.goto(&format!("{url}/series")).await;
+    browser.goto(&format!("{show}#episode-{old}")).await;
+    let there = format!(
+        "(() => {{ const r = document.getElementById('episode-{old}')?.getBoundingClientRect(); return r && r.height > 0 && r.top >= 0 && r.bottom <= innerHeight; }})()"
+    );
+    browser.wait_for(&there, 15).await;
+    browser.assert_clean("a long show").await;
+}
+
 #[tokio::test]
 async fn the_folder_of_settings_series_follows_the_category_that_is_chosen() {
     let Some(browser) = Browser::start(1280, 900, "light").await else {
