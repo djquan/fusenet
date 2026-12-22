@@ -331,3 +331,27 @@ async fn an_older_database_put_back_finds_the_files_that_came_since() {
     assert_eq!(now, files);
     again.stop().await;
 }
+
+/// A person who has another program unpack turns that off for every download. A release of a show or a
+/// movie is fusenet's own to file, and most come packed.
+#[tokio::test]
+async fn a_packed_release_is_unpacked_and_filed_whatever_other_downloads_are_told() {
+    let name = "the.office.s01e01.rar";
+    let packed = Path::new(env!("CARGO_MANIFEST_DIR"))
+        .join("../../fixtures/e2e/rar-video")
+        .join(name);
+    let mut w = World::start(Spec {
+        posted: vec![(name.to_owned(), fs::read(packed).unwrap())],
+        downloads: "default_pp = 1\n",
+        ..Spec::new(&[])
+    })
+    .await;
+    w.tvmaze.set_shows(vec![office(&w, 1)]);
+    w.indexer.set_releases(vec![listed(&w, 1)]);
+    let id = w.add_all(OFFICE).await;
+    w.step().await;
+    import(&mut w).await;
+    assert_eq!(w.blocks(id), []);
+    assert_eq!(w.library_files().len(), 1);
+    assert_eq!(w.incoming_files(), Vec::<String>::new());
+}

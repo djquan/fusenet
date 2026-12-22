@@ -50,6 +50,8 @@ const INDEXER_KEY: &str = "idxkey-0123456789abcdef0123456789abcdef";
 pub struct Spec {
     /// The files the news server has. A release's NZB is one of them (`World::nzb`), or all (`World::nzb_all`).
     pub files: Vec<(&'static str, usize)>,
+    /// The files a real post holds, in place of `files`, whose bytes are made up.
+    pub posted: Vec<(String, Vec<u8>)>,
     /// What is wrong with the news server.
     pub faults: Faults,
     /// Whether the settings name the indexer.
@@ -72,6 +74,7 @@ impl Spec {
     pub fn new(files: &[(&'static str, usize)]) -> Self {
         Self {
             files: files.to_vec(),
+            posted: Vec::new(),
             faults: Faults::default(),
             indexer: true,
             library_in_complete: false,
@@ -238,7 +241,14 @@ impl World {
         } else {
             library.display().to_string()
         };
-        let source = source(&spec.files, 50_000);
+        let source = if spec.posted.is_empty() {
+            source(&spec.files, 50_000)
+        } else {
+            ArticleSource::Files {
+                files: spec.posted.clone(),
+                part_size: 50_000,
+            }
+        };
         let news = TestServer::start(NewsConfig {
             credentials: Some((USER.into(), PASSWORD.into())),
             faults: spec.faults.clone(),
