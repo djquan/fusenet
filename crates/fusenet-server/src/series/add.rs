@@ -4,10 +4,10 @@ use std::collections::HashMap;
 
 use fusenet_tv::tvmaze::{Show, ShowHit};
 
-use super::{Series, SeriesError, TvmazeError};
+use super::{Series, SeriesError, TvmazeError, import};
 use crate::domain::{AddHow, Monitor, SeriesId, Timestamp};
 use crate::settings::ensure_category;
-use crate::store::{NewSeries, Refreshed, SeriesAdded};
+use crate::store::{NewSeries, OnDisk, Refreshed, SeriesAdded};
 
 /// A show is read from TVmaze again when it was last read this long ago.
 pub const REFRESH_EVERY_SECS: i64 = 12 * 3600;
@@ -42,7 +42,10 @@ impl Series {
 
     /// Watches the show TVmaze knows as `tvmaze`, as `how` says. It reads the show and all its
     /// episodes from TVmaze, makes the category of the show's downloads if the file has none, and
-    /// stores the show in one commit. A show added with [`Monitor::All`] has a search of the
+    /// stores the show in one commit. An episode that has a file under its own name in the show's
+    /// folder of the library is stored with it, by the rules an import finds one by: the show was
+    /// watched before, or the library is older than fusenet. No file is changed. A show added
+    /// with [`Monitor::All`] has a search of the
     /// whole show queued, and the watcher woken.
     ///
     /// The category is made with no Newznab categories: its folder is the library, and a grab
@@ -68,21 +71,48 @@ impl Series {
                 .edit(move |document| ensure_category(document, &name, &[]))
                 .await?;
         }
-        let new = NewSeries {
-            folder: library_folder(&show),
-            show,
-            resolution: how.resolution,
-            monitor: how.monitor,
-            now: self.inner.clock.now(),
-        };
-        match self.inner.store.add_series(new).await? {
-            SeriesAdded::Created(id) => {
-                if how.monitor == Monitor::All {
-                    self.inner.wake.notify_one();
+        let folder = library_folder(&show);
+        let mut on_disk = self.on_disk(&show, folder.clone()).await;
+        loop {
+            let new = NewSeries {
+                folder: folder.clone(),
+                show: show.clone(),
+                on_disk: Some(on_disk),
+                resolution: how.resolution,
+                monitor: how.monitor,
+                now: self.inner.clock.now(),
+            };
+            match self.inner.store.add_series(new).await? {
+                SeriesAdded::Created(id) => {
+                    if how.monitor == Monitor::All {
+                        self.inner.wake.notify_one();
+                    }
+                    return Ok(id);
                 }
-                Ok(id)
+                SeriesAdded::Existing(id) => return Err(SeriesError::Already(id)),
+                SeriesAdded::Elsewhere(folder) => on_disk = self.on_disk(&show, folder).await,
             }
-            SeriesAdded::Existing(id) => Err(SeriesError::Already(id)),
+        }
+    }
+
+    /// The files the library has for the numbered episodes of the show in `folder`, read off the
+    /// async runtime.
+    async fn on_disk(&self, show: &Show, folder: String) -> OnDisk {
+        let library = self.library().root().to_owned();
+        let episodes = show
+            .episodes
+            .iter()
+            .filter_map(|episode| Some((episode.season, episode.number?)))
+            .collect();
+        let of = folder.clone();
+        let files =
+            tokio::task::spawn_blocking(move || import::on_disk(&library, &of, &episodes)).await;
+        OnDisk {
+            folder,
+            files: files.unwrap_or_else(|error| {
+                tracing::warn!(%error, "the files a new show has in the library could not be read");
+                HashMap::new()
+            }),
         }
     }
 

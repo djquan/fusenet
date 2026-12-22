@@ -38,7 +38,7 @@ This plan is built on branch `series-watch` and lands on `main` through one pull
 - Upgrades. Once an episode has a file, fusenet does not look for a better one.
 - Anime absolute numbering and daily shows by date. A daily show is listed and its episodes are shown, but its releases are not matched (see [Later](#later)).
 - A Sonarr-compatible `/api/v3` for Overseerr or Jellyseerr.
-- Renaming or importing files that are already on disk.
+- Renaming files that are already on disk, or taking one that has another name than the import gives.
 - Posters. The CSP allows no outside images, and a proxy for them is not needed for the loop.
 
 ## Decisions
@@ -185,7 +185,7 @@ A grab is live while `settled` is NULL. The watcher settles it when the job row 
 | Call | Does |
 | --- | --- |
 | `lookup(q)` | A TVmaze search: `Vec<ShowHit>`, best first. A blank search asks nothing |
-| `add(tvmaze, AddHow { resolution, monitor })` | Refused with `Already(id)` for a watched show. Reads the show (`/shows/{id}`) and its episodes with the specials (`/shows/{id}/episodes?specials=1`; TVmaze embeds no special in a show), makes the `[series] category` if the file lacks it (its folder named like it, no Newznab categories), stores the show, watched, with its network's country (`All`: every episode monitored and a search of the whole show queued, the watcher woken; `Future`: the episodes with no date or after now; `None`: none). `All` and `Future` set `monitor_new`, so the episodes TVmaze adds later are monitored; `None` does not. The folder is `Title (Year)` through `folder_name` |
+| `add(tvmaze, AddHow { resolution, monitor })` | Refused with `Already(id)` for a watched show. Reads the show (`/shows/{id}`) and its episodes with the specials (`/shows/{id}/episodes?specials=1`; TVmaze embeds no special in a show), makes the `[series] category` if the file lacks it (its folder named like it, no Newznab categories), stores the show, watched, with its network's country (`All`: every episode monitored and a search of the whole show queued, the watcher woken; `Future`: the episodes with no date or after now; `None`: none). `All` and `Future` set `monitor_new`, so the episodes TVmaze adds later are monitored; `None` does not. The folder is `Title (Year)` through `folder_name`. An episode with a file under the import's name for it in the show's folder is stored with that file, in the same commit, so it is Have before the first search is queued: the season folders are read by the import's own rule, off the async runtime, no link is followed and no file is changed. What cannot be read is left out |
 | `refresh(id)`, `refresh_due(now)` | Reads the show again. A new episode is monitored when `monitor_new` says, a changed title, date or country is taken, an episode TVmaze dropped is deleted unless it has a file, and a special with no number is found again by its id only. `refresh_due` reads the shows not read for 12 hours, at most 5 a call (10 calls, half of TVmaze's 20 in 10 seconds), and leaves a show whose read failed alone for 15 minutes |
 | `remove(id)` | Deletes the rows of the show; the files stay |
 | `set_monitored(target, on)` | A show's toggle watches the show or stops (`series.monitored`) and leaves each episode's own flag; a season's sets its episodes; an episode's sets it. Searches for nothing |
@@ -325,6 +325,6 @@ No mocks. Every test that needs TVmaze starts the fake from `fusenet-testserver`
 - Upgrades to a better resolution until a cutoff.
 - Daily shows matched by air date, and anime by absolute number.
 - A Sonarr `/api/v3` subset so Overseerr and Jellyseerr can add shows.
-- Importing a library that is already on disk.
+- Importing a library whose files have other names than the import gives.
 - Alternate titles from TVmaze's `akas` for matching.
 - A show with no TheTVDB id is searched by its TVmaze id, so only on indexers whose caps list `tvmazeid`; an indexer that takes neither is read through the feed only, so an episode of such a show waits for its release to be among an indexer's newest.

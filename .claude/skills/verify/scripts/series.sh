@@ -7,7 +7,7 @@
 #   <complete_dir>/series/Show (2013)/Season 01/Show (2013) - S01E01 - Episode 1 [1080p WEB-DL].mkv
 # byte for byte as it was posted, and the show page says Have. The episode that has not aired is never
 # asked for and never downloaded, though the indexer lists a release for it. Removing the show keeps the
-# file. Needs:
+# file, and adding it again has it without another download. Needs:
 #   PAYLOAD="Show.S01E01.1080p.WEB.h264-FUSE.mkv:300000" scripts/launch.sh --serve --serve-news --serve-indexer --serve-tvmaze
 # Writes evidence/series-*/ in the run directory.
 #
@@ -150,6 +150,19 @@ expect "no show, episode or grab row is left" \
   test "$(db 'SELECT (SELECT COUNT(*) FROM series), (SELECT COUNT(*) FROM episode), (SELECT COUNT(*) FROM series_grab)')" = '0|0|0'
 expect "the file is still in the library, as it was" cmp -s "$episode" "$RUN/payload/$posted"
 expect "the show's page is gone: 404" test "$(curl -s -m 30 -o /dev/null -w '%{http_code}' -b "fusenet_session=$session" "$WEB_URL/series/1")" = 404
+
+# --- adding it again takes the file that stayed
+expect "the show is added again, as another row" \
+  test "$(post /series/add/1001 resolution=1080p monitor=all)" = "303 $WEB_URL/series/2"
+expect "episode 1 is had at once, from the file in its folder, at the quality its name says" \
+  test "$(db "SELECT file, file_size, file_quality FROM episode WHERE series = 2 AND number = 1")" = 'Show (2013)/Season 01/Show (2013) - S01E01 - Episode 1 [1080p WEB-DL].mkv|300000|1080p WEB-DL'
+search_over() { test "$(db 'SELECT note FROM series_search WHERE series = 2 AND finished IS NOT NULL')" = 'nothing wanted'; }
+wait_until 60 search_over
+expect "the search of the show it queued is over, as nothing wanted" search_over
+watcher_requests "$d/indexer-requests-after-readd.txt"
+expect "and no NZB was fetched for it" \
+  test "$(grep '^download ' "$d/indexer-requests-after-readd.txt" | cut -d' ' -f2 | tr '\n' ' ')" = 'tvdb81189s1e1 '
+expect "the file is as it was" cmp -s "$episode" "$RUN/payload/$posted"
 
 expect "no indexer key is in a log, an output or a database page of the server" \
   sh -c "! grep -rqF '$INDEXER_KEY' '$WEB_DIR/fusenet.db'* '$WEB_DIR/logs' '$RUN/web.out' '$RUN/web.err'"

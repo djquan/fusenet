@@ -5,7 +5,9 @@ use std::collections::HashSet;
 use fusenet_tv::Quality;
 use rusqlite::{Connection, OptionalExtension, params};
 
-use super::{EpisodeFile, Store, StoreError, nzo_id, parsed, series_by_id, time, time_opt};
+use super::{
+    EpisodeFile, Store, StoreError, file_columns, nzo_id, parsed, series_by_id, time, time_opt,
+};
 use crate::domain::{
     Asker, BlockReason, EpisodeId, NzoId, SearchId, SearchNote, SeriesId, SeriesTarget, Timestamp,
 };
@@ -594,13 +596,8 @@ fn settle(
     let mut place = conn
         .prepare("UPDATE episode SET file = ?2, file_size = ?3, file_quality = ?4 WHERE id = ?1")?;
     for (episode, file) in &settlement.files {
-        let path = file
-            .path
-            .to_str()
-            .ok_or(StoreError::Unrepresentable("a file path that is not UTF-8"))?;
-        let size = i64::try_from(file.size)
-            .map_err(|_| StoreError::Unrepresentable("a file size past i64::MAX"))?;
-        place.execute(params![episode.get(), path, size, file.quality.to_string()])?;
+        let (path, size, quality) = file_columns(file)?;
+        place.execute(params![episode.get(), path, size, quality])?;
     }
     let reason = settlement.block.map(|reason| reason.to_string());
     conn.prepare("UPDATE series_grab SET settled = ?2, outcome = ?3 WHERE nzo_id = ?1")?

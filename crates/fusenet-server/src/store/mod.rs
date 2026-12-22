@@ -70,7 +70,7 @@ pub use metrics::Scrape;
 pub use moves::{Place, Removal, Removed};
 pub use nzb::StagedNzb;
 pub use series::{
-    AcrossRow, EpisodeFile, EpisodeGrab, EpisodeRow, NewSeries, NewSeriesGrab, Refreshed,
+    AcrossRow, EpisodeFile, EpisodeGrab, EpisodeRow, NewSeries, NewSeriesGrab, OnDisk, Refreshed,
     SearchResult, SearchRow, SearchScope, SeriesAdded, SeriesCounts, SeriesEpisodes, SeriesGrab,
     SeriesPick, SeriesRow, SeriesSearch, SettledGrab, Settlement, SpecialRow,
 };

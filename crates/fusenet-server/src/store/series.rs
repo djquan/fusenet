@@ -128,6 +128,10 @@ pub struct NewSeries {
     /// The folder the show wants in the library. The store gives it the first free one: when
     /// another show has this, `[<tvmaze id>]` is added.
     pub folder: String,
+    /// The files of its episodes that are in the library already, and the folder they were
+    /// looked for in. The show is not stored when it gets another folder
+    /// ([`SeriesAdded::Elsewhere`]). `None` when nobody looked.
+    pub on_disk: Option<OnDisk>,
     /// The resolutions it is wanted in.
     pub resolution: ResolutionFilter,
     /// Which of its episodes are monitored, and whether the ones TVmaze adds later are. `All`
@@ -138,13 +142,25 @@ pub struct NewSeries {
     pub now: Timestamp,
 }
 
+/// The files a new show has in the library already.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OnDisk {
+    /// The folder they are in.
+    pub folder: String,
+    /// The file of each episode that has one, by season and number.
+    pub files: HashMap<(u16, u16), EpisodeFile>,
+}
+
 /// What storing a new show came to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SeriesAdded {
     /// The show is stored, under this id.
     Created(SeriesId),
     /// The show was stored already, under this id. Nothing was written.
     Existing(SeriesId),
+    /// The show gets this folder and not the one its files were looked for in. Nothing was
+    /// written.
+    Elsewhere(String),
 }
 
 /// What a page that shows an episode as grabbed asks of it again: whether it has a file now, and
@@ -698,6 +714,13 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
         return Ok(SeriesAdded::Existing(SeriesId::new(id)));
     }
     let folder = free_folder(conn, &new.folder, show.id)?;
+    if new
+        .on_disk
+        .as_ref()
+        .is_some_and(|have| have.folder != folder)
+    {
+        return Ok(SeriesAdded::Elsewhere(folder));
+    }
     let id: i64 = conn
         .prepare(
             "INSERT INTO series (tvmaze, tvdb, imdb, title, year, status, network, country, \
@@ -722,8 +745,8 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
             |row| row.get(0),
         )?;
     let mut insert = conn.prepare(
-        "INSERT INTO episode (series, tvmaze, season, number, title, aired, monitored) \
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO episode (series, tvmaze, season, number, title, aired, monitored, \
+         file, file_size, file_quality) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
     )?;
     for episode in &show.episodes {
         let monitored = match new.monitor {
@@ -731,6 +754,13 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
             Monitor::Future => !has_aired(episode.aired.map(Timestamp::from_secs), new.now),
             Monitor::None => false,
         };
+        let file = new
+            .on_disk
+            .as_ref()
+            .zip(episode.number)
+            .and_then(|(have, number)| have.files.get(&(episode.season, number)))
+            .map(file_columns)
+            .transpose()?;
         insert.execute(params![
             id,
             episode.id,
@@ -739,6 +769,9 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
             episode.name,
             episode.aired,
             monitored,
+            file.as_ref().map(|(path, _, _)| path),
+            file.as_ref().map(|(_, size, _)| size),
+            file.as_ref().map(|(_, _, quality)| quality),
         ])?;
     }
     let id = SeriesId::new(id);
@@ -854,6 +887,17 @@ fn special_row(row: &Row<'_>) -> rusqlite::Result<SpecialRow> {
         aired: time_opt(row, 4)?,
         file: file_at(row, 5)?,
     })
+}
+
+/// What the columns `file`, `file_size` and `file_quality` hold of a file.
+fn file_columns(file: &EpisodeFile) -> Result<(&str, i64, String), StoreError> {
+    let path = file
+        .path
+        .to_str()
+        .ok_or(StoreError::Unrepresentable("a file path that is not UTF-8"))?;
+    let size = i64::try_from(file.size)
+        .map_err(|_| StoreError::Unrepresentable("a file size past i64::MAX"))?;
+    Ok((path, size, file.quality.to_string()))
 }
 
 /// The file of the columns `file`, `file_size` and `file_quality` from `at`.
