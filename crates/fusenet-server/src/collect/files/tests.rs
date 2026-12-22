@@ -393,3 +393,14 @@ fn a_folder_that_cannot_go_keeps_nothing_else_of_its_job() {
         .collect();
     assert_eq!(left, ["folder-20"]);
 }
+
+/// A folder of `/proc` refuses a sync as one of an older network share does.
+#[test]
+fn a_filesystem_that_has_no_sync_of_folders_is_as_sure_as_it_can_be() {
+    let folder = Path::new("/proc/self");
+    let refused = File::open(folder).unwrap().sync_all().unwrap_err();
+    assert_eq!(refused.raw_os_error(), Some(Errno::INVAL.raw_os_error()));
+    sync_folder(folder).unwrap();
+    let missing = sync_folder(Path::new("/proc/self/not-there")).unwrap_err();
+    assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+}

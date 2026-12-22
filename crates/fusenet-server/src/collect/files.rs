@@ -308,10 +308,22 @@ pub fn make_sure_of(path: &Path, size: u64) -> io::Result<()> {
         )));
     }
     File::open(path)?.sync_all()?;
-    match path.parent() {
-        Some(parent) => File::open(parent)?.sync_all(),
-        None => Ok(()),
+    path.parent().map_or(Ok(()), sync_folder)
+}
+
+/// Puts the names in `folder` on the disk. Some network shares have no such sync and refuse it, and
+/// then the names are as safe as they get: a file that waited for it would wait for ever.
+fn sync_folder(folder: &Path) -> io::Result<()> {
+    match File::open(folder)?.sync_all() {
+        Err(error) if has_no(&error) => Ok(()),
+        other => other,
     }
+}
+
+/// Whether the filesystem says that it does not have what was asked of it.
+fn has_no(error: &io::Error) -> bool {
+    let errors = [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP];
+    Errno::from_io_error(error).is_some_and(|error| errors.contains(&error))
 }
 
 /// The copy of [`place`] across filesystems. It is not begun when the target's filesystem has
@@ -341,7 +353,7 @@ fn copy_over(from: &Path, to: &Path) -> io::Result<()> {
     }
     placed?;
     if let Some(parent) = to.parent() {
-        File::open(parent)?.sync_all()?;
+        sync_folder(parent)?;
     }
     crash_point!("after_library_copy");
     fs::remove_file(from)
@@ -351,15 +363,13 @@ fn copy_over(from: &Path, to: &Path) -> io::Result<()> {
 /// `ErrorKind::AlreadyExists` then. On a filesystem whose rename cannot refuse, a hard link,
 /// which refuses the same way, puts the file at `to` and `from` is removed after.
 fn rename_new(from: &Path, to: &Path) -> io::Result<()> {
-    match rustix::fs::renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE) {
-        Ok(()) => Ok(()),
-        Err(error)
-            if [Errno::INVAL, Errno::NOSYS, Errno::NOTSUP, Errno::OPNOTSUPP].contains(&error) =>
-        {
+    let renamed = rustix::fs::renameat_with(CWD, from, CWD, to, RenameFlags::NOREPLACE);
+    match renamed.map_err(io::Error::from) {
+        Err(error) if has_no(&error) => {
             fs::hard_link(from, to)?;
             fs::remove_file(from)
         }
-        Err(error) => Err(error.into()),
+        other => other,
     }
 }
 
