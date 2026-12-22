@@ -1,0 +1,295 @@
+//! Notifications up to the transport: what is written down with the commit that made it happen,
+//! what it becomes for which destination, and what a crash leaves (`docs/features/plan.md`).
+
+#![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
+
+use fusenet_server::add::Wanted;
+use fusenet_server::domain::notice::Event;
+use fusenet_server::domain::{EpisodeState, FailKind, NzoId, SeriesId, Timestamp};
+use fusenet_server::notify::Notify;
+use fusenet_server::store::{ClaimedMessage, Store};
+use fusenet_testserver::FakeShow;
+
+use crate::common::{self, TempDir};
+use crate::series_kit::OFFICE;
+use crate::series_watch_kit::{DAY, Spec, World, pack};
+
+const TVDB: u32 = 73_244;
+
+/// Three destinations: one that wants what is on by default, one that is told of finished
+/// downloads alone, and one that is off.
+const DESTINATIONS: &str = r#"
+[[notify]]
+name = "Phone"
+kind = "pushover"
+user_key = "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuu"
+app_token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+[[notify]]
+name = "Log"
+kind = "pushover"
+events = ["finished"]
+user_key = "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuu"
+app_token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+[[notify]]
+name = "Off"
+kind = "pushover"
+enabled = false
+events = ["episode", "finished"]
+user_key = "uuuuuuuuuuuuuuuuuuuuuuuuuuuuuu"
+app_token = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+"#;
+
+const PACK: &str = "The.Office.S01.1080p.WEB.h264-GRP";
+
+fn at(secs: i64) -> Timestamp {
+    Timestamp::from_secs(secs)
+}
+
+fn job(n: u32) -> NzoId {
+    common::nzo(n)
+}
+
+fn finished(n: u32) -> Event {
+    Event::download_finished(&job(n), &format!("Job {n}"))
+}
+
+fn names(names: &[&str]) -> Vec<String> {
+    names.iter().map(|name| (*name).to_owned()).collect()
+}
+
+fn wait(_tries: u32) -> i64 {
+    60
+}
+
+/// Every event that waits is made a message to each of `to`, joined.
+async fn route(store: &Store, to: &[&str], now: i64) {
+    for topic in store.notice_topics().await.unwrap() {
+        let ids = topic.waiting.iter().map(|event| event.id).collect();
+        let events = topic.waiting.into_iter().map(|waiting| waiting.event);
+        let told = events.reduce(Event::join);
+        assert!(
+            store
+                .route_notices(ids, told, names(to), at(now))
+                .await
+                .unwrap()
+        );
+    }
+}
+
+async fn claim(store: &Store, to: &[&str], now: i64) -> Option<ClaimedMessage> {
+    store
+        .claim_message(names(to), at(now), 3, wait)
+        .await
+        .unwrap()
+}
+
+#[tokio::test]
+async fn a_season_pack_is_one_message_to_each_destination_that_wants_episodes() {
+    let mut w = World::start(Spec {
+        series: DESTINATIONS,
+        ..Spec::new(&[
+            ("The.Office.S01E01.1080p.WEB.h264-GRP.mkv", 60_000),
+            ("The.Office.S01E02.1080p.WEB.h264-GRP.mkv", 70_000),
+        ])
+    })
+    .await;
+    let show = FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+        .tvdb(TVDB)
+        .episode(1, 1, "Pilot", Some(w.now() - 30 * DAY))
+        .episode(1, 2, "Diversity Day", Some(w.now() - 23 * DAY));
+    w.tvmaze.set_shows(vec![show]);
+    w.indexer
+        .set_releases(vec![pack(PACK, Some(TVDB), 1, w.nzb_all())]);
+    let id = w.add_all(OFFICE).await;
+    w.step().await;
+    let grab = w.live_grabs().await.remove(0).nzo_id;
+    w.completed(&grab).await;
+    w.step().await;
+    assert!(matches!(w.state(id, 1, 1).await, EpisodeState::Have(_)));
+
+    let topics = w.store.notice_topics().await.unwrap();
+    assert_eq!(topics.len(), 1, "the job of a show is no finished download");
+    let told = topics[0].waiting[0].event.told();
+    assert_eq!(
+        (told.title.as_str(), told.body.as_str()),
+        ("The Office", "2 episodes of season 1 are ready")
+    );
+
+    let mut notify = Notify::new(w.app.clone());
+    assert!(notify.step().await);
+    assert!(
+        w.store.waiting_messages().await.unwrap().is_empty(),
+        "the next episode may be seconds away"
+    );
+    w.advance(31);
+    assert!(notify.step().await);
+    assert!(notify.step().await);
+    let waiting = w.store.waiting_messages().await.unwrap();
+    assert_eq!(waiting.len(), 1, "{waiting:?}");
+    assert_eq!(
+        waiting["Phone"], 1,
+        "one message, which waits for its service"
+    );
+    assert!(w.store.notice_topics().await.unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_download_nobody_watches_for_is_told_of_when_it_finishes_and_when_it_fails() {
+    let w = World::start(Spec {
+        series: DESTINATIONS,
+        ..Spec::new(&[("Some.Film.2020.1080p.WEB.h264-GRP.mkv", 60_000)])
+    })
+    .await;
+    let snap = w.app.snapshot();
+    let add = |name: &'static str| {
+        let (w, snap) = (&w, &snap);
+        async move {
+            let upload = w.dir.path().join(format!("{name}.nzb"));
+            std::fs::write(&upload, w.nzb_all()).unwrap();
+            let file_name = format!("{name}.nzb");
+            let wanted = Wanted::default();
+            let added = w.app.adder().file(snap, &upload, &file_name, &wanted);
+            added.await.unwrap()
+        }
+    };
+    let good = add("Good").await;
+    w.completed(&good).await;
+    w.lose(0);
+    let bad = add("Bad").await;
+    w.failed(&bad).await;
+    let topics = w.store.notice_topics().await.unwrap();
+    let events: Vec<Event> = topics
+        .iter()
+        .flat_map(|topic| topic.waiting.iter().map(|waiting| waiting.event.clone()))
+        .collect();
+    assert_eq!(
+        events,
+        [
+            Event::download_finished(&good, "Good"),
+            Event::download_failed(&bad, "Bad", FailKind::Incomplete),
+        ]
+    );
+    w.advance(31);
+    assert!(Notify::new(w.app.clone()).step().await);
+    let waiting = w.store.waiting_messages().await.unwrap();
+    assert_eq!((waiting["Log"], waiting["Phone"]), (1, 1));
+    assert_eq!(waiting.len(), 2, "{waiting:?}");
+}
+
+#[tokio::test]
+async fn an_event_is_routed_once_and_the_last_one_told_is_remembered() {
+    let dir = TempDir::new("notices-once");
+    let store = Store::open(common::lock(dir.path())).unwrap();
+    store.add_notice(finished(1), at(100)).await.unwrap();
+    store.add_notice(finished(2), at(110)).await.unwrap();
+    let topics = store.notice_topics().await.unwrap();
+    assert_eq!(topics.len(), 1);
+    assert_eq!(topics[0].waiting.len(), 2);
+    assert_eq!(topics[0].told, None);
+    let ids: Vec<i64> = topics[0].waiting.iter().map(|event| event.id).collect();
+    let both = finished(1).join(finished(2));
+    let route =
+        || store.route_notices(ids.clone(), Some(both.clone()), names(&["A", "B"]), at(150));
+    assert!(route().await.unwrap());
+    assert!(
+        !route().await.unwrap(),
+        "a step that runs again makes no second message"
+    );
+    let waiting = store.waiting_messages().await.unwrap();
+    assert_eq!((waiting["A"], waiting["B"]), (1, 1));
+    store.add_notice(finished(3), at(200)).await.unwrap();
+    let again = store.notice_topics().await.unwrap();
+    assert_eq!(again[0].waiting.len(), 1);
+    assert_eq!(again[0].told, Some((at(150), both)));
+}
+
+#[tokio::test]
+async fn a_try_is_counted_before_it_is_made_so_a_crash_sends_a_message_only_so_often() {
+    let dir = TempDir::new("notices-tries");
+    let store = Store::open(common::lock(dir.path())).unwrap();
+    store.add_notice(finished(1), at(100)).await.unwrap();
+    route(&store, &["A"], 150).await;
+    let first = claim(&store, &["A"], 150).await.unwrap();
+    assert_eq!((first.tries, first.destination.as_str()), (1, "A"));
+    assert_eq!((first.event, first.at), (finished(1), at(100)));
+    // The process stops here, and what became of the send is not known.
+    store.shutdown().await.unwrap();
+    drop(store);
+    let store = Store::open(common::lock(dir.path())).unwrap();
+    assert_eq!(
+        claim(&store, &["A"], 209).await,
+        None,
+        "not before its time"
+    );
+    for tries in 2..=3 {
+        let now = 150 + 60 * i64::from(tries - 1);
+        assert_eq!(claim(&store, &["A"], now).await.unwrap().tries, tries);
+    }
+    assert_eq!(claim(&store, &["A"], 10_000).await, None, "three tries");
+    assert!(store.waiting_messages().await.unwrap().is_empty());
+    let unreached = store.unreached_destinations().await.unwrap();
+    assert_eq!(unreached["A"], "fusenet stopped while it was sent.");
+}
+
+#[tokio::test]
+async fn a_destination_is_in_trouble_from_a_message_given_up_until_the_next_that_arrives() {
+    let dir = TempDir::new("notices-trouble");
+    let store = Store::open(common::lock(dir.path())).unwrap();
+    for n in 1..=2 {
+        store.add_notice(finished(n), at(100)).await.unwrap();
+        route(&store, &["A", "B"], 150).await;
+    }
+    let one = claim(&store, &["A"], 150).await.unwrap();
+    assert_eq!(one.destination, "A", "B is not reached now");
+    let why = Some("The user key is not valid.".to_owned());
+    store.end_message(one.id, at(151), why).await.unwrap();
+    let unreached = store.unreached_destinations().await.unwrap();
+    assert_eq!(unreached.len(), 1);
+    assert_eq!(unreached["A"], "The user key is not valid.");
+    let two = claim(&store, &["A"], 152).await.unwrap();
+    store.end_message(two.id, at(153), None).await.unwrap();
+    assert!(store.unreached_destinations().await.unwrap().is_empty());
+    store.forget_messages_but(names(&["A"])).await.unwrap();
+    assert!(
+        store.waiting_messages().await.unwrap().is_empty(),
+        "B was removed"
+    );
+}
+
+#[tokio::test]
+async fn what_was_dealt_with_a_month_ago_goes_and_the_last_told_of_a_topic_stays() {
+    let dir = TempDir::new("notices-prune");
+    let store = Store::open(common::lock(dir.path())).unwrap();
+    let ready = |n: i64| {
+        Event::episodes_ready(
+            SeriesId::new(1),
+            "Show",
+            [(
+                fusenet_server::domain::EpisodeId::new(n),
+                1,
+                1,
+                "One".to_owned(),
+            )],
+        )
+    };
+    for n in 1..=2 {
+        store.add_notice(ready(n), at(100)).await.unwrap();
+        route(&store, &["A"], 150).await;
+        let message = claim(&store, &["A"], 150).await.unwrap();
+        store.end_message(message.id, at(160), None).await.unwrap();
+    }
+    store.prune_notices(at(160 + 31 * DAY)).await.unwrap();
+    store.add_notice(ready(3), at(200)).await.unwrap();
+    let topics = store.notice_topics().await.unwrap();
+    assert_eq!(topics[0].told, Some((at(150), ready(2))));
+    let db = rusqlite::Connection::open(dir.path().join("fusenet.db")).unwrap();
+    let count = |table: &str| -> i64 {
+        db.query_row(&format!("SELECT count(*) FROM {table}"), [], |row| {
+            row.get(0)
+        })
+        .unwrap()
+    };
+    assert_eq!((count("notice_event"), count("notice_message")), (2, 0));
+}

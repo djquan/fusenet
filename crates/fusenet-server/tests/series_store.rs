@@ -15,8 +15,8 @@ use fusenet_server::domain::{
     SeriesTarget, counts_as_aired,
 };
 use fusenet_server::store::{
-    EpisodeFile, JobRelease, NewSeries, NewSeriesGrab, OnDisk, Refreshed, SearchScope, SeriesAdded,
-    SeriesPick, Settlement, Store,
+    EpisodeFile, JobRelease, LibraryGrab, NewSeries, NewSeriesGrab, OnDisk, Refreshed, SearchScope,
+    SeriesAdded, SeriesPick, Settlement, Store,
 };
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tvmaze::Show;
@@ -947,7 +947,7 @@ async fn the_job_of_a_shows_grab_and_the_grab_are_written_in_one_commit() {
     let add = |job: fusenet_server::domain::NzoId, pick: SeriesPick| async {
         let staged = rig.store.stage(b"an nzb".to_vec()).await.unwrap();
         rig.store
-            .add_series_job(
+            .add_library_job(
                 common::new_job(job, staged),
                 JobRelease {
                     link: ReleaseLink {
@@ -957,12 +957,12 @@ async fn the_job_of_a_shows_grab_and_the_grab_are_written_in_one_commit() {
                     },
                     once_of: Vec::new(),
                 },
-                NewSeriesGrab {
+                LibraryGrab::Series(NewSeriesGrab {
                     indexer: 7,
                     guid: "guid-1".to_owned(),
                     title: "Show.S01E01.1080p.WEB-DL-GRP".to_owned(),
                     pick,
-                },
+                }),
             )
             .await
     };
@@ -1151,7 +1151,7 @@ async fn a_grab_whose_job_is_in_the_queue_again_is_not_settled() {
     let job = nzo();
     let staged = rig.store.stage(b"an nzb".to_vec()).await.unwrap();
     rig.store
-        .add_series_job(
+        .add_library_job(
             common::new_job(job.clone(), staged),
             JobRelease {
                 link: ReleaseLink {
@@ -1161,7 +1161,7 @@ async fn a_grab_whose_job_is_in_the_queue_again_is_not_settled() {
                 },
                 once_of: Vec::new(),
             },
-            grab(id, &[first]),
+            LibraryGrab::Series(grab(id, &[first])),
         )
         .await
         .unwrap();
@@ -1914,5 +1914,67 @@ async fn an_episodes_file_is_stored_and_read_back_whole() {
             .iter()
             .any(|g| g.nzo_id == too_big),
         "it stays live: nothing was written"
+    );
+}
+
+/// What the store keeps of a file beside its path, size and quality.
+fn kept(rig: &Rig, episode: EpisodeId) -> (Option<String>, Option<i64>, Option<i64>, Option<i64>) {
+    rig.sql(|db| {
+        db.query_row(
+            "SELECT file_release, file_first, file_at, replace_asked FROM episode WHERE id = ?1",
+            [episode.get()],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap()
+    })
+}
+
+#[tokio::test]
+async fn a_file_remembers_its_release_and_when_the_first_one_came_and_is_news_once() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::All).await;
+    let one = rig.episodes(id).await[0].4;
+    let settle = async |release: &str, now: i64| {
+        let job = nzo();
+        let grab = NewSeriesGrab {
+            title: release.to_owned(),
+            ..grab(id, &[one])
+        };
+        rig.store.record_series_grab(&job, grab).await.unwrap();
+        let settlement = Settlement {
+            files: vec![(one, file(one))],
+            block: None,
+        };
+        let settled = rig.store.settle_series_grab(&job, at(now), settlement);
+        assert!(settled.await.unwrap());
+        rig.store.notice_topics().await.unwrap().len()
+    };
+    assert_eq!(settle("First", 100).await, 1, "an episode that had no file");
+    assert_eq!(
+        kept(&rig, one),
+        (Some("First".into()), Some(100), Some(100), None)
+    );
+    let waiting = &rig.store.notice_topics().await.unwrap()[0].waiting;
+    let ids = waiting.iter().map(|event| event.id).collect();
+    assert!(
+        rig.store
+            .route_notices(ids, None, Vec::new(), at(110))
+            .await
+            .unwrap()
+    );
+    assert_eq!(settle("Better", 200).await, 0, "a better file is no news");
+    assert_eq!(
+        kept(&rig, one),
+        (Some("Better".into()), Some(100), Some(200), None),
+        "the window counts from the first"
+    );
+    rig.sql(|db| {
+        db.execute("UPDATE episode SET replace_asked = 250", [])
+            .unwrap();
+    });
+    assert_eq!(settle("Asked", 300).await, 1, "what a person asked for is");
+    assert_eq!(
+        kept(&rig, one),
+        (Some("Asked".into()), Some(100), Some(300), None)
     );
 }

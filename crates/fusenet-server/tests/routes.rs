@@ -211,6 +211,15 @@ const TABLE: &[Row] = &[
     ("HEAD", "/ping", NO_HEADERS, Ping),
     // 10 to 12
     ("GET", "/metrics", NO_HEADERS, Route("metrics", 10)),
+    (
+        "GET",
+        "/calendar.ics?key=x",
+        NO_HEADERS,
+        Route("calendar", 16),
+    ),
+    ("GET", "/movies", NO_HEADERS, Route("ui", 15)),
+    ("POST", "/movies/7/search", NO_HEADERS, Route("ui", 15)),
+    ("GET", "/more", NO_HEADERS, Route("ui", 15)),
     ("GET", "/native/v1", NO_HEADERS, Route("native", 11)),
     ("GET", "/native/v1/", NO_HEADERS, Route("native", 11)),
     ("GET", "/native/v1/events", NO_HEADERS, Route("native", 11)),
@@ -311,6 +320,7 @@ const TABLE: &[Row] = &[
     ),
     ("POST", "/ping", NO_HEADERS, MethodNotAllowed),
     ("POST", "/metrics", NO_HEADERS, MethodNotAllowed),
+    ("POST", "/calendar.ics", NO_HEADERS, MethodNotAllowed),
     ("POST", "/static/app.js", NO_HEADERS, MethodNotAllowed),
     ("PUT", "/setup", NO_HEADERS, MethodNotAllowed),
     ("GET", "/logout", NO_HEADERS, MethodNotAllowed),

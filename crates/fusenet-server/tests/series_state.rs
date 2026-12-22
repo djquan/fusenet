@@ -317,7 +317,11 @@ async fn the_choice_reads_the_show_by_the_key_of_its_title_its_ids_and_its_resol
     assert_eq!(shown.keys, ["theoffice"]);
     assert_eq!(shown.tvdb, Some(73244));
     assert_eq!(shown.tvmaze, Some(OFFICE));
-    assert_eq!(shown.resolution, ResolutionFilter::Only(Resolution::R720));
+    assert_eq!(
+        shown.wish.resolution,
+        ResolutionFilter::Only(Resolution::R720)
+    );
+    assert!(!shown.wish.upgrade);
 }
 
 /// What TVmaze says of the show's network names its country, and a release that adds a country
@@ -338,6 +342,8 @@ async fn the_choice_reads_the_show_with_its_year_and_the_country_of_its_network(
         posted: None,
         tvdb: None,
         tvmaze: None,
+        tmdb: None,
+        imdb: None,
         blocked: false,
     };
     let offers = [

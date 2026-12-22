@@ -6,6 +6,7 @@ use fusenet_tv::choose::{
     Offer, Pick, ResolutionFilter, SeasonFacts, Show, Wants, choose, is_numbered_release,
 };
 use fusenet_tv::title::key;
+use fusenet_tv::upgrade::Wish;
 use fusenet_tv::{Quality, Resolution as R, Source as S};
 
 const TVDB: u32 = 81189;
@@ -18,13 +19,20 @@ fn show() -> Show {
         tvmaze: Some(TVMAZE),
         year: None,
         country: None,
-        resolution: ResolutionFilter::Any,
+        wish: wish(ResolutionFilter::Any),
+    }
+}
+
+fn wish(resolution: ResolutionFilter) -> Wish {
+    Wish {
+        resolution,
+        upgrade: false,
     }
 }
 
 fn only(resolution: R) -> Show {
     Show {
-        resolution: ResolutionFilter::Only(resolution),
+        wish: wish(ResolutionFilter::Only(resolution)),
         ..show()
     }
 }
@@ -53,6 +61,8 @@ fn offer(title: &str) -> Offer {
         posted: Some(1_700_000_000),
         tvdb: None,
         tvmaze: None,
+        tmdb: None,
+        imdb: None,
         blocked: false,
     }
 }
@@ -1204,7 +1214,7 @@ fn whatever_is_offered_the_picks_are_wanted_unblocked_and_never_overlap() {
         for pick in &picked {
             assert!(!offers[pick.offer].blocked, "round {round}");
             assert!(!pick.episodes.is_empty(), "round {round}");
-            if let ResolutionFilter::Only(r) = show.resolution {
+            if let ResolutionFilter::Only(r) = show.wish.resolution {
                 assert_eq!(pick.quality.resolution, r, "round {round}");
             }
             for episode in &pick.episodes {

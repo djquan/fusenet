@@ -11,7 +11,7 @@ use crate::dispatch_kit::PATIENCE;
 use crate::series_kit::{DAY, OFFICE};
 use crate::series_watch_kit::{Spec, World, files_below, pack, release};
 
-use fusenet_server::series::INCOMING;
+use fusenet_server::collect::INCOMING;
 
 use std::fs;
 use std::time::{Duration, Instant};

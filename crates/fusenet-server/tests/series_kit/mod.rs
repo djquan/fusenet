@@ -257,6 +257,8 @@ pub fn show(
                 number: Some(number),
                 name: name.to_owned(),
                 aired,
+                airdate: aired.and_then(AirDate::of_unix),
+                timed: aired.is_some(),
             })
             .collect(),
     }

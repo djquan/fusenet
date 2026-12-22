@@ -611,6 +611,27 @@ async fn a_release_that_cannot_be_had_says_why_adds_no_job_and_keeps_its_button(
 /// Each migration after the fifth, newest first, by its file in the server's migrations directory,
 /// with what undoes it.
 const UNDO_AFTER_VERSION_5: &[(&str, &str)] = &[
+    (
+        "017_numbering.sql",
+        "ALTER TABLE episode DROP COLUMN timed; ALTER TABLE episode DROP COLUMN airdate; \
+         ALTER TABLE series DROP COLUMN numbering;",
+    ),
+    (
+        "016_movies.sql",
+        "DROP TABLE movie_search; DROP TABLE movie_block; DROP TABLE movie_grab; DROP TABLE movie;",
+    ),
+    (
+        "015_upgrades.sql",
+        "DROP TABLE replaced_file; ALTER TABLE series_grab DROP COLUMN revision; \
+         DROP INDEX episode_arrived; ALTER TABLE episode DROP COLUMN replace_asked; \
+         ALTER TABLE episode DROP COLUMN file_at; ALTER TABLE episode DROP COLUMN file_first; \
+         ALTER TABLE episode DROP COLUMN file_release; \
+         ALTER TABLE episode DROP COLUMN file_revision; ALTER TABLE series DROP COLUMN upgrade;",
+    ),
+    (
+        "014_notifications.sql",
+        "DROP TABLE notice_message; DROP TABLE notice_event;",
+    ),
     ("013_grab_release.sql", "DROP INDEX grab_release;"),
     (
         "012_series_reads.sql",

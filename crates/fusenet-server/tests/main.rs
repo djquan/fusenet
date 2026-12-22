@@ -72,6 +72,7 @@ mod mark_completed;
 mod memory;
 mod metrics;
 mod metrics_store;
+mod notify;
 mod outbound;
 mod outbound_address;
 mod outbound_bodies;

@@ -13,6 +13,7 @@ use fusenet_config::{ConfigFile, Env};
 use fusenet_server::add::choice::output_dir;
 use fusenet_server::app::{AppState, Startup};
 use fusenet_server::apps::AppSync;
+use fusenet_server::collect::INCOMING;
 use fusenet_server::config_writer::ConfigWriter;
 use fusenet_server::dispatch::{
     Dispatcher, DownloadRules, Inputs, Rules, ScriptRules, Timing, begin_run,
@@ -23,7 +24,7 @@ use fusenet_server::domain::{
 use fusenet_server::indexers::{Clock, Indexers};
 use fusenet_server::logging::Logs;
 use fusenet_server::redact::Redactor;
-use fusenet_server::series::{INCOMING, Stepped, Watch};
+use fusenet_server::series::{Stepped, Watch};
 use fusenet_server::settings::Live;
 use fusenet_server::stop::StopRequest;
 use fusenet_server::store::{
