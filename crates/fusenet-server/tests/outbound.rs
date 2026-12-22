@@ -935,3 +935,73 @@ fn a_process_with_proxy_variables_set_still_refuses_and_never_contacts_the_proxy
         "the two allowed calls reached the target itself"
     );
 }
+
+// ---------------------------------------------------------------------------------------------
+// The certificates of the system
+
+/// Bytes this process has read with `read` calls, of every file and socket.
+#[cfg(target_os = "linux")]
+fn bytes_read() -> u64 {
+    let io = std::fs::read_to_string("/proc/self/io").unwrap();
+    let line = io.lines().find_map(|line| line.strip_prefix("rchar: "));
+    line.unwrap().parse().unwrap()
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn child_with_a_large_file_of_certificates() {
+    let Some(size) = std::env::var_os("FUSENET_CERTIFICATES_SIZE") else {
+        return;
+    };
+    let size: u64 = size.to_str().unwrap().parse().unwrap();
+    let before = bytes_read();
+    let first = client(Purpose::App);
+    assert!(bytes_read() - before >= size, "the file was not read");
+    let before = bytes_read();
+    let more = [
+        indexer(false),
+        indexer(true),
+        metadata(false),
+        metadata(true),
+        client(Purpose::Notify {
+            allow_private: true,
+        }),
+    ];
+    let again = bytes_read() - before;
+    assert!(again < size, "five more clients read {again} bytes");
+    // Each still knows whom to trust.
+    let mut config = IndexerConfig::new("key", Vec::new());
+    config.tls = true;
+    let server = IndexerServer::start(config).await.unwrap();
+    for client in [&first, &more[1], &more[3], &more[4]] {
+        let url = format!("{}/api?t=caps", server.url());
+        ok(client.get(&url, BodyCap::Caps).await);
+    }
+    println!("CHILD_DONE");
+}
+
+/// A client's copy of the system's certificates is most of what it holds, and `fusenet serve` has
+/// nine of them from its start.
+#[cfg(target_os = "linux")]
+#[test]
+fn the_certificates_of_the_system_are_read_once_for_every_client() {
+    let ca =
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("../../fixtures/nntp/tls/ca.pem");
+    let mut pem = std::fs::read_to_string(ca).unwrap();
+    pem.push_str(&"# Text between certificates is no certificate.\n".repeat(20_000));
+    let dir = common::TempDir::new("outbound-certificates");
+    let file = dir.path().join("certificates.pem");
+    std::fs::write(&file, &pem).unwrap();
+    let run = rerun_as_child("outbound::child_with_a_large_file_of_certificates")
+        .env("SSL_CERT_FILE", &file)
+        .env_remove("SSL_CERT_DIR")
+        .env("FUSENET_CERTIFICATES_SIZE", pem.len().to_string())
+        .output()
+        .unwrap();
+    let out = String::from_utf8_lossy(&run.stdout);
+    assert!(
+        run.status.success() && out.contains("CHILD_DONE"),
+        "{out}\n{}",
+        String::from_utf8_lossy(&run.stderr)
+    );
+}
