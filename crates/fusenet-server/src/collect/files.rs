@@ -152,10 +152,16 @@ const PART_NAME: &str = ".fusenet-import.part";
 /// same import made before, and `from`, if it is still there, is taken away. A rename, or across
 /// filesystems a copy to a name of its own, an fsync, a rename and the removal of `from`, so that
 /// `to` is never half a file. Neither rename replaces anything: `ErrorKind::AlreadyExists` when
-/// something else is at `to`, or took the name meanwhile.
+/// something else is at `to`, or took the name meanwhile, and when `to` is `from` itself by another
+/// name. Whether the same bytes at `to` are an earlier run's is for the caller to know.
 pub fn place(from: &Path, to: &Path, size: u64) -> io::Result<()> {
     match fs::symlink_metadata(to) {
-        Ok(have) if have.is_file() && have.len() == size && same_or_gone(from, to)? => {
+        Ok(have)
+            if have.is_file()
+                && have.len() == size
+                && !one_file(from, to)?
+                && same_or_gone(from, to)? =>
+        {
             return match fs::remove_file(from) {
                 Err(error) if error.kind() != io::ErrorKind::NotFound => Err(error),
                 _ => Ok(()),
@@ -203,6 +209,69 @@ fn same_or_gone(from: &Path, to: &Path) -> io::Result<bool> {
         from.consume(len);
         to.consume(len);
     }
+}
+
+/// Whether `a` and `b` are two names of one file, so that moving or removing the one takes the other
+/// away: a folder on the way is a link, or the filesystem knows no case. A hard link has a name of its
+/// own, which stays when another goes, and is no such file.
+///
+/// Names that differ in case only are looked up in the listing of their folder, which has both when
+/// they are two files. The numbers of the files do not decide there: a network share and Unraid's
+/// user shares may make them up, and give one file two.
+pub fn one_file(a: &Path, b: &Path) -> io::Result<bool> {
+    let there = |path: &Path| match fs::symlink_metadata(path) {
+        Ok(found) => Ok(Some(found)),
+        Err(error)
+            if [io::ErrorKind::NotFound, io::ErrorKind::NotADirectory].contains(&error.kind()) =>
+        {
+            Ok(None)
+        }
+        Err(error) => Err(error),
+    };
+    let (Some(found_a), Some(found_b)) = (there(a)?, there(b)?) else {
+        return Ok(false);
+    };
+    let (a, b) = (resolved(a)?, resolved(b)?);
+    if a == b {
+        return Ok(true);
+    }
+    if let Some((folder, names)) = parts_by_case(&a, &b) {
+        let mut listed = [false; 2];
+        for entry in fs::read_dir(folder)? {
+            let name = entry?.file_name();
+            for (listed, one) in listed.iter_mut().zip(names) {
+                *listed |= name == one;
+            }
+        }
+        return Ok(listed != [true; 2]);
+    }
+    let id = |found: &fs::Metadata| (found.dev(), found.ino());
+    Ok(id(&found_a) == id(&found_b) && found_a.nlink() == 1)
+}
+
+/// `path` with every link in its folder followed, and its own name as it is.
+fn resolved(path: &Path) -> io::Result<PathBuf> {
+    let folder = fs::canonicalize(path.parent().unwrap_or(path))?;
+    Ok(path
+        .file_name()
+        .map_or_else(|| folder.clone(), |name| folder.join(name)))
+}
+
+/// Where two paths that differ in case only part: the folder, and the name each has in it. `None` for
+/// paths that differ in more, or in nothing.
+fn parts_by_case<'a>(a: &'a Path, b: &'a Path) -> Option<(PathBuf, [&'a OsStr; 2])> {
+    let lower = |path: &Path| path.to_string_lossy().to_lowercase();
+    if lower(a) != lower(b) {
+        return None;
+    }
+    let mut folder = PathBuf::new();
+    for (one, other) in a.components().zip(b.components()) {
+        if one != other {
+            return Some((folder, [one.as_os_str(), other.as_os_str()]));
+        }
+        folder.push(one);
+    }
+    None
 }
 
 /// The size of the regular file at `path`, itself and not where a link leads, or why there is none.

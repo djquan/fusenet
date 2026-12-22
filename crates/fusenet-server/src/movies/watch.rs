@@ -12,6 +12,7 @@
 //! crash, a restart or a long pause finds the same things to do and does them.
 
 use std::collections::HashSet;
+use std::io;
 use std::path::Path;
 use std::time::Duration;
 
@@ -27,7 +28,7 @@ use crate::collect::replaced;
 use crate::collect::stand::{Has, leaving};
 use crate::collect::step::{Failing, Reach, Stopped, import_wait, secs};
 use crate::domain::{BlockReason, Outcome, Phase, Timestamp};
-use crate::store::{MovieEnd, MovieGrab};
+use crate::store::{MovieEnd, MovieGrab, Placing};
 
 /// How long the watcher waits for something to wake it before it looks again.
 const TICK: Duration = Duration::from_secs(60);
@@ -260,8 +261,21 @@ impl Watch {
             quality: grab.picture.quality,
             has,
             taken,
+            placing: grab.placing.clone(),
         };
-        let imported = match tokio::task::spawn_blocking(move || import::import(&plan)).await {
+        let (store, job) = (self.app.store().clone(), grab.nzo_id.clone());
+        let runtime = tokio::runtime::Handle::current();
+        let import = tokio::task::spawn_blocking(move || {
+            let claim = |placing: &Placing| {
+                let claimed = runtime.block_on(store.claim_movie_place(&job, placing));
+                match claimed.map_err(io::Error::other)? {
+                    true => Ok(()),
+                    false => Err(io::Error::other("nothing waits for it any more")),
+                }
+            };
+            import::import(&plan, &claim)
+        });
+        let imported = match import.await {
             Ok(Ok(imported)) => imported,
             Ok(Err(error)) => return self.failed_import(state, grab, &error).await,
             Err(error) => return self.failed_import(state, grab, &error).await,

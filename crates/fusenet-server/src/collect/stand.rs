@@ -4,6 +4,14 @@
 //! The import touches no file that is in the library. It judges the file as it is on the disk, puts
 //! the new one at a name no file has, and says which one gives way. [`super::replaced`] moves that
 //! one once the store names the new one.
+//!
+//! A file in the library is fusenet's own only when a record says so, and never by its name:
+//!
+//! ```text
+//!   a free name ─► claim: the grab's row names it, in a commit ─► place ─► settle: the movie has it
+//!                          └── a run after a crash: finish ─► the file the row names is its own
+//!   anything else that is there ─► a person's: found, and no upgrade takes its place
+//! ```
 
 use std::collections::BTreeSet;
 use std::io;
@@ -14,7 +22,7 @@ use fusenet_tv::upgrade::{Held, Picture, Wish};
 use super::files::{Seen, Video, look, place};
 use super::step::{Reach, Stopped};
 use crate::domain::Timestamp;
-use crate::store::{GaveWay, Store};
+use crate::store::{GaveWay, Placing, Store};
 
 /// How many names are tried for a file that replaces another.
 const NAMES_TRIED: u32 = 50;
@@ -67,13 +75,19 @@ pub enum Stand {
 }
 
 impl Stand {
-    /// What becomes of `has` in `library`.
+    /// What becomes of `has` in `library`. An error when neither the file nor its folder is there: the
+    /// disk it is on may not be mounted, and what is written then is below its mount point. The import
+    /// waits, also when a person deleted the folder.
     pub fn of(has: Option<&Has>, library: &Path) -> io::Result<Self> {
         let Some(has) = has else {
             return Ok(Self::Open);
         };
-        Ok(match look(&library.join(&has.path))? {
-            Seen::Nothing => Self::Open,
+        let at = library.join(&has.path);
+        Ok(match look(&at)? {
+            Seen::Nothing => match at.parent().filter(|folder| !folder.is_dir()) {
+                Some(folder) => return Err(away(folder)),
+                None => Self::Open,
+            },
             Seen::File(size) if size != has.size => Self::Changed(Some(size)),
             Seen::File(size) if has.beaten => Self::GivesWay(GaveWay {
                 library: library.to_owned(),
@@ -85,6 +99,34 @@ impl Stand {
             Seen::NoFile if has.replace => Self::Open,
             Seen::NoFile => Self::Changed(None),
         })
+    }
+}
+
+fn away(folder: &Path) -> io::Error {
+    let text = format!(
+        "the folder of the file it has, {}, is not there; the disk it is on may not be mounted",
+        folder.display()
+    );
+    io::Error::new(io::ErrorKind::NotFound, text)
+}
+
+/// Writes on the grab where a video goes, in a commit of its own, before it goes there. An error stops
+/// the import: nothing is placed that no row names.
+pub type Claim<'a> = dyn Fn(&Placing) -> io::Result<()> + 'a;
+
+/// Whether the file that `placing` names is in `library`, put there by an earlier run of the import of a
+/// job that has the `videos` left. A move that a crash cut short is finished.
+pub fn finish(library: &Path, placing: &Placing, videos: &[Video]) -> io::Result<bool> {
+    let to = library.join(&placing.path);
+    let there = look(&to)? == Seen::File(placing.size);
+    let left = videos.iter().find(|video| video.size == placing.size);
+    match left.filter(|_| there) {
+        Some(video) => match place(&video.path, &to, video.size) {
+            Ok(()) => Ok(true),
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => Ok(false),
+            Err(error) => Err(error),
+        },
+        None => Ok(there && left.is_none()),
     }
 }
 
@@ -123,20 +165,29 @@ pub fn without_mark(name: &str) -> &str {
 }
 
 /// Puts `video` in `library` at the first name `name` gives, by its number from 1, that is not one
-/// of `taken` and that no other file has, and says which. `None` when each of [`NAMES_TRIED`] is.
+/// of `taken` and that nothing has, whatever its bytes, and says which. The name is claimed first.
+/// `None` when each of [`NAMES_TRIED`] is taken.
 pub fn place_beside(
     video: &Video,
     library: &Path,
     taken: &BTreeSet<PathBuf>,
     name: impl Fn(u32) -> PathBuf,
+    claim: &Claim<'_>,
 ) -> io::Result<Option<PathBuf>> {
     for copy in 1..=NAMES_TRIED {
         let path = name(copy);
-        if taken.contains(&path) {
+        let to = library.join(&path);
+        if taken.contains(&path) || look(&to)? != Seen::Nothing {
             continue;
         }
-        match place(&video.path, &library.join(&path), video.size) {
-            Ok(()) => return Ok(Some(path)),
+        let placing = Placing {
+            path,
+            size: video.size,
+        };
+        claim(&placing)?;
+        crash_point!("after_library_claim");
+        match place(&video.path, &to, video.size) {
+            Ok(()) => return Ok(Some(placing.path)),
             Err(error) if error.kind() == io::ErrorKind::AlreadyExists => {}
             Err(error) => return Err(error),
         }

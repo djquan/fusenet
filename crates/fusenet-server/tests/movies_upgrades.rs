@@ -1095,6 +1095,8 @@ async fn an_import_that_runs_again_tells_the_new_file_from_those_that_gave_way()
     let folder = bring(&mut w, 0).await;
     let [video] = files_below(&folder).try_into().unwrap();
     fs::rename(folder.join(video), w.library.join(&third)).unwrap();
+    let job = fetching(&w).await.unwrap();
+    w.claimed(&job, Path::new(&third), 10_000);
     w.step().await;
     assert_eq!(recorded(&w, id).await.0, Path::new(&third));
     assert_eq!(library_bytes(&w, &third), w.video(0));

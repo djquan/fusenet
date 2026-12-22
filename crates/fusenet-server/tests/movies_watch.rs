@@ -389,6 +389,7 @@ async fn an_import_a_crash_cut_short_is_finished_and_not_made_twice() {
     std::fs::create_dir_all(&dir).unwrap();
     let target = dir.join(format!("{name} [1080p BluRay].mkv"));
     std::fs::rename(world.folder_of(&row).join("film.mkv"), &target).unwrap();
+    world.claimed(&job, target.strip_prefix(&world.library).unwrap(), 100_000);
     world.step().await;
     let view = world.view(id).await;
     assert!(matches!(view.state, MovieState::Have(_)));

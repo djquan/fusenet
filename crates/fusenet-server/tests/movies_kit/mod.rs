@@ -4,7 +4,7 @@
 
 #![allow(dead_code, clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -357,6 +357,17 @@ impl World {
     /// A read of the database file, as another process would make it.
     pub fn sql<T>(&self, read: impl FnOnce(&rusqlite::Connection) -> T) -> T {
         read(&rusqlite::Connection::open(self.dir.path().join("fusenet.db")).unwrap())
+    }
+
+    /// Writes on the grab of `job` that its video was being put at `path`, as the import does first.
+    pub fn claimed(&self, job: &NzoId, path: &Path, size: i64) {
+        self.sql(|conn| {
+            conn.execute(
+                "UPDATE movie_grab SET placing = ?2, placing_size = ?3 WHERE nzo_id = ?1",
+                rusqlite::params![job.as_str(), path.to_str().unwrap(), size],
+            )
+            .unwrap()
+        });
     }
 
     /// The blocks of a movie: release title and reason.
