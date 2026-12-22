@@ -6,7 +6,7 @@ use std::io;
 use std::os::fd::AsFd;
 use std::path::Path;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use fusenet_nntp::{
     ArticleId, BodyError, Connection, Connector, DiscardBody, ErrorKind, NntpStream,
@@ -450,6 +450,16 @@ impl Engine {
             .into_iter()
             .filter(|job| !running.contains(job))
             .collect()
+    }
+
+    /// When the journal in the job's work directory was last written, by this engine or another
+    /// program: how old what the last run left there is. An error when there is no journal, or it
+    /// cannot be read.
+    pub async fn last_written(&self, job: JobId) -> Result<SystemTime, io::Error> {
+        let work_dir = self.inner.work_dir.clone();
+        tokio::task::spawn_blocking(move || WorkDir::last_written(&work_dir, job))
+            .await
+            .map_err(io::Error::other)?
     }
 
     /// Whether a submit of the job would be refused now because it runs: in this engine

@@ -14,13 +14,13 @@ use crate::dispatch_kit;
 use std::fs::{File, Permissions};
 use std::io::Write;
 use std::os::unix::fs::PermissionsExt;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, PoisonError};
-use std::time::{Duration, Instant};
+use std::time::{Duration, Instant, SystemTime};
 
 use common::{new_job, nzo};
 use dispatch_kit::*;
-use fusenet::JobId;
+use fusenet::{Config, Engine, JobId, JobOptions, Tuning};
 use fusenet_config::HistoryRetention;
 use fusenet_server::dispatch::Files;
 use fusenet_server::domain::{
@@ -57,8 +57,25 @@ fn database(rig: &Rig) -> rusqlite::Connection {
     rusqlite::Connection::open(rig.data.path().join("fusenet.db")).unwrap()
 }
 
-/// Makes the failure of `id` `age` seconds old.
-fn failed_ago(rig: &Rig, id: &NzoId, age: i64) {
+/// Makes what `dir`'s journal vouches for `age` seconds old.
+fn written_ago(dir: &Path, age: i64) {
+    let journal = File::options()
+        .append(true)
+        .create(true)
+        .open(dir.join("journal"))
+        .unwrap();
+    let age = Duration::from_secs(age.unsigned_abs());
+    journal.set_modified(SystemTime::now() - age).unwrap();
+}
+
+/// Makes the failure of `id` and what it left `age` seconds old.
+async fn failed_ago(rig: &Rig, id: &NzoId, age: i64) {
+    written_ago(&rig.work_dir_of(id).await, age);
+    row_failed_ago(rig, id, age);
+}
+
+/// Makes the failure of `id` `age` seconds old, and leaves the files as they are.
+fn row_failed_ago(rig: &Rig, id: &NzoId, age: i64) {
     let changed = database(rig)
         .execute(
             "UPDATE job SET finished = ?2 WHERE nzo_id = ?1 AND outcome = 'failed'",
@@ -77,6 +94,25 @@ fn left(row: &JobRow) -> (Option<PathBuf>, u64) {
     (storage, row.bytes_done)
 }
 
+/// The message of a failed row and its stage log, a line each.
+fn said(row: &JobRow) -> String {
+    let Phase::Finished(Outcome::Failed {
+        message,
+        report: Some(report),
+        ..
+    }) = &row.phase
+    else {
+        panic!("{row:?} is not a job that ran and failed");
+    };
+    let actions = report.stage_log.iter().flat_map(|stage| &stage.actions);
+    let lines: Vec<&str> = [message]
+        .into_iter()
+        .chain(actions)
+        .map(String::as_str)
+        .collect();
+    lines.join("\n")
+}
+
 /// Returns as soon as the row of `id` says its files are gone, which is before they are.
 async fn let_go(rig: &Rig, id: &NzoId) {
     let started = Instant::now();
@@ -93,6 +129,7 @@ async fn made(rig: &Rig, n: u32, age: i64) -> (NzoId, PathBuf) {
     let dir = rig.work.join(JobId::from_nzb_bytes(&nzb).to_string());
     std::fs::create_dir_all(dir.join("partial")).unwrap();
     std::fs::write(dir.join("partial/file-0"), b"half").unwrap();
+    written_ago(&dir, age);
     let mut job = new_job(nzo(n), rig.store.stage(nzb).await.unwrap());
     job.paused = true;
     job.target.folder = format!("Made.{n}");
@@ -147,24 +184,21 @@ async fn a_week_after_it_failed_a_jobs_files_go_its_row_stays_and_a_retry_fetche
         std::fs::write(file, b"not a failed job's").unwrap();
     }
 
-    failed_ago(&rig, &old, WEEK - HOUR);
+    failed_ago(&rig, &old, WEEK - HOUR).await;
     rig.two_looks(50).await;
     assert!(dir.join("partial").is_dir(), "an hour short of a week");
     assert_eq!(left(&rig.row(&old).await), left(&failed));
     assert!(left(&failed).1 > 0 && left(&failed).0.is_some());
 
-    failed_ago(&rig, &old, WEEK + HOUR);
+    failed_ago(&rig, &old, WEEK + HOUR).await;
     rig.eventually("the files are gone", async || !dir.exists())
         .await;
     let row = rig.row(&old).await;
     assert_eq!(left(&row), (None, 0), "the row says no file is left");
-    let Phase::Finished(Outcome::Failed { message, .. }) = &failed.phase else {
-        unreachable!()
-    };
-    assert!(
-        matches!(&row.phase, Phase::Finished(Outcome::Failed { message: now, .. }) if now == message),
-        "and is the failure it was"
-    );
+    let (said, now) = (said(&failed), said(&row));
+    assert_eq!(said, now, "and is the failure it was");
+    assert!(said.contains("1 of 5 segments is missing"), "{said}");
+    assert!(!said.contains(dir.to_str().unwrap()), "{said}");
     for file in &others {
         assert!(file.is_file(), "{} is not the job's", file.display());
     }
@@ -193,15 +227,15 @@ async fn the_files_two_failures_of_one_nzb_share_stay_for_the_younger_one_and_go
     let dir = rig.work_dir_of(&first).await;
     assert_eq!(dir, rig.work_dir_of(&second).await);
 
-    failed_ago(&rig, &first, 3 * WEEK);
-    failed_ago(&rig, &second, WEEK - HOUR);
+    failed_ago(&rig, &first, 3 * WEEK).await;
+    failed_ago(&rig, &second, WEEK - HOUR).await;
     rig.two_looks(50).await;
     assert!(dir.join("partial").is_dir());
     for id in [&first, &second] {
         assert_eq!(left(&rig.row(id).await).0, Some(dir.clone()));
     }
 
-    failed_ago(&rig, &second, WEEK + HOUR);
+    failed_ago(&rig, &second, WEEK + HOUR).await;
     rig.eventually("the files are gone", async || !dir.exists())
         .await;
     for id in [&first, &second] {
@@ -217,7 +251,7 @@ async fn history_that_forgets_an_old_failure_leaves_the_files_of_a_younger_one_o
     let second = rig.add(2, 0).await;
     let row = rig.failed(&second).await;
     let dir = rig.work_dir_of(&second).await;
-    failed_ago(&rig, &first, WEEK + HOUR);
+    failed_ago(&rig, &first, WEEK + HOUR).await;
     rig.set_history_retention(HistoryRetention::Days(7));
     rig.eventually("the older row has left history", async || {
         rig.store.job(&first).await.unwrap().is_none()
@@ -242,7 +276,7 @@ async fn files_that_another_job_waits_with_or_downloads_into_stay_and_that_job_e
     rig.failed(&old).await;
     let dir = rig.work_dir_of(&old).await;
     let again = rig.add_with(2, 0, |job| job.paused = true).await;
-    failed_ago(&rig, &old, 2 * WEEK);
+    failed_ago(&rig, &old, 2 * WEEK).await;
     rig.two_looks(50).await;
     assert!(dir.join("partial").is_dir(), "a paused job waits with them");
 
@@ -265,6 +299,37 @@ async fn files_that_another_job_waits_with_or_downloads_into_stay_and_that_job_e
     assert_eq!(rig.bodies_of(0) - before, 1, "it had the other four");
 }
 
+/// `fusenet download` may share the work directory, and what it left for the NZB is its user's to
+/// resume.
+#[tokio::test]
+async fn files_that_another_program_left_since_the_job_failed_stay_until_they_are_a_week_old() {
+    let rig = failing_rig().await;
+    let old = rig.add(1, 0).await;
+    rig.failed(&old).await;
+    let dir = rig.work_dir_of(&old).await;
+    failed_ago(&rig, &old, WEEK - HOUR).await;
+    let mut config = Config::new(vec![engine_server(&rig.server)], &rig.work);
+    config.tuning = Tuning::quick();
+    let other = Engine::new(config).unwrap();
+    let options = JobOptions::new(rig.places.path().join("elsewhere"));
+    let job = other.submit(nzb_of(&rig.source, 0), options).await.unwrap();
+    assert!(job.wait().await.is_err());
+    other.shutdown().await;
+
+    row_failed_ago(&rig, &old, 2 * WEEK);
+    let (_, no_journal) = made(&rig, 40, 2 * HOUR).await;
+    std::fs::remove_file(no_journal.join("journal")).unwrap();
+    row_failed_ago(&rig, &nzo(40), 2 * WEEK);
+    rig.two_looks(50).await;
+    assert!(dir.join("partial").is_dir(), "its files are of today");
+    assert!(left(&rig.row(&old).await).0.is_some());
+    assert!(no_journal.is_dir(), "nothing says how old these are");
+
+    written_ago(&dir, WEEK + HOUR);
+    rig.eventually("the files are gone", async || !dir.exists())
+        .await;
+}
+
 /// The rounds move the retry from before the look, over the discard, to after it.
 #[tokio::test(flavor = "multi_thread")]
 async fn a_retry_at_any_moment_of_the_discard_has_all_the_files_or_fetches_them_all() {
@@ -277,7 +342,7 @@ async fn a_retry_at_any_moment_of_the_discard_has_all_the_files_or_fetches_them_
         rig.answered_all().await;
         rig.server.set_faults(Faults::default());
         let before = rig.bodies_of(0);
-        failed_ago(&rig, &old, 2 * WEEK);
+        failed_ago(&rig, &old, 2 * WEEK).await;
         if round % 2 == 0 {
             let_go(&rig, &old).await;
         } else {
@@ -310,7 +375,7 @@ async fn a_retry_waits_for_a_discard_that_is_under_way_and_is_not_held() {
     for n in 0..30_000 {
         File::create(partial.join(format!("more-{n}"))).unwrap();
     }
-    failed_ago(&rig, &old, 2 * WEEK);
+    failed_ago(&rig, &old, 2 * WEEK).await;
     let_go(&rig, &old).await;
     rig.store
         .retry(&old, new.clone(), Timestamp::now(), None)
@@ -338,7 +403,7 @@ async fn files_another_process_has_stay_with_their_row_and_go_once_it_lets_go() 
         .open(dir.join("journal"))
         .unwrap();
     journal.try_lock().unwrap();
-    failed_ago(&rig, &old, 2 * WEEK);
+    failed_ago(&rig, &old, 2 * WEEK).await;
     rig.two_looks(50).await;
     rig.eventually("the row says where the files are", async || {
         left(&rig.row(&old).await).0 == left(&failed).0
@@ -372,6 +437,10 @@ async fn a_server_that_was_off_for_a_month_starts_answers_and_clears_what_is_old
             (4 * WEEK, young.as_str()),
         )
         .unwrap();
+
+    for n in 1..=OLD {
+        written_ago(&rig.work_dir_of(&nzo(n)).await, 5 * WEEK);
+    }
 
     let rig = Rig::reopen(rig.stop().await).await;
     rig.dispatcher.resume_all().await.unwrap();
@@ -486,7 +555,7 @@ async fn child_counts_what_is_said() {
     rig.failed(&old).await;
     let journal = File::open(rig.work_dir_of(&old).await.join("journal")).unwrap();
     journal.try_lock().unwrap();
-    failed_ago(&rig, &old, 2 * WEEK);
+    failed_ago(&rig, &old, 2 * WEEK).await;
     rig.eventually("the files were refused three times", async || {
         log.lines("DEBUG", REFUSED) >= 2
     })

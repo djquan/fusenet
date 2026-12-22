@@ -178,3 +178,31 @@ async fn only_the_rows_that_named_the_files_name_them_again_when_the_engine_keep
     store.keep_partials(rows, dir()).await.unwrap();
     assert_eq!(storages().await, before);
 }
+
+/// A row that an earlier version wrote says in its message, and again in its stage log, where the
+/// files are.
+#[tokio::test]
+async fn a_row_no_longer_says_in_words_where_the_files_were() {
+    let scratch = TempDir::new("partials-words");
+    let store = open(&scratch);
+    let id = reach(&store, 1, Stage::Failed).await;
+    let reason = "2 of 5 segments are missing";
+    let old = format!("{reason}; the partial files are in {}", dir().display());
+    let log = serde_json::json!([{ "name": "Download", "actions": [old, "kept"] }]);
+    rusqlite::Connection::open(scratch.path().join("fusenet.db"))
+        .unwrap()
+        .execute(
+            "UPDATE job SET fail_message = ?1, stage_log = ?2",
+            (&old, log.to_string()),
+        )
+        .unwrap();
+    assert!(goes(&store, content(&store, 1).await, at(WEEK)).await);
+    let Phase::Finished(Outcome::Failed {
+        message, report, ..
+    }) = read(&store, &id).await.phase
+    else {
+        unreachable!()
+    };
+    assert_eq!(message, reason);
+    assert_eq!(report.unwrap().stage_log[0].actions, [reason, "kept"]);
+}

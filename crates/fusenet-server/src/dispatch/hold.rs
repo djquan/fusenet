@@ -2,7 +2,7 @@
 //! disk, and when the dispatcher next has to look (HP20, HP17).
 
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use fusenet::{Engine, JobId, human_size};
@@ -120,14 +120,32 @@ pub(super) async fn has_room(
     .unwrap_or(true)
 }
 
-/// Whether the disk `path` is on, or the nearest folder above it that exists, is too small for the job
-/// even with nothing else on it. One whose size cannot be read is not. `download_free` does not count:
-/// a person can lower it.
-pub(super) async fn never_fits(path: &Path, needed: u64) -> bool {
-    let path = path.to_owned();
+/// Whether the job's own disk is too small for it even with nothing else on it. One whose size cannot
+/// be read is not. `download_free` does not count: a person can lower it.
+///
+/// `path` need not exist: a refusal at submit names the work directory, which the engine has made,
+/// or the output directory, which it makes when the job is done. So the disk is read at the nearest
+/// folder above, and that is the disk below the mount point when the job's own is not mounted. It
+/// is sure to be the job's own in `work_dir`, and at or in one of the `finished` folders of the
+/// settings when it holds something, as an empty folder may be a mount point.
+pub(super) async fn never_fits(
+    path: &Path,
+    needed: u64,
+    work_dir: &Path,
+    finished: &[PathBuf],
+) -> bool {
+    let (path, work_dir, finished) = (path.to_owned(), work_dir.to_owned(), finished.to_vec());
     let size = tokio::task::spawn_blocking(move || {
-        let found = path.ancestors().find_map(|dir| fs4::statvfs(dir).ok());
-        found.map(|stats| stats.total_space())
+        let there = path.ancestors().find(|dir| dir.exists())?;
+        let holds_something = || {
+            there
+                .read_dir()
+                .is_ok_and(|mut found| found.next().is_some())
+        };
+        let own = there.starts_with(work_dir)
+            || (finished.iter().any(|dir| there.starts_with(dir)) && holds_something());
+        let stats = own.then(|| fs4::statvfs(there).ok())??;
+        Some(stats.total_space())
     });
     let size = size.await.ok().flatten().filter(|&total| total > 0);
     size.is_some_and(|total| needed > total)

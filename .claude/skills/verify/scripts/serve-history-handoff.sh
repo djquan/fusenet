@@ -200,11 +200,14 @@ expect "nothing was published to the category folder" test -z "$(ls -A "$WEB_COM
 # The server is off while the failure turns eight days old: the next start deletes the files, keeps
 # the row, and a retry fetches it all again.
 said=$(jq -r .fail_message "$d/slot.json")
+expect "shh-partials: the failure names no folder in words, which storage does" \
+  test -n "$said" -a "${said#*"$WEB_WORK"}" = "$said"
 expect "the server stops on SIGTERM" stop_web
-python3 -I -c 'import sqlite3, sys
+python3 -I -c 'import os, sqlite3, sys, time
+os.utime(sys.argv[3] + "/journal", (time.time() - 8 * 86400,) * 2)
 connection = sqlite3.connect(sys.argv[1])
 connection.execute("UPDATE job SET finished = finished - 8 * 86400 WHERE nzo_id = ?", (sys.argv[2],))
-connection.commit()' "$WEB_DIR/fusenet.db" "$gone"
+connection.commit()' "$WEB_DIR/fusenet.db" "$gone" "$storage"
 expect "and leaves the work directory" test -d "$storage"
 start_web
 expect "the server starts again" wait_web_ready

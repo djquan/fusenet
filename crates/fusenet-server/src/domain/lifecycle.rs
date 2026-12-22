@@ -92,6 +92,18 @@ pub struct Failure {
 
 type Move = Result<(), WrongStage>;
 
+/// Takes the end of the engine's message that says the partial files are in `dir` off the message
+/// of a failure and off the lines of its stage log.
+fn leave_place_out(message: &mut String, report: Option<&mut Report>, dir: &Path) {
+    let place = format!("; the partial files are in {}", dir.display());
+    let stages = report.into_iter().flat_map(|report| &mut report.stage_log);
+    for text in stages.flat_map(|stage| &mut stage.actions).chain([message]) {
+        if let Some(reason) = text.strip_suffix(&place) {
+            text.truncate(reason.len());
+        }
+    }
+}
+
 impl JobRow {
     fn wrong(&self, wanted: &'static str) -> WrongStage {
         WrongStage {
@@ -271,12 +283,16 @@ impl JobRow {
 
     /// Any stage before history to failed. A job that is fetching keeps the URL, so a retry can
     /// fetch again; a queued job keeps its NZB and target, and drops its hold or server step.
-    pub fn fail(&mut self, failure: Failure) -> Move {
+    /// Where the partial files are is said by `storage` alone, which changes when they go.
+    pub fn fail(&mut self, mut failure: Failure) -> Move {
         let (nzb, fetch_url) = match &self.phase {
             Phase::Grabbing { url, .. } => (None, Some(url.clone())),
             Phase::Queued { nzb, .. } => (Some(nzb.clone()), None),
             Phase::Finished(_) => return Err(self.wrong("a job that is not finished")),
         };
+        if let Some(Storage::Work(dir)) = &failure.storage {
+            leave_place_out(&mut failure.message, failure.report.as_mut(), dir);
+        }
         self.phase = Phase::Finished(Outcome::Failed {
             nzb,
             fetch_url,
@@ -392,16 +408,20 @@ impl JobRow {
     }
 
     /// The engine is about to discard `dir`, its work directory for this failed job's NZB: the row
-    /// names it no more, and a retry goes on from nothing. Says whether the row named it.
+    /// names it no more, in a message an earlier version wrote either, and a retry goes on from
+    /// nothing. Says whether it was the row's `storage`.
     pub fn lose_partials(&mut self, dir: &Path) -> Result<bool, WrongStage> {
         let Phase::Finished(Outcome::Failed {
             nzb: Some(_),
             storage,
+            message,
+            report,
             ..
         }) = &mut self.phase
         else {
             return Err(self.wrong("a failed job with an NZB"));
         };
+        leave_place_out(message, report.as_mut(), dir);
         let named = storage
             .take_if(|storage| matches!(storage, Storage::Work(path) if path == dir))
             .is_some();

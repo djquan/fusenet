@@ -340,10 +340,8 @@ impl Actor {
             },
             "job deleted"
         );
-        let rules = (self.rules)();
-        let roots: Vec<&Path> = std::iter::once(rules.complete_dir.as_path())
-            .chain(rules.category_dirs.iter().map(PathBuf::as_path))
-            .collect();
+        let finished = (self.rules)().finished_dirs();
+        let roots: Vec<&Path> = finished.iter().map(PathBuf::as_path).collect();
         let shared = Shared {
             target: removed.target_shared,
             content: removed.content_shared,
