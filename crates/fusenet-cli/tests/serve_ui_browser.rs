@@ -1785,10 +1785,7 @@ async fn hostile_titles_and_comments_an_indexer_sends_are_text_on_the_search_pag
 
     // One click: the token goes with it, the answer is the row's state, and the state follows the job.
     browser
-        .eval(&format!(
-            "{}.querySelector('button[data-grab]').click(); true",
-            result_of("Fine.S01E01")
-        ))
+        .click("#results button[data-grab][aria-label='Grab Fine.S01E01']")
         .await;
     browser
         .wait_for(

@@ -44,6 +44,11 @@ async fn a_retry_with_a_wrong_password_drops_its_line_when_the_failed_row_comes_
     set_password(&stack);
     let locked = stack.add_nzb("Vault.Seven", stack.nzb.as_bytes(), "").await;
     stack.failed(&locked).await;
+    // The new job is held at its first articles until its line has been read.
+    let first = (0..stack.source.file_count()).map(|file| stack.source.message_id(file, 1));
+    stack
+        .news
+        .set_faults(support::holding(&Faults::default(), first));
     let visit = Visit::of(&stack).await;
     let url = base(&stack);
     browser.sign_in(&url, &visit.session).await;
@@ -75,6 +80,8 @@ async fn a_retry_with_a_wrong_password_drops_its_line_when_the_failed_row_comes_
         browser.eval(&row_of(&locked)).await.is_null(),
         "the failed row left the list"
     );
+
+    stack.news.set_faults(Faults::default());
 
     // The new job fails on the wrong password and its row comes back: the line that says it is
     // in the queue is no longer true, and goes with the swap that brings the row.
@@ -668,7 +675,9 @@ async fn the_folder_is_copied_where_the_browser_has_no_clipboard_api() {
     // A page at http://192.168.x.x has no `navigator.clipboard`, and this one is at 127.0.0.1.
     browser
         .eval(
-            "Object.defineProperty(navigator, 'clipboard', { value: undefined });              document.addEventListener('copy', () => { window.copied = getSelection().toString(); }); true",
+            "Object.defineProperty(navigator, 'clipboard', { value: undefined });              document.addEventListener('copy', () => { window.copied = getSelection().toString(); }); \
+             new MutationObserver((all) => { if (all.some((one) => one.target.textContent === 'Copied')) window.said = true; }) \
+               .observe(document.getElementById('history'), { childList: true, subtree: true }); true",
         )
         .await;
     browser
@@ -682,15 +691,8 @@ async fn the_folder_is_copied_where_the_browser_has_no_clipboard_api() {
         ))
         .await;
     browser.press("Enter").await;
-    browser
-        .wait_for(
-            &format!(
-                "document.querySelector('#job-{} button[data-copy]').textContent === 'Copied'",
-                ids[0]
-            ),
-            5,
-        )
-        .await;
+    // The button says so for two seconds and a half, which a slow machine may not look at.
+    browser.wait_for("window.said === true", 5).await;
     assert_eq!(
         browser.eval("window.copied").await,
         stack.folder(name).to_str().unwrap()

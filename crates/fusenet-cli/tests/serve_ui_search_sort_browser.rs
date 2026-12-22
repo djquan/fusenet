@@ -109,6 +109,7 @@ const fn r(n: usize) -> (usize, usize) {
     (4, n)
 }
 
+/// The results of `query`, once the page has settled on them: until then a scroll is not a visitor's.
 async fn open(browser: &Browser, fleet: &Fleet, visit: &Visit, query: &str) {
     let url = base(fleet);
     browser.sign_in(&url, &visit.session).await;
@@ -117,7 +118,8 @@ async fn open(browser: &Browser, fleet: &Fleet, visit: &Visit, query: &str) {
         .await;
     browser
         .wait_for(
-            "document.querySelectorAll('#results tr.release').length === 8",
+            "document.querySelectorAll('#results tr.release').length === 8 \
+             && document.querySelector('.htmx-added, .htmx-settling') === null",
             30,
         )
         .await;
@@ -671,6 +673,13 @@ async fn on_a_phone_the_results_start_near_the_top_and_a_release_is_a_short_row(
     assert_eq!(says("Goes in tv"), 7, "where a grab would land: {seen}");
     assert_eq!(says("Completed in tv"), 1, "where the job is: {seen}");
     assert_eq!(says("30 grabs"), 1, "{seen}");
+    // What a line cuts is in its title.
+    assert_eq!(
+        browser
+            .eval("(() => { const line = document.querySelector('.release-facts'); line.dispatchEvent(new PointerEvent('pointerover', { bubbles: true })); return line.title; })()")
+            .await,
+        "Fake 4, 1h, 50.0 MB, 30 grabs"
+    );
     browser.assert_clean("a phone's results").await;
 }
 

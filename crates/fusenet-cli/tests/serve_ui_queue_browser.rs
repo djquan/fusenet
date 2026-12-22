@@ -191,9 +191,15 @@ async fn a_selection_moves_no_row_and_the_bar_over_it_stays_on_the_screen() {
     browser
         .wait_for("document.querySelectorAll('#queue > li').length === 12", 15)
         .await;
-    for narrow in [false, true] {
+    for (narrow, face) in [
+        (false, "own"),
+        (true, "own"),
+        (true, "wide"),
+        (true, "large"),
+    ] {
         if narrow {
             phone(&browser).await;
+            browser.face(face).await;
         }
         let tops = "Array.from(document.querySelectorAll('#queue > li'), (row) => row.getBoundingClientRect().top)";
         let before = browser.eval(tops).await;
@@ -201,7 +207,7 @@ async fn a_selection_moves_no_row_and_the_bar_over_it_stays_on_the_screen() {
         browser
             .wait_for("document.getElementById('bulk').hidden === false", 5)
             .await;
-        assert_eq!(browser.eval(tops).await, before, "narrow: {narrow}");
+        assert_eq!(browser.eval(tops).await, before, "narrow: {narrow}, {face}");
         let bar = browser
             .eval(
                 "(() => { const r = document.getElementById('bulk').getBoundingClientRect(); \
@@ -210,7 +216,7 @@ async fn a_selection_moves_no_row_and_the_bar_over_it_stays_on_the_screen() {
                  return [r.left >= 0 && r.right <= innerWidth && r.bottom <= floor && r.top > 0, document.documentElement.scrollWidth <= innerWidth]; })()",
             )
             .await;
-        assert_eq!(bar, json!([true, true]), "narrow: {narrow}");
+        assert_eq!(bar, json!([true, true]), "narrow: {narrow}, {face}");
         // The last row can be scrolled clear of the bar.
         let clear = browser
             .eval(
@@ -220,7 +226,7 @@ async fn a_selection_moves_no_row_and_the_bar_over_it_stays_on_the_screen() {
                  scrollTo({ top: 0, behavior: 'instant' }); return clear; })()",
             )
             .await;
-        assert_eq!(clear, true, "narrow: {narrow}");
+        assert_eq!(clear, true, "narrow: {narrow}, {face}");
         browser.click("#bulk [data-bulk=clear]").await;
         browser
             .wait_for("document.getElementById('bulk').hidden === true", 5)
