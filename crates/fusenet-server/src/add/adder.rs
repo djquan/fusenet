@@ -17,7 +17,7 @@ use super::name::{
 };
 use super::{Parses, Wake};
 use crate::domain::{
-    Credential, FetchUrl, GrabOrigin, NzoId, ReleaseLink, Source, Target, Timestamp,
+    Credential, FetchUrl, GrabOrigin, NzoId, Pp, ReleaseLink, Source, Target, Timestamp,
 };
 use crate::settings::{Live, Snapshot};
 use crate::store::{Added, JobRelease, LibraryGrab, NewGrab, NewJob, Store, StoreError};
@@ -298,10 +298,13 @@ impl Adder {
             wanted,
             facts.category.as_deref(),
         );
-        let output_dir = if matches!(along, Along::Library(..)) {
-            chosen.output_dir.join(crate::collect::INCOMING)
+        // The import files what is in the post, so a release of a library is unpacked whatever the
+        // settings leave to another program.
+        let (output_dir, pp) = if matches!(along, Along::Library(..)) {
+            let incoming = chosen.output_dir.join(crate::collect::INCOMING);
+            (incoming, chosen.pp.max(Pp::Unpack))
         } else {
-            chosen.output_dir
+            (chosen.output_dir, chosen.pp)
         };
         let target = Target {
             output_dir,
@@ -314,7 +317,7 @@ impl Adder {
             name: named.name,
             category: chosen.category,
             priority: chosen.priority,
-            pp: chosen.pp,
+            pp,
             script: chosen.script,
             paused: chosen.paused,
             passwords,
