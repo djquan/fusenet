@@ -742,4 +742,40 @@ mod tests {
         }
         fs::remove_dir_all(&base).unwrap();
     }
+
+    /// Where the rename is refused, as in a work directory nobody may write in or on a filesystem that
+    /// joins disks, the job's directory keeps the name a run looks for until it is gone.
+    #[test]
+    fn a_job_that_keeps_its_name_while_it_is_deleted_keeps_its_lock_too() {
+        use std::os::unix::fs::PermissionsExt;
+        let base = scratch("discard-locked");
+        let id = JobId::from_nzb_bytes(b"nzb");
+        let dir = WorkDir::open(&base, id, b"nzb").unwrap();
+        fs::write(&dir.journal, b"records").unwrap();
+        let folders: Vec<_> = (0..16)
+            .map(|n| dir.root.join(format!("more-{n}")))
+            .collect();
+        for folder in &folders {
+            fs::create_dir(folder).unwrap();
+            for n in 0..1_000 {
+                fs::write(folder.join(format!("file-{n}")), b"").unwrap();
+            }
+        }
+        let mode = |bits| fs::set_permissions(&base, fs::Permissions::from_mode(bits)).unwrap();
+        mode(0o555);
+        let deleting = std::thread::spawn({
+            let base = base.clone();
+            move || WorkDir::discard(&base, id).map_err(|error| error.to_string())
+        });
+        while folders.iter().all(|folder| folder.exists()) {}
+        let taken = hold_journal(&dir.root).is_ok_and(|journal| journal.is_some());
+        let left = folders.iter().filter(|folder| folder.exists()).count();
+        let _ = deleting.join().unwrap();
+        mode(0o755);
+        fs::remove_dir_all(&base).unwrap();
+        assert!(
+            !taken,
+            "a run took the job with {left} of its folders left to delete"
+        );
+    }
 }

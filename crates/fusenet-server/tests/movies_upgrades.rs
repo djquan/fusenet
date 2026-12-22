@@ -497,6 +497,20 @@ async fn a_first_file_that_was_fetched_is_not_filed_below_an_empty_mount_point()
     assert_eq!(fetching(&w).await, Some(job), "it is tried again");
 }
 
+/// The version before this one filed the first movie, and left neither the folder nor the row that this
+/// one tells a library by. The store has the file it filed there.
+#[tokio::test]
+async fn a_library_that_an_earlier_version_filed_in_is_told_from_an_empty_mount_point() {
+    let (mut w, _) = with_720().await;
+    fs::remove_dir_all(w.library.join(INCOMING)).unwrap();
+    w.sql(|conn| conn.execute("DELETE FROM meta WHERE key = 'libraries'", []))
+        .unwrap();
+    unmount(&w);
+    add_second(&w).await;
+    w.step().await;
+    assert!(fetching(&w).await.is_none(), "nothing is grabbed");
+}
+
 /// Whoever empties a library leaves what is hidden in it, or puts something in it.
 #[tokio::test]
 async fn a_library_that_somebody_emptied_takes_movies_again() {
