@@ -129,10 +129,16 @@ impl Scheduler {
     /// Fails the job when nothing has come in for too long while there is still work: every
     /// server it could use is backing off, in the penalty box, failing every request, or holding
     /// a connection open in silence. A byte of an article counts, however long the article
-    /// takes. Looked at on the progress tick, so the limit is kept to a fifth of a second.
+    /// takes, and so does a writer at work: the connections wait for it, so a disk that stalls
+    /// makes the servers look silent. Looked at on the progress tick, so the limit is kept to a
+    /// fifth of a second.
     pub(super) fn check_stall(&mut self) -> Result<(), Stop> {
         let heard = self.heard.load(Ordering::Relaxed);
-        if heard != self.heard_seen {
+        let at_disk = self
+            .writers_busy
+            .iter()
+            .any(|busy| busy.load(Ordering::Relaxed));
+        if heard != self.heard_seen || at_disk {
             self.heard_seen = heard;
             self.last_progress = Instant::now();
         }

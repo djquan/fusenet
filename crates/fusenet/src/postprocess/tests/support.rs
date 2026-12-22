@@ -437,7 +437,7 @@ impl Rig {
                         _ => {}
                     }
                 }
-                writer.await.unwrap();
+                writer.task.await.unwrap();
                 finals
             });
         for done in finals {

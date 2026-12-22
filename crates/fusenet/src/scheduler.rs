@@ -243,6 +243,8 @@ pub(crate) struct Scheduler {
     tasks: JoinSet<()>,
     writer_senders: Vec<std::sync::mpsc::Sender<WriterCommand>>,
     writer_joins: Vec<JoinHandle<()>>,
+    /// Each writer's word on whether it is carrying a command out.
+    writers_busy: Vec<Arc<AtomicBool>>,
     /// The job's place at the download gate, while it asks for or holds the slot.
     seat: Option<Seat>,
     /// The post gate's permit, from the end of the download to the end of the job.
@@ -259,8 +261,8 @@ pub(crate) struct Scheduler {
     counters: Counters,
     meter: RateMeter,
     started: Instant,
-    /// When a byte of an article last arrived, an article was last answered for or written,
-    /// or the job last started or resumed.
+    /// When a byte of an article last arrived, an article was last answered for or written, a
+    /// writer was last seen at work, or the job last started or resumed.
     last_progress: Instant,
     /// Body bytes the connections have received, shared with them.
     heard: Arc<AtomicU64>,
@@ -402,6 +404,7 @@ impl Scheduler {
             tasks: JoinSet::new(),
             writer_senders: Vec::new(),
             writer_joins: Vec::new(),
+            writers_busy: Vec::new(),
             seat: None,
             post: None,
             start_paused: false,
@@ -653,7 +656,7 @@ impl Scheduler {
         }
         for kept in kept {
             let (sender, receiver) = std::sync::mpsc::channel();
-            self.writer_joins.push(writer::spawn(
+            let writer = writer::spawn(
                 receiver,
                 self.inbox_tx.clone(),
                 self.job.work.partial.clone(),
@@ -661,7 +664,9 @@ impl Scheduler {
                 Arc::clone(&self.resources.pool),
                 self.journal.moves(),
                 kept,
-            ));
+            );
+            self.writer_joins.push(writer.task);
+            self.writers_busy.push(writer.busy);
             self.writer_senders.push(sender);
         }
     }
