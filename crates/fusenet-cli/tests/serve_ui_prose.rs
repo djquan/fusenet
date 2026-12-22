@@ -12,7 +12,7 @@ use crate::support;
 use std::collections::BTreeSet;
 use std::path::Path;
 
-use fusenet_testserver::{FakeShow, TvmazeConfig, TvmazeServer};
+use fusenet_testserver::{FakeMovie, FakeShow, TmdbConfig, TmdbServer, TvmazeConfig, TvmazeServer};
 use support::indexers::{Opts as WorldOpts, World};
 use support::markup::unescape;
 use support::sab::multipart;
@@ -59,18 +59,22 @@ const STOPS: [&str; 26] = [
 ];
 
 /// The pages a signed-in visitor opens, in every state.
-const PAGES: [&str; 18] = [
+const PAGES: [&str; 22] = [
     "/queue",
     "/history",
     "/search",
     "/series",
     "/series/wanted",
     "/series/upcoming",
+    "/movies",
+    "/movies/wanted",
+    "/movies/upcoming",
     "/settings/servers",
     "/settings/indexers",
     "/settings/categories",
     "/settings/downloads",
     "/settings/series",
+    "/settings/movies",
     "/settings/apps",
     "/settings/security",
     "/settings/import",
@@ -252,13 +256,24 @@ async fn read_the_ui() -> BTreeSet<String> {
     ]))
     .await
     .unwrap();
+    let tmdb = TmdbServer::start(TmdbConfig::new(
+        "key",
+        vec![
+            FakeMovie::new(603, "Quiet Harbor", Some("2019-02-10")),
+            FakeMovie::new(604, "Low Tide", Some("2097-02-10")),
+        ],
+    ))
+    .await
+    .unwrap();
     let world = World::start(
         "prose-full",
         WorldOpts {
             make: Make {
                 downloads: format!(
-                    "[[category]]\nname = \"tv\"\ndir = \"tv\"\n\n[series]\nmetadata_url = \"{}\"\n",
+                    "[[category]]\nname = \"tv\"\ndir = \"tv\"\n\n[series]\nmetadata_url = \"{}\"\n\n\
+                     [movies]\nmetadata_url = \"{}\"\napi_key = \"key\"\n",
                     tvmaze.url(),
+                    tmdb.url(),
                 ),
                 ..Make::default()
             },
@@ -283,8 +298,17 @@ async fn read_the_ui() -> BTreeSet<String> {
         .send(&visit.htmx(full, "/series/add/526").form(&[]))
         .await;
     assert_eq!(added.status, 200, "{}", added.text());
+    for id in [603, 604] {
+        let added = visit.htmx(full, &format!("/movies/add/{id}")).form(&[]);
+        let added = full.serve.send(&added).await;
+        assert_eq!(added.status, 200, "{}", added.text());
+    }
     every_page(&mut prose, full).await;
     for path in [
+        "/movies/add",
+        "/movies/add?q=quiet",
+        "/movies/add?q=nothing+has+this",
+        "/movies/1",
         "/series/add",
         "/series/add?q=office",
         "/series/add?q=nothing+has+this",

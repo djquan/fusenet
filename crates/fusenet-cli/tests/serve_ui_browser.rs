@@ -117,6 +117,7 @@ async fn every_page_loads_with_no_csp_violation_and_no_script_error_in_light_and
             ("/history", "History"),
             ("/search", "Search"),
             ("/series", "Series"),
+            ("/movies", "Movies"),
             ("/settings/indexers", "Settings"),
             ("/settings/servers", "Settings"),
             ("/system/status", "System"),
@@ -138,7 +139,7 @@ async fn every_page_loads_with_no_csp_violation_and_no_script_error_in_light_and
                 seen["shell"], "grid",
                 "{path}: the stylesheet applies: {seen}"
             );
-            assert_eq!(seen["nav"], 6, "{path}");
+            assert_eq!(seen["nav"], 7, "{path}");
             assert_eq!(
                 seen["current"],
                 u32::from(path != "/settings/nothing"),
@@ -3208,7 +3209,7 @@ async fn a_show_is_added_with_nothing_set_first_and_its_episodes_are_listed_and_
         browser
             .eval("Array.from(document.querySelectorAll('.nav a')).map((a) => a.firstChild.textContent).join(',')")
             .await,
-        "Queue,Search,Series,History,Settings,System"
+        "Queue,Search,Series,Movies,History,Settings,System"
     );
     browser
         .assert_clean("the Series page of a fresh server")

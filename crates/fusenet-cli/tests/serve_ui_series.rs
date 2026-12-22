@@ -2866,7 +2866,9 @@ async fn the_pages_have_the_headers_of_every_page_and_load_nothing_inline() {
         .collect();
     assert_eq!(
         labels,
-        ["Queue", "Search", "Series", "History", "Settings", "System"]
+        [
+            "Queue", "Search", "Series", "Movies", "History", "Settings", "System"
+        ]
     );
     assert!(
         nav.contains("href=\"/series\" aria-current=\"page\">Series"),

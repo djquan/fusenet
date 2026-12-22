@@ -47,12 +47,12 @@ async fn a_movie_that_is_out_is_grabbed_and_filed_under_its_title_and_year() {
     let id = world.add(7).await;
     world.step().await;
     let job = world.job_of(id).await;
-    assert_eq!(world.downloaded(), [best.clone()]);
+    assert_eq!(world.downloaded(), std::slice::from_ref(&best));
     world.completed(&job).await;
     world.step().await;
     let name = format!("Quiet Harbor ({})", world.year(-100));
     let path = format!("{name}/{name} [1080p WEB-DL].mkv");
-    assert_eq!(world.library_files(), [path.clone()]);
+    assert_eq!(world.library_files(), std::slice::from_ref(&path));
     assert_eq!(
         std::fs::read(world.library.join(&path)).unwrap(),
         world.video(0)

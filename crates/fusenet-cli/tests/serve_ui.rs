@@ -15,12 +15,13 @@ const CSP: &str = "default-src 'self'; script-src 'self'; frame-ancestors 'self'
                    base-uri 'none'; form-action 'self'; object-src 'none'";
 
 /// The pages that need a session, with the entry of the navigation each marks as the current one.
-const PAGES: [(&str, &str); 10] = [
+const PAGES: [(&str, &str); 11] = [
     ("/", "Queue"),
     ("/queue", "Queue"),
     ("/history", "History"),
     ("/search", "Search"),
     ("/series", "Series"),
+    ("/movies", "Movies"),
     ("/series/wanted", "Series"),
     ("/series/upcoming", "Series"),
     ("/settings/indexers", "Settings"),
@@ -392,6 +393,7 @@ async fn each_page_has_the_navigation_and_marks_its_own_entry() {
         ("/queue", "Queue"),
         ("/search", "Search"),
         ("/series", "Series"),
+        ("/movies", "Movies"),
         ("/history", "History"),
         ("/settings/servers", "Settings"),
         ("/system/status", "System"),
