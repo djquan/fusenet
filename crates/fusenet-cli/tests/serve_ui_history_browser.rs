@@ -613,6 +613,14 @@ async fn on_a_phone_history_starts_with_its_rows_and_each_is_short() {
         "with the longer words of an older job"
     );
 
+    // Details is a word there too: a bare mark beside Retry read as Play.
+    assert_eq!(
+        browser
+            .eval("Array.from(document.querySelectorAll('.entry-panel > summary')).filter((s) => !/^Details\\b/.test(s.innerText) || s.textContent !== `Details of ${s.closest('li').querySelector('.row-name').textContent}` || parseFloat(getComputedStyle(s).fontSize) < 12 || s.getBoundingClientRect().height < 44).length")
+            .await,
+        0
+    );
+
     // What there is to do to all of it, and what it adds up to, is behind one button.
     let more = "(() => { const menu = document.querySelector('#history-acts .menu-items'); const r = menu.getBoundingClientRect(); return [menu.checkVisibility(), r.left >= 0 && r.right <= innerWidth, menu.querySelector('.facts-line')?.checkVisibility() ?? null]; })()";
     assert_eq!(browser.eval(more).await[0], false);
