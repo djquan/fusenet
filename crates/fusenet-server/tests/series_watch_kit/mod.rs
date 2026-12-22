@@ -87,7 +87,7 @@ pub struct SearchRow {
     pub scope: String,
     /// When it finished; `None` while it waits.
     pub finished: Option<i64>,
-    /// The releases it grabbed.
+    /// The episodes that the releases it grabbed hold.
     pub grabbed: Option<i64>,
     /// Why it grabbed nothing.
     pub note: Option<String>,

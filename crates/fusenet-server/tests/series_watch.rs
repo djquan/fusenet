@@ -9,7 +9,8 @@
 use crate::series_kit::{DAY, OFFICE, office};
 use crate::series_watch_kit::{SearchRow, Spec, World, pack, release};
 
-use fusenet_server::domain::{EpisodeState, Monitor, SeriesTarget};
+use fusenet_server::domain::{EpisodeState, Monitor, SeriesId, SeriesTarget};
+use fusenet_server::series::Watch;
 use fusenet_testserver::{ErrorReply, FakeShow, IndexerFaults, Release, Takedown};
 use fusenet_tv::Resolution;
 use fusenet_tv::choose::ResolutionFilter;
@@ -860,11 +861,7 @@ async fn a_step_asks_the_indexers_at_most_twenty_times_and_the_rest_waits_for_th
 
     w.step().await;
     assert_eq!(season_searches(&w).len(), 20);
-    assert_eq!(
-        w.queued().await,
-        4,
-        "the four left are in the queue as they were cut"
-    );
+    assert_eq!(w.queued().await, 1, "the search of the show goes on");
 
     w.step().await;
     let searches = season_searches(&w);
@@ -879,6 +876,100 @@ async fn a_step_asks_the_indexers_at_most_twenty_times_and_the_rest_waits_for_th
         (1..=24).collect(),
         "every season that wants an episode was asked for, each once"
     );
+}
+
+/// Twenty-four seasons of three episodes each, and a pack of the first. The queue is paused, so
+/// that no job ends and every grab stays live.
+async fn many_seasons() -> (World, SeriesId) {
+    let w = World::start(spec()).await;
+    w.dispatcher.pause_all(None).await.unwrap();
+    let mut show = FakeShow::new(OFFICE, "The Office", Some("2005-03-24")).tvdb(TVDB);
+    for season in 1..=24 {
+        for number in 1..=3 {
+            show = show.episode(season, number, "Episode", Some(w.now() - DAY));
+        }
+    }
+    w.tvmaze.set_shows(vec![show]);
+    w.indexer.set_releases(vec![pack(
+        "The.Office.S01.1080p.WEB.h264-FUSE",
+        Some(TVDB),
+        1,
+        w.nzb(0),
+    )]);
+    let id = w.add_all(OFFICE).await;
+    (w, id)
+}
+
+/// Lists two episodes of the last season, after the feed of the first step was read.
+fn list_the_last_season(w: &World) {
+    let of = |number, file| {
+        let title = format!("The.Office.S24E{number:02}.1080p.WEB.h264-FUSE");
+        release(&title, Some(TVDB), 24, number, w.nzb(file))
+    };
+    w.indexer.set_releases(vec![of(1, 1), of(2, 2)]);
+}
+
+#[tokio::test]
+async fn a_search_of_a_show_ends_once_with_the_episodes_it_grabbed_over_all_its_seasons() {
+    let (mut w, id) = many_seasons().await;
+    w.step().await;
+    assert_eq!(w.live_titles().await.len(), 1);
+    assert!(
+        w.searches(id).iter().all(|row| row.finished.is_none()),
+        "twenty seasons are asked for, and the search says nothing yet"
+    );
+
+    list_the_last_season(&w);
+    w.advance(60);
+    w.step().await;
+    assert_eq!(w.live_titles().await.len(), 3);
+    assert_eq!(
+        w.searches(id),
+        [SearchRow::done("show", w.now(), 5, None)],
+        "a pack of three episodes and two by themselves are five, and no season has a row"
+    );
+}
+
+#[tokio::test]
+async fn a_persons_search_of_a_show_says_what_it_grabbed_before_the_indexers_went_silent() {
+    let (mut w, id) = many_seasons().await;
+    w.app
+        .series()
+        .ask_search(SeriesTarget::Show(id))
+        .await
+        .unwrap();
+    w.step().await;
+    w.indexer.set_faults(down());
+    w.advance(60);
+    w.step().await;
+    assert_eq!(
+        w.searches(id),
+        [SearchRow::done(
+            "show",
+            w.now(),
+            3,
+            Some("no indexer answered")
+        )]
+    );
+}
+
+#[tokio::test]
+async fn a_search_the_server_stopped_in_the_middle_of_is_run_again_and_grabs_nothing_twice() {
+    let (mut w, _) = many_seasons().await;
+    w.step().await;
+    let first = w.live_titles().await;
+    list_the_last_season(&w);
+    // A new watcher knows nothing of what the last one asked.
+    w.watch = Watch::new(w.app.clone()).stepped();
+    for _ in 0..2 {
+        w.advance(60);
+        w.step().await;
+    }
+    let titles = w.live_titles().await;
+    assert_eq!(titles.len(), 3, "{titles:?}");
+    assert_eq!(titles[0], first[0]);
+    assert_eq!(w.downloaded().len(), 3);
+    assert_eq!(w.queued().await, 0);
 }
 
 /// `count` releases of the episode, the newest first, all newer than a release that
@@ -1030,21 +1121,11 @@ async fn a_season_search_cut_at_its_last_page_asks_for_each_episode_it_still_wan
         ["1", "2"],
         "then each episode it still wanted is asked for once"
     );
-    let (e1, e2) = (w.episode(id, 1, 1).await.id, w.episode(id, 1, 2).await.id);
     let now = w.now();
     assert_eq!(
         w.searches(id),
-        [
-            SearchRow::done("show", now, 0, None),
-            SearchRow::done("season 1", now, 0, None),
-            SearchRow::done(&format!("episode {}", e1.get()), now, 1, None),
-            SearchRow::done(
-                &format!("episode {}", e2.get()),
-                now,
-                0,
-                Some("nothing found")
-            ),
-        ]
+        [SearchRow::done("show", now, 1, None),],
+        "one search with one result, whatever it had to ask"
     );
 }
 
@@ -1099,10 +1180,7 @@ async fn a_daily_show_whose_season_search_is_cut_asks_for_no_episode_one_by_one(
     let now = w.now();
     assert_eq!(
         w.searches(id),
-        [
-            SearchRow::done("show", now, 0, None),
-            SearchRow::done("season 2024", now, 0, Some("nothing found")),
-        ]
+        [SearchRow::done("show", now, 0, Some("nothing found")),]
     );
     assert!(w.live_titles().await.is_empty());
 }
@@ -1320,12 +1398,8 @@ async fn a_search_that_ran_keeps_what_it_grabbed_and_why_it_grabbed_nothing_for_
     assert_eq!(w.queued().await, 0, "nothing waits");
     assert_eq!(
         w.searches(id),
-        [
-            SearchRow::done("show", started, 0, None),
-            SearchRow::done("season 1", started, 2, None),
-            SearchRow::done("season 2", started, 0, Some("nothing found")),
-        ],
-        "each search that ran is kept with what it came to"
+        [SearchRow::done("show", started, 2, None),],
+        "the search that ran is kept with what it came to"
     );
 
     let e1 = w.episode(id, 1, 1).await.id;
