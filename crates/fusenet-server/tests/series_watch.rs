@@ -127,6 +127,16 @@ async fn a_search_grabs_the_wanted_aired_episode_and_not_an_unaired_an_unmonitor
         w.state(id, 1, 1).await,
         EpisodeState::Grabbed(grabs[0].nzo_id.clone())
     );
+    let job = grabs[0].nzo_id.clone();
+    let shows = w.app.series().shows_of(vec![job.clone()]).await.unwrap();
+    assert_eq!(
+        (shows[&job].title.as_str(), shows[&job].path()),
+        (
+            "The Office",
+            format!("/series/{id}#episode-{}", grabs[0].episodes[0])
+        ),
+        "the job leads back to the row of its episode"
+    );
     assert_eq!(w.state(id, 1, 2).await, EpisodeState::Unmonitored);
     assert!(matches!(w.state(id, 1, 3).await, EpisodeState::Have(_)));
     assert_eq!(w.state(id, 2, 1).await, EpisodeState::Unaired);

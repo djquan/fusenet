@@ -999,6 +999,42 @@ async fn the_job_of_a_shows_grab_and_the_grab_are_written_in_one_commit() {
     assert_eq!((rig.count("job"), rig.count("series_grab")), (1, 1));
 }
 
+/// A job of the Queue or of History leads to the show that grabbed it, at its first episode.
+#[tokio::test]
+async fn the_show_of_a_job_is_the_one_whose_grab_it_is_at_the_first_episode_of_the_grab() {
+    let rig = rig();
+    let id = rig.add(three(1, "Show"), Monitor::All).await;
+    let ids: Vec<EpisodeId> = rig.episodes(id).await.iter().map(|e| e.4).collect();
+    let (pack, settled, by_hand) = (nzo(), nzo(), nzo());
+    for (job, episodes) in [(&pack, &ids[1..]), (&settled, &ids[..1])] {
+        rig.store
+            .record_series_grab(job, grab(id, episodes))
+            .await
+            .unwrap();
+    }
+    rig.store
+        .settle_series_grab(&settled, at(1_500), Settlement::default())
+        .await
+        .unwrap();
+    let found = rig
+        .store
+        .series_of_jobs(vec![pack.clone(), settled.clone(), by_hand.clone()])
+        .await
+        .unwrap();
+    let first = |episode| (id, "Show".to_owned(), episode);
+    assert_eq!(found.get(&pack), Some(&first(ids[1])));
+    assert_eq!(
+        found.get(&settled),
+        Some(&first(ids[0])),
+        "one that ended is the show's still"
+    );
+    assert_eq!(found.get(&by_hand), None);
+
+    rig.store.remove_series(id).await.unwrap();
+    let none = rig.store.series_of_jobs(vec![pack]).await.unwrap();
+    assert!(none.is_empty(), "a show that is removed has no page");
+}
+
 #[tokio::test]
 async fn a_grab_is_live_with_its_episodes_until_it_is_settled_once() {
     let rig = rig();

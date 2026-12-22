@@ -3483,6 +3483,38 @@ async fn a_season_stays_as_it_was_left_and_a_link_to_an_episode_opens_its_season
     browser.assert_clean("the folds of a show").await;
 }
 
+#[tokio::test]
+async fn the_folder_of_settings_series_follows_the_category_that_is_chosen() {
+    let Some(browser) = Browser::start(1280, 900, "light").await else {
+        return;
+    };
+    let world = World::fresh("browser-series-folder").await;
+    let url = base(&world.stack);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser.goto(&format!("{url}/settings/series")).await;
+    let folder = "document.getElementById('series-dir').value";
+    assert_eq!(browser.eval(folder).await, "series");
+    browser
+        .eval("(() => { const c = document.getElementById('series-category'); c.value = 'movies'; c.dispatchEvent(new Event('change', { bubbles: true })); return true; })()")
+        .await;
+    browser
+        .wait_for(&format!("{folder} === 'movies'"), 15)
+        .await;
+    assert_eq!(
+        browser
+            .eval("document.getElementById('series-category').value")
+            .await,
+        "movies",
+        "the choice stays"
+    );
+    browser.click("#series-form button[type=submit]").await;
+    browser
+        .wait_for("document.querySelector('[data-done]') !== null", 15)
+        .await;
+    assert_eq!(browser.eval(folder).await, "movies");
+    browser.assert_clean("Settings, Series").await;
+}
+
 /// How many elements of the page ask the server on a timer.
 const POLLERS: &str = "document.querySelectorAll('[hx-trigger*=\"every\"]').length";
 

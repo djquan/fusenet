@@ -1041,7 +1041,8 @@ fn category_options(html: &str) -> Vec<(String, bool)> {
 }
 
 #[tokio::test]
-async fn the_series_tab_of_settings_is_one_select_of_the_categories() {
+async fn the_series_tab_of_settings_is_a_select_of_the_categories_and_the_folder_of_the_chosen_one()
+{
     let world = World::fresh("series-category-tab").await;
     let page = world.get("/settings/series").await;
     assert_eq!(page.status, 200);
@@ -1131,6 +1132,107 @@ async fn a_name_that_is_no_category_is_refused_and_nothing_is_written() {
         std::fs::read_to_string(&world.stack.serve.config).unwrap(),
         before,
         "nothing was written"
+    );
+}
+
+/// What the box of the folder holds, and the path under it.
+fn folder(html: &str) -> (String, Option<String>) {
+    let part = between(html, "<div id=\"series-folder\"", "</form>").unwrap();
+    let tag = between(part, "<input id=\"series-dir\"", ">").unwrap();
+    let path = between(part, "<code>", "</code>").map(|path| path.replace("<wbr>", ""));
+    (between(tag, "value=\"", "\"").unwrap().to_owned(), path)
+}
+
+/// The auditor asked where episodes are saved, and the page with that name on it did not say
+/// (series-15). It is the folder of the category, checked and written as Settings, Categories does.
+#[tokio::test]
+async fn settings_series_says_where_episodes_are_saved_and_changes_it() {
+    let world = World::fresh("series-folder").await;
+    let save = |fields: Vec<(&'static str, String)>| {
+        let world = &world;
+        async move {
+            let fields: Vec<(&str, &str)> = fields.iter().map(|(k, v)| (*k, v.as_str())).collect();
+            world.form("/settings/series/save", &fields).await
+        }
+    };
+    let config = || std::fs::read_to_string(&world.stack.serve.config).unwrap();
+    let html = world.get("/settings/series").await.text();
+    assert!(html.contains("<label for=\"series-dir\">Folder</label>"));
+    let (own, path) = folder(&html);
+    assert_eq!(own, "series", "the folder the first add makes");
+    assert!(path.unwrap().ends_with("/series"), "and where that is");
+
+    // Another category: its own folder, which no script needs to send again.
+    let tv = world.get("/settings/series?category=tv").await.text();
+    assert_eq!(folder(&tv).0, "tv");
+    let saved = save(vec![
+        ("category", "tv".into()),
+        ("dir", "series".into()),
+        ("was_dir", "series".into()),
+    ])
+    .await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    assert_eq!(folder(&world.get("/settings/series").await.text()).0, "tv");
+
+    // A folder that cannot be one is refused on its field, and neither value is written.
+    let kept = config();
+    for wrong in ["../out", "/no/such/disk/tv"] {
+        let refused = save(vec![
+            ("category", "movies".into()),
+            ("dir", wrong.into()),
+            ("was_dir", "movies".into()),
+        ])
+        .await;
+        assert_eq!(refused.status, 422, "{wrong}");
+        let html = refused.text();
+        assert!(
+            html.contains("class=\"field-error\" id=\"series-dir-note\""),
+            "{html}"
+        );
+        assert_eq!(folder(&html).0, wrong, "what was typed stays");
+        assert_eq!(config(), kept, "{wrong}");
+    }
+
+    let library = world.library().display().to_string();
+    let saved = save(vec![
+        ("category", "tv".into()),
+        ("dir", library.clone()),
+        ("was_dir", "tv".into()),
+    ])
+    .await;
+    assert_eq!(saved.status, 303, "{}", saved.text());
+    assert_eq!(
+        folder(&world.get("/settings/series").await.text()),
+        (library.clone(), None),
+        "a full path says itself"
+    );
+    assert!(config().contains(&format!("dir = \"{library}\"")));
+    let categories = world.get("/settings/categories").await.text();
+    assert!(
+        categories.contains(&format!("value=\"{library}\"")),
+        "it is the category's own folder"
+    );
+
+    // The category no add has made yet gets its folder here too.
+    let fresh = World::fresh("series-folder-fresh").await;
+    let answer = fresh
+        .form(
+            "/settings/series/save",
+            &[
+                ("category", "series"),
+                ("dir", "shows"),
+                ("was_dir", "series"),
+            ],
+        )
+        .await;
+    assert_eq!(answer.status, 303, "{}", answer.text());
+    let html = fresh.get("/settings/series").await.text();
+    assert_eq!(folder(&html).0, "shows");
+    fresh.add(526, "any", "none").await;
+    assert_eq!(
+        folder(&fresh.get("/settings/series").await.text()).0,
+        "shows",
+        "and the first add leaves it"
     );
 }
 
