@@ -163,6 +163,7 @@ fn offer(indexer: u16, title: &str) -> Offer {
 fn main() {
     let show = Show {
         keys: vec![key("The Office")],
+        doubtful: Vec::new(),
         tvdb: Some(73244),
         tvmaze: Some(526),
         year: Some(2005),

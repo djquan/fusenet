@@ -47,8 +47,11 @@ impl FromStr for ResolutionFilter {
 /// The show a release must belong to.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Show {
-    /// The show's title keys, made with [`crate::title::key`]. An empty key matches nothing.
+    /// The keys, made with [`crate::title::key`], of the titles that mean this show and no other.
+    /// An empty key matches nothing.
     pub keys: Vec<String>,
+    /// The titles that do not mean this show by themselves. A title is in `keys` or here.
+    pub doubtful: Vec<Doubtful>,
     /// TheTVDB id.
     pub tvdb: Option<u32>,
     /// TVmaze id.
@@ -61,6 +64,25 @@ pub struct Show {
     pub country: Option<String>,
     /// What it is wanted in.
     pub wish: Wish,
+}
+
+/// A title of a show that a release may have and be of another show.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Doubtful {
+    /// Its key, made with [`crate::title::key`].
+    pub key: String,
+    /// The other watched shows that have it. None for a title that means no show by itself, being
+    /// too short or too common.
+    pub namesakes: Vec<Namesake>,
+}
+
+/// What tells another show of the same title from this one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Namesake {
+    /// The year of its first episode.
+    pub year: Option<u16>,
+    /// The country of its network, as ISO 3166 gives it.
+    pub country: Option<String>,
 }
 
 /// What one season holds, for the season pack rule.
@@ -184,9 +206,10 @@ pub struct Pick {
 ///    show's key lacks, when the word names the show's own country: `The.Office.US` is the
 ///    show `The Office` of the `US`, not the one of `GB`, and no show whose country is not
 ///    known. It is tried after the whole key, so a show whose title ends in such a word keeps
-///    it. A release that has nothing but an absolute number is this show by its title alone, an
-///    equal id or not: `Show Second Season - 05` has the ids of `Show`, and is not its fifth
-///    episode.
+///    it. A title that is [doubtful](Show::doubtful) is this show only when an equal id says so, or
+///    when the year or the country it names is this show's and no namesake's. A release that has
+///    nothing but an absolute number needs a title of the show, an equal id or not:
+///    `Show Second Season - 05` has the ids of `Show`, and is not its fifth episode.
 /// 3. Every episode it covers gains by it: it is wanted, or it has a file that the offer
 ///    [beats](Wish::beats) at `now`, in unix seconds. A season pack also needs its season fully
 ///    aired and every monitored episode of it to gain.
@@ -231,13 +254,18 @@ pub fn is_numbered_release(show: &Show, numbers: &Numbers, offer: &Offer) -> boo
 /// The release the offer's title reads as, when it is of the show.
 fn numbered_release(show: &Show, numbers: &Numbers, offer: &Offer) -> Option<Release> {
     let release = parse_as(&offer.title, numbers.scheme())?;
-    let counts = match release.numbering {
+    let needs_title = match release.numbering {
         // The reader of a show numbered by seasons reads a day too, and the show has none.
-        Numbering::Daily(_) => numbers.scheme() == Scheme::Daily,
-        Numbering::Absolute(_) => is_titled(show, &release),
-        _ => true,
+        Numbering::Daily(_) if numbers.scheme() != Scheme::Daily => return None,
+        Numbering::Absolute(_) => true,
+        _ => false,
     };
-    (counts && is_this_show(show, offer, &release)).then_some(release)
+    let is_this_show = match same_id(show, offer) {
+        Some(true) => !needs_title || titled(show, &release) != Titled::No,
+        Some(false) => false,
+        None => titled(show, &release) == Titled::Yes,
+    };
+    is_this_show.then_some(release)
 }
 
 /// An offer that passed every rule.
@@ -292,26 +320,50 @@ impl Candidate {
     }
 }
 
-fn is_this_show(show: &Show, offer: &Offer, release: &Release) -> bool {
+/// Whether an id of a kind that both the offer and the show have is equal. `None` when they share no
+/// kind.
+fn same_id(show: &Show, offer: &Offer) -> Option<bool> {
     let compared: Vec<bool> = [(offer.tvdb, show.tvdb), (offer.tvmaze, show.tvmaze)]
         .into_iter()
         .filter_map(|(item, show)| Some(item? == show?))
         .collect();
-    if !compared.is_empty() {
-        return compared.contains(&true);
-    }
-    is_titled(show, release)
+    (!compared.is_empty()).then(|| compared.contains(&true))
 }
 
-/// Whether the title of the release is the show's.
-fn is_titled(show: &Show, release: &Release) -> bool {
+/// Whether the title of a release is the show's.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Titled {
+    Yes,
+    /// It is, and it may be another show's: an id has to agree.
+    Doubtful,
+    No,
+}
+
+fn titled(show: &Show, release: &Release) -> Titled {
     let name = Name::new(&release.show);
     if name.key.is_empty() || name.year.is_some_and(|year| show.year != Some(year)) {
-        return false;
+        return Titled::No;
     }
-    show.keys.contains(&name.key)
-        || name
-            .without_country
-            .as_ref()
-            .is_some_and(|key| show.keys.contains(key) && name.country == show.country.as_deref())
+    let of_country =
+        (name.without_country.as_ref()).filter(|_| name.country == show.country.as_deref());
+    if show.keys.contains(&name.key) || of_country.is_some_and(|key| show.keys.contains(key)) {
+        return Titled::Yes;
+    }
+    let told = |doubtful: &Doubtful| {
+        let namesakes = &doubtful.namesakes;
+        let by_year = name.year.is_some() && namesakes.iter().all(|other| other.year != name.year);
+        let by_country = of_country == Some(&doubtful.key)
+            && (namesakes.iter()).all(|other| other.country.as_deref() != name.country);
+        !namesakes.is_empty() && (by_year || by_country)
+    };
+    let mut doubtful = (show.doubtful.iter())
+        .filter(|doubtful| doubtful.key == name.key || of_country == Some(&doubtful.key))
+        .peekable();
+    if doubtful.peek().is_none() {
+        Titled::No
+    } else if doubtful.any(told) {
+        Titled::Yes
+    } else {
+        Titled::Doubtful
+    }
 }

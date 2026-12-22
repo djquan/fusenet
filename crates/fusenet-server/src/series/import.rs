@@ -29,7 +29,8 @@ use fusenet_tv::title::key;
 use fusenet_tv::upgrade::Picture;
 use fusenet_tv::{Numbers, Quality, Scheme};
 
-use super::model::{held_file, keys, numbers, wish};
+use super::model::{held_file, numbers, wish};
+use super::titles;
 
 use crate::collect::files::{
     Listing, MAX_NAME_BYTES, Seen, Video, cut, is_folder, list_videos, look, make_sure_of,
@@ -159,7 +160,7 @@ pub(super) fn naming(rows: &SeriesEpisodes, grab: &SeriesGrab) -> Naming {
         .find(of_grab)
         .unwrap_or_else(|| numbers(rows, own));
     Naming {
-        titles: keys(&rows.series.title),
+        titles: titles::of_files(&rows.series, &rows.titles),
         numbers,
     }
 }
@@ -167,7 +168,7 @@ pub(super) fn naming(rows: &SeriesEpisodes, grab: &SeriesGrab) -> Naming {
 /// How the names of a job's videos are read.
 #[derive(Debug, Default)]
 pub(super) struct Naming {
-    /// The keys of the show's title.
+    /// The keys of the show's titles.
     pub titles: Vec<String>,
     /// Which episodes their numbers are.
     pub numbers: Numbers,

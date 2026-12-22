@@ -10,6 +10,7 @@ mod grabs;
 mod refresh;
 mod replace;
 mod searches;
+mod titles;
 
 use std::collections::{BTreeMap, HashMap};
 use std::path::PathBuf;
@@ -35,6 +36,7 @@ pub use refresh::Refreshed;
 pub use replace::ReplaceAsked;
 pub use searches::LastSearch;
 use searches::{Asked, Unanswered, asked_columns, unanswered};
+pub use titles::{NamedShow, TitleRow};
 
 /// A watched show.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -165,8 +167,8 @@ pub struct NewSeries {
     /// looked for in. The show is not stored when it gets another folder
     /// ([`SeriesAdded::Elsewhere`]). `None` when nobody looked.
     pub on_disk: Option<OnDisk>,
-    /// The resolutions it is wanted in.
-    pub resolution: ResolutionFilter,
+    /// What it is wanted in, and whether a lower resolution will do until it is found.
+    pub wish: Wish,
     /// Which of its episodes are monitored, and whether the ones TVmaze adds later are. `All`
     /// also queues a search of the whole show. The show is watched whatever this is.
     pub monitor: Monitor,
@@ -265,6 +267,8 @@ pub struct SeriesCounts {
 pub struct SeriesEpisodes {
     /// The show.
     pub series: SeriesRow,
+    /// Its other titles, in the order they came.
+    pub titles: Vec<TitleRow>,
     /// Its episodes, by season and number.
     pub episodes: Vec<EpisodeRow>,
     /// Its specials with no number, by air date.
@@ -550,6 +554,7 @@ impl Store {
                     .collect::<Result<_, _>>()?;
                 let (search, season_searches) = searches::of_show(&tx, id)?;
                 Ok(Some(SeriesEpisodes {
+                    titles: titles::of_show(&tx, id)?,
                     search,
                     season_searches,
                     series,
@@ -756,8 +761,8 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
     let id: i64 = conn
         .prepare(
             "INSERT INTO series (tvmaze, tvdb, imdb, title, year, status, network, country, \
-             folder, resolution, monitored, monitor_new, added, refreshed, numbering) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?12, ?13) RETURNING id",
+             folder, resolution, monitored, monitor_new, added, refreshed, numbering, upgrade) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, 1, ?11, ?12, ?12, ?13, ?14) RETURNING id",
         )?
         .query_row(
             params![
@@ -770,10 +775,11 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
                 show.network,
                 show.country,
                 folder,
-                new.resolution.to_string(),
+                new.wish.resolution.to_string(),
                 new.monitor != Monitor::None,
                 new.now.secs(),
                 show.numbering.to_string(),
+                new.wish.upgrade,
             ],
             |row| row.get(0),
         )?;
@@ -811,6 +817,12 @@ fn add(conn: &Connection, new: &NewSeries) -> Result<SeriesAdded, StoreError> {
         ])?;
     }
     let id = SeriesId::new(id);
+    titles::take(
+        conn,
+        id,
+        &show.name,
+        show.titles.as_deref().unwrap_or_default(),
+    )?;
     if new.monitor == Monitor::All {
         queue_whole_show_search(conn, id, new.now)?;
     }

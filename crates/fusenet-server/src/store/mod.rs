@@ -86,10 +86,10 @@ pub use notices::{ClaimedMessage, NoticeTopic, WaitingEvent};
 pub use nzb::StagedNzb;
 pub use replaced::{GaveWay, ReplacedFile};
 pub use series::{
-    AcrossRow, EpisodeFile, EpisodeRow, FileAge, LastSearch, NewSeries, NewSeriesGrab, OnDisk,
-    Refreshed, ReplaceAsked, SearchResult, SearchRow, SearchScope, SeriesAdded, SeriesCounts,
-    SeriesEpisodes, SeriesGrab, SeriesPick, SeriesRow, SeriesSearch, SettledGrab, Settlement,
-    SpecialRow, WantedShows,
+    AcrossRow, EpisodeFile, EpisodeRow, FileAge, LastSearch, NamedShow, NewSeries, NewSeriesGrab,
+    OnDisk, Refreshed, ReplaceAsked, SearchResult, SearchRow, SearchScope, SeriesAdded,
+    SeriesCounts, SeriesEpisodes, SeriesGrab, SeriesPick, SeriesRow, SeriesSearch, SettledGrab,
+    Settlement, SpecialRow, TitleRow, WantedShows,
 };
 pub use session::{SessionRow, WarningRow};
 

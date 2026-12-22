@@ -16,7 +16,7 @@ use fusenet_tv::tvmaze::{Episode, Show};
 use fusenet_tv::{AirDate, Scheme};
 use rusqlite::{Connection, params};
 
-use super::{StoreError, day, series_by_id};
+use super::{StoreError, day, series_by_id, titles};
 use crate::domain::{SeriesId, Timestamp};
 
 /// What a refresh changed.
@@ -69,6 +69,9 @@ pub(super) fn refresh(
         now.secs(),
         show.numbering.to_string(),
     ])?;
+    if let Some(titles) = &show.titles {
+        titles::take(conn, id, &show.name, titles)?;
+    }
     let counted = series_by_id(conn, id)?.is_some_and(|now| now.numbering == Scheme::Absolute);
 
     let stored = stored_episodes(conn, id)?;

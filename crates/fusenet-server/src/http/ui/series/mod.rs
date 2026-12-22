@@ -200,6 +200,9 @@ pub(in crate::http::ui) fn refused(error: &SeriesError) -> Response<Body> {
         SeriesError::Already(_) | SeriesError::NoIndexer | SeriesError::Fetching => {
             StatusCode::CONFLICT
         }
+        SeriesError::NotATitle => {
+            return reply::text(StatusCode::BAD_REQUEST, "the form is not valid");
+        }
         SeriesError::NoCategory => StatusCode::UNPROCESSABLE_ENTITY,
         SeriesError::Tvmaze(_) => StatusCode::BAD_GATEWAY,
         SeriesError::Config(_) | SeriesError::Store(_) => {
@@ -648,17 +651,22 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
     }
 }
 
+/// The resolution a form chose, with its tick. The tick is of a resolution, so with any it says
+/// nothing.
+fn wish_of(resolution: ResolutionFilter, fields: &[(String, String)]) -> Wish {
+    Wish {
+        resolution,
+        upgrade: resolution != ResolutionFilter::Any && !field(fields, "upgrade").is_empty(),
+    }
+}
+
 /// What the resolution of a show's page and its tick ask. The page shows the choice already, so the
-/// answer changes nothing on it and says that it was taken. The tick is of a resolution, so with
-/// any it says nothing.
+/// answer changes nothing on it and says that it was taken.
 async fn resolution(visit: &Visit, id: SeriesId, fields: &[(String, String)]) -> Response<Body> {
     let Some(resolution) = model::resolution(field(fields, "resolution")) else {
         return reply::text(StatusCode::BAD_REQUEST, "the form is not valid");
     };
-    let wish = Wish {
-        resolution,
-        upgrade: resolution != ResolutionFilter::Any && !field(fields, "upgrade").is_empty(),
-    };
+    let wish = wish_of(resolution, fields);
     if let Err(error) = visit.app.series().set_wish(id, wish).await {
         return refused(&error);
     }
@@ -703,16 +711,11 @@ async fn add(visit: &Visit, tvmaze: u32, fields: &[(String, String)]) -> Respons
     ) else {
         return reply::text(StatusCode::BAD_REQUEST, "the form is not valid");
     };
+    let wish = wish_of(resolution, fields);
     match visit
         .app
         .series()
-        .add(
-            tvmaze,
-            AddHow {
-                resolution,
-                monitor,
-            },
-        )
+        .add(tvmaze, AddHow { wish, monitor })
         .await
     {
         Ok(id) | Err(SeriesError::Already(id)) => landed(visit, &format!("/series/{id}")),

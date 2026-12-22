@@ -1,4 +1,4 @@
-//! The client of TVmaze: a search, and a show with its episodes.
+//! The client of TVmaze: a search, and a show with its episodes and its other titles.
 //!
 //! Every call reads the base URL from the live settings, so a changed `[series] metadata_url`
 //! applies to the next call. The default URL is a public host: a name that resolves to a
@@ -9,7 +9,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use fusenet_config::DEFAULT_METADATA_URL;
-use fusenet_tv::tvmaze::{ReadError, Show, ShowHit, read_episodes, read_search, read_show};
+use fusenet_tv::tvmaze::{
+    OtherTitle, ReadError, Show, ShowHit, read_episodes, read_search, read_show, read_titles,
+};
 
 use crate::outbound::{self, BodyCap, BuildError, Outbound, Purpose, StatusCode, Timeouts, Url};
 use crate::plain::Phrase;
@@ -105,14 +107,28 @@ impl Tvmaze {
     }
 
     /// The show TVmaze knows as `id` (`/shows/{id}`), with its episodes and specials
-    /// (`/shows/{id}/episodes?specials=1`): TVmaze embeds no special in a show.
+    /// (`/shows/{id}/episodes?specials=1`): TVmaze embeds no special in a show. Then its other titles
+    /// (`/shows/{id}/akas`), which it can do without: `titles` is `None` when they are not had.
     pub async fn show(&self, id: u32) -> Result<Show, TvmazeError> {
         let mut show = read_show(&self.get(&format!("/shows/{id}"), &[]).await?)?;
         let episodes = self
             .get(&format!("/shows/{id}/episodes"), &[("specials", "1")])
             .await?;
         show.episodes = read_episodes(&episodes)?;
+        show.titles = match self.titles(id).await {
+            Ok(titles) => Some(titles),
+            Err(error) => {
+                tracing::warn!(show = %show.name, %error, "the other titles of a show could not be read");
+                None
+            }
+        };
         Ok(show)
+    }
+
+    async fn titles(&self, id: u32) -> Result<Vec<OtherTitle>, TvmazeError> {
+        Ok(read_titles(
+            &self.get(&format!("/shows/{id}/akas"), &[]).await?,
+        )?)
     }
 
     async fn get(&self, path: &str, query: &[(&str, &str)]) -> Result<Vec<u8>, TvmazeError> {

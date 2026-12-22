@@ -136,7 +136,7 @@ expect "the anime is set to seasons" test "$(post /series/2/numbering numbering=
 db "SELECT file, file_size FROM episode WHERE file IS NOT NULL" > "$d/files-before.txt"
 restart_reads=$(grep -c '^/shows/502' "$d/tvmaze-requests.txt")
 expect "the talk show is set to the count, which reads it again" test "$(post /series/1/numbering numbering=absolute)" = 303
-read_again() { test "$(grep -cE '^/shows/501' "$d/tvmaze-requests.txt")" -gt 2; }
+read_again() { test "$(grep -cE '^/shows/501' "$d/tvmaze-requests.txt")" -gt 3; }
 wait_until 60 read_again
 kept() { test "$(db 'SELECT numbering FROM series WHERE id = 1 AND refreshed IS NOT NULL')" = absolute; }
 wait_until 60 kept
