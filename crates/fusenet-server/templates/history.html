@@ -32,7 +32,7 @@
 <ol id="history" class="entries">{% for entry in listing.entries %}<li class="entry entry--{{ entry.look() }}" id="job-{{ entry.id }}" data-path="{{ entry.path() }}">
 <div class="entry-id">
 <span class="row-name" title="{{ entry.name }}" data-f="name">{{ entry.name_breaks() }}</span>
-<span class="row-facts"><span class="chip" data-f="status">{{ entry.status() }}</span>{% if let Some(words) = entry.headline() %}<span class="entry-headline" data-f="headline">{{ words }}</span>{% endif %}{% call q::category(entry.category_label(), entry.show, chrome.base) %}{% endcall %}<span data-f="size">{{ entry.size_text() }}</span><time data-f="finished" datetime="{{ entry.iso() }}" data-ts="{{ entry.finished }}">{{ entry.when_text() }}</time></span>
+<span class="row-facts"><span class="chip" data-f="status">{{ entry.status() }}</span>{% if let Some(words) = entry.headline() %}<span class="entry-headline" data-f="headline">{{ words }}</span>{% endif %}<span data-f="size">{{ entry.size_text() }}</span><span class="entry-when">{% call q::category(entry.category_label(), entry.show, chrome.base) %}{% endcall %}<time data-f="finished" datetime="{{ entry.iso() }}" data-ts="{{ entry.finished }}">{{ entry.when_text() }}</time></span></span>
 </div>
 <div class="row-actions">{% if let Some(redo) = entry.redo() %}{% if redo.asks_password() %}<button class="btn btn--quiet" type="button" data-retry-password="{{ entry.password }}" aria-label="{{ redo.name_for(entry.name) }}"><span>Retry<span class="wide"> with password</span>…</span></button>{% else %}<button class="btn btn--quiet" type="button" data-post="{{ chrome.base }}/history/{{ entry.id }}/retry" aria-label="{{ redo.name_for(entry.name) }}">{% if redo.runs_script() %}<span>Run script<span class="wide"> again</span></span>{% else %}Retry{% endif %}</button>{% endif %}{% endif %}<button class="btn btn--quiet" type="button" data-menu data-kind="{{ entry.kind() }}" aria-label="More actions for {{ entry.name }}" aria-haspopup="menu" aria-expanded="false">More</button></div>
 <details class="entry-panel"><summary class="btn btn--quiet">Details<span class="sr-only"> of {{ entry.name }}</span></summary>
@@ -42,6 +42,7 @@
 <div><dt>Category</dt><dd>{% call q::category(entry.category_label(), entry.show, chrome.base) %}{% endcall %}</dd></div>
 <div><dt>Priority</dt><dd>{{ entry.priority }}</dd></div>
 <div><dt>Size</dt><dd>{{ entry.size_text() }}</dd></div>
+<div><dt>Finished</dt><dd><time datetime="{{ entry.iso() }}" data-ts="{{ entry.finished }}">{{ entry.when_text() }}</time></dd></div>
 {% if let Some(took) = entry.took_text() %}<div><dt>Took</dt><dd data-f="took">{{ took }}</dd></div>{% endif %}
 <div><dt>Source</dt><dd class="entry-source" data-f="source">{{ entry.source }}</dd></div>
 {% if let Some(reason) = entry.reason() %}<div><dt>Why it failed</dt><dd data-f="reason">{{ reason }}{% if let Some(raw) = entry.raw_message() %}<span class="entry-message" data-f="message">{{ raw }}</span>{% endif %}</dd></div>{% endif %}
