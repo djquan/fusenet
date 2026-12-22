@@ -945,6 +945,32 @@
   body.addEventListener('htmx:load', fitNotes);
   fitNotes();
 
+  // The results of a search come after its page, so the browser that comes back to it, or reads it
+  // again, has nothing to scroll down to. The address keeps how far down the page was, and the page
+  // goes there when the results are in, unless the person has moved it by then.
+  const awaited = document.querySelector('#search-results[aria-busy]');
+  if (searchForm) {
+    const back = history.state?.top ?? 0;
+    let landed = !awaited;
+    let writing = 0;
+    const note = () => {
+      clearTimeout(writing);
+      if (landed && (history.state?.top ?? 0) !== scrollY) history.replaceState({ ...history.state, top: scrollY }, '');
+    };
+    const move = () => { landed = true; };
+    for (const type of ['wheel', 'touchmove', 'keydown']) window.addEventListener(type, move, { once: true, passive: true });
+    window.addEventListener('scroll', () => {
+      clearTimeout(writing);
+      writing = setTimeout(note, 200);
+    }, { passive: true });
+    window.addEventListener('pagehide', note);
+    body.addEventListener('htmx:load', (event) => {
+      if (landed || event.target.id !== 'search-results') return;
+      landed = true;
+      scrollTo({ top: back, behavior: 'instant' });
+    });
+  }
+
   // The numbers of the live stream: a message a second at most, naming only what moved.
   const write = (root, field, text) => {
     const element = root.querySelector(`[data-f="${field}"]`);
