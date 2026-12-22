@@ -240,7 +240,7 @@ impl<S: VolumeSource> Archive<S> {
         }
         let decryptor = self.decryptor(index)?;
 
-        let mut hasher = Hasher::new(self.set.checksum(index));
+        let mut hasher = Hasher::new(self.set.checksum(index)?);
         let mut sink = Sink {
             out,
             hasher: &mut hasher,
@@ -263,7 +263,7 @@ impl<S: VolumeSource> Archive<S> {
         }
         self.set.finish_entry(index)?;
         let hash_key = self.hash_key(index)?;
-        if hasher.matches(self.set.checksum(index), hash_key.as_ref()) {
+        if hasher.matches(self.set.checksum(index)?, hash_key.as_ref()) {
             Ok(())
         } else {
             Err(RarError::ChecksumMismatch { entry: index })
@@ -279,7 +279,7 @@ impl<S: VolumeSource> Archive<S> {
 
     /// The cipher for entry `index`.
     fn decryptor(&mut self, index: usize) -> Result<Option<Decryptor>, RarError> {
-        match self.set.records[index].crypto {
+        match self.set.records[index].crypto.as_deref().copied() {
             None if self.set.entries[index].encrypted => Err(RarError::UnsupportedArchive {
                 reason: Unsupported::Rar4Encryption,
             }),
@@ -312,6 +312,8 @@ impl<S: VolumeSource> Archive<S> {
     fn hash_key(&mut self, index: usize) -> Result<Option<[u8; 32]>, RarError> {
         let crypto = self.set.records[index]
             .crypto
+            .as_deref()
+            .copied()
             .filter(|crypto| crypto.tweaked);
         let (Some(crypto), Some(password)) = (crypto, self.set.password.as_ref()) else {
             return Ok(None);

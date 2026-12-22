@@ -194,8 +194,8 @@ pub(super) struct Claims {
     dirs: HashMap<(Dir, String), Dir>,
     /// Each file handed out, by its directory and its name in lower case.
     files: HashSet<(Dir, String)>,
-    /// For each path asked for, the number to try first when it is asked for again. Every lower
-    /// one was taken when it was counted, and nothing is ever given back.
+    /// For each path asked for more than once, the number to try first when it is asked for again.
+    /// Every lower one was taken when it was counted, and nothing is ever given back.
     next: HashMap<(Dir, String), u32>,
 }
 
@@ -292,7 +292,9 @@ impl Claims {
             number += 1;
             if !self.taken(&parents, &name) {
                 let dir = self.take(parents, &name);
-                self.next.insert((dir, asked), number);
+                if number > 1 {
+                    self.next.insert((dir, asked), number);
+                }
                 return Ok(above
                     .iter()
                     .fold(PathBuf::new(), |path, part| path.join(part))
