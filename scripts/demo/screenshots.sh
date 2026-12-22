@@ -5,6 +5,7 @@
 # PNGs to the branch pr-screenshots, under the current branch's name, and prints the Markdown that
 # shows them in the pull request's body. main never holds them.
 #
+# A page that shows where this machine is (shows-place.js) is named, and nothing is published.
 # With --phone the pages are 390x844, in files that end in -phone, beside the others.
 #
 # usage: scripts/demo/screenshots.sh [--phone] [--publish] PATH...
@@ -42,6 +43,8 @@ commands() {
   jq -cn '{cmd: "scheme", value: "dark"}'
   for path in "$@"; do
     jq -cn --arg url "$url$path" '{cmd: "goto", url: $url}'
+    jq -cn --rawfile shows "$(dirname "$0")/shows-place.js" --arg name "$LISTEN_NAME" --arg page "$path" \
+      '{cmd: "eval", expr: "(\($shows | sub("^(//[^\n]*\n)+"; "") | rtrimstr("\n")))(\($name | tojson)) ? \("PLACE " + $page | tojson) : true"}'
     jq -cn --arg path "$out/$(name_of "$path")" '{cmd: "screenshot", path: $path}'
   done
 }
@@ -50,6 +53,12 @@ answers=$(commands "$@" | node "$repo/crates/fusenet-cli/tests/browser/drive.mjs
 if printf '%s\n' "$answers" | grep -q '"ok":false'; then
   printf '%s\n' "$answers" | grep '"ok":false' >&2
   exit 1
+fi
+
+places=$(printf '%s\n' "$answers" | sed -n 's/.*"PLACE \([^"]*\)".*/\1/p')
+if [ -n "$places" ]; then
+  echo "shows where this machine is, so not for publishing: $(echo $places)" >&2
+  [ "$publish" = 0 ] || exit 1
 fi
 
 if [ "$publish" = 0 ]; then

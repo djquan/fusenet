@@ -9,7 +9,7 @@ description: Start the fusenet demo on fw13 so the operator can try a finished f
 
 When a work stream is finished, merged into its feature branch or opened as a PR, run `scripts/demo/up.sh` from that branch. Then give the operator the URL and the password:
 
-- URL: http://fw13.taild6e7b.ts.net:8099/
+- URL: the one `up.sh` and `status.sh` print. It names the tailnet, so it goes in the reply to the operator only, never in a commit, a pull request or a screenshot
 - Password: `test`
 
 Run `scripts/demo/check.sh` before you send them. It signs in through the Tailscale URL and checks every part of the demo that is listed below. Send the URL only after it ends in `RESULT: pass`.
@@ -50,7 +50,7 @@ Each release downloads small files from the news server. The files are named lik
 - `crates/fusenet-testserver/examples/serve.rs` serves `state/payload/` and writes `state/catalog/post.nzb`.
 - `seed.py catalogs` splits that NZB into one NZB per release, and writes `state/catalog/indexer.json` and `state/catalog/tvmaze.json`.
 - `serve-indexer --catalog` and `serve-tvmaze --catalog` serve those two files.
-- `state/web/config.toml` sets `[web] listen = "100.112.153.99:8099"` (the tailnet address of fw13, so the LAN does not reach the weak password), the `allowed_hosts`, one news server, one indexer with `allow_private`, the library and the `metadata_url` of the fake TVmaze.
+- `state/web/config.toml` sets `[web] listen` to this machine's tailnet address and port 8099 (the tailnet address of fw13, so the LAN does not reach the weak password), the `allowed_hosts`, one news server, one indexer with `allow_private`, the library and the `metadata_url` of the fake TVmaze.
 - The config holds the PBKDF2 hash of `test` in `password_hash`. `fusenet auth set-password` refuses a password shorter than 8 characters, so `up.sh` writes the hash itself in the same stored form.
 
 The fakes listen on ports that the system picks, so `up.sh` writes the config again on every run. `--keep` carries the keys of `[web]` over.
