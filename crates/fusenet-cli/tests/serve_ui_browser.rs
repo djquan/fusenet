@@ -3557,6 +3557,20 @@ async fn the_times_of_a_page_are_written_once_and_those_that_are_swapped_in_too(
     browser.assert_clean("the times of a show").await;
 }
 
+/// How far, in pixels, the height a page takes for a row of `rows` that is not laid out is from the
+/// one it has once it is. A guess that is off moves what Back and a link go to.
+pub(crate) fn guessed_wrong(rows: &str) -> String {
+    format!(
+        "(() => {{ const rows = [...document.querySelectorAll('{rows}')]; \
+         const tall = () => rows.map((row) => row.getBoundingClientRect().height); \
+         const guessed = tall(); \
+         for (const row of rows) row.style.contentVisibility = 'visible'; \
+         const off = tall().map((height, at) => Math.abs(height - guessed[at])); \
+         for (const row of rows) row.style.contentVisibility = ''; \
+         return Math.max(...off); }})()"
+    )
+}
+
 /// A long show is sent without the rows of its older seasons, which come when one is opened, and only
 /// the rows on the screen are laid out.
 #[tokio::test]
@@ -3577,6 +3591,8 @@ async fn a_season_of_a_long_show_has_its_rows_once_it_is_opened_and_a_link_to_on
         .filter((cell) => cell.checkVisibility({ contentVisibilityAuto: true })).length";
     let drawn = browser.eval(drawn).await.as_u64().unwrap();
     assert!(drawn < 100, "{drawn} of 200 rows are laid out");
+    let off = browser.eval(&guessed_wrong("tr.episode")).await;
+    assert!(off.as_f64().unwrap() < 2.0, "{off} px");
 
     browser.click("#season-4-head h2").await;
     browser.wait_for(&format!("{rows} === 225"), 15).await;

@@ -3,6 +3,7 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use crate::serve_ui_browser::guessed_wrong;
 use crate::support;
 
 use std::path::PathBuf;
@@ -1026,6 +1027,8 @@ async fn on_a_phone_the_rows_off_the_screen_are_not_laid_out_and_back_returns_to
     assert_eq!(rows, 400);
     let laid_out = browser.eval(laid_out).await.as_u64().unwrap();
     assert!(laid_out < 100, "{laid_out} rows of 400 are laid out");
+    let off = browser.eval(&guessed_wrong("#movies > tbody > tr")).await;
+    assert!(off.as_f64().unwrap() < 2.0, "{off} px");
     let apart = "(() => { const row = document.querySelector('#movies > tbody > tr'); \
                  const text = (cell) => { const range = document.createRange(); \
                    range.selectNodeContents(row.querySelector(cell)); return range.getBoundingClientRect(); }; \
