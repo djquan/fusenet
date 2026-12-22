@@ -789,3 +789,48 @@ async fn a_finished_movie_is_filed_while_an_indexer_holds_a_search_up() {
     watcher.abort();
     assert_eq!(ended, 0, "the search is still waiting for the indexer");
 }
+
+/// An old film, whose releases no feed lists any more. The ten best of them are gone from the
+/// indexer and the next one is not. A search is made every thirty days, and what was gone is
+/// remembered for one.
+#[tokio::test]
+async fn a_release_that_can_be_had_is_reached_behind_ten_that_are_gone() {
+    let mut world = world().await;
+    world
+        .tmdb
+        .set_movies(vec![world.film(7, "Quiet Harbor", -900, Some(-800))]);
+    let gone: Vec<String> = (0..10)
+        .map(|n| named(&world, -900, &format!("1080p.WEB-DL.H264.{n:02}")))
+        .collect();
+    let here = named(&world, -900, "720p.WEB-DL.H264");
+    let mut listed: Vec<Release> = (gone.iter().chain([&here]))
+        .map(|title| release(title, Some(7), world.nzb(0)))
+        .collect();
+    // What the feed lists: a page of newer releases of other films.
+    for n in 0..200 {
+        let title = format!("Another.Film.{n:03}.2020.1080p.WEB-DL.H264-GRP");
+        let mut newer = release(&title, Some(1_000 + n), world.nzb(1));
+        newer.item.posted = Some(1_700_000_100 + i64::from(n));
+        listed.push(newer);
+    }
+    world.indexer.set_releases(listed);
+    world.indexer.set_faults(IndexerFaults {
+        takedowns: (gone.iter())
+            .map(|title| (title.clone(), Takedown::NotFound))
+            .collect(),
+        ..IndexerFaults::default()
+    });
+    let id = world.add(7).await;
+    for _ in 0..12 {
+        world.step().await;
+        if world.downloaded().contains(&here) {
+            break;
+        }
+        world.advance(30 * DAY);
+    }
+    assert!(
+        matches!(world.state(id).await, MovieState::Grabbed(_)),
+        "a year of searches asked for {:?}",
+        world.downloaded()
+    );
+}
