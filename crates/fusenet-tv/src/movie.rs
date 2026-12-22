@@ -390,7 +390,8 @@ fn words(name: &str) -> Vec<Word> {
 /// The title is what comes before the year, with a leading `[Group]` or web address taken off.
 ///
 /// `None` when the name is longer than [`MAX_NAME_BYTES`], says nothing of a picture, or numbers an
-/// episode or a season (`S01`, `S01E02`, `1x02`, `Season 2`, `2024.01.15`), wherever it does.
+/// episode or a season (`S01`, `S01E02`, `1x02`, `Season 2`, `2024.01.15`, or `Episode 5` after the
+/// year), wherever it does.
 /// `Season` and a number just before the year is part of a title: `Open.Season.2.2008`.
 pub fn parse(name: &str) -> Option<MovieRelease> {
     if name.len() > MAX_NAME_BYTES {
@@ -489,6 +490,10 @@ fn numbers_an_episode(words: &[Word]) -> bool {
                 text.strip_prefix(label)
                     .is_some_and(|n| n.len() > 1 && number(n, 4).is_some())
             });
+        // Before the year it is a part of the title: `Star.Wars.Episode.4.1977`.
+        let named = matches!(text, "episode" | "ep")
+            && number(next(1), 4).is_some()
+            && words[..at].iter().skip(1).any(|word| year(word).is_some());
         let season = matches!(
             text,
             "season" | "seasons" | "staffel" | "saison" | "temporada"
@@ -500,7 +505,7 @@ fn numbers_an_episode(words: &[Word]) -> bool {
                 .zip(two(2))
                 .is_some_and(|(month, day)| AirDate::new(year, month, day).is_some())
         });
-        marked || crossed || labelled || season || dated
+        marked || crossed || labelled || named || season || dated
     })
 }
 
