@@ -298,6 +298,50 @@ async fn a_full_server_costs_one_connection_per_refusal_and_never_the_last_one()
     assert_eq!(report.servers[0].unavailable, None);
 }
 
+/// The server is full for a moment, as when it still counts the sessions of the job before. The
+/// connections that cost the job come back: its last four articles, which the server holds, are
+/// all asked for at once.
+#[tokio::test]
+async fn a_server_that_was_full_for_a_moment_gets_every_connection_back() {
+    let source = files_source(&[("a.bin", 600_000)], 50_000);
+    let ids: Vec<String> = (1..=12).map(|part| source.message_id(0, part)).collect();
+    let faults = Faults {
+        hold: ids[8..].iter().cloned().collect(),
+        ..Faults::default()
+    };
+    let mut tuning = holding();
+    tuning.stall_limit = 2 * PATIENCE;
+    tuning.penalty = Duration::from_millis(50);
+    let farm = Farm::start_limited(source, vec![(faults, Some(4))], 4, tuning).await;
+    let mut others = Vec::new();
+    for _ in 0..3 {
+        others.push(
+            tokio::net::TcpStream::connect(farm.servers[0].addr())
+                .await
+                .unwrap(),
+        );
+    }
+    until("the other sessions", || farm.servers[0].open_sessions() == 3).await;
+    let handle = farm
+        .engine
+        .submit(farm.nzb(), farm.options())
+        .await
+        .unwrap();
+    until("the refusals", || {
+        farm.servers[0].stats().connections_refused >= 3
+    })
+    .await;
+    drop(others);
+    until("four articles held at once", || {
+        farm.servers[0].stats().bodies_read == 12
+    })
+    .await;
+    farm.servers[0].set_faults(Faults::default());
+    let report = patiently(handle.wait()).await.unwrap();
+    assert!(report.missing.is_empty(), "{:?}", report.missing);
+    farm.assert_identical();
+}
+
 #[tokio::test]
 async fn a_server_that_allows_no_connection_at_all_is_given_up_not_waited_for() {
     let farm = Farm::start(
