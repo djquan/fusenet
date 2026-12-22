@@ -311,12 +311,18 @@ pub fn pause_over(pause: &PauseState, now: Timestamp) -> bool {
     pause.until().is_some_and(|until| until <= now)
 }
 
+/// More than any hold waits, in seconds: an hour.
+const LONGEST_HOLD_SECS: i64 = 3_600;
+
 /// Whether a hold is due for the dispatcher to look at again: a `servers` hold at its next probe,
-/// a `busy` hold at its next try. A `disk` hold has no time: it is due when the disk has room.
+/// a `busy` hold at its next try. A time further off than any hold waits was written by a clock that
+/// was ahead, and is due. A `disk` hold has no time: it is due when the disk has room.
 pub fn due(hold: &Hold, now: Timestamp) -> bool {
+    let is_due =
+        |at: Timestamp| !(1..=LONGEST_HOLD_SECS).contains(&at.secs().saturating_sub(now.secs()));
     match hold {
-        Hold::Servers { next_probe, .. } => *next_probe <= now,
-        Hold::Busy { next_try, .. } => *next_try <= now,
+        Hold::Servers { next_probe, .. } => is_due(*next_probe),
+        Hold::Busy { next_try, .. } => is_due(*next_try),
         Hold::Disk { .. } => false,
     }
 }
