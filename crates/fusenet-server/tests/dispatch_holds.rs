@@ -334,6 +334,102 @@ async fn a_job_the_disk_cannot_hold_is_held_while_a_job_that_fits_runs_and_goes_
     assert_eq!(row.nzo_id, big, "under the same id");
 }
 
+/// A variable-length integer of RAR 5.
+fn vint(mut value: u64) -> Vec<u8> {
+    let mut out = Vec::new();
+    while value > 0x7f {
+        out.push(value as u8 | 0x80);
+        value >>= 7;
+    }
+    out.push(value as u8);
+    out
+}
+
+/// A RAR 5 archive of one packed file that declares `size` bytes and is ten long.
+fn declaring(size: u64) -> Vec<u8> {
+    let block = |kind: u64, fields: &[Vec<u8>], data: &[u8]| {
+        let mut body = vint(kind);
+        if data.is_empty() {
+            body.extend(vint(0));
+        } else {
+            body.extend([vint(2), vint(data.len() as u64)].concat());
+        }
+        body.extend(fields.concat());
+        let sized = [vint(body.len() as u64), body].concat();
+        let crc = !sized.iter().fold(!0u32, |crc, byte| {
+            (0..8).fold(crc ^ u32::from(*byte), |crc, _| {
+                (crc >> 1) ^ (0xEDB8_8320 & (crc & 1).wrapping_neg())
+            })
+        });
+        [&crc.to_le_bytes()[..], &sized, data].concat()
+    };
+    let name = b"film.mkv";
+    let file = [
+        vint(0),
+        vint(size),
+        vint(0o644),
+        vint(3 << 7),
+        vint(1),
+        vint(name.len() as u64),
+        name.to_vec(),
+    ];
+    [
+        b"Rar!\x1a\x07\x01\x00".to_vec(),
+        block(1, &[vint(0)], b""),
+        block(2, &file, b"ten bytes."),
+        block(5, &[vint(0)], b""),
+    ]
+    .concat()
+}
+
+/// The size of an NZB does not say what its archive unpacks to, so the job is downloaded before
+/// the engine sees that the disk cannot hold it.
+#[tokio::test]
+async fn a_job_that_unpacks_to_more_than_the_disk_has_waits_for_that_much_room() {
+    let places = Places::new();
+    let filler = {
+        let dir = places.path().to_owned();
+        tokio::task::spawn_blocking(move || DiskFiller::fill(&scratch_root(), &dir))
+            .await
+            .unwrap()
+            .unwrap()
+    };
+    let unpacked = filler.claim();
+    let setup = Setup {
+        source: Some(fusenet_testserver::ArticleSource::Files {
+            files: vec![("8f3a01.rar".into(), declaring(unpacked))],
+            part_size: 50_000,
+        }),
+        ..Setup::new(&[])
+    };
+    let rig = Rig::open(crate::common::TempDir::new("data"), places, setup).await;
+    let job = rig.add(1, 0).await;
+    let row = rig
+        .until(&job, "stopped", |row| {
+            is_held(row) || matches!(row.phase, Phase::Finished(_))
+        })
+        .await;
+    let Some(Hold::Disk { needed, path, .. }) = hold_of(&row) else {
+        panic!("{row:?}");
+    };
+    assert_eq!(
+        *needed, unpacked,
+        "it waits for room for what it unpacks to"
+    );
+    assert!(path.starts_with(&rig.work), "{path:?}");
+    assert_eq!(row.strikes, 1);
+
+    filler.release().unwrap();
+    let Phase::Finished(Outcome::Failed { kind, .. }) = rig.failed(&job).await.phase else {
+        unreachable!()
+    };
+    assert_ne!(
+        kind,
+        FailKind::DiskFull,
+        "with the room back it was unpacked, and the ten bytes are no film"
+    );
+}
+
 #[tokio::test]
 async fn a_disk_held_job_is_released_only_when_its_disk_has_what_it_needs_and_download_free_on_top()
 {
