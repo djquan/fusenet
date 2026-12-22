@@ -650,6 +650,7 @@ A phone's navigation has six places. `Nav::is_under_more` names the ones that ar
 - An event's `UID` is made of TVmaze's or TMDB's id, so a date that moves moves its event. An episode with a time is a moment in UTC, one without and a movie are whole days. No event makes a person busy.
 - Its `URL` is the page of the show or movie, only when `[web] public_url` is set.
 - The answer has a weak `ETag` of what the events say, without when each was read, so a show's daily refresh is still a 304. A client keeps its copy and asks each time (`private, no-cache`).
+- It is made for one request at a time, and answers that are sent at once share one text (`calendar::Feed`): the link is in the hands of a calendar service, and a flood of requests by it leaves the store's readers to the pages. It has at most 20,000 episodes, the soonest.
 - The key opens nothing else, and no other key and no session opens the feed. A new one (Settings, Security) closes the old link and ends no session. The log blanks it as every `key=`. A phone that polls the old link is written down once a day for each address.
 
 ### Adding an NZB from the Queue page
