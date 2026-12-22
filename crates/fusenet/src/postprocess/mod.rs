@@ -47,11 +47,12 @@ mod meter;
 mod par2;
 mod volumes;
 
+use std::cell::Cell;
 use std::collections::HashSet;
 use std::fs;
 use std::path::PathBuf;
-use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::Ordering;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
 use fusenet_par2::{Kept, RepairStats};
@@ -281,6 +282,10 @@ impl Held {
 fn delivered(direct: &DirectUnpack) -> Vec<FileIndex> {
     direct.members().iter().flatten().copied().collect()
 }
+
+/// The most of the stage that waiting for an early unpack counts for. Whether its files are used is
+/// known only at its end, and if they are not the rest is where they are made again.
+const WAITED_AT_MOST: f32 = 0.99;
 
 /// What part `done` is of `total`, from 0 to 1.
 fn share(done: u64, total: u64) -> f32 {
@@ -713,14 +718,20 @@ impl PostProcessor {
         };
         let reserved = Claims::reserving(&reserved);
         let mut claims = reserved.clone();
-        let mut early = self.adopt_all(direct, &sets, &mut claims, candidates[0], observe);
+        let (mut early, waited) =
+            self.adopt_all(direct, &sets, &mut claims, candidates[0], observe);
         let (used, left) = sets.split_at(early.len());
-        // The sets left are the rest of the stage, which goes on from where the ones used took it.
-        let behind = share(self.packed_bytes(used), self.packed_bytes(&sets));
+        // What is left to unpack is the rest of the stage. It goes on from the fraction last told,
+        // though a set that was waited for is refused, or a password turns out wrong, and work is
+        // done again.
+        let behind = waited.max(share(self.packed_bytes(used), self.packed_bytes(&sets)));
+        let told = Mutex::new(behind);
         let observe_left = |update| {
             observe(match update {
                 Update::Fraction(of_left) => {
-                    Update::Fraction((behind + (1.0 - behind) * of_left).min(1.0))
+                    let mut told = told.lock().unwrap_or_else(PoisonError::into_inner);
+                    *told = told.max((behind + (1.0 - behind) * of_left).min(1.0));
+                    Update::Fraction(*told)
                 }
                 other => other,
             })
@@ -730,8 +741,13 @@ impl PostProcessor {
         // them. If it is wrong for one of them, it is wrong for the whole post, and every set
         // is unpacked as if none had been used, from the second password on.
         let rest = match (early.is_empty(), left.is_empty()) {
-            (true, _) => self.unpack_sets(&sets, &claims, &candidates, observe),
-            (false, true) => Ok(extract::Unpacked::default()),
+            (true, _) => self.unpack_sets(&sets, &claims, &candidates, &observe_left),
+            (false, true) => {
+                if waited > 0.0 {
+                    observe(Update::Fraction(1.0));
+                }
+                Ok(extract::Unpacked::default())
+            }
             (false, false) => {
                 match self.unpack_sets(left, &claims, &candidates[..1], &observe_left) {
                     Err(JobError::WrongPassword) if candidates.len() > 1 => {
@@ -742,7 +758,7 @@ impl PostProcessor {
                                 reason: DirectUnpackDiscard::Password,
                             }));
                         }
-                        self.unpack_sets(&sets, &reserved, &candidates[1..], observe)
+                        self.unpack_sets(&sets, &reserved, &candidates[1..], &observe_left)
                     }
                     other => other,
                 }
@@ -817,7 +833,8 @@ impl PostProcessor {
     /// Judges each set that was unpacked while the download ran, one at a time in the order of
     /// the post's sets, and returns the ones that are used, by the name of their first volume.
     /// They are the first sets of the post: the caller unpacks the rest after the download, as
-    /// if no one had tried, beside them. Waits for the unpackers to end.
+    /// if no one had tried, beside them. Waits for the unpackers to end, and returns the fraction of
+    /// the stage it told of meanwhile.
     ///
     /// The unpacking saw the volumes as they arrived, so each condition is one that could make
     /// its files differ from what unpacking now would make: the set has the same volumes as one
@@ -835,24 +852,23 @@ impl PostProcessor {
         claims: &mut Claims,
         password: Option<&str>,
         observe: &Observe<'_>,
-    ) -> Vec<(String, direct::Done)> {
+    ) -> (Vec<(String, direct::Done)>, f32) {
         let mut judged: Vec<(Option<usize>, DirectUnpack)> = direct
             .into_iter()
             .map(|unpacking| (self.set_of(&unpacking, sets), unpacking))
             .collect();
         judged.sort_by_key(|(set, _)| set.unwrap_or(usize::MAX));
         let packed = self.packed_bytes(sets);
-        let read: Vec<Arc<AtomicU64>> = judged
-            .iter()
-            .map(|(_, unpacking)| unpacking.read())
-            .collect();
-        let go_on = || {
-            let read = read.iter().map(|read| read.load(Ordering::Relaxed)).sum();
-            observe(Update::Fraction(share(read, packed)))
-        };
+        let told = Cell::new(0.0f32);
         let mut used = Vec::new();
         for (set, unpacking) in judged {
             let archive = unpacking.name().to_owned();
+            let before = self.packed_bytes(&sets[..used.len()]);
+            let go_on = |read: u64| {
+                let now = share(before.saturating_add(read), packed).min(WAITED_AT_MOST);
+                told.set(told.get().max(now));
+                observe(Update::Fraction(told.get()))
+            };
             match self.adopt(unpacking, set, used.len(), claims, password, &go_on) {
                 Ok(done) => used.push((archive, done)),
                 Err(reason) => {
@@ -863,7 +879,7 @@ impl PostProcessor {
                 }
             }
         }
-        used
+        (used, told.get())
     }
 
     /// The set among `sets` that is made of the files `direct` was given, if there is one.
@@ -882,7 +898,8 @@ impl PostProcessor {
     }
 
     /// Uses `direct` for set `set` of the post when nothing contradicts it, and `turn` is the
-    /// first set not yet used. While its thread still unpacks, asks `go_on` whether to wait for it.
+    /// first set not yet used. While its thread still unpacks, asks `go_on` whether to wait for it,
+    /// with the bytes read of its volumes: none for a set that is not going to be used.
     fn adopt(
         &self,
         mut direct: DirectUnpack,
@@ -890,7 +907,7 @@ impl PostProcessor {
         turn: usize,
         claims: &mut Claims,
         password: Option<&str>,
-        go_on: &dyn Fn() -> bool,
+        go_on: &dyn Fn(u64) -> bool,
     ) -> Result<direct::Done, DirectUnpackDiscard> {
         let given = delivered(&direct);
         let contradiction = match set {
@@ -906,7 +923,14 @@ impl PostProcessor {
         });
         // The thread may have ended before it was halted, with every file made: what the post
         // says counts against it all the same.
-        let ended = direct.finish(go_on);
+        let (refused, read) = (contradiction.is_some(), direct.read());
+        let ended = direct.finish(&|| {
+            go_on(if refused {
+                0
+            } else {
+                read.load(Ordering::Relaxed)
+            })
+        });
         let done = match (contradiction, ended) {
             (Some(reason), ended) => {
                 if let Ok(done) = ended {
