@@ -71,7 +71,8 @@ fn shows() -> Vec<FakeShow> {
             .episode(2, 1, "Hello, Ms. Cobel", Some(now - 7 * DAY))
             .episode(2, 2, "Goodbye, Mrs. Selvig", Some(now + 3 * DAY))
             .episode(2, 3, "Who Is Alive?", Some(now + 10 * DAY))
-            .episode(2, 4, "Woe's Hollow", Some(now + 17 * DAY)),
+            .episode(2, 4, "Woe's Hollow", Some(now + 17 * DAY))
+            .episode(2, 5, "Trojan's Horse", None),
     ]
 }
 

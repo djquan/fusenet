@@ -3914,6 +3914,16 @@ async fn the_rows_of_a_season_have_one_height_and_its_controls_stand_in_columns(
         assert_eq!(seen["edges"], json!([0]), "a toggle is its box alone");
     }
 
+    // On a phone an episode with no date has its state where the others have their date.
+    let severance = world.add(4000, "any", "all").await;
+    browser.goto(&format!("{url}/series/{severance}")).await;
+    let lefts = browser
+        .eval(
+            "[...document.querySelectorAll('tr.episode')].map((row) => { const [title, aired, state] = ['.col-title', '.col-aired time', '.col-state > .state'].map((q) => row.querySelector(q)?.getBoundingClientRect().left); return aired === undefined ? state - title : aired - title; })",
+        )
+        .await;
+    assert_eq!(lefts, json!([0, 0, 0, 0, 0]));
+
     // On a phone a file that lands beside a long date moves no row.
     let uk = world.add(527, "any", "all").await;
     let old = "document.querySelector('tr.episode').getBoundingClientRect().height";
