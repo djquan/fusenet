@@ -11,11 +11,15 @@
 //! address. [`Notify`] is the task between them: it joins the events of one topic once their
 //! window is over ([`window`]), makes a message for each destination that wants them, and sends
 //! each, a few times at most. Nothing waits for it: what cannot be sent is given up, and
-//! [`trouble`] says so under Needs attention.
+//! [`trouble`] says so under Needs attention. It also watches what no commit tells of: a service
+//! that stops, a full disk, an app out of step ([`health`]).
 
+pub mod health;
+pub mod pushover;
 pub mod transport;
 pub mod window;
 
+use std::collections::BTreeMap;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -24,13 +28,17 @@ use tokio::task::JoinHandle;
 
 use crate::app::AppState;
 use crate::domain::Timestamp;
+use crate::redact::Redactor;
 use crate::settings::Snapshot;
 use crate::store::{ClaimedMessage, StoreError};
-use transport::{Outgoing, SendError, Transport};
+use transport::{Clients, Outgoing, SendError, Transport};
 use window::Verdict;
 
 /// How often the task looks for events and messages.
 const TICK: Duration = Duration::from_secs(5);
+
+/// How long one call to a service may take.
+const SEND_TIME: Duration = Duration::from_secs(10);
 
 /// How many times a message is tried.
 const MOST_TRIES: u32 = 5;
@@ -38,7 +46,8 @@ const MOST_TRIES: u32 = 5;
 /// How long after a try the next one is made, in seconds, by the tries so far.
 const RETRY_AFTER: [i64; 4] = [60, 300, 1_800, 7_200];
 
-/// How old what a message tells of may be, in seconds: a day. An older one is given up.
+/// How old what a message tells of may be, in seconds: a day. An older one, which waits only when
+/// fusenet did not run, is forgotten: it says nothing of the destination.
 const STALE_SECS: i64 = 86_400;
 
 /// How often what is over is pruned, in seconds.
@@ -47,13 +56,23 @@ const PRUNE_EVERY: i64 = 3_600;
 /// The task that turns events into messages and sends them.
 pub struct Notify {
     app: AppState,
+    clients: Option<Clients>,
+    watcher: health::Watcher,
     pruned: Option<Timestamp>,
 }
 
 impl Notify {
     /// The task of `app`. It reads the time the indexers read.
     pub fn new(app: AppState) -> Self {
-        Self { app, pruned: None }
+        let clients = Clients::new(app.live().redactor())
+            .inspect_err(|error| tracing::error!(%error, "no notification can be sent"))
+            .ok();
+        Self {
+            app,
+            clients,
+            watcher: health::Watcher::default(),
+            pruned: None,
+        }
     }
 
     /// Starts the task. It ends when the store closes.
@@ -82,10 +101,16 @@ impl Notify {
     async fn look(&mut self) -> Result<(), StoreError> {
         let snap = self.app.snapshot();
         let now = self.app.indexers().clock().now();
+        for event in self.watcher.look(&self.app, &snap, now).await {
+            self.app.store().add_notice(event, now).await?;
+        }
         self.route(&snap, now).await?;
         let on: Vec<String> = wanting(&snap).map(|to| to.name.clone()).collect();
-        self.app.store().forget_messages_but(on).await?;
-        self.send_due(&snap, now).await?;
+        let since = Timestamp::from_secs(now.secs().saturating_sub(STALE_SECS));
+        if !self.app.store().waiting_messages().await?.is_empty() {
+            self.app.store().forget_messages(on, since).await?;
+            self.send_due(&snap, now).await?;
+        }
         if self
             .pruned
             .is_none_or(|at| now.secs() - at.secs() >= PRUNE_EVERY)
@@ -116,41 +141,53 @@ impl Notify {
         Ok(())
     }
 
-    /// Sends the messages that are due, one after the other. A destination this version has no
-    /// transport for keeps its messages waiting.
+    /// Sends the messages that are due, one after the other. A destination whose service does not
+    /// answer is left until the next step, so that many messages for it do not keep the others
+    /// waiting, and none of them spends a try on an outage that is known.
     async fn send_due(&self, snap: &Arc<Snapshot>, now: Timestamp) -> Result<(), StoreError> {
-        let store = self.app.store();
-        let reached: Vec<(&Destination, Transport)> = wanting(snap)
-            .filter_map(|to| Some((to, Transport::of(to)?)))
-            .collect();
-        let names: Vec<String> = reached.iter().map(|(to, _)| to.name.clone()).collect();
-        if names.is_empty() {
+        let Some(clients) = &self.clients else {
             return Ok(());
-        }
-        while let Some(message) = store
-            .claim_message(names.clone(), now, MOST_TRIES, retry_after)
-            .await?
-        {
-            let Some((_, transport)) = reached
-                .iter()
-                .find(|(to, _)| to.name == message.destination)
+        };
+        let store = self.app.store();
+        let mut reached: BTreeMap<&str, &Destination> =
+            wanting(snap).map(|to| (to.name.as_str(), to)).collect();
+        while !reached.is_empty() {
+            let names = reached.keys().map(|name| (*name).to_owned()).collect();
+            let Some(message) = store
+                .claim_message(names, now, MOST_TRIES, retry_after)
+                .await?
             else {
+                break;
+            };
+            let Some(to) = reached.get(message.destination.as_str()) else {
                 continue;
             };
-            let sent = if now.secs() - message.at.secs() > STALE_SECS {
-                Err(SendError::Refused("It is more than a day old.".to_owned()))
-            } else {
-                transport.send(snap, &outgoing(snap, &message)).await
+            let sent = match Transport::of(clients, snap, to) {
+                Ok(transport) => {
+                    let outgoing = outgoing(snap, self.app.live().redactor(), &message);
+                    transport.send(&outgoing).await
+                }
+                Err(error) => Err(error),
             };
-            match sent {
-                Ok(()) => store.end_message(message.id, now, None).await?,
-                Err(SendError::Later(why)) if message.tries < MOST_TRIES => {
-                    tracing::info!(destination = %message.destination, %why, "a notification is sent again later");
-                }
-                Err(SendError::Later(why) | SendError::Refused(why)) => {
-                    tracing::warn!(destination = %message.destination, %why, "a notification is given up");
-                    store.end_message(message.id, now, Some(why)).await?;
-                }
+            let Err(error) = sent else {
+                store.end_message(message.id, now, None).await?;
+                continue;
+            };
+            let destination = message.destination.as_str();
+            let later = matches!(error, SendError::Later(_));
+            if later {
+                reached.remove(destination);
+            }
+            if later && message.tries < MOST_TRIES {
+                tracing::info!(
+                    destination,
+                    why = error.why(),
+                    "a notification is sent again later"
+                );
+            } else {
+                tracing::warn!(destination, why = error.why(), "a notification is given up");
+                let why = error.why().to_owned();
+                store.end_message(message.id, now, Some(why)).await?;
             }
         }
         Ok(())
@@ -169,20 +206,35 @@ fn retry_after(tries: u32) -> i64 {
     RETRY_AFTER[index.min(last)]
 }
 
-/// What a transport is given of a message: its words, and a link to its page when the settings
-/// say where a phone reaches fusenet (`[web] public_url`).
-fn outgoing(snap: &Snapshot, message: &ClaimedMessage) -> Outgoing {
+/// What a transport is given of a message: its words with every key blanked, as a log line has
+/// them, and a link to its page when the settings say where a phone reaches fusenet
+/// (`[web] public_url`).
+fn outgoing(snap: &Snapshot, redactor: &Redactor, message: &ClaimedMessage) -> Outgoing {
     let told = message.event.told();
-    let web = &snap.settings.web;
     Outgoing {
-        link: web
-            .public_url
-            .as_ref()
-            .map(|site| format!("{}{}", site.as_str(), told.path)),
-        title: told.title,
-        body: told.body,
+        title: redactor.redact(&told.title).into_owned(),
+        body: redactor.redact(&told.body).into_owned(),
+        link: link(snap, &told.path),
         at: message.at,
     }
+}
+
+fn link(snap: &Snapshot, path: &str) -> Option<String> {
+    let site = snap.settings.web.public_url.as_ref()?;
+    Some(format!("{}{path}", site.as_str()))
+}
+
+/// Sends a message that says only that it is a test, through a service as a form describes it.
+pub async fn test(app: &AppState, snap: &Snapshot, transport: &Transport) -> Result<(), SendError> {
+    transport.check().await?;
+    transport
+        .send(&Outgoing {
+            title: "fusenet".to_owned(),
+            body: "Test".to_owned(),
+            link: link(snap, "/settings/notifications"),
+            at: app.indexers().clock().now(),
+        })
+        .await
 }
 
 /// The destinations a message was given up for and that got none since, by their names in the

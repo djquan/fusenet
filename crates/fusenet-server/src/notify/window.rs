@@ -10,7 +10,7 @@ use crate::store::NoticeTopic;
 const QUIET_SECS: i64 = 30;
 
 /// The same of a service that stopped or works again, which often is over at once.
-const SETTLED_SECS: i64 = 120;
+pub(super) const SETTLED_SECS: i64 = 120;
 
 /// How long the events of a topic wait for more at most, in seconds.
 const MOST_SECS: i64 = 300;
@@ -21,6 +21,10 @@ const FLAPS_SECS: i64 = 3_600;
 
 /// How long after it was told of the same matter is news again, in seconds.
 const REMIND_SECS: i64 = 6 * 3_600;
+
+/// How long after a service was said to have stopped the same is news again, in seconds: a week.
+/// One that was taken out of the settings meanwhile never said that it works.
+const STILL_SECS: i64 = 7 * 86_400;
 
 /// What to do with the events of a topic now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,7 +56,9 @@ pub fn judge(topic: &NoticeTopic, now: Timestamp) -> Verdict {
     };
     let told = topic.told.as_ref().map(|(at, event)| (ages(*at), event));
     match (&joined, told) {
-        (Event::Stopped { .. }, Some((_, Event::Stopped { .. }))) => Verdict::NoNews,
+        (Event::Stopped { .. }, Some((ago, Event::Stopped { .. }))) if ago < STILL_SECS => {
+            Verdict::NoNews
+        }
         (Event::Stopped { .. }, Some((ago, Event::Works { .. }))) if ago < FLAPS_SECS => {
             Verdict::Wait
         }
@@ -166,6 +172,8 @@ mod tests {
         );
         let still = topic(&[(0, stopped())], Some((-600, stopped())));
         assert_eq!(judge(&still, at(120)), Verdict::NoNews);
+        let month = topic(&[(0, stopped())], Some((-30 * 86_400, stopped())));
+        assert_eq!(judge(&month, at(120)), Verdict::Tell(stopped()));
     }
 
     #[test]

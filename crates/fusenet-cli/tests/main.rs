@@ -98,6 +98,8 @@ mod serve_ui_import;
 mod serve_ui_indexers;
 mod serve_ui_kit_browser;
 mod serve_ui_load;
+mod serve_ui_notifications;
+mod serve_ui_notifications_browser;
 mod serve_ui_prose;
 mod serve_ui_queue;
 mod serve_ui_queue_browser;

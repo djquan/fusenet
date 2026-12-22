@@ -85,6 +85,7 @@ fn the_caps_are_the_plans() {
     assert_eq!(BodyCap::Caps.bytes(), MIB);
     assert_eq!(BodyCap::App.bytes(), 16 * MIB);
     assert_eq!(BodyCap::Metadata.bytes(), 8 * MIB);
+    assert_eq!(BodyCap::Notify.bytes(), MIB / 16);
 }
 
 #[tokio::test]
@@ -94,6 +95,7 @@ async fn a_body_of_exactly_the_cap_passes_and_one_byte_more_does_not() {
         BodyCap::Rss,
         BodyCap::App,
         BodyCap::Metadata,
+        BodyCap::Notify,
         BodyCap::Nzb,
     ] {
         let limit = cap.bytes();

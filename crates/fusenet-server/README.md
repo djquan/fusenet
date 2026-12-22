@@ -660,7 +660,7 @@ Times are `<time datetime data-ts>` with the server's UTC text, which `app.js` w
 
 ### Settings and System
 
-Settings has seven pages (`/settings/servers`, `indexers`, `categories`, `downloads`, `apps`, `security`, `import`); the Indexers page owns `[[indexer]]` and is [below](#the-search-and-indexers-pages). `/indexers`, where it was, answers 308 to `/settings/indexers` with the query, for any visitor, before the session is checked. The Apps page is [its own section](#connecting-apps-m10). System has three: `/system/status` (health, warnings and about are sections of it), `/system/log` and `/system/orphans`. A tab is a page that exists: there is no stub. On a phone the tabs are one line that a finger moves, which the script starts at the current one; with no script they wrap.
+Settings has nine pages (`/settings/servers`, `indexers`, `categories`, `downloads`, `series`, `notifications`, `apps`, `security`, `import`); the Indexers page owns `[[indexer]]` and is [below](#the-search-and-indexers-pages). `/indexers`, where it was, answers 308 to `/settings/indexers` with the query, for any visitor, before the session is checked. The Apps page is [its own section](#connecting-apps-m10). System has three: `/system/status` (health, warnings and about are sections of it), `/system/log` and `/system/orphans`. A tab is a page that exists: there is no stub. On a phone the tabs are one line that a finger moves, which the script starts at the current one; with no script they wrap.
 
 #### Import, Log and Orphans
 
@@ -866,7 +866,7 @@ The SABnzbd half of M9 is in [`docs/sabnzbd-tier2.md`](docs/sabnzbd-tier2.md), o
 
 ## The outbound client
 
-`outbound.rs` is the one HTTP client every outbound call goes through, with every rule of HP12: `addurl` uses it from M3, and so do the indexer client and the calls to apps. Nothing else in the crate builds a `reqwest::Client`.
+`outbound.rs` is the one HTTP client every outbound call goes through, with every rule of HP12: `addurl` uses it from M3, and so do the indexer client, the calls to apps and the notifications. Nothing else in the crate builds a `reqwest::Client`.
 
 ```mermaid
 flowchart TB
@@ -888,9 +888,9 @@ flowchart TB
 | --- | --- |
 | `Outbound::new(purpose, redactor)`, `Outbound::with_timeouts(purpose, redactor, timeouts)` | A client for one `Purpose`. `Clone` shares its connections. Build a new one when a setting that feeds its `Purpose` changes |
 | `Outbound::get(url, cap)`, `Outbound::send(method, url, payload, cap)` | A call. `url` is text, parsed here, so `addurl`'s untrusted URL needs no parsing first. Any status is a `Reply`: a 429 and its `Retry-After` are the caller's to read |
-| `Purpose` | `Indexer { allow_private }`, `Metadata { allow_private }` (TVmaze: private only when `[series] metadata_url` is not the default), `App`, `AddUrlFullKey`, `AddUrlNzbKey { allowed_hosts }`: the rows of HP12's opt-in table. An `App` follows no redirect, the others at most 5 |
-| `Refusal`, `Setting` | Why a call was not made. `Private` carries the `Setting` to change (`allow_private`, `metadata_url`, `addurl_allowed_hosts`) and its message names it. `Never` and `Scheme` name none, because none helps |
-| `BodyCap` | `Nzb` 100 MiB, `Rss` 16 MiB, `App` 16 MiB, `Metadata` 8 MiB, `Caps` 1 MiB, all counted after decompression |
+| `Purpose` | `Indexer { allow_private }`, `Metadata { allow_private }` (TVmaze: private only when `[series] metadata_url` is not the default), `Notify { allow_private }` (a service of notifications, by the same rule for its `url`), `App`, `AddUrlFullKey`, `AddUrlNzbKey { allowed_hosts }`: the rows of HP12's opt-in table. An `App` and a `Notify` follow no redirect, the others at most 5 |
+| `Refusal`, `Setting` | Why a call was not made. `Private` carries the `Setting` to change (`allow_private`, `metadata_url`, `url`, `addurl_allowed_hosts`) and its message names it. `Never` and `Scheme` name none, because none helps |
+| `BodyCap` | `Nzb` 100 MiB, `Rss` 16 MiB, `App` 16 MiB, `Metadata` 8 MiB, `Caps` 1 MiB, `Notify` 64 KiB, all counted after decompression |
 | `Error` | `Refused`, `BadUrl`, `TooManyRedirects`, `TooLarge`, `Decompress`, `TimedOut { after }`, `Failed { cause, at, text }`. No variant holds a URL and every message has been through the redactor. `Failed` keeps what the chain of causes comes to (`Cause`: `ConnectionRefused`, `NoSuchName` from the resolver, `NotTls` and `Untrusted` from rustls, `Other`) and the host and port. `Error::plain(what)` is the web UI's sentence for it ([below](#hold-causes-and-plain-words)); `Display` is the raw text, for the log |
 | `classify(IpAddr) -> Class`, `host_address(&Url)` | The classifier: `Never`, `Private` or `Public`, after unwrapping an IPv4 address embedded in an IPv6 one, and the address a URL's host is (the URL parser has already read `2130706433`, `0x7f.1` and `0177.0.0.1` as `127.0.0.1`) |
 
@@ -964,7 +964,6 @@ Settings, Apps connects Sonarr, Radarr and Lidarr in one step: fusenet becomes t
 | `series/tvmaze.rs` | `Tvmaze`: `search(q)` and `show(id)` through `Outbound` (`Purpose::Metadata`), with the URL read from the live settings at each call and a typed `TvmazeError` (`Unreachable`, `RateLimited`, `NotFound`, `Status`, `Malformed`) |
 | `series/mod.rs`, `add.rs`, `model.rs` | `Series`, the service, and the types of what it reads: `ShowSummary`, `ShowDetail` (the show, its episodes in order and its specials with no number), `EpisodeView` (with the grab settled last and the file), `SpecialView`, `Hunt` |
 | `collect/` | What series and movies share: `Library` (the folder of a category, its `.fusenet` folder where a job grabbed for it is published, `INCOMING`, and whether a full path is there), `files.rs` (the videos of a finished job, `place`), `offers.rs` (the posts of the indexers as `choose` reads them) and `step.rs` (what stops a watcher, how long a failed import waits) |
-| `notify/`, `store/notices.rs`, `domain/notice.rs` | Notifications: an event is written in the commit that made it happen, joined with others of its topic, and made a message for each `[[notify]]` that wants its kind. [`docs/features/plan.md`](../../docs/features/plan.md#notifications) |
 | `movies/`, `store/movies.rs`, `domain/movie.rs` | Watched movies, as far as [`docs/features/plan.md`](../../docs/features/plan.md#movies) says **Built** |
 | `series/watch.rs`, `hunt.rs`, `import.rs` | The watcher: `Watch`, the task `serve.rs` spawns, and `Stepped`, its form for tests; `hunt.rs`, which asks the indexers for the queue of searches and the feed and grabs what `choose` picks; `import.rs`, which files the videos of a finished job in the library |
 
@@ -1075,6 +1074,66 @@ flowchart LR
 - The `series.sh` journey (`.claude/skills/verify/features/series.md`) runs the real binary against the fake TVmaze, the fake indexer and the NNTP test server: it adds a show from Add with nothing set first, through the pages' own requests, waits for the episode's file in the library (byte for byte the posted file), checks the show page and the rows of the grab, and checks that the episode that has not aired was never asked for.
 - Unit tests in `series/import/tests.rs` (the name of a file and how long it may be, the match of videos to episodes, what an earlier import left) and `collect/files/tests.rs` (the sample rule, the listing, `place`, the copy, the removal of a folder), `series/hunt.rs` (what a search comes to, the request it makes, the feed's) and `series/watch.rs`.
 - `tests/outbound*.rs`: the metadata purpose's opt-in, redirects and cap. Unit tests in `domain/series.rs` (the table of `episode_state`), `series/model.rs`, `series/add.rs` (the folder) and `store/migrate.rs` (the keys and checks of the six tables).
+
+## Notifications
+
+fusenet tells a phone what happened. [`docs/features/plan.md`](../../docs/features/plan.md#notifications) is the plan. An *event* says what happened, a *rule* is the kinds a `[[notify]]` lists, and a *transport* reaches the phone. None of the three knows another.
+
+| Module | Owns |
+| --- | --- |
+| `domain/notice.rs` | `Event`: what happened, as data, with its kind, its topic, how two of one topic join, and what a message says (`Told`). A new event is a variant here, and the compiler asks for the rest |
+| `store/notices.rs` | The outbox of migration 014. An event is written in the commit that made it happen, and a try is counted before the send |
+| `notify/window.rs` | `judge`: when a topic is told of, and whether it is news. Pure |
+| `notify/health.rs` | What no commit tells of, read every 30 seconds: a news server or an indexer that stops or works again, a full disk, refused settings, an app out of step |
+| `notify/mod.rs` | `Notify`, the task: events to messages by the rules, and each message out, five times at most |
+| `notify/transport.rs`, `notify/pushover.rs` | `Transport`, one variant for each service, and Pushover |
+| `notify_edit.rs`, `http/ui/settings/notifications.rs` | What Settings, Notifications may change in the file, and the page |
+
+What a message holds:
+
+- **Names are hostile.** `Told::new` is the one way to make a message. It puts each line on one line and takes out control characters, marks that turn the direction of text and characters with no width. A listed name is cut to 140 characters, so that five of them leave room for "and 35 more".
+- **A service counts for itself.** Pushover takes 250 characters of title, 1,024 of message and 512 of link, and counts characters, not bytes. A text is cut with `…`. A link that is too long is left out.
+- **No key.** The title and the body go through the redactor of the log. The keys are in the form body, which is never logged, and no redirect is followed. The link is `[web] public_url` and a path of numbers.
+
+What is sent again, and what is not:
+
+- A 4xx is given up at once, a used-up month (429) included: Pushover blocks an address that repeats them. A 5xx, no answer, and an answer that is not Pushover's are tried again after 1 minute, 5, 30 and 2 hours.
+- A destination that does not answer is left until the next step. The others are not kept waiting, and its other messages spend no try.
+- A destination is sent what is routed while it is on. What waits for it when it is turned off is forgotten, and so is a message about something more than a day ago, which waits only when fusenet did not run. So a destination that is turned on after a week is not sent the week.
+- A message that was given up shows on the destination's row and under Needs attention, until one arrives, a row's Test arrives, or the destination is changed.
+
+What counts as stopped:
+
+- A news server is probed at each look for the first two minutes of a stop, so that one that is back within them is known to be, and is no message.
+- An indexer is asked seldom, so one failed request is no stop. A refused key is, and so are failures two minutes or more apart with no good answer between them.
+- A service said to have stopped is said so again after a week: one that was taken out of the settings meanwhile never said that it works.
+
+### A second service
+
+These files know Pushover, and a second service touches the same ones. `tests/notify_seam.rs` fails when another file does, or when this list is out of date. Whatever writes an event, the rules, the outbox and the windows stay as they are.
+
+| File | What a service adds | Who asks for it |
+| --- | --- | --- |
+| `crates/fusenet-config/src/settings.rs` | A variant of `TransportKind`, and one of `Transport` with the service's settings and its arm of `secrets`, which gives the redactor and the snapshot its keys | You start here. The compiler then asks for each `match` below |
+| `crates/fusenet-config/src/raw.rs` | The keys of `[[notify]]` the service has, and the arm that checks them | The compiler, for the arm |
+| `crates/fusenet-config/src/lib.rs` | The export of its settings | The compiler |
+| `crates/fusenet-server/src/notify/pushover.rs` | A file like this one: `send`, `check`, its limits, and which answers are `Refused` and which `Later` | `tests/notify_seam.rs` |
+| `crates/fusenet-server/src/notify/mod.rs` | `pub mod` of the file | The compiler |
+| `crates/fusenet-server/src/notify/transport.rs` | A variant of `Transport`, and its arm in `of`, `of_form`, `send` and `check` | The compiler |
+| `crates/fusenet-server/src/notify_edit.rs` | A variant of `Service`, the fields of its form, and the arm that writes them | The compiler |
+| `crates/fusenet-server/src/http/ui/settings/notifications.rs` | The fields of its form (`Values`), its button that adds one, and its facts in a row | The compiler for `Values::of` and `facts`, `serve_ui_notifications.rs` for the button |
+| `crates/fusenet-testserver/src/pushover.rs` | A fake of the service, a real HTTP server with faults | Nobody: a transport without one cannot be tested |
+| `crates/fusenet-testserver/src/lib.rs` | The export of the fake | The compiler |
+
+### Tests
+
+- `tests/notify.rs`: the outbox, and the loop from an imported pack to one message.
+- `tests/notify_send.rs`: every refusal, a 5xx, a lost answer, a stop in the middle of a send, a destination that is down beside one that is not, one that is turned on after a week, and hostile names.
+- `tests/notify_health.rs`: a stop of a minute and of three, a server that flaps, a restart, an indexer, a full disk and an app.
+- `tests/notify_seam.rs`: the list above.
+- `fusenet-cli`'s `tests/serve_ui_notifications.rs` and `serve_ui_notifications_browser.rs`: the page. The journey is `notifications.sh`.
+
+No test and no journey reaches Pushover: `tests/notify_kit/` always gives `[pushover] url` the address of its fake.
 
 ## The job model
 

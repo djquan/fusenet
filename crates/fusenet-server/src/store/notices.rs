@@ -188,15 +188,32 @@ impl Store {
         .await
     }
 
-    /// Forgets the messages that wait for a destination that is not one of `destinations`: it was
-    /// removed or turned off.
-    pub async fn forget_messages_but(&self, destinations: Vec<String>) -> Result<(), StoreError> {
+    /// Forgets the messages that wait for a destination that is not one of `destinations`, which
+    /// was removed or turned off, and those that tell of something before `since`.
+    pub async fn forget_messages(
+        &self,
+        destinations: Vec<String>,
+        since: Timestamp,
+    ) -> Result<(), StoreError> {
         self.sql(move |conn| {
             conn.prepare(
-                "DELETE FROM notice_message WHERE ended IS NULL \
-                 AND destination NOT IN (SELECT value FROM json_each(?1))",
+                "DELETE FROM notice_message WHERE ended IS NULL AND (at < ?2 \
+                 OR destination NOT IN (SELECT value FROM json_each(?1)))",
             )?
-            .execute([names(&destinations)])?;
+            .execute(params![names(&destinations), since.secs()])?;
+            Ok(())
+        })
+        .await
+    }
+
+    /// Forgets why messages to `destination` were given up: it was changed, or a Test reached it.
+    pub async fn forget_trouble(&self, destination: String) -> Result<(), StoreError> {
+        self.sql(move |conn| {
+            conn.prepare(
+                "DELETE FROM notice_message WHERE destination = ?1 AND ended IS NOT NULL \
+                 AND error IS NOT NULL",
+            )?
+            .execute([destination])?;
             Ok(())
         })
         .await
@@ -265,7 +282,7 @@ fn route(
     let ids = serde_json::Value::from(ids.to_vec()).to_string();
     let (taken, at): (bool, Option<i64>) = conn
         .prepare(
-            "SELECT count(*) = (SELECT count(*) FROM json_each(?1)), min(at) FROM notice_event \
+            "SELECT count(*) = (SELECT count(*) FROM json_each(?1)), max(at) FROM notice_event \
              WHERE routed IS NULL AND id IN (SELECT value FROM json_each(?1))",
         )?
         .query_row([&ids], |row| Ok((row.get(0)?, row.get(1)?)))?;

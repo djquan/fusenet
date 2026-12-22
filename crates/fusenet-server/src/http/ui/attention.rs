@@ -6,7 +6,7 @@
 //!   indexers held or key refused ──┤
 //!   apps that cannot sync ─────────┼─► Vec<Notice> ─┬─► System > Needs attention
 //!   failed jobs of the last day ───┤                └─► the badge on System in the rail
-//!   notifications given up ─────────┤
+//!   notifications given up ────────┤
 //!   disk, proxy headers, config ───┘
 //! ```
 
@@ -159,10 +159,14 @@ pub async fn notices(visit: &Visit) -> Vec<Notice> {
         );
     }
     for (name, why) in crate::notify::trouble(app, snap).await {
+        let destinations = &snap.settings.notify;
+        let Some(index) = destinations.iter().position(|to| to.name == name) else {
+            continue;
+        };
         notices.push(
             Notice::at(
                 format!("{name}: {why}"),
-                visit.at("/settings/notifications"),
+                visit.at(&format!("/settings/notifications#destination-{index}")),
                 "Open Notifications",
             )
             .about(&name),

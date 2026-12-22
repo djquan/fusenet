@@ -25,7 +25,7 @@ The scaffold is built: the migrations 014 to 017, the config keys, the domain ty
 | F2 | "Failed for good" is a job nothing in fusenet tries again: one that is no show's or movie's, or the fifth blocked release of an episode in a week, when the watcher gives it up. | A show's failed release is followed by the next one at once, and a message for each is noise. |
 | F3 | No priority per kind. | It is a second setting on each of six ticks, and a phone's own rules do it per application. |
 | F4 | A message links to its page only when `[web] public_url` is set. | It is the one address the operator said a phone can use. An address guessed from a request may be `localhost`. |
-| F5 | A service counts as stopped after two minutes, and is told of at most once an hour after it was said to work. | Most breaks of a news server are over within two minutes. One that is still down after the hour is told of. |
+| F5 | A service counts as stopped after two minutes, and is told of at most once an hour after it was said to work. One that stays down is told of again after a week. | Most breaks of a news server are over within two minutes. One that is still down after the hour is told of. |
 | F6 | An automatic upgrade is told to nobody; a Replace a person asked for is. | The episode was ready already. |
 | F7 | A better source of the same resolution replaces nothing. | N8 ends at the wanted resolution, and a second download of each episode for Blu-ray over WEB is what people turn upgrades off for. |
 | F8 | "Accept lower" takes a release that *states* a lower resolution, never one that states none. | An unstated one may be anything, the wanted resolution included. |
@@ -74,44 +74,32 @@ flowchart LR
   M -->|given up| A[Needs attention]
 ```
 
-**Built.** `domain::notice::Event` is what happened, with its `kind()`, `topic()`, `join()` and `told()`. `store::notices` is the outbox (migration 014). `notify::window::judge` decides when a topic is told of and whether it is news, and `notify::Notify` is the task. `notify::transport::Transport` is the seam: an enum with no variant yet. Events written now: `EpisodesReady` in `settle_series_grab`, `DownloadsFinished` and `DownloadsFailed` in `job::apply`, and `DownloadsFailed` when the watcher gives an episode up.
+**Built**, but the event of a movie, which lane 7 writes. The README of `crates/fusenet-server` ([Notifications](../../crates/fusenet-server/README.md#notifications)) has the modules, what counts as stopped, and the list of the files a second service touches, which a test holds. `domain::notice::Event` is what happened, with its `kind()`, `topic()`, `join()` and `told()`. `store::notices` is the outbox (migration 014). `notify::window::judge` decides when a topic is told of and whether it is news, `notify::health` writes the events that no commit does, and `notify::Notify` is the task. `notify::transport::Transport` is the seam: an enum with a variant for each service. Events written in a commit: `EpisodesReady` in `settle_series_grab`, `DownloadsFinished` and `DownloadsFailed` in `job::apply`, and `DownloadsFailed` when the watcher gives an episode up.
 
 | Rule | Value |
 | --- | --- |
 | Window of a topic | 30 seconds after its last event, 5 minutes after its first at most; 2 minutes for a service |
 | Topic | the show, the movie, all failures, all finished downloads, the service, the matter |
-| Tries | 5: at once, then after 1 minute, 5, 30 and 2 hours. A 4xx is given up at once |
-| Too old | a message about something more than a day ago is given up |
+| Tries | 5: at once, then after 1 minute, 5, 30 and 2 hours. A 4xx is given up at once, a used-up month (429) included |
+| Too old | a message about something more than a day ago, which waits only when fusenet did not run, is forgotten: it says nothing of the destination |
 | Kept | 30 days, and the last event told of each topic |
 
 Edges:
 
 - **A crash while a message is sent.** The try is counted, so it is sent again after its wait, 5 times at most. A message whose answer was lost may arrive twice. After the fifth it is given up as `fusenet stopped while it was sent.`
-- **Two destinations** have a message each. One that fails holds up the other for one timeout at most, as messages go out one after the other (Pushover allows two connections).
+- **Two destinations** have a message each. One whose service does not answer holds up the other for one timeout of 10 seconds at most, as messages go out one after the other (Pushover allows two connections), and is left until the next step, so its other messages spend no try on the same outage.
 - **A destination removed, renamed or turned off** loses the messages that wait for it. One added later hears only of what is routed after.
-- **A version that has no transport for a kind** keeps its messages waiting; after a day they are given up once it has one.
+- **A service that came back while fusenet was down** is said to work: the first look after a start writes an event for each service that works, which is news only after a stop that was told of.
+- **A news server that is back within two minutes** is known to be: the watcher has a server that just stopped probed at each look, where the check of every failing server runs every two minutes.
+- **An indexer that fails once** has not stopped: it is asked seldom, and the next answer may be a quarter of an hour away. A refused key is a stop, and so are failures two minutes or more apart with no good answer between them.
 - **An event of a newer version** after a downgrade is left out and logged.
 
-**Lane.**
-
-```rust
-// notify/pushover.rs
-pub struct Pushover { /* the client, the url, the device, the sound */ }
-impl Pushover {
-    pub async fn send(&self, secrets: Secrets<'_>, message: &Outgoing) -> Result<(), SendError>;
-    /// What Test says of a user, a device and a token.
-    pub async fn check(&self, secrets: Secrets<'_>) -> Result<(), SendError>;
-}
-// notify/health.rs: polls every 30 s and writes Stopped, Works and Attention when a state changed
-pub fn changes(before: &Health, now: &Health) -> Vec<Event>;   // pure
-```
-
 - `[pushover] url`, which only the file sets, is one for every destination, so one that is added in the browser of a demo or a journey goes to the fake.
-- `Outbound` gets `Purpose::Notify { allow_private }`: a public host unless `[pushover] url` is not the default, no redirect followed, timeouts of 10 seconds. The form body never reaches a log; the redactor has both secrets.
-- `Outgoing` is cut to Pushover's limits at a character, with `…`. A `link` over 512 characters is left out.
-- Health's state before a restart is not kept: the first look after a start writes an event for what is wrong then, and `judge` drops what was told.
-- **Settings, Notifications** (`/settings/notifications`) is list-first like Servers: a row of name, service, kinds and state with Test, Edit and Turn off; Add opens the form: name, user key and application token (masked; one from `_env` or `_file` says where it comes from and is not editable), a tick for each kind, device, sound. Test sends a message through what the form holds. `notify_edit::apply` writes the file.
-- **Tests:** the transport against `PushoverServer` (each refusal, 429, 500, `hold`, `lose`), the whole loop from an imported pack to one message, a restart between claim and answer, the settings page, one browser test. **Journey** `notifications.sh`: add a destination, Test, a finished episode is one message with its link, a wrong key shows under Needs attention and goes once it is right.
+- `Outbound` has `Purpose::Notify { allow_private }`: a public host unless the service's `url` is not the default, no redirect followed, 10 seconds for a call. The keys are in the form body, which is never logged.
+- What a message says is made plain in one place (`Told::new`), is redacted as a log line is, and is cut to Pushover's limits at a character, with `…`. A link over 512 characters is left out.
+- **Settings, Notifications** (`/settings/notifications`) is list-first like Servers: a row of name, service, state and kinds with Test, Edit and Turn off. **Add Pushover** opens the form: user key and application token (masked; one from `_env` or `_file` says where it comes from and is not editable), device, sound (Pushover's own, and one the file names), name, a tick for each kind. Send a test sends a message through what the form holds, and first asks Pushover whether it knows the device, since a message to one it does not know goes to every device. `notify_edit::apply` writes the file.
+- The reason a message was given up goes when a message or a row's Test arrives, or when the destination is changed.
+- **Journey** `notifications.sh`: a Test, two destinations, an episode told of once with its link across a kill, a wrong key under Needs attention that goes once it is right.
 
 ## Upgrades and Replace
 
@@ -285,6 +273,6 @@ How a show or a movie is named, matched, scheduled and shown stays with each.
 ## Later
 
 - Importing a library, quiet hours: not in this plan, by the operator.
-- A second transport: a file beside `pushover.rs`, a variant of `notify::transport::Transport` and of `fusenet_config::Transport`.
+- A second transport: the README of `crates/fusenet-server` lists the files it touches.
 - A Sonarr and Radarr `/api/v3` subset for Seerr.
 - TMDB collections, and a movie's editions.
