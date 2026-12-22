@@ -118,7 +118,9 @@
         field.value = value;
         if (checked !== undefined) field.checked = checked;
       }
-      findKey(focused)?.focus({ preventScroll: true });
+      const again = findKey(focused);
+      if (again) again.focus({ preventScroll: true });
+      else if (focused?.[0] === 'history-acts') focusListHead();
     });
   };
   // A message of the stream is swapped while it is handled, and a background request's out of
@@ -269,6 +271,12 @@
   const worded = (question, row) => question
     .replaceAll('{name}', row?.querySelector('[data-f="name"]')?.textContent ?? '')
     .replaceAll('{path}', row?.dataset.path ?? '');
+  // A bulk act of History takes its own button away. The focus goes to the More it was behind, or to
+  // the count where there is none.
+  const focusListHead = () => {
+    const more = document.querySelector('#history-acts summary');
+    (more?.checkVisibility() ? more : document.getElementById('history-count'))?.focus();
+  };
   // A button that belongs to no row posts and swaps nothing: the stream brings what changed. It
   // posts what it was when it asked, though the list may have replaced it since.
   // An item of the row menu is hidden by the time it asks, so the dialog gives the focus to the
@@ -279,6 +287,7 @@
     if (confirmation && !(await ask(worded(confirmation, row), trigger, from))) return;
     if (!row) {
       await htmx.ajax('POST', url, { source: trigger.isConnected ? trigger : body, swap: 'none', values });
+      if (document.activeElement === body) focusListHead();
       return;
     }
     const id = row.id.slice(4);
