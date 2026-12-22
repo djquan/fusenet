@@ -395,6 +395,7 @@ impl SpaceReservations {
             return Err(refusal(short, work_dir, output_dir));
         }
         let written = Arc::new(Writes::default());
+        let copies = disks.copy.is_some();
         promises.insert(
             job,
             Promise {
@@ -406,6 +407,7 @@ impl SpaceReservations {
         Ok(Reservation {
             reservations: Arc::clone(self),
             job,
+            copies,
             written,
         })
     }
@@ -415,6 +417,7 @@ impl SpaceReservations {
 pub(crate) struct Reservation {
     reservations: Arc<SpaceReservations>,
     job: JobId,
+    copies: bool,
     written: Arc<Writes>,
 }
 
@@ -422,6 +425,11 @@ impl Reservation {
     /// The job has written `bytes` of its download in this run.
     pub(crate) fn wrote(&self, bytes: u64) {
         self.written.download.store(bytes, Ordering::Relaxed);
+    }
+
+    /// Whether the job's results are copied into its output directory, not linked.
+    pub(crate) fn copies(&self) -> bool {
+        self.copies
     }
 
     /// What counts the files the job's unpacking makes, which take the room it was promised for

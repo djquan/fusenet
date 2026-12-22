@@ -19,4 +19,4 @@ pub mod replaced;
 pub mod stand;
 pub mod step;
 
-pub use library::{INCOMING, Library, REPLACED};
+pub use library::{INCOMING, Library, REPLACED, note_published};

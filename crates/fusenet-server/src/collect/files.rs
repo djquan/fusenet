@@ -4,11 +4,12 @@
 use std::ffi::OsStr;
 use std::fs::{self, File};
 use std::io::{self, BufRead, BufReader};
+use std::os::fd::OwnedFd;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Component, Path, PathBuf};
 
 use fusenet_tv::Quality;
-use rustix::fs::{CWD, RenameFlags};
+use rustix::fs::{AtFlags, CWD, Dir, Mode, OFlags, RenameFlags, openat, unlinkat};
 use rustix::io::Errno;
 
 use super::{INCOMING, REPLACED};
@@ -401,21 +402,40 @@ pub fn remove_finished(storage: &Path) -> io::Result<()> {
 /// Removes `folder` with all that is in it, or as much of that as goes, and then says what the first
 /// error was. On Unraid's user shares, as on any FUSE filesystem, a file that is open as it is removed
 /// stays under a hidden name until it is closed, and so does its folder. One that is not there is
-/// removed.
+/// removed. A link goes, and what it leads to stays, also where the link cannot go.
 pub(crate) fn remove_folder(folder: &Path) -> io::Result<()> {
     let first = match fs::remove_dir_all(folder) {
         Err(error) if error.kind() != io::ErrorKind::NotFound => error,
         _ => return Ok(()),
     };
-    for entry in fs::read_dir(folder)? {
-        let entry = entry?;
-        let _ = if entry.file_type()?.is_dir() {
-            remove_folder(&entry.path())
-        } else {
-            fs::remove_file(entry.path())
-        };
+    if let Ok(open) = rustix::fs::open(folder, FOLDER, Mode::empty()) {
+        empty(&open);
     }
     fs::remove_dir(folder).map_err(|_| first)
+}
+
+/// How a folder is opened to be emptied: a folder, and never a link to one.
+const FOLDER: OFlags = OFlags::RDONLY
+    .union(OFlags::DIRECTORY)
+    .union(OFlags::NOFOLLOW)
+    .union(OFlags::CLOEXEC);
+
+/// Removes what goes of all that is in the open folder. Each name is reached from the folder that is
+/// open, so one on the way that is swapped for a link meanwhile leads nowhere else.
+fn empty(folder: &OwnedFd) {
+    let Ok(entries) = Dir::read_from(folder) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if [c".", c".."].contains(&name) || unlinkat(folder, name, AtFlags::empty()).is_ok() {
+            continue;
+        }
+        if let Ok(below) = openat(folder, name, FOLDER, Mode::empty()) {
+            empty(&below);
+            let _ = unlinkat(folder, name, AtFlags::REMOVEDIR);
+        }
+    }
 }
 
 #[cfg(test)]

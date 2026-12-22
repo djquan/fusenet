@@ -54,6 +54,7 @@ mod dispatch_restart;
 mod dispatch_retention;
 mod dispatch_rule;
 mod dispatch_script;
+mod dispatch_small_disk;
 mod dispatch_stats;
 mod dispatch_suspend;
 mod dupes;

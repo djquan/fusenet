@@ -148,6 +148,11 @@ pub enum JobError {
     DiskFull {
         /// The file being written.
         path: PathBuf,
+        /// The free bytes its disk must have for the step that failed to be made, when the engine
+        /// knows them: what the archives unpack to, what a repair has still to write, or what is
+        /// still to be copied to the output. The archives and PAR2 files say it, so it may be any
+        /// number.
+        needed: Option<u64>,
     },
     /// A file operation failed.
     #[error("i/o error on {}: {source}", path.display())]
@@ -571,9 +576,20 @@ impl JobError {
     pub(crate) fn from_io(path: impl Into<PathBuf>, source: io::Error) -> Self {
         let path = path.into();
         if is_disk_full(&source) {
-            Self::DiskFull { path }
+            Self::DiskFull { path, needed: None }
         } else {
             Self::Io { path, source }
+        }
+    }
+
+    /// Says of a full disk that the step that met it needs `bytes` free there.
+    pub(crate) fn needing(self, bytes: u64) -> Self {
+        match self {
+            Self::DiskFull { path, .. } => Self::DiskFull {
+                path,
+                needed: Some(bytes),
+            },
+            other => other,
         }
     }
 }
@@ -600,7 +616,10 @@ mod tests {
         ] {
             let kind = source.kind();
             match JobError::from_io(&path, source) {
-                JobError::DiskFull { path: reported } => assert_eq!(reported, path, "{kind:?}"),
+                JobError::DiskFull {
+                    path: reported,
+                    needed: None,
+                } => assert_eq!(reported, path, "{kind:?}"),
                 other => panic!("{kind:?} became {other:?}"),
             }
         }
@@ -789,7 +808,10 @@ mod tests {
                 "server_failure",
             ),
             (
-                JobError::DiskFull { path: path.clone() },
+                JobError::DiskFull {
+                    path: path.clone(),
+                    needed: None,
+                },
                 FailureKind::DiskFull,
                 "disk_full",
             ),

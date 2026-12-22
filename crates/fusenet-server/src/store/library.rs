@@ -1,13 +1,15 @@
 //! What the watched series and the watched movies share of the store: a job that a watcher grabbed
 //! for one of its libraries, whichever it is.
 
-use std::path::PathBuf;
+use std::collections::HashSet;
+use std::ffi::OsString;
+use std::path::{Path, PathBuf};
 
 use fusenet_tv::Resolution;
 use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 
-use super::movies::{self, MoviePick, NewMovieGrab};
+use super::movies::{self, IMPORTED, MoviePick, NewMovieGrab};
 use super::series::{self, NewSeriesGrab, SeriesPick};
 use super::{Store, StoreError};
 use crate::domain::NzoId;
@@ -20,6 +22,15 @@ pub struct Placing {
     pub path: PathBuf,
     /// The size of the video in bytes.
     pub size: u64,
+}
+
+/// What a library is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum LibraryKind {
+    /// Watched shows.
+    Series,
+    /// Watched movies.
+    Movies,
 }
 
 /// What a watcher grabs a release for.
@@ -68,6 +79,67 @@ impl Store {
         self.inner
             .readers
             .read(move |conn| is_grab(conn, &nzo_id))
+            .await
+    }
+
+    /// The names in the folder `dir` that jobs are published under, now, before or to come: the job's
+    /// own folder, or the one on the way to it.
+    pub async fn published_in(&self, dir: &Path) -> Result<HashSet<OsString>, StoreError> {
+        let dir = dir.to_owned();
+        self.inner
+            .readers
+            .read(move |conn| {
+                let mut jobs = conn.prepare(
+                    "SELECT output_dir, folder FROM job \
+                     WHERE folder IS NOT NULL AND substr(output_dir, 1, length(?1)) = ?1",
+                )?;
+                let paths = jobs.query_map([dir.to_string_lossy()], |row| {
+                    Ok(PathBuf::from(row.get::<_, String>(0)?).join(row.get::<_, String>(1)?))
+                })?;
+                let mut names = HashSet::new();
+                for path in paths {
+                    let path = path?;
+                    let below = path.strip_prefix(&dir).ok();
+                    let name = below.and_then(|below| below.iter().next());
+                    names.extend(name.map(ToOwned::to_owned));
+                }
+                Ok(names)
+            })
+            .await
+    }
+
+    /// Whether a job that was published in `incoming`, the hidden folder of a library, was imported into
+    /// the library. History may have forgotten the job.
+    pub async fn has_imported_from(&self, incoming: &Path) -> Result<bool, StoreError> {
+        let incoming = incoming.to_string_lossy().into_owned();
+        self.inner
+            .readers
+            .read(move |conn| {
+                Ok(conn
+                    .prepare(
+                        "SELECT EXISTS (SELECT 1 FROM job j WHERE j.output_dir = ?1 AND ( \
+                           EXISTS (SELECT 1 FROM series_grab g \
+                             WHERE g.nzo_id = j.nzo_id AND g.outcome = ?2) \
+                           OR EXISTS (SELECT 1 FROM movie_grab g \
+                             WHERE g.nzo_id = j.nzo_id AND g.outcome = ?2)))",
+                    )?
+                    .query_row(params![incoming, IMPORTED], |row| row.get(0))?)
+            })
+            .await
+    }
+
+    /// Whether an episode, or a movie, has a file in the library of its kind.
+    pub async fn has_library_files(&self, kind: LibraryKind) -> Result<bool, StoreError> {
+        let table = match kind {
+            LibraryKind::Series => "episode",
+            LibraryKind::Movies => "movie",
+        };
+        self.inner
+            .readers
+            .read(move |conn| {
+                let sql = format!("SELECT EXISTS (SELECT 1 FROM {table} WHERE file IS NOT NULL)");
+                Ok(conn.prepare(&sql)?.query_row([], |row| row.get(0))?)
+            })
             .await
     }
 }

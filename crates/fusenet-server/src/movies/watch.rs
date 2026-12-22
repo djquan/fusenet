@@ -18,7 +18,7 @@ use std::time::Duration;
 
 use tokio::task::JoinHandle;
 
-use super::hunt::Hunter;
+use super::hunt::{Hunter, Searching};
 use super::import::{self, Plan};
 use super::{MovieError, TmdbError};
 use crate::app::AppState;
@@ -61,6 +61,8 @@ struct State {
     fed: Option<Timestamp>,
     /// The releases the indexers did not have lately.
     gone: Gone,
+    /// The searches the last step did not finish.
+    searching: Searching,
 }
 
 /// A [`Watch`] that steps when it is told to.
@@ -173,10 +175,10 @@ impl Watch {
             {
                 self.say(&text).await?;
             }
-            let hunter = Hunter::new(&self.app, &mut state.gone).await?;
+            let hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching).await?;
             return hunter.end_asked(SearchNote::NoLibrary).await;
         }
-        let mut hunter = Hunter::new(&self.app, &mut state.gone).await?;
+        let mut hunter = Hunter::new(&self.app, &mut state.gone, &mut state.searching).await?;
         hunter.backlog().await?;
         hunter.searches().await?;
         let now = self.now();

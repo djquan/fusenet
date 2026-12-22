@@ -439,6 +439,7 @@ fn job_cases(list: &mut List) {
             "DiskFull",
             JobError::DiskFull {
                 path: work.join("partial/file-0"),
+                needed: None,
             },
         ),
         (

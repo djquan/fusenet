@@ -9,8 +9,10 @@ use crate::dispatch_kit;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use crate::common::TempDir;
 use dispatch_kit::*;
-use fusenet_server::domain::{LiveStage, PauseReason, Phase};
+use fusenet::fuzzing::{Hold as StageHold, Point};
+use fusenet_server::domain::{Hold, LiveStage, PauseReason, Phase, QueueState};
 use fusenet_testserver::Faults;
 
 const GIB: u64 = 1 << 30;
@@ -198,14 +200,91 @@ async fn a_job_whose_output_takes_no_file_is_held_until_it_does_and_never_failed
     assert!(is_held(&rig.row(&id).await), "{:?}", rig.row(&id).await);
     assert_eq!(rig.store.recent_warnings(50).await.unwrap().len(), 1);
 
-    let served = std::env::var("SHARE_FS_PID").unwrap();
-    let told = std::process::Command::new("kill")
-        .args(["-USR1", &served])
-        .status();
-    assert!(told.unwrap().success());
+    tell_the_share("-USR1");
     rig.completed(&id).await;
     assert_eq!(rig.bodies_of(0), fetched, "nothing is fetched again");
     let folder = rig.row(&id).await.nzb().unwrap().target.folder.clone();
     let made = std::fs::read(output.join(folder).join("a.bin")).unwrap();
     assert_eq!(made, rig.source.read(0, 0..400_000).unwrap());
+}
+
+/// Tells the filesystem of `scripts/share-fs` with a signal that it has room again, or none.
+fn tell_the_share(signal: &str) {
+    let served = std::env::var("SHARE_FS_PID").unwrap();
+    let told = std::process::Command::new("kill")
+        .args([signal, &served])
+        .status();
+    assert!(told.unwrap().success());
+}
+
+/// Runs only with `FUSENET_TEST_LINKED_SHARE` naming a folder on `scripts/share-fs`. The work folder and
+/// the output are on it, so the job's file reaches the output as a hard link, and the disk is full once
+/// the job is fetched. A job of terabytes would wait for terabytes that it does not need.
+#[tokio::test]
+async fn a_job_whose_output_is_made_of_links_does_not_wait_for_room_for_all_of_it() {
+    let Some(share) = std::env::var_os("FUSENET_TEST_LINKED_SHARE") else {
+        return;
+    };
+    let share = PathBuf::from(share);
+    let setup = Setup::new(&[("a.bin", 3_000_000)]);
+    let rig = Rig::open(
+        TempDir::new("data"),
+        Places::at(share.join("linked")),
+        setup,
+    )
+    .await;
+    let fetched = StageHold::new(&rig.work, Point::Verifying);
+    let id = rig.add(1, 0).await;
+    rig.eventually("the job is fetched", async || fetched.reached())
+        .await;
+    tell_the_share("-USR2");
+    drop(fetched);
+    rig.until(&id, "the job is held", is_held).await;
+    let row = rig.row(&id).await;
+    let Phase::Queued {
+        state: QueueState::Held(Hold::Disk { needed, path, .. }),
+        ..
+    } = &row.phase
+    else {
+        panic!("{:?}", row.phase);
+    };
+    assert!(path.starts_with(&share), "{}", path.display());
+    assert!(
+        *needed <= 1 << 20,
+        "it waits for {needed} bytes of its {}",
+        row.bytes_total
+    );
+    tell_the_share("-USR1");
+    rig.completed(&id).await;
+    rig.assert_delivered(1, 0);
+}
+
+/// Runs only with `FUSENET_TEST_QUOTA_SHARE` naming a folder on `scripts/share-fs` with `quota full=1000000`: the
+/// disk tells of room for the job, takes a new file, and refuses its bytes. The second time that happens
+/// the job waits for more room than there was, and does not use up its last strike on the same disk.
+#[tokio::test]
+async fn a_job_whose_disk_is_full_though_it_tells_of_room_waits_for_more() {
+    let Some(share) = std::env::var_os("FUSENET_TEST_QUOTA_SHARE") else {
+        return;
+    };
+    let places = Places::at(PathBuf::from(share).join("quota"));
+    let setup = Setup::new(&[("a.bin", 3_000_000)]);
+    let rig = Rig::open(TempDir::new("data"), places, setup).await;
+    let id = rig.add(1, 0).await;
+    let row = rig
+        .until(&id, "it has failed twice", |row| {
+            row.is_finished() || (is_held(row) && row.strikes == 2)
+        })
+        .await;
+    let Phase::Queued {
+        state: QueueState::Held(Hold::Disk { needed, .. }),
+        ..
+    } = &row.phase
+    else {
+        panic!("{:?}", row.phase);
+    };
+    assert!(*needed > 1 << 30, "{needed}");
+    tell_the_share("-USR1");
+    rig.completed(&id).await;
+    rig.assert_delivered(1, 0);
 }

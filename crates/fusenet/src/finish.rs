@@ -160,6 +160,18 @@ pub(crate) fn publish_results(
     Ok(placed)
 }
 
+/// What the copies of the results that are not whole in `target` still take there. A copy that did not
+/// come to its end is gone.
+pub(crate) fn bytes_to_place(target: &Path, results: &[ResultFile]) -> u64 {
+    let left = results.iter().filter_map(|result| {
+        let size = fs::metadata(&result.path).ok()?.len();
+        let placed = fs::symlink_metadata(target.join(&result.relative));
+        let is_whole = placed.is_ok_and(|placed| placed.is_file() && placed.len() == size);
+        (!is_whole).then_some(size)
+    });
+    left.fold(0, u64::saturating_add)
+}
+
 /// The size of the file `name` in `dir`, which is not a link.
 fn size_of(dir: BorrowedFd<'_>, name: &OsStr) -> io::Result<u64> {
     let found = rustix::fs::statat(dir, name, AtFlags::SYMLINK_NOFOLLOW)?;
@@ -914,6 +926,31 @@ mod tests {
             &work.root,
             &base.join("out/inside")
         ));
+        fs::remove_dir_all(&base).unwrap();
+    }
+
+    #[test]
+    fn what_is_left_to_copy_is_what_is_not_whole_in_the_output() {
+        let base = std::env::temp_dir().join(format!("fusenet-left-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&base);
+        let target = base.join("out");
+        fs::create_dir_all(target.join("sub")).unwrap();
+        let results: Vec<ResultFile> = [("a", 5usize), ("sub/b", 70), ("c", 900)]
+            .into_iter()
+            .map(|(relative, size)| {
+                let path = base.join(relative.replace('/', "-"));
+                fs::write(&path, vec![1; size]).unwrap();
+                ResultFile {
+                    file: None,
+                    path,
+                    relative: relative.into(),
+                }
+            })
+            .collect();
+        assert_eq!(bytes_to_place(&target, &results), 975);
+        fs::copy(&results[1].path, target.join("sub/b")).unwrap();
+        fs::write(target.join("c"), b"another").unwrap();
+        assert_eq!(bytes_to_place(&target, &results), 905);
         fs::remove_dir_all(&base).unwrap();
     }
 }

@@ -255,7 +255,7 @@ const BY_PERSON: &str = "by a person";
 const REPLACED: &str = "replaced";
 
 /// The outcome of a grab whose job was imported.
-const IMPORTED: &str = "imported";
+pub(super) const IMPORTED: &str = "imported";
 
 /// The movies that grabbed the jobs of a JSON list.
 const MOVIES_OF_JOBS: &str = "SELECT g.nzo_id, m.id, m.title FROM json_each(?1) j \

@@ -68,7 +68,6 @@ pub use timing::Timing;
 use crate::domain::dispatch::{
     Cause, Ended, Failing, Next, Refused, Running, Settled, Stopped, Suspend, Wait, World,
     downloading, next, on_ended, on_refused, pause_over, paused_in_place, refused_logins, settle,
-    unwritten,
 };
 use crate::domain::{
     FailKind, Failure, Hold, HoldKind, JobRow, NzoId, PauseState, Phase, PhaseKind, PostInput,
@@ -996,12 +995,25 @@ impl Actor {
                 ) {
                     return Ok(());
                 }
-                match on_ended(&error, |file| unwritten(&row, bytes_done, file)) {
+                let left = row.bytes_total.saturating_sub(bytes_done);
+                match on_ended(&error, left) {
                     Ended::Leave => {
                         self.engine_shut = true;
                         Ok(())
                     }
-                    Ended::Stop(stopped) => self.stop_row(&row, stopped, bytes_done).await,
+                    Ended::Stop(mut stopped) => {
+                        // The first try again is for a disk that something filled for a moment.
+                        if let Cause::Disk { needed, path } = &mut stopped.cause
+                            && row.strikes > 0
+                            && let Some(engine) = self.engine()
+                        {
+                            let download_free = (self.rules)().download_free;
+                            if hold::has_room(path, *needed, download_free, &engine).await {
+                                *needed = hold::more_than_is_free(path).await.max(*needed);
+                            }
+                        }
+                        self.stop_row(&row, stopped, bytes_done).await
+                    }
                     Ended::AskServers(stopped) => {
                         self.judge(&row, stopped, bytes_done);
                         Ok(())
@@ -1048,7 +1060,8 @@ impl Actor {
         self.store.record_progress(&row.nzo_id, progress).await
     }
 
-    /// A stop with a cause outside the job: a hold, or the third strike's failure.
+    /// A stop with a cause outside the job: a hold, or the failure of the third strike or of a job
+    /// that its disk can never hold.
     async fn stop_row(
         &mut self,
         row: &JobRow,
@@ -1059,7 +1072,13 @@ impl Actor {
             bytes_done: row.bytes_done,
             strikes: row.strikes,
         };
-        match settle(&stopped, before, bytes_now) {
+        let mut settled = settle(&stopped, before, bytes_now);
+        if let (Settled::Keep(progress), Cause::Disk { needed, path }) = (&settled, &stopped.cause)
+            && hold::never_fits(path, *needed, (self.rules)().download_free).await
+        {
+            settled = Settled::Fail(*progress);
+        }
+        match settled {
             Settled::Fail(progress) => {
                 self.store.record_progress(&row.nzo_id, progress).await?;
                 self.fail(row, stopped.failing).await

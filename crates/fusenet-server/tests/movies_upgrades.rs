@@ -19,6 +19,7 @@ use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::upgrade::Wish;
 use fusenet_tv::{Resolution, Source};
 
+use crate::common::{new_job, nzo};
 use crate::movies_kit::{DAY, Spec, World, any, release, up_to};
 use crate::series_watch_kit::files_below;
 
@@ -495,6 +496,125 @@ async fn a_first_file_that_was_fetched_is_not_filed_below_an_empty_mount_point()
     assert_eq!(w.library_files(), [""; 0]);
     assert_eq!(w.view(id).await.movie.file, None);
     assert_eq!(fetching(&w).await, Some(job), "it is tried again");
+}
+
+/// Takes away what this version tells a library by, the folder and the row, which the one before it left
+/// neither of.
+fn as_the_version_before_left_it(w: &World) {
+    fs::remove_dir_all(w.library.join(INCOMING)).unwrap();
+    w.sql(|conn| conn.execute("DELETE FROM meta WHERE key = 'libraries'", []))
+        .unwrap();
+}
+
+/// The version before this one filed the first movie. The store has the file it filed there.
+#[tokio::test]
+async fn a_library_that_an_earlier_version_filed_in_is_told_from_an_empty_mount_point() {
+    let (mut w, _) = with_720().await;
+    as_the_version_before_left_it(&w);
+    unmount(&w);
+    add_second(&w).await;
+    w.step().await;
+    assert!(fetching(&w).await.is_none(), "nothing is grabbed");
+}
+
+/// This version saw the library with its movies in it before somebody emptied it, or chose an empty
+/// folder in its place. Neither is a mount point.
+#[tokio::test]
+async fn a_library_of_an_earlier_version_that_is_emptied_or_moved_takes_movies_again() {
+    for moved in [false, true] {
+        let (mut w, _) = with_720().await;
+        as_the_version_before_left_it(&w);
+        w.step().await;
+        if moved {
+            let dir = w.places.path().join("moved");
+            fs::create_dir(&dir).unwrap();
+            put_library_at(&w, &dir).await;
+        } else {
+            for entry in fs::read_dir(&w.library).unwrap() {
+                let entry = entry.unwrap();
+                if entry.file_name() != INCOMING {
+                    fs::remove_dir_all(entry.path()).unwrap();
+                }
+            }
+        }
+        add_second(&w).await;
+        w.step().await;
+        assert!(fetching(&w).await.is_some(), "moved: {moved}");
+    }
+}
+
+/// A person chooses a new, empty folder before this version looked at the library for the first time. The
+/// store has a movie's file, and none in that folder, so it is the library and takes the next movie.
+#[tokio::test]
+async fn a_new_empty_folder_is_the_library_whatever_was_filed_in_another() {
+    let (mut w, _) = with_720().await;
+    as_the_version_before_left_it(&w);
+    let dir = w.places.path().join("new");
+    fs::create_dir(&dir).unwrap();
+    put_library_at(&w, &dir).await;
+    let id = add_second(&w).await;
+    w.step().await;
+    let job = fetching(&w).await.expect("the movie is fetched");
+    w.completed(&job).await;
+    w.step().await;
+    let file = w.view(id).await.movie.file.expect("it is filed").path;
+    assert_eq!(fs::read(dir.join(file)).unwrap(), w.video(P1080));
+}
+
+/// Writes `dir` as the folder of the movies' category.
+async fn put_library_at(w: &World, dir: &Path) {
+    let dir = dir.display().to_string();
+    let edit = w.app.writer().edit(move |document| {
+        let categories = document["category"].as_array_of_tables_mut().unwrap();
+        let films = (categories.iter_mut())
+            .find(|table| table["name"].as_str() == Some("films"))
+            .unwrap();
+        films["dir"] = fusenet_config::toml_edit::value(dir);
+    });
+    edit.await.unwrap();
+}
+
+/// A person's own download of the category goes in the category's folder, which on a disk that is not
+/// mounted is made on the disk below. It is no sign of the library.
+#[tokio::test]
+async fn a_persons_job_published_on_the_empty_mount_point_does_not_make_it_the_library() {
+    let (mut w, _) = with_720().await;
+    unmount(&w);
+    let staged = w.store.stage(w.nzb(OTHER_720)).await.unwrap();
+    let mut mine = new_job(nzo(90), staged);
+    mine.target.output_dir = w.library.clone();
+    mine.target.folder = "Mine.2020.720p".to_owned();
+    w.store.add_job(mine).await.unwrap();
+    w.dispatcher.wake();
+    w.completed(&nzo(90)).await;
+    let published = w.library_files();
+    assert_eq!(published.len(), 1, "{published:?}");
+
+    add_second(&w).await;
+    w.step().await;
+    assert!(fetching(&w).await.is_none(), "nothing is grabbed");
+    assert_eq!(w.library_files(), published);
+}
+
+/// The person clears History while the disk is away, or it is pruned. Their download stays on the disk
+/// below the mount point, and is no more a sign of the library than it was before.
+#[tokio::test]
+async fn a_persons_job_that_history_forgot_does_not_make_the_mount_point_the_library() {
+    let (mut w, _) = with_720().await;
+    unmount(&w);
+    let staged = w.store.stage(w.nzb(OTHER_720)).await.unwrap();
+    let mut mine = new_job(nzo(90), staged);
+    mine.target.output_dir = w.library.clone();
+    mine.target.folder = "Mine.2020.720p".to_owned();
+    w.store.add_job(mine).await.unwrap();
+    w.dispatcher.wake();
+    w.completed(&nzo(90)).await;
+    let id = nzo(90).to_string();
+    w.sql(move |conn| conn.execute("DELETE FROM job WHERE nzo_id = ?1", [id]))
+        .unwrap();
+    add_second(&w).await;
+    w.step().await;
+    assert!(fetching(&w).await.is_none(), "nothing is grabbed");
 }
 
 /// Whoever empties a library leaves what is hidden in it, or puts something in it.

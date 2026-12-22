@@ -9,7 +9,7 @@ use fusenet::{Engine, JobId, human_size};
 
 use super::{Actor, Probe, Probed, Why, held_for};
 use crate::category_dir::write_probe;
-use crate::domain::dispatch::{Cause, Stopped, due};
+use crate::domain::dispatch::{Cause, Failing, LEAST_ROOM, Stopped, due};
 use crate::domain::watchdog::{self, Move};
 use crate::domain::{
     Hold, HoldKind, JobRow, NzoId, PauseReason, PauseState, Phase, Progress, QueueState, Timestamp,
@@ -103,7 +103,12 @@ async fn free_space(path: &Path) -> Option<u64> {
 /// leaves the promises out of because they change as those jobs write and end. A disk that
 /// cannot be read has room: the engine's own check at submit decides. One that takes no new file has
 /// none, whatever it tells: a user share of Unraid that is below its "Minimum free space" is one.
-async fn has_room(path: &Path, needed: u64, download_free: Option<u64>, engine: &Engine) -> bool {
+pub(super) async fn has_room(
+    path: &Path,
+    needed: u64,
+    download_free: Option<u64>,
+    engine: &Engine,
+) -> bool {
     let (path, engine) = (path.to_owned(), engine.clone());
     tokio::task::spawn_blocking(move || {
         let promised = engine.promised_at(&path);
@@ -113,6 +118,36 @@ async fn has_room(path: &Path, needed: u64, download_free: Option<u64>, engine: 
     })
     .await
     .unwrap_or(true)
+}
+
+/// Whether the disk `path` is on, or the nearest folder above it that exists, is too small for the job
+/// even with nothing else on it. One whose size cannot be read is not.
+pub(super) async fn never_fits(path: &Path, needed: u64, download_free: Option<u64>) -> bool {
+    let path = path.to_owned();
+    let size = tokio::task::spawn_blocking(move || {
+        let found = path.ancestors().find_map(|dir| fs4::statvfs(dir).ok());
+        found.map(|stats| stats.total_space())
+    });
+    let size = size.await.ok().flatten().filter(|&total| total > 0);
+    size.is_some_and(|total| watchdog::never_fits(total, needed, download_free))
+}
+
+/// What a job waits for on the disk of `path` when it was full again though it had the room the job was
+/// thought to need: more than it has now. Another try with no more room would end the same way.
+pub(super) async fn more_than_is_free(path: &Path) -> u64 {
+    let free = free_space(path).await.unwrap_or(0);
+    free.saturating_add(LEAST_ROOM)
+}
+
+/// Whether the work directory of the held `row` is still another's, so that its job would be refused
+/// as busy again. Blocks on the disk of the work directory only.
+async fn is_busy_still(row: &JobRow, engine: &Engine) -> bool {
+    let Some(content) = row.nzb().map(|nzb| nzb.content) else {
+        return false;
+    };
+    let engine = engine.clone();
+    let asked = tokio::task::spawn_blocking(move || engine.is_in_use(content));
+    asked.await.unwrap_or(false)
 }
 
 /// Asks `servers` for the first article of the NZB's largest file, which is what `check_article`
@@ -186,7 +221,10 @@ fn seconds(later: Timestamp, now: Timestamp) -> Duration {
 impl Actor {
     /// Releases the holds that are due: a busy job at its next try, a disk-held job when its disk
     /// has the room, and, when the servers are held and the next probe is due, asks them, unless a
-    /// job is `downloading`: its connections may be all the servers allow. With no engine there is
+    /// job is `downloading`: its connections may be all the servers allow. A busy job that would be
+    /// refused again waits on beside a job that downloads, which it could stop for its try. A
+    /// disk-held job that its disk can never hold is failed, unless its folder is not there: the
+    /// disk may not be mounted, and the one below it is not the job's. With no engine there is
     /// nothing to try a job with. Says whether it released a job, which the rule must read again.
     pub(super) async fn release_due(
         &mut self,
@@ -209,8 +247,26 @@ impl Actor {
                 continue;
             };
             let free = match hold {
+                Hold::Busy { since, .. }
+                    if downloading && due(hold, now) && is_busy_still(row, engine).await =>
+                {
+                    let retry = super::timing::secs_up(self.timing.busy_retry);
+                    let next_try = Timestamp::from_secs(now.secs().saturating_add(retry));
+                    let hold = Hold::Busy {
+                        since: *since,
+                        next_try,
+                    };
+                    self.hold_on(row, hold).await?;
+                    false
+                }
                 Hold::Busy { .. } => due(hold, now),
                 Hold::Disk { needed, path, .. } => {
+                    if tokio::fs::try_exists(path).await.unwrap_or(false)
+                        && never_fits(path, *needed, download_free).await
+                    {
+                        self.fail(row, Failing::disk_full()).await?;
+                        continue;
+                    }
                     has_room(path, *needed, download_free, engine).await
                 }
                 Hold::Servers { .. } => false,
@@ -331,11 +387,16 @@ impl Actor {
             since: *since,
             next_probe: next,
         };
+        self.hold_on(&row, hold).await
+    }
+
+    /// Holds a held job on, with what it has and its strikes as they are.
+    async fn hold_on(&self, row: &JobRow, hold: Hold) -> Result<(), StoreError> {
         let progress = Progress {
             bytes_done: row.bytes_done,
             strikes: row.strikes,
         };
-        match self.store.hold(nzo, hold, progress).await {
+        match self.store.hold(&row.nzo_id, hold, progress).await {
             Err(StoreError::JobMoved { .. } | StoreError::NoSuchJob(_)) => Ok(()),
             other => other,
         }

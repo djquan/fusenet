@@ -48,7 +48,7 @@ use crate::indexers::Clock;
 use crate::outbound::BuildError;
 use crate::settings::{Live, MoviesChange, set_movies};
 use crate::store::{
-    LastSearch, MovieReplace, MovieRow, MovieStanding, SettledGrab, Store, StoreError,
+    LastSearch, LibraryKind, MovieReplace, MovieRow, MovieStanding, SettledGrab, Store, StoreError,
 };
 
 /// How many days ahead the movies that come out soon are listed.
@@ -175,7 +175,11 @@ impl Movies {
     /// The library as the settings are now: the folder of the movies category.
     pub fn library(&self) -> Library {
         let snapshot = self.inner.live.snapshot();
-        Library::of(&snapshot, &snapshot.settings.movies.category)
+        Library::of(
+            &snapshot,
+            LibraryKind::Movies,
+            &snapshot.settings.movies.category,
+        )
     }
 
     /// Whether TMDB can be asked: the settings have a key of it.

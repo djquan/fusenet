@@ -8,12 +8,14 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use crate::dispatch_kit::PATIENCE;
+use crate::dispatch_kit::declaring;
 use crate::series_kit::{DAY, OFFICE};
 use crate::series_watch_kit::{Spec, World, files_below, pack, release};
 
 use fusenet_server::collect::INCOMING;
 
 use std::fs;
+use std::path::Path;
 use std::time::{Duration, Instant};
 
 use fusenet_config::HistoryRetention;
@@ -228,6 +230,46 @@ async fn a_sample_is_never_the_episode_however_large() {
         Some((PILOT.to_owned(), 2_000)),
         "the episode, not the larger sample"
     );
+}
+
+/// The archive of the best release says that it unpacks to a pebibyte. Its job fails, so the release is
+/// blocked and the episode comes from another.
+#[tokio::test]
+async fn a_release_that_claims_more_than_the_disk_has_is_blocked_and_another_is_grabbed() {
+    let next = "The.Office.S01E01.720p.WEB.h264-FUSE";
+    let video = b"the pilot".repeat(2_000);
+    let mut w = World::start(Spec {
+        posted: vec![
+            ("8f3a01.rar".to_owned(), declaring(1 << 50)),
+            ("The.Office.S01E01.720p.WEB.mkv".to_owned(), video.clone()),
+        ],
+        ..Spec::new(&[])
+    })
+    .await;
+    w.tvmaze.set_shows(vec![
+        FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+            .tvdb(TVDB)
+            .episode(1, 1, "Pilot", Some(w.now() - DAY)),
+    ]);
+    w.indexer.set_releases(vec![
+        release(E1, Some(TVDB), 1, 1, w.nzb(0)),
+        release(next, Some(TVDB), 1, 1, w.nzb(1)),
+    ]);
+    let id = w.add_all(OFFICE).await;
+    w.step().await;
+    assert_eq!(w.live_titles().await, [E1]);
+    w.failed(&w.live_grabs().await[0].nzo_id).await;
+    w.step().await;
+    assert_eq!(
+        w.blocks(id),
+        [(E1.to_owned(), "failed: disk_full".to_owned())]
+    );
+    assert_eq!(w.live_titles().await, [next]);
+    w.completed(&w.live_grabs().await[0].nzo_id).await;
+    w.step().await;
+    let filed = w.library_files();
+    assert_eq!(filed.len(), 1, "{filed:?}");
+    assert_eq!(fs::read(w.library.join(&filed[0])).unwrap(), video);
 }
 
 #[tokio::test]
@@ -634,19 +676,7 @@ async fn a_job_that_landed_in_the_library_before_it_moved_is_filed_in_the_new_on
     let (_, folder) = grabbed_and_completed(&mut w).await;
     let moved = w.places.path().join("moved");
     fs::create_dir(&moved).unwrap();
-    let dir = moved.display().to_string();
-    w.app
-        .writer()
-        .edit(move |document| {
-            let categories = document["category"].as_array_of_tables_mut().unwrap();
-            let series = categories
-                .iter_mut()
-                .find(|table| table["name"].as_str() == Some("series"))
-                .unwrap();
-            series["dir"] = fusenet_config::toml_edit::value(dir);
-        })
-        .await
-        .unwrap();
+    put_library_at(&w, &moved).await;
 
     w.step().await;
 
@@ -1136,6 +1166,68 @@ async fn three_episodes(files: &[(&'static str, usize)]) -> World {
     w
 }
 
+/// Writes `dir` as the folder of the shows' category.
+async fn put_library_at(w: &World, dir: &Path) {
+    let dir = dir.display().to_string();
+    let edit = w.app.writer().edit(move |document| {
+        let categories = document["category"].as_array_of_tables_mut().unwrap();
+        let series = (categories.iter_mut())
+            .find(|table| table["name"].as_str() == Some("series"))
+            .unwrap();
+        series["dir"] = fusenet_config::toml_edit::value(dir);
+    });
+    edit.await.unwrap();
+}
+
+/// A person chooses a new, empty folder before this version looked at the library for the first time. The
+/// store has an episode's file, and none in that folder, so it is the library and takes the next.
+#[tokio::test]
+async fn a_new_empty_folder_is_the_library_whatever_was_filed_in_another() {
+    let mut w = three_episodes(&[
+        ("The.Office.S01E01.mkv", 30_000),
+        ("The.Office.S01E03.mkv", 20_000),
+    ])
+    .await;
+    let e3 = "The.Office.S01E03.1080p.WEB.h264-FUSE";
+    w.indexer
+        .set_releases(vec![release(E1, Some(TVDB), 1, 1, w.nzb(0))]);
+    let id = w.add_all(OFFICE).await;
+    grabbed_and_completed(&mut w).await;
+    w.step().await;
+    assert_eq!(w.library_files(), [PILOT]);
+    w.sql(|conn| conn.execute("DELETE FROM meta WHERE key = 'libraries'", []))
+        .unwrap();
+    let dir = w.places.path().join("new");
+    fs::create_dir(&dir).unwrap();
+    put_library_at(&w, &dir).await;
+    w.indexer
+        .set_releases(vec![release(e3, Some(TVDB), 1, 3, w.nzb(1))]);
+    w.advance(DAY);
+    w.step().await;
+    assert_eq!(w.live_titles().await, [e3]);
+    w.completed(&w.live_grabs().await[0].nzo_id).await;
+    w.step().await;
+    let (file, _) = file_of(&w, id, 1, 3).await.expect("it is filed");
+    assert_eq!(fs::read(dir.join(file)).unwrap(), w.video(1));
+}
+
+/// The show has files that its folder held, and fusenet never filed one there.
+#[tokio::test]
+async fn a_library_whose_files_a_show_was_added_with_is_told_from_an_empty_mount_point() {
+    let mut w = three_episodes(&[("The.Office.S01E03.mkv", 20_000)]).await;
+    on_disk(&w, PILOT, b"a person's");
+    w.add_all(OFFICE).await;
+    w.step().await;
+    fs::rename(&w.library, w.library.with_extension("away")).unwrap();
+    fs::create_dir(&w.library).unwrap();
+    let e3 = "The.Office.S01E03.1080p.WEB.h264-FUSE";
+    w.indexer
+        .set_releases(vec![release(e3, Some(TVDB), 1, 3, w.nzb(0))]);
+    w.advance(DAY);
+    w.step().await;
+    assert_eq!(w.live_titles().await, [""; 0]);
+}
+
 /// The reviewer removed a show, whose files stay, and added it again: it had none of them, and
 /// downloaded the whole show once more.
 #[tokio::test]
@@ -1285,4 +1377,62 @@ async fn a_show_that_gets_a_folder_of_its_own_has_the_files_of_that_one_and_not_
     assert_eq!(file_of(&w, office, 1, 1).await, Some((PILOT.to_owned(), 9)));
     assert_eq!(file_of(&w, other, 1, 1).await, None);
     assert_eq!(file_of(&w, other, 1, 2).await, Some((own.to_owned(), 10)));
+}
+
+/// TVmaze drops the pilot while it is imported, and gives its number to the second episode. The database
+/// makes what the refresh writes in the commit in which the import notes where it puts the video, so it
+/// is always in the middle, and the real refresh after it finds nothing to change. What comes of it is
+/// what comes of a refresh at once after the import, as `refresh_series` has it: the episode that has
+/// the number now takes the place of the one that is dropped, whose video stays where it was filed.
+#[tokio::test]
+async fn a_refresh_in_the_middle_of_an_import_ends_as_one_right_after_it() {
+    let mut ends = Vec::new();
+    for in_the_middle in [true, false] {
+        let mut w = World::start(Spec::new(&[("The.Office.S01E01.mkv", 30_000)])).await;
+        let of = |second: u32| {
+            FakeShow::new(OFFICE, "The Office", Some("2005-03-24"))
+                .tvdb(TVDB)
+                .episode(1, second, "Diversity Day", None)
+        };
+        let aired = Some(w.now() - DAY);
+        w.tvmaze
+            .set_shows(vec![of(2).episode(1, 1, "Pilot", aired)]);
+        w.indexer
+            .set_releases(vec![release(E1, Some(TVDB), 1, 1, w.nzb(0))]);
+        let id = w.add_all(OFFICE).await;
+        let (grab, folder) = grabbed_and_completed(&mut w).await;
+        if in_the_middle {
+            w.sql(|conn| {
+                conn.execute_batch(
+                    "CREATE TRIGGER refreshed AFTER UPDATE OF placing ON series_grab \
+                     WHEN NEW.placing IS NOT NULL BEGIN \
+                       DELETE FROM episode WHERE title = 'Pilot'; \
+                       UPDATE episode SET number = 1 WHERE title = 'Diversity Day'; \
+                     END",
+                )
+            })
+            .unwrap();
+        }
+        w.step().await;
+        assert_eq!(w.library_files(), [PILOT]);
+        w.tvmaze.set_shows(vec![of(1)]);
+        let refreshed = w.app.series().refresh(id).await.unwrap();
+        let changes = (refreshed.added, refreshed.changed, refreshed.removed);
+        assert_eq!(changes, if in_the_middle { (0, 0, 0) } else { (0, 1, 1) });
+        w.step().await;
+        ends.push((
+            w.library_files(),
+            file_of(&w, id, 1, 1).await,
+            w.grab_end(&grab.nzo_id).0,
+            w.blocks(id),
+            folder.exists(),
+        ));
+    }
+    assert_eq!(ends[0], ends[1]);
+    let (files, recorded, outcome, _, folder) = &ends[0];
+    assert_eq!(
+        (files.as_slice(), recorded),
+        ([PILOT.to_owned()].as_slice(), &None)
+    );
+    assert_eq!((outcome.as_deref(), *folder), (Some("imported"), false));
 }

@@ -101,10 +101,22 @@ impl Scheduler {
     ) -> Result<Vec<(PathBuf, u64)>, Stop> {
         let cancel = Arc::new(AtomicBool::new(false));
         let (work, target) = (self.job.work.clone(), self.job.target.clone());
+        let copies = self.job.reservation.copies();
         let flag = Arc::clone(&cancel);
         let moving = tokio::task::spawn_blocking(move || {
-            finish::publish_results(&work, &target, &results, whole, &|| {
-                flag.load(Ordering::Relaxed)
+            let cancelled = || flag.load(Ordering::Relaxed);
+            finish::publish_results(&work, &target, &results, whole, &cancelled).map_err(|error| {
+                let failure = match error {
+                    PublishError::Cancelled => return Stop::Cancelled,
+                    PublishError::Failed(failure) => failure,
+                };
+                let in_output = !failure.path.starts_with(&work.root);
+                let error = JobError::from_io(failure.path, failure.source);
+                Stop::Failed(if copies && in_output {
+                    error.needing(finish::bytes_to_place(&target, &results))
+                } else {
+                    error
+                })
             })
         });
         tokio::pin!(moving);
@@ -120,12 +132,7 @@ impl Scheduler {
             }
         };
         match done {
-            Ok(Ok(placed)) => Ok(placed),
-            Ok(Err(PublishError::Cancelled)) => Err(Stop::Cancelled),
-            Ok(Err(PublishError::Failed(failure))) => Err(Stop::Failed(JobError::from_io(
-                failure.path,
-                failure.source,
-            ))),
+            Ok(published) => published,
             Err(error) => Err(internal(&format!("publishing panicked: {error}"))),
         }
     }
@@ -484,6 +491,38 @@ mod tests {
         release.send(()).unwrap();
         let report = patiently(handle.wait()).await.unwrap();
         assert!(report.missing.is_empty(), "{:?}", report.missing);
+        drop(slow);
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    /// A writer that is gone is at no work. It dies in the middle of the job's only article, so that no
+    /// other finds its channel closed: the stall limit is what ends the job.
+    #[tokio::test]
+    async fn a_job_whose_writer_died_at_work_ends() {
+        let source = ArticleSource::Files {
+            files: vec![("a.bin".into(), noise(22, 50_000))],
+            part_size: 50_000,
+        };
+        let root = std::env::temp_dir().join(format!("fusenet-dead-writer-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let server = TestServer::start(ServerSetup::new(source.clone()))
+            .await
+            .unwrap();
+        let mut setup = ServerConfig::new("127.0.0.1", server.addr().port());
+        setup.tls = TlsMode::None;
+        setup.max_connections = 1;
+        let mut config = Config::new(vec![setup], root.join("work"));
+        config.tuning = crate::tuning::Tuning::quick();
+        let slow = slow_disk::before_commits(root.join("work"), |_| panic!("the writer dies"));
+        let engine = Engine::new(config).unwrap();
+        let options = JobOptions {
+            name: Some("job".into()),
+            post_process: PostProcess::DownloadOnly,
+            ..JobOptions::new(root.join("out"))
+        };
+        let nzb = source.nzb("news.test").into_bytes();
+        let handle = engine.submit(nzb, options).await.unwrap();
+        patiently(handle.wait()).await.unwrap_err();
         drop(slow);
         let _ = std::fs::remove_dir_all(&root);
     }

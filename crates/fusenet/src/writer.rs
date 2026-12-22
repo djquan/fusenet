@@ -104,6 +104,23 @@ pub(crate) struct Spawned {
     pub(crate) busy: Arc<AtomicBool>,
 }
 
+/// Says that the writer is busy until it is dropped, also by a panic: a writer that is gone is at no
+/// work, and the job would wait for it for ever.
+struct AtWork<'a>(&'a AtomicBool);
+
+impl<'a> AtWork<'a> {
+    fn on(busy: &'a AtomicBool) -> Self {
+        busy.store(true, Ordering::Relaxed);
+        Self(busy)
+    }
+}
+
+impl Drop for AtWork<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Relaxed);
+    }
+}
+
 struct Writer {
     open: HashMap<FileIndex, Open>,
     /// The files of `open` whose handles are open, the one used last at the end.
@@ -417,9 +434,9 @@ impl Writer {
         busy: &AtomicBool,
     ) {
         while let Ok(command) = commands.recv() {
-            busy.store(true, Ordering::Relaxed);
+            let at_work = AtWork::on(busy);
             let report = self.carry_out(command);
-            busy.store(false, Ordering::Relaxed);
+            drop(at_work);
             if let Some(report) = report
                 && reports.blocking_send(report).is_err()
             {
