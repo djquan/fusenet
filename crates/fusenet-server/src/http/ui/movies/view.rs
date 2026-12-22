@@ -7,6 +7,7 @@ use fusenet_tv::choose::ResolutionFilter;
 use super::Polled;
 use super::model::{Coming, Hit, Movie, Sort, SortKey};
 use crate::domain::MovieId;
+use crate::http::calendar;
 use crate::http::ui::Chrome;
 use crate::http::ui::series::model::{Choice, Header, RESOLUTIONS, SearchButton};
 use crate::http::ui::settings::Tab;
@@ -120,7 +121,7 @@ pub struct UpcomingPage<'a> {
     pub count: String,
     pub rows: Vec<Coming>,
     /// The address of the calendar feed, for Copy calendar link.
-    pub calendar: String,
+    pub calendar: calendar::Link,
 }
 
 /// `/movies/add`: a search of TMDB and its results.

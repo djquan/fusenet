@@ -3652,7 +3652,7 @@ async fn a_row_says_how_its_last_grab_ended_and_links_to_its_job_in_the_browser(
                 "getComputedStyle(document.querySelector('#episode-{diversity} .state-note'), '::before').content"
             ))
             .await,
-        "\" · \"",
+        "\"·\"",
         "the reason follows the word after a dot"
     );
     browser

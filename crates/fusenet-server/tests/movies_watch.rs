@@ -161,7 +161,30 @@ async fn no_leak_is_taken_from_the_feed_the_schedule_or_a_persons_search() {
     world.step().await;
     assert_eq!(world.downloaded(), [""; 0]);
     let found = world.view(early).await.search.unwrap().result;
-    assert_eq!(found.note, Some(SearchNote::NothingFound));
+    assert_eq!(found.note, Some(SearchNote::OnlyLeaks));
+
+    // Nothing is listed, and then the movie in a resolution that is not wanted.
+    world.indexer.set_releases(Vec::new());
+    world.advance(DAY);
+    world.app.movies().ask_search(out).await.unwrap();
+    world.step().await;
+    let note = world.view(out).await.search.unwrap().result.note;
+    assert_eq!(note, Some(SearchNote::NothingFound));
+    let title = named(&world, -100, "720p.WEB-DL.H264-GRP");
+    let leak = named(&world, -100, "HDCAM.1080p.x264");
+    let both = [&leak, &title].map(|title| release(title, Some(7), world.nzb(0)));
+    world.indexer.set_releases(both.to_vec());
+    let wish = Wish {
+        resolution: ResolutionFilter::Only(Resolution::R1080),
+        upgrade: false,
+    };
+    world.app.movies().set_wish(out, wish).await.unwrap();
+    world.advance(DAY);
+    world.app.movies().ask_search(out).await.unwrap();
+    world.step().await;
+    let note = world.view(out).await.search.unwrap().result.note;
+    assert_eq!(note, Some(SearchNote::OtherResolutions));
+    assert_eq!(world.downloaded(), [""; 0]);
 }
 
 #[tokio::test]

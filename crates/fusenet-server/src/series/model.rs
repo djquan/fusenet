@@ -246,6 +246,8 @@ pub struct EpisodeView {
     pub season: u16,
     /// The number in the season.
     pub number: u16,
+    /// Its number over all the seasons, for a show whose releases are numbered so.
+    pub absolute: Option<u16>,
     /// The title.
     pub title: String,
     /// When it airs or aired, if TVmaze says.
@@ -330,12 +332,16 @@ pub(super) fn special_views(rows: &SeriesEpisodes, now: Timestamp) -> Vec<Specia
 
 /// The episodes of a show with the state of each at `now`, in the order of the rows.
 pub(super) fn views(rows: &SeriesEpisodes, now: Timestamp) -> Vec<EpisodeView> {
+    let counted =
+        (rows.series.numbering == Scheme::Absolute).then(|| numbers(rows, Scheme::Absolute));
     rows.episodes
         .iter()
         .map(|episode| EpisodeView {
             id: episode.id,
             season: episode.season,
             number: episode.number,
+            absolute: (counted.as_ref())
+                .and_then(|numbers| numbers.absolute_of((episode.season, episode.number))),
             title: episode.title.clone(),
             aired: episode.aired,
             only_day: episode.airdate.filter(|_| !episode.timed),
@@ -421,7 +427,7 @@ pub(super) fn numbers(rows: &SeriesEpisodes, scheme: Scheme) -> Numbers {
 }
 
 /// What the choice of a release needs of the show, whose titles are `titles`.
-fn choose_show(series: &SeriesRow, titles: Titles) -> Show {
+pub(super) fn choose_show(series: &SeriesRow, titles: Titles) -> Show {
     Show {
         keys: titles.keys,
         doubtful: titles.doubtful,

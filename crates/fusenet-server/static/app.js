@@ -871,10 +871,10 @@
 
   // A time is written in UTC by the server, and in the visitor's own time here, for each <time>
   // the page has and each one that is swapped in. A time under a day old is said as how long ago
-  // it was, and the full time is its title. An air date (data-day) says its day, with the time beside
-  // it only today and tomorrow. A time of the week around today (data-week) says the day as a person
-  // does: Yesterday, Tonight 9:00 PM, Thursday. One with no moment (no data-ts) is a day, the same day
-  // everywhere.
+  // it was, and the full time is its title. An air date or a release day (data-day) says its day as a
+  // person does, with the time beside it only today and tomorrow: Yesterday, Tonight 9:00 PM,
+  // Thursday, and a date from a week on and for what is longer past. What just happened (data-week)
+  // says how long ago first. One with no moment (no data-ts) is a day, the same day everywhere.
   const ago = (seconds) => {
     if (seconds < 60) return 'just now';
     if (seconds < 3600) return `${Math.floor(seconds / 60)} min ago`;
@@ -884,16 +884,14 @@
   const clock = (at) => at.toLocaleTimeString(undefined, { timeStyle: 'short' });
   const day = (at, timed) => {
     const ahead = daysAhead(at);
-    if (ahead === 0 || ahead === 1) return `${ahead ? 'Tomorrow' : 'Today'}${timed ? ` ${clock(at)}` : ''}`;
+    if (ahead === -1) return 'Yesterday';
+    if (ahead === 0 || ahead === 1) {
+      const name = ahead ? 'Tomorrow' : at.getHours() < 18 ? 'Today' : 'Tonight';
+      return timed ? `${name} ${clock(at)}` : name;
+    }
+    if (ahead > 1 && ahead < 7) return at.toLocaleDateString(undefined, { weekday: 'long' });
     const year = at.getFullYear() === new Date().getFullYear() ? undefined : 'numeric';
     return at.toLocaleDateString(undefined, { month: 'short', day: 'numeric', year });
-  };
-  const week = (at, timed) => {
-    const ahead = daysAhead(at);
-    if (ahead === -1) return 'Yesterday';
-    if (ahead === 0) return timed ? `${at.getHours() < 18 ? 'Today' : 'Tonight'} ${clock(at)}` : 'Today';
-    if (ahead === 1) return timed ? `Tomorrow ${clock(at)}` : 'Tomorrow';
-    return Math.abs(ahead) < 7 ? at.toLocaleDateString(undefined, { weekday: 'long' }) : day(at, timed);
   };
   const localize = (root) => {
     const now = Date.now();
@@ -902,14 +900,14 @@
       const age = (now - at.getTime()) / 1000;
       const text = 'day' in time.dataset ? day(at, true)
         : age >= 0 && age < 86400 ? ago(age)
-          : 'week' in time.dataset ? week(at, true)
+          : 'week' in time.dataset ? day(at, true)
             : at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'short' });
       if (time.textContent !== text) time.textContent = text;
       time.title = at.toLocaleString(undefined, { dateStyle: 'medium', timeStyle: 'medium' });
     }
     for (const time of root.querySelectorAll?.('time:is([data-week], [data-day]):not([data-ts])') ?? []) {
       const at = new Date(`${time.getAttribute('datetime')}T12:00`);
-      const text = 'day' in time.dataset ? day(at, false) : week(at, false);
+      const text = day(at, false);
       if (time.textContent !== text) time.textContent = text;
       time.title = at.toLocaleDateString(undefined, { dateStyle: 'medium' });
     }

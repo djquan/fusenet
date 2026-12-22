@@ -47,7 +47,7 @@ check "Home shows the big film as it downloads, within 2 minutes" wait_until 120
 slower() { page /queue | tr '\n' ' ' | grep_all 'Winter\.Archive'; }
 check "and so does /queue" slower
 check "Home: a season pack arrived as one row" part_has arrived 'The Quiet Coast.*6 episodes'
-check "Home: a film arrived" part_has arrived 'The Glass Orchard'
+check "Home: a film arrived, within a minute" wait_until 60 part_has arrived 'The Glass Orchard'
 check "Home: The Late Ferry is on next" part_has coming 'The Late Ferry'
 check "Home: Night Harbor and Paper Comet Brigade are on this week" part_has coming 'Night Harbor.*Paper Comet Brigade'
 check "Home: Ordinary Comets is at home within 7 days" part_has coming 'Ordinary Comets'

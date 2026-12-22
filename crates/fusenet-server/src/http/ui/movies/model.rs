@@ -9,7 +9,7 @@ use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::tmdb::{MovieHit, imdb_number};
 
 use crate::domain::{
-    Asker, BlockReason, GrabOutcome, MovieId, MovieState, NzoId, SearchId, SearchNote, Timestamp,
+    Asker, BlockReason, GrabOutcome, MovieId, MovieState, NzoId, SearchId, Timestamp, is_day_ahead,
 };
 use crate::http::ui::fmt::{PathBreaks, path_breaks};
 use crate::http::ui::series::model::{
@@ -77,8 +77,6 @@ pub struct Movie {
     /// Whether another file is asked for in the place of the one it has: what Replace turns to Keep.
     /// None for one with no file, or whose file is being replaced as it is.
     pub replacing: Option<bool>,
-    /// Whether its Details are open.
-    pub open: bool,
     /// Whether the row can change by itself, now or later, so that the page's poller names it.
     pub may_change: bool,
     pub tmdb: u32,
@@ -118,7 +116,6 @@ impl Movie {
             resolution: row.wish.resolution,
             upgrade: row.wish.upgrade,
             replacing: (has && (!coming || replacing)).then_some(replacing),
-            open: false,
             may_change,
             search: (sought && !coming).then(|| SearchButton {
                 path: format!("/movies/{}/search", row.id),
@@ -345,11 +342,7 @@ fn notes(view: &MovieView, history: Option<String>) -> Vec<Note> {
 /// What the last search for it came to. One that grabbed it says nothing: what became of the grab is
 /// said.
 fn searched(search: LastSearch) -> Option<Note> {
-    let text = match search.result.note? {
-        SearchNote::NothingWanted => return None,
-        SearchNote::NothingFound => "Not found",
-        SearchNote::NoIndexerAnswered => "No indexer answered",
-    };
+    let text = search.result.note?.said()?;
     Some(Note {
         at: Some(When::of(search.at)),
         ..plain(text.to_owned())
@@ -488,7 +481,7 @@ pub fn coming(views: &[MovieView], now: Timestamp, until: Timestamp) -> Vec<Comi
             ("Home", movie.dates.home()),
         ];
         for (place, at) in places {
-            if let Some(at) = at.filter(|at| *at > now && *at <= until)
+            if let Some(at) = at.filter(|at| is_day_ahead(*at, now) && *at <= until)
                 && let Some(day) = Day::of(at, now)
             {
                 let coming = Coming {
@@ -533,6 +526,7 @@ mod tests {
     use fusenet_tv::upgrade::Wish;
 
     use super::*;
+    use crate::domain::SearchNote;
     use crate::domain::{FailKind, NzoId, ReleaseDates};
     use crate::http::ui::series::model::Job;
     use crate::store::{FileAge, MovieFile, MovieRow, SettledGrab};

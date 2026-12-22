@@ -4,14 +4,14 @@
 
 ## Sub-features
 
-- `cal-link` Upcoming of Series has **Copy calendar link**. The link has the address the person reached fusenet at (or `public_url`) and a key of its own. The page does not show it.
+- `cal-link` Upcoming of Series has **Copy link**. The link has the address the person reached fusenet at (or `public_url`) and a key of its own. The page does not show it.
 - `cal-feed` the feed has the monitored episodes of watched shows and the days in cinemas and at home of monitored movies, from 30 days back to a year ahead. An event's id is made of TVmaze's or TMDB's, so a date that moves moves its event. An episode with no time of day, and a movie, is a whole day.
 - `cal-poll` the answer has an `ETag`. A client that sends it back gets a 304 until an event changed: a show that was only read again changes nothing.
 - `cal-key` the key opens the feed and nothing else, and no other key and no session opens the feed. **Make a new calendar key** on Settings, Security closes the old link and ends no session. The key is in no log.
 
 ## How to get to it (user POV)
 
-- Open Series, Upcoming, press Copy calendar link, and give the link to a calendar as a subscription (on an iPhone: Settings, Calendar, Accounts, Add Subscribed Calendar).
+- Open Series, Upcoming, press Subscribe on the device of the calendar, or Copy link, and give the link to a calendar as a subscription.
 
 ## Driving it with scripts/calendar.sh
 

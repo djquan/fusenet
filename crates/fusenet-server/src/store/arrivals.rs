@@ -10,7 +10,7 @@ use fusenet_tv::{AirDate, Quality};
 use rusqlite::{Connection, Row, params};
 
 use super::{Store, StoreError};
-use crate::domain::{EpisodeId, MovieId, ReleaseDates, SeriesId, Timestamp};
+use crate::domain::{EpisodeId, MovieId, ReleaseDates, SeriesId, Timestamp, is_day_ahead};
 
 /// The days around an instant that an episode with no time of day may be listed under: TVmaze gives
 /// it a moment on its day, or near it.
@@ -136,7 +136,8 @@ macro_rules! airing {
              e.timed",
             $columns,
             " FROM episode e INDEXED BY episode_airs CROSS JOIN series s ON s.id = e.series \
-             WHERE e.monitored = 1 AND e.number IS NOT NULL AND e.aired > ?1 AND e.aired <= ?2 \
+             WHERE e.monitored = 1 AND e.number IS NOT NULL AND e.aired > ?1 - 64800 AND e.aired <= ?2 \
+             AND (e.aired > ?1 OR (e.timed = 0 AND e.file IS NULL)) \
              AND s.monitored = 1 ORDER BY e.aired, e.id"
         )
     };
@@ -263,7 +264,8 @@ fn week(
         if out && !grabbed {
             wanted_movies += 1;
         }
-        let ahead = |day: Option<Timestamp>| day.is_some_and(|day| day > now && day <= until);
+        let ahead =
+            |day: Option<Timestamp>| day.is_some_and(|day| is_day_ahead(day, now) && day <= until);
         if ahead(movie.dates.cinemas) || ahead(movie.dates.home()) {
             coming_movies.push(movie);
         }

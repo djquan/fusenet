@@ -59,6 +59,12 @@ impl Has {
             replace: held.replace,
         }
     }
+
+    /// The same, whose file gives way whatever it is when a person picked the release.
+    pub fn or_picked(mut self, is_picked: bool) -> Self {
+        self.beaten |= is_picked;
+        self
+    }
 }
 
 /// What becomes of the file, as it is on the disk.

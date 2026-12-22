@@ -3,7 +3,9 @@
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
 use fusenet_tv::choose::{Offer, ResolutionFilter};
-use fusenet_tv::movie::{Flaw, MAX_NAME_BYTES, MovieRelease, Wanted, choose, key, parse};
+use fusenet_tv::movie::{
+    Flaw, MAX_NAME_BYTES, MovieRelease, Wanted, choose, key, parse, picture_of, whose,
+};
 use fusenet_tv::upgrade::{Held, Picture, Wish};
 use fusenet_tv::{Quality, Resolution, Source};
 
@@ -479,4 +481,32 @@ fn a_blocked_release_is_left_and_a_file_is_replaced_by_what_beats_it_alone() {
         upgrade: true,
     };
     assert!(choose(&movie, Some(&held), &[offer(name)], NOW).is_some());
+}
+
+#[test]
+fn a_release_is_told_to_be_of_the_one_movie_it_can_be_whatever_that_is_wanted_in() {
+    let mut dune = wanted("Dune", 2021);
+    dune.wish.resolution = ResolutionFilter::Only(Resolution::R2160);
+    let mut old = wanted("Dune", 1984);
+    old.tmdb += 1;
+    let mut twin = wanted("Dune", 1984);
+    twin.tmdb += 2;
+    let offers = [
+        "Dune.2021.720p.WEB-DL.H264-ONE",
+        "Dune.2021.German.1080p.BluRay.x264-ONE",
+        "Dune.1984.1080p.BluRay.x264-ONE",
+        "Arrival.2016.1080p.BluRay.x264-ONE",
+        "Dune.2021.HDCAM.x264-ONE",
+        "Dune.2021.Trailer.1080p.WEB-DL.H264-ONE",
+        "Dune.S01E01.1080p.WEB-DL.H264-ONE",
+    ]
+    .map(offer);
+    let only = [dune.clone(), old.clone()];
+    let of = whose(&only, &offers);
+    assert_eq!(of, [Some(0), Some(0), Some(1), None, None, None, None]);
+    let same = whose(&[old, twin], &offers);
+    assert_eq!(same[2], None, "it could be either");
+    let listed = |name| picture_of(name).map(|picture| picture.quality.resolution);
+    assert_eq!(listed(&offers[0].title), Some(Resolution::R720));
+    assert_eq!(listed(&offers[4].title), None);
 }

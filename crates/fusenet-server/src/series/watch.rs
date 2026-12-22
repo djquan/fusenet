@@ -180,12 +180,13 @@ impl Watch {
             let Some(row) = store.job(&grab.nzo_id).await.reached("read a job")? else {
                 continue;
             };
+            let is_picked = row.as_ref().is_some_and(|row| row.source.is_picked());
             match row.map(|row| row.phase) {
                 None => self.block(state, &grab, BlockReason::Removed).await?,
                 Some(Phase::Finished(Outcome::Completed { .. }))
                     if grab.next_try.is_some_and(|at| at > now) => {}
                 Some(Phase::Finished(Outcome::Completed { storage, .. })) => {
-                    self.import(state, &grab, &storage).await?;
+                    self.import(state, &grab, &storage, is_picked).await?;
                 }
                 Some(Phase::Finished(Outcome::Failed { kind, .. })) => {
                     self.block(state, &grab, BlockReason::Failed(Some(kind)))
@@ -269,6 +270,7 @@ impl Watch {
         state: &mut State,
         grab: &SeriesGrab,
         storage: &Path,
+        is_picked: bool,
     ) -> Result<(), Stopped> {
         let series = self.app.series();
         let Some(Some(rows)) = self
@@ -294,7 +296,7 @@ impl Watch {
             storage: storage.to_owned(),
             quality: grab.quality,
             placing: grab.placing.clone(),
-            parts: import::parts(&rows, grab),
+            parts: import::parts(&rows, grab, is_picked),
             naming: import::naming(&rows, grab),
         };
         let (runtime, noting) = (Handle::current(), self.app.store().clone());

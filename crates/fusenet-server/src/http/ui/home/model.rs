@@ -13,7 +13,7 @@ use std::hash::{DefaultHasher, Hash, Hasher};
 
 use fusenet_tv::AirDate;
 
-use crate::domain::{JobRow, NzoId, Outcome, Phase, Timestamp};
+use crate::domain::{JobRow, NzoId, Outcome, Phase, Timestamp, is_day_ahead};
 use crate::http::date::iso8601;
 use crate::http::sab::slot::Status;
 use crate::http::ui::attention::Notice;
@@ -22,6 +22,8 @@ use crate::store::{Airs, Episode, MovieDays, Week};
 
 /// The most downloads that are listed.
 pub const DOWNLOADS: usize = 5;
+/// How many it lists at most when some of them only wait.
+const WAITING: usize = 3;
 /// The most rows of what arrived, and of what comes: a phone shows the top of both at once.
 const ARRIVED: usize = 4;
 const COMING: usize = 6;
@@ -89,18 +91,16 @@ impl Download {
     }
 }
 
-/// The jobs that are worked on now, in the order of the queue, or the first of the queue while none
-/// is: it says why nothing moves.
+/// The jobs that are worked on now, in the order of the queue, and after them the next ones, up to
+/// [`WAITING`] in all: they say what comes, or why nothing moves.
 pub fn active(state: &QueueState) -> Vec<&queue::Row> {
     let works = |row: &&queue::Row| {
         row.is_post() || matches!(row.fixed.status, Status::Downloading | Status::Fetching)
     };
-    let rows: Vec<_> = state.rows.iter().filter(works).take(DOWNLOADS).collect();
-    if rows.is_empty() {
-        state.rows.first().into_iter().collect()
-    } else {
-        rows
-    }
+    let (mut rows, waiting): (Vec<_>, Vec<_>) = state.rows.iter().partition(works);
+    rows.truncate(DOWNLOADS);
+    rows.extend(waiting.into_iter().take(WAITING.saturating_sub(rows.len())));
+    rows
 }
 
 /// The jobs of a page that shows `shown`, while `now` are the ones to show. A row keeps its place
@@ -277,7 +277,7 @@ fn days(movie: &MovieDays, now: Timestamp, until: Timestamp) -> impl Iterator<It
     ]
     .into_iter()
     .filter_map(move |(key, what, day)| {
-        let day = day.filter(|day| *day > now && *day <= until)?;
+        let day = day.filter(|day| is_day_ahead(*day, now) && *day <= until)?;
         Some(Row {
             id: format!("coming-m{}-{key}", movie.id),
             name: movie_name(&movie.title, movie.year),

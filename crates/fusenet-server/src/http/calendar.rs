@@ -13,13 +13,34 @@ use super::reply;
 use super::ui::{Visit, assets};
 use crate::calendar;
 
-/// The address of the feed, with its key, as this visitor reached fusenet. Empty when there is no
-/// key.
-pub fn link(visit: &Visit) -> String {
-    match visit.snap.keys.calendar_key() {
+/// The address of the feed, with its key, as a visitor reached fusenet. Empty when there is no key.
+pub struct Link(String);
+
+impl Link {
+    pub fn is_empty(&self) -> bool {
+        self.0.is_empty()
+    }
+
+    /// The same address as the calendar of a device opens it, to follow it from then on.
+    pub fn subscribe(&self) -> String {
+        match self.0.split_once("://") {
+            Some((_, rest)) => format!("webcal://{rest}"),
+            None => self.0.clone(),
+        }
+    }
+}
+
+impl std::fmt::Display for Link {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(&self.0)
+    }
+}
+
+pub fn link(visit: &Visit) -> Link {
+    Link(match visit.snap.keys.calendar_key() {
         "" => String::new(),
         key => format!("{}/calendar.ics?key={key}", visit.address),
-    }
+    })
 }
 
 pub async fn handle(ctx: Ctx) -> Response<Body> {

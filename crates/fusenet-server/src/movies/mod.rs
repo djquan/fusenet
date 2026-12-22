@@ -24,6 +24,7 @@ mod add;
 mod error;
 mod hunt;
 mod import;
+mod pick;
 mod tmdb;
 mod watch;
 
@@ -282,13 +283,13 @@ impl Movies {
         found(self.inner.store.keep_movie_file(id).await?)
     }
 
-    /// The movie that grabbed each of `jobs`, for those that a watched movie did, from one read of
-    /// the store, or none when the watcher grabbed none of them. A read that fails is logged, and
+    /// The movie that each of `jobs` was grabbed for, by the watcher or by a person, from one read of
+    /// the store, or none when none of them can be one. A read that fails is logged, and
     /// finds nothing: the jobs are listed without their movies.
     pub async fn movies_of(&self, jobs: &[JobRow]) -> HashMap<NzoId, MovieOfJob> {
         let grabbed: Vec<NzoId> = jobs
             .iter()
-            .filter(|job| job.source.is_movie_grab())
+            .filter(|job| job.source.is_movie_grab() || job.source.is_picked())
             .map(|job| job.nzo_id.clone())
             .collect();
         if grabbed.is_empty() {

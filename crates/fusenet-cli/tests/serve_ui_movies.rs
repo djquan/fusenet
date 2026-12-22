@@ -479,7 +479,7 @@ async fn upcoming_has_the_link_of_the_calendar() {
         .nth(1)
         .unwrap();
     let link = link.split('<').next().unwrap();
-    assert!(page.contains(">Copy calendar link</button>"));
+    assert!(page.contains(">Copy link</button>"));
     let path = link
         .strip_prefix(&format!("http://{}", world.stack.serve.addr))
         .unwrap();
@@ -576,7 +576,6 @@ async fn a_better_copy_replaces_a_movie_and_replace_and_keep_are_in_its_details(
     let answer = asked.text();
     assert_eq!(replace_button(&answer), Some(keep));
     assert_eq!(next_of(&answer).as_deref(), Some("Replacing"));
-    assert!(answer.contains("<details class=\"movie-details\" open>"));
     assert!(answer.contains("id=\"movies-shown\" hidden hx-swap-oob=\"true\""));
     let search = answer.split("name=\"asked\" value=\"").nth(1).unwrap();
     let search = search.split('"').next().unwrap();
@@ -680,6 +679,105 @@ async fn the_category_of_a_movies_job_links_to_the_movie_in_the_queue_its_stream
     assert_eq!(categories_of(&history, &job), [">films", ">films"]);
 }
 
+/// The rows of a search as the page loads them: the name, where it goes and the path of its Grab.
+async fn found(world: &World, q: &str) -> Vec<(String, String, String)> {
+    let page = world.visit.get(&format!("/search?q={q}"));
+    let page = page.header("HX-Request", "true");
+    let page = world.stack.serve.send(&page).await.text();
+    let rows = page.split("<tr class=\"release\"").skip(1);
+    rows.map(|row| {
+        let cell = |of: &str, end: &str| {
+            let cell = row.split(of).nth(1).unwrap_or_default();
+            cell.split(end).next().unwrap().to_owned()
+        };
+        let name = cell("data-f=\"title\">", "</span>").replace("<wbr>", "");
+        let goes = cell("data-f=\"lands\">", "</b>");
+        let grab = cell("data-grab ", "hx-target").replace("&#38;", "&");
+        let grab = grab.split("hx-post=\"").nth(1).unwrap_or_default();
+        (name, goes, grab.trim_end_matches("\" ").to_owned())
+    })
+    .collect()
+}
+
+/// A person who grabs the release of a watched movie on Search has the movie, whatever it is wanted in
+/// and whatever file it has: the file is filed as its own, and the one before it gives way.
+#[tokio::test]
+async fn a_release_of_a_watched_movie_that_a_person_grabs_on_search_is_filed_as_the_movie() {
+    let world = World::start("movies-picked", Some(TMDB_KEY)).await;
+    world.list(&[("720p.WEB-DL.H264-LOW", 0), ("2160p.BluRay.x265-BIG", 1)]);
+    let unwatched = found(&world, "quiet").await;
+    assert_eq!(unwatched.len(), 2);
+    assert!(unwatched.iter().all(|(_, goes, _)| goes == "movies"));
+    world
+        .htmx("/movies/add/603", &[("resolution", "1080p")])
+        .await;
+
+    let goes = "<a href=\"/movies/1\">films</a>";
+    let rows = found(&world, "quiet").await;
+    assert!(rows.iter().all(|(_, films, _)| films == goes), "{rows:?}");
+    let grab = |of: &str| {
+        let row = rows.iter().find(|(name, ..)| name.contains(of));
+        row.unwrap().2.clone()
+    };
+    let answer = world.htmx(&grab("720p"), &[]).await;
+    assert_eq!(answer.status, 200, "{}", answer.text());
+    assert!(answer.text().contains(goes), "{}", answer.text());
+    let has = |page: &str, resolution: &str| {
+        page.contains(&format!("<span class=\"state-quality\">{resolution}<"))
+    };
+    world.until("/movies/1", |page| has(page, "720p")).await;
+    let history = world.page("/history").await;
+    assert!(history.contains("href=\"/movies/1\" title=\"Quiet Harbor\">films"));
+
+    world.htmx(&grab("2160p"), &[]).await;
+    world.until("/movies/1", |page| has(page, "2160p")).await;
+    let name = format!("Quiet Harbor ({})", &day(-200)[..4]);
+    let folder = world.library.root.join(&name);
+    let files: Vec<_> = std::fs::read_dir(folder)
+        .unwrap()
+        .map(|file| file.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(files, [format!("{name} [2160p BluRay].mkv")]);
+}
+
+/// Another category than the movie's own is a plain download, and so is a release that is never taken
+/// for a movie.
+#[tokio::test]
+async fn a_grab_into_another_category_and_a_cam_are_no_file_of_the_movie() {
+    let world = World::start("movies-elsewhere", Some(TMDB_KEY)).await;
+    world.list(&[("1080p.WEB-DL.H264-FUSE", 0), ("HDCAM.x264-FUSE", 1)]);
+    let _ = world.stack.call("mode=pause").await;
+    world
+        .htmx("/movies/add/603", &[("resolution", "2160p")])
+        .await;
+    let rows = found(&world, "quiet").await;
+    let row = |of: &str| rows.iter().find(|(name, ..)| name.contains(of)).unwrap();
+    let (_, goes, grab) = row("HDCAM");
+    assert_eq!(goes, "movies");
+    let page = world.visit.get("/search?q=quiet");
+    let page = page.header("HX-Request", "true");
+    let page = world.stack.serve.send(&page).await.text();
+    assert_eq!(page.matches("class=\"release-cam ").count(), 1);
+    assert_eq!(world.htmx(grab, &[]).await.status, 200);
+    let into = format!("{}&category=tv", row("1080p").2);
+    assert_eq!(world.htmx(&into, &[]).await.status, 200);
+    let grabs: i64 = world
+        .db()
+        .query_row("SELECT count(*) FROM movie_grab", [], |row| row.get(0))
+        .unwrap();
+    assert_eq!(grabs, 0);
+    let mut categories: Vec<String> = world
+        .db()
+        .prepare("SELECT category FROM job")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .map(Result::unwrap)
+        .collect();
+    categories.sort();
+    assert_eq!(categories, ["movies", "tv"]);
+}
+
 /// The page at a desktop's size and on a phone, where nothing is wider than the screen, with a
 /// photograph of each in `target/verify-evidence/movies/`.
 async fn photograph(browser: &Browser, name: &str) {
@@ -764,8 +862,6 @@ async fn a_person_enters_the_key_adds_a_movie_and_sees_it_arrive() {
     photograph(&browser, "movie").await;
 
     // Replace: the row says Replacing, and what the search came to, with no load of the page.
-    browser.click("#movie-file summary").await;
-    photograph(&browser, "movie-details").await;
     browser.click("#replace-movie").await;
     browser
         .wait_for(
@@ -781,9 +877,6 @@ async fn a_person_enters_the_key_adds_a_movie_and_sees_it_arrive() {
         .await;
     photograph(&browser, "movie-replacing").await;
     assert_eq!(browser.eval("window.same").await, true);
-    browser
-        .eval("document.querySelector('#movie-file details').open = true")
-        .await;
     browser.click("#replace-movie").await;
     browser
         .wait_for(
@@ -840,4 +933,59 @@ async fn a_person_enters_the_key_adds_a_movie_and_sees_it_arrive() {
         .wait_for("location.pathname === '/movies'", 15)
         .await;
     browser.assert_clean("the Movies pages").await;
+}
+
+/// A phone lists a movie in lines that are apart from each other: what it is, why it is not here, and
+/// the days while it is not. On its page what can be done with it starts where its title does.
+#[tokio::test(flavor = "multi_thread")]
+async fn on_a_phone_the_words_of_a_movie_stand_apart_and_its_controls_start_at_the_left() {
+    let Some(browser) = Browser::start(360, 780, "dark").await else {
+        return;
+    };
+    let world = World::start("movies-phone", Some(TMDB_KEY)).await;
+    world.list(&[("HDCAM.x264-FUSE", 0)]);
+    let film = world.add(603).await;
+    world.add(604).await;
+    world
+        .until(&film, |page| page.contains(">Only a cam "))
+        .await;
+    let url = format!("http://{}", world.stack.serve.addr);
+    browser.sign_in(&url, &world.visit.session).await;
+    browser
+        .call(json!({"cmd": "viewport", "width": 360, "height": 780, "mobile": true}))
+        .await;
+    for face in ["own", "wide", "large"] {
+        browser.goto(&format!("{url}/movies")).await;
+        browser.face(face).await;
+        let gaps = browser
+            .eval(
+                "[...document.querySelectorAll('tr.movie')].map((row) => { \
+                 const [a, b] = ['.col-cinemas time', '.col-home'].map((of) => row.querySelector(of).getBoundingClientRect()); \
+                 return b.left - a.right >= 6 && b.right <= innerWidth; })",
+            )
+            .await;
+        assert_eq!(gaps, json!([true, true]), "{face}: the days");
+        for path in ["/movies", film.as_str()] {
+            browser.goto(&format!("{url}{path}")).await;
+            browser.face(face).await;
+            let dot = browser
+                .eval(
+                    "(() => { const note = document.querySelector('.state-note'); const style = getComputedStyle(note, '::before'); \
+                     return [note.firstChild.data.trim(), style.content, parseFloat(style.marginLeft) >= 3 && parseFloat(style.marginRight) >= 3]; })()",
+                )
+                .await;
+            assert_eq!(dot, json!(["Only a cam", "\"·\"", true]), "{path} {face}");
+        }
+        let lefts = browser
+            .eval(
+                "['h1', '#movie-state', '#movie-resolution', '#monitor-movie', '.facts-line'].map((of) => Math.round(document.querySelector(of).getBoundingClientRect().left))",
+            )
+            .await;
+        assert_eq!(
+            lefts,
+            json!([lefts[0], lefts[0], lefts[0], lefts[0], lefts[0]]),
+            "{face}"
+        );
+    }
+    browser.assert_clean("movies on a phone").await;
 }

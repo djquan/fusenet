@@ -8,6 +8,7 @@
 use crate::series_watch_kit::{DAY, Spec, World};
 
 use fusenet_server::domain::{EpisodeState, Monitor, SeriesId, SeriesTarget};
+use fusenet_server::series::EpisodeView;
 use fusenet_testserver::{FakeShow, Release};
 use fusenet_tv::choose::ResolutionFilter;
 use fusenet_tv::{AirDate, Scheme};
@@ -379,7 +380,11 @@ async fn a_persons_numbering_outlives_a_refresh_and_changes_nothing_that_is_here
         "`- 02` is no episode of a show with seasons"
     );
     assert_eq!(w.library_files(), files);
-    assert_eq!(w.episode(id, 1, 1).await, before);
+    let uncounted = EpisodeView {
+        absolute: None,
+        ..before.clone()
+    };
+    assert_eq!(w.episode(id, 1, 1).await, uncounted);
 
     series.set_numbering(id, Scheme::Absolute).await.unwrap();
     w.advance(DAY);

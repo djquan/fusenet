@@ -14,7 +14,7 @@ use std::collections::{BTreeMap, HashMap};
 
 use rusqlite::{Connection, OptionalExtension, Row, params};
 
-use super::{Store, StoreError};
+use super::{Store, StoreError, library};
 use crate::domain::FailKind;
 use crate::domain::notice::Event;
 use crate::domain::{JobRow, Outcome, Phase, Timestamp};
@@ -73,7 +73,9 @@ pub(super) fn job_ended(conn: &Connection, before: &Phase, row: &JobRow) -> Resu
     let Phase::Finished(outcome) = &row.phase else {
         return Ok(());
     };
-    if matches!(before, Phase::Finished(_)) || row.source.is_library_grab() {
+    let is_library = row.source.is_library_grab()
+        || (row.source.is_picked() && library::is_grab(conn, &row.nzo_id)?);
+    if matches!(before, Phase::Finished(_)) || is_library {
         return Ok(());
     }
     let event = match outcome {

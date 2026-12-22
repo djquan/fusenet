@@ -756,7 +756,7 @@ textarea:focus-visible {
     align-items: center;
     justify-content: space-between;
     height: auto;
-    padding: var(--space-3) var(--space-4);
+    padding: 0 var(--space-4);
     border-right: 0;
     border-bottom: 1px solid var(--rule);
   }
@@ -779,6 +779,7 @@ textarea:focus-visible {
   .nav a {
     flex: 1 1 0;
     min-width: 0;
+    min-height: 2.75rem;
     padding: var(--space-3) 0;
     border-left: 0;
     border-top: 2px solid transparent;
@@ -804,7 +805,7 @@ textarea:focus-visible {
   .nav-badge {
     position: absolute;
     top: 0.1rem;
-    right: 0.1rem;
+    right: 0.4rem;
     min-width: 1rem;
     margin: 0;
     padding: 0 var(--space-1);
@@ -817,7 +818,7 @@ textarea:focus-visible {
   }
 
   .page {
-    padding: var(--space-4) var(--space-4) 5.5rem;
+    padding: var(--space-3) var(--space-4) 5.5rem;
   }
 
   .notice-live {
@@ -1098,6 +1099,8 @@ textarea:focus-visible {
 /* Copy calendar link: the link is there for the clipboard and is not shown. */
 .calendar-link,
 .calendar-link > dd {
+  display: flex;
+  gap: var(--space-2);
   margin: 0;
 }
 
@@ -1316,6 +1319,8 @@ textarea:focus-visible {
 /* A link in a row goes to what the row is about, so it reads as the row's words, underlined. */
 .series-table > tbody :is(.col-title, .col-show, .col-link) > a,
 a[data-f="category"],
+[data-f="lands"] > a,
+.release-lands > a,
 .result-info {
   color: inherit;
   text-decoration-color: var(--edge);
@@ -1323,11 +1328,14 @@ a[data-f="category"],
 
 .series-table > tbody :is(.col-title, .col-show, .col-link) > a:hover,
 a[data-f="category"]:hover,
+[data-f="lands"] > a:hover,
+.release-lands > a:hover,
 .result-info:hover {
   text-decoration-color: currentColor;
 }
 
 .result-info {
+  white-space: nowrap;
   color: var(--ink-soft);
   margin-left: var(--space-2);
   font-size: var(--text-small);
@@ -1338,6 +1346,11 @@ a[data-f="category"]:hover,
 .release-facts,
 .release-lands {
   display: none;
+}
+
+/* That a release is a cam stands beside its name, and on a phone first of its facts. */
+.release-cam {
+  margin-left: var(--space-2);
 }
 
 /* The Goes in column says where the job is. */
@@ -1703,6 +1716,10 @@ a.chip {
     grid-column: 1 / -1;
   }
 
+  .release-cam {
+    display: none;
+  }
+
   .release-facts {
     display: block;
     grid-row: 3;
@@ -1802,6 +1819,7 @@ a.chip {
 
   .result-into {
     display: inline;
+    margin-left: var(--space-1);
   }
 }
 
@@ -3216,6 +3234,10 @@ h2.count {
   grid-column: 1 / -1;
 }
 
+.fields > .fields-row {
+  grid-column: 1 / -1;
+}
+
 .fields--wide {
   grid-template-columns: repeat(auto-fill, minmax(20rem, 1fr));
 }
@@ -3957,6 +3979,14 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   --monitor: var(--row-control);
 }
 
+.episodes--long {
+  --number: 2.75rem;
+}
+
+.episodes--counted {
+  --number: 4.25rem;
+}
+
 .episodes--wanted {
   --number: 4.25rem;
   --monitor: 0;
@@ -4105,6 +4135,31 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 }
 
 @media (max-width: 47.5rem) {
+  /* What it is comes first, then what can be done with it: from the left, with Remove apart. */
+  .show-head {
+    display: flex;
+    flex-direction: column;
+    gap: var(--space-1);
+  }
+
+  .show-head > .page-head {
+    display: contents;
+  }
+
+  .show-head > .page-head > .row-actions {
+    order: 1;
+    justify-content: flex-start;
+    margin-left: 0;
+  }
+
+  .show-head > .page-head > .row-actions > .btn--danger {
+    margin-left: auto;
+  }
+
+  .show-head .show-resolution {
+    flex: 1 1 100%;
+  }
+
   .show-head > .page-head > .row-actions,
   .show-resolution {
     flex-wrap: wrap;
@@ -4206,7 +4261,8 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 }
 
 .state-note::before {
-  content: " \00B7  ";
+  content: "\00B7";
+  margin-inline: var(--space-1);
   color: var(--ink-soft);
 }
 
@@ -4371,7 +4427,7 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   }
 
   .show-head {
-    margin-bottom: var(--space-3);
+    margin-bottom: 0;
   }
 
   .show-resolution > select {
@@ -4441,6 +4497,22 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     --number: 1.25rem;
   }
 
+  .episodes--long {
+    --number: 1.75rem;
+  }
+
+  .episodes--counted {
+    --number: 2rem;
+  }
+
+  .episodes--counted .col-number > span {
+    display: block;
+  }
+
+  .episodes--counted > tbody > tr > .col-number {
+    grid-row: 1 / span 2;
+  }
+
   .episodes--wanted {
     --number: 3.5rem;
   }
@@ -4490,7 +4562,7 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
     grid-column: title / monitor;
   }
 
-  .state-notes > :first-child::before {
+  .episodes .state-notes > :first-child::before {
     content: none;
   }
 
@@ -4541,12 +4613,19 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   margin-bottom: var(--space-4);
 }
 
-.movie-details > summary {
-  width: fit-content;
+/* The file it has, and beside it another in its place. */
+.movie-file {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-2) var(--space-4);
 }
 
-.movie-details > .facts {
-  margin-block: var(--space-3);
+.movie-file dt {
+  white-space: nowrap;
+}
+
+.movie-file dd {
   overflow-wrap: anywhere;
 }
 
@@ -4604,36 +4683,39 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
 }
 
 @media (max-width: 47.5rem) {
-  /* A movie: its title and its Search, its days, then what it is. */
+  /* A movie: its title and its Search, what it is, then its days while it is not here. */
   .movies > tbody > tr {
-    grid-template-columns: auto minmax(0, 1fr) auto;
+    grid-template-columns: max-content minmax(0, 1fr) auto;
   }
 
   .movies > tbody > tr > .col-title {
     grid-area: 1 / 1 / 2 / 3;
   }
 
-  .movies > tbody > tr > .col-act {
+  .series-table.movies > tbody > tr > .col-act {
     grid-area: 1 / 3 / 4 / 4;
     align-self: center;
     width: auto;
     height: auto;
   }
 
-  .movies > tbody > tr > .col-cinemas {
-    grid-area: 2 / 1;
+  .movies > tbody > tr > .col-state {
+    grid-area: 2 / 1 / 3 / 3;
   }
 
-  .movies > tbody > tr > .col-home {
-    grid-area: 2 / 2;
+  .series-table.movies > tbody > tr > .col-aired {
+    grid-row: 3;
+    width: auto;
+    overflow-x: clip;
+    text-overflow: ellipsis;
+  }
+
+  .series-table.movies > tbody > tr:has(.state--have) > .col-aired {
+    display: none;
   }
 
   .movies > tbody > tr > .col-cinemas:empty + .col-home {
     grid-column: 1 / 3;
-  }
-
-  .movies > tbody > tr > .col-state {
-    grid-area: 3 / 1 / 4 / 3;
   }
 
   .movies-coming > tbody > tr {
@@ -4641,15 +4723,16 @@ form:has(select[name="kind"] option[value="lidarr"]:checked) .kind-hint[data-kin
   }
 
   .movies-coming > tbody > tr > .col-title {
-    grid-area: 1 / 1 / 2 / 3;
+    grid-area: 1 / 1;
   }
 
-  .movies-coming > tbody > tr > .col-aired {
-    grid-area: 2 / 1;
+  .series-table.movies-coming > tbody > tr > .col-aired {
+    grid-area: 1 / 2;
+    width: auto;
   }
 
   .movies-coming > tbody > tr > .col-status {
-    grid-area: 2 / 2;
+    grid-area: 2 / 1 / 3 / 3;
   }
 }
 

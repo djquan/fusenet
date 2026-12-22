@@ -181,6 +181,8 @@ async fn a_time_of_the_week_is_said_as_a_person_says_it() {
              const at = (...parts) => { const t = document.createElement('time'); t.dataset.week = ''; t.dataset.ts = new Real(2026, 11, ...parts).getTime() / 1000; box.append(t); }; \
              const on = (day) => { const t = document.createElement('time'); t.dataset.week = ''; t.setAttribute('datetime', day); box.append(t); }; \
              at(21, 16, 59, 30); at(21, 14, 50); at(20, 9); at(18, 9); at(14, 17); at(21, 17, 30); at(21, 21); at(22, 1); at(24, 20); at(28, 17); \
+             const air = (...parts) => { at(...parts); const t = box.lastChild; delete t.dataset.week; t.dataset.day = ''; }; \
+             air(21, 9); air(21, 21); air(24, 20); air(18, 20); \
              on('2026-12-21'); on('2026-12-22'); on('2026-12-24'); on('2026-12-28'); \
              box.dispatchEvent(new CustomEvent('htmx:load', { bubbles: true })); \
              const words = [...box.children].map((t) => t.textContent.replace(/\\u202f/g, ' ')); \
@@ -193,13 +195,17 @@ async fn a_time_of_the_week_is_said_as_a_person_says_it() {
             "just now",
             "2 h ago",
             "Yesterday",
-            "Friday",
+            "Dec 18",
             "Dec 14",
             "Today 5:30 PM",
             "Tonight 9:00 PM",
             "Tomorrow 1:00 AM",
             "Thursday",
             "Dec 28",
+            "Today 9:00 AM",
+            "Tonight 9:00 PM",
+            "Thursday",
+            "Dec 18",
             "Today",
             "Tomorrow",
             "Thursday",
@@ -307,8 +313,11 @@ async fn upcoming_copies_the_link_of_the_calendar_and_does_not_show_it() {
         browser
             .eval("document.querySelector('.calendar-link button').textContent")
             .await,
-        "Copy calendar link"
+        "Copy link"
     );
+    let subscribe = browser
+        .eval("document.querySelector('.calendar-link a').href")
+        .await;
     let shown = browser
         .eval("(() => { const r = document.querySelector('.calendar-link code').getBoundingClientRect(); return r.width * r.height; })()")
         .await;
@@ -328,6 +337,8 @@ async fn upcoming_copies_the_link_of_the_calendar_and_does_not_show_it() {
         .expect("the address of this server")
         .to_owned();
     assert_eq!(world.stack.serve.get(&path).await.status, 200);
+    let host = url.strip_prefix("http://").unwrap();
+    assert_eq!(subscribe, format!("webcal://{host}{path}"));
 
     // The old way, where the browser has no clipboard API, as at an http address of the house.
     browser.goto(&format!("{url}/series/upcoming")).await;

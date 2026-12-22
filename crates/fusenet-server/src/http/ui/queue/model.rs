@@ -693,18 +693,14 @@ pub fn build(inputs: &Inputs<'_>) -> QueueState {
             .filter(|row| downloading(row))
             .map(|row| row.fixed.priority)
             .max();
-        for (_, row) in &mut keyed[running..] {
-            if !row.fixed.paused && !paused_all && top.is_some_and(|top| row.fixed.priority > top) {
-                row.fixed
-                    .notes
-                    .push("higher priority than the job that runs".to_owned());
-            }
-        }
         if let Some((_, next)) = keyed[running..]
             .iter_mut()
             .find(|((_, startable), _)| *startable)
         {
             next.fixed.next = true;
+            if !paused_all && top.is_some_and(|top| next.fixed.priority > top) {
+                next.fixed.notes.push("takes over soon".to_owned());
+            }
         }
         rows = keyed.into_iter().map(|(_, row)| row).collect();
     }
@@ -1215,7 +1211,9 @@ mod tests {
     fn the_job_that_runs_is_first_and_the_next_in_line_is_marked_and_says_when_it_outranks_it() {
         let mut high = waiting(2, 1000);
         high.priority = Priority::High;
-        let rows = [high, waiting(3, 1000), active(1, 10_000)];
+        let mut after = waiting(3, 1000);
+        after.priority = Priority::High;
+        let rows = [high, after, active(1, 10_000)];
         let queue = state(&rows, &running(1, 100, 10), true);
         let order: Vec<NzoId> = queue.rows.iter().map(|row| row.id.clone()).collect();
         assert_eq!(
@@ -1229,11 +1227,8 @@ mod tests {
             "the first job after it is the next in line"
         );
         assert!(!queue.rows[2].fixed.next);
-        assert_eq!(
-            queue.rows[1].note(),
-            "higher priority than the job that runs"
-        );
-        assert_eq!(queue.rows[2].note(), "");
+        assert_eq!(queue.rows[1].note(), "takes over soon");
+        assert_eq!(queue.rows[2].note(), "", "only one of them can be the next");
         let idle = state(&rows, &View::default(), true);
         assert!(
             idle.rows.iter().all(|row| !row.fixed.next),

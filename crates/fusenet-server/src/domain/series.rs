@@ -98,14 +98,20 @@ pub enum SearchNote {
     NothingWanted,
     /// The indexers answered, and nothing they listed was grabbed.
     NothingFound,
+    /// The same, and each release of the movie that they listed is a cam or another leak.
+    OnlyLeaks,
+    /// The same, and they listed the movie in resolutions that are not wanted.
+    OtherResolutions,
     /// No indexer answered.
     NoIndexerAnswered,
 }
 
 impl SearchNote {
-    const ALL: [Self; 3] = [
+    const ALL: [Self; 5] = [
         Self::NothingWanted,
         Self::NothingFound,
+        Self::OnlyLeaks,
+        Self::OtherResolutions,
         Self::NoIndexerAnswered,
     ];
 
@@ -114,7 +120,20 @@ impl SearchNote {
         match self {
             Self::NothingWanted => "nothing wanted",
             Self::NothingFound => "nothing found",
+            Self::OnlyLeaks => "only a cam found",
+            Self::OtherResolutions => "found only in other resolutions",
             Self::NoIndexerAnswered => "no indexer answered",
+        }
+    }
+
+    /// The words a page has for it beside what is looked for. `None` when nothing was looked for.
+    pub const fn said(self) -> Option<&'static str> {
+        match self {
+            Self::NothingWanted => None,
+            Self::NothingFound => Some("Not found"),
+            Self::OnlyLeaks => Some("Only a cam"),
+            Self::OtherResolutions => Some("Only other resolutions"),
+            Self::NoIndexerAnswered => Some("No indexer answered"),
         }
     }
 

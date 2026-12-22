@@ -990,8 +990,7 @@ async fn upcoming_lists_the_monitored_episodes_that_air_in_the_next_fourteen_day
         .skip(1)
         .map(|row| {
             (
-                between(row, "<td class=\"col-number\">", "</a>")
-                    .map(|link| link.rsplit('>').next().unwrap())
+                between(row, "<td class=\"col-number\">", "</td>")
                     .unwrap()
                     .to_owned(),
                 between(row, "<td class=\"col-title\">", "</td>")

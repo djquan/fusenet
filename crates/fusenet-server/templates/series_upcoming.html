@@ -12,8 +12,8 @@
 <tbody>
 {% for e in rows %}<tr class="episode-across" id="across-{{ e.id }}">
 <td class="col-aired">{% call s::day(e.aired) %}{% endcall %}</td>
-<td class="col-show">{{ e.heading }}</td>
-<td class="col-number"><a href="{{ chrome.base }}/series/{{ e.show }}#episode-{{ e.id }}">{{ e.code }}</a></td>
+<td class="col-show"><a href="{{ chrome.base }}/series/{{ e.show }}#episode-{{ e.id }}">{{ e.heading }}</a></td>
+<td class="col-number">{{ e.code }}</td>
 <td class="col-title">{{ e.title }}</td>
 </tr>
 {% endfor %}</tbody>

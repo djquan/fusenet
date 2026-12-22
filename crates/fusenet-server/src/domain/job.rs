@@ -232,6 +232,16 @@ impl Source {
         )
     }
 
+    /// Whether a person grabbed the job on the Search page, of any release.
+    pub fn is_picked(&self) -> bool {
+        matches!(
+            self,
+            Self::Grab {
+                origin: GrabOrigin::Ui
+            }
+        )
+    }
+
     /// What a stage log says of where the job came from: the file name, the link as it may be
     /// shown, or the path.
     pub fn line(&self) -> String {

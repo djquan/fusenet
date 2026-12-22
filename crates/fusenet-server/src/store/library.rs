@@ -67,16 +67,20 @@ impl Store {
         let nzo_id = nzo_id.clone();
         self.inner
             .readers
-            .read(move |conn| {
-                Ok(conn
-                    .prepare(
-                        "SELECT EXISTS (SELECT 1 FROM series_grab WHERE nzo_id = ?1) \
-                         OR EXISTS (SELECT 1 FROM movie_grab WHERE nzo_id = ?1)",
-                    )?
-                    .query_row([nzo_id.as_str()], |row| row.get(0))?)
-            })
+            .read(move |conn| is_grab(conn, &nzo_id))
             .await
     }
+}
+
+/// Whether the job `nzo` was grabbed for a library: by a watcher, or by a person on the Search page
+/// for a show or a movie that is watched.
+pub(super) fn is_grab(conn: &Connection, nzo: &NzoId) -> Result<bool, StoreError> {
+    Ok(conn
+        .prepare(
+            "SELECT EXISTS (SELECT 1 FROM series_grab WHERE nzo_id = ?1) \
+             OR EXISTS (SELECT 1 FROM movie_grab WHERE nzo_id = ?1)",
+        )?
+        .query_row([nzo.as_str()], |row| row.get(0))?)
 }
 
 /// Writes the grab of the job `nzo`.

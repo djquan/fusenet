@@ -44,7 +44,7 @@ const PAGES_PER_ASK: usize = 5;
 const QUEUE_READ: u32 = 100;
 
 /// The movie as the choice of a release reads it.
-fn wanted(row: &MovieRow) -> Wanted {
+pub(super) fn wanted(row: &MovieRow) -> Wanted {
     Wanted {
         tmdb: row.tmdb,
         imdb: row.imdb.as_deref().and_then(imdb_number),
@@ -278,6 +278,7 @@ impl<'a> Hunter<'a> {
             _ => return self.over(search, Some(SearchNote::NothingWanted)).await,
         };
         let mut heard = false;
+        let mut refused = None;
         for request in requests(&view.movie) {
             let posts = match self.ask(&hunt, request, asked).await? {
                 Answer::Heard(posts) => posts,
@@ -294,9 +295,19 @@ impl<'a> Hunter<'a> {
             if self.grab_best(&hunt, &posts).await? {
                 return self.over(search, None).await;
             }
+            // Another resolution is nearer to what is wanted than a leak is.
+            match movie::refused(&hunt.wanted, &offers(&posts, |_| false)) {
+                Some(movie::Refused::Resolution) => refused = Some(SearchNote::OtherResolutions),
+                Some(movie::Refused::Leaked) => refused = refused.or(Some(SearchNote::OnlyLeaks)),
+                None => {}
+            }
         }
         match (heard, search.asker) {
-            (true, _) => self.over(search, Some(SearchNote::NothingFound)).await,
+            (true, _) => {
+                let note = refused.filter(|_| hunt.held.is_none());
+                self.over(search, Some(note.unwrap_or(SearchNote::NothingFound)))
+                    .await
+            }
             (false, Asker::Person) => self.over(search, Some(SearchNote::NoIndexerAnswered)).await,
             (false, Asker::Watcher) => Ok(Ran::Wait),
         }
