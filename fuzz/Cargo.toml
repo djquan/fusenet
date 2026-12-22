@@ -16,6 +16,7 @@ fusenet-nntp = { path = "../crates/fusenet-nntp" }
 fusenet-nzb = { path = "../crates/fusenet-nzb" }
 fusenet-par2 = { path = "../crates/fusenet-par2", features = ["fuzzing"] }
 fusenet-rar = { path = "../crates/fusenet-rar", features = ["fuzzing"] }
+fusenet-server = { path = "../crates/fusenet-server" }
 fusenet-tv = { path = "../crates/fusenet-tv" }
 fusenet-yenc = { path = "../crates/fusenet-yenc" }
 libfuzzer-sys = "0.4.13"
@@ -141,6 +142,13 @@ bench = false
 [[bin]]
 name = "tvmaze_show"
 path = "fuzz_targets/tvmaze_show.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "calendar_feed"
+path = "fuzz_targets/calendar_feed.rs"
 test = false
 doc = false
 bench = false
