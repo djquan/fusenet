@@ -52,7 +52,7 @@ Export the same variables for every script. The unit names must not start with `
 | Paper Comet Brigade | An anime of two seasons, found by its absolute number: a batch of 01-12, and 13 to 16. Season 2 goes on in three days |
 | The Quiet Coast | An ended show of two seasons. The indexer has a 1080p Blu-ray season pack of each season, and single episodes besides |
 | Copper & Ash | To add. A British show with a Christmas special after season 1, and a season 2 with no dates |
-| Lanternfield | To add. Eleven seasons, for the folding of seasons. The indexer has a season pack of season 10 and six episodes of season 11 |
+| Lanternfield | To add. Eleven seasons of 24 episodes, for the folding of seasons and for the rows that come once a season is opened. The indexer has a season pack of season 10 and six episodes of season 11 |
 
 | Film | What it shows |
 | --- | --- |
