@@ -148,7 +148,7 @@ fix_by_reload() { reload_on_edit put_right; }
 
 expect "the server starts with its news server" test "$(status_json | jq -c '[.engine.running, .engine.servers]')" = '[true,["127.0.0.1"]]'
 hold_round refused-login "$held_servers" 'is held until one does' 0 spoil_password fix_by_reload
-hold_round dead-port "$held_servers" 'Connection refused' 0 spoil_port fix_by_restart
+hold_round dead-port "$held_servers" 'cannot be reached. Nothing answers at ' 0 spoil_port fix_by_restart
 hold_round no-server "$held_none" '' 1 drop_servers fix_by_reload
 
 # --- (d) a disk too small for a job

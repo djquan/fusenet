@@ -67,6 +67,19 @@ pub struct Problem {
     pub lockout: bool,
 }
 
+impl Problem {
+    /// The problem as a sentence about the server called `name`: "Kestrel News cannot log in.
+    /// Wrong user name or password."
+    pub fn of_server(&self, name: &str) -> String {
+        let what = if self.login {
+            "cannot log in"
+        } else {
+            "cannot be reached"
+        };
+        format!("{name} {what}. {}", self.text)
+    }
+}
+
 /// What a probe found.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Probe {

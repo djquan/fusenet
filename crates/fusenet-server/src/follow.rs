@@ -34,8 +34,9 @@ use crate::dispatch::Rules;
 use crate::domain::stats::{Calendar, DayCount};
 use crate::domain::{JobRow, Target, Timestamp};
 use crate::live::Board;
+use crate::plain;
 use crate::post::{PostError, Step};
-use crate::server_status::{self, NewsServer, ServerStatus};
+use crate::server_status::{self, NewsServer, Problem, ServerStatus};
 use crate::store::Store;
 
 /// Everything a follower needs.
@@ -91,20 +92,25 @@ struct Notes {
 
 impl Notes {
     /// The warning an event is worth, if it is the first of its kind for its server in this run.
-    fn see(&mut self, event: &JobEvent) -> Option<(&'static str, String)> {
+    /// `servers` are the job's, in the order the engine numbers them.
+    fn see(&mut self, event: &JobEvent, servers: &[NewsServer]) -> Option<(&'static str, String)> {
         let (server, what, text) = match event {
-            JobEvent::ServerUnavailable { server, reason } => (
-                *server,
-                "unavailable",
-                format!("server {} cannot be used: {reason}", server.get() + 1),
-            ),
+            JobEvent::ServerUnavailable { server, reason } => {
+                let named = servers.get(server.get() as usize)?;
+                tracing::warn!(server = %named.name, %reason, "a job gave up on a news server");
+                (
+                    *server,
+                    "unavailable",
+                    problem_with(named, reason).of_server(&named.name),
+                )
+            }
             JobEvent::Warning(JobWarning::ServerPenalised { server, duration }) => (
                 *server,
                 "penalised",
                 format!(
-                    "server {} is left alone for {} seconds after failing every request",
-                    server.get() + 1,
-                    duration.as_secs()
+                    "{} failed every request. fusenet tries again in {}.",
+                    servers.get(server.get() as usize)?.name,
+                    plain::wait(duration.as_secs())
                 ),
             ),
             JobEvent::Warning(JobWarning::JournalFailed { reason }) => {
@@ -124,6 +130,11 @@ impl Notes {
         self.lines.push(text.clone());
         Some(("server", text))
     }
+}
+
+/// The words the pages have for `failure` of a job's connections to `server`.
+fn problem_with(server: &NewsServer, failure: &ServerFailure) -> Problem {
+    server_status::problem_of(failure, &server.target(), Tuning::default().connect_timeout)
 }
 
 /// What the job's servers show of their health in this run: the failure of the last connection
@@ -169,12 +180,10 @@ impl Health {
         };
         let failure =
             failure.unwrap_or_else(|| ServerFailure::Unreachable("nothing arrived".to_owned()));
-        let problem =
-            server_status::problem_of(&failure, &named.target(), Tuning::default().connect_timeout);
         self.status.record(
             &named.name,
             named.login,
-            server_status::Probe::Failed(problem),
+            server_status::Probe::Failed(problem_with(named, &failure)),
         );
     }
 
@@ -299,7 +308,7 @@ pub(crate) async fn follow(job: Follow) -> Followed {
 /// Notes `event` in the job's health and, the first time of its kind, as a warning row.
 async fn see(event: &JobEvent, health: &mut Health, notes: &mut Notes, store: &Store) {
     health.see(event);
-    if let Some((kind, text)) = notes.see(event)
+    if let Some((kind, text)) = notes.see(event, &health.servers)
         && let Err(error) = store.add_warning(Timestamp::now(), kind, &text).await
     {
         tracing::warn!(%error, "could not write a warning row");

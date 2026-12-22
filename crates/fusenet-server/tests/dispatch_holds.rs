@@ -152,7 +152,7 @@ async fn a_warning_of_a_server_calls_it_by_its_name() {
             drops,
             "news failed every request. fusenet tries again in 1 minute.",
         ),
-        (refuses, "news cannot be used. Wrong user name or password."),
+        (refuses, "news cannot log in. Wrong user name or password."),
     ] {
         let (rig, _) = held_queue(faults).await;
         let warnings = rig.store.recent_warnings(50).await.unwrap();

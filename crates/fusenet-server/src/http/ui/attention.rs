@@ -99,14 +99,9 @@ pub async fn notices(visit: &Visit) -> Vec<Notice> {
         else {
             continue;
         };
-        let what = if problem.login {
-            "cannot log in"
-        } else {
-            "cannot be reached"
-        };
         notices.push(
             Notice::at(
-                format!("{name} {what}. {}", problem.text),
+                problem.of_server(&name),
                 format!("{servers_page}#server-{index}"),
                 "Edit server",
             )
