@@ -15,7 +15,7 @@ use fusenet_server::domain::{
     SeriesTarget, counts_as_aired,
 };
 use fusenet_server::store::{
-    EpisodeFile, JobRelease, NewSeries, NewSeriesGrab, Refreshed, SearchScope, SeriesAdded,
+    EpisodeFile, JobRelease, NewSeries, NewSeriesGrab, OnDisk, Refreshed, SearchScope, SeriesAdded,
     SeriesPick, Settlement, Store,
 };
 use fusenet_tv::choose::ResolutionFilter;
@@ -41,6 +41,7 @@ impl Rig {
             .add_series(NewSeries {
                 show,
                 folder,
+                on_disk: None,
                 resolution: ResolutionFilter::Any,
                 monitor,
                 now: at(1_000),
@@ -49,7 +50,7 @@ impl Rig {
             .unwrap()
         {
             SeriesAdded::Created(id) => id,
-            SeriesAdded::Existing(id) => panic!("{id} was stored already"),
+            other => panic!("{other:?}"),
         }
     }
 
@@ -155,6 +156,7 @@ async fn a_show_is_stored_once() {
         .add_series(NewSeries {
             show: three(1, "Show Again"),
             folder: "Show Again".to_owned(),
+            on_disk: None,
             resolution: ResolutionFilter::Any,
             monitor: Monitor::None,
             now: at(2_000),
@@ -202,6 +204,7 @@ async fn a_show_whose_folder_is_taken_in_any_case_gets_its_tvmaze_id_in_brackets
         .add_series(NewSeries {
             show: three(2, "Same"),
             folder: "SAME (2020)".to_owned(),
+            on_disk: None,
             resolution: ResolutionFilter::Any,
             monitor: Monitor::None,
             now: at(1_000),
@@ -220,6 +223,52 @@ async fn a_show_whose_folder_is_taken_in_any_case_gets_its_tvmaze_id_in_brackets
 }
 
 #[tokio::test]
+async fn a_show_whose_files_were_looked_for_in_another_folder_than_it_gets_is_not_stored() {
+    let rig = rig();
+    rig.add(three(1, "Same"), Monitor::None).await;
+    let add = |folder: &str| {
+        let store = rig.store.clone();
+        let on_disk = OnDisk {
+            folder: folder.to_owned(),
+            files: [((1, 2), file(EpisodeId::new(7)))].into(),
+        };
+        async move {
+            store
+                .add_series(NewSeries {
+                    show: three(2, "Same"),
+                    folder: "same (2020)".to_owned(),
+                    on_disk: Some(on_disk),
+                    resolution: ResolutionFilter::Any,
+                    monitor: Monitor::All,
+                    now: at(1_000),
+                })
+                .await
+                .unwrap()
+        }
+    };
+    let elsewhere = add("same (2020)").await;
+    let SeriesAdded::Elsewhere(folder) = elsewhere else {
+        panic!("{elsewhere:?}");
+    };
+    assert_eq!(folder, "same (2020) [2]");
+    assert_eq!(rig.count("series"), 1);
+    assert_eq!(rig.count("series_search"), 0);
+
+    let SeriesAdded::Created(id) = add(&folder).await else {
+        panic!("not stored");
+    };
+    let rows = rig.store.series_episodes(id).await.unwrap().unwrap();
+    assert_eq!(rows.series.folder, folder);
+    assert_eq!(
+        rows.episodes
+            .iter()
+            .map(|e| e.file.clone())
+            .collect::<Vec<_>>(),
+        [None, Some(file(EpisodeId::new(7))), None]
+    );
+}
+
+#[tokio::test]
 async fn a_show_that_ends_in_the_middle_of_its_write_leaves_nothing() {
     let rig = rig();
     // Two episodes of one show share a season and number, which the reader never lets through.
@@ -234,6 +283,7 @@ async fn a_show_that_ends_in_the_middle_of_its_write_leaves_nothing() {
         .add_series(NewSeries {
             show: broken,
             folder: "Broken".to_owned(),
+            on_disk: None,
             resolution: ResolutionFilter::Any,
             monitor: Monitor::All,
             now: at(1),
@@ -596,6 +646,7 @@ async fn the_shows_due_for_a_read_are_the_least_recently_read_first() {
             .add_series(NewSeries {
                 show: three(tvmaze, &format!("Show {tvmaze}")),
                 folder: format!("Show {tvmaze}"),
+                on_disk: None,
                 resolution: ResolutionFilter::Any,
                 monitor: Monitor::None,
                 now: at(now),
@@ -605,6 +656,7 @@ async fn the_shows_due_for_a_read_are_the_least_recently_read_first() {
         {
             SeriesAdded::Created(id) => id,
             SeriesAdded::Existing(id) => id,
+            other => panic!("{other:?}"),
         };
         ids.push(id);
     }
