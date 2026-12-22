@@ -433,7 +433,7 @@ fn main(page: &str) -> &str {
 fn assert_no_prose(page: &str, what: &str) {
     let main = main(page);
     let paragraphs: Vec<&str> = main
-        .match_indices("<p")
+        .match_indices("<p ")
         .map(|(at, _)| &main[at..at + main[at..].find('>').unwrap()])
         .collect();
     for tag in &paragraphs {
@@ -476,17 +476,16 @@ fn rows(html: &str) -> Vec<Row> {
         .map(|chunk| {
             let html = chunk.split("</tr>").next().unwrap();
             let state = between(html, "class=\"state state--", "</")
-                .map(|rest| rest.split_once('>').unwrap().1.to_owned())
-                .unwrap();
+                .map(|rest| rest.split_once('>').unwrap().1.to_owned());
             Row {
                 id: html.split('"').next().unwrap().parse().unwrap(),
-                number: between(html, "data-label=\"Episode\">", "</td>")
+                number: between(html, "<td class=\"col-number\">", "</td>")
                     .unwrap()
                     .to_owned(),
-                title: between(html, "class=\"episode-title\">", "</span>")
+                title: between(html, "<td class=\"col-title\">", "</td>")
                     .unwrap()
                     .to_owned(),
-                state,
+                state: state.unwrap_or_default(),
                 quality: between(html, "class=\"state-quality\">", "</span>")
                     .unwrap_or_default()
                     .to_owned(),
@@ -494,7 +493,7 @@ fn rows(html: &str) -> Vec<Row> {
                     .and_then(|tag| between(tag, "href=\"", "\""))
                     .unwrap_or_default()
                     .to_owned(),
-                monitored: html.contains("toggle\" type=\"button\" aria-pressed=\"true\""),
+                monitored: html.contains("class=\"toggle\" type=\"button\" aria-pressed=\"true\""),
                 polls: html.contains("hx-trigger=\"every 2s\""),
                 aired: between(html, "class=\"col-aired\"", "</td>")
                     .and_then(|cell| between(cell, "datetime=\"", "\""))
@@ -528,7 +527,7 @@ fn season_count(html: &str, season: u16) -> String {
         .split_once(&format!("id=\"season-{season}-head\""))
         .unwrap()
         .1;
-    between(head, "-count\">", "</span>").unwrap().to_owned()
+    number(between(head, "-count\">", "</span>").unwrap())
 }
 
 /// The seasons of the page in its order: each one's heading, and whether it is open.
@@ -962,7 +961,8 @@ async fn upcoming_lists_the_monitored_episodes_that_air_in_the_next_fourteen_day
         .skip(1)
         .map(|row| {
             (
-                between(row, "data-label=\"Episode\">", "</td>")
+                between(row, "<td class=\"col-number\">", "</a>")
+                    .map(|link| link.rsplit('>').next().unwrap())
                     .unwrap()
                     .to_owned(),
                 between(row, "<td class=\"col-title\">", "</td>")
@@ -980,6 +980,10 @@ async fn upcoming_lists_the_monitored_episodes_that_air_in_the_next_fourteen_day
     );
     assert!(html.contains("<time datetime=\""), "each has its air time");
     let who = world.episode(severance, 2, 3);
+    assert!(
+        html.contains(&format!("<a href=\"/series/{severance}#episode-{who}\">")),
+        "an episode leads to its own row"
+    );
     world
         .htmx(&format!("/series/{severance}/episode/{who}/unmonitor"), &[])
         .await;
@@ -1187,14 +1191,14 @@ async fn the_search_finds_shows_and_each_row_is_a_form_that_adds_one() {
     assert_eq!(hits.len(), 2, "{found}");
     assert!(hits[0].contains("id=\"hit-526\""));
     assert!(hits[0].contains("<td class=\"col-title\">The Office</td>"));
-    assert!(hits[0].contains("data-label=\"Year\">2005</td>"));
-    assert!(hits[0].contains("data-label=\"Network\">NBC</td>"));
-    assert!(hits[0].contains("data-label=\"Status\">Ended</td>"));
+    assert!(hits[0].contains("<td class=\"col-year\">2005</td>"));
+    assert!(hits[0].contains("<td class=\"col-network\">NBC</td>"));
+    assert!(hits[0].contains("<td class=\"col-status\">Ended</td>"));
     assert!(hits[0].contains(
         "<a href=\"https://www.tvmaze.com/shows/526\" rel=\"noreferrer noopener\" target=\"_blank\">526</a>"
     ));
     assert!(hits[1].contains("The Office (UK)"));
-    assert!(hits[1].contains("data-label=\"Year\">2001</td>"));
+    assert!(hits[1].contains("<td class=\"col-year\">2001</td>"));
     let choices = |hit: &str, name: &str| -> Vec<String> {
         let select = between(hit, &format!("<select name=\"{name}\""), "</select>").unwrap();
         select
@@ -1445,9 +1449,10 @@ async fn a_show_page_has_a_table_for_each_season_and_the_state_of_each_episode()
     );
     assert!(html.contains("data-ts=\""));
     let headers = between(&html, "<thead>", "</thead>").unwrap();
-    for word in ["#", "Title", "Air date", "State", "Monitored"] {
+    for word in ["#", "Title", "Air date", "State"] {
         assert!(headers.contains(&format!(">{word}</th>")), "{word}");
     }
+    assert!(headers.contains("<span class=\"sr-only\">Monitored</span></th>"));
 
     assert!(pressed(&html, "monitor-show"));
     assert!(pressed(&html, "monitor-season-1"));
@@ -1502,6 +1507,22 @@ async fn a_show_page_has_a_table_for_each_season_and_the_state_of_each_episode()
     assert!(!pressed(&page, "monitor-season-1"));
 }
 
+/// While a show is not watched, a tick of a season or an episode says what is wanted once it is.
+#[tokio::test]
+async fn the_ticks_of_a_show_that_is_not_watched_are_marked_and_come_back_with_it() {
+    let world = World::start("series-off").await;
+    let id = world.add(526, "any", "all").await;
+    let seasons =
+        |html: &str| between(html, "<div id=\"seasons\" class=\"", "\"").map(str::to_owned);
+    let off = world.htmx(&format!("/series/{id}/unmonitor"), &[]).await;
+    assert_eq!(
+        seasons(&off.text()).as_deref(),
+        Some("seasons seasons--off")
+    );
+    let on = world.htmx(&format!("/series/{id}/monitor"), &[]).await;
+    assert_eq!(seasons(&on.text()).as_deref(), Some("seasons"));
+}
+
 /// The section of the season `name` (`Season 4`, `Specials`): its heading to its table's end.
 fn section<'a>(html: &'a str, name: &str) -> &'a str {
     let heading = format!("<h2>{name}</h2>");
@@ -1526,11 +1547,22 @@ async fn a_special_with_no_number_is_listed_under_the_specials_and_has_no_button
         ("The Abominable Bride", ""),
         "it has no number to show"
     );
-    assert_eq!(special.state, "Unmonitored", "it is never wanted");
+    assert_eq!(
+        special.state, "",
+        "nobody can monitor it, so it does not say that nobody does"
+    );
     let markup = between(&html, &format!("id=\"episode-{}\"", special.id), "</tr>").unwrap();
     assert!(
         !markup.contains("<button"),
-        "nothing can be searched for or monitored: {markup}"
+        "it cannot be monitored, nor the watcher asked for it: {markup}"
+    );
+    assert!(
+        markup.contains("href=\"/search?q=Sherlock+The+Abominable+Bride\">Search<"),
+        "it is searched for by its name: {markup}"
+    );
+    assert!(
+        !section(&html, "Specials").contains(">0/0<"),
+        "a count of nothing says nothing"
     );
     assert_eq!(titles(section(&html, "Season 4")), ["The Six Thatchers"]);
     assert_eq!(
@@ -1753,7 +1785,7 @@ fn sent_season_count(answer: &str, season: u16) -> Option<String> {
         &format!("id=\"season-{season}-count\" hx-swap-oob=\"true\">"),
         "</span>",
     )
-    .map(str::to_owned)
+    .map(number)
 }
 
 #[tokio::test]
@@ -1845,8 +1877,8 @@ async fn a_row_says_how_its_last_grab_ended_and_where_its_file_is() {
     );
     let row = between(&html, &format!("id=\"episode-{pilot}\""), "</tr>").unwrap();
     assert!(
-        row.contains("<span class=\"episode-file\">Season 01/a.mkv</span>"),
-        "the file's path below the library"
+        row.contains("<dt>File</dt><dd>Season 01/<wbr>a.mkv</dd>") && row.contains("<details"),
+        "the file's path below the library is in the row's Details: {row}"
     );
     assert!(
         !row.contains(">Search</button>"),
@@ -2081,21 +2113,19 @@ async fn the_shows_toggle_watches_the_show_and_leaves_each_episodes_own_choice()
     assert_eq!(show_count(&html), "0/3");
 }
 
+/// The number of a count, which comes after its fuse.
+fn number(span: &str) -> String {
+    span.rsplit('>').next().unwrap().to_owned()
+}
+
 /// The count of the show's episodes, as its page says it.
 fn show_count(page: &str) -> String {
-    between(page, "<span id=\"show-count\">", "</span>")
-        .unwrap()
-        .to_owned()
+    number(between(page, "id=\"show-count\">", "</span>").unwrap())
 }
 
 /// The same as an answer sends it out of band.
 fn sent_count(answer: &str) -> Option<String> {
-    between(
-        answer,
-        "<span id=\"show-count\" hx-swap-oob=\"true\">",
-        "</span>",
-    )
-    .map(str::to_owned)
+    between(answer, "id=\"show-count\" hx-swap-oob=\"true\">", "</span>").map(number)
 }
 
 /// The resolution the select of a show's page has chosen.
@@ -2125,7 +2155,7 @@ async fn the_resolution_of_a_show_is_a_choice_on_its_page_whichever_way_it_is_se
     ] {
         assert!(form.contains(&part), "{part}: {form}");
     }
-    assert!(page.contains("<label for=\"show-resolution\">Resolution</label>"));
+    assert!(page.contains("<label for=\"show-resolution\">Resolution</label><select"));
 
     let chosen = world.htmx(&path, &[("resolution", "720p")]).await;
     assert_eq!(
