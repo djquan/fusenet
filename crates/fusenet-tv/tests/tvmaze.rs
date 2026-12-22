@@ -365,6 +365,7 @@ fn a_show_needs_only_an_id_and_a_name() {
             country: None,
             tvdb: None,
             imdb: None,
+            numbering: fusenet_tv::Scheme::Seasons,
             episodes: Vec::new(),
         }
     );
@@ -928,5 +929,39 @@ fn an_episode_has_the_day_it_airs_where_it_airs_and_whether_its_time_is_known() 
             (None, true)
         ],
         "a time needs the moment too, and a day that is none is none"
+    );
+}
+
+#[test]
+fn how_a_show_is_numbered_is_told_by_its_genres_its_type_and_its_days() {
+    use fusenet_tv::Scheme;
+    for (case, expected) in [
+        ("show-the-daily-show", Scheme::Daily),
+        ("show-jeopardy", Scheme::Daily),
+        ("show-frieren", Scheme::Absolute),
+        ("show-one-piece", Scheme::Absolute),
+        ("show-the-office", Scheme::Seasons),
+        ("show-severance", Scheme::Seasons),
+    ] {
+        assert_eq!(show(case).numbering, expected, "{case}");
+    }
+    let of = |rest: &str| {
+        let json = format!(r#"{{"id":1,"name":"Show"{rest}}}"#);
+        read_show(json.as_bytes()).unwrap().numbering
+    };
+    assert_eq!(of(""), Scheme::Seasons);
+    assert_eq!(
+        of(r#","type":null,"genres":null,"schedule":null"#),
+        Scheme::Seasons
+    );
+    assert_eq!(of(r#","type":"News""#), Scheme::Daily);
+    assert_eq!(of(r#","schedule":{"days":["a","b","c"]}"#), Scheme::Seasons);
+    assert_eq!(
+        of(r#","schedule":{"days":["a","b","c","d"]}"#),
+        Scheme::Daily
+    );
+    assert_eq!(
+        of(r#","type":"Talk Show","genres":["Anime"]"#),
+        Scheme::Absolute
     );
 }

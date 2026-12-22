@@ -23,6 +23,8 @@ struct FakeEpisode {
     title: String,
     airstamp: Option<i64>,
     timed: bool,
+    /// The day it airs where it airs, when that is not the day of `airstamp` in UTC.
+    airdate: Option<String>,
 }
 
 /// A show as the fake TVmaze lists it.
@@ -38,6 +40,9 @@ pub struct FakeShow {
     country: Option<String>,
     tvdb: Option<u32>,
     updated: i64,
+    kind: String,
+    genres: Vec<String>,
+    days: Vec<String>,
     episodes: Vec<FakeEpisode>,
 }
 
@@ -56,6 +61,9 @@ impl FakeShow {
             country: Some("US".to_owned()),
             tvdb: None,
             updated: DEFAULT_UPDATED,
+            kind: "Scripted".to_owned(),
+            genres: Vec::new(),
+            days: Vec::new(),
             episodes: Vec::new(),
         }
     }
@@ -111,6 +119,37 @@ impl FakeShow {
         self
     }
 
+    /// `Scripted` unless set; `Talk Show`, `News`, `Animation` and so on.
+    #[must_use]
+    pub fn kind(mut self, kind: impl Into<String>) -> Self {
+        self.kind = kind.into();
+        self
+    }
+
+    /// The genres, such as `Comedy` and `Anime`. None unless set.
+    #[must_use]
+    pub fn genres(mut self, genres: &[&str]) -> Self {
+        self.genres = genres.iter().map(|&genre| genre.to_owned()).collect();
+        self
+    }
+
+    /// The days of the week it airs on, such as `Monday`. None unless set.
+    #[must_use]
+    pub fn days(mut self, days: &[&str]) -> Self {
+        self.days = days.iter().map(|&day| day.to_owned()).collect();
+        self
+    }
+
+    /// The day the episode added last airs where it airs, like `2024-01-15`, which for an evening
+    /// in America is the day before that of its `airstamp`.
+    #[must_use]
+    pub fn on(mut self, airdate: impl Into<String>) -> Self {
+        if let Some(episode) = self.episodes.last_mut() {
+            episode.airdate = Some(airdate.into());
+        }
+        self
+    }
+
     /// A regular episode. `airstamp` is when it airs in seconds since 1970, or `None` for an
     /// episode that has no date yet.
     #[must_use]
@@ -127,6 +166,7 @@ impl FakeShow {
             title: title.into(),
             airstamp,
             timed: true,
+            airdate: None,
         });
         self
     }
@@ -151,6 +191,7 @@ impl FakeShow {
             title: title.into(),
             airstamp,
             timed: true,
+            airdate: None,
         });
         self
     }
@@ -374,16 +415,16 @@ fn show_json(show: &FakeShow) -> Value {
         "id": show.id,
         "url": format!("https://www.tvmaze.com/shows/{}/{slug}", show.id),
         "name": show.name,
-        "type": "Scripted",
+        "type": show.kind,
         "language": "English",
-        "genres": [],
+        "genres": show.genres,
         "status": show.status,
         "runtime": EPISODE_RUNTIME,
         "averageRuntime": EPISODE_RUNTIME,
         "premiered": show.premiered,
         "ended": show.ended,
         "officialSite": null,
-        "schedule": { "time": "21:00", "days": [] },
+        "schedule": { "time": "21:00", "days": show.days },
         "rating": { "average": null },
         "weight": 50,
         "network": channel(1, &show.network),
@@ -412,6 +453,7 @@ fn episodes_json(show: &FakeShow, specials: bool) -> Value {
                     || (String::new(), String::new(), Value::Null),
                     |seconds| {
                         let (date, time, stamp) = civil(seconds);
+                        let date = episode.airdate.clone().unwrap_or(date);
                         let time = if episode.timed { time } else { String::new() };
                         (date, time, Value::String(stamp))
                     },

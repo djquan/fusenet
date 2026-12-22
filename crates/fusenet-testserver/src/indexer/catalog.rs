@@ -67,6 +67,17 @@ impl Release {
         ];
         release
     }
+
+    /// This release as an episode of a daily show, by the day it aired: `season` is the year and
+    /// `episode` the month and the day (`S2024`, `E01/15`), as NNTmux and nZEDb list one.
+    #[must_use]
+    pub fn aired_on(mut self, year: u16, month: u8, day: u8) -> Self {
+        self.item.attrs = vec![
+            ("season".to_owned(), format!("S{year}")),
+            ("episode".to_owned(), format!("E{month:02}/{day:02}")),
+        ];
+        self
+    }
 }
 
 impl Release {
@@ -177,7 +188,8 @@ pub fn full_caps() -> Caps {
 /// The releases a request finds, newest first. A category matches a release filed under it or
 /// under one of its children. Every word of `q` has to be in the title, in any case. An id, the
 /// season and the episode filter only when the caps list them for the function, as an indexer
-/// that does not know a parameter ignores it. Daily episodes (`ep=MM/DD`) are not matched.
+/// that does not know a parameter ignores it. A daily show's episode (`season=2024&ep=01/15`) is
+/// matched by the attributes [`Release::aired_on`] gives a release.
 pub(crate) fn search<'a>(
     releases: &'a [Release],
     caps: &Caps,
@@ -230,9 +242,9 @@ fn matches(release: &Release, caps: &Caps, request: &Request) -> bool {
     {
         return false;
     }
-    if let Some(Episode::Number(episode)) = request.episode
+    if let Some(episode) = request.episode
         && takes(SearchParam::Ep)
-        && numbered(item, "episode") != Some(episode)
+        && attr(item, "episode").and_then(Episode::parse) != Some(episode)
     {
         return false;
     }
@@ -242,11 +254,13 @@ fn matches(release: &Release, caps: &Caps, request: &Request) -> bool {
 
 /// The number in an attribute such as `S01` or `E02`.
 fn numbered(item: &Item, name: &str) -> Option<u32> {
+    attr(item, name)?.parse().ok()
+}
+
+/// What an attribute such as `S01`, `E02` or `E01/15` says after its letter.
+fn attr<'a>(item: &'a Item, name: &str) -> Option<&'a str> {
     let (_, value) = item.attrs.iter().find(|(known, _)| known == name)?;
-    value
-        .trim_start_matches(|c: char| c.is_ascii_alphabetic())
-        .parse()
-        .ok()
+    Some(value.trim_start_matches(|c: char| c.is_ascii_alphabetic()))
 }
 
 /// Whether the caps offer a function, which `Function::Caps` always is.

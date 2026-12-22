@@ -286,6 +286,10 @@ not be checked in.
 | `fixtures/tv/show-the-last-of-us/` | A running show on a network with a country and a time zone (HBO), 16 episodes in 2 seasons, an apostrophe in an episode name | `curl -sS 'https://api.tvmaze.com/shows/46562?embed=episodes' -o fixtures/tv/show-the-last-of-us/show.json`, as `fixtures/scripts/tv/capture.sh` runs it | curl 8.18.0; TVmaze API, no key, 2026-12-09 UTC |
 | `fixtures/tv/show-chez-dean/` | A show whose `status` is `To Be Determined`, with a network and no `thetvdb` or `imdb` id (`externals` has only nulls), and an episode with `airdate` `""` and `airstamp` null (S01E20) | `curl -sS 'https://api.tvmaze.com/shows/96273?embed=episodes' -o fixtures/tv/show-chez-dean/show.json`, as `fixtures/scripts/tv/capture.sh` runs it | curl 8.18.0; TVmaze API, no key, 2026-12-09 UTC |
 | `fixtures/tv/show-in-development/` | A show that is `In Development`: `premiered` null, no `thetvdb` id, and `_embedded.episodes` empty | `curl -sS 'https://api.tvmaze.com/shows/66058?embed=episodes' -o fixtures/tv/show-in-development/show.json`, as `fixtures/scripts/tv/capture.sh` runs it | curl 8.18.0; TVmaze API, no key, 2026-12-09 UTC |
+| `fixtures/tv/show-the-daily-show/` | A show whose `type` is `Talk Show`, on four days a week: one that is matched by its air date | `curl -sS 'https://api.tvmaze.com/shows/66198' -o fixtures/tv/show-the-daily-show/show.json`, as `fixtures/scripts/tv/capture.sh` runs it | curl 8.18.0; TVmaze API, no key, 2026-12-21 UTC |
+| `fixtures/tv/show-jeopardy/` | A show of another type (`Game Show`) with five days in `schedule.days` | `curl -sS 'https://api.tvmaze.com/shows/2193' -o fixtures/tv/show-jeopardy/show.json`, as `fixtures/scripts/tv/capture.sh` runs it | curl 8.18.0; TVmaze API, no key, 2026-12-21 UTC |
+| `fixtures/tv/show-frieren/` | An anime: `Anime` among the `genres`, 28 episodes in season 1 and 10 in season 2, so that season 2 begins at the absolute number 29 | `curl -sS 'https://api.tvmaze.com/shows/69956?embed=episodes' -o fixtures/tv/show-frieren/show.json`, as `fixtures/scripts/tv/capture.sh` runs it | curl 8.18.0; TVmaze API, no key, 2026-12-21 UTC |
+| `fixtures/tv/show-one-piece/` | An anime with four genres, whose seasons are years on TVmaze (without its episodes, which are a megabyte) | `curl -sS 'https://api.tvmaze.com/shows/1505' -o fixtures/tv/show-one-piece/show.json`, as `fixtures/scripts/tv/capture.sh` runs it | curl 8.18.0; TVmaze API, no key, 2026-12-21 UTC |
 | `fixtures/tv/show-not-found/` | What TVmaze answers for a show that does not exist: HTTP 404 and `{"name":"Not Found","message":"","code":0,"status":404}` | `curl -sS 'https://api.tvmaze.com/shows/99999999?embed=episodes' -o fixtures/tv/show-not-found/show.json`, as `fixtures/scripts/tv/capture.sh` runs it, which expects the 404 | curl 8.18.0; TVmaze API, no key, 2026-12-09 UTC |
 
 The NZB fixtures are text written by hand. A throwaway script assembled the ones that hold raw
@@ -297,7 +301,7 @@ bytes (`latin1-subject`, `gzip-magic`, `utf8-bom`, `empty-file`) or repeat conte
 
 `fixtures/tv/` is what `fusenet-tv` reads, captured from TVmaze's API by `fixtures/scripts/tv/capture.sh`, so that the reader
 is held to real answers and not to what its author thought they look like. The shows are live data: these are the
-answers of 2026-12-09, and the tests hold their exact numbers. The data is TVmaze's, under
+answers of 2026-12-09, and of 2026-12-21 for the daily shows and the anime, and the tests hold their exact numbers. The data is TVmaze's, under
 [CC BY-SA 4.0](https://creativecommons.org/licenses/by-sa/4.0/): attribution to [TVmaze](https://www.tvmaze.com/api),
 shared under the same licence. Nothing in it has been changed.
 

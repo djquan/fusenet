@@ -139,7 +139,7 @@ fn video(path: &str, size: u64) -> Video {
 }
 
 fn assigned(videos: &[Video], parts: &[Part]) -> Vec<(String, Vec<u16>)> {
-    assign(videos, parts)
+    assign(videos, parts, &Naming::default())
         .into_iter()
         .map(|(video, parts)| {
             (
@@ -253,6 +253,7 @@ fn plan(tmp: &TempDir, parts: Vec<Part>) -> Plan {
         storage: tmp.path().join("complete/Show.S01.1080p.WEB-GRP"),
         quality: WEB_1080,
         parts,
+        naming: Naming::default(),
         taken: BTreeSet::new(),
     }
 }
@@ -761,4 +762,128 @@ fn job_on_disk(here: &Path) -> PathBuf {
     let job = here.join(format!("../../target/import-full-{}", std::process::id()));
     fs::create_dir_all(&job).unwrap();
     job
+}
+
+/// Two seasons of three episodes, numbered over the seasons.
+fn counted() -> Naming {
+    let listed = [(1, 1), (1, 2), (1, 3), (2, 1), (2, 2), (2, 3)];
+    Naming {
+        titles: vec!["show".to_owned()],
+        numbers: Numbers::new(
+            Scheme::Absolute,
+            listed.map(|(season, number)| fusenet_tv::Listed {
+                season,
+                number: Some(number),
+                airdate: None,
+                aired: None,
+            }),
+        ),
+    }
+}
+
+/// The episodes each of the files `names` is, of a job that holds `parts`.
+fn read(names: &[&str], parts: &[Part], naming: &Naming) -> Vec<(String, Vec<(u16, u16)>)> {
+    let videos: Vec<Video> = (1..)
+        .zip(names)
+        .map(|(size, name)| video(&format!("/j/{name}"), size))
+        .collect();
+    assign(&videos, parts, naming)
+        .into_iter()
+        .map(|(video, parts)| {
+            (
+                video.path.strip_prefix("/j").unwrap().display().to_string(),
+                parts
+                    .iter()
+                    .map(|part| (part.season, part.number))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+fn of(name: &str, season: u16, number: u16) -> (String, Vec<(u16, u16)>) {
+    (name.to_owned(), vec![(season, number)])
+}
+
+#[test]
+fn the_files_of_an_anime_are_told_by_the_count() {
+    let parts = [part(3, 1, 3), part(4, 2, 1), part(5, 2, 2)];
+    let names = [
+        "[G] Show - 03 [1080p].mkv",
+        "04 - Fish.mkv",
+        "Show.S02E02.1080p.mkv",
+        "[G] Show - 06.mkv",
+        "[G] Show OVA - 03.mkv",
+        "[G] Show - NCOP1.mkv",
+    ];
+    assert_eq!(
+        read(&names, &parts, &counted()),
+        [of(names[0], 1, 3), of(names[1], 2, 1), of(names[2], 2, 2)],
+        "06 is an episode of the show that the job does not hold"
+    );
+    let over = ["[G] Show - 03-04.mkv"];
+    assert_eq!(
+        read(&over, &parts, &counted()),
+        [],
+        "one file of two seasons"
+    );
+}
+
+/// `Show S2 (01-03)`: the files count in the season, as no file is an episode of it by the count.
+#[test]
+fn the_files_of_one_season_may_count_from_1() {
+    let parts = [part(4, 2, 1), part(5, 2, 2), part(6, 2, 3)];
+    let own = ["Show - 01.mkv", "Show - 02.mkv", "Show - 03.mkv"];
+    let expected: Vec<_> = (1..).zip(own).map(|(n, name)| of(name, 2, n)).collect();
+    assert_eq!(read(&own, &parts, &counted()), expected);
+    let count = ["Show - 04.mkv", "Show - 05.mkv", "Show - 06.mkv"];
+    let expected: Vec<_> = (1..).zip(count).map(|(n, name)| of(name, 2, n)).collect();
+    assert_eq!(read(&count, &parts, &counted()), expected);
+}
+
+#[test]
+fn files_that_may_be_two_episodes_are_none() {
+    let parts = [part(1, 1, 1), part(4, 2, 1)];
+    assert_eq!(
+        read(&["S1/01.mkv", "S2/01.mkv"], &parts, &counted()),
+        [],
+        "each may be the first of either season"
+    );
+    assert_eq!(
+        read(&["Show - 01.mkv", "Show - 01v2.mkv"], &parts, &counted()),
+        [of("Show - 01v2.mkv", 1, 1)],
+        "a second version is the same episode, and the larger file is it"
+    );
+}
+
+#[test]
+fn the_files_of_an_anime_may_have_its_other_title_when_all_do() {
+    let parts = [part(1, 1, 1), part(2, 1, 2)];
+    let other = ["Hoshi - 01.mkv", "Hoshi - 02.mkv"];
+    assert_eq!(
+        read(&other, &parts, &counted()),
+        [of(other[0], 1, 1), of(other[1], 1, 2)]
+    );
+    let mixed = ["Hoshi - 01.mkv", "Hoshi - 02.mkv", "Hoshi Movie - 01.mkv"];
+    assert_eq!(read(&mixed, &parts, &counted()), []);
+}
+
+#[test]
+fn the_one_video_of_an_animes_episode_is_it_unless_its_name_says_another() {
+    let parts = [part(4, 2, 1)];
+    for name in [
+        "a1b2c3.mkv",
+        "Show - 04.mkv",
+        "Show - 01.mkv",
+        "Show S2 - 01.mkv",
+    ] {
+        assert_eq!(
+            read(&[name], &parts, &counted()),
+            [of(name, 2, 1)],
+            "{name}"
+        );
+    }
+    for name in ["Show - 05.mkv", "Show S2 - 02.mkv", "Show.S01E01.mkv"] {
+        assert_eq!(read(&[name], &parts, &counted()), [], "{name}");
+    }
 }

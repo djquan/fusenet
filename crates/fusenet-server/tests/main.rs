@@ -120,6 +120,7 @@ mod series_add;
 mod series_category;
 mod series_crash_points;
 mod series_import;
+mod series_numbering;
 mod series_refresh;
 mod series_state;
 mod series_store;
