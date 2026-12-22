@@ -7,7 +7,7 @@ jobs, 300 shows of 50 episodes and one of 800, 1,000 movies, 200,000 releases an
   pages     each page and poll over HTTP: its time and its bytes, --rounds times, the builds in turn
   phone     each page in Chrome as a phone at a quarter of the CPU, the first visit and the next: the
             time to its first paint and to its load, and the main thread's time, layouts and elements
-  open      CPU, wakeups, reads and memory over --seconds with nobody there, and with 1 and 5 open
+  open      CPU, reads and memory over --seconds with nobody there, and with 1 and 5 open
             pages of each kind
 
 The store is filled by the servers' own first start and API and then by SQL, so each build reads a
@@ -234,8 +234,9 @@ class App:
         salt = b"0123456789abcdef"
         digest = hashlib.pbkdf2_hmac("sha256", PASSWORD.encode(), salt, 600_000)
         self.home.mkdir(mode=0o700, parents=True, exist_ok=True)
-        (self.home / "tv").mkdir(exist_ok=True)
-        (self.home / "films").mkdir(exist_ok=True)
+        # A library that is empty while the store has its files is a disk that is away.
+        (self.home / "tv" / title_of(1)).mkdir(parents=True, exist_ok=True)
+        (self.home / "films" / title_of(1)).mkdir(parents=True, exist_ok=True)
         lines = [f'work_dir = "{self.home / "work"}"', "[web]",
                  f'listen = "127.0.0.1:{self.port}"', f'api_key = "{run.SERVE_KEY}"',
                  f'password_hash = "pbkdf2-sha256$600000${salt.hex()}${digest.hex()}"',
@@ -320,20 +321,12 @@ class App:
         return (time.perf_counter() - started) * 1000, status, body
 
     def usage(self):
-        """What the process used so far: CPU ms, times its threads slept or were put off, bytes."""
+        """What the process used so far, the threads that ended included: CPU ms, and the read calls
+        and the bytes written. A sum over the threads there are goes down when one ends."""
         pid = self.process.pid
-        fields = Path(f"/proc/{pid}/stat").read_text().rpartition(")")[2].split()
-        cpu = switches = 0
-        for task in Path(f"/proc/{pid}/task").iterdir():
-            try:
-                cpu += int((task / "schedstat").read_text().split()[0])
-                switches += sum(int(line.split()[1]) for line in
-                                (task / "status").read_text().splitlines() if "ctxt" in line)
-            except OSError:
-                pass
+        cpu = time.clock_gettime_ns((~pid << 3) | 2)  # the CPU clock of another process
         io = dict(line.split(": ") for line in Path(f"/proc/{pid}/io").read_text().splitlines())
-        return {"cpu_ms": (int(fields[11]) + int(fields[12])) * 10, "run_ms": cpu / 1e6,
-                "switches": switches, "read_calls": int(io["syscr"]),
+        return {"run_ms": cpu / 1e6, "read_calls": int(io["syscr"]),
                 "written": int(io["write_bytes"])}
 
     def rss_mb(self):
@@ -590,7 +583,7 @@ def part_open(args, apps, results):
             row.update({name: used[name] - was[0][name] for name in used})
             out.append(row)
             print(f"  {kind:8} x{count} {app.label:4} CPU {row['run_ms'] / args.seconds / 10:.3f} % "
-                  f"of a core, {row['switches'] / args.seconds:.1f} switches/s, "
+                  f"of a core, {row['read_calls'] / args.seconds:.1f} reads/s, "
                   f"{row['written'] / 1000:.0f} kB written, {row['stream_bytes']} bytes streamed, "
                   f"{row['rss_mb']:.1f} MB", flush=True)
         for stream in sum(streams.values(), []):

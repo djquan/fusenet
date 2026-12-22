@@ -129,6 +129,99 @@ The scenario: the missing post (10 GB stored RAR5, 5 % of the RAR articles gone)
 - **The first job ends 2.2 s later** (ranges apart): its repair and unpack share the CPU and the disk with the second job's download. CPU in all is the same (ranges overlap), and peak RSS is 2 MB higher with two jobs in the engine at once.
 - The same 29,406 articles were asked for in every run of both builds: the overlap fetches nothing twice.
 
+## Downloads, pages and repairs after the fourth pass (2026-12-22)
+
+`new` is `6a15c9ac`, beside `581edc7c` (before movies, notifications, upgrades and Home), `5f9d3fe5` (before the tests were made faster) and `81b2d035` (with those features, before this pass). `python3 -I bench/busy.py` and `python3 -I bench/pages.py` ([bench/README.md](../bench/README.md)), release builds in turn on one NVMe disk, 5 rounds unless it says more. Every number is measured, median and range. "Same" means that the ranges overlap.
+
+**Conditions.** Until 13:39 the performance profile held, the battery was pending charge at 60 to 55 %, at least 55 GB of memory was available, and nothing else ran but a browser for some minutes, which may show in the one round named below, and 9 seconds of a busy loop on one core, which shows in none. The idle part and the repairs ran after that beside other builds, at a load of 6 to 16.
+
+### Whole jobs through `fusenet serve`
+
+The posts of the comparison, 20 connections, the job forced past a paused queue of 500 with 50,000 rows of history, 301 shows, 1,000 movies and five indexers, the watchers running and Home open. Every file checked by SHA-256.
+
+| Post | Build | Wall s | CPU s | Peak RSS MB |
+| --- | --- | --- | --- | --- |
+| clean, 10 GB | `581edc7c` | 4.18 (3.58 to 4.39) | 12.2 (12.0 to 12.4) | 32.3 (31.8 to 32.5) |
+| | `5f9d3fe5` | 3.98 (3.37 to 4.39) | 12.2 (12.0 to 12.3) | 31.8 (31.4 to 32.2) |
+| | `81b2d035` | 3.88 (3.39 to 4.39) | 12.2 (12.0 to 13.9) | 35.4 (34.7 to 35.6) |
+| | `new` | 4.09 (3.37 to 4.39) | 12.3 (12.1 to 12.7) | 33.8 (33.1 to 34.7) |
+| missing, 5 % gone | `581edc7c` | 18.03 (17.83 to 18.23) | 162.6 (161.1 to 164.9) | 35.6 (34.8 to 36.2) |
+| | `5f9d3fe5` | 18.03 (17.83 to 18.04) | 162.9 (161.2 to 163.5) | 35.3 (34.6 to 35.8) |
+| | `81b2d035` | 17.86 (17.74 to 18.06) | 160.8 (159.5 to 162.3) | 39.2 (39.1 to 39.5) |
+| | `new` | 18.06 (17.84 to 19.13) | 162.7 (161.4 to 174.5) | 36.2 (36.2 to 37.0) |
+| compressed, 4 GB | `581edc7c` | 6.83 (6.72 to 7.02) | 13.3 (13.3 to 13.5) | 63.5 (62.6 to 64.4) |
+| | `5f9d3fe5` | 6.92 (6.81 to 6.93) | 13.5 (13.3 to 13.5) | 62.9 (62.5 to 63.7) |
+| | `81b2d035` | 6.83 (6.73 to 6.94) | 13.5 (13.3 to 13.5) | 66.1 (65.6 to 66.9) |
+| | `new` | 6.93 (6.73 to 7.04) | 13.4 (13.3 to 13.6) | 64.8 (64.5 to 65.0) |
+
+**Verdict: no build is faster or slower than another in wall or CPU time.** The features had added 2.6 to 3.6 MB to the peak, and 0.6 to 1.5 MB of that is left. The load before a run was 1.5 to 7.6, most of it the run before.
+
+- **What limits them** (inferred): the clean post the disk and the page cache, which is why its runs spread by a second; the missing post the repair on every core; the compressed post one thread that unpacks. Wall times are read every 0.1 s.
+- The slowest round of `new`, 19.13 s and 174.5 s of CPU, is the one a browser may have run beside. It is kept.
+
+### A repair on a hard disk
+
+`81b2d035` against `new`: `fusenet download` of a post that was damaged before it was posted, from a cold cache and in 300 MB of memory, on a simulated disk with one head (150 MB/s, up to 17 ms a seek, over NBD): 535 MB, 75 of 750 slices lost. The disk sets the time, so other work on the CPU does not (inferred; the rounds agree). The repaired files have one checksum in all runs.
+
+| | Wall s | Repair s | Seeks, verify | Seeks, repair and check |
+| --- | --- | --- | --- | --- |
+| `81b2d035` | 187.6 (184.0 to 198.6) | 115.4 (104.6 to 127.2) | 12,337 (12,165 to 13,260) | 21,516 (19,906 to 23,690) |
+| `new` | **32.0** (31.2 to 33.1) | 23.7 (22.9 to 24.9) | 334 (331 to 372) | 4,235 (3,951 to 4,287) |
+
+On the NVMe disk with the files in the page cache, 2.1 GB and 300 of 3,000 slices, the two are the same: 2.55 (2.47 to 2.84) s and 2.70 (2.34 to 2.96) s, beside other builds.
+
+### The pages while the server works
+
+A page of each kind and Sonarr's two polls, one after the other every 50 ms, and Home open. The slowest answer of a run, in ms, `581edc7c` and `new`:
+
+| While | Home | History | Series | Movies | Sonarr's queue | Sonarr's history |
+| --- | --- | --- | --- | --- | --- | --- |
+| at rest | 4.7, 7.8 | 21, 18 | 6.5, 7.5 | -, 8.0 | 4.8, 4.9 | 5.5, 5.1 |
+| five phones have Home open | 6.1, 8.2 | 20, 19 | 6.3, 8.0 | -, 9.1 | 4.6, 4.8 | 5.2, 5.7 |
+| 20 searches run at a time | 2.9, 6.9 | 21, 17 | 6.2, 8.0 | -, 9.2 | 5.0, 6.5 | 5.4, 7.2 |
+| a post downloads and repairs | 7.5, 14.0 | 71, 61 | 22, 27 | -, 26 | 13, 14 | 18, 18 |
+| a post unpacks | 5.3, 8.3 | 28, 25 | 8.9, 9.1 | -, 13 | 5.7, 6.4 | 6.9, 6.2 |
+| 8 GB are copied to another file system | -, 8.5 | -, 21 | -, 8.3 | -, 13 | -, 8.1 | -, 6.2 |
+
+- **Nothing waits for anything else:** the slowest answer of `new` in 30 runs was 62 ms. History is first because it counts 50,000 rows.
+- **What limits them:** the CPU while a repair has every core, else the rows read.
+- **The live stream** sends every second while a post downloads or repairs, its longest silence 0.44 (0.40 to 0.50) s. It is silent for up to 7.5 s in both builds while what is left of a compressed post unpacks after its download: that unpacking says nothing of how far it is.
+- **Searches:** 20 at a time over five fake indexers that answer at once, 1,310 (1,275 to 1,417) a second, `581edc7c` 1,497 (1,450 to 1,593), ranges apart: 2 ms more for each. An indexer takes a hundred times that.
+
+### The pages over HTTP
+
+`581edc7c` and `new`, 7 rounds, load 2. Home 1.1 and 2.8 (2.0 to 3.7) ms, Series 3.3 and 4.1, Wanted of Series 1.4 and 10.7 (9.9 to 11.8), a show of 800 episodes 2.1 and 2.5, History 17.0 and 16.0, Movies 3.9, the calendar feed 3.6. Wanted and the poller of Movies take 2.5 and 2.2 ms, `/metrics` 8.7 (as before), and every other page 1.1 ms or less. Sonarr's polls are the same. Wanted reads each of its 20 shows whole. The start on a store of 98 MB takes 14 ms, 0.19 s the first time, with the migration.
+
+### On a phone at 10 Mbit/s and 100 ms
+
+Chrome at 390x844 and a quarter of the CPU, the next visit, `81b2d035` and `new`, load 0.8 to 1.4:
+
+| Page | First paint ms | Loaded ms | Main thread ms | Bytes |
+| --- | --- | --- | --- | --- |
+| Home | 136, 136 | 141, 140 | 30, 30 | 9 kB |
+| History | 136, 136 | 234, 236 | 111, 107 | 117 kB |
+| Series, 301 shows | 164, 160 | 322, 327 | 240, 237 | 128 kB |
+| Upcoming | 176, 160 | 330, 327 | 242, 239 | 145 kB |
+| A show of 50 episodes | 164, 168 | 238, 244 | 124, 130 | 68 kB |
+| A show of 800 episodes | 168, 172 | 1,408 (1,397 to 1,429), **440** (438 to 442) | 1,423, **265** | 992, 275 kB |
+| Movies, 1,000 | 156, 152 | 684 (674 to 692), 682 (679 to 687) | 362 (333 to 368), 334 (309 to 353) | 551 kB |
+| Queue, 500 jobs | 140, 136 | 816, 818 | 328, 336 | 783 kB |
+
+- **What limits them:** the bytes. Movies and Queue take 0.44 and 0.63 s to arrive at this speed (inferred), and are painted from the first of them.
+- **A first visit** adds 60 kB of script and style and 75 to 146 ms.
+
+### At rest
+
+The library with nobody there and with one page open, 5 windows of a minute, beside other builds at a load of 9 to 12, `581edc7c`, `81b2d035` and `new`. The CPU is fusenet's own.
+
+| | CPU, % of a core | Reads a minute | RSS MB | Anonymous MB |
+| --- | --- | --- | --- | --- |
+| nobody | 0.026, 0.051, 0.043 (0.035 to 0.046) | 886, 3,916, 3,924 | 23.8, 25.4, 24.2 | 6.6, 7.3, 7.7 |
+| Home open | 0.079, 0.159, 0.156 (0.143 to 0.174) | 886, 8,389, 8,363 | 24.5, 26.8, 25.8 | 7.0, 8.0, 8.2 |
+
+- **What it does:** the step of each minute reads the episodes for the searches that are due, and Home asks every 20 seconds. Nothing is written.
+- Five phones on Home took 0.37 (0.26 to 0.79) % of a core in a run whose library was empty, the highest in the minute the hourly prune ran.
+
 ## The pages and the idle server with a large library (2026-12-21)
 
 `python3 -I bench/pages.py` ([bench/README.md](../bench/README.md)): main at `581edc7c` against the branch of the movies, notifications, upgrades and Home at `2fb02906`, release builds, in turn, 7 rounds, load 0.3 to 1.4. Every number is measured, median and range. The phone is Chrome at 390x844 and a quarter of the CPU, over loopback, so no transfer time is in it.
@@ -147,8 +240,8 @@ The scenario: the missing post (10 GB stored RAR5, 5 % of the RAR articles gone)
 - **What limits them:** elements. Queue and Movies have 11,000 to 16,000, of which only those on the screen are laid out. A date took a formatter of its own before this branch, which was half of Upcoming's and the log's time.
 - **The server's part is small:** 0.2 to 16 ms a page. History's 16 ms (18 on main) counts its 50,000 rows. Wanted of Series is slower than main, 8.9 (8.5 to 9.5) ms against 1.1 (1.1 to 1.2), since it reads each of its 50 shows whole.
 - **The start** on main's store of 98 MB, migration included: 0.16 s, one run. After it: 19 (19 to 21) ms, main 25 (23 to 26).
-- **Idle, no jobs, 5 indexers, 1 open page** (fresh servers, 5 runs of 60 s, 130 s after the start): RSS 19.63 (19.60 to 19.80) MB, main 17.98 (17.87 to 17.99), the budget 20. CPU 0.09 (0.06 to 0.12) % of a core, main 0.07 (0.05 to 0.11), the budget 0.2. The rest over main is the code of the features.
-- **With the library and nobody there** a step of each minute makes 3,744 reads, main's 850. One run of 125 s: 0.083 % of a core, main 0.036. Nothing is written.
+- **Idle, no jobs, 5 indexers, 1 open page** (fresh servers, 5 runs of 60 s, 130 s after the start): RSS 19.63 (19.60 to 19.80) MB, main 17.98 (17.87 to 17.99), the budget 20. The CPU given here until 2026-12-22 left out the threads that ended meanwhile, so it is gone; [the run after](#at-rest) counts them. The rest over main is the code of the features.
+- **With the library and nobody there** a step of each minute makes 3,744 reads, main's 850. Nothing is written.
 
 A page's memory of its file counts in RSS, and depends on how the file came into the page cache: a binary copied later measured 1 MB more for the same code. Copy the builds together before you compare them.
 

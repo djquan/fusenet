@@ -9,10 +9,10 @@ costs a page: `fusenet serve` with the large library of `pages.py`.
           SHA-256
   pages   the time of each page, of Sonarr's two polls and of the live stream's news while nothing
           runs, while a post downloads and repairs, while one unpacks, while a film of --film-gb GB
-          is copied to the library on another file system (--other), while 20 searches run and while
+          is copied to the library on another file system (--other), while 20 searches run at a time and while
           five phones have Home open: the slowest answer of each run
-  idle    CPU, wakeups, reads and memory in windows of a minute, with nobody there and with five
-          phones on Home
+  idle    CPU, reads and memory in windows of a minute, with nobody there and with one
+          and five phones on Home
 
 The stores are those `pages.py` fills, kept in DIR from one run to the next. The posts are those of
 `run.py suite --only posts`. Results go to DIR/busy.json and to stdout.
@@ -196,6 +196,9 @@ class Readers:
             f"/api?mode=queue&start=0&limit=0&output=json&{key}",
             f"/api?mode=history&start=0&limit=60&cat=tv&output=json&{key}"]
         self.took = {path: [] for path in self.paths}
+        # The first read of each after a start is of a cold cache, whatever else the server does.
+        for path in self.paths:
+            app.page(path)
 
     def until(self, over):
         while True:
@@ -268,12 +271,23 @@ def situations(args, app, server, rows):
         if scenario == "missing":
             measure(app, "at rest", for_seconds(5), rows)
             measure(app, "five phones on Home", for_seconds(5), rows, phones=5)
-            key = f"apikey={run.SERVE_KEY}"
-            asked = [threading.Thread(target=app.page, args=(
-                f"/api?t=tvsearch&cat=5000&q=burst{n}{time.time_ns()}&{key}",)) for n in range(20)]
-            for search in asked:
-                search.start()
-            measure(app, "20 searches", lambda: not any(s.is_alive() for s in asked), rows)
+            over, answered = for_seconds(5), []
+
+            def search(n):
+                while not over():
+                    path = f"/api?t=tvsearch&cat=5000&q=burst{n}x{time.time_ns()}"
+                    answered.append(app.page(f"{path}&apikey={run.SERVE_KEY}")[1])
+
+            asked = [threading.Thread(target=search, args=(n,)) for n in range(20)]
+            for one in asked:
+                one.start()
+            measure(app, "20 searches at a time", over, rows)
+            for one in asked:
+                one.join()
+            rows[-1]["searches"] = len(answered)
+            if set(answered) != {200}:
+                raise SystemExit(f"the searches answered {set(answered)}")
+            print(f"    {len(answered)} searches", flush=True)
         nzo = add(app, server[scenario].nzb)
         measure(app, f"the {scenario} post", lambda: ended(app, nzo), rows)
         forget(app, ended(app, nzo))
@@ -281,7 +295,8 @@ def situations(args, app, server, rows):
     if app.has_movies and args.other:
         library = args.other / f"films-{app.label}"
         shutil.rmtree(library, ignore_errors=True)
-        library.mkdir(parents=True)
+        # The folder a library is known by: one that had files and is empty is a disk that is away.
+        (library / ".fusenet" / "replaced").mkdir(parents=True)
         movie = film(app, args)
         config = app.home / "config.toml"
         config.write_text(config.read_text().replace(str(app.home / "films"), str(library)))
@@ -332,14 +347,14 @@ def part_pages(args, apps, results):
 
 
 def part_idle(args, apps, results):
-    """What each build costs with nobody there and with five phones on Home, in windows of a minute."""
+    """What each build costs with nobody there, one and five phones on Home, in windows of a minute."""
     rows = results["idle"] = []
     for app in apps:
         app.configure()
         app.start()
         app.login()
     time.sleep(args.idle_settle)
-    for phones in (0, 5):
+    for phones in args.phones:
         homes = [Home(app) for app in apps for _ in range(phones)]
         time.sleep(5 if phones else 0)
         seen = {app.label: [] for app in apps}
@@ -350,6 +365,7 @@ def part_idle(args, apps, results):
                 used = app.usage()
                 row = {name: used[name] - before[app.label][name] for name in used}
                 row.update(build=app.label, phones=phones, rss_mb=app.rss_mb(),
+                           anon_mb=run.proc_status_kb(app.process.pid, "RssAnon") / 1024,
                            load=run.load_average()[0])
                 rows.append(row)
                 seen[app.label].append(row)
@@ -358,8 +374,8 @@ def part_idle(args, apps, results):
         for app in apps:
             of = lambda key, by=1: pages.spread([row[key] / by for row in seen[app.label]], 3 if by > 1 else 1)
             print(f"  {phones} phones {app.label:5} CPU {of('run_ms', 600)} % of a core, "
-                  f"{of('switches', 60)} switches/s, {of('read_calls')} reads a minute, "
-                  f"{of('rss_mb')} MB, load {[round(row['load'], 1) for row in seen[app.label]]}",
+                  f"{of('read_calls')} reads a minute, "
+                  f"{of('rss_mb')} MB, {of('anon_mb')} of it anonymous, load {[round(row['load'], 1) for row in seen[app.label]]}",
                   flush=True)
     for app in apps:
         app.stop()
@@ -379,6 +395,8 @@ def main():
     parser.add_argument("--film-gb", type=float, default=8)
     parser.add_argument("--rounds", type=int, default=5)
     parser.add_argument("--settle", type=float, default=5)
+    parser.add_argument("--phones", type=int, nargs="+", default=[0, 1, 5],
+                        help="how many phones have Home open in the idle part")
     parser.add_argument("--idle-settle", type=float, default=150)
     parser.add_argument("--scenario", nargs="+", choices=list(POSTS), default=list(POSTS))
     args = parser.parse_args()
