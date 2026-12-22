@@ -1136,6 +1136,23 @@ async fn three_episodes(files: &[(&'static str, usize)]) -> World {
     w
 }
 
+/// The show has files that its folder held, and fusenet never filed one there.
+#[tokio::test]
+async fn a_library_whose_files_a_show_was_added_with_is_told_from_an_empty_mount_point() {
+    let mut w = three_episodes(&[("The.Office.S01E03.mkv", 20_000)]).await;
+    on_disk(&w, PILOT, b"a person's");
+    w.add_all(OFFICE).await;
+    w.step().await;
+    fs::rename(&w.library, w.library.with_extension("away")).unwrap();
+    fs::create_dir(&w.library).unwrap();
+    let e3 = "The.Office.S01E03.1080p.WEB.h264-FUSE";
+    w.indexer
+        .set_releases(vec![release(e3, Some(TVDB), 1, 3, w.nzb(0))]);
+    w.advance(DAY);
+    w.step().await;
+    assert_eq!(w.live_titles().await, [""; 0]);
+}
+
 /// The reviewer removed a show, whose files stay, and added it again: it had none of them, and
 /// downloaded the whole show once more.
 #[tokio::test]
