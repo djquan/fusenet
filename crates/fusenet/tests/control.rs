@@ -640,6 +640,34 @@ async fn a_cancel_during_post_processing_ends_the_job_cancelled() {
     a_stop_during_post_processing_ends_the_job_cancelled(Stopper::Cancel).await;
 }
 
+/// A server that stops gives the engine a few seconds, and a step that cannot be cut short, such as
+/// the copy of a film to another disk as it is published, takes longer. The job was not at fault, and its next run
+/// goes on where it was.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_shutdown_nobody_waits_for_any_more_does_not_fail_the_job() {
+    let rig = Rig::plain(fixture("dod2-repair", &[])).await;
+    let hold = Hold::new(rig.scratch.work(), Point::Verifying);
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::Unpack))
+        .await
+        .unwrap();
+    until("the job is verified", || hold.reached()).await;
+
+    let mut stop = Box::pin(rig.engine.clone().shutdown());
+    tokio::select! {
+        biased;
+        () = &mut stop => panic!("the job is held, so the engine has not stopped"),
+        () = std::future::ready(()) => {}
+    }
+    drop(stop);
+
+    let error = patiently(handle.wait())
+        .await
+        .expect_err("the engine stopped the job");
+    assert!(matches!(error, JobError::Interrupted { .. }), "{error:?}");
+}
+
 #[tokio::test]
 async fn a_shutdown_during_post_processing_ends_the_job_cancelled_and_keeps_its_work() {
     a_stop_during_post_processing_ends_the_job_cancelled(Stopper::Shutdown).await;
