@@ -170,6 +170,74 @@ async fn pause_stops_new_articles_and_resume_finishes_the_download() {
     );
 }
 
+/// A paused job whose articles have landed has nothing to say, so whoever watches it sleeps:
+/// all it tells in ten minutes is that its connections hung up.
+#[tokio::test]
+async fn a_paused_job_that_has_come_to_rest_says_nothing_more() {
+    let rig = Rig::start(big_source(), slow(), false, 2).await;
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
+        .await
+        .unwrap();
+    let mut progress = handle.progress();
+    until("the first bytes", || progress.borrow().bytes_done > 0).await;
+    handle.pause().await;
+    until("the fetches under way to land", || {
+        landed(&rig.server, &progress, &[])
+    })
+    .await;
+    tokio::time::pause();
+    progress.borrow_and_update();
+    let mut said = 0;
+    for _ in 0..600 {
+        tokio::time::advance(Duration::from_secs(1)).await;
+        if progress.has_changed().unwrap() {
+            progress.borrow_and_update();
+            said += 1;
+        }
+    }
+    tokio::time::resume();
+    assert!(said <= 4, "{said} reports from a job at rest");
+    rig.server.set_faults(Faults::default());
+    handle.resume().await;
+    let report = patiently(handle.wait()).await.unwrap();
+    assert!(report.missing.is_empty());
+}
+
+/// The time a job rests is no time it fetched in: resumed ten minutes later, its speed is the one
+/// it had, not that of a few megabytes in ten minutes.
+#[tokio::test]
+async fn a_job_resumed_after_a_long_rest_reads_the_speed_it_had() {
+    let source = files_source(&[("a.bin", 9_000_000)], 100_000);
+    let rig = Rig::start(source, slow(), false, 2).await;
+    let handle = rig
+        .engine
+        .submit(rig.nzb(), rig.options(PostProcess::DownloadOnly))
+        .await
+        .unwrap();
+    let progress = handle.progress();
+    until("a speed", || progress.borrow().bytes_per_sec > 0).await;
+    let before = progress.borrow().bytes_per_sec;
+    handle.pause().await;
+    until("the fetches under way to land", || {
+        landed(&rig.server, &progress, &[])
+    })
+    .await;
+    tokio::time::pause();
+    for _ in 0..600 {
+        tokio::time::advance(Duration::from_secs(1)).await;
+    }
+    tokio::time::resume();
+    handle.resume().await;
+    let resumed = progress.borrow().bytes_per_sec;
+    assert!(
+        resumed > before / 2,
+        "{resumed} B/s, and {before} before the rest"
+    );
+    handle.cancel().await;
+}
+
 #[tokio::test]
 async fn a_paused_job_can_be_cancelled() {
     let rig = held_rig().await;
