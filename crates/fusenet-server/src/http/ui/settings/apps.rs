@@ -1213,7 +1213,7 @@ mod tests {
     fn each_wrong_value_is_a_message_on_its_own_field() {
         let mut wrong = values();
         wrong.kind = "readarr".into();
-        wrong.url = "sonarr:8989".into();
+        wrong.url = "ftp://sonarr:8989".into();
         wrong.api_key = Some(String::new());
         wrong.fusenet_url = String::new();
         wrong.category = "*".into();
@@ -1222,7 +1222,7 @@ mod tests {
         for field in ["kind", "name", "url", "api_key", "fusenet_url", "category"] {
             assert!(errors.of(field).is_some(), "{field}: {errors:?}");
         }
-        assert!(errors.of("url").unwrap().contains("http or https URL"));
+        assert!(errors.of("url").unwrap().contains("http:// or https://"));
         let taken = check(&values(), None, &["sonarr".to_owned()]).unwrap_err();
         assert!(taken.of("name").unwrap().contains("connected already"));
     }

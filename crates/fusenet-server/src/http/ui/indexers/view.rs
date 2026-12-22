@@ -177,6 +177,7 @@ mod tests {
 
     fn row() -> Row {
         Row {
+            mend: String::new(),
             id: 3,
             name: HOSTILE.to_owned(),
             url: "http://indexer.example".to_owned(),
