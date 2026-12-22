@@ -7,6 +7,7 @@
 
 use crate::support;
 
+use crate::serve_ui_series::World;
 use support::serve::{Opts, Req, Resp, Serve, config_text};
 
 const PASSWORD: &str = "a good password 42";
@@ -697,4 +698,49 @@ async fn the_indexers_are_a_page_of_settings_and_their_old_address_sends_anyone_
         tabs.contains("<a href=\"/settings/indexers\" aria-current=\"page\">Indexers</a>"),
         "{tabs}"
     );
+}
+
+/// A commit takes as long as the disk does, and a download or a copy may have it busy for seconds. A
+/// page that is only looked at writes nothing it waits for.
+#[tokio::test]
+async fn no_page_waits_for_a_commit() {
+    let world = World::start("frame-writer-held").await;
+    let show = world.add(526, "any", "none").await;
+    let pages = [
+        "/",
+        "/queue",
+        "/history",
+        "/search",
+        "/series",
+        "/series/wanted",
+        "/series/upcoming",
+        &format!("/series/{show}"),
+        &format!("/series/{show}/live"),
+        "/movies",
+        "/movies/wanted",
+        "/movies/upcoming",
+        "/more",
+        "/settings/servers",
+        "/settings/indexers",
+        "/settings/categories",
+        "/settings/notifications",
+        "/system/status",
+        "/system/log",
+    ];
+    for path in pages {
+        world.get(path).await;
+    }
+    let db = world.db();
+    db.execute_batch("BEGIN IMMEDIATE").unwrap();
+    for path in pages {
+        let answer = world.get(path).await;
+        assert!(answer.status < 300, "{path}: {}", answer.status);
+    }
+    let log = world.stack.serve.log();
+    let refused: Vec<&str> = log
+        .lines()
+        .filter(|line| line.contains("database is locked"))
+        .collect();
+    assert!(refused.is_empty(), "{refused:?}");
+    db.execute_batch("ROLLBACK").unwrap();
 }
