@@ -6,7 +6,8 @@
 //
 //   hx-confirm="Delete Alpha?"      htmx asks in the page's own dialog before it sends
 //   data-confirm="Delete Alpha?"    a plain form or a row's button asks the same way (the label
-//                                   of the button is the dialog's yes, or data-confirm-yes)
+//                                   of the button is the dialog's yes, or data-confirm-yes, and
+//                                   is red unless data-confirm-safe says nothing is lost)
 //   data-busy="Testing…"            the button says so, and is off, while its request runs
 //   HX-Trigger: {"notice": ...}     what the server answers with to have a notice shown
 (() => {
@@ -150,6 +151,8 @@
     answer(dialog.returnValue === 'yes');
     document.getElementById('confirm-text').textContent = question;
     yes.textContent = verbOf(trigger);
+    yes.classList.toggle('btn--confirm', !('confirmSafe' in (trigger?.dataset ?? {})));
+    yes.classList.toggle('btn--primary', 'confirmSafe' in (trigger?.dataset ?? {}));
     dialog.returnValue = '';
     waiting = resolve;
     back = from;
@@ -228,14 +231,23 @@
   // The question of a button names the job it is about: {name} is the row's name and {path}
   // its folder.
   const worded = (question, row) => question
-    .replaceAll('{name}', row.querySelector('[data-f="name"]')?.textContent ?? '')
-    .replaceAll('{path}', row.dataset.path ?? '');
+    .replaceAll('{name}', row?.querySelector('[data-f="name"]')?.textContent ?? '')
+    .replaceAll('{path}', row?.dataset.path ?? '');
+  // A button that belongs to no row posts and swaps nothing: the stream brings what changed. It
+  // posts what it was when it asked, though the list may have replaced it since.
   // An item of the row menu is hidden by the time it asks, so the dialog gives the focus to the
   // row's More. A row that the answer replaces or takes away gives it to its new self, or to the
   // row that took its place.
   const act = async (url, confirmation, row, trigger, values) => {
     const from = trigger?.closest('#row-menu') ? row.querySelector('[data-menu]') : trigger;
     if (confirmation && !(await ask(worded(confirmation, row), trigger, from))) return;
+    if (!row) {
+      await htmx.ajax('POST', url, { source: trigger.isConnected ? trigger : body, swap: 'none', values });
+      return;
+    }
+    const id = row.id.slice(4);
+    if (url.endsWith('/pause')) pin([id]);
+    else if (/\/(move|priority)\//.test(url)) unpin([id]);
     const target = document.getElementById(row.id) || row;
     const next = target.nextElementSibling ?? target.previousElementSibling;
     await htmx.ajax('POST', url, { source: target, target, swap: 'outerHTML', values });
@@ -349,17 +361,6 @@
     const button = event.target.closest('button[data-retry-password]');
     if (button && retryJob) openRetry(button.closest('li'));
   });
-
-  // The line a Retry leaves ("Retrying X. It is in the queue.") stays while it is true: it goes
-  // when the new job's row is in the list, whether it completed or failed again.
-  const retrying = document.getElementById('retrying');
-  if (retrying) {
-    body.addEventListener('htmx:afterSettle', () => {
-      for (const line of retrying.querySelectorAll('li[data-job]')) {
-        if (document.getElementById(line.dataset.job)) line.remove();
-      }
-    });
-  }
 
   body.addEventListener('click', (event) => {
     const target = event.target;

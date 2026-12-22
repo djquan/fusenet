@@ -6,7 +6,8 @@ use fusenet_config::Category;
 
 use super::model::{Filter, Listing};
 use crate::domain::{CategoryName, NzoId};
-use crate::http::ui::Chrome;
+use crate::http::ui::{Chrome, fmt};
+use crate::store::Counted;
 
 /// One entry of the category menu.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,13 +30,119 @@ pub struct Page<'a> {
     pub previous: Option<String>,
     pub next: Option<String>,
     pub categories: Vec<CategoryOption>,
-    /// How many failed and how many completed jobs history holds in all, whatever the filters.
-    pub failed_total: u64,
-    pub completed_total: u64,
+    /// What can be done to every job of the list at once.
+    pub acts: Vec<Act>,
     /// How many jobs the archive holds.
     pub archived_total: u64,
     /// What the servers sent today, this week and this month, as sizes.
     pub sizes: Option<[String; 3]>,
+}
+
+/// What each bulk act would take of a list.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Counts {
+    pub retryable: Counted,
+    pub failed: Counted,
+    pub completed: Counted,
+}
+
+/// A button that does one thing to every job it counts, on every page of the list.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Act {
+    pub kind: &'static str,
+    pub label: String,
+    pub question: String,
+    /// The word of the question's yes.
+    pub verb: &'static str,
+    /// What the button says while it is at work.
+    pub busy: &'static str,
+    /// Where it posts: the filters of the list, and the jobs that were counted.
+    pub href: String,
+    /// Whether it takes something away, which the question's yes shows.
+    pub destroys: bool,
+}
+
+/// `1 job`, `12 jobs`.
+pub fn jobs(count: u64) -> String {
+    format!("{count} job{}", if count == 1 { "" } else { "s" })
+}
+
+/// `1 failed job`, `12 failed jobs`.
+pub fn counted(count: u64, which: &str) -> String {
+    format!("{count} {which} job{}", if count == 1 { "" } else { "s" })
+}
+
+/// The bulk acts of the list `filter` asks for, each with the number of jobs it takes. One that
+/// takes none is not there.
+pub fn acts(filter: &Filter, base: &str, counts: &Counts) -> Vec<Act> {
+    let all = |count: Counted, which: &str| match count.jobs {
+        1 => format!("the {which} job"),
+        n if filter.narrows() => format!("the {n} {which} jobs found"),
+        n => format!("all {n} {which} jobs"),
+    };
+    let locked = counts.failed.jobs.saturating_sub(counts.retryable.jobs);
+    let retry = Act {
+        kind: "retry",
+        label: format!("Retry all failed ({})…", counts.retryable.jobs),
+        question: match locked {
+            0 => format!("Retry {}?", all(counts.retryable, "failed")),
+            1 => format!(
+                "Retry {}? 1 more needs a password.",
+                counted(counts.retryable.jobs, "failed")
+            ),
+            more => format!(
+                "Retry {}? {more} more need a password.",
+                counted(counts.retryable.jobs, "failed")
+            ),
+        },
+        verb: "Retry",
+        busy: "Retrying…",
+        href: filter.bulk_href(base, "retry", counts.retryable),
+        destroys: false,
+    };
+    let left = if counts.failed.jobs == 1 {
+        "it"
+    } else {
+        "they"
+    };
+    let failed = Act {
+        kind: "failed",
+        label: format!("Delete all failed ({})…", counts.failed.jobs),
+        question: format!(
+            "Delete {} and what {left} left in the work folder?",
+            all(counts.failed, "failed")
+        ),
+        verb: "Delete",
+        busy: "Deleting…",
+        href: filter.bulk_href(base, "failed", counts.failed),
+        destroys: true,
+    };
+    let stay = if counts.completed.jobs == 1 {
+        "Its"
+    } else {
+        "Their"
+    };
+    let completed = Act {
+        kind: "completed",
+        label: format!("Remove completed ({})…", counts.completed.jobs),
+        question: format!(
+            "Remove {} from history? {stay} files stay.",
+            all(counts.completed, "completed")
+        ),
+        verb: "Remove",
+        busy: "Removing…",
+        href: filter.bulk_href(base, "completed", counts.completed),
+        destroys: true,
+    };
+    [
+        (counts.retryable, retry),
+        (counts.failed, failed),
+        (counts.completed, completed),
+    ]
+    .into_iter()
+    .filter(|(count, _)| count.jobs > 0)
+    .map(|(_, act)| act)
+    .collect()
 }
 
 /// One choice of how many rows a page holds.
@@ -46,7 +153,7 @@ pub struct SizeChoice {
 }
 
 /// What a Retry answers with, besides taking the row away: a line in the list's own place that
-/// says where the job went, until the new job's row is in the list.
+/// says where the job went, until the new job ends.
 #[derive(Template)]
 #[template(path = "history_retrying.html")]
 pub struct Retrying<'a> {
@@ -55,6 +162,13 @@ pub struct Retrying<'a> {
     pub new: &'a NzoId,
     pub base: &'a str,
     pub name: &'a str,
+}
+
+impl Retrying<'_> {
+    /// The name as markup that may break after each `.`, `_` and `-`.
+    fn name_breaks(&self) -> fmt::NameBreaks<'_> {
+        fmt::name_breaks(self.name)
+    }
 }
 
 impl Page<'_> {
@@ -75,6 +189,11 @@ impl Page<'_> {
             ..self.filter.clone()
         }
         .href(&self.chrome.base, 1)
+    }
+
+    /// What the servers sent, when there is a list to say it of.
+    fn shown_sizes(&self) -> Option<&[String; 3]> {
+        self.sizes.as_ref().filter(|_| self.listing.total > 0)
     }
 
     /// The address that drops every filter and keeps the tab.
@@ -98,14 +217,6 @@ impl Page<'_> {
                 current: *size == self.filter.size,
             })
             .collect()
-    }
-
-    /// The question before every failed job is deleted.
-    pub fn failed_question(&self) -> String {
-        match self.failed_total {
-            1 => "Delete the failed job and what it left in the work folder?".to_owned(),
-            n => format!("Delete all {n} failed jobs and what they left in the work folder?"),
-        }
     }
 
     /// The word of the menu's removal: the archive is not history's list, so a job leaves it by a
@@ -138,14 +249,6 @@ impl Page<'_> {
             "Archive - History - fusenet"
         } else {
             "History - fusenet"
-        }
-    }
-
-    /// The question before every completed job leaves the list.
-    pub fn completed_question(&self) -> String {
-        match self.completed_total {
-            1 => "Remove the completed job from history? Its files stay.".to_owned(),
-            n => format!("Remove all {n} completed jobs from history? Their files stay."),
         }
     }
 
@@ -231,8 +334,7 @@ mod tests {
             listing: &listing,
             counter: 7,
             categories: category_options(&[], &filter.category),
-            failed_total: 1,
-            completed_total: 2,
+            acts: Vec::new(),
             archived_total: 0,
             sizes: None,
         };
@@ -316,8 +418,7 @@ mod tests {
             listing: &listing,
             counter: 1,
             categories: Vec::new(),
-            failed_total: 0,
-            completed_total: 0,
+            acts: Vec::new(),
             archived_total: 0,
             sizes: None,
         };

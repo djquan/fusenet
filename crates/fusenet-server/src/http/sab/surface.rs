@@ -66,7 +66,6 @@ pub(super) fn history_delete_bulk(params: &SabParams<'_>, archive: bool) -> Opti
         } else {
             Files::Keep
         },
-        archived_too: true,
     }))
 }
 

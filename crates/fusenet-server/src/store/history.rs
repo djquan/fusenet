@@ -1,12 +1,15 @@
 //! History: the finished rows, newest first, with the filters the SABnzbd API gives them, and
 //! the counter that says whether history changed.
 
+use std::fmt;
+use std::hash::{DefaultHasher, Hash, Hasher};
+
 use rusqlite::Connection;
 use rusqlite::types::Value;
 
 use super::meta::{self, MetaKey};
 use super::{StoreError, job};
-use crate::domain::{CategoryName, JobRow, NzoId, PhaseKind, Timestamp};
+use crate::domain::{CategoryName, FailKind, JobRow, NzoId, PhaseKind, Timestamp};
 
 /// The most rows one history read returns, whatever the caller asked for. `limit=0`, which
 /// means "all", gets this many.
@@ -147,42 +150,124 @@ pub(super) fn page(conn: &Connection, query: &HistoryQuery) -> Result<HistoryPag
     })
 }
 
-/// How many jobs history holds: those outside the archive that completed and that failed, and
-/// those in the archive.
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
-pub struct HistoryTotals {
-    /// The jobs that completed, not archived.
-    pub completed: u64,
-    /// The jobs that failed, not archived.
-    pub failed: u64,
-    /// The jobs in the archive, whatever their outcome.
-    pub archived: u64,
+/// The finished jobs that one of the History page's bulk acts takes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Taking {
+    /// The jobs that completed.
+    Completed,
+    /// The jobs that failed.
+    Failed,
+    /// The jobs that failed and do not need a password first.
+    Retryable,
 }
 
-/// The totals of history, counted from the index of finished jobs in one read.
-pub(super) fn totals(conn: &Connection) -> Result<HistoryTotals, StoreError> {
-    let mut totals = HistoryTotals::default();
-    let mut statement = conn.prepare(
-        "SELECT archived, outcome, COUNT(*) FROM job WHERE phase = 'finished' \
-         GROUP BY archived, outcome",
-    )?;
-    let rows = statement.query_map([], |row| {
-        Ok((
-            row.get::<_, bool>(0)?,
-            row.get::<_, String>(1)?,
-            row.get::<_, i64>(2)?,
-        ))
-    })?;
-    for row in rows {
-        let (archived, outcome, count) = row?;
-        let count = u64::try_from(count).unwrap_or(0);
-        match (archived, outcome.as_str()) {
-            (true, _) => totals.archived += count,
-            (false, "completed") => totals.completed = count,
-            (false, _) => totals.failed += count,
+impl Taking {
+    fn condition(self) -> String {
+        match self {
+            Self::Completed => " AND outcome = 'completed'".to_owned(),
+            Self::Failed => " AND outcome = 'failed'".to_owned(),
+            Self::Retryable => format!(
+                " AND outcome = 'failed' AND fail_kind NOT IN ('{}', '{}')",
+                FailKind::PasswordRequired.as_str(),
+                FailKind::WrongPassword.as_str()
+            ),
         }
     }
-    Ok(totals)
+}
+
+/// The jobs a bulk act counted: how many, when the last of them finished, and a digest that says
+/// which. The page shows the number and sends the whole back with the act, which then takes these
+/// jobs ([`counted`]) or none.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Counted {
+    pub jobs: u64,
+    latest: i64,
+    digest: u64,
+}
+
+impl Counted {
+    /// Adds the job of row `id`, which finished at `finished`. The order does not matter. A row's
+    /// id is never used again, and a script that ran again leaves its row a new finish time.
+    fn add(&mut self, id: i64, finished: i64) {
+        let mut hasher = DefaultHasher::new();
+        (id, finished).hash(&mut hasher);
+        self.jobs += 1;
+        self.latest = self.latest.max(finished);
+        self.digest = self.digest.wrapping_add(hasher.finish());
+    }
+
+    /// What [`Counted`] prints, read back.
+    pub fn parse(text: &str) -> Option<Self> {
+        let mut parts = text.split('.');
+        let counted = Self {
+            jobs: parts.next()?.parse().ok()?,
+            latest: parts.next()?.parse().ok()?,
+            digest: u64::from_str_radix(parts.next()?, 16).ok()?,
+        };
+        parts.next().is_none().then_some(counted)
+    }
+}
+
+impl fmt::Display for Counted {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        write!(f, "{}.{}.{:016x}", self.jobs, self.latest, self.digest)
+    }
+}
+
+/// What each bulk act takes of the jobs that match `query`, on whatever page they are.
+pub(super) fn count(
+    conn: &Connection,
+    query: &HistoryQuery,
+    taking: Taking,
+) -> Result<Counted, StoreError> {
+    let (conditions, args) = filter(query);
+    let mut counted = Counted::default();
+    let mut statement = conn.prepare(&format!(
+        "SELECT id, finished FROM job INDEXED BY job_finished WHERE {conditions}{}",
+        taking.condition()
+    ))?;
+    let mut rows = statement.query(rusqlite::params_from_iter(args))?;
+    while let Some(row) = rows.next()? {
+        counted.add(row.get(0)?, row.get(1)?);
+    }
+    Ok(counted)
+}
+
+/// The jobs that [`count`] counted for `query` as `counted`, newest first, or nothing when one of
+/// them has left the list or changed since, or another has joined them. A job that finished after
+/// the count is not one of them, and does not make it wrong.
+pub(super) fn counted(
+    conn: &Connection,
+    query: &HistoryQuery,
+    taking: Taking,
+    counted: Counted,
+) -> Result<Option<Vec<NzoId>>, StoreError> {
+    let (conditions, mut args) = filter(query);
+    args.push(Value::from(counted.latest));
+    let mut now = Counted::default();
+    let mut ids = Vec::new();
+    let mut statement = conn.prepare(&format!(
+        "SELECT id, finished, nzo_id FROM job INDEXED BY job_finished \
+         WHERE {conditions}{} AND finished <= ? \
+         ORDER BY finished DESC, id DESC",
+        taking.condition()
+    ))?;
+    let mut rows = statement.query(rusqlite::params_from_iter(args))?;
+    while let Some(row) = rows.next()? {
+        now.add(row.get(0)?, row.get(1)?);
+        ids.extend(NzoId::parse(&row.get::<_, String>(2)?));
+    }
+    Ok((now == counted && ids.len() as u64 == now.jobs).then_some(ids))
+}
+
+/// How many jobs the archive holds, counted from the index of finished jobs.
+pub(super) fn archived(conn: &Connection) -> Result<u64, StoreError> {
+    let count: i64 = conn.query_row(
+        "SELECT COUNT(*) FROM job WHERE phase = 'finished' AND archived = 1",
+        [],
+        |row| row.get(0),
+    )?;
+    Ok(u64::try_from(count).unwrap_or(0))
 }
 
 /// How many jobs outside the archive failed at `since` or later.
@@ -316,17 +401,14 @@ mod tests {
     }
 
     #[test]
-    fn the_totals_and_the_failures_of_a_day_are_counted_past_any_page_from_an_index() {
+    fn the_bulk_acts_and_the_failures_of_a_day_are_counted_past_any_page_from_an_index() {
         let (mut conn, _dir) = with_history(10_000);
         let scans = job_scans(&mut conn, |conn| {
-            assert_eq!(
-                totals(conn).unwrap(),
-                HistoryTotals {
-                    completed: 9_000,
-                    failed: 800,
-                    archived: 200
-                }
-            );
+            let count = |taking| count(conn, &HistoryQuery::default(), taking).unwrap().jobs;
+            assert_eq!(count(Taking::Completed), 9_000);
+            assert_eq!(count(Taking::Failed), 800);
+            assert_eq!(count(Taking::Retryable), 800);
+            assert_eq!(archived(conn).unwrap(), 200);
             let since = |seconds_after_the_first: i64| {
                 failed_since(
                     conn,

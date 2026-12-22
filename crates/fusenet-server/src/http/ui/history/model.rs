@@ -16,7 +16,7 @@ use crate::http::body::Params;
 use crate::http::date::iso8601;
 use crate::http::sab::slot::priority_name;
 use crate::http::ui::fmt;
-use crate::store::HistoryQuery;
+use crate::store::{Counted, HistoryQuery};
 
 /// The most rows a page shows, unless the address asks for more.
 pub const PAGE: usize = 50;
@@ -128,7 +128,26 @@ impl Filter {
     /// The address of `page` of this list, under `base`: only what differs from the default is in
     /// it.
     pub fn href(&self, base: &str, page: u32) -> String {
-        let mut pairs: Vec<(&str, String)> = Vec::new();
+        let mut pairs = self.pairs();
+        if self.size != PAGE as u32 {
+            pairs.push(("size", self.size.to_string()));
+        }
+        if page > 1 {
+            pairs.push(("page", page.to_string()));
+        }
+        address(&format!("{base}/history"), &pairs)
+    }
+
+    /// The address of the bulk act `path` on every page of this list, for the jobs `counted`.
+    pub fn bulk_href(&self, base: &str, path: &str, counted: Counted) -> String {
+        let mut pairs = self.pairs();
+        pairs.push(("counted", counted.to_string()));
+        address(&format!("{base}/history/bulk/{path}"), &pairs)
+    }
+
+    /// What decides which jobs the list has, as the address says it.
+    fn pairs(&self) -> Vec<(&'static str, String)> {
+        let mut pairs = Vec::new();
         if !self.search.is_empty() {
             pairs.push(("search", self.search.clone()));
         }
@@ -141,16 +160,14 @@ impl Filter {
         if self.archived {
             pairs.push(("archived", "1".to_owned()));
         }
-        if self.size != PAGE as u32 {
-            pairs.push(("size", self.size.to_string()));
-        }
-        if page > 1 {
-            pairs.push(("page", page.to_string()));
-        }
-        match serde_urlencoded::to_string(&pairs) {
-            Ok(query) if !query.is_empty() => format!("{base}/history?{query}"),
-            _ => format!("{base}/history"),
-        }
+        pairs
+    }
+}
+
+fn address(path: &str, pairs: &[(&str, String)]) -> String {
+    match serde_urlencoded::to_string(pairs) {
+        Ok(query) if !query.is_empty() => format!("{path}?{query}"),
+        _ => path.to_owned(),
     }
 }
 

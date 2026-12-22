@@ -5,6 +5,9 @@
 //!        ──► Filter ──► store.history ──► Listing ──► view::Page
 //!   POST /history/{id}/retry | archive | delete | delete/files
 //!        ──► parse ──► Action ──► the dispatcher, the retrier ──► nothing: the row leaves
+//!   POST /history/bulk/retry | failed | completed?<the filters>&counted=N.T.D
+//!        ──► the jobs the page counted, or 409 ──► a notice that says how many
+//!   GET /history/{id}/ended ──► 204 until the retried job ends, then a notice that says how
 //!   GET /native/v1/events?page=history&seen=N ──► a `history` event when the counter moves
 //!        ──► the page fetches its own address again and swaps its list
 //! ```
@@ -25,15 +28,14 @@ use axum::http::{Response, StatusCode};
 
 use super::notice::{Kind, with_notice};
 use super::{Chrome, Visit, attention};
-use crate::dispatch::Files;
-use crate::dispatch::{HistoryBulk, Which, delete_history_bulk};
+use crate::dispatch::{DispatchError, Files};
 use crate::domain::NzoId;
 use crate::http::ctx::field;
 use crate::http::pages::render;
 use crate::http::reply;
 use crate::retry::{Retried, Retrier, RetryError};
-use crate::store::{Removal, Store, StoreError};
-use model::{Filter, Listing, pages_of};
+use crate::store::{Counted, Removal, Store, StoreError, Taking};
+use model::{Entry, Filter, How, Listing, pages_of};
 
 /// What a button of the page asks.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -44,8 +46,9 @@ pub enum Action {
     Archive(NzoId),
     /// Bring an archived job back to the list.
     Unarchive(NzoId),
-    /// Take every failed or every completed job out of history.
-    Bulk(Which),
+    /// Retry the failed jobs, or take the failed or the completed ones out of history: those the
+    /// list shows, on every page of it.
+    Bulk(Taking),
     /// Take the job out of history. `Files::Leftovers` removes what a failed job left in the
     /// work folder and keeps a completed job's folder; `Files::Delete` takes that folder too.
     Delete(NzoId, Files),
@@ -56,8 +59,9 @@ pub fn parse(path: &str) -> Option<Action> {
     let rest = path.strip_prefix("/history/")?;
     let parts: Vec<&str> = rest.split('/').collect();
     match parts.as_slice() {
-        ["bulk", "failed"] => return Some(Action::Bulk(Which::Failed)),
-        ["bulk", "completed"] => return Some(Action::Bulk(Which::Completed)),
+        ["bulk", "retry"] => return Some(Action::Bulk(Taking::Retryable)),
+        ["bulk", "failed"] => return Some(Action::Bulk(Taking::Failed)),
+        ["bulk", "completed"] => return Some(Action::Bulk(Taking::Completed)),
         _ => {}
     }
     let [id, rest @ ..] = parts.as_slice() else {
@@ -99,6 +103,20 @@ async fn read(store: &Store, filter: &Filter) -> Result<Listing, StoreError> {
     }
 }
 
+/// What each bulk act takes of the list `filter` asks for, which is nothing in the archive.
+async fn counts(store: &Store, filter: &Filter) -> Result<view::Counts, StoreError> {
+    let Some(query) = filter.query(1).filter(|_| !filter.archived) else {
+        return Ok(view::Counts::default());
+    };
+    Ok(view::Counts {
+        retryable: store
+            .count_history(query.clone(), Taking::Retryable)
+            .await?,
+        failed: store.count_history(query.clone(), Taking::Failed).await?,
+        completed: store.count_history(query, Taking::Completed).await?,
+    })
+}
+
 /// The History page. Opening its list marks the day's failed jobs as shown, so the rail stops
 /// counting them; the rail of this page is counted again after the mark.
 pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
@@ -135,7 +153,10 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
         Err(error) => return unread(&error),
     };
     let categories = view::category_options(&visit.snap.settings.categories, &filter.category);
-    let totals = store.history_totals().await.unwrap_or_default();
+    let counts = match counts(store, &filter).await {
+        Ok(counts) => counts,
+        Err(error) => return unread(&error),
+    };
     // The servers' sums are of all history, so a narrowed list or the archive does not show them
     // beside its own count.
     let sizes = if filter.narrows() || filter.archived {
@@ -163,9 +184,8 @@ pub async fn page(visit: &Visit, chrome: &Chrome) -> Response<Body> {
             listing: &listing,
             counter: read_at,
             categories,
-            failed_total: totals.failed,
-            completed_total: totals.completed,
-            archived_total: totals.archived,
+            acts: view::acts(&filter, &chrome.base, &counts),
+            archived_total: store.archived_total().await.unwrap_or_default(),
             sizes: sizes.map(|sums| {
                 [
                     crate::http::ui::fmt::bytes(sums.day),
@@ -249,60 +269,162 @@ pub async fn run(visit: &Visit, action: Action, fields: &[(String, String)]) -> 
     }
 }
 
-/// Every failed job the list shows, with what it left in the work folder, or every completed one,
-/// with its files kept: gone from history, as `history` `delete` with `failed` or `completed`
-/// makes it, except that the archive is left as it is, since the button counts only the list,
-/// and that a folder a failed job's server step published to stays, as its single Delete keeps
-/// it.
-async fn bulk(visit: &Visit, which: Which) -> Response<Body> {
-    let failed_ones = which == Which::Failed;
-    let bulk = HistoryBulk {
-        which,
-        search: None,
-        archive: false,
-        failed_files: Files::Leftovers,
-        archived_too: false,
+/// How many jobs one command of the dispatcher takes out of history: it looks at the queue
+/// between two.
+const BULK_PAGE: usize = 500;
+
+/// The jobs a bulk act takes: those the page counted when it asked, or a sentence when they are
+/// not the same any more, so that nothing goes that the reader did not see counted.
+async fn asked_for(
+    visit: &Visit,
+    taking: Taking,
+    nothing: &'static str,
+) -> Result<Vec<NzoId>, Response<Body>> {
+    let changed = || {
+        reply::message(
+            StatusCode::CONFLICT,
+            format!("{nothing}: history has changed."),
+        )
     };
-    match delete_history_bulk(visit.app.store(), visit.app.dispatcher(), &bulk).await {
-        Ok(taken) => {
-            let text = if failed_ones {
-                format!(
-                    "Deleted {taken} failed job{}.",
-                    if taken == 1 { "" } else { "s" }
-                )
-            } else {
-                format!(
-                    "Removed {taken} completed job{} from history.",
-                    if taken == 1 { "" } else { "s" }
-                )
-            };
-            if visit.htmx {
-                with_notice(reply::html(StatusCode::OK, String::new()), Kind::Ok, &text)
-            } else {
-                reply::redirect(&visit.at("/history"))
+    let filter = Filter::parse(&visit.params);
+    let counted = visit.params.get("counted").and_then(Counted::parse);
+    let (Some(counted), Some(query)) = (counted, filter.query(1).filter(|_| !filter.archived))
+    else {
+        return Err(changed());
+    };
+    match visit
+        .app
+        .store()
+        .counted_history(query, taking, counted)
+        .await
+    {
+        Ok(Some(ids)) => Ok(ids),
+        Ok(None) => Err(changed()),
+        Err(error) => Err(failed(&error)),
+    }
+}
+
+/// Takes `ids` out of history for good, and says how many went.
+async fn remove(visit: &Visit, ids: &[NzoId], files: Files) -> Result<usize, DispatchError> {
+    let mut taken = 0;
+    for page in ids.chunks(BULK_PAGE) {
+        taken += visit
+            .app
+            .dispatcher()
+            .delete_history(page.to_vec(), Removal::Delete, files)
+            .await?
+            .len();
+    }
+    Ok(taken)
+}
+
+/// Retry all failed, Delete all failed or Remove completed, for the jobs the list shows. A failed
+/// job goes with what it left in the work folder and a completed one keeps its files; a folder a
+/// failed job's server step published to stays, as the row's own Delete keeps it.
+async fn bulk(visit: &Visit, taking: Taking) -> Response<Body> {
+    let nothing = match taking {
+        Taking::Retryable => "Nothing was retried",
+        Taking::Failed => "Nothing was deleted",
+        Taking::Completed => "Nothing was removed",
+    };
+    let ids = match asked_for(visit, taking, nothing).await {
+        Ok(ids) => ids,
+        Err(refused) => return refused,
+    };
+    let said = match taking {
+        Taking::Retryable => match retrier(visit).retry_each(&ids).await {
+            Ok(runs) if runs.is_empty() => {
+                return reply::message(
+                    StatusCode::CONFLICT,
+                    format!("{} could not be retried.", view::jobs(ids.len() as u64)),
+                );
             }
+            Ok(runs) => {
+                let left = ids.len().saturating_sub(runs.len());
+                let mut said = format!("Retrying {}.", view::jobs(runs.len() as u64));
+                if left > 0 {
+                    said.push_str(&format!(" {left} could not be retried."));
+                }
+                Ok(said)
+            }
+            Err(error) => Err(error.to_string()),
+        },
+        Taking::Failed => remove(visit, &ids, Files::Leftovers)
+            .await
+            .map(|taken| format!("Deleted {}.", view::counted(taken as u64, "failed")))
+            .map_err(|error| error.to_string()),
+        Taking::Completed => remove(visit, &ids, Files::Keep)
+            .await
+            .map(|taken| {
+                format!(
+                    "Removed {} from history.",
+                    view::counted(taken as u64, "completed")
+                )
+            })
+            .map_err(|error| error.to_string()),
+    };
+    match said {
+        Ok(text) if visit.htmx => {
+            with_notice(reply::html(StatusCode::OK, String::new()), Kind::Ok, &text)
         }
+        Ok(_) => reply::redirect(&visit.at("/history")),
         Err(error) => failed(&error),
+    }
+}
+
+fn retrier(visit: &Visit) -> Retrier<'_> {
+    let app = &visit.app;
+    Retrier::new(
+        app.store(),
+        app.live().engine(),
+        app.adder().grabber(),
+        app.dispatcher(),
+    )
+}
+
+/// The job a Retry's line follows, when `path` is what the line asks for.
+pub fn followed(path: &str) -> Option<NzoId> {
+    NzoId::parse(path.strip_prefix("/history/")?.strip_suffix("/ended")?)
+}
+
+/// What the line a Retry left asks when history changes: nothing to swap while the job `id` that
+/// it made runs, and then no line and a notice that says how the job ended.
+pub async fn ended(visit: &Visit, id: &NzoId) -> Response<Body> {
+    let row = match visit.app.store().job(id).await {
+        Ok(row) => row,
+        Err(error) => return unread(&error),
+    };
+    let gone = reply::html(StatusCode::OK, String::new());
+    let Some(row) = row else {
+        return gone;
+    };
+    let Some(entry) = Entry::of(&row) else {
+        return reply::empty(StatusCode::NO_CONTENT);
+    };
+    match entry.how {
+        How::Completed => with_notice(gone, Kind::Ok, &format!("{} completed.", entry.name)),
+        How::Failed => with_notice(
+            gone,
+            Kind::Error,
+            &format!(
+                "{} failed. {}",
+                entry.name,
+                entry.reason().unwrap_or_default()
+            ),
+        ),
     }
 }
 
 /// Retry, as `mode=retry` does it: a new job downloads the failed one again, or the job runs its
 /// script again on its folder.
 async fn retry(visit: &Visit, id: &NzoId, password: &str) -> Response<Body> {
-    let app = &visit.app;
-    let retrier = Retrier::new(
-        app.store(),
-        app.live().engine(),
-        app.adder().grabber(),
-        app.dispatcher(),
-    );
     let password = (!password.is_empty()).then_some(password);
     let name = match visit.app.store().job(id).await {
         Ok(Some(row)) => row.name,
         Ok(None) => return gone(visit),
         Err(error) => return failed(&error),
     };
-    match retrier.retry(id, password).await {
+    match retrier(visit).retry(id, password).await {
         Ok(Retried::Script(_)) if visit.htmx => with_notice(
             reply::html(StatusCode::OK, String::new()),
             Kind::Ok,
@@ -368,6 +490,19 @@ mod tests {
             parse(&format!("/history/{ID}/delete/files")),
             Some(Action::Delete(id(), Files::Delete))
         );
+        for (kind, taking) in [
+            ("retry", Taking::Retryable),
+            ("failed", Taking::Failed),
+            ("completed", Taking::Completed),
+        ] {
+            assert_eq!(
+                parse(&format!("/history/bulk/{kind}")),
+                Some(Action::Bulk(taking))
+            );
+        }
+        assert_eq!(followed(&format!("/history/{ID}/ended")), Some(id()));
+        assert_eq!(followed(&format!("/history/{ID}")), None);
+        assert_eq!(followed("/history/ended"), None);
     }
 
     #[test]
