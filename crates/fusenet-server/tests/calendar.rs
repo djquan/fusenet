@@ -2,6 +2,9 @@
 
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 
+use std::sync::Arc;
+
+use crate::movies_kit::{Spec, World};
 use crate::series_kit::at;
 
 use fusenet_server::calendar::{Entry, tag, write};
@@ -143,4 +146,32 @@ fn the_tag_changes_with_what_is_shown_and_not_when_it_was_read_again() {
     for (at, one) in tags.iter().enumerate() {
         assert!(!tags[at + 1..].contains(one), "{tags:?}");
     }
+}
+
+/// Clients that are sent the feed at once hold one text and not one each, and a client that has it
+/// is given none.
+#[tokio::test]
+async fn answers_that_are_sent_at_once_share_one_text() {
+    let world = World::start(Spec::new(&[])).await;
+    world
+        .tmdb
+        .set_movies(vec![world.film(7, "Quiet Harbor", 10, Some(20))]);
+    let id = world.add(7).await;
+    let feed = world.app.calendar();
+    let read = || feed.read(&world.app, at(world.now()), |_| false);
+    let (tag, first) = read().await.unwrap();
+    let first = first.unwrap();
+    assert!(first.contains("SUMMARY:Quiet Harbor"));
+    let all = futures_util::future::join_all((0..20).map(|_| read())).await;
+    for (its, text) in all.into_iter().map(Result::unwrap) {
+        assert_eq!(its, tag);
+        assert!(Arc::ptr_eq(&text.unwrap(), &first));
+    }
+    let had = feed.read(&world.app, at(world.now()), |has| has == tag);
+    assert_eq!(had.await.unwrap(), (tag.clone(), None));
+
+    world.app.movies().remove(id).await.unwrap();
+    let (changed, text) = read().await.unwrap();
+    assert_ne!(changed, tag);
+    assert!(!text.unwrap().contains("Quiet Harbor"));
 }

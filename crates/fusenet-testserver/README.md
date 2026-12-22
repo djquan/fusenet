@@ -178,7 +178,7 @@ async fn main() -> std::io::Result<()> {
 
 ## The fake Pushover
 
-`PushoverServer` takes `POST /1/messages.json` and `POST /1/users/validate.json` for one application token and one user key, and keeps what it took for `messages()`. It refuses with `400`, the field that is wrong as `"invalid"` and Pushover's words, checks the lengths Pushover's API states, and answers `429` once `remaining` messages are spent. A test sets `[pushover] url` to `url()`.
+`PushoverServer` takes `POST /1/messages.json` and `POST /1/users/validate.json` for one application token and one user key, and keeps what it took for `messages()`. It refuses with `400`, the field that is wrong as `"invalid"` and Pushover's words, checks the lengths Pushover's API states, and answers `429` once `remaining` messages are spent. With `quotes_keys` it refuses every message in words that hold the keys it was sent with. A test sets `[pushover] url` to `url()`.
 
 ## The faults of the web services
 

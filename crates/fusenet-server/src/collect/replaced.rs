@@ -87,7 +87,7 @@ pub async fn retire(store: &Store, now: Timestamp) -> Result<Vec<String>, Stoppe
                     "The replaced file {} could not be {what}: {error}",
                     row.file.path.display()
                 );
-                if said.insert(text.clone()) {
+                if said.is_news(&text, now) {
                     trouble.push(text);
                 }
             }

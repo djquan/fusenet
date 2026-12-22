@@ -158,7 +158,12 @@ const ARRIVED_MOVIES: &str = "SELECT id, title, year, file_quality, coalesce(fil
 
 const COMING: &str = airing!("");
 
-const CALENDAR: &str = airing!(", e.tvmaze, coalesce(s.refreshed, s.added)");
+/// At most so many, the soonest: a year of a thousand shows, and a bound to what TVmaze can make of
+/// the feed.
+const CALENDAR: &str = concat!(
+    airing!(", e.tvmaze, coalesce(s.refreshed, s.added)"),
+    " LIMIT 20000"
+);
 
 /// The movies that are looked for and are not here, each with whether a live grab is of it.
 const MOVIES_AWAITED: &str = "SELECT id, title, year, cinemas, digital, physical, \

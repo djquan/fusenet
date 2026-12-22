@@ -66,6 +66,21 @@ async fn a_refusal_is_given_up_at_once_and_says_why() {
     }
 }
 
+/// The refusal is kept in the database and shown on Home and System.
+#[tokio::test]
+async fn a_key_that_the_service_quotes_is_in_no_refusal() {
+    let config = PushoverConfig {
+        quotes_keys: true,
+        ..PushoverConfig::new(TOKEN, USER)
+    };
+    let to = destination("Phone", FINISHED);
+    let mut phone = Phone::on(Spec::new(&[]), &to, config).await;
+    phone.finishes(1).await;
+    phone.told().await;
+    let why = "Pushover answered with an error: no message by *** to ***.";
+    assert_eq!(phone.trouble().await, [("Phone".into(), why.into())]);
+}
+
 #[tokio::test]
 async fn a_5xx_is_tried_five_times_in_all_and_then_given_up() {
     let mut phone = phone(&destination("Phone", FINISHED)).await;

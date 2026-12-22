@@ -3,7 +3,7 @@
 use serde::Deserialize;
 
 use crate::AirDate;
-use crate::json::Capped;
+use crate::json::{Capped, line};
 
 /// The largest answer read, in bytes.
 pub const MAX_BYTES: usize = 8 << 20;
@@ -14,7 +14,7 @@ pub const MAX_HITS: usize = 200;
 /// The most countries, and the most release dates of one country, that are read.
 pub const MAX_RELEASES: usize = 1_000;
 
-/// The longest title that is kept, in bytes.
+/// The longest text that is kept, a title or a status, in bytes. A longer one is cut.
 pub const MAX_TITLE_BYTES: usize = 500;
 
 /// An answer that could not be read.
@@ -192,14 +192,23 @@ pub fn read_movie(bytes: &[u8], region: &str) -> Result<Movie, ReadError> {
     })
 }
 
+/// The most digits an IMDb id has. The number of the longest is still a `u32`'s.
+const IMDB_DIGITS: usize = 10;
+
 /// The number of an IMDb id such as `tt0133093`.
 pub fn imdb_number(id: &str) -> Option<u32> {
     let digits = id.strip_prefix("tt")?;
-    let plain = !digits.is_empty() && digits.bytes().all(|b| b.is_ascii_digit());
+    let plain =
+        (1..=IMDB_DIGITS).contains(&digits.len()) && digits.bytes().all(|b| b.is_ascii_digit());
     plain
         .then(|| digits.parse().ok())
         .flatten()
         .filter(|number| *number != 0)
+}
+
+/// A text on one line, cut to [`MAX_TITLE_BYTES`].
+fn text(text: Option<String>) -> Option<String> {
+    line(&text?, MAX_TITLE_BYTES)
 }
 
 fn check_size(bytes: &[u8]) -> Result<(), ReadError> {
@@ -227,19 +236,4 @@ fn id(id: Option<u64>) -> Option<u32> {
 /// `1999-03-31T00:00:00.000Z`, and an empty text for none.
 fn day(text: Option<&str>) -> Option<AirDate> {
     AirDate::parse_iso(text?.get(..10)?)
-}
-
-/// A text on one line with no control character, cut to [`MAX_TITLE_BYTES`]. `None` for one that
-/// is empty.
-fn text(text: Option<String>) -> Option<String> {
-    let line: String = text?
-        .chars()
-        .map(|c| if c.is_control() { ' ' } else { c })
-        .collect();
-    let mut end = line.len().min(MAX_TITLE_BYTES);
-    while !line.is_char_boundary(end) {
-        end -= 1;
-    }
-    let line = line[..end].trim();
-    (!line.is_empty()).then(|| line.to_owned())
 }

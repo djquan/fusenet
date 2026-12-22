@@ -1016,6 +1016,61 @@ async fn the_running_watcher_imports_a_job_once_it_completes_without_waiting_for
     assert_eq!(w.downloaded(), [E1]);
 }
 
+/// An indexer that does not answer a grab holds the search up, and an episode that finished
+/// downloading meanwhile is filed.
+#[tokio::test]
+async fn a_finished_episode_is_filed_while_an_indexer_holds_a_search_up() {
+    let mut w = World::start(Spec::new(&[
+        ("The.Office.S01E01.mkv", 30_000),
+        ("The.Office.S01E02.mkv", 30_000),
+    ]))
+    .await;
+    w.tvmaze.set_shows(vec![show(w.now())]);
+    w.indexer
+        .set_releases(vec![release(E1, Some(TVDB), 1, 1, w.nzb(0))]);
+    let id = w.add_all(OFFICE).await;
+    w.news.set_faults(Faults {
+        hold: [w.source.message_id(0, 1)].into(),
+        ..Faults::default()
+    });
+    w.step().await;
+    assert_eq!(w.live_grabs().await.len(), 1);
+
+    let held = "The.Office.S01E02.1080p.WEB.h264-FUSE";
+    w.indexer
+        .set_releases(vec![release(held, Some(TVDB), 1, 2, w.nzb(1))]);
+    w.indexer.set_faults(IndexerFaults {
+        hold_download: true,
+        ..IndexerFaults::default()
+    });
+    let second = w.episode(id, 1, 2).await.id;
+    let search = SeriesTarget::Episode(id, second);
+    w.app.series().ask_search(search).await.unwrap();
+    let watcher = Watch::new(w.app.clone())
+        .every(Duration::from_secs(3_600))
+        .spawn();
+    let started = Instant::now();
+    while !w.downloaded().contains(&held.to_owned()) {
+        assert!(started.elapsed() < PATIENCE, "it was never asked for");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    w.news.set_faults(Faults::default());
+    while !matches!(w.state(id, 1, 1).await, EpisodeState::Have(_)) {
+        assert!(started.elapsed() < PATIENCE, "it was never filed");
+        tokio::time::sleep(Duration::from_millis(25)).await;
+    }
+    let ended: i64 = w.sql(|conn| {
+        conn.query_row(
+            "SELECT count(*) FROM grab WHERE error IS NOT NULL",
+            [],
+            |row| row.get(0),
+        )
+        .unwrap()
+    });
+    watcher.abort();
+    assert_eq!(ended, 0, "the search is still waiting for the indexer");
+}
+
 /// A job the category's script failed, retried from History: the script runs again on the same
 /// job, and the grab the watcher settled when the script failed is live again.
 #[tokio::test]

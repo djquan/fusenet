@@ -50,6 +50,7 @@ pub mod order;
 mod pause;
 mod phase;
 mod row;
+mod said;
 mod script;
 mod series;
 pub mod stats;
@@ -72,6 +73,7 @@ pub use phase::{
 #[cfg(test)]
 pub(crate) use row::shapes;
 pub use row::{JobColumns, JobRow, RowError, Unrepresentable};
+pub use said::Said;
 pub use script::{ScriptName, ScriptOutput, is_no_script};
 pub use series::{
     AddHow, Asker, BlockReason, EpisodeId, EpisodeState, GrabOutcome, Monitor, SearchId,
