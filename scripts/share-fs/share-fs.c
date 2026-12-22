@@ -19,7 +19,7 @@
  *   nocase      names that differ in ASCII case are one
  *   full=N      a disk takes N bytes more in all, then no byte and no new file: ENOSPC, and the free
  *               space told is not less, as below the "Minimum free space" of a share. SIGUSR1 makes
- *               room again
+ *               room again, and SIGUSR2 takes all there is
  *   renames     renameat2 with RENAME_NOREPLACE works
  */
 #define FUSE_USE_VERSION 31
@@ -279,6 +279,8 @@ static int do_mkdir(const char *path, mode_t mode)
 	char real[PATH_MAX];
 	if (found(path, 0, real) >= 0)
 		return -EEXIST;
+	if (spent)
+		return -ENOSPC;
 	int disk = turn();
 	int made = make_parent(disk, path);
 	if (made)
@@ -466,6 +468,13 @@ static void make_room(int signal)
 	spent = false;
 }
 
+static void take_room(int signal)
+{
+	(void)signal;
+	room = 0;
+	spent = true;
+}
+
 static void *do_init(struct fuse_conn_info *conn, struct fuse_config *config)
 {
 	(void)conn;
@@ -509,6 +518,7 @@ int main(int argc, char **argv)
 	}
 	umask(0);
 	signal(SIGUSR1, make_room);
+	signal(SIGUSR2, take_room);
 	char *as_user = "fsname=share,subtype=sharefs";
 	char *as_root = "fsname=share,subtype=sharefs,allow_other,default_permissions";
 	char *fuse_argv[] = {argv[0], argv[1], "-f", "-o", geteuid() ? as_user : as_root, NULL};
