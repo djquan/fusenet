@@ -298,6 +298,144 @@ async fn a_file_of_a_person_that_was_in_the_way_is_never_upgraded() {
     assert_eq!(w.downloaded(), titles(&w, &[P1080]));
 }
 
+/// The world of the tests of a job that holds no video.
+async fn with_a_fake() -> World {
+    let files = [("readme.txt", 5_000), ("good.mkv", 20_000)];
+    let w = World::start(Spec::new(&files)).await;
+    w.tmdb
+        .set_movies(vec![w.film(TMDB, "Quiet Harbor", CINEMAS, Some(-10))]);
+    w
+}
+
+fn offer(w: &World, rest: &str, file: usize) {
+    let title = format!("Quiet.Harbor.{}.{rest}", w.year(CINEMAS));
+    w.indexer
+        .set_releases(vec![release(&title, Some(TMDB), w.nzb(file))]);
+}
+
+/// A person's own file is where an import would have put one, and the job brings no video. It is the
+/// movie's, and nothing fusenet does by itself takes it away.
+#[tokio::test]
+async fn a_persons_file_is_never_taken_for_the_import_of_a_job_with_no_video() {
+    let mut w = with_a_fake().await;
+    offer(&w, "720p.WEB.h264-FAKE", 0);
+    let id = add(&w, up_to(Resolution::R1080)).await;
+    w.step().await;
+    let mine = path(&w, 1, "720p");
+    fs::create_dir_all(w.library.join(&mine).parent().unwrap()).unwrap();
+    fs::write(w.library.join(&mine), b"mine, the only copy").unwrap();
+    import(&mut w).await;
+    assert_eq!(recorded(&w, id).await, (PathBuf::from(&mine), 19));
+    offer(&w, "1080p.WEB.h264-GOOD", 1);
+    for _ in 0..3 {
+        feed(&mut w).await;
+        assert_eq!(fetching(&w).await, None, "it is never upgraded by itself");
+    }
+    w.advance(8 * DAY);
+    w.step().await;
+    assert_eq!(library_bytes(&w, &mine), b"mine, the only copy");
+    assert_eq!(w.library_files(), [mine]);
+}
+
+/// The person deletes fusenet's file and puts a cut of their own there, under the name a better one
+/// would get. The better release holds no video, so theirs is not what it brought.
+#[tokio::test]
+async fn a_persons_file_is_not_the_one_an_upgrade_with_no_video_brought() {
+    let mut w = with_a_fake().await;
+    offer(&w, "720p.WEB.h264-GOOD", 1);
+    let id = add(&w, up_to(Resolution::R2160)).await;
+    w.step().await;
+    import(&mut w).await;
+    offer(&w, "1080p.WEB.h264-FAKE", 0);
+    feed(&mut w).await;
+    let job = fetching(&w).await.unwrap();
+    w.completed(&job).await;
+    let mine = path(&w, 1, "1080p");
+    fs::remove_file(w.library.join(path(&w, 1, "720p"))).unwrap();
+    fs::write(w.library.join(&mine), b"mine").unwrap();
+    w.step().await;
+    assert_eq!(w.blocks(id).len(), 1, "the release brought nothing");
+    assert_ne!(recorded(&w, id).await.0, Path::new(&mine));
+    offer(&w, "2160p.WEB.h264-GOOD", 1);
+    feed(&mut w).await;
+    import(&mut w).await;
+    w.advance(8 * DAY);
+    w.step().await;
+    assert_eq!(library_bytes(&w, &mine), b"mine");
+}
+
+/// A person copied the same release there themselves. That its bytes are those of the job's is no
+/// record of who put it there.
+#[tokio::test]
+async fn a_persons_copy_of_the_very_same_file_is_theirs() {
+    let mut w = world().await;
+    list(&w, &[P720]);
+    let id = add(&w, up_to(Resolution::R1080)).await;
+    w.step().await;
+    let sd = path(&w, 1, "720p");
+    fs::create_dir_all(w.library.join(&sd).parent().unwrap()).unwrap();
+    fs::write(w.library.join(&sd), w.video(P720)).unwrap();
+    import(&mut w).await;
+    assert_eq!(recorded(&w, id).await.0, Path::new(&sd));
+    list(&w, &[P1080]);
+    feed(&mut w).await;
+    assert_eq!(fetching(&w).await, None);
+    assert_eq!(library_bytes(&w, &sd), w.video(P720));
+}
+
+/// The disk of the library is not mounted, and its mount point is there and empty: nothing is written
+/// below it, and the import is made once the disk is back.
+#[tokio::test]
+async fn an_upgrade_waits_while_the_disk_of_the_file_is_away() {
+    let (mut w, id, _) = with_1080_fetched().await;
+    let away = w.library.with_extension("away");
+    fs::rename(&w.library, &away).unwrap();
+    fs::create_dir(&w.library).unwrap();
+    for _ in 0..3 {
+        w.step().await;
+        w.advance(DAY);
+    }
+    let on_the_mount_point = w.library_files();
+    fs::remove_dir_all(&w.library).unwrap();
+    fs::rename(&away, &w.library).unwrap();
+    assert_eq!(on_the_mount_point, [""; 0]);
+    sound(&w).await;
+    assert_eq!(w.warnings().len(), 1, "{:?}", w.warnings());
+
+    w.advance(DAY);
+    w.step().await;
+    sound(&w).await;
+    let hd = path(&w, 1, "1080p");
+    assert_eq!(w.library_files(), std::slice::from_ref(&hd));
+    assert_eq!(recorded(&w, id).await.0, Path::new(&hd));
+    assert_eq!(replaced(&w)[0].1, w.video(P720));
+}
+
+/// The better release is fetched while the disk is away, so its job is on the mount point too. The movie
+/// is never said to have a file that is not in its library.
+#[tokio::test]
+async fn an_upgrade_that_is_fetched_while_the_disk_is_away_is_not_filed_below_its_mount_point() {
+    let (mut w, id) = with_720().await;
+    let sd = path(&w, 1, "720p");
+    let away = w.library.with_extension("away");
+    fs::rename(&w.library, &away).unwrap();
+    fs::create_dir(&w.library).unwrap();
+    list(&w, &[P720, P1080]);
+    feed(&mut w).await;
+    if let Some(job) = fetching(&w).await {
+        w.completed(&job).await;
+        w.step().await;
+    }
+    assert_eq!(w.library_files(), [""; 0]);
+    fs::remove_dir_all(&w.library).unwrap();
+    fs::rename(&away, &w.library).unwrap();
+    w.advance(DAY);
+    w.step().await;
+    sound(&w).await;
+    assert_eq!(recorded(&w, id).await.0, Path::new(&sd));
+    assert_eq!(library_bytes(&w, &sd), w.video(P720));
+}
+
 /// The feed missed it: a file below the wanted resolution is searched for a day and a week after it
 /// came.
 #[tokio::test]
@@ -957,6 +1095,8 @@ async fn an_import_that_runs_again_tells_the_new_file_from_those_that_gave_way()
     let folder = bring(&mut w, 0).await;
     let [video] = files_below(&folder).try_into().unwrap();
     fs::rename(folder.join(video), w.library.join(&third)).unwrap();
+    let job = fetching(&w).await.unwrap();
+    w.claimed(&job, Path::new(&third), 10_000);
     w.step().await;
     assert_eq!(recorded(&w, id).await.0, Path::new(&third));
     assert_eq!(library_bytes(&w, &third), w.video(0));

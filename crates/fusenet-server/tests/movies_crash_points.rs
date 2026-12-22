@@ -16,6 +16,7 @@ use std::fs;
 use std::os::unix::process::ExitStatusExt;
 use std::path::{Path, PathBuf};
 use std::process::{Output, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 
 use fusenet_server::collect::{INCOMING, REPLACED};
 use fusenet_server::movies::Watch;
@@ -109,7 +110,9 @@ async fn scene(kind: Kind) -> Scene {
     let year = w.year(-100);
     let folder = format!("Quiet Harbor ({year})");
     let away = (kind == Kind::Away).then(|| {
-        let away = scratch_root().join(format!("fusenet-movie-away-{}", std::process::id()));
+        static MADE: AtomicU32 = AtomicU32::new(0);
+        let (process, n) = (std::process::id(), MADE.fetch_add(1, Ordering::Relaxed));
+        let away = scratch_root().join(format!("fusenet-movie-away-{process}-{n}"));
         fs::create_dir_all(&away).unwrap();
         std::os::unix::fs::symlink(&away, w.library.join(&folder)).unwrap();
         TempDir::adopt(away)
@@ -242,6 +245,33 @@ async fn survives(kind: Kind, point: &str) {
     scene.ended(point);
     lived(&step(&scene.world, now + 120, None), point);
     scene.ended(point);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_crash_after_the_place_is_claimed_and_before_the_new_file_is_there() {
+    for kind in [Kind::Better, Kind::Proper, Kind::Away] {
+        survives(kind, "after_library_claim").await;
+    }
+}
+
+/// A person puts a file of their own at the very name that was claimed, as large as the new one, before
+/// the import runs again. It is not what the claim was for.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_file_of_a_person_at_a_claimed_name_is_not_taken_for_the_import() {
+    let scene = scene(Kind::Better).await;
+    let now = scene.world.now;
+    let point = "after_library_claim";
+    died(&step(&scene.world, now, Some(point)), point);
+    let mine = vec![1; scene.new.1.len()];
+    let folder = scene.world.library.join(&scene.folder);
+    fs::write(folder.join(&scene.new.0), &mine).unwrap();
+    lived(&step(&scene.world, now + 60, None), point);
+    lived(&step(&scene.world, now + 8 * DAY, None), "a week later");
+    let filed = scene.filed();
+    assert_eq!(filed.get(&scene.new.0), Some(&mine), "it stays");
+    let beside = format!("{} (2) [1080p WEB-DL].mkv", scene.folder);
+    assert_eq!(filed.get(&beside), Some(&scene.new.1));
+    assert_eq!(filed.len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread")]

@@ -70,7 +70,7 @@ pub use indexers::{
     RELEASE_KEEP_SECS, ReleaseRow, StateRow, WARNING_KEEP,
 };
 pub use job::{Added, Fetch, JobRelease, NewGrab, NewJob};
-pub use library::{LibraryGrab, LibraryPick};
+pub use library::{LibraryGrab, LibraryPick, Placing};
 pub use lock::{
     DataDirLock, Holder, LOCK_FILE, LockError, RUNNING_FILE, lock_holder, record_listen,
     recorded_listen,
@@ -139,8 +139,14 @@ impl Store {
     /// takes it to the latest schema, and starts the writer thread, which keeps the lock until it
     /// stops. Blocking: call it from startup, or from `spawn_blocking`.
     pub fn open(lock: DataDirLock) -> Result<Self, StoreError> {
+        Self::open_with(lock, None)
+    }
+
+    /// [`Store::open`] for a server that runs on the settings file `config`: when the database is
+    /// migrated, a copy of that file as it is now is kept beside that of the database.
+    pub fn open_with(lock: DataDirLock, config: Option<&Path>) -> Result<Self, StoreError> {
         let layout = Arc::new(Layout::new(lock.data_dir()));
-        let conn = open_writer(&layout)?;
+        let conn = open_writer(&layout, config)?;
         let swept = nzb::sweep(&layout)?;
         if swept > 0 {
             tracing::info!(swept, "removed NZB files that no add finished from nzb/tmp");
@@ -534,7 +540,7 @@ fn count_changes(conn: &Connection) -> Result<(), StoreError> {
 }
 
 /// The writing connection: WAL, `synchronous=FULL`, foreign keys on, at the latest schema.
-fn open_writer(layout: &Layout) -> Result<Connection, StoreError> {
+fn open_writer(layout: &Layout, config: Option<&Path>) -> Result<Connection, StoreError> {
     // SQLite gives the WAL and shm files the mode of the database file, so the database is
     // private before it holds anything.
     files::touch_private(&layout.db())?;
@@ -548,7 +554,9 @@ fn open_writer(layout: &Layout) -> Result<Connection, StoreError> {
     conn.pragma_update(None, "synchronous", "FULL")?;
     conn.pragma_update(None, "foreign_keys", "ON")?;
     conn.pragma_update(None, "cache_size", CACHE_SIZE)?;
-    migrate::migrate(&mut conn, migrate::MIGRATIONS, &layout.backups())?;
+    let mut settings = vec![layout.data_dir().join("secrets.toml")];
+    settings.extend(config.map(Path::to_owned));
+    migrate::migrate_keeping(&mut conn, migrate::MIGRATIONS, &layout.backups(), &settings)?;
     count_changes(&conn)?;
     for path in layout.db_files() {
         files::restrict_existing(&path, 0o600)?;
@@ -574,7 +582,7 @@ mod tests {
     #[test]
     fn the_writer_connection_has_the_pragmas_of_the_data_model() {
         let dir = TempDir::new("pragmas");
-        let conn = open_writer(&Layout::new(dir.path())).unwrap();
+        let conn = open_writer(&Layout::new(dir.path()), None).unwrap();
         assert_eq!(pragma(&conn, "journal_mode"), "wal");
         assert_eq!(pragma(&conn, "synchronous"), "2", "FULL");
         assert_eq!(pragma(&conn, "foreign_keys"), "1");
@@ -591,7 +599,7 @@ mod tests {
     #[test]
     fn no_constraint_can_stop_the_count_of_a_delete_half_way() {
         let dir = TempDir::new("delete-journal");
-        let conn = open_writer(&Layout::new(dir.path())).unwrap();
+        let conn = open_writer(&Layout::new(dir.path()), None).unwrap();
         for sql in [
             "DELETE FROM job WHERE nzo_id = 'x'",
             "DELETE FROM session WHERE token_hash = x'00'",
@@ -612,7 +620,7 @@ mod tests {
     async fn the_readers_are_read_only_with_the_same_cache() {
         let dir = TempDir::new("readers");
         let layout = Layout::new(dir.path());
-        let _writer = open_writer(&layout).unwrap();
+        let _writer = open_writer(&layout, None).unwrap();
         let readers = Readers::open(&layout.db(), READERS).unwrap();
         let (cache, write) = readers
             .read(|conn| {

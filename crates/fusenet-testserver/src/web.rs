@@ -34,6 +34,9 @@ pub struct HttpFaults {
     /// The next this many requests are carried out, and the connection breaks in the middle of the
     /// answer: the client cannot know what came of them.
     pub lose: u32,
+    /// The faults are those of the requests whose path ends with this, and every other is served. All
+    /// of them when it is empty.
+    pub only: &'static str,
 }
 
 /// A request, read whole.
@@ -84,9 +87,13 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 
 impl<S> Shared<S> {
     /// Waits while the faults hold requests, unless the server is told to stop first.
-    async fn hold(&self) {
+    async fn hold(&self, path: &str) {
         let mut stopped = self.stopped.clone();
-        while locked(&self.faults).hold && !*stopped.borrow() {
+        let holds = || {
+            let faults = locked(&self.faults);
+            faults.hold && path.ends_with(faults.only)
+        };
+        while holds() && !*stopped.borrow() {
             tokio::select! {
                 () = tokio::time::sleep(Duration::from_millis(10)) => {}
                 _ = stopped.wait_for(|stop| *stop) => {}
@@ -95,8 +102,11 @@ impl<S> Shared<S> {
     }
 
     /// The status a fault answers the request with, spending one `too_many`.
-    fn failure(&self) -> Option<u16> {
+    fn failure(&self, path: &str) -> Option<u16> {
         let mut faults = locked(&self.faults);
+        if !path.ends_with(faults.only) {
+            return None;
+        }
         if faults.too_many > 0 {
             faults.too_many -= 1;
             return Some(429);
@@ -105,9 +115,12 @@ impl<S> Shared<S> {
     }
 
     /// Whether the answer to this request is lost, spending one `lose`.
-    fn loses(&self) -> bool {
+    fn loses(&self, path: &str) -> bool {
         let mut faults = locked(&self.faults);
-        let loses = faults.lose > 0;
+        let loses = faults.lose > 0 && path.ends_with(faults.only);
+        if !loses {
+            return false;
+        }
         faults.lose = faults.lose.saturating_sub(1);
         loses
     }
@@ -188,8 +201,8 @@ async fn handle<S: Service>(
         .path_and_query()
         .map_or_else(|| head.uri.path().to_owned(), ToString::to_string);
     locked(&shared.seen).push(target);
-    shared.hold().await;
-    if let Some(status) = shared.failure() {
+    shared.hold(head.uri.path()).await;
+    if let Some(status) = shared.failure(head.uri.path()) {
         return shared.service.error(status);
     }
     let body = axum::body::to_bytes(body, BODY_LIMIT)
@@ -202,7 +215,7 @@ async fn handle<S: Service>(
         form: serde_urlencoded::from_bytes(&body).unwrap_or_default(),
     };
     let answer = shared.service.answer(&shared.origin, &asked);
-    if shared.loses() {
+    if shared.loses(&asked.path) {
         let broken = async { Err::<Bytes, _>(io::Error::from(io::ErrorKind::ConnectionReset)) };
         return answer.map(|_| Body::from_stream(futures_util::stream::once(broken)));
     }

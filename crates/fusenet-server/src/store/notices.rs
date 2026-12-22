@@ -41,6 +41,8 @@ pub struct NoticeTopic {
     pub waiting: Vec<WaitingEvent>,
     /// The last joined event messages were made of, and when that was.
     pub told: Option<(Timestamp, Event)>,
+    /// When a stop of the service it is about was told of, each time that is kept.
+    pub stops: Vec<Timestamp>,
 }
 
 /// A message to send now. This try of it is counted already.
@@ -123,6 +125,10 @@ impl Store {
                     "SELECT routed, data FROM notice_event WHERE topic = ?1 AND told = 1 \
                      ORDER BY id DESC LIMIT 1",
                 )?;
+                let mut stops = tx.prepare(
+                    "SELECT routed FROM notice_event WHERE topic = ?1 AND told = 1 \
+                       AND data ->> 'event' = 'stopped'",
+                )?;
                 order
                     .into_iter()
                     .map(|topic| {
@@ -135,6 +141,9 @@ impl Store {
                         Ok(NoticeTopic {
                             waiting: topics.remove(&topic).unwrap_or_default(),
                             told,
+                            stops: stops
+                                .query_map([&topic], |row| Ok(Timestamp::from_secs(row.get(0)?)))?
+                                .collect::<Result<_, _>>()?,
                         })
                     })
                     .collect()

@@ -1,5 +1,7 @@
 //! Looking a movie up, adding it, and keeping its dates current.
 
+use std::collections::{HashMap, HashSet};
+
 use fusenet_tv::tmdb::{Movie, MovieHit};
 use fusenet_tv::upgrade::Wish;
 
@@ -12,7 +14,7 @@ use crate::store::{MovieAdded, MovieFile, NewMovie};
 /// TMDB's terms allow no copy older than six months.
 pub const REFRESH_EVERY_SECS: i64 = 24 * 3600;
 /// How long TMDB is not asked after a failure: for the movie the failure is of, or for every movie
-/// when each call would fail the same way.
+/// when each call may fail the same way.
 const RETRY_AFTER_SECS: i64 = 15 * 60;
 /// How many movies one [`Movies::refresh_due`] reads, one call each.
 pub const REFRESH_PER_CALL: usize = 10;
@@ -42,8 +44,9 @@ pub struct RefreshReport {
 pub(super) struct Tried {
     /// No movie is read before this.
     pause: Option<Timestamp>,
-    /// This movie is not read before this.
-    movies: std::collections::HashMap<MovieId, Timestamp>,
+    /// When the last read of this movie failed. Such a movie is read after those that did not fail, so
+    /// one that TMDB always fails for holds up no other.
+    movies: HashMap<MovieId, Timestamp>,
 }
 
 impl Movies {
@@ -119,18 +122,26 @@ impl Movies {
         })
     }
 
+    /// Whether the library has something named `folder` already, which is another film's or a person's.
+    async fn is_in_library(&self, folder: String) -> bool {
+        let at = self.library().root().join(folder);
+        let found = tokio::task::spawn_blocking(move || std::fs::symlink_metadata(at).is_ok());
+        found.await.unwrap_or(true)
+    }
+
     /// Reads each movie last read 24 hours before `now` or more, or never, from TMDB again: the
     /// least recently read first, at most [`REFRESH_PER_CALL`] in one call. Nothing is asked
-    /// without a key. A failure that every call would have ends the call, and nothing is read for
-    /// 15 minutes after it; one of a single movie leaves that movie alone as long. A movie TMDB no
-    /// longer has stays as it is, and counts as read. A key that changed is asked with at once.
+    /// without a key. A failure that every call may have ends the call, and nothing is read for
+    /// 15 minutes after it; one of a single movie leaves that movie alone as long. Either way the movie
+    /// is read after every other that is due from then on. A movie TMDB no longer has stays as it is,
+    /// and counts as read. A key that changed is asked with at once.
     pub async fn refresh_due(&self, now: Timestamp) -> RefreshReport {
         let mut report = RefreshReport::default();
         if !self.has_key() || self.tried().pause.is_some_and(|until| until > now) {
             return report;
         }
         let by = Timestamp::from_secs(now.secs() - REFRESH_EVERY_SECS);
-        let due = match self.inner.store.movies_read_by(by).await {
+        let mut due = match self.inner.store.movies_read_by(by).await {
             Ok(due) => due,
             Err(error) => {
                 tracing::warn!(%error, "could not list the movies that are due for a refresh");
@@ -139,24 +150,27 @@ impl Movies {
         };
         let due: Vec<MovieId> = {
             let mut tried = self.tried();
-            tried.movies.retain(|_, until| *until > now);
+            let is_due: HashSet<MovieId> = due.iter().copied().collect();
+            tried.movies.retain(|id, _| is_due.contains(id));
+            due.sort_by_key(|id| tried.movies.get(id).copied());
+            let waits = |at: &Timestamp| at.secs() + RETRY_AFTER_SECS > now.secs();
             due.into_iter()
-                .filter(|id| !tried.movies.contains_key(id))
+                .filter(|id| !tried.movies.get(id).is_some_and(waits))
                 .take(REFRESH_PER_CALL)
                 .collect()
         };
-        let until = Timestamp::from_secs(now.secs() + RETRY_AFTER_SECS);
         for id in due {
             match self.refresh_at(id, now).await {
                 Ok(()) => report.refreshed.push(id),
                 Err(error) => {
                     let of_every = matches!(&error, MovieError::Tmdb(e) if e.is_of_every_call());
                     report.failed.push((id, error));
+                    let mut tried = self.tried();
+                    tried.movies.insert(id, now);
                     if of_every {
-                        self.tried().pause = Some(until);
+                        tried.pause = Some(Timestamp::from_secs(now.secs() + RETRY_AFTER_SECS));
                         break;
                     }
-                    self.tried().movies.insert(id, until);
                 }
             }
         }
@@ -188,10 +202,13 @@ impl Movies {
                 return Err(error.into());
             }
         };
-        let folder = library_folder(&Movie {
+        let mut folder = library_folder(&Movie {
             year: movie.year.or(row.year),
             ..movie.clone()
         });
+        if folder != row.folder && self.is_in_library(folder.clone()).await {
+            folder = row.folder;
+        }
         if store.refresh_movie(id, movie, folder, now).await? {
             Ok(())
         } else {

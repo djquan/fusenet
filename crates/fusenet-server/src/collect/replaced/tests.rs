@@ -64,6 +64,18 @@ impl Rig {
             .unwrap()
     }
 
+    /// A movie has the file at `path`, as large as the one that gave way.
+    fn has(&self, path: &str) {
+        self.sql()
+            .execute(
+                "INSERT INTO movie (tmdb, title, status, folder, resolution, monitored, added, \
+                 file, file_size, file_quality) \
+                 VALUES (1, 'Film', 'Released', 'Film', 'any', 1, 1, ?1, ?2, '720p')",
+                rusqlite::params![path, i64::try_from(OLD.len()).unwrap()],
+            )
+            .unwrap();
+    }
+
     async fn retire(&self, after: i64) -> Vec<String> {
         let now = Timestamp::from_secs(AT.secs() + after);
         retire(&self.store, now).await.unwrap()
@@ -129,6 +141,39 @@ async fn a_file_an_episode_or_a_movie_has_again_is_not_moved() {
         assert_eq!(fs::read(rig.old()).unwrap(), OLD);
         assert_eq!(rig.rows(), 0);
     }
+}
+
+/// The movie's file and the one that gave way to it are one file by two names, as where names that differ
+/// in case only are one, or a folder is a link to another: it is not moved.
+#[tokio::test]
+async fn a_file_that_is_the_one_a_movie_has_by_another_name_is_not_moved() {
+    let rig = Rig::new("replaced-one");
+    symlink(rig.library().join("Show"), rig.library().join("Film")).unwrap();
+    let has = PATH.replacen("Show", "Film", 1);
+    rig.has(&has);
+    assert!(rig.retire(0).await.is_empty());
+    assert_eq!(fs::read(rig.old()).unwrap(), OLD);
+    assert_eq!(rig.rows(), 0);
+}
+
+/// The same on a filesystem that knows no case, for whoever has one: the folder of it is in
+/// `FUSENET_CASELESS_DIR` (`mount -t tmpfs -o casefold`, and `chattr +F` on a folder in it).
+#[tokio::test]
+async fn a_name_that_differs_in_case_only_is_the_same_file_where_case_is_not_known() {
+    let Some(caseless) = std::env::var_os("FUSENET_CASELESS_DIR") else {
+        println!("SKIP: FUSENET_CASELESS_DIR is not set");
+        return;
+    };
+    let rig = Rig::new("replaced-case");
+    let library = Path::new(&caseless).join(format!("library-{}", std::process::id()));
+    write(&library.join(PATH), OLD);
+    rig.has(&PATH.to_uppercase());
+    let sql = "UPDATE replaced_file SET library = ?1";
+    rig.sql().execute(sql, [library.to_str().unwrap()]).unwrap();
+    rig.retire(0).await;
+    assert_eq!(fs::read(library.join(PATH)).unwrap(), OLD);
+    assert_eq!(rig.rows(), 0);
+    fs::remove_dir_all(&library).unwrap();
 }
 
 /// The disk of the library is not mounted, before the file left and after.
