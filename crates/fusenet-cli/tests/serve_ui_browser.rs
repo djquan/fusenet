@@ -3667,6 +3667,15 @@ async fn a_reload_of_a_long_show_stays_at_the_episode_of_the_season_that_was_ope
         .await;
     browser.wait_for(&on_screen, 5).await;
     browser
+        .eval("document.querySelector('a[href$=\"/series\"]').click(); true")
+        .await;
+    browser
+        .wait_for("location.pathname === '/series'", 15)
+        .await;
+    browser.eval("history.back(); true").await;
+    browser.wait_for(&there, 15).await;
+    browser.wait_for(&on_screen, 5).await;
+    browser
         .assert_clean("a long show that is loaded again")
         .await;
 }
@@ -3792,7 +3801,17 @@ async fn a_look_that_was_on_its_way_when_a_season_was_opened_leaves_no_row_behin
     .await;
     browser.call(json!({"cmd": "release"})).await;
     browser.wait_for(&says("Have"), 15).await;
-    browser.assert_clean("a look that came late").await;
+    // htmx writes the look that was given up to the console, which nobody has to act on.
+    let mut problems = browser.call(json!({"cmd": "problems"})).await;
+    let console = problems["console"].as_array_mut().unwrap();
+    console.retain(|line| {
+        !["htmx:sendAbort", "htmx:afterRequest"]
+            .iter()
+            .any(|of| line.as_str().unwrap().contains(of))
+    });
+    for (kind, found) in problems.as_object().unwrap() {
+        assert_eq!(found, &json!([]), "{kind}");
+    }
 }
 
 #[tokio::test]

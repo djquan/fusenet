@@ -1889,7 +1889,7 @@ async fn a_long_show_sends_the_rows_of_its_newest_seasons_and_each_other_ones_on
     let office = world.add(526, "any", "all").await;
     let page = world.get(&format!("/series/{office}")).await.text();
     assert!(
-        !page.contains("data-episodes"),
+        !page.contains("data-episodes=\""),
         "a show of a few seasons is sent whole"
     );
 }

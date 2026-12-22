@@ -8,8 +8,8 @@
 //!   GET  /series/upcoming                Series::upcoming ──► what airs in the next 14 days
 //!   GET  /series/add?q=                  Series::lookup ──► a table of hits, each with its Add
 //!   GET  /series/{id}                    Series::detail ──► seasons, episodes, the state of each
-//!   GET  /series/{id}/season/{n}         the rows of a season that a long show is sent without
-//!   GET  /series/{id}/live?since=&rows=&searches=&later=   the poller of a show's page: what differs now
+//!   GET  /series/{id}?season=            the same, with this season open
+//!   GET  /series/{id}/live?since=&rows=&searches=&later=&open=   the poller of a show's page: what differs now
 //!   GET  /series/wanted/live?show7=&searches=        the poller of Wanted, the same
 //!   POST /series/add/{tvmaze}            Series::add ──► /series/{id}
 //!   POST /series/{id}/remove | search | monitor | unmonitor | resolution | numbering
@@ -62,8 +62,6 @@ pub enum Place {
     Upcoming,
     /// `/series/{id}`.
     Show(SeriesId),
-    /// `/series/{id}/season/{number}`: the rows of a season that a page was sent without, not a page.
-    Season(SeriesId, u16),
     /// `/series/{id}/live`: what the poller of a show's page asks, not a page.
     ShowLive(SeriesId),
     /// `/series/wanted/live`: what the poller of Wanted asks, not a page.
@@ -90,10 +88,6 @@ pub fn place(rest: &str) -> Option<Place> {
         [id] => show_id(id).map(Place::Show),
         ["wanted", "live"] => Some(Place::WantedLive),
         [id, "live"] => show_id(id).map(Place::ShowLive),
-        [id, "season", season] => {
-            let season = u16::try_from(number(season)?).ok()?;
-            show_id(id).map(|id| Place::Season(id, season))
-        }
         _ => None,
     }
 }
@@ -428,14 +422,19 @@ pub async fn show_page(visit: &Visit, chrome: &Chrome, id: SeriesId) -> Option<R
         Err(error) => return Some(read_failed(&error)),
     };
     match load(visit, id).await {
-        Ok(Some(show)) => Some(reply::html(
-            StatusCode::OK,
-            render(&view::ShowPage {
-                chrome,
-                show: &show,
-                titles: titles.into_iter().map(model::Title::of).collect(),
-            }),
-        )),
+        Ok(Some(mut show)) => {
+            if let Some(season) = visit.params.get("season") {
+                show.open(season);
+            }
+            Some(reply::html(
+                StatusCode::OK,
+                render(&view::ShowPage {
+                    chrome,
+                    show: &show,
+                    titles: titles.into_iter().map(model::Title::of).collect(),
+                }),
+            ))
+        }
         Ok(None) => None,
         Err(error) => Some(read_failed(&error)),
     }
@@ -446,26 +445,13 @@ fn named(episode: &Episode) -> (EpisodeId, Digest) {
     (episode.id, episode.digest())
 }
 
-/// The rows of a season, which its page asks for when it is opened.
-pub async fn season_rows(visit: &Visit, id: SeriesId, number: u16) -> Response<Body> {
-    let show = match open(visit, id).await {
-        Ok(show) => show,
-        Err(refusal) => return refusal,
-    };
-    match show.season(number) {
-        Some(season) => fragment(&view::SeasonRows {
-            base: &visit.base,
-            season,
-        }),
-        None => refused(&SeriesError::NotFound),
-    }
-}
-
 /// What the poller of a show's page asks: `since` when the page was read, the rows it shows a job
 /// fetch and the searches it shows waiting. While each is as the page has it and nothing moved, the
 /// answer is 204. Else it is what differs: the rows, those that are gone, the counts of their
 /// seasons and the show, the Search buttons and the poller, out of band, and a notice of what each
-/// search that is over came to. `later` are the seasons whose rows the page does not have.
+/// search that is over came to. `later` are the seasons whose rows the page does not have, and `open`
+/// those of them that were opened: their rows are in the answer whole, with a poller that follows them,
+/// so that one look says what every row of the page is.
 pub async fn show_live(visit: &Visit, id: SeriesId) -> Response<Body> {
     let shown: HashMap<EpisodeId, Digest> = visit
         .params
@@ -507,7 +493,14 @@ pub async fn show_live(visit: &Visit, id: SeriesId) -> Response<Body> {
         .filter(|id| show.episode(**id).is_none())
         .copied()
         .collect();
-    if rows.is_empty() && gone.is_empty() && turned.is_none() {
+    let named = |season: &model::Season, name: &str| {
+        let mut numbers = visit.params.list(name);
+        numbers.any(|number| number == season.number.to_string())
+    };
+    let opened: Vec<&model::Season> = (show.seasons.iter())
+        .filter(|season| named(season, "open"))
+        .collect();
+    if rows.is_empty() && gone.is_empty() && opened.is_empty() && turned.is_none() {
         return reply::empty(StatusCode::NO_CONTENT);
     }
     let mut seasons: Vec<&model::Season> = Vec::new();
@@ -516,15 +509,15 @@ pub async fn show_live(visit: &Visit, id: SeriesId) -> Response<Body> {
             seasons.push(season);
         }
     }
-    let later: Vec<&str> = visit.params.list("later").collect();
     let is_there = |row: &&Episode| {
         show.episode(row.id)
-            .is_none_or(|(season, _)| !later.contains(&season.number.to_string().as_str()))
+            .is_none_or(|(season, _)| !named(season, "later") && !named(season, "open"))
     };
     let answer = fragment(&view::ShowLive {
         base,
         show: &show,
         rows: rows.into_iter().filter(is_there).collect(),
+        opened,
         gone,
         seasons,
         buttons: targets
@@ -888,11 +881,12 @@ async fn monitor(visit: &Visit, target: SeriesTarget, on: bool) -> Response<Body
     match target {
         SeriesTarget::Show(_) => fragment(&view::ShowFragment { base, show: &show }),
         SeriesTarget::Season(_, number) => match show.season(number) {
-            Some(season) => fragment(&view::SeasonFragment {
+            // The page may not have had its rows, and then its poller does not know them.
+            Some(season) => asked_for(fragment(&view::SeasonFragment {
                 base,
                 show: &show,
                 season,
-            }),
+            })),
             None => refused(&SeriesError::NotFound),
         },
         SeriesTarget::Episode(_, id) => match show.episode(id) {
@@ -961,10 +955,6 @@ mod tests {
         assert_eq!(place("7"), Some(Place::Show(SeriesId::new(7))));
         assert_eq!(place("7/live"), Some(Place::ShowLive(SeriesId::new(7))));
         assert_eq!(place("wanted/live"), Some(Place::WantedLive));
-        assert_eq!(
-            place("7/season/0"),
-            Some(Place::Season(SeriesId::new(7), 0))
-        );
         for rest in [
             "",
             "0",
@@ -987,10 +977,7 @@ mod tests {
             "7/remove",
             "0/live",
             "7/live/1",
-            "7/season",
-            "7/season/x",
-            "7/season/65536",
-            "0/season/1",
+            "7/season/1",
             "99999999999999999999",
         ] {
             assert_eq!(place(rest), None, "{rest:?}");
