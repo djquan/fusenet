@@ -126,15 +126,15 @@ pub(crate) fn link_or_copy_unless(
 /// The longest file name the common filesystems take, in bytes.
 const MAX_NAME_BYTES: usize = 255;
 
-/// The hidden name a copy to `name` is made under: as much of `name` as fits beside this
-/// process's id, so a name as long as a filesystem allows still has one.
+/// The hidden name a copy to `name` is made under: as much of `name` as fits, so a name as long as
+/// a filesystem allows still has one.
 fn partial_name(name: &OsStr) -> OsString {
-    let suffix = format!(".{}.fusenet-partial", std::process::id());
-    let room = MAX_NAME_BYTES - 1 - suffix.len();
+    const SUFFIX: &str = ".fusenet-partial";
+    let room = MAX_NAME_BYTES - 1 - SUFFIX.len();
     let name = name.as_bytes();
     let mut partial = b".".to_vec();
     partial.extend_from_slice(&name[..name.len().min(room)]);
-    partial.extend_from_slice(suffix.as_bytes());
+    partial.extend_from_slice(SUFFIX.as_bytes());
     OsString::from_vec(partial)
 }
 
@@ -142,10 +142,9 @@ fn partial_name(name: &OsStr) -> OsString {
 /// under the final name, then puts it in place without replacing a file that took the name
 /// meanwhile.
 ///
-/// A file already at the temporary name is a copy that a run killed part way left: copies into
-/// one folder run one at a time, and the name carries the id of this process, which a killed
-/// run had too when it was an earlier start of the same container. It is removed and the copy
-/// starts again, or the file could never be placed.
+/// A file already at the temporary name is a copy that a run killed part way left: a folder is
+/// one job's, which one process runs, and its copies are made one at a time. It is removed and the
+/// copy starts again, or the file could never be placed.
 fn copy_into_place(
     from: &Path,
     dir: BorrowedFd<'_>,
@@ -467,8 +466,7 @@ mod tests {
         fs::remove_dir_all(&dir).unwrap();
     }
 
-    /// A run killed in the middle of a copy leaves its half copy. In a container the next run
-    /// has the same process id, and its copy of the same file must still go through.
+    /// A run killed in the middle of a copy leaves its half copy.
     #[test]
     fn a_half_copy_that_a_killed_run_left_does_not_stop_the_next_copy_of_the_file() {
         let dir = scratch("killed");
@@ -515,7 +513,7 @@ mod tests {
         let _ = copy_into_place(&from, at(&dir).as_fd(), OsStr::new("b"), &killed_after_two);
     }
 
-    /// Outside a container the next run has another process id.
+    /// The next run has another process id, but for one in a container.
     #[test]
     fn a_half_copy_goes_whatever_process_left_it() {
         let dir = scratch("killed-process");
