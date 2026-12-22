@@ -16,7 +16,7 @@ use fusenet_server::domain::dispatch::DISK_FULL_TEXT;
 use fusenet_server::domain::{FailKind, Hold, Outcome, Phase, Priority, QueueState};
 use fusenet_server::server_status::{NewsServer, Probe};
 use fusenet_testserver::{
-    ArticleSource, DiskFiller, Faults, MOST_FILLED, ServerConfig as ServerSetup, TestServer,
+    ArticleSource, DiskFiller, Faults, ServerConfig as ServerSetup, TestServer,
 };
 
 const FILES: [(&str, usize); 3] = [("a.bin", 200_000), ("b.bin", 200_000), ("c.bin", 200_000)];
@@ -412,42 +412,11 @@ async fn a_job_that_needs_more_than_the_whole_disk_is_failed_at_once() {
     );
 }
 
-/// The disk that is there when a held job is looked at may have no such room either. A setting that keeps
-/// more free than the disk has beside the job stands for a smaller disk here.
-/// While the job's folder is not there, the disk is one that is not mounted, and what is read is the disk
-/// below it.
-#[tokio::test]
-async fn a_held_job_that_its_disk_can_hold_no_more_is_failed_when_it_is_looked_at() {
-    let rig = Rig::with(unpacking_to(scratch_size())).await;
-    let job = rig.add(1, 0).await;
-    rig.until(&job, "held", |row| is_held(row) || row.is_finished())
-        .await;
-    assert!(is_held(&rig.row(&job).await), "an empty disk would hold it");
-    let away = rig.work.with_extension("away");
-    std::fs::rename(&rig.work, &away).unwrap();
-    rig.set_download_free(Some(1 << 20));
-    // Seven looks at the disk.
-    tokio::time::sleep(Duration::from_millis(1_500)).await;
-    assert!(is_held(&rig.row(&job).await), "the disk is away");
-    std::fs::rename(&away, &rig.work).unwrap();
-    let Phase::Finished(Outcome::Failed { kind, .. }) = rig.failed(&job).await.phase else {
-        unreachable!()
-    };
-    assert_eq!(kind, FailKind::DiskFull);
-}
-
 #[tokio::test]
 async fn a_disk_held_job_is_released_only_when_its_disk_has_what_it_needs_and_download_free_on_top()
 {
     let rig = Rig::with(Setup::new(&[("small.bin", 40_000)])).await;
     std::fs::create_dir_all(&rig.work).unwrap();
-    // What stays on the disk, so that the job and the setting together are less than all of it.
-    let stays = std::fs::File::create(rig.places.path().join("stays.bin")).unwrap();
-    std::io::copy(
-        &mut std::io::Read::take(std::io::repeat(1), MOST_FILLED / 2),
-        &mut std::io::BufWriter::with_capacity(1 << 20, stays),
-    )
-    .unwrap();
     let filler = {
         let dir = rig.places.path().to_owned();
         tokio::task::spawn_blocking(move || DiskFiller::fill(&scratch_root(), &dir))
@@ -461,9 +430,10 @@ async fn a_disk_held_job_is_released_only_when_its_disk_has_what_it_needs_and_do
     rig.until(&big, "held", is_held).await;
     filler.release().unwrap();
 
-    // The room is back, half the filler's size over what the job needs, but the setting asks for more
-    // than that on top.
-    rig.set_download_free(Some(filler.filled() / 4 * 3));
+    // The room is back, at most the filler's size over what the job needs, but the setting asks
+    // for more than that on top. With the job it may be more than the disk has: the job waits all
+    // the same, since a person can lower the setting.
+    rig.set_download_free(Some(filler.filled() + (1 << 20)));
     tokio::time::sleep(Duration::from_millis(1_500)).await;
     assert!(
         is_held(&rig.row(&big).await),
